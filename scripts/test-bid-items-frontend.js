@@ -25,7 +25,7 @@
 const fs   = require('fs');
 const path = require('path');
 const vm   = require('vm');
-const { missingGlobals } = require(path.resolve(__dirname, 'lib/fn-source.js'));
+const { missingGlobals, fnSource, sliceSource } = require(path.resolve(__dirname, 'lib/fn-source.js'));
 
 // What the page said while these cases ran — swept at the end of the run.
 const pageLogs = [];
@@ -62,27 +62,49 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   assert('flush drains _biSavePending',                !!flushFn && /Object\.keys\(_biSavePending\)/.test(flushFn[0]));
   // (tracker.html: keepalive as the page goes, ordinary requests on leaving the bid view.)
   // Keepalive as the page goes (while it fits beside what is out: _doBidItemPut).
-  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && /_doBidItemPut\(projId, biId, keepalive\)/.test(flushFn[0])
+  // A page with the job saves block (G1b) sends a job's one waiting line
+  // through the job's queue (_jobSend), which builds the request in
+  // _jobPutLine and saves the job whole on a 404 in _jobCycle: those are
+  // checked there, each against the same shape.
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
+  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && (jobSaves
+    ? /_jobSend\(id, \{ line: lines\[0\], keepalive \}\)/.test(flushFn[0])
+    : /_doBidItemPut\(projId, biId, keepalive\)/.test(flushFn[0]))
     && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flushFn[0]));
   assert('flush still hooks beforeunload',             /beforeunload['"], _flushPendingProjectSaves/.test(src));
   assert('flush still hooks visibilitychange',         /visibilitychange['"][\s\S]+_flushPendingProjectSaves/.test(src));
   // closeBidView should still flush before tearing down the view
   assert('closeBidView flushes pending saves',         /function closeBidView[\s\S]+_flushPendingProjectSaves\((\{ keepalive: false \})?\)/.test(src));
   // The PUT body includes both bidItem and ts, and sets _lastProjIndexTs
-  const putFn = src.match(/function _doBidItemPut[\s\S]+?\n\}\n/);
-  assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && /\{ bidItem: item, ts \}\)/.test(putFn[0]));
+  const putFn = jobSaves
+    ? (fnSource(src, '_jobPutLine') ? [['_doBidItemPut', '_jobPutLine', '_jobCycle', '_jobAnswerKind', '_jobCostFree'].map(n => fnSource(src, n) || '').join('\n')] : null)
+    : src.match(/function _doBidItemPut[\s\S]+?\n\}\n/);
+  // With the job saves, the line goes on the version this page has of the job (baseVersion).
+  assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && (jobSaves
+    ? /_jobSend\(projId, \{ line: biId, keepalive \}\)/.test(putFn[0]) && /const body = \{ bidItem: item, ts, baseVersion \};/.test(putFn[0])
+    : /\{ bidItem: item, ts \}\)/.test(putFn[0])));
   // Below level 3 the page marks the save cost-free, so the server keeps the
   // stored price whatever the line carries (api/lib/job-money-keep.js).
   assert('_doBidItemPut sends costFree: true only when the login cannot see job cost',
-    !!putFn && /!perm\.canSeeJobCost\s*\?\s*\{ bidItem: item, ts, costFree: true \}\s*:\s*\{ bidItem: item, ts \}/.test(putFn[0]));
+    !!putFn && (jobSaves
+      ? /if \(costFree\) body\.costFree = true;/.test(putFn[0]) && /const costFree = _jobCostFree\(\);/.test(putFn[0])
+        && /function _jobCostFree\(\) \{ return typeof perm !== 'undefined' && Boolean\(perm\) && !perm\.canSeeJobCost; \}/.test(putFn[0])
+      : /!perm\.canSeeJobCost\s*\?\s*\{ bidItem: item, ts, costFree: true \}\s*:\s*\{ bidItem: item, ts \}/.test(putFn[0])));
   assert('_doBidItemPut updates _lastProjIndexTs',     !!putFn && /_lastProjIndexTs\s*=\s*ts/.test(putFn[0]));
-  assert(`_doBidItemPut uses ${projectKeyPrefix}`,     !!putFn && new RegExp(projectKeyPrefix).test(putFn[0]));
+  assert(`_doBidItemPut uses ${projectKeyPrefix}`,     !!putFn && (jobSaves
+    ? new RegExp(`const _JOB_KEY = '${projectKeyPrefix}';`).test(src) && /encodeURIComponent\(_JOB_KEY \+ id\)/.test(putFn[0])
+    : new RegExp(projectKeyPrefix).test(putFn[0])));
   assert('_doBidItemPut sets keepalive when asked, while it fits beside what is out',    !!putFn
     && /const release = keepalive \? _keepaliveTake\(init\.body\) : null;\s*if \(release\) init\.keepalive = true;/.test(putFn[0]));
   assert('_doBidItemPut hits /api/bid-items',          !!putFn && /\$\{API_BASE\}\/bid-items/.test(putFn[0]));
-  assert('  URL encodes id / projectId / projectKey',  !!putFn && /encodeURIComponent\(biId\)[\s\S]+encodeURIComponent\(projId\)[\s\S]+encodeURIComponent\(projectKey\)/.test(putFn[0]));
-  // Fallback on 404 → saveProject (so a brand-new project still saves)
-  assert('404 falls back to saveProject',              !!putFn && /r\.status === 404[\s\S]+saveProject\(projId\)/.test(putFn[0]));
+  assert('  URL encodes id / projectId / projectKey',  !!putFn && (jobSaves
+    ? /encodeURIComponent\(item\.id\)[\s\S]+encodeURIComponent\(id\)[\s\S]+encodeURIComponent\(_JOB_KEY \+ id\)/.test(putFn[0])
+    : /encodeURIComponent\(biId\)[\s\S]+encodeURIComponent\(projId\)[\s\S]+encodeURIComponent\(projectKey\)/.test(putFn[0])));
+  // Fallback on 404 → saveProject (so a brand-new project still saves).
+  // With the job saves: the job saved whole, create-only, through its queue.
+  assert('404 falls back to saveProject',              !!putFn && (jobSaves
+    ? /if \(a\.status === 404\) return 'missing';/.test(putFn[0]) && /if \(what === 'missing' && kind !== 'whole'\) \{ kind = 'whole'; create = true; continue; \}/.test(putFn[0])
+    : /r\.status === 404[\s\S]+saveProject\(projId\)/.test(putFn[0])));
   // Network catch does NOT call saveProject (would blow keepalive cap)
   assert('network catch does NOT call saveProject',    !!putFn && !/\.catch[\s\S]+saveProject/.test(putFn[0]));
 }
@@ -120,12 +142,15 @@ function extractBlock(src, startLabel, endLabel) {
 
 function makeSandbox(prefix) {
   const fetchCalls = [];
+  // Each save answers the version it wrote (versions=1): a page with the job
+  // saves sends its next line on it.
+  let versionNo = 0;
   const fakeFetch = (url, init) => {
     fetchCalls.push({ url, init });
     return Promise.resolve({
       ok: !init._forceStatus || init._forceStatus === 200,
       status: init._forceStatus || 200,
-      json: () => Promise.resolve({}),
+      json: () => Promise.resolve({ version: 'v' + (++versionNo) }),
     });
   };
 
@@ -164,6 +189,18 @@ function makeSandbox(prefix) {
     renderBidFooter:     () => {},
     document:            { getElementById: () => null, addEventListener: () => {} },
     window:              { addEventListener: () => {} },
+    // The job saves block (G1b): its retry timer, its clocks, the page's
+    // hooks (nothing is filed or drawn here) and the build it names.
+    setInterval:         () => 0,
+    performance:         { now: () => Date.now() },
+    Promise, Set, Map, Infinity, isFinite, Boolean,
+    _jobFileAs:          () => {},
+    _jobRedraw:          () => {},
+    _bidTakeMarks:       () => {},
+    _loggingOut:         false,
+    FCT_PAGE_REV:        '5',
+    logout:              () => {},
+    _showPageOutOfDate:  () => {},
     localStorage:        { setItem: () => {}, getItem: () => null },
     JSON,
     setTimeout, clearTimeout,
@@ -203,9 +240,22 @@ function evalBidItemBlock(ctx, file, projectKeyVar, indexKey) {
   const endMarker = src.indexOf('\n// Save the ordered list of project IDs', start);
   if (endMarker < 0) throw new Error('Could not locate end-of-block marker in ' + file);
   const block = src.slice(start, endMarker);
+  // tracker.html saves a job through its queue (the job saves block, G1b),
+  // which keeps the bid saves that are out itself, and reads the job back
+  // with the page's own read (apiGetChecked). The messages it shows are
+  // kept here (_jobNotice).
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
+  if (jobSaves) {
+    vm.runInContext(src.match(/\nconst _JOB_KEY = [^\n]+\n/)[0]
+      + sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', file + "'s job saves block")
+      + '\nasync ' + fnSource(src, 'apiGetChecked'), ctx);
+    ctx._test.notices = [];
+    ctx._jobNotice = (key, text) => { ctx._test.notices.push({ key, text }); };
+    ctx._jobNoticeClear = () => {};
+  }
   // tracker.html keeps the bid saves that are out (Procurement's read of the
   // bid waits for them); that helper sits just above this block.
-  const helper = src.match(/\nfunction _bidSaveOut\([\s\S]+?\n\}\n/);
+  const helper = !jobSaves && src.match(/\nfunction _bidSaveOut\([\s\S]+?\n\}\n/);
   if (helper) vm.runInContext('var _bidSavesOut = {};' + helper[0], ctx);
   // Paving and Kiewit count the job saves out to the server instead.
   const outHelper = src.match(/\nfunction _projSaveOut\([\s\S]+?\n\}\n/);
@@ -222,6 +272,10 @@ async function behaviouralSuite(file, projectKeyPrefix, indexKey) {
   console.log(`\n[behavioural — ${file}]`);
   const ctx = makeSandbox(projectKeyPrefix);
   evalBidItemBlock(ctx, file, projectKeyPrefix, indexKey);
+  // With the job saves, a line goes on the version the page read of its job
+  // (loadProjects sets it): this job was read at v0.
+  const jobSaves = typeof ctx._jobSetBase === 'function';
+  if (jobSaves) ctx._jobSetBase('p1', 'v0', ctx.getProj('p1'));
 
   // ── 1. Debounce: no fetch within the window
   ctx.patchBidItem('p1', 'b1');
@@ -265,7 +319,7 @@ async function behaviouralSuite(file, projectKeyPrefix, indexKey) {
   const fetchBefore = ctx.fetch;
   ctx.fetch = (url, init) => { ctx._test.fetchCalls.push({ url, init });
     return Promise.resolve({ ok: true, status: 200,
-      json: () => Promise.resolve({ ok: true, pricesKept: true, prices: { unit_cost: 77.5 } }) }); };
+      json: () => Promise.resolve({ ok: true, pricesKept: true, prices: { unit_cost: 77.5 }, version: 'v-kept' }) }); };
   ctx.perm = { canEdit: true, canSeeJobCost: false };
   ctx.getProj('p1').bidItems[0].unit_cost = 0;
   ctx.patchBidItem('p1', 'b1');
@@ -302,11 +356,22 @@ async function behaviouralSuite(file, projectKeyPrefix, indexKey) {
   // ── 5. 404 falls back to saveProject
   ctx._test.fetchCalls.length = 0;
   const origFetch = ctx.fetch;
-  ctx.fetch = (url, init) => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+  ctx.fetch = (url, init) => { ctx._test.fetchCalls.push({ url, init }); return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) }); };
   ctx.patchBidItem('p1', 'b1');
   await tick(700);
   await tick(10);  // give the .then handler a tick to run
-  assert('404 → saveProject fallback called',         ctx._test.saveProjectCalls >= 1);
+  // With the job saves the whole job goes from the job's queue: create-only
+  // (no baseVersion), as a new job's save.
+  if (jobSaves) {
+    const [line, whole] = ctx._test.fetchCalls;
+    const wb = whole && JSON.parse(whole.init.body);
+    assert('404 → saveProject fallback called',       ctx._test.fetchCalls.length === 2 && /\/bid-items\?/.test(line.url)
+      && whole.url === `/api/data/${projectKeyPrefix}p1?versions=1` && whole.init.method === 'PUT'
+      && wb.value && wb.value.id === 'p1' && !('baseVersion' in wb),
+      JSON.stringify(ctx._test.fetchCalls.map(c => [c.url, c.init.method])));
+  } else {
+    assert('404 → saveProject fallback called',       ctx._test.saveProjectCalls >= 1);
+  }
 
   // ── 6. Network error does NOT call saveProject (would blow keepalive cap)
   const saveCallsBefore = ctx._test.saveProjectCalls;
@@ -316,7 +381,11 @@ async function behaviouralSuite(file, projectKeyPrefix, indexKey) {
   await tick(700);
   await tick(10);
   assert('network error does NOT call saveProject',   ctx._test.saveProjectCalls === saveCallsBefore);
-  assert('network error surfaces save banner',        ctx._test.showSaveErrorCalls.length > bannerCallsBefore);
+  // With the job saves the job is read again before a re-send; that read
+  // failing too, the change is kept and retried, and the page says so.
+  assert('network error surfaces save banner',        jobSaves
+    ? ctx._test.notices.some(n => n.key === 'p1:parked' && /not saved yet/.test(n.text))
+    : ctx._test.showSaveErrorCalls.length > bannerCallsBefore, JSON.stringify(ctx._test.notices || []));
 
   ctx.fetch = origFetch;  // restore for safety even though we're done
 }

@@ -20,11 +20,13 @@
  *     job whose save had failed is sent again first, and the job is not
  *     archived while it cannot be saved;
  *   - a colleague's page open since before the archive: its save of the job
- *     is refused and says why; its next poll takes the job off its list;
- *     the index it wrote, naming the job among the jobs: stored with the
- *     job under the archive, the office's poll filing it so, and Cost
- *     Tracking, open meanwhile, never drawn from the last 90 days alone; its
- *     Archive Job on the job, its change refused: the job filed as archived;
+ *     is refused, says why and files the job under its archive; another's
+ *     next poll takes the job off its list; the index it wrote, naming the
+ *     job among the jobs: stored with the job under the archive, the
+ *     office's poll filing it so, and Cost Tracking, open meanwhile, never
+ *     drawn from the last 90 days alone; a bid line sent on the version read
+ *     before the archive: 409 Archived; a third page's Archive Job on the
+ *     job: the job filed as archived;
  *   - a read of the older rows that fails, with no job on the list waiting
  *     for its history: tried again, the archived jobs' production back;
  *   - Restore: the job back on the list and on Home, its record restored;
@@ -184,7 +186,9 @@ async function openPage(browser, who, ctxOpts = {}) {
   // those whose number is in failReads answered as an outage.
   // failPut: job saves (by key) answered as an outage, so many times each;
   // beforePut(key): run as a job save arrives, before the server has it.
-  const ctl = { fullReads: 0, failReads: new Set(), failed: 0, failPut: {}, beforePut: null };
+  // failGet: reads of a key (a job save's read after a lost answer)
+  // answered as an outage, so many times each.
+  const ctl = { fullReads: 0, failReads: new Set(), failed: 0, failPut: {}, failGet: {}, beforePut: null };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   const u = USERS[who];
@@ -205,6 +209,7 @@ async function openPage(browser, who, ctxOpts = {}) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
       if (m === 'PUT' && key.startsWith('fct_project_')) log.puts.push(key);
       if (m === 'PUT' && ctl.failPut[key] > 0) { ctl.failPut[key]--; return json({ error: 'Service unavailable' }, 503); }
+      if (m === 'GET' && ctl.failGet[key] > 0) { ctl.failGet[key]--; return json({ error: 'Service unavailable' }, 503); }
       if (m === 'PUT' && ctl.beforePut) await ctl.beforePut(key);
       return viaHandler(H.data, route, { ...q, key });
     }
@@ -275,6 +280,9 @@ async function run(browser) {
   const A = await openPage(browser, 'office');
   const B = await openPage(browser, 'peer');   // a colleague's page, open since
   const S = await openPage(browser, 'peer');   // and another of theirs, which saves before it polls
+  const T = await openPage(browser, 'peer');   // and a third, which archives the job before it polls
+  // The version of Union HS the colleague's pages read at boot.
+  const sBoot = await S.page.evaluate(() => _jobBase.ua.v);
   let rec0;
   try {
     let l = await lists(A.page);
@@ -300,14 +308,17 @@ async function run(browser) {
 
     // ── Archive ──
     console.log('\n══════════ Archive Job ══════════');
-    // A change to the job whose save failed: kept on the page, the banner
-    // saying so. An archive made on the record as the server holds it would
-    // leave it out.
-    const bannerOf = pg => pg.evaluate(() => { const b = document.getElementById('save-error-banner'); return b && b.style.display !== 'none' ? b.innerText : ''; });
+    // A change to the job whose save failed: kept on the page, its line in
+    // the message list saying so. An archive made on the record as the
+    // server holds it would leave it out. A save whose answer is lost is
+    // read again at once and sent again; its read failing too, the change is
+    // kept on the page (parked).
+    const parkedLine = pg => pg.evaluate(() => { const l = [...document.querySelectorAll('#job-notices .job-notice')].find(el => el.dataset.key === 'ua:parked'); return l ? l.querySelector('.job-notice-msg').innerText : ''; });
     A.ctl.failPut['fct_project_ua'] = 1;
+    A.ctl.failGet['fct_project_ua'] = 1;
     await A.page.evaluate(() => { const p = getProj('ua'); p.client = 'Union School District'; saveProject('ua'); _flushPendingProjectSaves({ keepalive: false }); });
-    ok('a change to the job whose save failed: the page says it was kept here', await until(async () => /could not be saved to the server/.test(await bannerOf(A.page))),
-      await bannerOf(A.page));
+    ok('a change to the job whose save failed: the page says it was kept here', await until(async () => /Your change to Union HS is not saved yet: .* It is kept on this page and tried again every minute\./.test(await parkedLine(A.page))),
+      await parkedLine(A.page));
     await A.page.evaluate(() => { goToProject('ua'); });
     await sleep(150);
     await A.page.evaluate(() => { const c = document.getElementById('pcard-ua'); if (c && !c.classList.contains('expanded')) toggleCard('ua'); });
@@ -316,7 +327,8 @@ async function run(browser) {
     const arcText = await dialogText(A.page);
     ok('the dialog says what comes off and what is kept', /Union HS comes off the job list, Home, Financials, the schedules and the job pickers/.test(arcText)
       && /its 2 daily entries are kept, so its production rates still count in Cost Tracking and Past Avg UC/.test(arcText), arcText);
-    A.ctl.failPut['fct_project_ua'] = 1;   // sent again, and failing again
+    A.ctl.failPut['fct_project_ua'] = 1;   // sent again, and failing again (its read too)
+    A.ctl.failGet['fct_project_ua'] = 1;
     await clickAct(A.page, 'archive');
     ok('Archive with the change still not saved: not archived, and the dialog says why', await until(async () =>
       /could not be saved to the server, so it was not archived/.test(await dialogText(A.page))), await dialogText(A.page));
@@ -345,7 +357,7 @@ async function run(browser) {
 
     // ── A colleague's pages from before ──
     console.log('\n══════════ a colleague\'s pages, open since before ══════════');
-    ok('the colleague still has Union HS on the list', (await lists(B.page)).jobs.includes('ua') && (await lists(S.page)).jobs.includes('ua'));
+    ok('the colleague still has Union HS on the list', (await lists(B.page)).jobs.includes('ua') && (await lists(S.page)).jobs.includes('ua') && (await lists(T.page)).jobs.includes('ua'));
     await pollNow(B.page);
     ok('its next poll takes the job off its list, into its archive', await until(async () => {
       const x = await lists(B.page); return x.jobs.join() === 'pc' && x.archived.slice().sort().join() === 'cm,ua';
@@ -354,9 +366,11 @@ async function run(browser) {
     // A page that saves the job before its poll has run: the save it sends was
     // read before the archive.
     await S.page.evaluate(() => { const p = getProj('ua'); p.status = 'Closed'; saveProject('ua'); _flushPendingProjectSaves({ keepalive: false }); });
-    const banner = () => S.page.evaluate(() => { const b = document.getElementById('save-error-banner'); return b && b.style.display !== 'none' ? b.innerText : ''; });
-    ok('a save of the job from a page open since before is refused, and says the job was archived and to reload',
-      await until(async () => /This job was archived, so it was not saved\. Reload the page/.test(await banner())), await banner());
+    const leftLine = () => S.page.evaluate(() => [...document.querySelectorAll('#job-notices .job-notice')].map(el => el.querySelector('.job-notice-msg').innerText).join(' | '));
+    ok('a save of the job from a page open since before is refused, and says the job was archived since the page read it',
+      await until(async () => /Union HS was archived since this page read it, so your change was not saved\./.test(await leftLine())), await leftLine());
+    ok('  the job filed under its archive at once', await until(async () => { const x = await lists(S.page); return !x.jobs.includes('ua') && x.archived.includes('ua'); }),
+      JSON.stringify(await lists(S.page)));
     rec = await getKey('fct_project_ua');
     ok('  the record still archived, its status as it was', rec.archived === true && rec.status === 'Complete', JSON.stringify(rec));
     // Its save wrote the job index from its own list too, Union HS among the
@@ -390,23 +404,23 @@ async function run(browser) {
     const draws = await A.page.evaluate(() => { window.renderCostTable = window.__ctDraw0; return window.__ctDraws; });
     ok('  Cost Tracking, open meanwhile, drawn again with every job\'s whole production — never from the last 90 days alone',
       draws.length > 0 && draws.every(t => t === all3.total), JSON.stringify({ draws, whole: all3.total }));
-    const lineRes = await S.page.evaluate(async () => {
-      const r = await fetch(`${API_BASE}/bid-items?id=b-ua&projectId=ua&projectKey=fct_project_ua`, { method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fctToken}` }, body: JSON.stringify({ bidItem: { id: 'b-ua', cost_code: 'Turf', sub_code: 'Install', quantity: '1' }, ts: 5 }) });
+    // On the version the page read before the archive (a line PUT names one).
+    const lineRes = await S.page.evaluate(async v => {
+      const r = await fetch(`${API_BASE}/bid-items?versions=1&id=b-ua&projectId=ua&projectKey=fct_project_ua`, { method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fctToken}` }, body: JSON.stringify({ bidItem: { id: 'b-ua', cost_code: 'Turf', sub_code: 'Install', quantity: '1' }, ts: 5, baseVersion: v }) });
       return { status: r.status, body: await r.json() };
-    });
+    }, sBoot);
     ok('  a bid line sent into the archived job is refused (409 Archived)', lineRes.status === 409 && lineRes.body.error === 'Archived', JSON.stringify(lineRes));
     ok('  its bid still as archived', (await getKey('fct_project_ua')).bidItems[0].quantity === '80000');
-    // Its Archive Job on the job, still on its list (its poll has not run):
-    // the change it holds was refused, and is refused again; the job is
-    // archived already.
-    await S.page.evaluate(() => archiveProject('ua'));
-    await dialog(S.page);
-    await clickAct(S.page, 'archive');
+    // Archive Job on the job from a third page, still on its list (its poll
+    // has not run): the job is archived already.
+    await T.page.evaluate(() => archiveProject('ua'));
+    await dialog(T.page);
+    await clickAct(T.page, 'archive');
     ok('  its Archive Job on the job, archived meanwhile: filed under the archive, the dialog closed', await until(async () => {
-      const x = await lists(S.page);
-      return !x.jobs.includes('ua') && x.archived.includes('ua') && await S.page.evaluate(() => !document.querySelector('.modal-overlay.open .job-arc-modal'));
-    }), JSON.stringify(await lists(S.page)) + ' ' + await dialogText(S.page));
+      const x = await lists(T.page);
+      return !x.jobs.includes('ua') && x.archived.includes('ua') && await T.page.evaluate(() => !document.querySelector('.modal-overlay.open .job-arc-modal'));
+    }), JSON.stringify(await lists(T.page)) + ' ' + await dialogText(T.page));
     rec = await getKey('fct_project_ua');
     ok('    the record as the office archived it', rec.archived === true && rec.status === 'Complete' && rec.archivedBy === 'Pat Office'
       && rec.client === 'Union School District', JSON.stringify(rec));
@@ -516,6 +530,7 @@ async function run(browser) {
     await A.ctx.close();
     await B.ctx.close();
     await S.ctx.close();
+    await T.ctx.close();
   }
 
   // ── Old indexes ──

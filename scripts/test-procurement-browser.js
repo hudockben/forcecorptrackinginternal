@@ -105,6 +105,9 @@ const PROJECTS = {
     ] },
   p2: { id: 'p2', 'project-name': 'Franklin Field', 'job-number': '26049', status: 'Awarded', bidItems: [] },
 };
+// A job's version as the world hands it out (a read with versions=1, a save's
+// answer), of what it holds: the job pages send their saves on it (G1b).
+const verOf = v => { const t = JSON.stringify(v === undefined ? null : v); let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'h' + (h >>> 0).toString(36) + '.' + t.length; };
 const PO_GEO = { id: 'po7', po_number: 'PO-0007', title: 'Geofabric', supplier: 'LB Water', status: 'pending',
   date_created: plusDays(-3), project_id: 'p1', cost_code: 'Stormwater', sub_code: 'Geofabric', notes: '', lines: [] };
 
@@ -629,12 +632,12 @@ async function openPage(browser, W, role, { viewport = { width: 1474, height: 90
     }
     if (p === '/api/daily-rows') return m === 'GET' ? send(200, { rows: [], hasMore: false }) : send(200, { ok: true });
     if (p === '/api/data/_batch') {
-      const values = {};
+      const values = {}, versions = {};
       for (const k of (q.keys || '').split(',')) {
-        if (k.startsWith('fct_project_') && PROJECTS[k.slice(12)]) values[k] = PROJECTS[k.slice(12)];
+        if (k.startsWith('fct_project_') && PROJECTS[k.slice(12)]) { values[k] = PROJECTS[k.slice(12)]; versions[k] = verOf(values[k]); }
         if (k === 'fct_lists') values[k] = W.lists;
       }
-      return send(200, { values });
+      return send(200, q.versions === '1' ? { values, versions } : { values });
     }
     if (p === '/api/data/fct_projects_index') return send(200, { value: Object.keys(PROJECTS) });
     if (p === '/api/data/fct_lists') {
@@ -649,8 +652,10 @@ async function openPage(browser, W, role, { viewport = { width: 1474, height: 90
     }
     if (p.startsWith('/api/data/fct_project_') && m === 'GET') {
       const pr = PROJECTS[p.slice('/api/data/fct_project_'.length)];
-      return send(200, { value: pr || null });
+      return send(200, q.versions === '1' ? { value: pr || null, version: pr ? verOf(pr) : null } : { value: pr || null });
     }
+    // A job's save: taken (not kept here), answered with the version it wrote.
+    if (p.startsWith('/api/data/fct_project_') && m === 'PUT' && q.versions === '1') return send(200, { ok: true, version: verOf(body && body.value) });
     if (p.startsWith('/api/data/')) return send(200, { value: null });
     // The Document Vault: the paperclips' lists and counts, the cost-code
     // folders, and an upload's ticket and registration.
@@ -2851,20 +2856,24 @@ async function sweep2Host(browser) {
     const seen = [];
     // The whole-job save really stores the blob, so the checklist reads back
     // what was saved; each per-line save is logged.
-    await page.route('**/api/data/fct_project_p1', async route => {
+    // Each answered with the job's version, which the page's next save goes
+    // on (G1b); a read with versions=1 asked for it.
+    await page.route(/\/api\/data\/fct_project_p1(\?|$)/, async route => {
       const req = route.request();
       if (req.method() === 'PUT') {
         PROJECTS.p1 = JSON.parse(req.postData()).value;
         seen.push('whole-job');
-        return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, version: verOf(PROJECTS.p1) }) });
       }
       seen.push('read');
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: PROJECTS.p1 }) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: PROJECTS.p1, version: verOf(PROJECTS.p1) }) });
     });
     await page.route('**/api/bid-items**', async route => {
       await sleep(150);   // a line save takes a moment to land
+      const item = (JSON.parse(route.request().postData() || '{}') || {}).bidItem;
+      if (item) PROJECTS.p1.bidItems = PROJECTS.p1.bidItems.map(b => (b.id === item.id ? { ...b, ...item } : b));
       seen.push('line ' + new URL(route.request().url()).searchParams.get('id'));
-      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, version: verOf(PROJECTS.p1) }) });
     });
     await page.evaluate(() => openBidView('p1'));
     await sleep(300);
@@ -3416,7 +3425,7 @@ async function reviewThreePO(browser) {
     if (d1.sub_code !== body.bidItem.sub_code) Object.assign(d1, { sub_code: body.bidItem.sub_code, version: d1.version + 1, updated_at: t(50) });
     W.pos.find(x => x.id === 'po20').sub_code = body.bidItem.sub_code;
     W.posAt = new Date(Date.parse(W.posAt) + 1000).toISOString();
-    return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, version: verOf(PROJECTS.p1) }) });
   });
   try {
     await page.click('.tab-btn[data-tab="procurement"]');
@@ -3633,7 +3642,7 @@ async function reviewFour(browser) {
       if (d1.sub_code !== body.bidItem.sub_code) Object.assign(d1, { sub_code: body.bidItem.sub_code, version: d1.version + 1, updated_at: t(50) });
       W.pos.find(x => x.id === 'po20').sub_code = body.bidItem.sub_code;
       W.posAt = new Date(Date.parse(W.posAt) + 1000).toISOString();
-      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, version: verOf(PROJECTS.p1) }) });
     });
     try {
       await page.click('.tab-btn[data-tab="procurement"]');

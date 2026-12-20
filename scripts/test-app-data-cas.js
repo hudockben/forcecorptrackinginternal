@@ -37,7 +37,8 @@ const orig = Module._load;
 Module._load = function (req, parent) {
   if (req === '@neondatabase/serverless') {
     return { neon: () => (strings, ...vals) => {
-      const q = strings.join(' ').replace(/\s+/g, ' ').trim();
+      // A statement may open with a comment (-- ...) saying what it is.
+      const q = strings.join(' ').replace(/--[^\n]*(\n|$)/g, ' ').replace(/\s+/g, ' ').trim();
       if (/^SELECT value, updated_at FROM app_data/.test(q)) {
         return Promise.resolve(db.exists ? [{ value: db.value, updated_at: db.updated_at }] : []);
       }

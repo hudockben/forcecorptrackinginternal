@@ -179,9 +179,22 @@ const lineAt = async (key, id) => (await lineOf(key, id)) || {};
 const raw = async key => (await q(`SELECT value::text AS v, updated_at::text AS t FROM app_data WHERE key = $1`, [CO + ':' + key]))[0];
 const mirrorCost = async id => { const r = (await q(`SELECT unit_cost FROM bid_items WHERE id = $1`, [id]))[0]; return r ? Number(r.unit_cost) : undefined; };
 
-const putLine = (user, job, item, extra) => call(H.bid, 'PUT',
-  { id: item.id, projectId: job.id, projectKey: job.key }, Object.assign({ bidItem: item, ts: Date.now() }, extra || {}), user);
-const putJob = (user, key, value, extra) => call(H.data, 'PUT', { key }, Object.assign({ value }, extra || {}), user);
+// G1b: a change to a stored job record names the version the page read it
+// at (baseVersion, without versions=1, so each answer is as it was). Each
+// save here reads it just before, as a page holds the version of its last
+// read; one that names a version of its own sends that. A key that carries
+// no version (the cost rows, the old lists) and a job with no record send none.
+const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
+const versionNow = async key => { const r = (await q(`SELECT ${JV.VERSION_SQL} AS v FROM app_data WHERE key = $1`, [CO + ':' + key]))[0]; return r ? r.v : null; };
+const withBase = async (key, body) => {
+  if (!JV.isVersionedKey(key) || 'baseVersion' in body) return body;
+  const v = await versionNow(key);
+  return v ? Object.assign({}, body, { baseVersion: v }) : body;
+};
+const putLine = async (user, job, item, extra) => call(H.bid, 'PUT',
+  { id: item.id, projectId: job.id, projectKey: job.key }, await withBase(job.key, Object.assign({ bidItem: item, ts: Date.now() }, extra || {})), user);
+const putJob = async (user, key, value, extra) => call(H.data, 'PUT', { key }, await withBase(key, Object.assign({ value }, extra || {})), user);
+const patchJob = async (user, key, fields) => call(H.data, 'PATCH', { key }, await withBase(key, { fields }), user);
 const FREE = { costFree: true };
 
 // ── /api/bid-items ───────────────────────────────────────────────────────
@@ -288,7 +301,8 @@ async function testBidLine() {
   try {
     await tx.query('BEGIN');
     await tx.query(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,unit_cost}', '6'), updated_at = NOW() WHERE key = $1`, [CO + ':' + job.key]);
-    const pending = putLine(U.T_L2, job, line('r', 5, { quantity: 50 }), FREE);
+    // The page read the job before the level 3's price: the version it names.
+    const pending = putLine(U.T_L2, job, line('r', 5, { quantity: 50 }), Object.assign({ baseVersion: await versionNow(job.key) }, FREE));
     let waiting = false;
     for (let i = 0; i < 50 && !waiting; i++) {
       await sleep(40);
@@ -297,7 +311,13 @@ async function testBidLine() {
     assert('race: the level 2 line save waits on the row a level 3 holds', waiting);
     await tx.query('COMMIT');
     r = await pending;
-    const rl = await lineAt(job.key, 'r');
+    let rl = await lineAt(job.key, 'r');
+    // On its version (G1b): the level 3's write moved it, so the level 2's
+    // is told so and writes nothing; the page re-reads and sends it again.
+    assert('race: the level 2 save, on the version it read, is answered Conflict once the level 3\'s lands: nothing of it written',
+      r.statusCode === 409 && r.body.error === 'Conflict' && rl.unit_cost === 6 && rl.quantity === 10, `${show(r)} ${JSON.stringify(rl)}`);
+    r = await putLine(U.T_L2, job, line('r', 5, { quantity: 50 }), FREE);
+    rl = await lineAt(job.key, 'r');
     assert('race: the level 2 save lands (200) with the level 3\'s price, 6, and its own quantity', r.statusCode === 200 && rl.unit_cost === 6
       && rl.quantity === 50, `${show(r)} ${JSON.stringify(rl)}`);
   } finally { try { await tx.query('ROLLBACK'); } catch { /* committed */ } await tx.end(); }
@@ -322,7 +342,8 @@ async function testBidLine() {
   assert('an archived job, from a page from before: 409 Archived', r.statusCode === 409 && r.body.error === 'Archived', show(r));
   r = await putLine(U.T_L2, job, line('d', 9), FREE);
   assert('…costFree: 409 Archived', r.statusCode === 409 && r.body.error === 'Archived', show(r));
-  r = await putLine(U.T_L2, { id: 'jmknone', key: 'fct_project_jmknone' }, line('d', 9));
+  // A version the page holds of it (a record since gone from the table).
+  r = await putLine(U.T_L2, { id: 'jmknone', key: 'fct_project_jmknone' }, line('d', 9), { baseVersion: '2026-12-01T00:00:00.000000Z' });
   assert('a job with no record: 404 as before (the page then saves the job whole)', r.statusCode === 404, show(r));
 }
 
@@ -517,7 +538,10 @@ async function testWholeJob() {
   assert('a copy from before the archive: 409 Archived, as before', r.statusCode === 409 && r.body.error === 'Archived'
     && /archived, so it was not saved/.test(r.body.detail) && (await blob(job.key)).archived === true, show(r));
   r = await putJob(U.T_L2, job.key, { id: job.id, archived: true, archivedAt: '2027-01-02T00:00:00Z', bidItems: [line('ar', 5, { quantity: 1 })] }, FREE);
-  assert('…a copy of the archive itself: saved, as before', r.statusCode === 200 && (await lineAt(job.key, 'ar')).quantity === 1, show(r));
+  // On its version (G1b), a whole save over an archived record lands only as
+  // its restore (T35): the archive is not changed from a copy of it.
+  assert('…a copy of the archive itself: 409 Archived, the archive as stored', r.statusCode === 409 && r.body.error === 'Archived'
+    && (await lineAt(job.key, 'ar')).quantity === 10 && (await blob(job.key)).archived === true, show(r));
   job = await seed('turf', { restoredAt: '2027-01-03T00:00:00Z', archivedAt: '2027-01-02T00:00:00Z', bidItems: [line('rs', 5)] });
   r = await putJob(U.T_L2, job.key, { id: job.id, bidItems: [line('rs', 5)] }, FREE);
   assert('a copy from before a restore: 409 Archived ("restored"), as before', r.statusCode === 409 && r.body.error === 'Archived'
@@ -572,6 +596,10 @@ async function testWholeJob() {
 
 // ── The compare-and-set ──────────────────────────────────────────────────
 async function testCompareAndSet() {
+  // G1b: a job's record is written on the version the save names, in one
+  // statement, so a write between the handler's read and its write meets
+  // another version: written once or told why not, never read round again.
+  const VERSIONED_READ = /^\s*SELECT value, to_char\(updated_at AT TIME ZONE 'UTC'/;
   console.log('\n/api/data job records — a level 3 price lands between the read and the write');
   let job = await seed('turf', { bidItems: [line('k1', 5)] });
   const scoped = CO + ':' + job.key;
@@ -579,18 +607,22 @@ async function testCompareAndSet() {
   sent.bidItems[0].quantity = 41;
   let fired = 0, reads = 0;
   hook = async (text, values) => {
-    if (!/SELECT value, updated_at::text AS t FROM app_data/.test(text) || values[0] !== scoped) return;
+    if (!VERSIONED_READ.test(text) || values[0] !== scoped) return;
     reads++;
     if (fired++) return;
     await q(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,unit_cost}', '6'), updated_at = NOW() WHERE key = $1`, [scoped]);
   };
   let r;
   try { r = await putJob(U.T_L2, job.key, sent, FREE); } finally { hook = null; }
-  const k1 = await lineAt(job.key, 'k1');
-  assert('the first write finds the record changed and writes nothing; read again, the save lands (200)', r.statusCode === 200 && fired >= 1 && reads >= 3, `${show(r)} reads=${reads}`);
+  let k1 = await lineAt(job.key, 'k1');
+  assert('the write finds the record changed and writes nothing: Conflict (409), the level 3\'s price standing',
+    r.statusCode === 409 && r.body.error === 'Conflict' && fired >= 1 && k1.unit_cost === 6 && k1.quantity === 10, `${show(r)} reads=${reads} ${JSON.stringify(k1)}`);
+  r = await putJob(U.T_L2, job.key, sent, FREE);
+  k1 = await lineAt(job.key, 'k1');
+  assert('…sent again on the version read now, the save lands (200)', r.statusCode === 200, show(r));
   assert('…with the level 3\'s price (6) and the level 2\'s quantity (41)', k1.unit_cost === 6 && k1.quantity === 41, JSON.stringify(k1));
 
-  console.log('\n/api/data job records — six lost rounds in a row');
+  console.log('\n/api/data job records — a write between every read');
   job = await seed('turf', { bidItems: [line('k2', 5)] });
   const scoped2 = CO + ':' + job.key;
   const before = (await raw(job.key)).v;
@@ -598,16 +630,18 @@ async function testCompareAndSet() {
   sent2.bidItems[0].quantity = 42;
   let bumps = 0;
   hook = async (text, values) => {
-    if (!/SELECT value, updated_at::text AS t FROM app_data/.test(text) || values[0] !== scoped2) return;
+    if (!VERSIONED_READ.test(text) || values[0] !== scoped2) return;
     bumps++;
     await q(`UPDATE app_data SET updated_at = clock_timestamp() WHERE key = $1`, [scoped2]);
   };
+  statements = [];
   try { r = await putJob(U.T_L2, job.key, sent2, FREE); } finally { hook = null; }
-  assert('503 Unavailable, saying the change was not saved and is to be made again', r.statusCode === 503 && r.body.error === 'Unavailable'
-    && r.body.detail === 'Others were saving this job at the same moment, so this change was not saved. Make the change again in a moment.',
+  const writes = statements.filter(t => /^\s*(UPDATE|INSERT INTO) app_data/.test(t) && !/^\s*SELECT/.test(t));
+  assert('Conflict (409), at once: the change was not saved, and the page reads the job again', r.statusCode === 409 && r.body.error === 'Conflict',
     `${show(r)} bumps=${bumps}`);
   assert('…nothing written', (await raw(job.key)).v === before);
-  assert('…after six rounds (no more)', bumps === 12, `reads=${bumps}`);
+  assert('…one write tried, no rounds (the read before it, and the one that answers the miss)', writes.length === 1 && bumps === 2,
+    `writes=${writes.length} reads=${bumps}`);
 
   console.log('\n/api/data — time (control)');
   job = await seed('turf', { bidItems: Array.from({ length: 400 }, (_, i) => line('big' + i, (i % 9) + 0.5)) });
@@ -695,11 +729,11 @@ async function testSplitAndMarkers() {
     && markersIn(await bidOf('fct_project_jmkmark1')).length === 0 && (await lineAt('fct_project_jmkmark1', 'n1')).unit_cost === 5, show(r));
   job = await seed('turf', { bidItems: [line('pm', 5)] });
   let before = await raw(job.key);
-  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pm', 8, { priced: true, pctWeight: 100 })] } }, U.T_L3);
+  r = await patchJob(U.T_L3, job.key, { bidItems: [line('pm', 8, { priced: true, pctWeight: 100 })] });
   assert('T_L3, a bid merged in with the markers (a copy read without its prices): 403 Refused, saying why, the bid as stored',
     r.statusCode === 403 && r.body.error === 'Refused' && /read without its prices/.test(r.body.detail)
     && JSON.stringify(await raw(job.key)) === JSON.stringify(before), `${show(r)} ${JSON.stringify(await bidOf(job.key))}`);
-  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pm', 8)] } }, U.T_L3);
+  r = await patchJob(U.T_L3, job.key, { bidItems: [line('pm', 8)] });
   assert('(control) T_L3, the same bid merged in without them: merged, its price stored', r.statusCode === 200 && (await lineAt(job.key, 'pm')).unit_cost === 8, show(r));
 
   console.log('\n/api/data job records — a copy read without its prices (the markers in their place), saved by level 3 or admin');
@@ -779,7 +813,7 @@ async function testSplitAndMarkers() {
     const before = await raw(key);
     const redacted = [{ id: 'oldjob', 'project-name': 'Old Job', bidItems: [line('o1', undefined, { priced: true })].map(b => { delete b.unit_cost; return b; }) }];
     for (const [what, run] of [['saved', () => putJob(U[who], key, redacted)], ['saved as null', () => putJob(U[who], key, null)],
-      ['merged into', () => call(H.data, 'PATCH', { key }, { fields: { 0: redacted[0] } }, U[who])]]) {
+      ['merged into', () => patchJob(U[who], key, { 0: redacted[0] })]]) {
       r = await run();
       assert(`${who}: ${key} ${what}: 403 Refused, saying why, the list as it was`, r.statusCode === 403 && r.body.error === 'Refused'
         && /level 3 and admin only/.test(r.body.detail) && JSON.stringify(await raw(key)) === JSON.stringify(before), show(r));
@@ -873,12 +907,12 @@ async function testPatch() {
   console.log('\n/api/data PATCH — a bid merged in only by admin and level 3');
   const job = await seed('turf', { bidItems: [line('pa', 5)] });
   const before = await raw(job.key);
-  let r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pa', 99)] } }, U.T_L2);
+  let r = await patchJob(U.T_L2, job.key, { bidItems: [line('pa', 99)] });
   assert('Turf level 2: 403, saying why', r.statusCode === 403 && typeof r.body.error === 'string', show(r));
   assert('…the job byte for byte as it was', JSON.stringify(await raw(job.key)) === JSON.stringify(before));
-  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pa', 99)] } }, U.T_L3);
+  r = await patchJob(U.T_L3, job.key, { bidItems: [line('pa', 99)] });
   assert('(control) level 3: 200, merged', r.statusCode === 200 && (await lineAt(job.key, 'pa')).unit_cost === 99, show(r));
-  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { invoices: [{ id: 'i1', amount: '345.67' }] } }, U.T_L1);
+  r = await patchJob(U.T_L1, job.key, { invoices: [{ id: 'i1', amount: '345.67' }] });
   assert('(control) an invoices merge from level 1, as before (200)', r.statusCode === 200, show(r));
 
   console.log('\n/api/data PATCH — the contract by year merged in only by admin and level 3');
@@ -886,11 +920,11 @@ async function testPatch() {
   await q(`UPDATE app_data SET value = jsonb_set(value, '{contract-years}', $2::jsonb) WHERE key = $1`, [CO + ':' + job.key, JSON.stringify(yrs(50))]);
   for (const who of ['T_L1', 'T_L2', 'T_SALES']) {
     const was = await raw(job.key);
-    r = await call(H.data, 'PATCH', { key: job.key }, { fields: { 'contract-years': yrs(0) } }, U[who]);
+    r = await patchJob(U[who], job.key, { 'contract-years': yrs(0) });
     assert(`${who}: 403, saying why, the job byte for byte as it was`, r.statusCode === 403 && typeof r.body.error === 'string'
       && JSON.stringify(await raw(job.key)) === JSON.stringify(was), show(r));
   }
-  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { 'contract-years': yrs(60) } }, U.T_L3);
+  r = await patchJob(U.T_L3, job.key, { 'contract-years': yrs(60) });
   assert('(control) level 3: 200, merged', r.statusCode === 200 && (await blob(job.key))['contract-years'].years[0].bid === '60', show(r));
 }
 
@@ -949,17 +983,20 @@ async function testMathis() {
   invoke.HANDLERS['data'] = () => H.data;
   try {
     const job = await seed('turf', { bidItems: [line('mt', 5)] });
+    let v = await versionNow(job.key);
     let r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
-      body: { bidItem: line('mt', 432.17), ts: Date.now() }, authorization: 'Bearer ' + U.T_L2.token }));
+      body: { bidItem: line('mt', 432.17), ts: Date.now(), baseVersion: v }, authorization: 'Bearer ' + U.T_L2.token }));
     assert('a level 2\'s bid line with a new price, run as Mathis runs a handler: 409, with the sentence to show', r.status === 409
       && r.body.error === 'Reload' && /only level 3 and admin/.test(r.body.detail) && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
     const cur = await blob(job.key);
     cur.bidItems[0].unit_cost = 432.17;
-    r = await quiet(() => invoke.invoke('data', { method: 'PUT', query: { key: job.key }, body: { value: cur }, authorization: 'Bearer ' + U.T_L2.token }));
+    v = await versionNow(job.key);
+    r = await quiet(() => invoke.invoke('data', { method: 'PUT', query: { key: job.key }, body: { value: cur, baseVersion: v }, authorization: 'Bearer ' + U.T_L2.token }));
     assert('…a level 2\'s job save with a new price: 409, nothing changed', r.status === 409 && r.body.error === 'Reload'
       && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
+    v = await versionNow(job.key);
     r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
-      body: { bidItem: line('mt', 432.17), ts: Date.now() }, authorization: 'Bearer ' + U.T_L3.token }));
+      body: { bidItem: line('mt', 432.17), ts: Date.now(), baseVersion: v }, authorization: 'Bearer ' + U.T_L3.token }));
     assert('…a level 3\'s: 200, as before', r.status === 200 && (await lineAt(job.key, 'mt')).unit_cost === 432.17, JSON.stringify(r));
   } finally {
     delete invoke.HANDLERS['bid-items'];

@@ -305,7 +305,9 @@ function checkSwitch(page, src) {
       && d.getElementById('analytics-tab-btn').classList.contains('active'));
 
   const header = d.getElementById('header-actions').innerHTML;
-  assert('header for customrpt keeps Sign Out', /onclick="logout\(\)"/.test(header));
+  // A page with the job saves (G1b) signs out through _jobSignOut, which asks
+  // first when a job's change is not saved yet.
+  assert('header for customrpt keeps Sign Out', (/\/\* ══ JOB SAVES: begin/.test(src) ? /onclick="_jobSignOut\(\)">Sign Out</ : /onclick="logout\(\)"/).test(header));
   assert('…and carries none of another tab\'s buttons',
     !/exportCostCSV|pv-toggle|exportEquipCSV|exportLaborCSV|exportSubCodePDF/.test(header), header.slice(0, 120));
 
@@ -1157,7 +1159,11 @@ function planDom(page, src, role) {
   w.__user = userFor(page.division, role);
   w.__puts = [];
   w.__timers = [];
-  w.fetch = async (url, init) => { w.__puts.push({ url: String(url), method: init.method, body: JSON.parse(init.body) }); return { ok: true, status: 200 }; };
+  // Each save answers the version it wrote: a page with the job saves (G1b)
+  // sends its next line on it.
+  w.fetch = async (url, init) => { w.__puts.push({ url: String(url), method: init.method, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ version: 'v' + w.__puts.length }) }; };
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
   w.eval([
     `const DIVISION = ${JSON.stringify(pageConst(src, 'DIVISION'))};`,
     `const API_BASE = ${JSON.stringify(pageConst(src, 'API_BASE'))};`,
@@ -1181,24 +1187,32 @@ function planDom(page, src, role) {
     'var setTimeout = fn => { window.__timers.push(fn); return window.__timers.length; }; var clearTimeout = () => {};',
     requireFn(src, 'fmt', page.file), requireFn(src, 'qfmt', page.file),
     requireFn(src, 'updateBidItem', page.file), requireFn(src, 'patchBidItem', page.file), requireFn(src, '_doBidItemPut', page.file),
-    // tracker.html keeps the bid saves that are out (for Procurement's read).
-    'var _bidSavesOut = {};', fnSource(src, '_bidSaveOut') || '',
+    // tracker.html keeps the bid saves that are out (for Procurement's read);
+    // with the job saves (G1b), its block does, and saves each job through
+    // its queue: the page's hooks stubbed (nothing is filed or drawn here).
+    ...(jobSaves ? ['var setInterval = () => 0;', 'function _jobFileAs() {}', 'function _jobRedraw() {}', 'function _bidTakeMarks() {}',
+      'var _loggingOut = false;', fnSource(src, '_keepaliveTake') || '', liftLine(src, 'const _JOB_KEY', page.file),
+      sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', page.file + "'s job saves block")]
+      : ['var _bidSavesOut = {};', fnSource(src, '_bidSaveOut') || '']),
     // Paving and Kiewit count the job saves out to the server (the jobs poll waits for them).
     'var _projSavesOut = 0;', fnSource(src, '_projSaveOut') || '',
     sliceThrough(src, '/* The "Plan / Day" box on a bid row', "document.addEventListener('change', _bidPlanRateOnChange);", 'the Plan / Day helpers'),
   ].join('\n'));
-  const flush = () => { const due = w.__timers.splice(0); due.forEach(fn => fn()); };
+  // The timers due run; then each save's answer comes back (a job's next
+  // request goes on the answer to the one before: G1b).
+  const flush = async () => { const due = w.__timers.splice(0); due.forEach(fn => fn()); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
   return { w, doc: w.document, flush };
 }
 
-function checkPlanCell(page, src) {
+async function checkPlanCell(page, src) {
   // ── an editor ──
   const ed = planDom(page, src, 'admin');
   const { w, doc } = ed;
   w.eval(`projectsList = [{ id: 'P1', bidItems: [
     { id: 'b1', cost_code: '100', sub_code: '<i>Turf</i> "Install"', quantity: 100, unit_cost: 2, planned_rate: 250 },
     { id: 'b"2', cost_code: '100', sub_code: 'Base', quantity: 50, unit_cost: 1 },
-    { id: 'b3', cost_code: '100', sub_code: 'Zero', quantity: 50, unit_cost: 1, planned_rate: 0 } ] }];`);
+    { id: 'b3', cost_code: '100', sub_code: 'Zero', quantity: 50, unit_cost: 1, planned_rate: 0 } ] }];
+    if (typeof _jobSetBase === 'function') _jobSetBase('P1', 'v0', projectsList[0]);`);
   doc.getElementById('tb').innerHTML = '<tr>' + w.eval("projectsList[0].bidItems.map(b => _bidPlanRateCellHTML('P1', b)).join('')") + '</tr>';
   const inputs = [...doc.querySelectorAll('#tb input')];
   assert('editor: a number box per row, one cell each', inputs.length === 3 && doc.querySelectorAll('#tb td').length === 3);
@@ -1216,20 +1230,20 @@ function checkPlanCell(page, src) {
   const item = id => w.eval(`projectsList[0].bidItems.find(b => b.id === ${JSON.stringify(id)})`);
   change(i1, '312.5');
   assert('typing a rate saves it on the item as a number', item('b1').planned_rate === 312.5);
-  ed.flush();
+  await ed.flush();
   const put = w.__puts[w.__puts.length - 1];
   assert('…through the per-item PUT (updateBidItem → patchBidItem), the whole item with planned_rate',
-    !!put && put.method === 'PUT' && /\/api\/bid-items\?id=b1&projectId=P1&projectKey=/.test(put.url)
+    !!put && put.method === 'PUT' && (/\/\* ══ JOB SAVES: begin/.test(src) ? /\/api\/bid-items\?versions=1&id=b1&projectId=P1&projectKey=/ : /\/api\/bid-items\?id=b1&projectId=P1&projectKey=/).test(put.url)
       && put.body.bidItem.planned_rate === 312.5 && put.body.bidItem.sub_code === '<i>Turf</i> "Install"', put && put.url);
   change(i1, '');
-  ed.flush();
+  await ed.flush();
   assert('clearing it saves null', item('b1').planned_rate === null && w.__puts[w.__puts.length - 1].body.bidItem.planned_rate === null);
   const n = w.__puts.length;
   change(i1, '');
-  ed.flush();
+  await ed.flush();
   assert('…and clearing a blank one again sends nothing', w.__puts.length === n);
   change(i2, '-5');
-  ed.flush();
+  await ed.flush();
   assert('a negative is put back, not saved', i2.value === '' && !('planned_rate' in item('b"2')) && w.__puts.length === n);
   Object.defineProperty(i3, 'validity', { value: { badInput: true }, configurable: true });
   change(i3, '');
@@ -1237,10 +1251,10 @@ function checkPlanCell(page, src) {
     i3.value === '0' && item('b3').planned_rate === 0);
   delete i3.validity;
   change(i3, '0');
-  ed.flush();
+  await ed.flush();
   assert('re-entering the same rate sends nothing', w.__puts.length === n);
   change(i2, '1200');
-  ed.flush();
+  await ed.flush();
   assert('a rate on a line that had none saves too', item('b"2').planned_rate === 1200
     && w.__puts[w.__puts.length - 1].body.bidItem.planned_rate === 1200);
   w.eval(`window.__vals = ['12', '12.5', '.5', '7.', '1e3', ' 1,200 ', '', '  ', null, undefined, 0, 3, -1, '-2', 'x', '1.2.3', NaN, Infinity, 'e5', '.']
@@ -1258,7 +1272,7 @@ function checkPlanCell(page, src) {
   const forged = ro.doc.querySelector('#tb input');
   forged.value = '9';
   forged.dispatchEvent(new ro.w.Event('change', { bubbles: true }));
-  ro.flush();
+  await ro.flush();
   assert('…and a box put there by hand saves nothing and is put back',
     ro.w.eval('projectsList[0].bidItems[0].planned_rate') === 1234.5 && ro.w.__puts.length === 0 && forged.value === '1234.5');
 }
@@ -1696,7 +1710,7 @@ async function checkAutoReportsCustomRows() {
     await attemptAsync('scheduled builder checks ran', () => checkScheduledBuilder(page, src));
     console.log('  — v2: the bid table\'s Plan / Day box');
     attempt('Plan / Day markup checks ran', () => checkPlanMarkup(page, src));
-    attempt('Plan / Day cell checks ran', () => checkPlanCell(page, src));
+    await attemptAsync('Plan / Day cell checks ran', () => checkPlanCell(page, src));
   }
 
   console.log('\ndivisions.html');

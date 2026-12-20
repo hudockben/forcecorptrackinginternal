@@ -378,8 +378,9 @@ function pollHarness(file, state) {
     let _lastIndexSig = null, _lastProjIndexTs = 1000, activeTab = 'info';
     const log = [];
     const projectsList = [{ id: 'a' }];
+    // A job's save out: an entry in _bidSavesOut, on every page (each runs
+    // the job saves' block).
     const _saveProjTimers = state.timers, _biSavePending = state.lines, _bidSavesOut = state.out;
-    let _projSavesOut = 0;
     const apiGet = async () => ({ ids: ['a'], _ts: state.ts });
     const _isEditing = () => false;
     const loadProjects = async () => { log.push('read the jobs'); _lastProjIndexTs = state.ts; return true; };
@@ -393,7 +394,6 @@ function pollHarness(file, state) {
     ${extractFunction(src, '_pollProjects')}
     return {
       tick: async () => { log.length = 0; await _pollProjects(); return log.join(', '); },
-      out: n => { _projSavesOut = n; },
     };`)(state);
 }
 for (const file of FILES) {
@@ -405,8 +405,7 @@ for (const file of FILES) {
     const CASES = [
       ['a job\'s save waiting out its debounce', st => { st.timers.a = 1; }, st => { delete st.timers.a; }],
       ['a bid line\'s save waiting out its debounce', st => { st.lines.b1 = 'a'; }, st => { delete st.lines.b1; }],
-      ['a job\'s save out to the server', (st, h) => { if (file === 'tracker.html') st.out.a = new Set([1]); else h.out(1); },
-                                          (st, h) => { delete st.out.a; h.out(0); }],
+      ['a job\'s save out to the server', st => { st.out.a = new Set([1]); }, st => { delete st.out.a; }],
     ];
     for (const [what, wait, land] of CASES) {
       const st = { timers: {}, lines: {}, out: {}, ts: 2000 };

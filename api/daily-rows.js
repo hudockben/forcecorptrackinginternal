@@ -20,6 +20,7 @@ const { dailyRowWithoutMoney, dailyRowShown, dailyNoPrice, payrollHaulShown, noS
 // An Inventory entry lets go of a Daily Tracking row deleted here
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows } = require('./lib/inventory-links');
+const { unlinkTruckingRows } = require('./lib/row-links');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -1118,13 +1119,17 @@ module.exports = async (req, res) => {
       // Every row deleted here, by any branch below: an Inventory entry
       // linked to it lets go of it (api/lib/inventory-links.js), as the job
       // pages did on their own copy of the inventory, which below level 3
-      // they no longer read. After the delete, and never in its way: a
-      // failure is logged.
+      // they no longer read. So does a Trucking entry (api/lib/row-links.js):
+      // a save of the entries from a page that is out of date keeps a link
+      // to a row still here, and that page's delete of the row comes after
+      // it. After the delete, and never in its way: a failure is logged.
       const letGoOfRows = async gone => {
         const ids = (Array.isArray(gone) ? gone : []).map(r => r && r.row_id).filter(v => v !== undefined && v !== null);
         if (!ids.length) return;
         try { await unlinkInventoryRows(sql, companyCode, division, ids); }
         catch (err) { console.error('[inventory-links] daily-rows DELETE', division, err.message); }
+        try { await unlinkTruckingRows(sql, companyCode, division, ids); }
+        catch (err) { console.error('[row-links] daily-rows DELETE', division, err.message); }
       };
 
       // One row at a time is all a job page that is out of date deletes
