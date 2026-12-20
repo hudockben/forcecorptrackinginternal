@@ -711,7 +711,7 @@ async function main(chromium) {
     // floating panel of a page that lists what it reads again), m20 (the
     // panel fits a change card; a file's own tab is noopener): the pin
     // follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m20" defer></script>');
+    const widget = html.indexOf('<script src="mathis.js?v=m21" defer></script>');
     ok('the map is loaded by its own versioned URL (n9), async, never ahead of the deferred widget (m20)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',

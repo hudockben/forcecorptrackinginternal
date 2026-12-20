@@ -37,6 +37,10 @@ const library = require('./mathis-library');
 // One file of a job's Documents tab, read through the Download button's own
 // gate (./vault-gate.js). See registerVault below.
 const vault   = require('./mathis-vault');
+// The folder and file trees, browsed and searched by name (browse_files,
+// find_files): the library's by its own read rule, the job Documents tabs'
+// as GET /api/documents lists them. See ./mathis-browse.js.
+const browse  = require('./mathis-browse');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -106,12 +110,20 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * nothing, and an older widget gets exactly what it had. */
 // 'multi' (G6): the console draws a change card of several records and its
 // Retry undo; an older one is offered one record per card.
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi'];
+// 'browse' (m21): a list of folders and files under the reply, each with its
+// path, a file opening as it does from a library source or a documents
+// table. Only a widget that claims it is offered browse_files and find_files
+// (./mathis-browse.js), and only its search_library results carry `names`,
+// the documents found by their title or file name alone: an older widget
+// has no renderer for either, so it gets exactly what it had.
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
   // drawn by the same renderer as a library document's.
   [vault.TOOL_NAME]: 'library',
+  // A folder's listing, or folders and files found by name: a 'browse' digest.
+  [browse.BROWSE_TOOL]: 'browse', [browse.FIND_TOOL]: 'browse',
   // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
   ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
@@ -119,7 +131,10 @@ const RENDER_FOR_TOOL = {
   // 'files' can show its file rows, "Not included" and the audience tick box.
   ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),
 };
-const MAX_RENDERS = 8;
+// How many claims a request's renders list is read for. The console now sends
+// eight (m21 added 'browse'); the room above that keeps a claim added later
+// from pushing the last one off the end. Unknown names are dropped anyway.
+const MAX_RENDERS = 12;
 
 /* What a read is FOR: answering, or only finding something out.
  *
@@ -140,7 +155,7 @@ const MAX_RENDERS = 8;
  * The default is 'answer' so that a model that never says either keeps every
  * table it had. A claim about the screen, never a permission: what a read may
  * reach is the same either way. */
-const SHOW_TOOLS = ['query_data', 'get_division_figures', 'get_job_history'];
+const SHOW_TOOLS = ['query_data', 'get_division_figures', 'get_job_history', browse.BROWSE_TOOL, browse.FIND_TOOL];
 const SHOW_VALUES = ['answer', 'check'];
 /* withFile: query_data for a widget that claims 'preview' also takes "file":
  * the user asked to see these files themselves. showFor treats it as
@@ -175,6 +190,9 @@ function zeroMatchJobs(digest) {
  */
 function showFor(name, input, digest) {
   if (zeroMatchJobs(digest)) return 'check';
+  // A job named for browse_files or find_files that matched several jobs, or
+  // none: the names to ask which, never an answer.
+  if (browse.asksWhich(digest)) return 'check';
   if (!SHOW_TOOLS.includes(name)) return 'answer';
   const v = input && typeof input === 'object' ? input.show : null;
   return typeof v === 'string' && v.trim().toLowerCase() === 'check' ? 'check' : 'answer';
@@ -441,7 +459,7 @@ function readLibraryTool(previews) {
 
 /** The 'library' digest of a search: what the widget lists as sources, and (with limits) what the model reads. */
 function searchDigest(r) {
-  return {
+  const out = {
     kind: 'library',
     mode: 'search',
     notice: library.NOTICE,
@@ -465,6 +483,30 @@ function searchDigest(r) {
     covers: ['passages from the library documents this user may read that match the search, with each document\'s title and page'],
     limits: LIBRARY_LIMITS,
   };
+  // Documents found by their title or file name alone (a widget that lists
+  // them asked for them: RENDER_CAPS 'browse'). Absent otherwise, so an older
+  // widget's digest is what it always was.
+  if (Array.isArray(r.names)) {
+    out.names = r.names.map(x => {
+      const o = {
+        documentId: Number(x.id),
+        title: ctx.safeText(x.title, 200),
+        filename: ctx.safeText(x.filename, 200),
+        kind: x.kind || null,
+        sizeBytes: Number(x.sizeBytes) || 0,
+        pages: x.pages == null ? null : Number(x.pages),
+        status: x.status || null,
+        ocr: Boolean(x.ocr),
+        downloadable: Boolean(x.downloadable),
+        path: Array.isArray(x.path) ? ['Library'].concat(x.path.map(n => ctx.safeText(n, 200))) : null,
+        uploadedBy: x.mine ? 'you' : (x.ownerName ? ctx.safeText(x.ownerName, 80) : null),
+        uploadedAt: x.createdAt || null,
+      };
+      return o;
+    });
+    out.covers = out.covers.concat(['library documents this user may read whose title or file name matches the search, listed apart from the passages']);
+  }
+  return out;
 }
 
 /** The 'library' digest of a read. `text` is for the model only; the browser gets the sources line. */
@@ -522,6 +564,23 @@ function libraryForModel(digest, code) {
     if (!facts.results.length) facts.found = 'Nothing this user may read matched those words.';
     body = (d.results || []).map((x, i) =>
       `[${i + 1}] "${x.title}" — ${x.page == null ? 'no page marked' : `${x.pageLabel} ${x.page}`} (document ${x.documentId}, chunk ${x.chunkNo}${x.ocr ? ', text read from a scan' : ''})\n${x.snippet}`).join('\n\n');
+    // Found by name, no passage: numbered on from the passages, their
+    // titles, file names and folders inside the same fence.
+    if (Array.isArray(d.names)) {
+      const at = (d.results || []).length;
+      facts.names = d.names.map((x, i) => ({
+        ref: at + i + 1, documentId: x.documentId, found: 'by its title or file name, no passage', kind: x.kind,
+        status: x.status, pages: x.pages, sizeBytes: x.sizeBytes, uploadedAt: x.uploadedAt, downloadable: x.downloadable,
+        read_with: `read_library_document {"id": ${x.documentId}}`,
+      }));
+      if (d.names.length) {
+        facts.found = facts.results.length
+          ? 'Passages matched, and the documents in names were found by their title or file name.'
+          : 'No passage matched; the documents in names were found by their title or file name alone.';
+        body += (body ? '\n\n' : '') + 'Found by title or file name:\n' + d.names.map((x, i) =>
+          `[${at + i + 1}] "${x.title}"${x.filename && x.filename !== x.title ? ` (file ${x.filename})` : ''} — ${x.path ? x.path.join(' › ') : 'in a folder'}${x.uploadedBy ? ` — uploaded by ${x.uploadedBy}` : ''}`).join('\n');
+      }
+    }
   } else {
     const doc = d.document || {};
     // A job file (read_job_document, ./mathis-vault.js) carries the same keys,
@@ -555,6 +614,107 @@ function libraryForModel(digest, code) {
         : `(This ${jobFile ? 'file' : 'document'} has no text.)`));
   }
   const blocks = [{ type: 'text', text: JSON.stringify(facts) }];
+  if (body) blocks.push({ type: 'text', text: outsideBlock(code, body) });
+  return blocks;
+}
+
+/**
+ * A 'browse' digest (browse_files, find_files; ./mathis-browse.js) as the
+ * model is handed it: the facts as JSON — ids, kinds, sizes, pages, dates,
+ * which tool reads each file, counts — and never a word a person typed; then
+ * every folder, file and job name, every path and who uploaded each file
+ * inside one fenced OUTSIDE MATERIAL block, numbered to match.
+ */
+function browseForModel(digest, code) {
+  const d = digest || {};
+  const refs = [];
+  const lines = [];
+  const add = (fact, line) => {
+    const ref = refs.length + 1;
+    refs.push(Object.assign({ ref }, fact));
+    lines.push(`[${ref}] ${line}`);
+  };
+  const where = p => (Array.isArray(p) && p.length ? p.join(' › ') : 'a folder whose path could not be read');
+  // Ids are the server's own (uuids, numbers), but a job's id is the page's:
+  // only an id of the link shape is ever put among the facts.
+  const LINK = /^[A-Za-z0-9_.:-]{1,128}$/;
+  const idOk = v => v != null && LINK.test(String(v));
+  for (const p of Array.isArray(d.places) ? d.places : []) {
+    const f = { type: p.type, tree: 'job_documents', division: p.division };
+    if (p.type === 'job' && idOk(p.id)) {
+      f.job_id = String(p.id);
+      f.browse_with = `browse_files {"where": "job_documents", "job_id": "${p.id}"}`;
+    } else if (p.type === 'general') {
+      f.browse_with = `browse_files {"where": "job_documents", "division": "${p.division}", "general": true}`;
+    } else if (p.type === 'division') {
+      f.browse_with = `browse_files {"where": "job_documents", "division": "${p.division}"}`;
+    }
+    add(f, `${p.type === 'division' ? 'division' : p.type === 'general' ? 'place' : 'job'} "${p.name}"${p.type !== 'division' && p.divisionName ? ` (${p.divisionName})` : ''}`);
+  }
+  for (const x of Array.isArray(d.folders) ? d.folders : []) {
+    if (!idOk(x.id)) continue;
+    const f = { type: 'folder', tree: x.tree, id: String(x.id) };
+    if (x.tree === 'job_documents') {
+      f.division = x.division;
+      if (x.job && idOk(x.job.id)) f.job_id = String(x.job.id);
+      if (x.general) f.general = true;
+      if (x.archived) f.archived = true;
+    }
+    f.browse_with = `browse_files {"where": "${x.tree}", "folder_id": "${x.id}"}`;
+    add(f, `folder "${x.name}" — in ${where(x.path)}`);
+  }
+  for (const x of Array.isArray(d.files) ? d.files : []) {
+    if (!idOk(x.id)) continue;
+    const f = { type: 'file', tree: x.tree, id: x.tree === 'library' ? Number(x.id) : String(x.id), kind: x.kind || null,
+      sizeBytes: x.sizeBytes, pages: x.pages == null ? null : x.pages, uploadedAt: x.uploadedAt || null };
+    if (x.tree === 'library') {
+      f.status = x.status || null;
+      f.downloadable = Boolean(x.downloadable);
+      if (x.ocr) f.ocr = true;
+      f.read_with = `read_library_document {"id": ${Number(x.id)}}`;
+    } else {
+      f.division = x.division;
+      if (x.job && idOk(x.job.id)) f.job_id = String(x.job.id);
+      if (x.general) f.general = true;
+      f.read_with = `read_job_document {"division": "${x.division}", "document_id": "${x.id}"}`;
+    }
+    const named = x.filename && x.filename !== x.title ? ` (file ${x.filename})` : '';
+    add(f, `file "${x.title || x.filename}"${named} — in ${where(x.path)}${x.uploadedBy ? ` — uploaded by ${x.uploadedBy}` : ''}`);
+  }
+  const head = [];
+  if (d.at) head.push(`Where: ${Array.isArray(d.at.path) && d.at.path.length ? d.at.path.join(' › ') : 'a place whose path could not be read'}`);
+  if (d.mode === 'find') head.push(`Names like: "${d.query}"`);
+  if (d.resolve) head.push(`The job asked for: "${d.asked}"`);
+  if (Array.isArray(d.unreadable) && d.unreadable.length) head.push(`Job lists that could not be read just now: ${d.unreadable.join(', ')}`);
+  const counts = {
+    places: (d.places || []).length, folders: (d.folders || []).length, files: (d.files || []).length,
+  };
+  const facts = {
+    kind: 'browse', mode: d.mode, where: d.where, notice: d.notice,
+    outsideMaterial: 'Names, paths and who uploaded each file are in the OUTSIDE MATERIAL block after this, numbered to match.',
+    shown: counts,
+    truncated: d.truncated,
+    refs,
+    covers: d.covers, limits: d.limits,
+  };
+  if (d.at) {
+    facts.at = { tree: d.at.tree };
+    if (d.at.division) facts.at.division = d.at.division;
+    if (d.at.job && idOk(d.at.job.id)) facts.at.job_id = String(d.at.job.id);
+    if (d.at.general) facts.at.general = true;
+    if (d.at.folder && idOk(d.at.folder.id)) facts.at.folder_id = String(d.at.folder.id);
+  }
+  if (d.resolve === 'ambiguous') facts.found = 'Several jobs this user may open match the job asked for. Ask the user which one they mean, naming these; nothing was listed.';
+  else if (d.resolve === 'none') facts.found = counts.places
+    ? 'No job this user may open matches the job asked for; these come closest. Ask the user which one they mean; nothing was listed.'
+    : 'No job this user may open matches the job asked for. Say so; nothing was listed.';
+  else if (!counts.places && !counts.folders && !counts.files) {
+    facts.found = d.mode === 'find'
+      ? 'Nothing this user may open is named like that.'
+      : 'Nothing this user may open is in this place.';
+  }
+  const blocks = [{ type: 'text', text: JSON.stringify(facts) }];
+  const body = head.concat(lines).join('\n');
   if (body) blocks.push({ type: 'text', text: outsideBlock(code, body) });
   return blocks;
 }
@@ -887,6 +1047,16 @@ function toolsFor(scope, division, authz, opts) {
     tools.push(vault.definition(vd));
   }
 
+  // The folder and file trees, browsed and found by name: to a widget that
+  // lists them ('browse') and a login with somewhere to look — a library, or
+  // a division whose Documents tabs it may open (the same divisions as
+  // read_job_document). What a call may reach is decided again on every
+  // call; offering the tools grants nothing.
+  if (!needsUnclaimedRender(browse.BROWSE_TOOL, renders)) {
+    const wheres = browse.wheresFor(offersLibrary(authz) ? authz : null, vd);
+    if (wheres.length) tools.push(...browse.definitions({ wheres, divisions: vd, show: showProperty() }));
+  }
+
   const topics = help.topicsFor(division);
   if (topics.length) {
     tools.push({
@@ -926,6 +1096,9 @@ function stepLabel(name, input) {
   // Never the file's name or its division: the step is on screen before the
   // gate has said whether this login may open it.
   if (name === vault.TOOL_NAME) return vault.STEP_LABEL;
+  // Never a folder's or a file's name: the step is on screen before anything was read.
+  if (name === browse.BROWSE_TOOL) return 'Opening a folder';
+  if (name === browse.FIND_TOOL) return 'Finding files by name';
   if (name === 'query_data') {
     const ds = data.registry.get(String((input && input.dataset) || ''));
     return ds ? `Querying ${ds.label.toLowerCase()}` : 'Querying company records';
@@ -959,7 +1132,7 @@ function stepLabelFor(scope, authz, name, input) {
     if (known) held.dataset = key;
   } else if (name === 'get_my_records') {
     if (typeof i.area === 'string' && personalAreas(scope || []).includes(i.area)) held.area = i.area;
-  } else if (name === vault.TOOL_NAME) {
+  } else if (name === vault.TOOL_NAME || name === browse.BROWSE_TOOL || name === browse.FIND_TOOL) {
     // Its label names nothing the model sent.
   } else if (typeof i.division === 'string' && reachableDivisions(scope || []).includes(i.division)) {
     held.division = i.division;
@@ -1113,6 +1286,16 @@ async function runTool(c, name, input) {
     // c.deadlineAt, when the loop sets it, bounds the read.
     return await vault.run(c, input);
   }
+  if (name === browse.BROWSE_TOOL || name === browse.FIND_TOOL) {
+    // Where this login may look is worked out here, from this turn's roles
+    // (c.authz): its library, and the divisions whose Documents tabs it may
+    // open — the same divisions read_job_document is offered. Nothing the
+    // model sent widens either.
+    return await browse.run(c, name, input, {
+      library: offersLibrary(c.authz),
+      held: vaultDivisions(ctx.divisionScope(c.authz), c.authz),
+    });
+  }
   if (name === 'search_library' || name === 'read_library_document') {
     // The library re-derives this login's levels from c.authz (re-read this
     // turn) and filters by them in the same statement that reads; a document
@@ -1123,7 +1306,9 @@ async function runTool(c, name, input) {
       const q = typeof i.query === 'string' ? i.query : '';
       if (!q.trim()) return { error: 'search_library needs a query: the words to look for.' };
       const n = Number(i.limit);
-      const r = await library.searchLibrary(c, c.authz, q, { limit: Number.isFinite(n) ? n : undefined });
+      // `names` (documents found by their title or file name alone) only for
+      // a widget that lists them (c.browses, RENDER_CAPS 'browse').
+      const r = await library.searchLibrary(c, c.authz, q, { limit: Number.isFinite(n) ? n : undefined, names: c.browses === true });
       if (r.available === false) return { error: 'The document library is not available to this user.' };
       return { digest: searchDigest(r) };
     }
@@ -1273,6 +1458,7 @@ module.exports = {
   outsideCode,
   outsideBlock,
   libraryForModel,
+  browseForModel,
   attachmentIdsFrom,
   loadAttachments,
   attachmentContent,
