@@ -8,7 +8,7 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
-const { minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
+const { minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -520,7 +520,9 @@ module.exports = async (req, res) => {
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore
-    // it keep the previous last-writer-wins behaviour.
+    // it keep the previous last-writer-wins behaviour. Not for a key that
+    // carries a version (a job's record, its schedule, the bonus settings):
+    // a save of one names the version below, and is refused `baseUpdatedAt`.
     // Asked with versions=1, a versioned key's record also carries its
     // version and its age, read in the same statement, and a job's the
     // machines renamed in its division (api/lib/job-version.js, renamesFor
@@ -605,9 +607,16 @@ module.exports = async (req, res) => {
     // A job is saved only by a page of the current build (api/lib/page-rev.js).
     // A tab left open runs the page it loaded, and one from before a fix went
     // on saving its own copy of every job over the stored ones: all of a
-    // job's record refused here — a save, a delete, an archive.
-    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
-      return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
+    // job's record refused here — a save, a delete, an archive. So are its
+    // construction schedule and the division's bonus settings, which carry a
+    // version as a job's record does (api/lib/job-version.js) and which no
+    // page before build 5 can send. A schedule's refusal is a 401, which
+    // every old build answers by signing out (refuseOldSchedule); a bonus
+    // key reaches here only at level 3 (LEVEL3_ONLY above), where the old
+    // pages show the reload line.
+    if (JV.isVersionedKey(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
+      const what = `${value === null ? 'a delete' : 'a save'} of ${key}`;
+      return JV.isScheduleKey(key) ? refuseOldSchedule(res, req, payload, what) : refuseOldPage(res, req, payload, what);
     }
     // A job is deleted (its record made null) only by whom the job pages let
     // delete one: admin and level 3 in its division (perm.canDeleteProject;
@@ -628,6 +637,7 @@ module.exports = async (req, res) => {
       // A stamp is a time in milliseconds: one the column cannot hold is none.
       if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
         await sql`
+          -- Not a versioned key: the job index, which every daily entry saves.
           UPDATE app_data
           SET value = jsonb_set(value, '{_ts}', to_jsonb(${Math.trunc(ts)}::bigint)), updated_at = NOW()
           WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
@@ -661,15 +671,18 @@ module.exports = async (req, res) => {
     // other key, and for a company that has renamed nothing.
     value = await renameForSave(sql, payload.companyCode, key, value);
 
-    // The version the save was read at (api/lib/job-version.js), where it
-    // sends one for a key that carries one: written only over the record at
-    // that version, in the write's own statement, and none of the
-    // `baseUpdatedAt` check below. A save that sends none runs as before.
-    // The version written goes in the answer where the request asks with
+    // The version the save was read at (api/lib/job-version.js), for a key
+    // that carries one: written only over the record at that version, in the
+    // write's own statement, and none of the `baseUpdatedAt` check below
+    // (which such a key may not send: 400). A save of one that names no
+    // version only makes the record, where there is none yet: over one, it
+    // is told what the record now is, as a save on an old version is. The
+    // version written goes in the answer where the request asks with
     // versions=1.
+    const versionedKey = JV.isVersionedKey(key);
     const { base: baseVersion, error: baseError } = JV.readBase(req.body, key);
     if (baseError) return res.status(400).json({ error: baseError });
-    const answerVersion = baseVersion !== null && JV.wantsVersions(req);
+    const answerVersion = versionedKey && JV.wantsVersions(req);
     let writtenVersion = null;
 
     // Dust Control Other Billing audit: capture previous blob so we can
@@ -714,7 +727,8 @@ module.exports = async (req, res) => {
     // entries. A caller that passes the `updated_at` it read gets a 409 instead
     // of overwriting a newer value, and can re-read and retry. Omitting the
     // field keeps the old last-writer-wins behaviour, so no existing caller
-    // changes behaviour.
+    // changes behaviour. Never for a key that carries a version: readBase
+    // above refuses it there (400), and its version is checked in the write.
     // A base that matched proves the page read the value as it stands, which
     // the wipe check below takes as leave to drop entries.
     let _baseMatched = false;
@@ -741,22 +755,23 @@ module.exports = async (req, res) => {
       _baseAt = base;
     }
 
-    // A job's construction schedule saved on a version: the version first,
-    // then the wipe check below, against the schedule as it stands at that
-    // version. Weighed against a newer one — a template a colleague applied,
-    // rows a colleague added — the page's copy reads as a wipe and is
-    // refused "reload", where it only missed the colleague's save. A version
-    // that moved (or a schedule gone) is answered Conflict before it; the
-    // write below is on the version too, so the schedule checked is the one
-    // it replaces. A read that fails is refused as the wipe check's is.
-    if (baseVersion !== null && JV.isScheduleKey(key)) {
+    // A job's construction schedule: the version first, then the wipe check
+    // below, against the schedule as it stands at that version. Weighed
+    // against a newer one — a template a colleague applied, rows a colleague
+    // added — the page's copy reads as a wipe and is refused "reload", where
+    // it only missed the colleague's save. A version that moved (or a
+    // schedule gone) is answered Conflict before it, and so is a save that
+    // names none (it only makes a schedule) where one is there; the write
+    // below is on the version too, so the schedule checked is the one it
+    // replaces. A read that fails is refused as the wipe check's is.
+    if (JV.isScheduleKey(key)) {
       let row;
       try { row = await JV.readVersioned(sql, scopedKey); }
       catch (err) {
         console.error('[data] read prev failed:', err.message);
         return refuseUnchecked(res, key);
       }
-      if (JV.refuseOnBase(res, row, { base: baseVersion, key })) return;
+      if (baseVersion !== null ? JV.refuseOnBase(res, row, { base: baseVersion, key }) : JV.refuseCreate(res, row, { key })) return;
       _prevValue = row.value;
       _prevValueLoaded = true;
     }
@@ -815,11 +830,13 @@ module.exports = async (req, res) => {
         }
         const wrote = cur.length
           ? await sql`
+              -- Not a versioned key: a division's lists.
               UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
               WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
               RETURNING 1 AS ok
             `
           : await sql`
+              -- Not a versioned key: a division's lists.
               INSERT INTO app_data (key, value, updated_at)
               VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
               ON CONFLICT (key) DO NOTHING
@@ -905,13 +922,10 @@ module.exports = async (req, res) => {
     // put a deleted job back from the pre-migration list — brought it back on
     // everyone's list, its contract and invoices counted again. So a job's
     // record is never written over a null: the write is skipped in the same
-    // statement (no delete can land between a check and it) and answered 409.
-    // The null itself — the delete — is written as before.
+    // statement (no delete can land between a check and it) and answered 409
+    // Deleted (api/lib/job-version.js missAnswer). The null itself — the
+    // delete — is written as before.
     const savesJob = PROJECT_BLOB_RE.test(key) && stored !== null && stored !== undefined;
-    const jobDeleted = () => res.status(409).json({
-      error: 'Deleted',
-      detail: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.',
-    });
 
     // An archived job stays archived, and a restored one stays restored. A
     // job taken off the list into the archive keeps its record (archived,
@@ -922,50 +936,42 @@ module.exports = async (req, res) => {
     // to come back. So a job's save has to carry the archive it was read
     // under: archivedAt names each archive, and a restore keeps the name of
     // the archive it undid. A save carrying another is refused here, in the
-    // same statement as the write, and answered 409:
-    //   archived, a new archive      — written (archiving: a new name), made
-    //                                  on the record as it stands: the last
+    // same statement as the write, and answered 409 Archived:
+    //   archived, a new archive      — written (archiving: a new name) over a
+    //                                  record that is not archived, made on
+    //                                  the record as it stands: the last
     //                                  restore it carries (restoredAt) the
     //                                  record's;
-    //   archived, as it stands       — written (the record as archived);
     //   archived, any other          — refused (a copy from before a restore:
-    //                                  its own archive's, or an older one's —
-    //                                  a page still on the old code that took
-    //                                  in an archived job keeps its copy
-    //                                  through any number of them, and saved,
-    //                                  that archived the job again as it was);
+    //                                  its own archive's, or an older one's;
+    //                                  or the archived record read again with
+    //                                  a change put on it, which a page that
+    //                                  meets a newer version makes);
     //   not archived, the same name  — written (an edit, or the restore itself);
     //   not archived, another name   — refused (a copy from before the archive,
     //                                  or from before its restore).
-    // A restore is never undone by a clock: the names are compared as they
+    // So over an archived record a whole save lands only as its restore. A
+    // restore is never undone by a clock: the names are compared as they
     // stand, not as times, which each page stamps by its own computer's.
     const savesArchived = Boolean(stored && typeof stored === 'object' && stored.archived === true);
     const savesArchiveName = String((stored && typeof stored === 'object' && stored.archivedAt) || '');
     const savesRestoreName = String((stored && typeof stored === 'object' && stored.restoredAt) || '');
-    const jobRefused = async () => {
-      const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
-      const cur = now.length ? now[0].value : null;
-      if (cur === null || cur === undefined) return jobDeleted();
-      return res.status(409).json({
-        error: 'Archived',
-        detail: cur && cur.archived === true
-          ? 'This job was archived, so it was not saved. Reload the page to see the current jobs.'
-          : 'This job was restored from the archive since this page read it, so it was not saved. Reload the page, then make the change again.',
-      });
-    };
 
-    // A save on a version (api/lib/job-version.js, readBase above). Each
-    // write below takes it in one statement: written only where the record
-    // is still at that version, stamped with a version no other write of the
-    // record shares. And under the archive conditions for a save on a
-    // version: "archived, as it stands" is not written, and a new archive
-    // needs a record that is not archived, so over an archived record a
+    // Every save of a job's record, its construction schedule or the bonus
+    // settings is checked against the version it names (api/lib/job-version.js,
+    // readBase above), in the write's own statement: written only where the
+    // record is still at that version, stamped with a version no other write
+    // of the record shares. One that names none only makes the record: it is
+    // written where there is none (INSERT ... ON CONFLICT (key) DO NOTHING),
+    // and over one it is told what the record is, as a save on an old version
+    // is. And under the archive conditions above: over an archived record a
     // whole save lands only as its restore — a copy re-read from the archived
     // record with a change put on it is not written into the archive. A
     // write that misses is answered by what the record now is: deleted,
     // archived (or restored) since, Conflict, or Refused where nothing moved
-    // (missAnswer). No compare-and-set loop: a save on a version is written
-    // once or told why not.
+    // (missAnswer). No compare-and-set loop: such a save is written once or
+    // told why not. A job's delete (its null) names no version: it deletes
+    // the job as it stands, as the person asked (its typed name).
     const onVersion = baseVersion !== null;
     const versionOpts = { base: baseVersion, key, archive: { whole: JV.archiveOf(stored) } };
     // The record as it stands, with its version.
@@ -990,6 +996,14 @@ module.exports = async (req, res) => {
             END
       RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     `;
+    // A record made by a save that names no version: written where there is
+    // none, else nothing (the miss is answered by missAnswer).
+    const createOnly = next => sql`
+      INSERT INTO app_data (key, value, updated_at)
+      VALUES (${scopedKey}, ${JSON.stringify(next)}, clock_timestamp())
+      ON CONFLICT (key) DO NOTHING
+      RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    `;
 
     // Job money a save below level 3 does not change (api/lib/job-money-keep.js):
     // a job's bid prices, and Cost Tracking's bid figures. Kept as stored
@@ -999,10 +1013,11 @@ module.exports = async (req, res) => {
     // opened before the pages drew no money, a login moved down since its
     // page loaded, a script — is refused where its save would change stored
     // money: it is told so, and nothing is dropped unseen. Worked out against
-    // the record it writes over: read, merged, and written only if nothing
-    // was saved in between (a compare-and-set on updated_at), else read again,
-    // CAS_ATTEMPTS times. Admin and level 3, on a page that draws the money,
-    // save as before.
+    // the record it writes over: a job's record read with its version, merged
+    // and written once on that version (below); Cost Tracking's rows read,
+    // merged, and written only if nothing was saved in between (a
+    // compare-and-set on updated_at), else read again, CAS_ATTEMPTS times.
+    // Admin and level 3, on a page that draws the money, save as before.
     // The money is kept as stored too where the job's bid carries the markers
     // a line is read with in place of its price (api/lib/job-money-keep.js
     // READ_MARKERS), whoever sends it: a copy read below level 3 and saved by
@@ -1018,7 +1033,8 @@ module.exports = async (req, res) => {
     const costFree = req.body.costFree === true || readCopy;
     const savesCostRows = COST_ROWS_RE.test(key);
     const keepsMoney = (savesJob || savesCostRows) && (costFree || !mayPriceBid(payload, moneyDivision));
-    // The record as it stands, and the stamp the compare-and-set writes on.
+    // The record as it stands, and the stamp the compare-and-set writes on
+    // (cost rows, which carry no version).
     const readNow = () => sql`SELECT value, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`;
     // A bid line's read markers (`priced`, `pctWeight`: api/lib/job-money-keep.js
     // READ_MARKERS) are the server's reading of the prices, not part of the
@@ -1046,45 +1062,41 @@ module.exports = async (req, res) => {
       // here. So does a copy read by the sales level, whoever saves it (a tab
       // opened as sales, its login moved up since): kept the same way.
       const salesKeeps = salesCopy || salesFor(key, payload);
-      let written = false;
-      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
-        const cur = await (onVersion ? readNowOnVersion() : readNow());
-        // On a version: no record, a deleted one, one the archive conditions
-        // refuse, or another version, answered before anything is weighed.
-        // But no record, saved by the sales level or from a copy read by it:
-        // answered as without a version (below), whatever version the page
-        // holds, for the sales level makes no job's record either way.
-        const salesNoRecord = salesKeeps && !cur.length;
-        if (onVersion && !salesNoRecord && JV.refuseOnBase(res, JV.rowOf(cur), versionOpts)) return;
-        if (!cur.length) {
-          // No record: made as sent, unless below level 3 with prices. No
-          // Daily Tracking rows carried in (keepCarriedRows).
-          const kept = keepBid(stored, null, opts);
-          if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
-          // Nor by the sales level, nor from a copy read by it, whoever sends
-          // it: such a copy holds the job without its contract and invoices,
-          // which the division's old single job list may still hold (the
-          // pages give a job on it with no record one, from the copy they
-          // read). Made from it, the job had none on any page; and they are
-          // not the sales level's to set. Nothing is stored: level 1 and up
-          // make the record as they load the jobs, the old list's money with
-          // it. A job record, not a daily row: refused as the bid prices'
-          // rule refuses ('insert-read-copy'), once per load of the jobs.
-          if (salesKeeps) return refuseMoney(res, 'insert-sales', payload, `a save of ${key}`);
-          // Only a save without a version gets here (one on a version was
-          // answered Deleted above, or refused just now).
-          const fresh = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(kept.value, null)));
-          const made = await sql`
-            INSERT INTO app_data (key, value, updated_at)
-            VALUES (${scopedKey}, ${JSON.stringify(fresh)}, NOW())
-            ON CONFLICT (key) DO NOTHING
-            RETURNING 1 AS ok
-          `;
-          if (made.length) { stored = fresh; written = true; }
-          continue;
-        }
+      // One read of the record and its version, the keep worked out against
+      // it, and one write on that version. The record read is the record a
+      // write on the version replaces, so nothing the keep did not see is
+      // written over.
+      const cur = await readNowOnVersion();
+      // No record, saved by the sales level or from a copy read by it:
+      // refused ('insert-sales', below), whatever version the page holds, for
+      // the sales level makes no job's record either way. Otherwise, on a
+      // version: no record, a deleted one, one the archive conditions refuse,
+      // or another version, answered before anything is weighed; with none,
+      // any record there is.
+      const salesNoRecord = salesKeeps && !cur.length;
+      if (!salesNoRecord && (onVersion ? JV.refuseOnBase(res, JV.rowOf(cur), versionOpts) : JV.refuseCreate(res, JV.rowOf(cur), versionOpts))) return;
+      if (!cur.length) {
+        // No record: made as sent, unless below level 3 with prices. No
+        // Daily Tracking rows carried in (keepCarriedRows).
+        const kept = keepBid(stored, null, opts);
+        if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+        // Nor by the sales level, nor from a copy read by it, whoever sends
+        // it: such a copy holds the job without its contract and invoices,
+        // which the division's old single job list may still hold (the
+        // pages give a job on it with no record one, from the copy they
+        // read). Made from it, the job had none on any page; and they are
+        // not the sales level's to set. Nothing is stored: level 1 and up
+        // make the record as they load the jobs, the old list's money with
+        // it. A job record, not a daily row: refused as the bid prices'
+        // rule refuses ('insert-read-copy'), once per load of the jobs.
+        if (salesKeeps) return refuseMoney(res, 'insert-sales', payload, `a save of ${key}`);
+        const fresh = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(kept.value, null)));
+        const made = await createOnly(fresh);
+        if (!made.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
+        stored = fresh;
+        writtenVersion = made[0].version;
+      } else {
         const was = cur[0].value;
-        if (was === null || was === undefined) return jobDeleted();
         const kept = keepBid(stored, was, opts);
         if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
         // The Daily Tracking rows the record carries: the stored ones it
@@ -1099,37 +1111,13 @@ module.exports = async (req, res) => {
         // keep, which gives each year of the split its bid budget as stored
         // (a copy read below level 3 holds none).
         salesKept = salesFor(key, payload) ? salesKeysChanged(kept.value, was) : [];
-        // The archive conditions of the write below, word for word.
-        const wrote = onVersion ? await writeJobOnVersion(next) : await sql`
-          UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
-          WHERE key = ${scopedKey}
-            AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
-            AND app_data.value <> 'null'::jsonb
-            AND CASE WHEN ${savesArchived}::boolean
-                     THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                           AND app_data.value->'archived' = 'true'::jsonb)
-                       OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
-                           AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
-                     ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                END
-          RETURNING 1 AS ok
-        `;
-        // On a version: written once, or told why not.
-        if (onVersion && !wrote.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
-        if (onVersion) writtenVersion = wrote[0].version;
-        if (wrote.length) {
-          stored = next;
-          bidBefore = was && typeof was === 'object' && !Array.isArray(was) ? was.bidItems : null;
-          written = true;
-          continue;
-        }
-        // Not written: deleted, refused by the archive conditions (the record
-        // as it was read), or saved by another in between (read again).
-        const now = await readNow();
-        if (now.length && (now[0].value === null || now[0].value === undefined)) return jobDeleted();
-        if (now.length && now[0].t === cur[0].t) return jobRefused();
+        // Written once, on the version, or told why not.
+        const wrote = await writeJobOnVersion(next);
+        if (!wrote.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
+        writtenVersion = wrote[0].version;
+        stored = next;
+        bidBefore = was && typeof was === 'object' && !Array.isArray(was) ? was.bidItems : null;
       }
-      if (!written) return refuseMoney(res, 'busy', payload, `a save of ${key}`);
     } else if (keepsMoney && savesCostRows) {
       const mayPrice = mayPriceBid(payload, moneyDivision);
       let written = false;
@@ -1138,6 +1126,7 @@ module.exports = async (req, res) => {
         if (!cur.length) {
           // No rows stored yet (a page moving its old local copy up): as sent.
           const made = await sql`
+            -- Not a versioned key: Cost Tracking's rows.
             INSERT INTO app_data (key, value, updated_at)
             VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
             ON CONFLICT (key) DO NOTHING
@@ -1155,6 +1144,7 @@ module.exports = async (req, res) => {
           next = keepCostRows(stored, was);
         }
         const wrote = await sql`
+          -- Not a versioned key: Cost Tracking's rows.
           UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
           WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
           RETURNING 1 AS ok
@@ -1163,9 +1153,10 @@ module.exports = async (req, res) => {
       }
       if (!written) return refuseMoney(res, 'busy-rows', payload, `a save of ${key}`);
     } else if (savesBid) {
-      // On a version: an UPDATE on it (the record is there, at that version,
-      // or the save is told why not), the bid it replaced read in the same
-      // statement as before.
+      // On its version: an UPDATE on it (the record is there, at that
+      // version, or the save is told why not), the bid it replaced read in
+      // the same statement. With none: made, where there is no record (no
+      // bid it replaced).
       const was = onVersion ? await sql`
         WITH prev AS (SELECT value->'bidItems' AS bid FROM app_data WHERE key = ${scopedKey})
         UPDATE app_data
@@ -1182,50 +1173,19 @@ module.exports = async (req, res) => {
               END
         RETURNING (SELECT bid FROM prev) AS bid_before,
                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
-      ` : await sql`
-        WITH prev AS (SELECT value->'bidItems' AS bid FROM app_data WHERE key = ${scopedKey})
-        INSERT INTO app_data (key, value, updated_at)
-        VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
-        ON CONFLICT (key)
-        DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-        WHERE app_data.value <> 'null'::jsonb
-          AND CASE WHEN ${savesArchived}::boolean
-                   THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                         AND app_data.value->'archived' = 'true'::jsonb)
-                     OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
-                         AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
-                   ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-              END
-        RETURNING (SELECT bid FROM prev) AS bid_before
-      `;
-      if (onVersion && !was.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
-      if (!was.length) return jobRefused();
-      bidBefore = was[0].bid_before;
-      if (onVersion) writtenVersion = was[0].version;
+      ` : await createOnly(stored);
+      if (!was.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
+      bidBefore = onVersion ? was[0].bid_before : null;
+      writtenVersion = was[0].version;
     } else if (savesJob) {
-      const wrote = onVersion ? await writeJobOnVersion(stored) : await sql`
-        INSERT INTO app_data (key, value, updated_at)
-        VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
-        ON CONFLICT (key)
-        DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-        WHERE app_data.value <> 'null'::jsonb
-          AND CASE WHEN ${savesArchived}::boolean
-                   THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                         AND app_data.value->'archived' = 'true'::jsonb)
-                     OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
-                         AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
-                   ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-              END
-        RETURNING 1 AS ok
-      `;
-      if (onVersion && !wrote.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
-      if (!wrote.length) return jobRefused();
-      if (onVersion) writtenVersion = wrote[0].version;
-    } else if (onVersion) {
-      // On a version, the rest of the keys that carry one: a job's
+      const wrote = onVersion ? await writeJobOnVersion(stored) : await createOnly(stored);
+      if (!wrote.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
+      writtenVersion = wrote[0].version;
+    } else if (versionedKey && onVersion) {
+      // On its version, the rest of the keys that carry one: a job's
       // construction schedule (its version checked once already, ahead of
-      // the wipe check), a division's bonus settings, and a job's delete (its
-      // null). Written only at that version; never made here.
+      // the wipe check), a division's bonus settings, and a job's delete
+      // (its null: the archived job's delete names the version it read).
       const wrote = await sql`
         UPDATE app_data
         SET value = ${JSON.stringify(stored)},
@@ -1236,8 +1196,30 @@ module.exports = async (req, res) => {
       `;
       if (!wrote.length) return JV.missAnswer(sql, scopedKey, res, { base: baseVersion, key });
       writtenVersion = wrote[0].version;
+    } else if (versionedKey && PROJECT_BLOB_RE.test(key)) {
+      // A job's delete (its null) that names no version: the job as it
+      // stands, as the person who typed its name asked; stamped as every
+      // write of a job's record is, so a page holding a copy from before
+      // meets another version.
+      const wrote = await sql`
+        INSERT INTO app_data (key, value, updated_at)
+        VALUES (${scopedKey}, ${JSON.stringify(stored)}, clock_timestamp())
+        ON CONFLICT (key)
+        DO UPDATE SET value = EXCLUDED.value,
+                      updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
+        RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+      `;
+      writtenVersion = wrote[0].version;
+    } else if (versionedKey) {
+      // A construction schedule or the bonus settings that name no version:
+      // made, where there are none yet (a schedule's was weighed above).
+      const made = await createOnly(stored);
+      if (!made.length) return JV.missAnswer(sql, scopedKey, res, { base: null, key });
+      writtenVersion = made[0].version;
     } else {
+      // Not a versioned key (api/lib/job-version.js): as it was.
       await sql`
+        -- Not a versioned key: every other key, saved whole as it was.
         INSERT INTO app_data (key, value, updated_at)
         VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
         ON CONFLICT (key)
@@ -1324,20 +1306,25 @@ module.exports = async (req, res) => {
     // archive it was read under.
     const isJob = PROJECT_BLOB_RE.test(key);
     // Nor from a page that is out of date (see the PUT handler): a job's
-    // record, and the job index or the old single list, whose list of jobs a
-    // merge of `ids` would replace where the whole save's is kept as stored.
-    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
+    // record, its construction schedule or the bonus settings (no page merges
+    // into the last two: refused here so that none can), and the job index or
+    // the old single list, whose list of jobs a merge of `ids` would replace
+    // where the whole save's is kept as stored. 409 for every key here.
+    if ((JV.isVersionedKey(key) || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a partial save of ${key}`);
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }
-    // The version it was read at, where it sends one for a key that carries
-    // one (api/lib/job-version.js): merged only into the record at that
-    // version, in the merge's own statement. One that sends none merges as
+    // The version it was read at, for a key that carries one
+    // (api/lib/job-version.js): merged only into the record at that version,
+    // in the merge's own statement. A merge changes a record that is there,
+    // so one of these keys that names none is refused (400): read with
+    // versions=1, the record's version comes with it. Other keys merge as
     // before.
     const { base: baseVersion, error: baseError } = JV.readBase(req.body, key);
     if (baseError) return res.status(400).json({ error: baseError });
+    if (baseVersion === null && JV.isVersionedKey(key)) return res.status(400).json({ error: JV.NEEDS_BASE_VERSION });
     // Nor is a job's bid merged in below level 3 (mayPriceBid): the merge
     // replaces the bid with the caller's, prices and all, and a save below
     // level 3 keeps the stored prices (see the PUT handler). No page merges a
@@ -1429,17 +1416,11 @@ module.exports = async (req, res) => {
                 END)
       RETURNING value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     ` : await sql`
+      -- Not a versioned key: one is refused above without its version.
       UPDATE app_data
       SET value = value || ${JSON.stringify(fields)}::jsonb,
           updated_at = NOW()
       WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
-        -- IS DISTINCT FROM: a job that was never archived has no 'archived',
-        -- and NULL = true is NULL, which would refuse it too.
-        AND (NOT ${isJob}::boolean
-             OR CASE WHEN ${archivedAs}::text IS NULL
-                     THEN value->'archived' IS DISTINCT FROM 'true'::jsonb
-                     ELSE value->'archived' = 'true'::jsonb AND value->>'archivedAt' = ${archivedAs}::text
-                END)
       RETURNING value
     `;
     // On a version, a merge that wrote nothing: nothing to merge into (no
@@ -1450,25 +1431,7 @@ module.exports = async (req, res) => {
         base: baseVersion, key, archive: { merge: archivedAs }, missing: nothingToMerge, nulled: nothingToMerge,
       });
     }
-    if (!updated.length) {
-      if (isJob) {
-        const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
-        const cur = now.length ? now[0].value : null;
-        if (cur && typeof cur === 'object' && cur.archived === true) {
-          return res.status(409).json({
-            error: 'Archived',
-            detail: 'This job was archived, so it was not saved. Reload the page to see the current jobs.',
-          });
-        }
-        if (archivedAs && cur && typeof cur === 'object' && !Array.isArray(cur)) {
-          return res.status(409).json({
-            error: 'Archived',
-            detail: 'This job was restored from the archive since this page read it, so it was not saved. Reload the page, then make the change again.',
-          });
-        }
-      }
-      return res.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
-    }
+    if (!updated.length) return nothingToMerge(res);
     // Mirror merged value into normalized tables — awaited before response.
     try { await syncForKey(sql, payload.companyCode, key, updated[0].value); }
     catch (err) { console.error('[sync-normalized] PATCH', key, err.message); }

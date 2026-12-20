@@ -543,6 +543,9 @@ function fixture() {
         }
         assert('apiPut: no costFree on any other key', po && po.costFree === undefined, JSON.stringify(po));
         calls.length = 0;
+        // A page whose job saves carry versions (G1b) sends a line on the
+        // job's version: given one here, as a read of the job hands it out.
+        if (w.eval(`typeof _jobSetBase === 'function'`)) w.eval(`_jobSetBase('jm1', 'v-test', getProj('jm1'))`);
         await w.eval(`_doBidItemPut('jm1', 'b1')`);
         const bi = calls.find(x => /\/bid-items/.test(x.url));
         const biBody = bi ? JSON.parse(bi.init.body) : null;
@@ -645,10 +648,17 @@ function fixture() {
         }
 
         // The advisory banner: the job index names a newer build than this page's.
+        // A page with the job saves' message list (G1b) shows it as a line
+        // of its own there (key page-rev) instead.
         const banner = doc.getElementById('save-error-banner');
+        const revLine = () => doc.querySelector('#job-notices .job-notice[data-key="page-rev"]');
+        const outOfDate = () => (revLine() ? revLine().querySelector('.job-notice-msg').textContent
+          : banner && banner.style.display !== 'none' ? (doc.getElementById('save-error-msg') || {}).textContent || '' : '');
         const idxKey = { T: 'fct_projects_index', P: 'fct_paving_projects_index', K: 'fct_kiewit_projects_index', M: 'fct_mansio_projects_index' }[page.key];
         const rev = Number(w.eval('FCT_PAGE_REV'));
-        assert('the page build is 4', rev === 4, rev);
+        // Turf is build 5 (G1b); the other pages until their port.
+        const wantRev = page.key === 'T' ? 5 : 4;
+        assert(`the page build is ${wantRev}`, rev === wantRev, rev);
         const answer = min => (url, init) => Promise.resolve({ ok: true, status: 200,
           headers: { get: h => (/^x-fct-min-page-rev$/i.test(h) && min !== null ? String(min) : null) },
           json: async () => ({ value: { ids: ['jm1'], _ts: 1 } }) });
@@ -657,13 +667,14 @@ function fixture() {
         await w.eval(`apiGetChecked(${JSON.stringify(idxKey)})`);
         w.fetch = answer(null);
         await w.eval(`apiGetChecked(${JSON.stringify(idxKey)})`);
-        assert('no banner while the server takes this build, or names none', banner && banner.style.display === 'none');
+        assert('no banner while the server takes this build, or names none', banner && outOfDate() === '');
         w.fetch = answer(rev + 1);
         const got = await w.eval(`apiGetChecked(${JSON.stringify(idxKey)})`);
-        const msg = (doc.getElementById('save-error-msg') || {}).textContent || '';
+        const msg = outOfDate();
         assert('a newer build named: the out-of-date banner, and the read still answers',
-          banner && banner.style.display !== 'none' && /This page is out of date\. Reload the page/.test(msg) && got && got.ok === true, msg);
+          /This page is out of date\. Reload the page/.test(msg) && got && got.ok === true, msg);
         if (banner) banner.style.display = 'none';
+        if (revLine()) revLine().remove();
 
         // The row loader's first step moves rows still kept in a job's record
         // and saves the record without them: as any job save goes (costFree

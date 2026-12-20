@@ -96,6 +96,13 @@ const stored = async key => {
   return r.rows.length ? r.rows[0] : undefined;
 };
 
+// A save over a stored job record names the version it was read at (G1b),
+// the version a read with versions=1 hands out.
+const versionOf = async key => {
+  const r = await db.query(`SELECT ${require('../api/lib/job-version').VERSION_SQL} AS version FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.rows.length ? r.rows[0].version : null;
+};
+
 const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, 'job-number': '2481', status: 'Complete' }, extra || {});
 
 (async () => {
@@ -150,11 +157,11 @@ const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, 'job-
       const a = await call('PUT', key, { value: JOB('live', 'Penn Cambria', { bidItems: [{ id: 'b1', cost_code: 'Stormwater', sub_code: 'Geofabric' }] }) });
       assert('a new job (no record yet) saves', a.code === 200 && (await stored(key)).value['project-name'] === 'Penn Cambria', JSON.stringify(a));
       syncCalls = 0;
-      const b = await call('PUT', key, { value: JOB('live', 'Penn Cambria', { status: 'In Progress', bidItems: [{ id: 'b1', cost_code: 'Stormwater', sub_code: 'Geotextile' }] }) });
+      const b = await call('PUT', key, { value: JOB('live', 'Penn Cambria', { status: 'In Progress', bidItems: [{ id: 'b1', cost_code: 'Stormwater', sub_code: 'Geotextile' }] }), baseVersion: await versionOf(key) });
       let s = await stored(key);
       assert('a job with its bid saves over its record', b.code === 200 && s.value.status === 'In Progress' && s.value.bidItems[0].sub_code === 'Geotextile', JSON.stringify({ b, s }));
       assert('  and is mirrored', syncCalls === 1, String(syncCalls));
-      const c = await call('PUT', key, { value: { id: 'live', 'project-name': 'Penn Cambria', notes: 'no bid array' } });
+      const c = await call('PUT', key, { value: { id: 'live', 'project-name': 'Penn Cambria', notes: 'no bid array' }, baseVersion: await versionOf(key) });
       s = await stored(key);
       assert('a job with no bid array saves over its record', c.code === 200 && s.value.notes === 'no bid array', JSON.stringify({ c, s }));
 

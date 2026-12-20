@@ -31,11 +31,12 @@
  * request (the X-FCT-Page-Rev header, which the page adds to all its API
  * calls), and the server holds an out-of-date page to this:
  *
- *   - it cannot save a job: its record (whole, or a partial update), or one
- *     of its bid lines. Refused, answered 409 with a line the page shows:
- *     reload, then make the change again (a bid line from a page that names
- *     no build is answered 404 instead, which is what has such a page show
- *     that line: see refuseOldBidLine);
+ *   - it cannot save a job: its record (whole, or a partial update), one
+ *     of its bid lines, its construction schedule, or the division's bonus
+ *     settings. Refused, answered 409 with a line the page shows: reload,
+ *     then make the change again (a bid line from a page that names no build
+ *     is answered 404 instead, which is what has such a page show that line:
+ *     see refuseOldBidLine; a schedule 401: see refuseOldSchedule);
  *   - nor delete what goes with one: a whole job's daily entries, documents
  *     and Procurement rows, or a sub code's entries across the jobs. Each is
  *     half of a change whose other half — the job's record, its bid lines —
@@ -94,6 +95,19 @@
  * for them, and their saves from build 3 are taken as before
  * (MIN_PAGE_REV_PRICING).
  *
+ * Build 5 (December 2026): every save of a job's record, a bid line, a
+ * job's construction schedule or a division's bonus settings names the
+ * version of the record it was read at (api/lib/job-version.js), and is
+ * written only over the record at that version; a page whose save meets a
+ * newer one reads the job again and puts the person's change on it. Builds
+ * 2, 3 and 4 name no version, so none of them may save a job any longer, at
+ * any level: both floors are 5. The construction schedule and the bonus
+ * settings, which were saved from any build, are held to it as well. An old
+ * page's schedule save is answered 401, not 409 (refuseOldSchedule): every
+ * old build shows a refused schedule save as "kept in this tab" though
+ * nothing is saved, and signs out on a 401, which ends the edits that would
+ * be lost. Builds 3 and 4 still read archived jobs as archived (MIN_READ_REV).
+ *
  * The job index, read (GET), carries the build this server asks of the
  * caller in the X-FCT-Min-Page-Rev header (minPageRevFor): a page from build
  * 3 on that finds itself older says so in a banner, without waiting for a
@@ -105,11 +119,15 @@ const { mayPriceBid } = require('./auth');
 
 // The oldest build the server takes job saves from, at every level: the build
 // every caller is current at (Mathis sends it as its own: mathis-actions/invoke.js).
-const MIN_PAGE_REV = 4;
+const MIN_PAGE_REV = 5;
 // The oldest build taken from a caller who may set job money in the division
 // (admin and level 3: auth.js mayPriceBid). A later raise that concerns every
-// level raises both.
-const MIN_PAGE_REV_PRICING = 3;
+// level raises both: build 5's did.
+const MIN_PAGE_REV_PRICING = 5;
+// The oldest build that reads an archived job as archived, not as a deleted
+// one (oldJobPage): build 3 on. Not raised with the floors above, which say
+// what a page may save, not what it may read.
+const MIN_READ_REV = 3;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {
@@ -163,10 +181,10 @@ function isCurrentPage(req, payload, division) {
  * that sends no Referer.
  */
 function oldJobPage(req) {
-  // What it reads is held back from a page of a build before 3, as it was
-  // before build 4: build 4 changes what a tab of build 3 may save below
-  // level 3, not what it reads.
-  if (pageRev(req) >= MIN_PAGE_REV_PRICING) return null;
+  // What it reads is held back from a page of a build before 3 (MIN_READ_REV),
+  // as it was before builds 4 and 5: they change what an older tab may save,
+  // not what it reads.
+  if (pageRev(req) >= MIN_READ_REV) return null;
   const ref = header(req, 'referer') || header(req, 'referrer');
   if (!ref) return null;
   let path = '';
@@ -228,6 +246,30 @@ function refuseOldBidLine(res, req, who, what) {
 }
 
 /**
+ * The answer to a save of a job's construction schedule from an out-of-date
+ * page: 401, with the reload line, and the cookie fct_signout_note=old-page,
+ * which the sign-in page reads to say why. Logged first (logRefusal).
+ *
+ * Not a sign that the caller is signed out. Every build before 5 saves the
+ * schedule with a fetch of its own that shows any refusal as "⚠ Save failed —
+ * kept in this tab", on that edit and every one after it, though nothing is
+ * saved and nothing is kept once the tab is closed; and answers a 401, and
+ * only a 401, by signing out (logout()). So the old tab goes to the sign-in
+ * page at its first schedule save, having lost that one save's edits, and the
+ * sign-in page says the page was out of date and the change is to be made
+ * again (index.html). A 409 would have left it saving nothing for as long as
+ * it stayed open. A current page never meets this: it names its build on
+ * every request.
+ */
+function refuseOldSchedule(res, req, who, what) {
+  logRefusal(req, who, what);
+  res.setHeader('Set-Cookie', SIGNOUT_NOTE_COOKIE);
+  return res.status(401).json(RELOAD);
+}
+// The note the sign-in page shows once (index.html), for a quarter of an hour.
+const SIGNOUT_NOTE_COOKIE = 'fct_signout_note=old-page; Max-Age=900; Path=/; SameSite=Lax; Secure';
+
+/**
  * The answer to a daily entry an out-of-date page adds to a job that has no
  * record: 404, with the same body. Not 409: every page takes a 409 on a daily
  * entry for "payroll took this row back", drops its copy and shows the save
@@ -238,4 +280,7 @@ function refuseOldEntry(res, req, who, what) {
   return res.status(404).json(RELOAD);
 }
 
-module.exports = { MIN_PAGE_REV, MIN_PAGE_REV_PRICING, JOB_PAGES, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldEntry };
+module.exports = {
+  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, JOB_PAGES, RELOAD, SIGNOUT_NOTE_COOKIE,
+  pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldSchedule, refuseOldEntry,
+};

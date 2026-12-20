@@ -77,6 +77,7 @@ const PAGES = [
   ['kiewit-pinetree.html', 'fct_kiewit_project_', 'fct_kiewit_projects_index', 'fct_kiewit_projects'],
 ];
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
+const { sliceSource } = require('./lib/fn-source');
 
 let passed = 0, failed = 0;
 function check(label, cond, detail) {
@@ -126,8 +127,22 @@ const ALL_READS = ['index', 'key', 'keys', 'jobs'];
 // 64 KB.
 const KEEPALIVE_BYTES = 65536;
 const utf8 = s => Buffer.byteLength(s, 'utf8');
-function makeServer(init) {
+// Versions (G1b): a job key's version moves at every write; a read asked
+// with versions=1 hands it out with the record's age, and a job save from a
+// page that sends them (versions=1, a baseVersion) lands only on the version
+// it names, or, naming none, only where nothing is stored (create-only):
+// otherwise 409 Conflict, as api/data/[key].js answers. A page from before
+// versions (Paving and Kiewit until they are ported) is written as before.
+function makeServer(init, jobPrefix) {
   const store = clone(init);
+  let vseq = 0;
+  const ver = {}, written = {};
+  const stamp = key => { ver[key] = 'v' + (++vseq); written[key] = Date.now(); return ver[key]; };
+  Object.keys(store).forEach(stamp);
+  const versioned = (key, u, body) => Boolean(jobPrefix) && key.startsWith(jobPrefix) && (u.searchParams.get('versions') === '1' || (body && 'baseVersion' in body));
+  const conflict = () => ({ ok: false, status: 409, json: async () => ({ error: 'Conflict', detail: 'This job was changed by someone else since this page read it, so this save was not written.' }) });
+  // A save from a page that sends versions, as the server answers it when it arrives.
+  const miss = (key, body) => (body.baseVersion ? ver[key] !== body.baseVersion || store[key] == null : store[key] != null && body.value != null);
   const held = [];      // saves sent, not landed: { key, keepalive, bytes, land }
   const sent = [];      // every save sent: { key, keepalive }
   const refused = [];   // keepalive saves the browser refused unsent: { key, bytes }
@@ -150,23 +165,37 @@ function makeServer(init) {
     if (method === 'DELETE') return res({});
     if (method === 'PUT' && u.pathname.startsWith('/api/data/')) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
-      const { value } = JSON.parse(init.body);
-      sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise((r, j) => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), value,
-        land: () => { store[key] = clone(value); r(res({})); },
-        // Lost on the network, after it went: fetch rejects with a TypeError.
-        fail: () => j(new TypeError('Failed to fetch')) }));
+      const body = JSON.parse(init.body);
+      const { value } = body;
+      const vs = versioned(key, u, body);
+      sent.push({ key, keepalive: !!init.keepalive, baseVersion: body.baseVersion || null });
+      return new Promise((r, j) => {
+        const h = { key, keepalive: !!init.keepalive, bytes: utf8(init.body), value,
+          // Stored by the server (take), its answer not back yet.
+          store: () => { if (vs && miss(key, body)) { h.missed = true; return; } store[key] = clone(value); h.version = stamp(key); h.stored = true; },
+          land: () => {
+            if (!h.stored && !h.missed) h.store();
+            r(h.missed ? conflict() : res(vs ? { ok: true, version: h.version } : {}));
+          },
+          // Lost on the network, after it went: fetch rejects with a TypeError.
+          fail: () => j(new TypeError('Failed to fetch')) };
+        held.push(h);
+      });
     }
     if (method === 'PUT' && u.pathname === '/api/bid-items') {
-      const { bidItem } = JSON.parse(init.body);
+      const body = JSON.parse(init.body);
+      const { bidItem } = body;
       const jobKey = u.searchParams.get('projectKey');
       const key = 'bid line ' + bidItem.id;
-      sent.push({ key, keepalive: !!init.keepalive });
+      const vs = u.searchParams.get('versions') === '1' || 'baseVersion' in body;
+      sent.push({ key, keepalive: !!init.keepalive, baseVersion: body.baseVersion || null });
       return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), land: () => {
+        if (vs && (ver[jobKey] !== body.baseVersion || store[jobKey] == null)) return r(conflict());
         const job = store[jobKey];
         const i = job.bidItems.findIndex(b => b.id === bidItem.id);
         if (i >= 0) job.bidItems[i] = clone(bidItem);
-        r(res({}));
+        const version = stamp(jobKey);
+        r(res(vs ? { ok: true, version } : {}));
       } }));
     }
     if (method === 'PUT' && u.pathname === '/api/daily-rows') {
@@ -176,9 +205,11 @@ function makeServer(init) {
     }
     if (method === 'GET' && u.pathname === '/api/data/_batch') {
       batchReads++;
-      const values = {};
-      u.searchParams.get('keys').split(',').forEach(k => { if (k in store) values[k] = clone(store[k]); });
-      return answer('jobs', { values });
+      const values = {}, versions = {}, ages = {};
+      u.searchParams.get('keys').split(',').forEach(k => {
+        if (k in store) { values[k] = clone(store[k]); versions[k] = ver[k] || null; ages[k] = Date.now() - (written[k] || 0); }
+      });
+      return answer('jobs', u.searchParams.get('versions') === '1' ? { values, versions, ages, renames: {} } : { values });
     }
     if (method === 'GET' && u.pathname === '/api/data/_keys') {
       const prefix = u.searchParams.get('prefix') || '';
@@ -186,7 +217,9 @@ function makeServer(init) {
     }
     if (method === 'GET' && u.pathname.startsWith('/api/data/')) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
-      return answer(/projects_index$/.test(key) ? 'index' : 'key', { value: key in store ? clone(store[key]) : null });
+      const value = key in store ? clone(store[key]) : null;
+      return answer(/projects_index$/.test(key) ? 'index' : 'key', u.searchParams.get('versions') === '1'
+        ? { value, version: ver[key] || null, age: Date.now() - (written[key] || 0), renames: {} } : { value });
     }
     if (method === 'GET') return res({ rows: [], ids: [] });
     throw new Error('unexpected ' + method + ' ' + url);
@@ -202,7 +235,9 @@ function makeServer(init) {
     landNewest(key) { const h = held.filter(x => x.key === key).pop(); if (h) { held.splice(held.indexOf(h), 1); h.land(); } return Boolean(h); },
     // The first save of a key still out, stored by the server — its answer
     // not back yet.
-    take(key) { const h = held.find(x => x.key === key && 'value' in x); if (h) store[key] = clone(h.value); return Boolean(h); },
+    take(key) { const h = held.find(x => x.key === key && 'value' in x); if (h) h.store(); return Boolean(h); },
+    // A job key's version as stored now.
+    version: key => ver[key] || null,
     // The first save of a key still out, lost on the network instead.
     failFirst(key) { const h = held.find(x => x.key === key && x.fail); if (h) { held.splice(held.indexOf(h), 1); h.fail(); } return Boolean(h); },
     // Reads held from now on, of every kind or of those named: each is
@@ -245,7 +280,11 @@ function makePage(file, server) {
   // A job deleted through its dialog goes by _deleteJobEverywhere, the dialog
   // laid over the screen (_jobDialogFit).
   const ARCHIVE_FNS = ['_isArchivedJob', '_archivedIdsOf', '_archivedTaken', '_deleteJobEverywhere', '_jobDialogFit'];
-  const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines', ...ARCHIVE_FNS] : ['_projSaveOut'];
+  // Turf's job saves (G1b): the block between its markers, and the page's
+  // hooks into it (where a job goes when it left, what is drawn again).
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
+  const JOB_FNS = ['_jobFileAs', '_jobRedraw', '_jobTakeRecord', 'getArchivedProj'];
+  const own = file === 'tracker.html' ? [...(jobSaves ? JOB_FNS : ['_bidSaveOut']), '_putProjectThenRenamedLines', ...ARCHIVE_FNS] : ['_projSaveOut'];
   // A page from before what goes as keepalive was counted has no
   // _keepaliveTake: run without it, its keepalive scenarios fail rather than
   // the whole run. One from before the archive has none of its helpers. One
@@ -254,14 +293,20 @@ function makePage(file, server) {
   // BUILD4_FNS, and calls none.
   const absent = n => (n === '_keepaliveTake' || n === '_drPoJobOf' || ARCHIVE_FNS.includes(n) || BUILD4_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
-    + '\n' + extractConst(src, '_PROJ_RETRY_MS') + '\n' + extractConst(src, 'PO_DAILY_SOURCE');
+    + '\n' + extractConst(src, '_PROJ_RETRY_MS') + '\n' + extractConst(src, 'PO_DAILY_SOURCE')
+    + (jobSaves ? '\n' + extractConst(src, '_JOB_KEY') + '\n' + sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', file + "'s job saves block") : '');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
     let archivedProjects = [];
     let activeTab = 'info', bidFilters = {}, bidViewProjId = null;
     const localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); } };
-    const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidSavesOut = {}, _bidRenamedLines = {};
+    const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidRenamedLines = {};
+    ${jobSaves ? '' : 'const _bidSavesOut = {};'}
+    // What the job saves block draws again, and the planner it asks (stubs).
+    const _pp = { open: false }, _ppWaiting = () => false, _ppReopen = () => {}, renderBidTable = () => {};
+    const _bidTakeMarks = () => {}, _loggingOut = false, setInterval = () => 0;
+    const performance = { now: () => Date.now() };
     // Daily rows waiting out their debounce, flushed as the tab is hidden (_drFlushPending).
     const _drSavePending = {}, _drSaveTimers = {}, _walRemove = () => {}, DIVISION = 'x';
     // The page's copy of the purchase orders: a raised cost row's write names
@@ -296,14 +341,15 @@ function makePage(file, server) {
       const on = {}, kids = {};
       return { style: {}, classList: { add() {}, remove() {}, contains: () => false }, value: '', disabled: false,
         addEventListener(t, f) { (on[t] = on[t] || []).push(f); }, fire(t) { (on[t] || []).forEach(f => f({ target: null })); },
-        querySelector(s) { return kids[s] || (kids[s] = el()); }, remove() {}, focus() {}, scrollIntoView() {} };
+        querySelector(s) { return kids[s] || (kids[s] = el()); }, querySelectorAll: () => [], appendChild() {}, insertBefore() {},
+        setAttribute() {}, remove() {}, focus() {}, scrollIntoView() {} };
     };
     let dialog = null;
-    const document = { getElementById: () => el(), querySelector: () => null, activeElement: null,
-      createElement: () => (dialog = el()), body: { appendChild() {} } };
+    const document = { getElementById: () => el(), querySelector: () => null, activeElement: null, visibilityState: 'visible',
+      addEventListener() {}, createElement: () => (dialog = el()), body: { appendChild() {} } };
     const console = { log() {}, warn() {}, error() {} };
     // No visualViewport: the dialog's overlay is left as laid out (_jobDialogFit).
-    const window = {};
+    const window = { addEventListener() {} };
     ${code}
     return {
       boot: () => loadProjects(),
@@ -365,7 +411,7 @@ const oldList = () => [{ ...job(), 'project-name': 'Woodland Hills (2024 copy)',
 // A page over a server holding `store` (Woodland Hills and Lincoln Green, by
 // default), not yet booted.
 function fresh(file, prefix, indexKey, store) {
-  const server = makeServer(store || { [indexKey]: { ids: ['wh', 'lg'], _ts: 1000 }, [prefix + 'wh']: job(), [prefix + 'lg']: other() });
+  const server = makeServer(store || { [indexKey]: { ids: ['wh', 'lg'], _ts: 1000 }, [prefix + 'wh']: job(), [prefix + 'lg']: other() }, prefix);
   const page = makePage(file, server);
   return { server, page, onServer: () => ((server.store[prefix + 'wh'] || {}).invoices || []).map(l => l.id),
            invoicedOnServer: () => (server.store[prefix + 'wh'] || {}).invoiced };
@@ -406,6 +452,9 @@ async function nextEdit(t) {
 (async () => {
   for (const [file, prefix, indexKey, legacyKey] of PAGES) {
     console.log(`\n══════════ ${file} ══════════`);
+    // A page with the job saves block (G1b) sends one request per job: a
+    // bid line waiting beside a whole save goes inside it (spec T20).
+    const perJob = /\/\* ══ JOB SAVES: begin/.test(read(file));
 
     // ── The tab hidden within the debounce: the flush's save is waited for.
     {
@@ -446,8 +495,9 @@ async function nextEdit(t) {
       t.page.closeBidView();
       await turns();
       const keys = t.server.sent.map(s => s.key + (s.keepalive ? ' (keepalive)' : ''));
-      check('closing the bid view sends the job, its bid line and the job list as ordinary requests — a whole-job save of any size fits',
-        () => same(keys.slice().sort(), [indexKey, 'bid line b1', prefix + 'wh'].sort()), () => JSON.stringify(keys));
+      check(perJob ? 'closing the bid view sends the job (its bid line inside it: one request per job) and the job list as ordinary requests — a whole-job save of any size fits'
+          : 'closing the bid view sends the job, its bid line and the job list as ordinary requests — a whole-job save of any size fits',
+        () => same(keys.slice().sort(), (perJob ? [indexKey, prefix + 'wh'] : [indexKey, 'bid line b1', prefix + 'wh']).sort()), () => JSON.stringify(keys));
       check('  each counted until it lands', () => t.page.pending() === true);
       t.server.land();
       await turns();
@@ -461,8 +511,8 @@ async function nextEdit(t) {
       t.page.patchBidItem('wh', 'b1');
       t.page.flush(arg);
       await turns();
-      check(`${how}: the flush still sends keepalive requests`,
-        () => t.server.sent.length === 3 && t.server.sent.every(s => s.keepalive), () => JSON.stringify(t.server.sent));
+      check(`${how}: the flush still sends keepalive requests` + (perJob ? ', one per job' : ''),
+        () => t.server.sent.length === (perJob ? 2 : 3) && t.server.sent.every(s => s.keepalive), () => JSON.stringify(t.server.sent));
     }
 
     // ── A read that a change of the page's own overtook is dropped.
@@ -825,7 +875,18 @@ async function nextEdit(t) {
       t.page.flush();
       await turns();
       const jobSaves = t.server.sent.filter(x => x.key === prefix + 'wh');
-      check(`[hidden twice, the first flush's ${bytes}-byte job save still out] the second goes as an ordinary request, not refused`,
+      if (perJob) {
+        // One request per job: the second waits for the first's answer, and
+        // goes once it is back, on its version.
+        check(`[hidden twice, the first flush's ${bytes}-byte job save still out] the second waits for its answer (one request per job), nothing refused`,
+          () => !t.server.refused.length && jobSaves.length === 1 && jobSaves[0].keepalive,
+          () => `refused: ${JSON.stringify(t.server.refused)}, job saves: ${JSON.stringify(jobSaves)}`);
+        const first = t.server.version(prefix + 'wh');
+        t.server.land(); await turns();
+        const again = t.server.sent.filter(x => x.key === prefix + 'wh');
+        check('  then goes, on the version the first landed as', () => again.length === 2 && again[1].baseVersion !== first
+          && again[1].baseVersion === t.server.version(prefix + 'wh'), () => JSON.stringify({ first, again, now: t.server.version(prefix + 'wh') }));
+      } else check(`[hidden twice, the first flush's ${bytes}-byte job save still out] the second goes as an ordinary request, not refused`,
         () => !t.server.refused.length && jobSaves.length === 2 && jobSaves[0].keepalive && !jobSaves[1].keepalive,
         () => `refused: ${JSON.stringify(t.server.refused)}, job saves: ${JSON.stringify(jobSaves)}`);
       t.server.land(); await turns();
@@ -982,9 +1043,12 @@ async function nextEdit(t) {
         () => jobBytes < 60000 && jobBytes + lineBytes > KEEPALIVE_BYTES);
       t.page.flush();                           // the tab hidden within the debounce
       await turns();
-      check('  nothing is refused: the bid lines go as keepalive, the job — past what is left — as an ordinary request',
-        () => !t.server.refused.length && t.server.sent.filter(x => /^bid line/.test(x.key)).every(x => x.keepalive)
-          && t.server.sent.some(x => x.key === prefix + 'wh' && !x.keepalive),
+      check(perJob ? '  nothing is refused: one request for the job, its forty lines inside it'
+          : '  nothing is refused: the bid lines go as keepalive, the job — past what is left — as an ordinary request',
+        () => !t.server.refused.length && (perJob
+          ? !t.server.sent.some(x => /^bid line/.test(x.key)) && t.server.sent.filter(x => x.key === prefix + 'wh').length === 1
+          : t.server.sent.filter(x => /^bid line/.test(x.key)).every(x => x.keepalive)
+            && t.server.sent.some(x => x.key === prefix + 'wh' && !x.keepalive)),
         () => `refused: ${JSON.stringify(t.server.refused)}, sent: ${JSON.stringify(t.server.sent.map(x => x.key + (x.keepalive ? ' (keepalive)' : '')).slice(-6))}`);
       t.server.land(); await turns();
       await t.page.poll();                      // back on the tab
