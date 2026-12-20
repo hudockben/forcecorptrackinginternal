@@ -186,9 +186,11 @@ function canSeePay(authz, division) {
  *     so level 1 and 2 open Equipment Utilization, with machine hours and no
  *     costs, and Custom Reporting, with the customer-safe columns only. Turf
  *     hides every Analytics item that is not in visibleTabs.
- * Kiewit has no sales grant (api/company/users.js refuses one) and its pages
- * read any level they do not know as level 1, so a 'sales' grant there opens
- * level 1's tabs. Kiewit's and Mansio's Construction Schedule stays level 2
+ * Kiewit has no sales grant: api/company/users.js refuses one, and
+ * api/lib/auth.js accessFromRow reads one set by hand as no access. Its pages
+ * read any level they do not know as level 1, so `kiewit.sales` below, which
+ * a sign-in no longer reaches, is level 1's tabs. Kiewit's and Mansio's
+ * Construction Schedule stays level 2
  * and up; level 1 gets their Schedule only.
  *
  * Every dataset field and digest figure for these four divisions names the

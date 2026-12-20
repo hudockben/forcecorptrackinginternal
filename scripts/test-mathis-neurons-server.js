@@ -421,16 +421,18 @@ console.log('\n══════════ sales: counts, never dollars ═�
   assert('  and no amount at all is in the answer', moneyInBody(res.body).length === 0 && !/\$/.test(JSON.stringify(res.body)),
     moneyInBody(res.body).join());
 
+  // The sales level is Turf's and Paving's alone: a sales value set by hand
+  // on any other department counts as no access there (api/lib/auth.js
+  // accessFromRow), so the pulse leaves that department out.
   const po = await pulse({ turf: 'sales', purchase_orders: 'sales' });
-  const pe = entry(po, 'purchase_orders');
-  assert('purchase orders at sales: the count of orders awaiting delivery only',
-    pe && keys(pe).join() === 'posAwaiting' && !('activity' in pe) && !('last' in pe), JSON.stringify(pe));
-  assert('  no deliveries read (their amounts are not counted here)', !runs.some(r => r.input.dataset === 'po_deliveries'));
+  assert('a sales value set by hand on Purchase Orders: no entry for it, Turf\'s as above',
+    po.statusCode === 200 && !entry(po, 'purchase_orders') && entry(po, 'turf')
+      && po.body.divisions.map(e => e.division).join() === 'turf', JSON.stringify(po.body));
+  assert('  no deliveries read', !runs.some(r => r.input.dataset === 'po_deliveries'));
 
   const q = await pulse({ quarry: 'sales' });
-  const qe = entry(q, 'quarry');
-  assert('a department held at sales with nothing readable shows its level and no figures — not zeros, not unreadable',
-    q.statusCode === 200 && qe && qe.figures.length === 0 && qe.unreadable.length === 0, JSON.stringify(q.body));
+  assert('a sales value set by hand on the Quarry, and nothing else: an empty pulse, not an error',
+    q.statusCode === 200 && Array.isArray(q.body.divisions) && q.body.divisions.length === 0, JSON.stringify(q.body));
 }
 
 // ── 5. A division the login does not hold ─────────────────────────────────

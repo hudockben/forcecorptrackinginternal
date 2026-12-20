@@ -174,9 +174,11 @@ const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isAr
 // list (api/trucking.js). Nothing current reads or saves it here, but it is
 // still readable, under the Trucking division's grant (auth.js). Its rates are
 // trucking money, which the sales level is not sent: read by a caller who is
-// sales in Turf, whose entries these are, or in Trucking, its entries come
-// without `rate`, as from /api/trucking. Each division checked for access
-// first: levelFor falls back to the account's role in any other division.
+// sales in Turf, whose entries these are, its entries come without `rate`, as
+// from /api/trucking. (A sales value in Trucking reads as no access there,
+// auth.js accessFromRow, so such a caller is refused the key.) Each division
+// checked for access first: levelFor falls back to the account's role in any
+// other division.
 const OLD_TRUCKING_KEY = 'fct_trucking';
 function oldTruckingForCaller(value, payload) {
   if (!Array.isArray(value)) return value;
@@ -263,12 +265,9 @@ function isKeyAllowedForUser(key, payload) {
   // even if the user has no intercompany role. Paving is not one of them
   // (auth.js CROSS_DIVISION_CONTRIBUTORS), so no Paving login, sales
   // included, is sent the billing list unless it also holds one of them.
-  // A sales value in Trucking, Dust Control or Intercompany is no different
-  // from their other levels here: no screen gives one, and set on an account
-  // directly it reads and saves the haul log and the dust rows with their
-  // amounts all the same. Refused these lists, its tab would still save an
-  // edit to a haul and stop sending it, with no word said, and Intercompany
-  // would go on billing the old figure.
+  // A sales value set by hand in Trucking, Dust Control or Intercompany reads
+  // as no access there (auth.js accessFromRow), so it is refused these lists
+  // together with the haul log and the dust rows they are sent from.
   if (isCrossDivisionKey(key)) {
     return hasAnyDivisionAccess(payload, CROSS_DIVISION_CONTRIBUTORS);
   }
