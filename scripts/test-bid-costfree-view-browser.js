@@ -218,6 +218,9 @@ async function openPage(who, viewport) {
   return { ctx, page, errors, log, alerts };
 }
 const bidSaves = log => log.filter(e => e.m === 'PUT' && e.p === '/api/bid-items' && e.status != null);
+// A save sent on a version the job has moved on from (G1b): answered 409
+// Conflict, nothing written; the page reads the job and sends it again.
+const isConflict = e => e.status === 409 && !!e.body && e.body.error === 'Conflict';
 const jobSaves = log => log.filter(e => e.m === 'PUT' && e.key === 'fct_project_' + JOB && e.status != null);
 async function openBid(page) {
   const info = '.tab-btn[data-tab="info"]';
@@ -347,8 +350,13 @@ async function setField(page, sel, value) {
     assert('level 2: Plan / Day is saved', await until(async () => Number((await line(A) || {}).planned_rate) === 45), JSON.stringify(await line(A)));
     const l2Bid = bidSaves(l2.log).slice(bidBefore);
     // The two edits to one line may go as one save (the page waits a moment for more).
+    // Each goes on the version level 2 read or saved last (G1b): the first
+    // after the level 3's changes may meet one Conflict, read the job, and go
+    // again with the edit put on it — a Conflict is no refusal.
+    const l2Landed = l2Bid.filter(e => !isConflict(e));
     assert('  each line save said costFree and was answered 200 with the stored price kept',
-      l2Bid.length >= 1 && l2Bid.every(e => e.status === 200 && e.sent.costFree === true && e.body && e.body.pricesKept === true),
+      l2Landed.length >= 1 && l2Bid.length - l2Landed.length <= 1 && (l2Bid.length === l2Landed.length || isConflict(l2Bid[0]))
+        && l2Bid.every(e => e.sent.costFree === true) && l2Landed.every(e => e.status === 200 && e.body && e.body.pricesKept === true),
       JSON.stringify(l2Bid.map(e => [e.status, e.sent.costFree, e.body])));
     // A change order, through its dialog.
     const jobBefore = jobSaves(l2.log).length;
@@ -389,8 +397,8 @@ async function setField(page, sel, value) {
     // else is.
     const level3OnlyRead = e => e.m === 'GET' && e.status === 403
       && /^fct_(?:paving_|kiewit_|mansio_)?(?:inventory|scale_manual)$/.test(e.key);
-    assert('level 2: nothing refused', ![...l2.log].some(e => e.status >= 400 && !level3OnlyRead(e)),
-      JSON.stringify(l2.log.filter(e => e.status >= 400 && !level3OnlyRead(e)).map(e => [e.m, e.p, e.key, e.status, e.body])));
+    assert('level 2: nothing refused', ![...l2.log].some(e => e.status >= 400 && !level3OnlyRead(e) && !isConflict(e)),
+      JSON.stringify(l2.log.filter(e => e.status >= 400 && !level3OnlyRead(e) && !isConflict(e)).map(e => [e.m, e.p, e.key, e.status, e.body])));
     assert('level 2: the answers handed the page no price: A still has none, marked priced', await l2.page.evaluate(([id, a]) => {
       const l = getProj(id).bidItems.find(x => x.id === a); return !!l && l.unit_cost === undefined && l.priced === true;
     }, [JOB, A]));
@@ -439,8 +447,13 @@ async function setField(page, sel, value) {
     const refused = bidSaves(dn.log).slice(dnBefore);
     assert('the price is refused (409 Reload)', refused.length >= 1 && refused.every(e => e.status === 409 && e.body && e.body.error === 'Reload'),
       JSON.stringify(refused.map(e => [e.status, e.body])));
-    const banner = await dn.page.evaluate(() => ({ shown: getComputedStyle(document.getElementById('save-error-banner')).display !== 'none',
-      msg: document.getElementById('save-error-msg').textContent }));
+    // The save banner, or the job saves' message list where a refused job
+    // save is said (G1b).
+    const banner = await dn.page.evaluate(() => {
+      const lines = [...document.querySelectorAll('#job-notices .job-notice .job-notice-msg')].map(el => el.textContent);
+      if (lines.length) return { shown: true, msg: lines.join(' | ') };
+      return { shown: getComputedStyle(document.getElementById('save-error-banner')).display !== 'none', msg: document.getElementById('save-error-msg').textContent };
+    });
     assert('  with the Reload banner, which does not say the edit was kept', banner.shown && /Reload the page/.test(banner.msg) && !/kept locally/.test(banner.msg),
       JSON.stringify(banner));
     assert('  and the stored price is unchanged', String((await line(A) || {}).unit_cost) === PRICE_A, JSON.stringify(await line(A)));
@@ -477,9 +490,13 @@ async function setField(page, sel, value) {
       const saves0 = bidSaves(t.log).length;
       await t.page.click(qtyBox(UNPRICED), { clickCount: 3 });
       await t.page.keyboard.type('3');
-      const answered = await until(() => bidSaves(t.log).length > saves0, 8000);
-      const first = bidSaves(t.log)[saves0];
+      // On the version this page read (G1b): the level 3's prices since meet
+      // it with one Conflict, and it goes again on the job as read.
+      const answered = await until(() => bidSaves(t.log).slice(saves0).some(e => !isConflict(e)), 8000);
+      const tries = bidSaves(t.log).slice(saves0);
+      const first = tries.find(e => !isConflict(e));
       assert('(control) the line\'s save is answered (200), the line priced, while the cursor is still in its box', answered && first.status === 200
+        && tries.indexOf(first) <= 1 && tries.slice(0, tries.indexOf(first)).every(isConflict)
         && first.body && first.body.priced === true && await t.page.evaluate(() => document.activeElement && document.activeElement.tagName === 'INPUT'),
         JSON.stringify(first && [first.status, first.body]));
       await sleep(300);

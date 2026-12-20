@@ -481,7 +481,8 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       const tab = await openTab(4, X + '2', X);
       const boot = tab.log.slice();
       const read = re => boot.filter(e => e.m === 'GET' && e.kind === 'data' && (re.test(e.key) || String(e.keys).split(',').some(x => re.test(x))));
-      assert('the page is build 4', await tab.page.evaluate(() => FCT_PAGE_REV) === '4');
+      // Build 5 on every page: its job saves carry versions.
+      assert('the page is build 5', await tab.page.evaluate(() => FCT_PAGE_REV) === '5');
       assert('no read of the inventory, the Scale of Economy entries or the financial settings',
         read(/inventory$|scale_manual$|fin_settings$/).length === 0, JSON.stringify(read(/inventory$|scale_manual$|fin_settings$/).map(e => e.key)));
       const copy = await tab.page.evaluate(() => JSON.parse(localStorage.getItem(PROJECTS_KEY) || '[]'));
@@ -592,7 +593,10 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
         assert('(control) Trucking: the truck type\'s rate filled on the pick, as before', runs[4].steps.truck.r.atPick.rate === '95' && runs[4].steps.truck.r.atPick.shown === '95',
           JSON.stringify(runs[4].steps.truck.r.atPick));
       }
-      assert('no save error shown, no page error, either build', !runs[3].banner && !runs[4].banner && !runs[3].errors.length && !runs[4].errors.length,
+      // Build 3 is old at every level now (the server's floor is build 5):
+      // its saves are refused with the reload line, never taken.
+      assert('no save error shown on this build, build 3\'s saves refused with the reload line, no page error',
+        /out of date/.test(runs[3].banner) && !runs[4].banner && !runs[3].errors.length && !runs[4].errors.length,
         JSON.stringify([runs[3].banner, runs[4].banner, runs[3].errors, runs[4].errors]));
     }
 
@@ -782,13 +786,20 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
         const m = document.getElementById('co-modal'); if (m) m.remove();
       }, JOB);
       await sleep(2500); await quiet(tab.log);
-      const jobSave = since(tab.log, n).find(e => e.kind === 'data' && e.m === 'PUT' && e.key === 'fct_project_' + JOB);
-      assert('(control) the change order went as the job\'s save, without prices, saying costFree', jobSave && jobSave.status === 200 && jobSave.body.costFree === true
-        && !PRICE_KEYS.some(k => JSON.stringify(jobSave.body).includes('"' + k + '"')), JSON.stringify(jobSave && jobSave.body).slice(0, 300));
+      // Level 3's price went in after this page read the job: the save meets
+      // a Conflict, reads the job and is sent again on its version — as the
+      // one line it changed, where that is all it changed. Every try goes
+      // without prices, saying costFree; the last is taken.
+      const jobSaves = since(tab.log, n).filter(e => e.m === 'PUT' && ((e.kind === 'data' && e.key === 'fct_project_' + JOB) || e.kind === 'bid-items'));
+      const jobSave = jobSaves[jobSaves.length - 1];
+      const conflicts = jobSaves.filter(e => e.status === 409).length;
+      assert('(control) the change order went as the job\'s save, without prices, saying costFree', jobSave && jobSave.status === 200 && jobSaves[0].kind === 'data'
+        && jobSaves.every(e => e.body.costFree === true && !PRICE_KEYS.some(k => JSON.stringify(e.body).includes('"' + k + '"'))),
+        JSON.stringify(jobSaves.map(e => [e.status, JSON.stringify(e.body).slice(0, 300)])));
       const afterCO = await marks();
       assert('a change order\'s save: every line takes the weight it is answered with, level 3\'s price in it (b1 90.95, b2 9.05), no reload',
         JSON.stringify(afterCO) === JSON.stringify([['b1', true, 90.95], ['b2', true, 9.05], ['b3', false, 0.001]])
-        && reads() === readsBefore, JSON.stringify(afterCO) + ` reads ${readsBefore} -> ${reads()}`);
+        && reads() === readsBefore + conflicts, JSON.stringify(afterCO) + ` reads ${readsBefore} -> ${reads()} (${conflicts} for a Conflict)`);
       const pct = await tab.page.evaluate(job => bidProjectPct(job).pct, JOB);
       await tab.page.reload();
       await tab.page.waitForFunction(() => typeof _projectsLoaded !== 'undefined' && _projectsLoaded, null, { timeout: 30000 });
@@ -801,7 +812,9 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       await sleep(2500); await quiet(tab.log);
       const stored = await getKey('fct_project_' + JOB);
       assert('(control) stored: the contract as typed, b2\'s quantity, b1\'s change order, the prices as level 3 left them, no mark or weight', stored['contract-amount'] === '51000'
-        && stored.bidItems[0].unit_cost === '10' && stored.bidItems[1].unit_cost === '2' && stored.bidItems[1].quantity === '2000'
+        // (b2's quantity as the server keeps it: the re-applied copy leaves a
+        // field this page did not change as it read it.)
+        && stored.bidItems[0].unit_cost === '10' && stored.bidItems[1].unit_cost === '2' && Number(stored.bidItems[1].quantity) === 2000
         && stored.bidItems[0].change_orders.length === 1 && Number(stored.bidItems[0].change_orders[0].qty_delta) === -500
         && stored.bidItems.every(b => !('priced' in b) && !('pctWeight' in b)), JSON.stringify(stored.bidItems));
       assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));

@@ -88,12 +88,18 @@ const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   };
   Promise.resolve(handler(req, res)).catch(reject);
 });
-const put = (key, value) => run(dataHandler, 'PUT', { key }, { value });
-const patch = (key, fields) => run(dataHandler, 'PATCH', { key }, { fields });
+const put = (key, value, extra) => run(dataHandler, 'PUT', { key }, Object.assign({ value }, extra || {}));
+const patch = (key, fields, extra) => run(dataHandler, 'PATCH', { key }, Object.assign({ fields }, extra || {}));
 
 const q = (text, params) => db.query(text, params || []).then(r => r.rows);
 const sqlTag = neonShim();
 const val = async key => { const r = await q('SELECT value FROM app_data WHERE key = $1', [`${CO}:${key}`]); return r.length ? r[0].value : undefined; };
+// A change to a stored job record names the version it was read at (G1b),
+// the version a read with versions=1 hands out.
+const onVersion = async key => {
+  const r = await q(`SELECT ${require(path.resolve(__dirname, '../api/lib/job-version.js')).VERSION_SQL} AS version FROM app_data WHERE key = $1`, [`${CO}:${key}`]);
+  return { baseVersion: r.length ? r[0].version : null };
+};
 const seed = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [`${CO}:${key}`, JSON.stringify(value)]);
 const alias = (division, old, to) => q(`INSERT INTO equipment_aliases (company_code, division, old_norm, old_name, new_name) VALUES ($1, $2, $3, $4, $5)`,
@@ -152,10 +158,10 @@ async function cleanup() {
     && JSON.stringify(j.assigned_equipment) === '["Cat 315 Excavator - 1234","Laser"]'
     && j.ppSchedule['01||A']['2027-03-01'].equipment[0] === 'Bobcat S650 Skid Steer - 9999'
     && j.ppSchedule['01||A']['2027-03-01'].crew.Bob === 'Cat 315 Excavator - 1234', { code: r.code, j });
-  r = await patch('fct_project_1', { assigned_equipment: ['Skid Steer'] });
+  r = await patch('fct_project_1', { assigned_equipment: ['Skid Steer'] }, await onVersion('fct_project_1'));
   assert('a PATCH of assigned equipment by the new name', r.code === 200 && JSON.stringify((await val('fct_project_1')).assigned_equipment) === '["Bobcat S650 Skid Steer - 9999"]', r);
   await seed('fct_paving_project_9', { id: '9', assigned_equipment: [] });
-  r = await put('fct_paving_project_9', { id: '9', assigned_equipment: ['Excavator 1'] });
+  r = await put('fct_paving_project_9', { id: '9', assigned_equipment: ['Excavator 1'] }, await onVersion('fct_paving_project_9'));
   assert('a Paving job by Paving\'s aliases', JSON.stringify((await val('fct_paving_project_9')).assigned_equipment) === '["Cat 320 Excavator - 5678"]');
   r = await put('fct_inventory', [{ id: 'i1', equipment: 'Turf Machine' }, { id: 'i2', equipment: 'excavator 1' }]);
   const inv = await val('fct_inventory');
