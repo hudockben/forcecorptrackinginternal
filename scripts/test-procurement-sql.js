@@ -219,7 +219,10 @@ function schemaStatements() {
   const L1    = await mk('p_l1', { turf: 'level1', paving: 'level2' });
   const SALES = await mk('p_sales', { turf: 'sales', paving: 'sales' });
   const PAVE  = await mk('p_paving', { paving: 'level3' });
-  const KIEW  = await mk('p_kiewit', { kiewit: 'level2' });
+  // Outside Turf only admin and level3 write (no page offers a level2 there
+  // a write: Procurement is tracker.html's alone).
+  const KIEW  = await mk('p_kiewit', { kiewit: 'level3' });
+  const KIEW2 = await mk('p_kiewit2', { kiewit: 'level2' });
   const DUSTY = await mk('p_dust', { dust: 'admin' });
   const PLAT  = await mk('p_platform', {}, { platform: true });
   const RIVAL = await mk('p_rival', { turf: 'admin', paving: 'admin' }, { co: CO2 });
@@ -235,7 +238,8 @@ function schemaStatements() {
       assert(`${who} may edit (canEdit true)`, r.statusCode === 200 && r.body.canEdit === true, show(r));
     }
     r = await get(L2, { project_id: 'job-1' }, 'paving');
-    assert('…a level2 in turf who is level1 in paving may not edit paving\'s (levels are per division)', r.statusCode === 200 && r.body.canEdit === false, show(r));
+    assert('…a level2 in turf who is level1 in paving is refused paving\'s (levels are per division: 403 no_access)',
+      r.statusCode === 403 && r.body.error === 'no_access' && !r.body.items, show(r));
     r = await get(SALES, { project_id: 'job-1' });
     assert('a sales login is refused outright (403 no_access)', r.statusCode === 403 && r.body.error === 'no_access', show(r));
     r = await create(SALES, { id: uid(), project_id: 'job-1' });
@@ -272,10 +276,47 @@ function schemaStatements() {
       assert(`a level1 user cannot ${what} (403 read_only), whatever the token claims`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
     }
     assert('…and nothing was written', (await q('SELECT 1 FROM procurement_items WHERE company_code = $1', [CO])).length === 0);
-    r = await create(L1, { id: uid(), project_id: 'p-1' }, 'paving');
-    assert('…while the same person, level2 in paving, may add a paving row (201)', r.statusCode === 201 && r.body.item.project_id === 'p-1', show(r));
+    r = await create(PAVE, { id: uid(), project_id: 'p-1' }, 'paving');
+    assert('…while a level3 in paving may add a paving row (201)', r.statusCode === 201 && r.body.item.project_id === 'p-1', show(r));
     r = await create(KIEW, { id: uid(), project_id: 'k-1', description: 'Kiewit stone' }, 'kiewit');
-    assert('kiewit is served too (a level2 adds a row)', r.statusCode === 201, show(r));
+    assert('kiewit is served too (a level3 adds a row)', r.statusCode === 201, show(r));
+    // Outside Turf no page shows Procurement (procurement.js is Turf's
+    // alone): a level1 or level2 there is refused outright, reads included
+    // (owner: outside Turf they lose Procurement and supplier contacts).
+    const offTurf = uid();
+    for (const [what, p] of [
+      ['add a row', () => create(L1, { id: offTurf, project_id: 'p-1' }, 'paving')],
+      ['send bid lines', () => send(L1, { project_id: 'p-1', items: [line('b-x')] }, 'paving')],
+      ['add materials', () => call('POST', { division: 'kiewit', action: 'add' }, { project_id: 'k-1', items: [{ id: uid(), cost_code: 'X', sub_code: 'Y' }] }, KIEW2)],
+      ['change a cell', () => patch(KIEW2, offTurf, { vendor: 'X' }, 'kiewit')],
+      ['delete a row', () => del(KIEW2, { id: offTurf }, 'kiewit')],
+    ]) {
+      r = await p();
+      assert(`outside Turf a level2 cannot ${what} (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
+    }
+    assert('…and none of it was written', (await q('SELECT 1 FROM procurement_items WHERE id = $1', [offTurf])).length === 0);
+    r = await create(PAVE, { id: uid(), project_id: 'p-1', vendor: 'Paving Supply', contact: 'Pat', email: 'pat@paving.example', quote_number: 'Q-77' }, 'paving');
+    assert('(a paving level3 adds a row with a vendor, contact, email and quote)', r.statusCode === 201, show(r));
+    for (const [what, p] of [
+      ['a paving level2 reading paving\'s rows', () => get(L1, { project_id: 'p-1' }, 'paving')],
+      ['…with deleted ones', () => get(L1, { project_id: 'p-1', include_deleted: '1' }, 'paving')],
+      ['…the materials bought', () => get(L1, { action: 'materials' }, 'paving')],
+      ['…a sub code\'s breakdowns', () => get(L1, { action: 'breakdowns', sub_code: 'Y' }, 'paving')],
+      ['a paving level1 reading them', () => get(L2, { project_id: 'p-1' }, 'paving')],
+      ['a kiewit level2 reading kiewit\'s', () => get(KIEW2, { project_id: 'k-1' }, 'kiewit')],
+    ]) {
+      r = await p();
+      assert(`${what} is refused (403 no_access), with no row in the answer`, r.statusCode === 403 && r.body.error === 'no_access'
+        && !r.body.items && !r.body.materials && !r.body.breakdowns && !/Paving Supply|pat@paving|Q-77|Kiewit stone/.test(JSON.stringify(r.body)), show(r));
+    }
+    r = await get(PAVE, { project_id: 'p-1' }, 'paving');
+    assert('…a paving level3 reads paving\'s rows, told it can edit', r.statusCode === 200 && r.body.canEdit === true && r.body.items.length === 2, show(r));
+    r = await get(KIEW, { project_id: 'k-1' }, 'kiewit');
+    assert('…a kiewit level3 is told it can', r.statusCode === 200 && r.body.canEdit === true, show(r));
+    r = await get(PLAT, { project_id: 'p-1' }, 'paving');
+    assert('…a platform admin reads them', r.statusCode === 200 && r.body.items.length === 2, show(r));
+    r = await get(L2, { project_id: 'job-1' });
+    assert('…and in Turf a level2 still reads Turf\'s rows, told it can edit', r.statusCode === 200 && r.body.canEdit === true, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────
@@ -1630,7 +1671,7 @@ function schemaStatements() {
       { id: uid('ad'), bid_item_id: 'lc', cost_code: 'Stormwater', sub_code: 'Detention System', description: 'Aluminum AO Hatch', unit: 'EA', vendor: '', source: 'bid', sca_status: 'Executed', po_id: 'sneaky' },
     ];
     r = await addq(KIEW, { project_id: PIDK, items });
-    assert('a level2 adds several materials in one request (201), in the order sent', r.statusCode === 201 && r.body.ok
+    assert('a level3 adds several materials in one request (201), in the order sent', r.statusCode === 201 && r.body.ok
       && eq(r.body.created.map(x => x.id), items.map(i => i.id)) && eq(r.body.existing, []) && r.body.skipped === 0, show(r));
     const made = await q('SELECT * FROM procurement_items WHERE id = ANY($1::text[]) ORDER BY created_at', [items.map(i => i.id)]);
     assert('…each a hand-added row of the job, tied to the line, with its name, unit, vendor and quantity (read as a number)',

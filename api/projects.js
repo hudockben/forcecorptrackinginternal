@@ -1,57 +1,38 @@
 'use strict';
 /**
- * GET    /api/projects           — all projects with nested bidItems (no dailyRows)
- * PUT    /api/projects           — full sync: { projects: [...] }
- * PUT    /api/projects?id=X      — sync a single project (debounced saves)
+ * GET    /api/projects           — all projects with nested bidItems (no dailyRows);
+ *                                   a line's unit_cost to Turf admin and level 3 only,
+ *                                   the contract and retention to Turf level 1 and up
+ *                                   (not to the sales level)
+ * PUT    /api/projects[?id=X]    — refused: no page saves the jobs table (below)
  * DELETE /api/projects?id=X      — delete project + cascade (bid_items, daily_tracking)
  *
  * Frontend uses kebab-case keys ('project-name', 'job-number', etc.).
- * This file maps those to/from snake_case DB columns.
+ * This file maps the snake_case DB columns to those.
  */
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth } = require('./lib/auth');
+const { requireAuth, levelFor, hasDivisionAccess, mayPriceBid, isSalesIn } = require('./lib/auth');
+// An answer that depends on who asks is not kept by the browser.
+const { noStore } = require('./lib/money-redact');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
+
+// Who deletes a job: admin and level 3 of the job page's division
+// (perm.canDeleteProject in tracker.html, paving.html, kiewit-pinetree.html
+// and kiewit-mansio.html), from its Delete Project button or the archive's
+// Delete for Good. The page's request names no division, so the caller must be
+// one of those in at least one of the four, and hold that division: levelFor
+// falls back to users.role for a division the caller has no role in, and
+// users.role is the highest role held anywhere when there is no Turf role
+// (api/company/users.js), so a trucking or dust admin read as a Turf admin.
+const JOB_DIVISIONS     = ['turf', 'paving', 'kiewit', 'mansio'];
+const JOB_DELETE_LEVELS = ['admin', 'level3'];
 
 function safeDate(v) {
   if (!v) return null;
   if (v instanceof Date) return v.toISOString().slice(0, 10);
   const s = String(v).slice(0, 10);
   return s.length === 10 ? s : null;
-}
-
-// Map a frontend project object → DB column values
-function projToDb(p, companyCode, sortOrder) {
-  return {
-    id:                  p.id,
-    company_code:        companyCode,
-    name:                p['project-name']    || '',
-    job_number:          p['job-number']      || null,
-    status:              p.status             || null,
-    contract_type:       p['contract-type']   || null,
-    client:              p.client             || null,
-    gc:                  p.gc                 || null,
-    pm:                  p.pm                 || null,
-    superintendent:      p['super']           || null,
-    estimator:           p.estimator          || null,
-    client_contact:      p['client-contact']  || null,
-    address:             p.address            || null,
-    city_state:          p['city-state']      || null,
-    start_date:          safeDate(p['start-date']),
-    end_date:            safeDate(p['end-date'] || p['target-completion']),
-    contract_days:       p['contract-days']   || null,
-    contract_amount:     p['contract-amount'] || null,
-    revised_amount:      p['revised-amount']  || null,
-    retention:           p.retention          || null,
-    scope:               p.scope              || null,
-    notes:               p.notes              || null,
-    sqft:                p.sqft               || null,
-    prevailing_wage:     p.prevailing_wage    === true,
-    assigned_employees:  JSON.stringify(Array.isArray(p.assigned_employees) ? p.assigned_employees : []),
-    assigned_equipment:  JSON.stringify(Array.isArray(p.assigned_equipment)  ? p.assigned_equipment  : []),
-    pinned:              p.pinned             === true,
-    sort_order:          typeof sortOrder === 'number' ? sortOrder : 0,
-  };
 }
 
 // Map a DB row → frontend project object (kebab-case keys)
@@ -88,26 +69,6 @@ function dbToProj(r, bidItems) {
   };
 }
 
-// Map a frontend bid item → DB column values
-function bidToDb(bi, projectId, companyCode) {
-  return {
-    id:             bi.id,
-    project_id:     projectId,
-    company_code:   companyCode,
-    cost_code:      bi.cost_code    || '',
-    sub_code:       bi.sub_code     || null,
-    description:    bi.description  || null,
-    quantity:       parseFloat(bi.quantity)  || 0,
-    unit:           bi.unit         || null,
-    unit_cost:      parseFloat(bi.unit_cost) || 0,
-    status:         bi.status       || 'Active',
-    target_date:    safeDate(bi.target_date || bi.targetDate),
-    start_date:     safeDate(bi.start_date),
-    is_complete:    bi.is_complete  === true,
-    change_orders:  JSON.stringify(Array.isArray(bi.change_orders) ? bi.change_orders : []),
-  };
-}
-
 // Map a DB bid item row → frontend bid item object
 function dbToBid(r) {
   return {
@@ -126,110 +87,6 @@ function dbToBid(r) {
   };
 }
 
-async function upsertProject(sql, p, companyCode, sortOrder) {
-  const d = projToDb(p, companyCode, sortOrder);
-  await sql`
-    INSERT INTO projects (
-      id, company_code, name, job_number, status, contract_type,
-      client, gc, pm, superintendent, estimator, client_contact,
-      address, city_state, start_date, end_date,
-      contract_days, contract_amount, revised_amount, retention,
-      scope, notes, sqft, prevailing_wage,
-      assigned_employees, assigned_equipment,
-      pinned, sort_order, updated_at
-    ) VALUES (
-      ${d.id}, ${d.company_code}, ${d.name}, ${d.job_number}, ${d.status}, ${d.contract_type},
-      ${d.client}, ${d.gc}, ${d.pm}, ${d.superintendent}, ${d.estimator}, ${d.client_contact},
-      ${d.address}, ${d.city_state}, ${d.start_date}, ${d.end_date},
-      ${d.contract_days}, ${d.contract_amount}, ${d.revised_amount}, ${d.retention},
-      ${d.scope}, ${d.notes}, ${d.sqft}, ${d.prevailing_wage},
-      ${d.assigned_employees}::jsonb, ${d.assigned_equipment}::jsonb,
-      ${d.pinned}, ${d.sort_order}, NOW()
-    )
-    ON CONFLICT (id) DO UPDATE SET
-      name               = EXCLUDED.name,
-      job_number         = EXCLUDED.job_number,
-      status             = EXCLUDED.status,
-      contract_type      = EXCLUDED.contract_type,
-      client             = EXCLUDED.client,
-      gc                 = EXCLUDED.gc,
-      pm                 = EXCLUDED.pm,
-      superintendent     = EXCLUDED.superintendent,
-      estimator          = EXCLUDED.estimator,
-      client_contact     = EXCLUDED.client_contact,
-      address            = EXCLUDED.address,
-      city_state         = EXCLUDED.city_state,
-      start_date         = EXCLUDED.start_date,
-      end_date           = EXCLUDED.end_date,
-      contract_days      = EXCLUDED.contract_days,
-      contract_amount    = EXCLUDED.contract_amount,
-      revised_amount     = EXCLUDED.revised_amount,
-      retention          = EXCLUDED.retention,
-      scope              = EXCLUDED.scope,
-      notes              = EXCLUDED.notes,
-      sqft               = EXCLUDED.sqft,
-      prevailing_wage    = EXCLUDED.prevailing_wage,
-      assigned_employees = EXCLUDED.assigned_employees,
-      assigned_equipment = EXCLUDED.assigned_equipment,
-      pinned             = EXCLUDED.pinned,
-      sort_order         = EXCLUDED.sort_order,
-      updated_at         = NOW()
-  `;
-
-  // Sync bid items: delete removed, upsert kept/new.
-  const bidItems = Array.isArray(p.bidItems) ? p.bidItems : [];
-  const incomingBidIds = bidItems.map(b => b.id).filter(Boolean);
-  if (incomingBidIds.length) {
-    await sql`
-      DELETE FROM bid_items WHERE project_id = ${p.id} AND id <> ALL(${incomingBidIds})
-    `;
-  } else {
-    // Bulk-wipe protection: an empty incoming list against a project with
-    // multiple existing bid items is almost always a stale-state bug
-    // (race, partial load) and would silently destroy line items.
-    // Single-row deletes still work — the count==1 case still wipes,
-    // which is the normal "delete last row" flow.
-    const [{ count }] = await sql`
-      SELECT COUNT(*)::int AS count FROM bid_items WHERE project_id = ${p.id}
-    `;
-    if (count > 1) {
-      console.warn(`[projects] refused empty bidItems for project ${p.id}: ${count} would have been wiped`);
-    } else {
-      await sql`DELETE FROM bid_items WHERE project_id = ${p.id}`;
-    }
-  }
-  for (const bi of bidItems) {
-    if (!bi || !bi.id) continue;
-    const b = bidToDb(bi, p.id, companyCode);
-    await sql`
-      INSERT INTO bid_items (
-        id, project_id, company_code, cost_code, sub_code, description,
-        quantity, unit, unit_cost, status, target_date, start_date,
-        is_complete, change_orders, updated_at
-      ) VALUES (
-        ${b.id}, ${b.project_id}, ${b.company_code},
-        ${b.cost_code}, ${b.sub_code}, ${b.description},
-        ${b.quantity}, ${b.unit}, ${b.unit_cost},
-        ${b.status}, ${b.target_date}, ${b.start_date},
-        ${b.is_complete}, ${b.change_orders}::jsonb, NOW()
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        cost_code     = EXCLUDED.cost_code,
-        sub_code      = EXCLUDED.sub_code,
-        description   = EXCLUDED.description,
-        quantity      = EXCLUDED.quantity,
-        unit          = EXCLUDED.unit,
-        unit_cost     = EXCLUDED.unit_cost,
-        status        = EXCLUDED.status,
-        target_date   = EXCLUDED.target_date,
-        start_date    = EXCLUDED.start_date,
-        is_complete   = EXCLUDED.is_complete,
-        change_orders = EXCLUDED.change_orders,
-        updated_at    = NOW()
-    `;
-  }
-}
-
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
@@ -240,6 +97,8 @@ module.exports = async (req, res) => {
   try {
     // ── GET ──────────────────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // Who is sent what depends on who asks (below): not kept.
+      noStore(res);
       const projRows = await sql`
         SELECT * FROM projects
         WHERE  company_code = ${companyCode}
@@ -261,57 +120,47 @@ module.exports = async (req, res) => {
         bidsByProj[b.project_id].push(dbToBid(b));
       }
 
-      const projects = projRows.map(r => dbToProj(r, bidsByProj[r.id] || []));
+      // A bid line's price is level 3 and admin's (api/lib/money-redact.js):
+      // the jobs table holds Turf's jobs, so it goes only to a caller who may
+      // price Turf's bid (mayPriceBid, which checks Turf access first). The
+      // only page that reads this list, Intercompany, reads the jobs' names
+      // and ids.
+      const priced = mayPriceBid(payload, 'turf');
+      // A job's contract and retention go to those the Turf job pages show
+      // them to: a caller with Turf access, level 1 and up (Turf access
+      // checked first: levelFor falls back to the account's role). The sales
+      // level is sent a job's identity alone, as from the job records
+      // (api/lib/money-redact.js salesJobShown); and the keys are left out,
+      // not sent blank, as there.
+      const contractShown = hasDivisionAccess(payload, 'turf') && !isSalesIn(payload, 'turf');
+      const projects = projRows.map(r => {
+        const proj = dbToProj(r, (bidsByProj[r.id] || []).map(b => {
+          if (priced) return b;
+          const { unit_cost, ...line } = b;   // eslint-disable-line no-unused-vars
+          return line;
+        }));
+        if (!contractShown) { delete proj['contract-amount']; delete proj['revised-amount']; delete proj.retention; }
+        return proj;
+      });
       return res.json({ projects });
     }
 
-    // Not from a job page that is out of date (api/lib/page-rev.js), either
-    // PUT below. No page has sent one in a long while — the jobs table is
-    // kept from the job records now — and the whole-list form deletes every
-    // job the list sent leaves out.
-    if (req.method === 'PUT' && !isCurrentPage(req)) {
+    // A PUT from a job page that is out of date (api/lib/page-rev.js) is
+    // told to reload, as its job saves are. No page has sent one in a long
+    // while — the jobs table is kept from the job records now — and the
+    // whole-list form deleted every job the list it sent left out.
+    if (req.method === 'PUT' && !isCurrentPage(req, payload, 'turf')) {
       return refuseOldPage(res, req, payload, req.query.id ? `a save of job ${req.query.id} to the jobs table` : 'a save of the jobs table');
     }
-
-    // ── PUT (single project, debounced) ───────────────────────────────────
-    if (req.method === 'PUT' && req.query.id) {
-      const p = req.body;
-      if (!p || p.id !== req.query.id) {
-        return res.status(400).json({ error: 'project object with matching id required' });
-      }
-      // Determine sort order from existing position in DB
-      const [existing] = await sql`
-        SELECT sort_order FROM projects WHERE id = ${p.id} AND company_code = ${companyCode}
-      `;
-      await upsertProject(sql, p, companyCode, existing?.sort_order ?? 0);
-      return res.json({ ok: true });
-    }
-
-    // ── PUT (full sync) ───────────────────────────────────────────────────
+    // Nor from a current one: no page of the current builds saves the jobs
+    // table at all (Turf's jobs reach it from their records, through
+    // api/data/[key].js), and either form of the PUT asked nothing of the
+    // caller but a sign-in. Its writes name a job and its bid lines by id
+    // alone, and those ids are keys across companies, so one company's login
+    // renamed another's job here and deleted its bid lines; and the whole-list
+    // form emptied the caller's own company's table. Refused, 403.
     if (req.method === 'PUT') {
-      const { projects } = req.body || {};
-      if (!Array.isArray(projects)) {
-        return res.status(400).json({ error: 'projects array required' });
-      }
-
-      // Delete projects removed from the list
-      const incomingIds = projects.map(p => p && p.id).filter(Boolean);
-      if (incomingIds.length) {
-        await sql`
-          DELETE FROM projects
-          WHERE company_code = ${companyCode} AND id <> ALL(${incomingIds})
-        `;
-      } else {
-        await sql`DELETE FROM projects WHERE company_code = ${companyCode}`;
-      }
-
-      // Upsert each project + its bid items
-      for (let i = 0; i < projects.length; i++) {
-        const p = projects[i];
-        if (!p || !p.id) continue;
-        await upsertProject(sql, p, companyCode, i);
-      }
-      return res.json({ ok: true });
+      return res.status(403).json({ error: 'The jobs table is kept from the job records and is not saved here.' });
     }
 
     // ── DELETE ────────────────────────────────────────────────────────────
@@ -319,8 +168,16 @@ module.exports = async (req, res) => {
       const { id } = req.query;
       if (!id) return res.status(400).json({ error: 'id required' });
       // Not for a job page that is out of date (api/lib/page-rev.js): it
-      // cannot delete the job's record, so the job's rows stay with it.
-      if (!isCurrentPage(req)) return refuseOldPage(res, req, payload, `a delete of job ${id}`);
+      // cannot delete the job's record, so the job's rows stay with it. Its
+      // build is weighed in each division the caller may delete a job of.
+      if (!JOB_DIVISIONS.some(d => isCurrentPage(req, payload, d))) return refuseOldPage(res, req, payload, `a delete of job ${id}`);
+      // Only from someone a job page lets delete a job (JOB_DELETE_LEVELS):
+      // the job's daily entries go with it, in every division. The page sends
+      // this beside its own deletes of the record and the entries, and does
+      // not wait on the answer.
+      if (!JOB_DIVISIONS.some(d => hasDivisionAccess(payload, d) && JOB_DELETE_LEVELS.includes(levelFor(payload, d)))) {
+        return res.status(403).json({ error: 'Only admin and level 3 users can delete a job.' });
+      }
       // bid_items cascade via FK; daily_tracking rows need explicit delete
       await sql`DELETE FROM daily_tracking WHERE project_id = ${id} AND company_code = ${companyCode}`;
       await sql`DELETE FROM projects       WHERE id = ${id}          AND company_code = ${companyCode}`;

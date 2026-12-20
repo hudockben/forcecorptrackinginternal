@@ -8,7 +8,7 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
-const { isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
+const { minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -23,18 +23,90 @@ const {
   isCrossDivisionKey,
   isIcQuarryReadOnlyGet,
   CROSS_DIVISION_CONTRIBUTORS,
+  // Who may change a job's bid lines (api/bid-items.js), and who may set job
+  // money — a line's price, Cost Tracking's bid figures — admin and level 3.
+  mayEditBid,
+  mayPriceBid,
+  isSalesIn,
 } = require('../lib/auth');
+// Trucking and daily-row money the sales level is not sent, and what is sent
+// below level 3 of Cost Tracking's rows, of a job's record and of a
+// division's lists (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, costRowShown, redactJob, salesJobShown, SALES_HIDDEN_JOB_KEYS, SALES_COPY_MARKER,
+  bidWeightsById, redactLists, noStore } = require('../lib/money-redact');
+// Inventory entries' links to the Daily Tracking rows they drew
+// (api/lib/inventory-links.js).
+const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
+// Job money a save below level 3 does not change (api/lib/job-money-keep.js).
+// And the markers a bid line is read with in place of its price, which are
+// never stored, and which say a copy was read without its prices
+// (READ_MARKERS there).
+// A copy read by the sales level keeps the stored contract and invoices
+// whoever saves it, and its marker is never stored (keepSalesHidden,
+// readAsSales, withoutSalesMarker there); what a sales save sent of them
+// other than as stored is named in the answer (salesKeysChanged,
+// SALES_KEPT_DETAIL).
+const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
+  SALES_KEPT_DETAIL, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers } = require('../lib/job-money-keep');
+// How many times a save that keeps job money reads again and retries after
+// another save landed between its read and its write (the purchase-order
+// lists' compare-and-set, api/lib/po-sync.js).
+const { CAS_ATTEMPTS } = require('../lib/po-sync');
+// A division's lists saved below level 3: the employee and equipment lists
+// and the stored suppliers kept as stored (api/lib/lists-keep.js).
+const { keepLists, notMergedBelowLevel3, refuseLists } = require('../lib/lists-keep');
 
 // fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving,
 // kiewit and mansio keep theirs under their own prefixes (fct_paving_fin_settings,
 // fct_kiewit_fin_settings, fct_mansio_fin_settings), which the patterns below
 // already admit.
 const ALLOWED_KEYS = ['fct_projects', 'fct_projects_index', 'fct_lists', 'fct_cost_rows', 'fct_purchase_orders', 'fct_presence', 'fct_trucking', 'fct_inventory', 'fct_scale_manual', 'fct_soe_units', 'fct_truck_division', 'fct_truck_division_lists', 'fct_trucking_schedule', 'fct_trucking_labor_schedule', 'fct_fin_settings'];
+// Keys this endpoint reads but does not write, each with what the caller is
+// told. No page has saved any of them here in a long while:
+//   fct_purchase_orders      the old single purchase-order list. Orders are
+//                            saved through /api/purchase-orders, into each
+//                            division's own list; a save of this rewrote the
+//                            purchase_orders mirror rows and their deliveries
+//                            by id (syncPurchaseOrders), asking nothing but
+//                            Turf access of the caller.
+//   fct_truck_division,      the Trucking division's haul log and rosters.
+//   fct_truck_division_lists trucking.html has saved them only through
+//                            /api/truck-division since April 2026; a save
+//                            here skipped its checks (no empty log, no save
+//                            without the drivers, customers and units), so
+//                            `{}` stored empty rosters over the office's.
+const NOT_WRITTEN_HERE = Object.freeze({
+  fct_purchase_orders: 'The old purchase order list cannot be saved here. Purchase orders are saved from the Purchase Orders tab.',
+  fct_truck_division: 'Truck Tracking is saved from the Trucking page, not here.',
+  fct_truck_division_lists: 'The Trucking rosters are saved from the Trucking page, not here.',
+});
 // The divisions' pick-list blobs: one object holding the employee roster, the
 // equipment list, suppliers, cost codes and the rest, each as an array. A PUT
 // may not empty any of those arrays that holds more than one entry — see the
-// list-wipe check in the PUT handler.
+// list-wipe check in the PUT handler. Below level 3 in the key's division the
+// employee and equipment lists, which carry the pay and machine rates, are
+// kept as stored, and so is every stored supplier (api/lib/lists-keep.js);
+// and they are read without the rates, each supplier as its name alone
+// (listsForCaller below).
 const LIST_BLOB_KEYS = new Set(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists', 'fct_mansio_lists']);
+// The lists a whole save of such a blob would empty or drop: each that
+// holds more than one entry in `prev` and none in `next`, named with its
+// count ("employees (12)").
+function listsWiped(prev, next) {
+  if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return [];
+  const into = next && typeof next === 'object' && !Array.isArray(next) ? next : {};
+  return Object.keys(prev)
+    .filter(k => Array.isArray(prev[k]) && prev[k].length > 1 && !(Array.isArray(into[k]) && into[k].length > 0))
+    .map(k => `${k} (${prev[k].length})`);
+}
+function refuseListsWipe(res, scopedKey, key, wiped) {
+  const named = wiped.join(', ');
+  console.warn(`[data] refused list wipe for ${scopedKey}: ${named}`);
+  return res.status(409).json({
+    error: 'Refusing to wipe lists',
+    detail: `Cannot empty ${named} in "${key}". Pass ?force=1 to override.`,
+  });
+}
 
 // The only prefixes /api/data/_keys will enumerate. Keeping this to the
 // job divisions' project-blob prefixes is what stops it becoming a general key
@@ -43,12 +115,123 @@ const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_pr
 
 // A job's blob, whose bidItems is the job's bid (see the PUT handler).
 const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_|mansio_)?project_[a-zA-Z0-9_-]+$/;
+// Each division's Cost Tracking rows: a bid quantity and bid cost per code.
+// Below level 3 (mayPriceBid) each row is read as its id, codes and status
+// alone (costRowShown), and the answer says `moneyHidden`: Paving's and
+// Kiewit's Home list the rows At Risk or On Hold, and a job set Complete
+// completes its rows, saved back by id with the bid figures kept as stored.
+const COST_ROWS_RE = /^fct_(?:paving_|kiewit_|mansio_)?cost_rows$/;
+// Each division's records of what a job costs that the pages show only to
+// level 3 and admin: the Inventory tab's entries (each with its unit cost),
+// Scale of Economy's manual entries (each a job's cost), and the Financials
+// bonus settings. Below level 3 in the key's division they are neither read
+// nor saved here: a read is refused (403), and a batch read leaves them out
+// and names them under `refused`. A save of the scale entries or the
+// settings is refused. A save of the inventory keeps the stored entries
+// whole: the one change such a page makes to them is to let go of a deleted
+// Daily Tracking row (the row's delete does that here too, api/daily-rows.js),
+// and only that is taken (api/lib/inventory-links.js).
+const INVENTORY_RE = /^fct_(?:paving_|kiewit_|mansio_)?inventory$/;
+const LEVEL3_ONLY = Object.freeze([
+  { re: INVENTORY_RE, what: 'Inventory is' },
+  { re: /^fct_(?:paving_|kiewit_|mansio_)?scale_manual$/, what: 'Scale of Economy entries are' },
+  { re: /^fct_(?:paving_|kiewit_|mansio_)?fin_settings$/, what: 'The Financials settings are' },
+]);
+const level3OnlyKey = key => LEVEL3_ONLY.find(k => k.re.test(key)) || null;
+// Below level 3 in the key's division: mayPriceBid, which checks the
+// caller's access to the division before its level (levelFor falls back to
+// the account's role).
+const belowLevel3For = (key, payload) => !mayPriceBid(payload, divisionForKey(key) || 'turf');
+// The sales level in the key's division, its access to the division checked
+// first, as above.
+function salesFor(key, payload) {
+  const division = divisionForKey(key) || 'turf';
+  return hasDivisionAccess(payload, division) && isSalesIn(payload, division);
+}
+// What the caller is told, in the shape of the job-money refusals
+// (api/lib/job-money-keep.js REFUSALS).
+function refuseLevel3(res, spec, saving) {
+  return res.status(403).json({
+    error: 'Refused',
+    detail: `${spec.what} level 3 and admin only${saving ? ', so this was not saved.' : '.'}`,
+  });
+}
 // Each division's job index ({ ids, _ts }; Turf's lists its archived jobs too),
 // and the single list each kept its jobs in before they were stored a record
 // apiece. Nothing deletes that old list, and nothing current saves it.
 const JOB_INDEX_KEYS = new Set(['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']);
 const OLD_JOB_LIST_KEYS = new Set(['fct_projects', 'fct_paving_projects', 'fct_kiewit_projects', 'fct_mansio_projects']);
+// That old list saved below level 3 in its division: refused, in the shape of
+// the job-money refusals (api/lib/job-money-keep.js REFUSALS).
+function refuseOldJobList(res) {
+  return res.status(403).json({
+    error: 'Refused',
+    detail: 'The old job list is saved by level 3 and admin only, so this was not saved.',
+  });
+}
 const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
+// Turf's trucking entries as they were kept before each division had its own
+// list (api/trucking.js). Nothing current reads or saves it here, but it is
+// still readable, under the Trucking division's grant (auth.js). Its rates are
+// trucking money, which the sales level is not sent: read by a caller who is
+// sales in Turf, whose entries these are, or in Trucking, its entries come
+// without `rate`, as from /api/trucking. Each division checked for access
+// first: levelFor falls back to the account's role in any other division.
+const OLD_TRUCKING_KEY = 'fct_trucking';
+function oldTruckingForCaller(value, payload) {
+  if (!Array.isArray(value)) return value;
+  const sales = ['turf', 'trucking'].some(d => hasDivisionAccess(payload, d) && isSalesIn(payload, d));
+  return sales ? value.map(truckingEntryWithoutMoney) : value;
+}
+// A job's record, and each job of the old single job lists, read below level
+// 3 in the key's division (mayPriceBid, which checks the caller's access to
+// the division first: levelFor falls back to the account's role): without
+// what its bid is priced at (api/lib/money-redact.js redactJob). Each bid
+// line goes without its price, marked `priced` where it has one and with its
+// weight in percent complete (`pctWeight`); the split by year without each
+// year's bid budget; the Daily Tracking rows the record still carries (from
+// before each row was stored on its own) without their money. A save of such
+// a copy keeps the stored prices and works each year's bid budget out from
+// them (api/lib/job-money-keep.js keepBid, keepYears); a carried row moved
+// out takes its money from the record (api/lib/daily-money.js), and a save
+// of the record below level 3 keeps the stored rows as they are
+// (keepCarriedRows).
+// Level 1 and 2 still see the contract, the invoices, what is invoiced to
+// date and the retention on the job pages, so those are sent to them as
+// stored. The sales level sees a job's identity alone (salesFor above): its
+// read goes without them too, and without the change orders and the split by
+// year (salesJobShown, SALES_HIDDEN_JOB_KEYS), marked as such a copy
+// (SALES_COPY_MARKER); its save, and any save of such a copy, keeps each of
+// them as stored (keepSalesHidden, in the PUT handler), and neither makes a
+// job's record where there is none. Admin and level 3 read the record as
+// stored.
+const carriesJobMoney = k => PROJECT_BLOB_RE.test(k) || OLD_JOB_LIST_KEYS.has(k);
+function jobForCaller(key, value, payload) {
+  if (!belowLevel3For(key, payload)) return value;
+  const shown = salesFor(key, payload) ? salesJobShown : redactJob;
+  // An old list as stored: a list of jobs, or one job alone (the shape
+  // api/lib/sync-normalized.js reads too). Anything else is left be.
+  if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(shown) : shown(value);
+  return shown(value);
+}
+
+// Cost Tracking's rows as sent below level 3 (COST_ROWS_RE above).
+const costRowsShown = value => (Array.isArray(value) ? value.map(costRowShown) : value);
+
+// A division's lists, read below level 3 in the key's division (mayPriceBid,
+// which checks the caller's access to the division first: levelFor falls back
+// to the account's role): each man without his pay rates, each machine
+// without its rate, each supplier as its name alone, the rest as stored
+// (api/lib/money-redact.js redactLists). Pay and machine rates are level 3
+// and admin money, and a supplier's state, address, phone and website are
+// drawn on Admin → Suppliers alone, which is theirs. The names stay: the
+// pickers, Procurement and the purchase orders read them. A page below level
+// 3 prices nothing from the rates: the server prices its Daily Tracking rows
+// and trucking entries from the lists as stored (api/lib/daily-money.js,
+// api/lib/trucking-keep.js), and a save of what it read keeps the stored
+// rates and details (api/lib/lists-keep.js). Admin and level 3 read the
+// record as stored.
+const listsForCaller = (key, value, payload) => (belowLevel3For(key, payload) ? redactLists(value) : value);
 
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
@@ -77,7 +260,15 @@ function isKeyAllowedForUser(key, payload) {
   // Cross-division blobs (e.g. fct_intercompany_billing_entries) aggregate
   // rows from multiple source divisions. Source-division users have to be
   // able to read+write them so "Send to Intercompany" actually persists,
-  // even if the user has no intercompany role.
+  // even if the user has no intercompany role. Paving is not one of them
+  // (auth.js CROSS_DIVISION_CONTRIBUTORS), so no Paving login, sales
+  // included, is sent the billing list unless it also holds one of them.
+  // A sales value in Trucking, Dust Control or Intercompany is no different
+  // from their other levels here: no screen gives one, and set on an account
+  // directly it reads and saves the haul log and the dust rows with their
+  // amounts all the same. Refused these lists, its tab would still save an
+  // edit to a haul and stop sending it, with no word said, and Intercompany
+  // would go on billing the old figure.
   if (isCrossDivisionKey(key)) {
     return hasAnyDivisionAccess(payload, CROSS_DIVISION_CONTRIBUTORS);
   }
@@ -127,6 +318,7 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
+  res.setHeader('Access-Control-Expose-Headers', 'X-FCT-Min-Page-Rev');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
@@ -150,10 +342,20 @@ module.exports = async (req, res) => {
     const keysParam = req.query.keys;
     if (!keysParam) return res.status(400).json({ error: 'keys query param required (comma-separated)' });
     // Filter to keys that are both syntactically allowed AND permitted for this user's divisions.
-    // Silently dropping keys the user can't access (rather than 403) keeps batch reads
+    // Leaving out keys the user can't access (rather than 403) keeps batch reads
     // resilient when a UI batch list happens to include cross-division keys.
-    const keys = keysParam.split(',').filter(k => isAllowedKey(k) && isKeyAllowedForUser(k, payload));
-    if (!keys.length) return res.json({ values: {} });
+    // Each key left out so is named under `refused` (only where there is
+    // one): those the caller has no access to, and those its level in the
+    // key's division does not read (LEVEL3_ONLY). A page that reads only
+    // `values` sees what it saw before; nothing is left out unsaid.
+    const asked = [...new Set(keysParam.split(',').filter(isAllowedKey))];
+    const refused = asked.filter(k => !isKeyAllowedForUser(k, payload) || (level3OnlyKey(k) && belowLevel3For(k, payload)));
+    const keys = asked.filter(k => !refused.includes(k));
+    // Who may read these, and what of them, depends on who asks: no copy
+    // kept by the browser for whoever signs in next.
+    if (asked.some(k => level3OnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k))) noStore(res);
+    const answer = values => Object.assign({ values }, refused.length ? { refused } : {});
+    if (!keys.length) return res.json(answer({}));
     const scopedKeys = keys.map(k => `${payload.companyCode}:${k}`);
     const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${scopedKeys})`;
     const prefix = payload.companyCode + ':';
@@ -162,7 +364,31 @@ module.exports = async (req, res) => {
       const k = r.key.replace(prefix, '');
       result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
     });
-    return res.json({ values: result });
+    // Cost Tracking's rows below level 3: id, codes and status (above), and
+    // the keys so sent named under `moneyHidden`.
+    const moneyHidden = keys.filter(k => COST_ROWS_RE.test(k) && belowLevel3For(k, payload));
+    moneyHidden.forEach(k => {
+      if (Object.prototype.hasOwnProperty.call(result, k)) result[k] = costRowsShown(result[k]);
+    });
+    // A division's lists below level 3: without rates or supplier details
+    // (listsForCaller above).
+    keys.filter(k => LIST_BLOB_KEYS.has(k) && Object.prototype.hasOwnProperty.call(result, k))
+      .forEach(k => { result[k] = listsForCaller(k, result[k], payload); });
+    // What is sent of the old trucking list depends on who asks (above): no
+    // copy kept by the browser for whoever signs in next.
+    if (keys.includes(OLD_TRUCKING_KEY)) {
+      noStore(res);
+      if (Object.prototype.hasOwnProperty.call(result, OLD_TRUCKING_KEY)) {
+        result[OLD_TRUCKING_KEY] = oldTruckingForCaller(result[OLD_TRUCKING_KEY], payload);
+      }
+    }
+    // Nor of a job's record (above).
+    if (keys.some(carriesJobMoney)) {
+      noStore(res);
+      keys.filter(k => carriesJobMoney(k) && Object.prototype.hasOwnProperty.call(result, k))
+        .forEach(k => { result[k] = jobForCaller(k, result[k], payload); });
+    }
+    return res.json(Object.assign(answer(result), moneyHidden.length ? { moneyHidden } : {}));
   }
 
   // GET /api/data/_keys?prefix=fct_paving_project_
@@ -223,10 +449,34 @@ module.exports = async (req, res) => {
     }
   }
 
+  // Keys read here but never written here (NOT_WRITTEN_HERE): no page saves
+  // them through this endpoint, and a save of one skipped the checks of the
+  // endpoint that does write it.
+  if ((req.method === 'PUT' || req.method === 'PATCH') && Object.prototype.hasOwnProperty.call(NOT_WRITTEN_HERE, key)) {
+    return res.status(403).json({ error: NOT_WRITTEN_HERE[key] });
+  }
+
+  // Inventory, Scale of Economy entries and the Financials settings, below
+  // level 3 in the key's division (LEVEL3_ONLY): not read, merged into or
+  // saved. The inventory's whole save is taken in, its stored entries kept
+  // (the PUT handler). Who may read them depends on who asks: no copy kept
+  // by the browser for whoever signs in next.
+  const level3Only = level3OnlyKey(key);
+  if (level3Only && req.method === 'GET') noStore(res);
+  const keepsInventory = req.method === 'PUT' && INVENTORY_RE.test(key) && belowLevel3For(key, payload);
+  if (level3Only && !keepsInventory && ['GET', 'PUT', 'PATCH'].includes(req.method) && belowLevel3For(key, payload)) {
+    return refuseLevel3(res, level3Only, req.method !== 'GET');
+  }
+
   // Namespace the DB key by company so each company's data is isolated
   const scopedKey = `${payload.companyCode}:${key}`;
 
   if (req.method === 'GET') {
+    // The job index says which build of the job pages this server takes job
+    // saves from, from this caller in its division (api/lib/page-rev.js): a
+    // page that finds itself older shows that it is out of date, before a
+    // save of its is refused. Advisory.
+    if (JOB_INDEX_KEYS.has(key)) res.setHeader('X-FCT-Min-Page-Rev', String(minPageRevFor(payload, divisionForKey(key) || 'turf')));
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore
@@ -255,12 +505,40 @@ module.exports = async (req, res) => {
       }
     }
 
-    return res.json({
+    // The old trucking list: without rates to the sales level (above).
+    if (key === OLD_TRUCKING_KEY) {
+      noStore(res);
+      value = oldTruckingForCaller(value, payload);
+    }
+    // A job's record: below level 3, without its bid prices (above). Its
+    // updated_at as stored.
+    if (carriesJobMoney(key)) {
+      noStore(res);
+      value = jobForCaller(key, value, payload);
+    }
+
+    // A division's lists: below level 3, without rates or supplier details
+    // (listsForCaller above). Its updated_at as stored. Not kept by the
+    // browser.
+    if (LIST_BLOB_KEYS.has(key)) {
+      noStore(res);
+      value = listsForCaller(key, value, payload);
+    }
+
+    // Cost Tracking's rows: below level 3, each row's id, codes and status,
+    // and the answer says so (COST_ROWS_RE above). Not kept by the browser.
+    let moneyHidden = false;
+    if (COST_ROWS_RE.test(key)) {
+      noStore(res);
+      if (belowLevel3For(key, payload)) { value = costRowsShown(value); moneyHidden = true; }
+    }
+
+    return res.json(Object.assign({
       value,
       updated_at: rows.length && rows[0].updated_at
         ? new Date(rows[0].updated_at).toISOString()
         : null,
-    });
+    }, moneyHidden ? { moneyHidden: true } : {}));
   }
 
   if (req.method === 'PUT') {
@@ -273,8 +551,16 @@ module.exports = async (req, res) => {
     // A tab left open runs the page it loaded, and one from before a fix went
     // on saving its own copy of every job over the stored ones: all of a
     // job's record refused here — a save, a delete, an archive.
-    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) {
+    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
+    }
+    // A job is deleted (its record made null) only by whom the job pages let
+    // delete one: admin and level 3 in its division (perm.canDeleteProject;
+    // /api/projects holds the job's rows to the same). A delete takes the
+    // whole record, its bid and prices with it, so the money a save below
+    // level 3 keeps (below) would be kept from none.
+    if (PROJECT_BLOB_RE.test(key) && value === null && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot delete a job.' });
     }
     // Its save of the job index moves the stamp alone. Every daily entry
     // saves the index, so refusing it would tell a foreman on an open tab
@@ -282,7 +568,7 @@ module.exports = async (req, res) => {
     // other pages read the jobs and rows again. But the list is the stored
     // one's: this page's was read before a colleague made a job, or archived
     // one, and saved, took that job off everyone's list.
-    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req)) {
+    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       const ts = Number(value && typeof value === 'object' && !Array.isArray(value) ? value._ts : NaN);
       // A stamp is a time in milliseconds: one the column cannot hold is none.
       if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
@@ -299,8 +585,15 @@ module.exports = async (req, res) => {
     // page has saved one since each job was given a record of its own, but
     // the pages still read it: a job on it with no record is put back as a
     // job, and where there is no index at all it is taken for the jobs.
-    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
+    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
+    }
+    // Nor, below level 3 in its division, by anyone: its jobs carry their bid
+    // prices and the Daily Tracking rows they still hold, whose money is
+    // taken when the row is moved out (api/lib/daily-money.js). No page saves
+    // it at any level.
+    if (OLD_JOB_LIST_KEYS.has(key) && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return refuseOldJobList(res);
     }
 
     // Machines renamed from the equipment register (api/equipment-rename.js).
@@ -359,6 +652,9 @@ module.exports = async (req, res) => {
     // A base that matched proves the page read the value as it stands, which
     // the wipe check below takes as leave to drop entries.
     let _baseMatched = false;
+    // The stamp it matched, in milliseconds (a save of the lists below level
+    // 3 writes on that stamp alone: below).
+    let _baseAt = null;
     if (req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
       const base = Date.parse(req.body.baseUpdatedAt);
       if (isNaN(base)) {
@@ -376,6 +672,86 @@ module.exports = async (req, res) => {
         });
       }
       _baseMatched = true;
+      _baseAt = base;
+    }
+
+    // The inventory, saved from below level 3 (LEVEL3_ONLY above): the
+    // stored entries are kept whole. Such a page holds a copy read before it
+    // stopped being sent one, or none at all, and the one change it makes to
+    // the entries is to let go of a Daily Tracking row it deleted
+    // (_detachLinkedRows): an entry it no longer links whose row is gone from
+    // Daily Tracking lets go of it here too, and nothing else is taken
+    // (api/lib/inventory-links.js). Answered ok, as nothing is for the page
+    // to send again: the row's delete lets go of it as well.
+    if (keepsInventory) {
+      const division = divisionForKey(key) || 'turf';
+      try {
+        const gone = await rowsLetGoBySave(sql, payload.companyCode, division, value);
+        if (gone.length) await unlinkInventoryRows(sql, payload.companyCode, division, gone);
+      } catch (err) { console.error('[inventory-links] PUT', key, err.message); }
+      return res.json({ ok: true, inventoryKept: true });
+    }
+
+    // A division's lists, saved from below level 3 in its division
+    // (LIST_BLOB_KEYS above): the employee and equipment lists as stored,
+    // every stored supplier kept whole and new ones added, the rest as sent
+    // (api/lib/lists-keep.js). Such a page saves the whole record from the
+    // copy it read, minutes or days ago, or from a copy that holds no rates:
+    // it would put back a rate level 3 changed since, or blank them all.
+    // Weighed against the record it writes over, under a compare-and-set
+    // on updated_at (read again, CAS_ATTEMPTS times), whatever ?force says;
+    // the list-wipe check on what would be stored, unless ?force=1. A save
+    // that sent the stamp it read (baseUpdatedAt, Procurement's supplier
+    // add) is written on that stamp alone, or answered 409 as above. Level
+    // 3, admin and a platform admin save as before (below).
+    if (LIST_BLOB_KEYS.has(key) && belowLevel3For(key, payload)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return refuseLists(res, 'whole', payload, `a save of ${key}`);
+      }
+      const conflict = at => res.status(409).json({
+        error: 'Conflict',
+        detail: `"${key}" changed since it was read. Re-read and retry.`,
+        updated_at: at === null ? null : new Date(at).toISOString(),
+      });
+      let written = false;
+      let kept = null;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        let cur;
+        try { cur = await sql`SELECT value, updated_at, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`; }
+        catch (err) { console.error('[lists] read before save failed:', err.message); return refuseUnchecked(res, key); }
+        const curAt = cur.length && cur[0].updated_at ? new Date(cur[0].updated_at).getTime() : null;
+        if (_baseMatched && curAt !== _baseAt) return conflict(curAt);
+        const was = cur.length ? cur[0].value : null;
+        const next = keepLists(value, was);
+        if (req.query.force !== '1') {
+          const wiped = listsWiped(was, next);
+          if (wiped.length) return refuseListsWipe(res, scopedKey, key, wiped);
+        }
+        const wrote = cur.length
+          ? await sql`
+              UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+              WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+              RETURNING 1 AS ok
+            `
+          : await sql`
+              INSERT INTO app_data (key, value, updated_at)
+              VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
+              ON CONFLICT (key) DO NOTHING
+              RETURNING 1 AS ok
+            `;
+        if (wrote.length) { kept = next; written = true; continue; }
+        // Saved by another in between: read again, unless this save named
+        // the stamp it was read at.
+        if (_baseMatched) {
+          const now = await sql`SELECT updated_at FROM app_data WHERE key = ${scopedKey}`;
+          return conflict(now.length && now[0].updated_at ? new Date(now[0].updated_at).getTime() : null);
+        }
+      }
+      if (!written) return refuseLists(res, 'busy', payload, `a save of ${key}`);
+      // The mirror follows what was stored, not what was sent.
+      try { await syncForKey(sql, payload.companyCode, key, kept); }
+      catch (err) { console.error('[sync-normalized] PUT', key, err.message); }
+      return res.json({ ok: true, listsKept: true });
     }
 
     // Bulk-wipe protection: refuse to overwrite a non-trivial existing
@@ -404,21 +780,8 @@ module.exports = async (req, res) => {
     // stops a tab still running the old page. Removing entries one at a time
     // still works, as it does above.
     if (LIST_BLOB_KEYS.has(key) && req.query.force !== '1') {
-      const prev = await _loadPrev();
-      if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
-        const next = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-        const wiped = Object.keys(prev).filter(k =>
-          Array.isArray(prev[k]) && prev[k].length > 1
-          && !(Array.isArray(next[k]) && next[k].length > 0));
-        if (wiped.length) {
-          const named = wiped.map(k => `${k} (${prev[k].length})`).join(', ');
-          console.warn(`[data] refused list wipe for ${scopedKey}: ${named}`);
-          return res.status(409).json({
-            error: 'Refusing to wipe lists',
-            detail: `Cannot empty ${named} in "${key}". Pass ?force=1 to override.`,
-          });
-        }
-      }
+      const wiped = listsWiped(await _loadPrev(), value);
+      if (wiped.length) return refuseListsWipe(res, scopedKey, key, wiped);
     }
 
     // A save that would wipe a list: one that keeps none, or less than half,
@@ -505,13 +868,166 @@ module.exports = async (req, res) => {
       });
     };
 
+    // Job money a save below level 3 does not change (api/lib/job-money-keep.js):
+    // a job's bid prices, and Cost Tracking's bid figures. Kept as stored
+    // where the caller may not set them in the key's division (mayPriceBid),
+    // or where the page says it draws no job money (`costFree`), whoever
+    // sends it. A caller below level 3 whose page does not say so — a tab
+    // opened before the pages drew no money, a login moved down since its
+    // page loaded, a script — is refused where its save would change stored
+    // money: it is told so, and nothing is dropped unseen. Worked out against
+    // the record it writes over: read, merged, and written only if nothing
+    // was saved in between (a compare-and-set on updated_at), else read again,
+    // CAS_ATTEMPTS times. Admin and level 3, on a page that draws the money,
+    // save as before.
+    // The money is kept as stored too where the job's bid carries the markers
+    // a line is read with in place of its price (api/lib/job-money-keep.js
+    // READ_MARKERS), whoever sends it: a copy read below level 3 and saved by
+    // a login moved up since (a page saves its own copy again as it loads).
+    // Its prices were left out of it, so it keeps the stored ones as a save
+    // below level 3 does, and is not made new with a line it read priced.
+    // Stored as sent, it lost them.
+    const moneyDivision = divisionForKey(key) || 'turf';
+    // A copy read by the sales level (readAsSales: see the keep below) goes
+    // through the keep as a copy read without its prices does, whoever saves it.
+    const salesCopy = savesJob && readAsSales(stored);
+    const readCopy = savesJob && (carriesReadMarkers(stored) || salesCopy);
+    const costFree = req.body.costFree === true || readCopy;
+    const savesCostRows = COST_ROWS_RE.test(key);
+    const keepsMoney = (savesJob || savesCostRows) && (costFree || !mayPriceBid(payload, moneyDivision));
+    // The record as it stands, and the stamp the compare-and-set writes on.
+    const readNow = () => sql`SELECT value, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`;
+    // A bid line's read markers (`priced`, `pctWeight`: api/lib/job-money-keep.js
+    // READ_MARKERS) are the server's reading of the prices, not part of the
+    // job: taken off every line before the record is stored, at every level.
+    // Where money is kept, after the keep has weighed them (a job with no
+    // record whose line was read priced is not made without its prices). So
+    // is the mark of a copy read by the sales level (withoutSalesMarker).
+    if (savesJob && !keepsMoney) stored = withoutSalesMarker(withoutReadMarkers(stored));
+
     // A job's bid saved whole, as the bid page saves a section it renamed:
     // the same write, handing back the bid it replaced, read in the same
     // statement so it is the one this save overwrote. Its codes are what the
     // job's purchase orders still carry (below).
     const savesBid = PROJECT_BLOB_RE.test(key) && stored && typeof stored === 'object' && Array.isArray(stored.bidItems);
     let bidBefore = null;
-    if (savesBid) {
+    // The keys of a job's contract and invoices a sales save sent other than
+    // as stored, kept as stored (below): named in the answer.
+    let salesKept = [];
+    if (keepsMoney && savesJob) {
+      const opts = { mayPrice: mayPriceBid(payload, moneyDivision), mayEditBid: mayEditBid(payload, moneyDivision), costFree };
+      // A job saved by the sales level, which is sent its identity alone: its
+      // contract, change orders, invoices and retention are kept as stored
+      // (api/lib/job-money-keep.js keepSalesHidden), whatever the save sends
+      // of them, and the rest of it lands. Every save below level 3 comes
+      // here. So does a copy read by the sales level, whoever saves it (a tab
+      // opened as sales, its login moved up since): kept the same way.
+      const salesKeeps = salesCopy || salesFor(key, payload);
+      let written = false;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        const cur = await readNow();
+        if (!cur.length) {
+          // No record: made as sent, unless below level 3 with prices. No
+          // Daily Tracking rows carried in (keepCarriedRows).
+          const kept = keepBid(stored, null, opts);
+          if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+          // Nor by the sales level, nor from a copy read by it, whoever sends
+          // it: such a copy holds the job without its contract and invoices,
+          // which the division's old single job list may still hold (the
+          // pages give a job on it with no record one, from the copy they
+          // read). Made from it, the job had none on any page; and they are
+          // not the sales level's to set. Nothing is stored: level 1 and up
+          // make the record as they load the jobs, the old list's money with
+          // it. A job record, not a daily row: refused as the bid prices'
+          // rule refuses ('insert-read-copy'), once per load of the jobs.
+          if (salesKeeps) return refuseMoney(res, 'insert-sales', payload, `a save of ${key}`);
+          const fresh = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(kept.value, null)));
+          const made = await sql`
+            INSERT INTO app_data (key, value, updated_at)
+            VALUES (${scopedKey}, ${JSON.stringify(fresh)}, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING 1 AS ok
+          `;
+          if (made.length) { stored = fresh; written = true; }
+          continue;
+        }
+        const was = cur[0].value;
+        if (was === null || was === undefined) return jobDeleted();
+        const kept = keepBid(stored, was, opts);
+        if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+        // The Daily Tracking rows the record carries: the stored ones it
+        // still lists, none added (keepCarriedRows). No read markers. A sales
+        // save: the contract and the invoices as stored (keepSalesHidden).
+        const next = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(salesKeeps ? keepSalesHidden(kept.value, was) : kept.value, was)));
+        // What a sales login's save sent of them other than as stored: named
+        // in the answer, which the job pages show. A tab opened at level 1 or
+        // 2, its login moved down to sales since, still offers the job card,
+        // and its change there is not stored: it is told so. A sales tab's own
+        // copy, read without them, sends none of them. Weighed after the bid's
+        // keep, which gives each year of the split its bid budget as stored
+        // (a copy read below level 3 holds none).
+        salesKept = salesFor(key, payload) ? salesKeysChanged(kept.value, was) : [];
+        // The archive conditions of the write below, word for word.
+        const wrote = await sql`
+          UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+          WHERE key = ${scopedKey}
+            AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+            AND app_data.value <> 'null'::jsonb
+            AND CASE WHEN ${savesArchived}::boolean
+                     THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                           AND app_data.value->'archived' = 'true'::jsonb)
+                       OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
+                           AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
+                     ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                END
+          RETURNING 1 AS ok
+        `;
+        if (wrote.length) {
+          stored = next;
+          bidBefore = was && typeof was === 'object' && !Array.isArray(was) ? was.bidItems : null;
+          written = true;
+          continue;
+        }
+        // Not written: deleted, refused by the archive conditions (the record
+        // as it was read), or saved by another in between (read again).
+        const now = await readNow();
+        if (now.length && (now[0].value === null || now[0].value === undefined)) return jobDeleted();
+        if (now.length && now[0].t === cur[0].t) return jobRefused();
+      }
+      if (!written) return refuseMoney(res, 'busy', payload, `a save of ${key}`);
+    } else if (keepsMoney && savesCostRows) {
+      const mayPrice = mayPriceBid(payload, moneyDivision);
+      let written = false;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        const cur = await readNow();
+        if (!cur.length) {
+          // No rows stored yet (a page moving its old local copy up): as sent.
+          const made = await sql`
+            INSERT INTO app_data (key, value, updated_at)
+            VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING 1 AS ok
+          `;
+          if (made.length) written = true;
+          continue;
+        }
+        const was = cur[0].value;
+        let next = stored;
+        if (Array.isArray(was)) {
+          if (!costFree && !mayPrice && changesBeyondStatus(stored, was)) {
+            return refuseMoney(res, 'cost-rows', payload, `a save of ${key}`);
+          }
+          next = keepCostRows(stored, was);
+        }
+        const wrote = await sql`
+          UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+          WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+          RETURNING 1 AS ok
+        `;
+        if (wrote.length) { stored = next; written = true; }
+      }
+      if (!written) return refuseMoney(res, 'busy-rows', payload, `a save of ${key}`);
+    } else if (savesBid) {
       const was = await sql`
         WITH prev AS (SELECT value->'bidItems' AS bid FROM app_data WHERE key = ${scopedKey})
         INSERT INTO app_data (key, value, updated_at)
@@ -566,7 +1082,9 @@ module.exports = async (req, res) => {
     // the codes, and an order left on the old ones read as no order at all —
     // the row Not Ordered and Late, and Create PO raising a second one
     // (api/lib/bid-po-codes.js). Non-fatal: the bid is saved either way.
-    if (savesBid && Array.isArray(bidBefore)) {
+    // From the bid as stored (where money was kept, the merged one).
+    const storedBid = PROJECT_BLOB_RE.test(key) && stored && typeof stored === 'object' && Array.isArray(stored.bidItems);
+    if (storedBid && Array.isArray(bidBefore)) {
       try {
         const poCodes = require('../lib/bid-po-codes');
         const job = poCodes.projectBlobOf(key);
@@ -591,7 +1109,18 @@ module.exports = async (req, res) => {
       } catch (err) { console.error('[dust-ob-audit] PUT', err.message); }
     }
 
-    return res.json({ ok: true });
+    // A job saved where its money is kept (below level 3, or a page that
+    // draws none): the answer says what each bid line now weighs in percent
+    // complete, the bid as stored (bidWeightsById), so the page that saved
+    // it reads its own change — a quantity, a change order — without reading
+    // the job again. Never a price.
+    // And where a sales save sent the contract or the invoices other than as
+    // stored, which ones (`kept`), with the line the pages show.
+    const keptSaid = salesKept.length ? { kept: salesKept, detail: SALES_KEPT_DETAIL } : {};
+    if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
+      return res.json(Object.assign({ ok: true, weights: bidWeightsById(stored.bidItems) }, keptSaid));
+    }
+    return res.json(Object.assign({ ok: true }, keptSaid));
   }
 
   // ── PATCH — merge fields into existing JSONB blob (partial update) ──
@@ -622,11 +1151,69 @@ module.exports = async (req, res) => {
     // Nor from a page that is out of date (see the PUT handler): a job's
     // record, and the job index or the old single list, whose list of jobs a
     // merge of `ids` would replace where the whole save's is kept as stored.
-    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req)) {
+    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a partial save of ${key}`);
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
+    }
+    // Nor is a job's bid merged in below level 3 (mayPriceBid): the merge
+    // replaces the bid with the caller's, prices and all, and a save below
+    // level 3 keeps the stored prices (see the PUT handler). No page merges a
+    // bid in at any level: they save a line through /api/bid-items, or the
+    // job whole.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'bidItems')
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s bid.' });
+    }
+    // Nor, by admin or level 3, a bid that carries the markers a line is read
+    // with in place of its price (see the PUT handler): a copy read without
+    // its prices, which a merge would store without them.
+    if (isJob && Array.isArray(fields.bidItems) && fields.bidItems.some(hasReadMarker)) {
+      return res.status(403).json({
+        error: 'Refused',
+        detail: 'This bid was read without its prices, so it was not saved. Reload the page, then make the change again.',
+      });
+    }
+    // Nor the Daily Tracking rows its record still carries, whose money is
+    // taken when such a row is moved out (api/lib/daily-money.js): a whole
+    // save below level 3 keeps the stored ones (keepCarriedRows). No page
+    // merges them in at any level.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'dailyRows')
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace the daily entries a job\'s record carries.' });
+    }
+    // Nor the old single job list, below level 3 (see the PUT handler).
+    if (OLD_JOB_LIST_KEYS.has(key) && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return refuseOldJobList(res);
+    }
+    // Nor, below level 3 in its division, a division's employee, equipment
+    // or supplier list: a merge replaces the list whole, and a whole save
+    // keeps them as stored there (see the PUT handler). The other lists
+    // merge as before. No page merges into the lists at any level.
+    if (LIST_BLOB_KEYS.has(key) && notMergedBelowLevel3(fields).length && belowLevel3For(key, payload)) {
+      return refuseLists(res, 'merge', payload, `a partial save of ${key} (${notMergedBelowLevel3(fields).join(', ')})`);
+    }
+    // Nor its contract by year, whose bid figures are worked out from the
+    // prices: a whole save below level 3 has each year's worked out by the
+    // server from the stored prices (api/lib/job-money-keep.js keepYears),
+    // and a merge would store the caller's. No page merges it in at any level.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'contract-years')
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s contract by year.' });
+    }
+    // Nor, by the sales level, a job's contract, change orders, invoices or
+    // retention, which it is not sent and a whole save of its keeps as stored
+    // (see the PUT handler). No page merges them in at that level: a combined
+    // invoice's share is merged from the invoices, which are not its to see.
+    if (isJob && SALES_HIDDEN_JOB_KEYS.some(k => Object.prototype.hasOwnProperty.call(fields, k))
+        && belowLevel3For(key, payload) && salesFor(key, payload)) {
+      return res.status(403).json({ error: 'Your level in this division cannot change a job\'s contract or invoices.' });
+    }
+    // Nor, by anyone, the mark a copy read by the sales level carries, which
+    // is never stored (see the PUT handler). No page merges it.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, SALES_COPY_MARKER)) {
+      return res.status(400).json({ error: 'A job read without its contract is saved whole, not by a partial update.' });
     }
     // A merge can wipe a list as a whole save can — `{ assignments: {} }`
     // into the scheduler's bookings — so the wipe check weighs what the merge

@@ -331,14 +331,13 @@ const bidLines = {
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
-  // The Schedule tab (level 2 up; Turf's, Paving's and Kiewit's level 1 has
-  // none) shows each line's codes, quantities, plan, status and dates;
+  // The Schedule tab (every level of the four job pages; level 1 to look
+  // at) shows each line's codes, quantities, plan, status and dates;
   // Cost Tracking shows the rest. The Project Dashboard ('info', every
-  // level) carries the Job Summary Report, which prints the bid items'
+  // level) also carries the Job Summary Report, which prints the bid items'
   // schedule — codes, unit, start and target dates, status and progress —
-  // for any job with no Construction Schedule (every Paving job): the
-  // schedule the owner kept open to level 1. unit_cost and budget stay on
-  // MONEY_TABS, so level 1 and 2 never read them.
+  // for any job with no Construction Schedule (every Paving job). unit_cost
+  // and budget stay on MONEY_TABS, so level 1 and 2 never read them.
   tabs: ['schedule', 'cost', 'info'],
   dateField: 'target_date',
   fields: {

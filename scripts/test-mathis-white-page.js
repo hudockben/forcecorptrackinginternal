@@ -7,7 +7,8 @@
  * Run: node scripts/test-mathis-white-page.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
  *
- * The owner's words (2026-12-16):
+ * The owner's words (2026-12-16, of the map before the site plan, quoted
+ * as written; the same holds for the site plan's drawing):
  *   - "in the prompt chat can you make the background white & the make sure
  *     the neuron are sharp and not blurry, just want to this to be as
  *     visually appearing as possible" (shown two previews, they chose the
@@ -21,7 +22,7 @@
  *   - white: the page, the bar, the prompt, the drawers and the division
  *     card are light;
  *   - green: the Ask button is a solid green whose words pass AA, every
- *     focus ring (the bar, the prompt's buttons, the map's neurons) is the
+ *     focus ring (the bar, the prompt's buttons, the map's work areas) is the
  *     green at 3:1 or more against white, the prompt's ring once there is
  *     text is green, the card's "Ask only about…" button and the Library
  *     chip are green, links are green; no interface colour is left in the
@@ -51,7 +52,8 @@
  *     dash, the card's footer, every visible word) pass AA on white;
  *   - the dark division pages are untouched: plain mathis.js on a dark page
  *     like a job page's is, pixel for pixel, what it was at c826f2d (the
- *     launcher, and the open panel);
+ *     launcher, and the open panel held at its old height: m20 made the
+ *     panel taller where the window has the room, and nothing else);
  *   - a phone's prompt says "Ask anything…".
  *
  * Harness: a stub server (like test-mathis-narrow-widget.js's) serving the
@@ -340,7 +342,7 @@ async function main(chromium) {
     await p.keyboard.press('Tab');
     const nav = await p.evaluate(() => ({ id: document.activeElement.id, s: getComputedStyle(document.activeElement).boxShadow }));
     ok('  a bar button\'s ring too', nav.id === 'openHistory' && nav.s.includes(GREEN), JSON.stringify(nav));
-    // A neuron, from the keyboard: Tab from the prompt reaches the map's
+    // A work area, from the keyboard: Tab from the prompt reaches the map's
     // one stop, the arrows walk it to a division.
     await p.fill('#mathis-input', '');
     await p.click('#mathis-input');
@@ -359,7 +361,7 @@ async function main(chromium) {
       const hit = a && a.querySelector && a.querySelector('.mn-hit');
       return { node: Boolean(a && a.classList.contains('mn-node')), s: hit ? getComputedStyle(hit).boxShadow : '' };
     });
-    ok('  a neuron\'s focus ring too (Tab into the map)', reached && nr.node && nr.s.includes(GREEN), JSON.stringify(nr));
+    ok('  a work area\'s focus ring too (Tab into the map)', reached && nr.node && nr.s.includes(GREEN), JSON.stringify(nr));
     await p.keyboard.press('Escape');
     await p.evaluate(() => document.activeElement && document.activeElement.blur());
     await p.mouse.move(2, 880);
@@ -381,9 +383,9 @@ async function main(chromium) {
       return c;
     });
     ok('links in an answer are green, legible on white (AA)', link === GREEN && contrast(link, WHITE) >= 4.5, link);
-    // A division's own colour is the neurons' ink, not the interface's
+    // A division's own colour is the site plan's ink, not the interface's
     // (Paving is #2563eb): set on an element itself (the card's dot), or
-    // through the --h its neuron or card carries. Those values are left out.
+    // through the --h its work area or card carries. Those values are left out.
     const all = await p.evaluate(() => [...document.querySelectorAll('body, body *')].filter(el => el.getClientRects().length
       && !(el.style && (el.style.background || el.style.backgroundColor || el.style.color)))
       .map(el => {
@@ -394,7 +396,7 @@ async function main(chromium) {
       }).join('|'));
     const left = OLD_ACCENTS.filter(c => all.includes(c));
     ok('no interface colour on the page is the old indigo or blue (card open)', left.length === 0, left.join(' '));
-    ok('the neurons keep their own ink: the map is still drawn (a canvas with pixels)', await p.evaluate(() => {
+    ok('the work areas keep their own ink: the map is still drawn (a canvas with pixels)', await p.evaluate(() => {
       const c = document.querySelector('.mn-stage canvas.mn-base');
       return Boolean(c && c.width > 0 && c.height > 0);
     }));
@@ -420,7 +422,7 @@ async function main(chromium) {
     { name: 'an iMac 24" window at 2x (2240×1150)', viewport: { width: 2240, height: 1150 }, dsf: 2, want: 2 },
     { name: 'a 5K screen\'s window at 2x (2560×1300)', viewport: { width: 2560, height: 1300 }, dsf: 2, want: 2 },
   ]) {
-    await section('sharp neurons: ' + t.name, async () => {
+    await section('a sharp site plan: ' + t.name, async () => {
       const p = await open({ viewport: t.viewport, dsf: t.dsf, mobile: t.mobile, settle: 900 });
       const cs = await canvases(p);
       const base = cs.filter(c => /\bmn-base\b/.test(c.cls) && c.shown && c.w > 0);
@@ -437,7 +439,7 @@ async function main(chromium) {
       await close(p);
     });
   }
-  await section('sharp neurons: in a conversation, at 2x', async () => {
+  await section('a sharp site plan: in a conversation, at 2x', async () => {
     const p = await open({ dsf: 2 });
     await p.fill('#mathis-input', 'hello');
     await p.click('#mathis-send');
@@ -820,7 +822,7 @@ async function main(chromium) {
       w.remove();
       return c;
     });
-    ok('a table\'s dash for unknown, 4.5:1 or more (and on a hovered row\'s tint)', contrast(unk, WHITE) >= 4.5 && contrast(unk, 'rgb(250, 249, 254)') >= 4.5,
+    ok('a table\'s dash for unknown, 4.5:1 or more (and on a hovered row\'s tint)', contrast(unk, WHITE) >= 4.5 && contrast(unk, 'rgb(247, 250, 254)') >= 4.5,
       unk + ' ' + contrast(unk, WHITE).toFixed(2));
     await settled(p);
     let low = lowWords(await allWords(p));
@@ -859,26 +861,37 @@ async function main(chromium) {
     const shots = async (pathName) => {
       const p = await open({ path: pathName, viewport: { width: 1280, height: 800 }, settle: 900 });
       await p.waitForSelector('#mathis-launch', { timeout: 6000 });
+      // The launcher's greeting comes 1.1 s after the load (NUDGE_DELAY) and
+      // fades in: wait for it on both pages, or the shot races it (one shot
+      // with the bubble, the other without, about one run in three).
+      await p.waitForSelector('#mathis-nudge.on', { timeout: 4000 }).catch(() => {});
       await p.mouse.move(2, 2);
-      await p.waitForTimeout(200);
+      await p.waitForTimeout(500);
       const closed = await p.screenshot({ animations: 'disabled', caret: 'hide' });
       await p.click('#mathis-launch');
       await p.waitForSelector('#mathis-panel', { state: 'visible', timeout: 4000 }).catch(() => {});
       await p.waitForTimeout(700);
       await p.mouse.move(2, 2);
+      // The panel's own height (m20: min(900px, the window less 120px); it
+      // was 560px), then the panel held at the old 560px for the picture: the
+      // height is the one thing meant to change on these pages.
+      const tall = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? Math.round(el.getBoundingClientRect().height) : 0; });
+      await p.addStyleTag({ content: '#mathis-panel:not(.mathis-embed){height:560px!important}' });
       await p.waitForTimeout(200);
       const open_ = await p.screenshot({ animations: 'disabled', caret: 'hide' });
       const panelBg = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? getComputedStyle(el).backgroundColor : ''; });
       const errs = p.errors.slice();
       await close(p);
-      return { closed, open: open_, panelBg, errs };
+      return { closed, open: open_, panelBg, errs, tall };
     };
     const now = await shots('/division.html');
     const was = await shots('/base/division.html');
     const d1 = await pixDiff(now.closed, was.closed);
     ok('the launcher on a dark division page, as it was', d1.n === 0, JSON.stringify(d1));
     const d2 = await pixDiff(now.open, was.open);
-    ok('  the open panel, as it was', d2.n === 0, JSON.stringify(d2));
+    ok('  the open panel, as it was (held at its old 560px)', d2.n === 0, JSON.stringify(d2));
+    // (with its 1 px border each side: 682 and 562)
+    ok('  but taller where the window has the room: 680px at 1280x800 (it was 560px)', now.tall === 682 && was.tall === 562, JSON.stringify([now.tall, was.tall]));
     ok('  (still dark: the panel is not white)', now.panelBg !== '' && lum(now.panelBg) < 0.1, now.panelBg);
     ok('  (the comparison sees a real change: the panel opened differs from closed)', (await pixDiff(now.open, now.closed)).n > 100);
     ok('  no page errors', now.errs.length === 0, now.errs.join(' | '));

@@ -163,6 +163,11 @@ module.exports = async (req, res) => {
     // Vendors and employees are merged across every division the caller can
     // reach, de-duplicated case-insensitively: the same supplier is on more
     // than one division's list, spelled slightly differently as often as not.
+    // A vendor goes by its name alone, to every caller: the order's vendor
+    // box and Mathis's look-ups read nothing else, and a supplier's state,
+    // address, phone and website are drawn on a division's Admin → Suppliers
+    // only, which is level 3 and admin's (api/data/[key].js sends them no one
+    // below).
     const vendorsByKey   = new Map();
     const employeesByKey = new Map();
 
@@ -179,13 +184,7 @@ module.exports = async (req, res) => {
           if (!existing.divisions.includes(division)) existing.divisions.push(division);
           continue;
         }
-        vendorsByKey.set(key, {
-          name,
-          state:     (entry && entry.state)   || '',
-          phone:     (entry && entry.phone)   || '',
-          address:   (entry && entry.address) || '',
-          divisions: [division],
-        });
+        vendorsByKey.set(key, { name, divisions: [division] });
       }
       for (const entry of asArray(lists.employees)) {
         const name = vendorName(entry);

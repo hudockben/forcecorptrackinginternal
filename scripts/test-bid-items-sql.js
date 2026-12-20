@@ -16,6 +16,9 @@
  *   - concurrent updates to the same project serialize cleanly
  *   - it hands back the line as stored before it (the codes a rename
  *     carries to the job's purchase orders come from there)
+ *   - below level 3 (`keep`) the line keeps the price keys it holds, as
+ *     stored, a line new to the bid is added with no price, and the line
+ *     as stored after comes back (the mirror and the answer take its price)
  */
 
 const { Client } = require('pg');
@@ -45,10 +48,21 @@ async function setup(c) {
   `);
 }
 
-// The exact UPDATE statement from api/bid-items.js, parameterised.
-async function patchBidItem(c, { projectKey, biId, itemJson, indexKey, indexTs, companyCode }) {
+// The price keys api/lib/job-money-keep.js keeps (PRICE_KEYS), and what a
+// priced line keeps with them (PRICED_LINE_KEYS): its codes and unit.
+const PRICE_KEYS = ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'];
+const PRICED_LINE_KEYS = ['cost_code', 'sub_code', 'unit'];
+// How the statement reads a price out of a string (api/bid-items.js).
+const PRICE_TEXT_JUNK = '[^0-9.\\-]';
+const PRICE_TEXT_FIGURE = '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)';
+
+// The exact UPDATE statement from api/bid-items.js, parameterised. `keep` is
+// the endpoint's own: true for a caller below level 3 (mayPriceBid false) or a
+// page that draws no job money (costFree).
+async function patchBidItem(c, { projectKey, biId, itemJson, indexKey, indexTs, companyCode, keep = false }) {
   const scopedProjectKey = `${companyCode}:${projectKey}`;
   const scopedIndexKey   = `${companyCode}:${indexKey}`;
+  const addJson = keep ? JSON.stringify({ ...JSON.parse(itemJson), unit_cost: '' }) : itemJson;
   const blobRes = await c.query(`
     WITH was AS (
       SELECT e.v AS line
@@ -72,19 +86,46 @@ async function patchBidItem(c, { projectKey, biId, itemJson, indexKey, indexTs, 
             )
             THEN (
               SELECT jsonb_agg(
-                CASE WHEN e->>'id' = $1 THEN $2::jsonb ELSE e END
+                CASE WHEN e->>'id' = $1
+                     THEN CASE WHEN $4::boolean
+                               THEN ($2::jsonb - 'unit_cost'
+                                       - (CASE WHEN pr.priced THEN $7::text[] ELSE '{}'::text[] END))
+                                    || (SELECT COALESCE(jsonb_object_agg(p.key, p.value), '{}'::jsonb)
+                                          FROM jsonb_each(e) AS p
+                                         WHERE p.key = ANY($5::text[])
+                                            OR (pr.priced AND p.key = ANY($7::text[])))
+                               ELSE $2::jsonb
+                          END
+                     ELSE e END
+                ORDER BY el.ord
               )
-              FROM jsonb_array_elements(value->'bidItems') AS e
+              FROM jsonb_array_elements(value->'bidItems') WITH ORDINALITY AS el(e, ord)
+              CROSS JOIN LATERAL (
+                SELECT EXISTS (
+                  SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(e) = 'object' THEN e ELSE '{}'::jsonb END) AS x
+                   WHERE x.key = ANY($5::text[])
+                     AND jsonb_typeof(x.value) IN ('number', 'string')
+                     AND COALESCE(substring(regexp_replace(x.value #>> '{}', $8, '', 'g')
+                                            FROM $9)::numeric, 0) <> 0
+                ) AS priced
+              ) AS pr
             )
-            ELSE COALESCE(value->'bidItems', '[]'::jsonb) || $2::jsonb
+            ELSE COALESCE(value->'bidItems', '[]'::jsonb) || $6::jsonb
           END
         ),
         updated_at = NOW()
     WHERE key = $3
-    RETURNING 1 AS found, (SELECT line FROM was) AS line_before
-  `, [biId, itemJson, scopedProjectKey]);
+    RETURNING 1 AS found, (SELECT line FROM was) AS line_before,
+              (SELECT e.v FROM jsonb_array_elements(
+                                 CASE WHEN jsonb_typeof(value->'bidItems') = 'array' THEN value->'bidItems' ELSE '[]'::jsonb END)
+                                 WITH ORDINALITY AS e(v, ord)
+                WHERE e.v->>'id' = $1
+                ORDER BY e.ord DESC
+                LIMIT 1) AS line_after
+  `, [biId, itemJson, scopedProjectKey, keep, PRICE_KEYS, addJson, PRICED_LINE_KEYS, PRICE_TEXT_JUNK, PRICE_TEXT_FIGURE]);
   if (!blobRes.rows.length) return { matched: false };
   const lineBefore = blobRes.rows[0].line_before;
+  const lineAfter = blobRes.rows[0].line_after;
 
   await c.query(`
     UPDATE app_data
@@ -96,7 +137,7 @@ async function patchBidItem(c, { projectKey, biId, itemJson, indexKey, indexTs, 
         updated_at = NOW()
     WHERE key = $2
   `, [indexTs, scopedIndexKey]);
-  return { matched: true, lineBefore };
+  return { matched: true, lineBefore, lineAfter };
 }
 
 async function getBlob(c, key) {
@@ -248,6 +289,76 @@ async function main() {
         indexKey: INDEX_KEY, indexTs: 6503, companyCode: COMPANY,
       });
       assert('…nor did one on a blob with no bid yet', r.matched && r.lineBefore === null, JSON.stringify(r));
+    }
+
+    console.log('\n[below level 3 the line keeps its stored price]');
+    {
+      // Turf level 2 (or a page that draws no job money) saves a line: the
+      // price keys the line holds stay as stored, the rest is the request's.
+      const KEY = 'fct_project_pkeep';
+      await c.query(`INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)`, [`${COMPANY}:${KEY}`, JSON.stringify({ bidItems: [
+        { id: 'k1', cost_code: 'Track', sub_code: 'Surfacing', quantity: 10, unit_cost: 5 },
+        { id: 'k2', cost_code: 'Track', sub_code: 'Striping', quantity: 1, unitCost: 7 },
+        { id: 'k3', cost_code: 'Track', sub_code: 'Curb', quantity: 2, unit_cost: 5 },
+        { id: 'k3', cost_code: 'Track', sub_code: 'Curb', quantity: 3, unit_cost: 9 },
+      ] })]);
+      let r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k1', keep: true,
+        itemJson: JSON.stringify({ id: 'k1', cost_code: 'Track', sub_code: 'Surfacing', quantity: 12, unit_cost: 99, start_date: '2026-07-01' }),
+        indexKey: INDEX_KEY, indexTs: 6600, companyCode: COMPANY,
+      });
+      let lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('level 2: the price stays 5, the quantity and date are the request\'s',
+        lines[0].unit_cost === 5 && lines[0].quantity === 12 && lines[0].start_date === '2026-07-01', JSON.stringify(lines[0]));
+      assert('…and the line as stored after comes back with it', r.lineAfter && r.lineAfter.unit_cost === 5, JSON.stringify(r.lineAfter));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k2', keep: true,
+        itemJson: JSON.stringify({ id: 'k2', cost_code: 'Track', sub_code: 'Striping 4in', quantity: 1, unit_cost: 99 }),
+        indexKey: INDEX_KEY, indexTs: 6601, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('a line priced only by unitCost keeps unitCost 7, and gains no unit_cost',
+        lines[1].unitCost === 7 && !('unit_cost' in lines[1]), JSON.stringify(lines[1]));
+      assert('…and, priced, keeps its sub code as stored (its price would go with a new one)',
+        lines[1].sub_code === 'Striping' && lines[1].cost_code === 'Track', JSON.stringify(lines[1]));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k3', keep: true,
+        itemJson: JSON.stringify({ id: 'k3', cost_code: 'Track', sub_code: 'Curb', quantity: 4, unit_cost: 99 }),
+        indexKey: INDEX_KEY, indexTs: 6602, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('two lines sharing an id each keep their own price (5 and 9)',
+        lines[2].unit_cost === 5 && lines[3].unit_cost === 9 && lines[2].quantity === 4 && lines[3].quantity === 4, JSON.stringify(lines.slice(2)));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k4', keep: true,
+        itemJson: JSON.stringify({ id: 'k4', cost_code: 'Track', sub_code: 'Jumps', quantity: 1, unit_cost: 7 }),
+        indexKey: INDEX_KEY, indexTs: 6603, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('a line new to the bid is added with no price ("")',
+        lines.length === 5 && lines[4].id === 'k4' && lines[4].unit_cost === '' && r.lineAfter && r.lineAfter.unit_cost === '', JSON.stringify(lines[4]));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k4', keep: true,
+        itemJson: JSON.stringify({ id: 'k4', cost_code: 'Track', sub_code: 'Jumps 2', unit: 'EA', quantity: 2, unit_cost: 7 }),
+        indexKey: INDEX_KEY, indexTs: 6603, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('…that line, with no price, renamed and re-measured: stored, still with no price, in its place',
+        lines[4].sub_code === 'Jumps 2' && lines[4].unit === 'EA' && lines[4].unit_cost === '' && lines.map(l => l.id).join() === 'k1,k2,k3,k3,k4', JSON.stringify(lines));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k1',
+        itemJson: JSON.stringify({ id: 'k1', cost_code: 'Track', sub_code: 'Surfacing', quantity: 12, unit_cost: 8.5 }),
+        indexKey: INDEX_KEY, indexTs: 6604, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('(control) level 3: the price sent is stored, as before', lines[0].unit_cost === 8.5, JSON.stringify(lines[0]));
+      r = await patchBidItem(c, {
+        projectKey: KEY, biId: 'k5',
+        itemJson: JSON.stringify({ id: 'k5', cost_code: 'Track', sub_code: 'Rails', unit_cost: 3 }),
+        indexKey: INDEX_KEY, indexTs: 6605, companyCode: COMPANY,
+      });
+      lines = (await getBlob(c, `${COMPANY}:${KEY}`)).bidItems;
+      assert('(control) level 3: a new line is added with its price', lines[5].unit_cost === 3, JSON.stringify(lines[5]));
     }
 
     console.log('\n[index row missing — UPDATE no-op, no crash]');

@@ -30,14 +30,20 @@
 
 const Module = require('module');
 
-let AUTH = { companyCode: 'FCT', userId: 42, username: 'office' };
+// Payroll's approve modal reads the rosters: a payroll user with no trucking
+// role. Who else may read them is scripts/test-server-tier-gaps-sql.js.
+let AUTH = { companyCode: 'FCT', userId: 42, username: 'office',
+  divisionRoles: { payroll: 'level3' }, allowedDivisions: ['payroll'], isPlatformAdmin: false };
 let CURRENT_SQL = () => Promise.resolve([]);
 
 const origLoad = Module._load;
 Module._load = function (request) {
   if (request === '@neondatabase/serverless') return { neon: () => (...a) => CURRENT_SQL(...a) };
   if (request === './lib/auth') {
-    return { requireAuth: () => AUTH, requireDivision: () => null, hasDivisionAccess: () => true };
+    // The real module, so the handler's division check is the real one; only
+    // who is asking is stubbed.
+    const real = origLoad.apply(this, arguments);
+    return { ...real, requireAuth: () => AUTH };
   }
   return origLoad.apply(this, arguments);
 };
@@ -252,6 +258,9 @@ const UNIT_LIST = UNIT_ROWS.map(u => ({ name: u.name, number: u.number, type: u.
   console.log('\n[the full GET is untouched]');
   {
     // The new branch sits above the existing one; it must only catch ?lists=1.
+    // The full GET is the trucking office's own read (trucking.html).
+    AUTH = { companyCode: 'FCT', userId: 43, username: 'office',
+      divisionRoles: { trucking: 'level1' }, allowedDivisions: ['trucking'], isPlatformAdmin: false };
     install({
       appData: { 'FCT:fct_truck_division': [{ id: 'tst-1-9', unit: '1000' }] },
       unitRows: UNIT_ROWS, drivers: [], customers: [],

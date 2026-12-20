@@ -33,7 +33,10 @@ const fs     = require('fs');
 const Module = require('module');
 
 let CURRENT_SQL = null;
-const AUTH = { companyCode: 'FCT', userId: 1, username: 'admin', payrollAdmin: true };
+// A company admin: api/equipment.js gives a machine's rate, and takes a save,
+// only from a company admin or a platform admin
+// (scripts/test-dormant-endpoints-sql.js holds those rules down).
+const AUTH = { companyCode: 'FCT', userId: 1, username: 'admin', role: 'admin', payrollAdmin: true };
 const origLoad = Module._load;
 Module._load = function (request) {
   if (request === '@neondatabase/serverless') return { neon: () => CURRENT_SQL };
@@ -281,7 +284,7 @@ async function endpointTests() {
     assert('the endpoint serves the union, not the table',
       got.includes('Paver') && got.includes('Excavator') && got.includes('Turf Machine'),
       got.join(', '));
-    assert('  and still answers in the { equipment: [...] } shape both pages read',
+    assert('  and still answers a company admin in the { equipment: [...] } shape, rate and all',
       Array.isArray(r.body.equipment) &&
       ['id', 'name', 'unit_cost', 'sort_order'].every(k => k in r.body.equipment[0]));
     assert('  plus the divisions each machine is kept by, which is what the Timesheet narrows on',

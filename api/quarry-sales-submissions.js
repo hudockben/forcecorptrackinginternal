@@ -8,6 +8,9 @@
  *          ?scope=all                                 the whole company (office)
  *   POST   /api/quarry-sales-submissions              create a draft
  *   PUT    /api/quarry-sales-submissions?id=N         update my draft
+ *     (optional expectUpdatedAt: the draft's updated_at as the caller read it;
+ *     changed since, it answers 409 { error: 'changed', entry } and writes
+ *     nothing)
  *   POST   /api/quarry-sales-submissions?action=submit&id=N
  *   DELETE /api/quarry-sales-submissions?id=N         throw a draft away
  *                                                     (office: remove a sale)
@@ -553,6 +556,20 @@ module.exports = async (req, res) => {
       const id = safeInt(q.id);
       if (!id) return res.status(400).json({ error: 'id is required' });
 
+      // An optional compare-and-set: the draft's updated_at as the caller read
+      // it. The form sends it, and so does a Mathis change card, so a copy
+      // opened before a change elsewhere never saves over it. Without it (an
+      // older open copy of the form) this PUT writes exactly as it always
+      // has. Compared to the millisecond: a timestamp read into JS keeps no
+      // microseconds.
+      const rawExpect = req.body && req.body.expectUpdatedAt;
+      let expectAt = null;
+      if (rawExpect != null && rawExpect !== '') {
+        const t = Date.parse(String(rawExpect));
+        if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+        expectAt = new Date(t).toISOString();
+      }
+
       const [existing] = await sql`
         SELECT * FROM quarry_sales_submissions WHERE id = ${id} AND company_code = ${companyCode}
       `;
@@ -568,6 +585,15 @@ module.exports = async (req, res) => {
         return res.status(409).json({ error: 'This sale has been submitted — ask the quarry office to remove it from Sales Tracking if it was wrong.' });
       }
       if (!canSubmit) return res.status(403).json({ error: 'Quarry Sales access is required' });
+
+      // Changed since the caller read it: nothing is written, and the draft as
+      // it stands now comes back so the caller can show it.
+      const changedSince = row => res.status(409).json({
+        error: 'changed',
+        message: 'This sale draft changed since it was read. Nothing was saved.',
+        entry: dbToEntry(row),
+      });
+      if (expectAt && new Date(existing.updated_at).getTime() !== Date.parse(expectAt)) return changedSince(existing);
 
       const { data, error } = normalizeBody(req.body || {});
       if (error) return res.status(400).json({ error });
@@ -594,8 +620,20 @@ module.exports = async (req, res) => {
           amount_charged = COALESCE(${data.amount_charged}::numeric, amount_charged),
           updated_at    = NOW()
         WHERE id = ${id} AND company_code = ${companyCode}
+          AND (${expectAt}::timestamptz IS NULL
+               OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${expectAt}::timestamptz))
         RETURNING *
       `;
+      // The compare-and-set in the WHERE (when the caller sent expectAt): a
+      // write landing between the read above and the UPDATE is not
+      // overwritten, and no row comes back.
+      if (!updated) {
+        const [now] = await sql`
+          SELECT * FROM quarry_sales_submissions WHERE id = ${id} AND company_code = ${companyCode}
+        `;
+        if (!now) return res.status(404).json({ error: 'Sale not found' });
+        return changedSince(now);
+      }
       return res.json({ ok: true, entry: dbToEntry(updated) });
     }
 

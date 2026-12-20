@@ -732,6 +732,10 @@
     .an-tbl tbody tr.js-subtotal td { font-weight:700; color:var(--text); background:rgba(148,163,184,0.07); border-top:1px solid var(--border); border-bottom:1px solid var(--border); font-size:0.72rem; text-transform:uppercase; letter-spacing:0.05em; }
     .an-tbl tbody tr.js-subtotal:hover td { background:rgba(148,163,184,0.07); }
     .an-tbl tbody tr.js-subtotal td.r { text-align:right; }
+    /* Money the server does not send at this login's level (Job Summary,
+       Kiewit labor): said so, never drawn as $0 */
+    .ic-hidden { color:var(--muted); font-style:italic; font-weight:400; }
+    .ic-hidden-note { font-size:0.72rem; color:var(--muted); line-height:1.55; margin:0 0 0.75rem; }
 
     .an-trend-tbl { width:100%; border-collapse:collapse; min-width:600px; }
     .an-trend-tbl th { font-size:0.6rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted); text-align:left; padding:0.38rem 1rem; border-bottom:1px solid var(--border); white-space:nowrap; }
@@ -2137,7 +2141,7 @@
           headers: { Authorization: `Bearer ${token}` }
         });
         if (!r.ok) return [];
-        const { rows } = await r.json();
+        const { rows, moneyHidden } = await r.json();
         const labor = (Array.isArray(rows) ? rows : [])
           .filter(row => (parseFloat(row.labor_hours) || 0) > 0);
 
@@ -2164,7 +2168,12 @@
 
         return labor.map(row => {
           const hrs  = parseFloat(row.labor_hours) || 0;
-          const rate = parseFloat(row.rate)        || 0;
+          // Pay rates are level 3 and admin only. A row the server sent
+          // without one (the answer says moneyHidden, or the row has no
+          // `rate`) keeps its hours, which the IC bill is worked from, but
+          // its rate and labor cost are hidden, not $0.
+          const hidden = moneyHidden === true || !('rate' in row);
+          const rate = hidden ? null : (parseFloat(row.rate) || 0);
           const pid  = row._projectId ? String(row._projectId) : '';
           return {
             id:             row.id ? String(row.id) : '',
@@ -2177,8 +2186,9 @@
             equipment_name: row.equipment || '',
             total_hours:    hrs,
             rate:           rate,
-            labor_cost:     hrs * rate,
+            labor_cost:     hidden ? null : hrs * rate,
             from_timesheet: row.timesheet_entry_id != null,
+            ...(hidden ? { money_hidden: true } : {}),
           };
         });
       } catch { return []; }
@@ -3164,23 +3174,34 @@
         byProject[key].rows.push(r);
       });
 
+      // A row sent without its pay rate (fetchKiewitDivLabor's money_hidden)
+      // reads "Hidden at your level", never $0; a sum that leaves one out
+      // shows what was sent, marked "+ hidden". `shown` is the cell as drawn
+      // when nothing is hidden.
+      const laborMoney = (v, hidden, shown) => !hidden ? shown
+        : v > 0 ? fmt$(v) + ' <span class="ic-hidden">+ hidden</span>'
+        : '<span class="ic-hidden">Hidden at your level</span>';
+      const someHidden = list => list.some(r => r.money_hidden);
+
       function buildKiewitSection(projRows, secId) {
         const byMonth = {};
         projRows.forEach(r => {
           const mb   = icMonthBucket(r.actual_date);
           const mKey = mb.key;
-          if (!byMonth[mKey]) byMonth[mKey] = { label: mb.label, sort: mb.sort, jobs: 0, hours: 0, labor: 0, icTotal: 0, entries: [] };
+          if (!byMonth[mKey]) byMonth[mKey] = { label: mb.label, sort: mb.sort, jobs: 0, hours: 0, labor: 0, icTotal: 0, entries: [], hidden: false };
           byMonth[mKey].jobs++;
           byMonth[mKey].hours   += parseFloat(r.total_hours) || 0;
           byMonth[mKey].labor   += parseFloat(r.labor_cost)  || 0;
           byMonth[mKey].icTotal += (parseFloat(r.total_hours) || 0) * icRate;
           byMonth[mKey].entries.push(r);
+          if (r.money_hidden) byMonth[mKey].hidden = true;
         });
         const sortedMonths = Object.values(byMonth).sort((a, b) => a.sort.localeCompare(b.sort));
 
         const totJobs  = projRows.length;
         const totHours = projRows.reduce((s, r) => s + (parseFloat(r.total_hours) || 0), 0);
         const totLabor = projRows.reduce((s, r) => s + (parseFloat(r.labor_cost)  || 0), 0);
+        const totHidden = someHidden(projRows);
         const totIc    = totHours * icRate;
 
         const detailHead = `<th>Date</th><th>Employee</th><th>Cost Code</th><th>Equipment</th><th class="r">Labor Hours</th><th class="r">Rate</th><th class="r">Labor Cost</th><th class="r ic-val">IC Total</th>`;
@@ -3200,8 +3221,8 @@
               <td>${escT(code || '—')}</td>
               <td>${escT(r.equipment_name || '—')}</td>
               <td class="r">${fmtH(hrs)}</td>
-              <td class="r">${rate > 0 ? fmt$(rate) + '/hr' : '—'}</td>
-              <td class="r">${labor > 0 ? fmt$(labor) : '—'}</td>
+              <td class="r">${laborMoney(0, r.money_hidden, rate > 0 ? fmt$(rate) + '/hr' : '—')}</td>
+              <td class="r">${laborMoney(0, r.money_hidden, labor > 0 ? fmt$(labor) : '—')}</td>
               <td class="r ic-val">${fmt$(icAmt)}</td>
             </tr>`;
           }).join('');
@@ -3211,7 +3232,7 @@
               <td><span class="ci-month-arrow">▶</span>${m.label}</td>
               <td class="r">${m.jobs}</td>
               <td class="r">${fmtH(m.hours)}</td>
-              <td class="r">${m.labor > 0 ? fmt$(m.labor) : '—'}</td>
+              <td class="r">${laborMoney(m.labor, m.hidden, m.labor > 0 ? fmt$(m.labor) : '—')}</td>
               <td class="r ic-val">${fmt$(m.icTotal)}</td>
             </tr>
             <tr class="ci-mdet-row" id="${detId}">
@@ -3231,7 +3252,7 @@
             <div class="ci-div-stats">
               <div class="ci-div-stat"><strong>${totJobs}</strong> entr${totJobs === 1 ? 'y' : 'ies'}</div>
               <div class="ci-div-stat"><strong>${fmtH(totHours)}</strong></div>
-              <div class="ci-div-stat"><strong>${fmt$(totLabor)}</strong></div>
+              <div class="ci-div-stat"><strong>${laborMoney(totLabor, totHidden, fmt$(totLabor))}</strong></div>
               <div class="ci-div-stat ic-val"><strong>${fmt$(totIc)}</strong> IC</div>
             </div>
           </div>
@@ -3251,7 +3272,7 @@
                 <td>Total</td>
                 <td class="r">${totJobs}</td>
                 <td class="r">${fmtH(totHours)}</td>
-                <td class="r">${totLabor > 0 ? fmt$(totLabor) : '—'}</td>
+                <td class="r">${laborMoney(totLabor, totHidden, totLabor > 0 ? fmt$(totLabor) : '—')}</td>
                 <td class="r ic-val">${fmt$(totIc)}</td>
               </tr>
             </tbody>
@@ -3265,7 +3286,7 @@
           const hrs   = proj.rows.reduce((s, r) => s + (parseFloat(r.total_hours) || 0), 0);
           const labor = proj.rows.reduce((s, r) => s + (parseFloat(r.labor_cost)  || 0), 0);
           const ic    = hrs * icRate;
-          return { ...proj, totHours: hrs, totLabor: labor, totIc: ic };
+          return { ...proj, totHours: hrs, totLabor: labor, totIc: ic, laborHidden: someHidden(proj.rows) };
         })
         .sort((a, b) => b.totIc - a.totIc);
 
@@ -3285,7 +3306,7 @@
                 <div class="ci-co-stat-lbl">Labor Hours</div>
               </div>
               <div class="ci-co-stat">
-                <div class="ci-co-stat-val">${fmt$(proj.totLabor)}</div>
+                <div class="ci-co-stat-val">${laborMoney(proj.totLabor, proj.laborHidden, fmt$(proj.totLabor))}</div>
                 <div class="ci-co-stat-lbl">Labor Cost</div>
               </div>
               <div class="ci-co-stat">
@@ -4259,12 +4280,29 @@
       const KEYS      = { F: 'laborCost', G: 'equipCost', H: 'lowboyCost', I: 'triAxleCost', J: 'total', K: 'hoursWorked' };
       const sumKey = k => rep.rows.reduce((s, r) => s + (r[k] || 0), 0);
 
+      // Money the server did not send at this login's level: a figure that
+      // is all hidden (something hidden, nothing sent) is the text "Hidden
+      // at your level", which the formulas skip, never a 0; one that leaves
+      // some out is what was sent, and a column of its own (L) names, row by
+      // row, the costs that leave some out. Only when something is hidden,
+      // so a full report's workbook is as it always was.
+      const HIDDEN_COLS = [['laborCost', 'Labor'], ['equipCost', 'Equipment'],
+                           ['lowboyCost', 'Lowboy'], ['triAxleCost', 'Tri Axle']];
+      const isHid = (r, k) => !!r.hidden && (k === 'total' ? HIDDEN_COLS.some(([h]) => r.hidden[h]) : !!r.hidden[k]);
+      const orHid = (rs, k, cell, s) =>
+        rs.some(r => isHid(r, k)) && !(rs.reduce((t, r) => t + (r[k] || 0), 0) > 0)
+          ? { v: 'Hidden at your level', s } : cell;
+      const hiddenNames = r => HIDDEN_COLS.filter(([k]) => isHid(r, k)).map(([, n]) => n).join(', ');
+      const lastCol = rep.costsHidden ? 'L' : 'K';
+
       // The same count the toolbar reads beside the report.
       const summary = [
         rep.startDate + ' – ' + rep.endDate,
         rep.projects + ' project' + (rep.projects !== 1 ? 's' : ''),
         rep.entries + ' entries',
         ...(rep.infillEntries ? [rep.infillEntries + ' infill'] : []),
+        ...(rep.costsHidden ? ['some costs hidden at your level, so the totals add only the costs shown'] : []),
+        ...(rep.inventoryHidden ? ['inventory hidden at your level'] : []),
       ].join('  ·  ');
 
       const rows = [
@@ -4273,7 +4311,8 @@
         [],
         ['Division', 'Project', 'Job #', 'First Date', 'Last Date', 'Labor Costs', 'Equipment Costs',
          'Lowboy Costs', 'Tri Axle Costs', 'Total Amount', 'Hours Worked']
-          .map((v, i) => ({ v, s: i >= 3 ? JSX.headR : JSX.head })),
+          .map((v, i) => ({ v, s: i >= 3 ? JSX.headR : JSX.head }))
+          .concat(rep.costsHidden ? [{ v: 'Hidden at your level', s: JSX.head }] : []),
       ];
       rep.rows.forEach((r, i) => {
         const n = FIRST + i;
@@ -4286,12 +4325,14 @@
           { v: r.jobNo || '', s: JSX.text },
           { v: jsxDate(first), s: JSX.date },
           { v: jsxDate(last),  s: JSX.date },
-          { v: r.laborCost,   s: JSX.money },
-          { v: r.equipCost,   s: JSX.money },
-          { v: r.lowboyCost,  s: JSX.moneyDash },
-          { v: r.triAxleCost, s: JSX.moneyDash },
-          { f: `SUM(F${n}:I${n})`, v: r.laborCost + r.equipCost + r.lowboyCost + r.triAxleCost, s: JSX.moneyTot },
+          orHid([r], 'laborCost',   { v: r.laborCost,   s: JSX.money },     JSX.text),
+          orHid([r], 'equipCost',   { v: r.equipCost,   s: JSX.money },     JSX.text),
+          orHid([r], 'lowboyCost',  { v: r.lowboyCost,  s: JSX.moneyDash }, JSX.text),
+          orHid([r], 'triAxleCost', { v: r.triAxleCost, s: JSX.moneyDash }, JSX.text),
+          orHid([r], 'total',
+            { f: `SUM(F${n}:I${n})`, v: r.laborCost + r.equipCost + r.lowboyCost + r.triAxleCost, s: JSX.moneyTot }, JSX.text),
           { v: r.hoursWorked, s: JSX.hours },
+          ...(rep.costsHidden ? [{ v: hiddenNames(r), s: JSX.text }] : []),
         ]);
       });
       // SUBTOTAL(109, …) skips rows a filter hides, so the totals follow
@@ -4300,16 +4341,18 @@
       rows.push([
         { v: 'TOTALS', s: JSX.totText }, { v: '', s: JSX.totText }, { v: '', s: JSX.totText },
         { v: '', s: JSX.totText }, { v: '', s: JSX.totText },
-        ...SUM_COLS.map(c => ({ f: `SUBTOTAL(109,${c}${FIRST}:${c}${lastData})`, v: sumKey(KEYS[c]), s: totStyle(c) })),
+        ...SUM_COLS.map(c => orHid(rep.rows, KEYS[c],
+          { f: `SUBTOTAL(109,${c}${FIRST}:${c}${lastData})`, v: sumKey(KEYS[c]), s: totStyle(c) }, JSX.totText)),
+        ...(rep.costsHidden ? [{ v: '', s: JSX.totText }] : []),
       ]);
 
       // The filter covers the jobs and stops above the totals, so a sort
       // never carries the totals row into the middle of the data.
-      const filterRef = `A${HEAD_ROW}:K${lastData}`;
+      const filterRef = `A${HEAD_ROW}:${lastCol}${lastData}`;
       const sheets = [{
         name: SHEET, printTitles: HEAD_ROW, filterRef,
         xml: jsxSheet({
-          widths: [16, 40, 10, 12, 12, 15, 17, 15, 15, 16, 14],
+          widths: [16, 40, 10, 12, 12, 15, 17, 15, 15, 16, 14].concat(rep.costsHidden ? [34] : []),
           rows, headRow: HEAD_ROW, landscape: true, filterRef,
           textRef: `C${FIRST}:C${lastData}`,
         }),
@@ -4322,7 +4365,8 @@
         const rng = c => `'${SHEET}'!$${c}$${FIRST}:$${c}$${lastData}`;
         const dRows = [
           [{ v: 'Job Summary — By Division', s: JSX.title }],
-          [{ v: rep.startDate + ' – ' + rep.endDate, s: JSX.sub }],
+          [{ v: rep.startDate + ' – ' + rep.endDate
+                + (rep.costsHidden ? '  ·  some costs hidden at your level, so the totals add only the costs shown' : ''), s: JSX.sub }],
           [],
           ['Division', 'Projects', 'Labor Costs', 'Equipment Costs', 'Lowboy Costs', 'Tri Axle Costs',
            'Total Amount', 'Hours Worked'].map((v, i) => ({ v, s: i >= 1 ? JSX.headR : JSX.head })),
@@ -4339,19 +4383,19 @@
             // called anything — including the infill row's name. The same
             // "N projects + infill" the subtotal row reads.
             { v: mine.filter(r => !r.infill).length },
-            ...SUM_COLS.map(c => ({
+            ...SUM_COLS.map(c => orHid(mine, KEYS[c], {
               f: `SUMIF(${rng('A')},$A${n},${rng(c)})`,
               v: mine.reduce((s, r) => s + (r[KEYS[c]] || 0), 0), s: dStyle(c),
-            })),
+            }, JSX.text)),
           ]);
         });
         const dLast = HEAD_ROW + rep.divisions.length;
         dRows.push([
           { v: 'TOTALS', s: JSX.totText },
           { f: `SUM(B${FIRST}:B${dLast})`, v: rep.projects, s: JSX.totText },
-          ...['C', 'D', 'E', 'F', 'G', 'H'].map((c, i) => ({
+          ...['C', 'D', 'E', 'F', 'G', 'H'].map((c, i) => orHid(rep.rows, KEYS[SUM_COLS[i]], {
             f: `SUM(${c}${FIRST}:${c}${dLast})`, v: sumKey(KEYS[SUM_COLS[i]]), s: totStyle(SUM_COLS[i]),
-          })),
+          }, JSX.totText)),
         ]);
         sheets.push({
           name: 'By Division',
@@ -4887,8 +4931,15 @@
           } catch { /* non-fatal */ }
         }
 
-        const { rows: allRows }   = await rowsRes.json();
-        const { truckingEntries } = await truckRes.json();
+        const { rows: allRows, moneyHidden: turfRowsHidden }       = await rowsRes.json();
+        const { truckingEntries, moneyHidden: turfTruckingHidden } = await truckRes.json();
+
+        // Money the server does not send at this login's level in a division
+        // (a daily-rows or trucking answer that says moneyHidden; a row or an
+        // entry without the money key) is hidden, not $0: the job stays
+        // listed, the cell says so, and totals add only what was sent.
+        const rowsHidden     = { turf: turfRowsHidden === true };
+        const truckingHidden = { turf: turfTruckingHidden === true };
 
         // Merge paving daily-rows + trucking entries (best-effort — non-fatal on error).
         let pavingRows = [];
@@ -4897,12 +4948,14 @@
           try {
             const pj = await pavRowsRes.json();
             pavingRows = Array.isArray(pj.rows) ? pj.rows : [];
+            rowsHidden.paving = pj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
         if (pavTruckRes && pavTruckRes.ok) {
           try {
             const tj = await pavTruckRes.json();
             pavingTrucking = Array.isArray(tj.truckingEntries) ? tj.truckingEntries : [];
+            truckingHidden.paving = tj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
 
@@ -4913,12 +4966,14 @@
           try {
             const kj = await kieRowsRes.json();
             kiewitRows = Array.isArray(kj.rows) ? kj.rows : [];
+            rowsHidden.kiewit = kj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
         if (kieTruckRes && kieTruckRes.ok) {
           try {
             const tj = await kieTruckRes.json();
             kiewitTrucking = Array.isArray(tj.truckingEntries) ? tj.truckingEntries : [];
+            truckingHidden.kiewit = tj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
 
@@ -4930,12 +4985,14 @@
           try {
             const mj = await manRowsRes.json();
             mansioRows = Array.isArray(mj.rows) ? mj.rows : [];
+            rowsHidden.mansio = mj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
         if (manTruckRes && manTruckRes.ok) {
           try {
             const tj = await manTruckRes.json();
             mansioTrucking = Array.isArray(tj.truckingEntries) ? tj.truckingEntries : [];
+            truckingHidden.mansio = tj.moneyHidden === true;
           } catch { /* non-fatal */ }
         }
 
@@ -4955,7 +5012,10 @@
         const mergedRows     = (allRows || []).concat(pavingRows).concat(kiewitRows).concat(mansioRows);
         const mergedTrucking = (truckingEntries || []).concat(pavingTrucking).concat(kiewitTrucking).concat(mansioTrucking);
 
-        // Parse infill inventory entries (non-fatal if unavailable)
+        // Parse infill inventory entries (non-fatal if unavailable). Inventory
+        // is level 3 and admin only: a refusal (403) is not "no inventory", so
+        // the report says it is hidden rather than leaving it out unsaid.
+        const invHidden = invRes.status === 403;
         let allInvEntries = [];
         if (invRes.ok) {
           try {
@@ -4974,7 +5034,8 @@
         function getOrCreate(pid) {
           if (!pid) return null;
           if (!byProject[pid]) {
-            byProject[pid] = { pid, division: null, minDate: null, maxDate: null, laborCost: 0, equipCost: 0, lowboyCost: 0, triAxleCost: 0, hoursWorked: 0 };
+            byProject[pid] = { pid, division: null, minDate: null, maxDate: null, laborCost: 0, equipCost: 0, lowboyCost: 0, triAxleCost: 0, hoursWorked: 0,
+              hidden: { laborCost: false, equipCost: false, lowboyCost: false, triAxleCost: false } };
           }
           return byProject[pid];
         }
@@ -4991,11 +5052,31 @@
           if (!entry.maxDate || date > entry.maxDate) entry.maxDate = date;
         }
 
+        // Was this row's labor (`rate`) or machine (`equip_unit_cost`) money
+        // held back, and was this entry's rate?
+        const rowHides   = (r, key) => rowsHidden[r._division] === true || !(key in r);
+        const entryHides = t => truckingHidden[t._division] === true || !('rate' in t);
+
+        // A machine cost the server did not send, booked as hidden in the
+        // column it would have gone to (see jsAddMachineCost).
+        function hideMachineCost(entry, equipment, truckingRow) {
+          const col = jsTruckColumn(equipment, truckingRow);
+          entry.hidden[col === 'lowboy' ? 'lowboyCost' : col === 'triAxle' ? 'triAxleCost' : 'equipCost'] = true;
+        }
+
+        // Trucking-tab rows whose entry's rate was sent. Level 1/2 see truck
+        // rates but not daily-row money, so such a row whose money was held
+        // back is costed from its entry instead (the same rate × hours).
+        const entryRateRowIds = new Set(
+          truckRows.filter(t => t.tr_row_id && !entryHides(t)).map(t => String(t.tr_row_id))
+        );
+        const costedFromEntry = r => rowHides(r, 'equip_unit_cost') && entryRateRowIds.has(String(r.id));
+
         // Build a set of daily-row IDs that are trucking mirrors — used below to
         // prevent trucking_entries from double-counting those same rows.
         const truckingDailyIds = new Set(
           dailyRows
-            .filter(r => (r.job_class || '').toLowerCase() === 'trucking')
+            .filter(r => (r.job_class || '').toLowerCase() === 'trucking' && !costedFromEntry(r))
             .map(r => String(r.id))
         );
 
@@ -5011,11 +5092,18 @@
           const euc  = parseFloat(row.equip_unit_cost)      || 0;
           const eh   = parseFloat(row.equip_hours)          || 0;
           const eto  = parseFloat(row.equip_total_override) || 0;
-          entry.laborCost += rate * lh;
+          const truckingRow = (row.job_class || '').toLowerCase() === 'trucking';
+          // Hours always count. Money held back is booked as hidden where the
+          // row could carry a cost: labor with hours, a machine named or run.
+          if (!rowHides(row, 'rate'))   entry.laborCost += rate * lh;
+          else if (lh > 0)              entry.hidden.laborCost = true;
           entry.hoursWorked += lh;
-          // Sorted by the machine, not the job class — see jsTruckColumn.
-          jsAddMachineCost(entry, row.equipment, eto || (euc * eh),
-            (row.job_class || '').toLowerCase() === 'trucking');
+          if (!rowHides(row, 'equip_unit_cost')) {
+            // Sorted by the machine, not the job class — see jsTruckColumn.
+            jsAddMachineCost(entry, row.equipment, eto || (euc * eh), truckingRow);
+          } else if (!(truckingRow && costedFromEntry(row)) && (eh > 0 || String(row.equipment || '').trim())) {
+            hideMachineCost(entry, row.equipment, truckingRow);
+          }
         });
 
         // Only count trucking_entries that don't already have a daily-row mirror
@@ -5027,6 +5115,10 @@
           if (!entry) return;
           setDiv(entry, t._division);
           trackDate(entry, t.date);
+          if (entryHides(t)) {
+            if ((parseFloat(t.hours) || 0) > 0) hideMachineCost(entry, t.truck_type, true);
+            return;
+          }
           const cost = (parseFloat(t.rate) || 0) * (parseFloat(t.hours) || 0);
           jsAddMachineCost(entry, t.truck_type, cost, true);
         });
@@ -5089,13 +5181,15 @@
         }
 
         // Phase 3 — build report rows: named projects only, with actual hours or costs
+        const anyHidden = h => !!(h && (h.laborCost || h.equipCost || h.lowboyCost || h.triAxleCost));
         const reportRows = Object.values(byProject)
           .filter(p => {
             const proj = projMap[p.pid];
             if (!proj) return false; // no project record — orphaned tracking row
-            // Only show if there is actual dollar cost data for the period
+            // Only show if there is actual dollar cost data for the period,
+            // or a cost hidden at this login's level
             return p.laborCost > 0 || p.equipCost > 0
-                   || p.lowboyCost > 0 || p.triAxleCost > 0;
+                   || p.lowboyCost > 0 || p.triAxleCost > 0 || anyHidden(p.hidden);
           })
           .map(p => {
             const proj  = projMap[p.pid];
@@ -5130,10 +5224,28 @@
 
         if (!reportRows.length && !infillRow) {
           resultsEl.innerHTML = '<div class="ci-empty"><strong>No Data</strong>'
-            + 'No project entries found between ' + startDate + ' and ' + endDate + '.</div>';
+            + 'No project entries found between ' + startDate + ' and ' + endDate + '.'
+            + (invHidden ? ' Inventory: hidden at your level.' : '') + '</div>';
           if (infoEl) infoEl.textContent = '';
           jsClearExport();
           return;
+        }
+
+        // Which costs each row (or sum of rows) leaves out.
+        function sumHidden(rows) {
+          return rows.reduce((h, r) => {
+            Object.keys(h).forEach(k => { if (r.hidden && r.hidden[k]) h[k] = true; });
+            return h;
+          }, { laborCost: false, equipCost: false, lowboyCost: false, triAxleCost: false });
+        }
+
+        // A money cell: `shown` is the cell as drawn when nothing is hidden.
+        // Wholly hidden reads "Hidden at your level", never $0; a sum that
+        // leaves some out shows what was sent, marked "+ hidden".
+        function moneyCell(v, hidden, shown) {
+          if (!hidden) return shown;
+          return v > 0 ? fmt$(v) + ' <span class="ic-hidden">+ hidden</span>'
+                       : '<span class="ic-hidden">Hidden at your level</span>';
         }
 
         // Column totals — include infill row in grand totals
@@ -5143,6 +5255,7 @@
         const totTri      = reportRows.reduce((s, r) => s + r.triAxleCost,  0);
         const totTotal    = reportRows.reduce((s, r) => s + r.total,        0) + (infillRow ? infillRow.total        : 0);
         const totHours    = reportRows.reduce((s, r) => s + r.hoursWorked,  0) + (infillRow ? infillRow.hoursWorked  : 0);
+        const totHidden   = sumHidden(reportRows);
 
         const pCnt  = reportRows.length;
         const pdfBtn = document.getElementById('jsPdfBtn');
@@ -5187,33 +5300,35 @@
             + '<td style="font-weight:500">' + divBadge(r.division) + escT(r.name)
               + (r.jobNo ? '<span class="js-jobno">#' + escT(r.jobNo) + '</span>' : '') + '</td>'
             + '<td style="color:var(--muted);white-space:nowrap">' + dateRange + '</td>'
-            + '<td class="r">' + fmt$(r.laborCost) + '</td>'
-            + '<td class="r">' + fmt$(r.equipCost) + '</td>'
-            + '<td class="r">' + (r.lowboyCost    > 0 ? fmt$(r.lowboyCost)    : '—') + '</td>'
-            + '<td class="r">' + (r.triAxleCost   > 0 ? fmt$(r.triAxleCost)   : '—') + '</td>'
-            + '<td class="r" style="color:var(--accent);font-weight:600">' + fmt$(r.total) + '</td>'
+            + '<td class="r">' + moneyCell(r.laborCost, r.hidden.laborCost, fmt$(r.laborCost)) + '</td>'
+            + '<td class="r">' + moneyCell(r.equipCost, r.hidden.equipCost, fmt$(r.equipCost)) + '</td>'
+            + '<td class="r">' + moneyCell(r.lowboyCost, r.hidden.lowboyCost, r.lowboyCost    > 0 ? fmt$(r.lowboyCost)    : '—') + '</td>'
+            + '<td class="r">' + moneyCell(r.triAxleCost, r.hidden.triAxleCost, r.triAxleCost   > 0 ? fmt$(r.triAxleCost)   : '—') + '</td>'
+            + '<td class="r" style="color:var(--accent);font-weight:600">' + moneyCell(r.total, anyHidden(r.hidden), fmt$(r.total)) + '</td>'
             + '<td class="r">' + r.hoursWorked.toFixed(1) + ' hrs</td>'
             + '</tr>';
         }
 
         function sumRows(rows) {
-          return rows.reduce((a, r) => {
+          const sum = rows.reduce((a, r) => {
             a.laborCost   += r.laborCost;   a.equipCost   += r.equipCost;
             a.lowboyCost  += r.lowboyCost;  a.triAxleCost += r.triAxleCost;
             a.total       += r.total;       a.hoursWorked += r.hoursWorked;
             return a;
           }, { laborCost: 0, equipCost: 0, lowboyCost: 0, triAxleCost: 0, total: 0, hoursWorked: 0 });
+          sum.hidden = sumHidden(rows);
+          return sum;
         }
 
         function subtotalRow(label, s) {
           return '<tr class="js-subtotal">'
             + '<td>' + label + '</td>'
             + '<td>—</td>'
-            + '<td class="r">' + fmt$(s.laborCost) + '</td>'
-            + '<td class="r">' + fmt$(s.equipCost) + '</td>'
-            + '<td class="r">' + (s.lowboyCost  > 0 ? fmt$(s.lowboyCost)  : '—') + '</td>'
-            + '<td class="r">' + (s.triAxleCost > 0 ? fmt$(s.triAxleCost) : '—') + '</td>'
-            + '<td class="r">' + fmt$(s.total) + '</td>'
+            + '<td class="r">' + moneyCell(s.laborCost, s.hidden.laborCost, fmt$(s.laborCost)) + '</td>'
+            + '<td class="r">' + moneyCell(s.equipCost, s.hidden.equipCost, fmt$(s.equipCost)) + '</td>'
+            + '<td class="r">' + moneyCell(s.lowboyCost, s.hidden.lowboyCost, s.lowboyCost  > 0 ? fmt$(s.lowboyCost)  : '—') + '</td>'
+            + '<td class="r">' + moneyCell(s.triAxleCost, s.hidden.triAxleCost, s.triAxleCost > 0 ? fmt$(s.triAxleCost) : '—') + '</td>'
+            + '<td class="r">' + moneyCell(s.total, anyHidden(s.hidden), fmt$(s.total)) + '</td>'
             + '<td class="r">' + s.hoursWorked.toFixed(1) + ' hrs</td>'
             + '</tr>';
         }
@@ -5254,7 +5369,15 @@
           startDate, endDate, rows: xlsxRows,
           projects: pCnt, entries: dailyRows.length, infillEntries: invCnt,
           divisions: DIV_GROUPS.filter(d => xlsxRows.some(r => r.division === d.key)),
+          ...(anyHidden(totHidden) ? { costsHidden: true } : {}),
+          ...(invHidden ? { inventoryHidden: true } : {}),
         };
+
+        // Said once above the table: what this login is not sent.
+        const hiddenNotes = [];
+        if (anyHidden(totHidden)) hiddenNotes.push('Some costs are hidden at your level, so the totals add only the costs shown.');
+        if (invHidden)            hiddenNotes.push('Inventory: hidden at your level.');
+        const hiddenNote = hiddenNotes.length ? '<div class="ic-hidden-note">' + hiddenNotes.join(' ') + '</div>' : '';
 
         let bodyHtml;
         if (groupByDiv) {
@@ -5285,7 +5408,7 @@
             + renderInfillRow(infillRow);
         }
 
-        resultsEl.innerHTML = '<div class="an-tbl-wrap"><table class="an-tbl" style="min-width:1100px">'
+        resultsEl.innerHTML = hiddenNote + '<div class="an-tbl-wrap"><table class="an-tbl" style="min-width:1100px">'
           + '<thead><tr>'
           + '<th>PROJECT</th>'
           + '<th>DATE RANGE</th>'
@@ -5300,11 +5423,11 @@
           + '</tbody><tfoot><tr>'
           + '<td>TOTALS — ' + totalRowLabel + '</td>'
           + '<td>—</td>'
-          + '<td class="r">' + fmt$(totLabor)    + '</td>'
-          + '<td class="r">' + fmt$(totEquip)    + '</td>'
-          + '<td class="r">' + (totLowboy   > 0 ? fmt$(totLowboy)   : '—') + '</td>'
-          + '<td class="r">' + (totTri      > 0 ? fmt$(totTri)      : '—') + '</td>'
-          + '<td class="r">' + fmt$(totTotal)    + '</td>'
+          + '<td class="r">' + moneyCell(totLabor, totHidden.laborCost, fmt$(totLabor))    + '</td>'
+          + '<td class="r">' + moneyCell(totEquip, totHidden.equipCost, fmt$(totEquip))    + '</td>'
+          + '<td class="r">' + moneyCell(totLowboy, totHidden.lowboyCost, totLowboy   > 0 ? fmt$(totLowboy)   : '—') + '</td>'
+          + '<td class="r">' + moneyCell(totTri, totHidden.triAxleCost, totTri      > 0 ? fmt$(totTri)      : '—') + '</td>'
+          + '<td class="r">' + moneyCell(totTotal, anyHidden(totHidden), fmt$(totTotal))    + '</td>'
           + '<td class="r">' + totHours.toFixed(1) + ' hrs</td>'
           + '</tr></tfoot></table></div>';
 

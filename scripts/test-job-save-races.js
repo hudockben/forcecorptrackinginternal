@@ -171,7 +171,7 @@ function makeServer(init) {
     }
     if (method === 'PUT' && u.pathname === '/api/daily-rows') {
       const key = 'daily row ' + u.searchParams.get('id');
-      sent.push({ key, keepalive: !!init.keepalive });
+      sent.push({ key, keepalive: !!init.keepalive, body: JSON.parse(init.body) });
       return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), land: () => r(res({})) }));
     }
     if (method === 'GET' && u.pathname === '/api/data/_batch') {
@@ -231,8 +231,13 @@ function makeServer(init) {
 const FNS = ['apiGetChecked', 'apiGet', 'apiBatchGetChecked', 'apiBatchGet', 'apiPut', '_projBlob', 'getProj',
   'saveProject', 'saveProjectIndex', '_projSavesPending', '_flushPendingProjectSaves', 'patchBidItem', '_doBidItemPut',
   'loadProjects', '_retryLoadProjects', '_indexSig', '_pollProjects', 'closeBidView', 'addProject', 'deleteProject',
-  '_keepaliveTake', '_drFlushPending',
-  '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt'];
+  '_keepaliveTake', '_drFlushPending', '_drPoJobOf', '_poSplits', '_poSplitById', '_poLineJob', '_poLineFromDaily',
+  '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt',
+  // What this browser keeps of a job, and what a daily row goes as (build 4):
+  // as they were at level 3, which this page is at (perm).
+  '_projCopy', '_projWithoutPrices', '_drOut'];
+// Build 4's helpers, absent from the pages before it.
+const BUILD4_FNS = ['_projCopy', '_projWithoutPrices', '_drOut'];
 function makePage(file, server) {
   const src = read(file);
   // Turf's archived jobs (archivedProjects): read beside the job list, and
@@ -243,10 +248,13 @@ function makePage(file, server) {
   const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines', ...ARCHIVE_FNS] : ['_projSaveOut'];
   // A page from before what goes as keepalive was counted has no
   // _keepaliveTake: run without it, its keepalive scenarios fail rather than
-  // the whole run. One from before the archive has none of its helpers.
-  const absent = n => (n === '_keepaliveTake' || ARCHIVE_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
+  // the whole run. One from before the archive has none of its helpers. One
+  // from before a raised row's write named its delivery (_drPoJobOf, which
+  // _drFlushPending calls) has neither. One from before build 4 has none of
+  // BUILD4_FNS, and calls none.
+  const absent = n => (n === '_keepaliveTake' || n === '_drPoJobOf' || ARCHIVE_FNS.includes(n) || BUILD4_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
-    + '\n' + extractConst(src, '_PROJ_RETRY_MS');
+    + '\n' + extractConst(src, '_PROJ_RETRY_MS') + '\n' + extractConst(src, 'PO_DAILY_SOURCE');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
@@ -256,6 +264,9 @@ function makePage(file, server) {
     const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidSavesOut = {}, _bidRenamedLines = {};
     // Daily rows waiting out their debounce, flushed as the tab is hidden (_drFlushPending).
     const _drSavePending = {}, _drSaveTimers = {}, _walRemove = () => {}, DIVISION = 'x';
+    // The page's copy of the purchase orders: a raised cost row's write names
+    // its delivery's job and codes as this copy has them (_drPoJobOf).
+    let purchaseOrders = [];
     let _projSavesOut = 0;
     const timers = new Map(); let tid = 0;
     const setTimeout = fn => { timers.set(++tid, fn); return tid; }, clearTimeout = id => { timers.delete(id); };
@@ -321,6 +332,7 @@ function makePage(file, server) {
       // Daily rows edited, waiting out their debounce; flushed as the tab is hidden.
       rowsEdited: rows => rows.forEach(r => { _drSavePending[r.id] = r; }),
       flushRows: () => _drFlushPending(),
+      orders: list => { purchaseOrders = list; },
       keepaliveOut: () => (typeof _keepaliveTake === 'function' ? _keepaliveTake.out || 0 : 0),
       holdRows: on => { rowsHold.on = on; if (!on) rowsHold.waiting.splice(0).forEach(r => r()); },
       rowsHeld: () => rowsHold.waiting.length,
@@ -857,6 +869,32 @@ async function nextEdit(t) {
         () => `refused: ${JSON.stringify(t.server.refused)}, sent: ${JSON.stringify(t.server.sent.map(x => x.key + (x.keepalive ? ' (keepalive)' : '')).slice(-4))}`);
       t.server.land(); await turns();
       check('  and the job lands', () => same(t.onServer(), ['i2']));
+    }
+    {
+      // A cost row an order raised, flushed as the tab is hidden: it goes with
+      // its delivery's job and codes as this page's copy of the order has them
+      // (poJob), as _drPutNow sends it — so a copy that missed a re-code of
+      // the delivery (moved from Drainage to Stone Base elsewhere) does not
+      // write the old codes back (api/daily-rows.js keeps the row's own). A
+      // Daily Tracking delivery's row (its codes its own) and a row no order
+      // raised go without it.
+      const t = await start(file, prefix, indexKey, { job });
+      t.page.orders([{ id: 'po7', po_number: 'PO-0700', project_id: 'wh', cost_code: '02-200', sub_code: '10',
+        splits: [{ id: 'sp7', project_id: 'wh', cost_code: '03-100', sub_code: '' }],
+        lines: [{ id: 'l7', po_row_id: 'r7', split: 'sp7', qty: '10' }, { id: 'l8', po_row_id: 'r8', source: 'daily', qty: '5' }] }]);
+      t.page.rowsEdited([{ id: 'r7', _projectId: 'wh', date: '2026-12-08', quantity: 8, cost_code: '03-100', sub_code: '' },
+        { id: 'r8', _projectId: 'wh', date: '2026-12-08', quantity: 5, cost_code: '02-200', sub_code: '10' },
+        { id: 'r9', _projectId: 'wh', date: '2026-12-08', quantity: 2 }]);
+      t.page.flushRows();
+      await turns();
+      const bodyOf = id => (t.server.sent.find(x => x.key === 'daily row ' + id) || {}).body || null;
+      check('[a raised cost row flushed as the tab is hidden] its write names the delivery and its codes as this copy of the order has them (poJob)',
+        () => same(bodyOf('r7') && bodyOf('r7').poJob, { orderId: 'po7', lineId: 'l7', project_id: 'wh', cost_code: '03-100', sub_code: '' }),
+        () => JSON.stringify(bodyOf('r7')));
+      check('  a Daily Tracking delivery\'s row, and a row no order raised, go without it',
+        () => bodyOf('r8') && bodyOf('r9') && !('poJob' in bodyOf('r8')) && !('poJob' in bodyOf('r9')),
+        () => JSON.stringify([bodyOf('r8'), bodyOf('r9')]));
+      t.server.land(); await turns();
     }
 
     // ── A job too big for a keepalive request, flushed as the tab is hidden.

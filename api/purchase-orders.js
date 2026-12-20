@@ -75,6 +75,7 @@ const {
 const crypto = require('crypto');
 const poSync = require('./lib/po-sync');
 const { numeric } = require('./lib/numeric');
+const { pageRev } = require('./lib/page-rev');
 
 // The only divisions a purchase order can be stored under — the source
 // divisions plus the general purchasing list. purchase_orders_division_chk is
@@ -166,6 +167,49 @@ async function _guardDivision(req, res) {
   return { payload, division };
 }
 
+/**
+ * The knobs a change confirmed from a Mathis card sets on the request
+ * (`req.mathis`: expectOrder, requireUniqueNumber, rowSeed, restore, release —
+ * see "req.mathis" in api/lib/po-sync.js upsertPO). The action layer calls
+ * this handler in-process and sets the property on the request object itself;
+ * nothing a browser sends — body, query or header — can set it, because an
+ * HTTP request reaches here with no `mathis` property at all. Every knob only
+ * makes a write stricter or names ids, and none of them loosens a check.
+ */
+function mathisKnobs(req) {
+  if (!req || !Object.prototype.hasOwnProperty.call(req, 'mathis')) return null;
+  const m = req.mathis;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const out = {};
+  if (m.expectOrder && typeof m.expectOrder === 'object' && typeof m.expectOrder.print === 'string') {
+    out.expectOrder = { projection: m.expectOrder.projection || null, print: m.expectOrder.print };
+  }
+  if (m.requireUniqueNumber === true || m.requireUniqueNumber === 'retired') out.requireUniqueNumber = m.requireUniqueNumber;
+  if (typeof m.rowSeed === 'string' && m.rowSeed.trim() && m.rowSeed.length <= 200) out.rowSeed = m.rowSeed.trim();
+  if (m.restore && typeof m.restore === 'object') {
+    const lineIds = Array.isArray(m.restore.lineIds) ? m.restore.lineIds.map(String).filter(Boolean).slice(0, 500) : [];
+    if (m.restore.order === true || lineIds.length) out.restore = { order: m.restore.order === true, lineIds };
+  }
+  if (m.release && typeof m.release === 'object' && m.release.orderId && Array.isArray(m.release.rowIds)) {
+    out.release = { orderId: String(m.release.orderId), rowIds: m.release.rowIds.map(String).filter(Boolean).slice(0, 500) };
+    // The order the interrupted attempt sent, so the rows it changed in place
+    // are set back as the stored order has them (poSync.restoreActionRows).
+    const r = m.release.restore;
+    if (r && typeof r === 'object' && r.sent && typeof r.sent === 'object' && !Array.isArray(r.sent)) {
+      out.release.restore = {
+        sent: r.sent,
+        figureLineIds: Array.isArray(r.figureLineIds) ? r.figureLineIds.map(String).filter(Boolean).slice(0, 500) : [],
+      };
+    }
+  }
+  return out;
+}
+
+/** Text for a log line: one line, capped. */
+function _logText(v, max) {
+  return String(v == null ? '' : v).replace(/[\r\n\t]+/g, ' ').slice(0, max);
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -193,9 +237,28 @@ module.exports = async (req, res) => {
       // gets its full-list save merged rather than clobbering anything written
       // in between — see the PUT arm.
       const updatedAt = blobRows.length ? blobRows[0].updated_at : null;
+      // The PO numbers the division must not hand out again — its deleted and
+      // moved-out orders', and those its Daily Tracking rows carry — for a page
+      // minting the next number (purchase-orders.html nextPONumber). Asked for
+      // (?retired=1), not sent on every poll: the job-row half reads the
+      // division's rows. Only those above the highest number on the list
+      // answered: a minter can reach no other. Advisory: a failed read
+      // answers what it has.
+      // A page re-reading them says where its own copy of the list ends
+      // (?above=): it can be a poll behind this one.
+      const pageHighest = req.query && /^\d{1,15}$/.test(String(req.query.above || '')) ? Number(req.query.above) : null;
+      // retiredThrough, when set: every number up to it is taken (a run longer
+      // than one read); a minter starts past it.
+      const retiredFor = async l => {
+        if (!(req.query && req.query.retired === '1')) return {};
+        const highest = poSync.highestPONumber(l);
+        const r = await poSync.retiredNumbers(sql, companyCode, division,
+          { above: pageHighest == null ? highest : Math.min(pageHighest, highest) });
+        return { retiredNumbers: r.numbers, ...(r.through ? { retiredThrough: r.through } : {}) };
+      };
 
       if (list.length > 0) {
-        return res.json({ purchaseOrders: list, updatedAt });
+        return res.json({ purchaseOrders: list, updatedAt, ...(await retiredFor(list)) });
       }
 
       // ── Fallback: read from normalized table filtered by division ─────
@@ -206,7 +269,7 @@ module.exports = async (req, res) => {
       `;
 
       if (poRows.length === 0) {
-        return res.json({ purchaseOrders: [], updatedAt });
+        return res.json({ purchaseOrders: [], updatedAt, ...(await retiredFor([])) });
       }
 
       const poIds = poRows.map(r => r.id);
@@ -258,7 +321,7 @@ module.exports = async (req, res) => {
         lines:             linesByPO[r.id]   || [],
       }));
 
-      return res.json({ purchaseOrders, updatedAt });
+      return res.json({ purchaseOrders, updatedAt, ...(await retiredFor(purchaseOrders)) });
     }
 
     // ── PUT (full sync) ───────────────────────────────────────────────────
@@ -346,9 +409,30 @@ module.exports = async (req, res) => {
       }
       const deletedLinesFor = id => deletedLines.get(String(id)) || new Set();
 
-      // A current tab merges even with no version to send — it read the list
+      // Every save but a forced one merges, under the compare-and-set below. A
+      // current tab merges even with no version to send — it read the list
       // before there was one — so an order purchasing raised since is kept.
-      const mergePath = req.query.force !== '1' && (!isNaN(baseTs) || newProtocol);
+      // A tab from before the protocol (no editedLineFields) did not: with no
+      // version it stored its list as sent, and _syncPOs then deleted the cost
+      // rows and mirror row of every order it had never seen — one purchasing,
+      // or a Mathis card, had just raised on that job. It merges now too: with
+      // no version `moved` reads true, so what it never saw is kept. That
+      // refuses it nothing; the worst for it is a delete that does not stick.
+      const forced = req.query.force === '1';
+      const mergePath = !forced;
+      if (!newProtocol) {
+        // So the tabs still on a build from before the protocol can be found,
+        // as page-rev logs old job pages: the account, and which browser.
+        try {
+          console.warn(`[po-put] pre-protocol save of ${division} purchase orders`
+            + ` — user ${_logText(payload.username || payload.userId, 80) || 'unknown'} (${_logText(companyCode, 40)})`
+            + `, ${isNaN(baseTs) ? 'no version' : 'with a version'}${forced ? ', forced' : ''}`
+            + `, page build ${pageRev(req)}`
+            + `, browser ${_logText((req.headers || {})['user-agent'], 160) || 'not named'}`);
+        } catch { /* a log line */ }
+      }
+      // Who the tombstones and reject log name for what this save removes.
+      const putVia = forced ? 'po-put-forced' : 'job-page-put';
 
       // The orders exactly as the tab sent them — every attempt below merges a
       // fresh copy, since the merge changes lines in place, and what the tab is
@@ -369,11 +453,102 @@ module.exports = async (req, res) => {
         || (Array.isArray(c.lines) && c.lines.some(l => l && l.split))));
 
       /**
+       * Deleted stays deleted (see the section of that name in po-sync.js).
+       * An order the tab sends that `stored` does not have, or a delivery the
+       * stored order does not have, may be one somebody deleted — or, for an
+       * order, moved to another division — after the tab read it. Those are
+       * looked up, and the ones whose tombstone stands (or, for an order moved
+       * before there were tombstones, whose mirror row is in another
+       * division) are dropped from `list` before the merge sees them: the tab
+       * cannot store them again. Only what no stored copy has is looked up, so
+       * a save that brings nothing new reads nothing more. Run on every attempt,
+       * after that attempt's read; the forced save too — only a restore brings
+       * an order back.
+       *
+       * Returns the list to merge, what was dropped (for the answer and the
+       * reject log), and the cost rows the dropped deliveries name: those were
+       * removed with them, or minted since by the tab on a copy that no longer
+       * exists, and go the way a stale copy's duplicate rows go (dropRows).
+       */
+      async function gateSent(list, stored) {
+        const storedById = new Map(stored.filter(p => p && p.id).map(p => [String(p.id), p]));
+        const absent = list.filter(p => p && p.id && !storedById.has(String(p.id)));
+        const lineAsks = [];
+        for (const p of list) {
+          const was = p && p.id ? storedById.get(String(p.id)) : null;
+          if (!was || !Array.isArray(p.lines)) continue;
+          const have = new Set((Array.isArray(was.lines) ? was.lines : [])
+            .filter(l => l && l.id != null).map(l => String(l.id)));
+          for (const l of p.lines) {
+            // Never a Daily Tracking line: those are re-derived from their rows.
+            if (l && l.id != null && !poSync.isDailyLine(l) && !have.has(String(l.id))) lineAsks.push({ po: p, line: l });
+          }
+        }
+        const out = { list, orders: [], lines: [], rows: [] };
+        if (!absent.length && !lineAsks.length) return out;
+        const found = await poSync.readTombstones(sql, companyCode,
+          absent.map(p => ({ kind: poSync.TOMB_PO, scope: division, record_id: String(p.id) }))
+            .concat(lineAsks.map(a => ({ kind: poSync.TOMB_LINE, scope: '', record_id: poSync.lineTombId(a.po.id, a.line.id) }))));
+        // Where each absent order's mirror row is, when that is another division.
+        let elsewhere = new Map();
+        if (absent.length) {
+          try {
+            const at = await sql`
+              SELECT id, division, po_num FROM purchase_orders
+              WHERE company_code = ${companyCode} AND id = ANY(${absent.map(p => String(p.id))}) AND division <> ${division}
+            `;
+            elsewhere = new Map((Array.isArray(at) ? at : []).map(r => [String(r.id), r]));
+          } catch (err) {
+            console.error('[purchase-orders] could not read where orders\' mirror rows are:', err.message);
+          }
+        }
+        const rowsOf = (po, lines) => lines.forEach(l => {
+          if (!l || poSync.isDailyLine(l) || !l.po_row_id || poSync.isInjectedRowId(l.po_row_id)) return;
+          out.rows.push({ rowId: String(l.po_row_id), projectId: poSync.lineJob(po, l).project_id, poNum: String(po.po_number || '') });
+        });
+        const dropIds = new Set();
+        for (const p of absent) {
+          const t = found.get(poSync.tombKey(poSync.TOMB_PO, division, String(p.id))) || null;
+          const m = elsewhere.get(String(p.id)) || null;
+          let answer = t ? poSync.tombstoneAnswer(t) : null;
+          // Deleted here but live in another division (the leftover of a move,
+          // cleared), or moved before there were markers: where it lives.
+          if (m && (!answer || answer.deleted)) answer = { moved: true, division: String(m.division), poNumber: m.po_num || null };
+          if (!answer) continue;
+          dropIds.add(String(p.id));
+          out.orders.push({ id: String(p.id), po_number: p.po_number || '', ...answer, sent: p });
+          rowsOf(p, Array.isArray(p.lines) ? p.lines : []);
+        }
+        const goneLines = new Map();   // order id → Set of line ids
+        for (const a of lineAsks) {
+          if (dropIds.has(String(a.po.id))) continue;
+          const t = found.get(poSync.tombKey(poSync.TOMB_LINE, '', poSync.lineTombId(a.po.id, a.line.id)));
+          if (!t) continue;
+          const k = String(a.po.id);
+          if (!goneLines.has(k)) goneLines.set(k, new Set());
+          goneLines.get(k).add(String(a.line.id));
+          out.lines.push({ orderId: k, lineId: String(a.line.id), po_number: a.po.po_number || '', line: a.line,
+                           job: poSync.lineJob(a.po, a.line), deletedBy: t.deleted_by || null });
+          rowsOf(a.po, [a.line]);
+        }
+        if (!dropIds.size && !goneLines.size) return out;
+        out.list = list.filter(p => !(p && p.id && dropIds.has(String(p.id)))).map(p => {
+          const gone = p && p.id ? goneLines.get(String(p.id)) : null;
+          if (!gone) return p;
+          return { ...p, lines: p.lines.filter(l => !(l && l.id != null && gone.has(String(l.id)))) };
+        });
+        return out;
+      }
+
+      /**
        * One pass of the merge, over `list` (the tab's copy) against `stored`
        * (the list as just read). Reads, but writes nothing, so the
        * compare-and-set below can run it again over a newer list.
+       *
+       * `gone` (gateSent): the cost rows of what the tombstone check dropped,
+       * removed once the list is stored, like a stale copy's duplicates.
        */
-      async function mergeInto(list, stored, moved) {
+      async function mergeInto(list, stored, moved, gone) {
         let toWrite = list;
         // Everything the merge arm put back, at any level. The response
         // reports the SUM, because an older tab withholds the new version
@@ -385,7 +560,9 @@ module.exports = async (req, res) => {
         let mergedLinks = 0;        // po_row_ids restored onto lines it had
         let mergedFields = 0;       // order fields kept over a copy that had not changed them
         let mergedLineFigures = 0;  // deliveries whose figures were kept the same way
-        const supersededRows = [];  // cost rows a stale copy minted over a stored one
+        // Cost rows a stale copy minted over a stored one — and those of what
+        // the tombstone check dropped.
+        const supersededRows = (gone && Array.isArray(gone.rows) ? gone.rows : []).map(r => ({ ...r }));
         const jobMovedIds = new Set();
         // Deliveries this save raises a row for itself: order id → Set of line ids.
         const mintedRows = new Map();
@@ -862,6 +1039,10 @@ module.exports = async (req, res) => {
                 return [po.id, old];
               }));
             }
+            // ...nor a row of something the tombstone check dropped: it goes.
+            if (gone && Array.isArray(gone.rows) && gone.rows.length) {
+              opts.raisedRowIds = [...new Set([...(opts.raisedRowIds || []), ...gone.rows.map(r => r.rowId)])];
+            }
             derived = poSync.deriveDailyLines(toWrite, linkRows, opts).size;
           } catch (err) {
             console.error('[purchase-orders] could not read the job rows behind Daily Tracking lines:', err.message);
@@ -882,13 +1063,16 @@ module.exports = async (req, res) => {
         };
       }
 
-      // A tab that takes the merged orders back gets a compare-and-set: the
-      // merge is worked out against the list it actually replaces, and run
-      // again if anything — purchasing, a row sync, another tab — wrote in
-      // between. An older tab keeps the plain write it always had.
-      const useCas = mergePath && newProtocol;
+      // Every merged save gets a compare-and-set: the merge is worked out
+      // against the list it actually replaces, and run again if anything —
+      // purchasing, a row sync, another tab — wrote in between. A tab from
+      // before the protocol included: it kept the plain write until a delete's
+      // tombstone had to be checked against the list it writes over. Only a
+      // forced save writes plainly.
+      const useCas = mergePath;
       let result = null;
       let written = null;
+      let gated = null;
       for (let attempt = 0; attempt < (useCas ? poSync.CAS_ATTEMPTS : 1); attempt++) {
         let stored = [];
         let moved = false;
@@ -914,7 +1098,8 @@ module.exports = async (req, res) => {
           stored = cur.length && Array.isArray(cur[0].value) ? cur[0].value : [];
         }
 
-        result = await mergeInto(JSON.parse(sentText), stored, moved);
+        gated = await gateSent(JSON.parse(sentText), stored);
+        result = await mergeInto(gated.list, stored, moved, gated);
         if (saysDeleted && req.query.force !== '1' && !result.toWrite.length) {
           const unexplained = stored.filter(p => p && p.id && !deletedOrders.has(String(p.id)));
           if (unexplained.length > 1) {
@@ -927,9 +1112,23 @@ module.exports = async (req, res) => {
         }
         const json = JSON.stringify(result.toWrite);
 
+        // What this save takes out of the list — orders, and deliveries of the
+        // orders it keeps — tombstoned in the statement that writes it, so a
+        // tab still holding them cannot store them again (writePOList). A
+        // Daily Tracking line never (removedLineTombs).
+        const nowById = new Map(result.toWrite.filter(p => p && p.id).map(p => [String(p.id), p]));
+        const put = [];
+        for (const was of stored) {
+          if (!was || !was.id) continue;
+          const now = nowById.get(String(was.id));
+          if (!now) put.push(poSync.orderTomb(was, { division, by: payload.username, via: putVia }));
+          else put.push(...poSync.removedLineTombs(was, now, { division, by: payload.username, via: putVia }));
+        }
+        const marks = put.length ? { companyCode, put } : null;
+
         if (!useCas) {
           // Always write to the division-specific JSON blob first — source of truth.
-          written = await sql`
+          written = (marks && await poSync.writePOList(sql, { blobKey, json, base: null, marks })) || await sql`
             INSERT INTO app_data (key, value, updated_at)
             VALUES (${blobKey}, ${json}::jsonb, NOW())
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
@@ -938,8 +1137,12 @@ module.exports = async (req, res) => {
           break;
         }
         // clock_timestamp(), as casWritePOBlob: NOW() is the transaction's
-        // start, and two writes could stamp the same version.
-        written = exists && curText
+        // start, and two writes could stamp the same version. With marks, the
+        // same compare-and-set with the tombstones beside it ([] when it lost).
+        const marked = marks
+          ? await poSync.writePOList(sql, { blobKey, json, base: { exists: Boolean(exists && curText), updatedAt: curText }, marks })
+          : null;
+        written = marked || (exists && curText
           ? await sql`
               UPDATE app_data SET value = ${json}::jsonb, updated_at = clock_timestamp()
               WHERE key = ${blobKey} AND updated_at = ${curText}::timestamptz
@@ -950,9 +1153,23 @@ module.exports = async (req, res) => {
               VALUES (${blobKey}, ${json}::jsonb, clock_timestamp())
               ON CONFLICT (key) DO NOTHING
               RETURNING updated_at
-            `;
+            `);
         if (written.length) break;
         written = null;
+      }
+      // What the tombstone check dropped is kept, with what the tab sent for
+      // it, for the restore card and the division's change log — whether or
+      // not the save then landed: it was sent, and it is not stored.
+      if (gated && (gated.orders.length || gated.lines.length)) {
+        await poSync.logRejects(sql, companyCode, gated.orders.map(o => ({
+          kind: poSync.TOMB_PO, scope: division, record_id: o.id, division,
+          answer: o.moved ? 'moved' : 'deleted', userId: payload.userId, username: payload.username, via: putVia,
+          payload: o.sent,
+        })).concat(gated.lines.map(l => ({
+          kind: poSync.TOMB_LINE, scope: '', record_id: poSync.lineTombId(l.orderId, l.lineId), division,
+          answer: 'deleted', userId: payload.userId, username: payload.username, via: putVia,
+          payload: { order: { id: l.orderId, po_number: l.po_number }, line: l.line },
+        }))));
       }
       if (!written) {
         return res.status(409).json({
@@ -976,6 +1193,7 @@ module.exports = async (req, res) => {
       // is stored, but the job is not, and the tab keeps its marks and sends
       // them again.
       let rowsFailed = 0;
+      const tabRowIds = [];
       if (newProtocol && PO_JOB_DIVISIONS.includes(division)) {
         const rowsById = new Map((result.linkRows || []).map(r => [String(r.row_id), r]));
         // The orders as stored before this save: a split's codes reach its rows
@@ -996,8 +1214,20 @@ module.exports = async (req, res) => {
             rowsFailed++;
             console.error('[purchase-orders] could not write an order\'s changes to its cost rows:', err.message);
           }
+          // The rows that write may have raised (an upsert: a delivery whose
+          // figures it wrote, or one given a row of its own) — the only ones
+          // it could have put back.
+          const mayRaise = new Set([...poSync.rowEditedLineIds(lineEdits)].map(String)
+            .concat(mintLineIds ? [...mintLineIds].map(String) : []));
+          tabRowIds.push(...(Array.isArray(po.lines) ? po.lines : [])
+            .filter(l => l && l.id != null && mayRaise.has(String(l.id)) && !poSync.isDailyLine(l) && l.po_row_id)
+            .map(l => String(l.po_row_id)));
         }
       }
+      // A row written above whose tombstone stands — deleted with its order or
+      // delivery between this save's check and its write — is deleted again.
+      // The tab is told (removedRowIds), so it drops its own copy.
+      const swept = tabRowIds.length ? await poSync.sweepTombstonedRows(sql, companyCode, tabRowIds) : new Set();
 
       // Only once the blob naming the STORED links has landed: until then the
       // tab's row is the only one anything references, and deleting it first
@@ -1027,28 +1257,19 @@ module.exports = async (req, res) => {
       // (removedRowIds). Only those: a row that failed the checks below is
       // still on the job, and a tab that dropped it on the strength of the
       // link alone hid a row the job was still charged for.
-      let removedRowIds = [];
+      let removedRowIds = [...swept];
       if (dropRows.length) {
         try {
           // Every column is checked, not just the id: the division this request
           // was authorised for, the ORDER's own project and PO number, a
           // material row, and no timesheet behind it. A row that fails any of
           // them is not this order's duplicate, whatever the request called it.
-          const removed = await sql`
-            DELETE FROM daily_tracking d
-            USING  unnest(${dropRows.map(r => r.rowId)}::text[],
-                          ${dropRows.map(r => r.projectId)}::text[],
-                          ${dropRows.map(r => r.poNum)}::text[]) AS t(row_id, project_id, po_num)
-            WHERE  d.company_code = ${companyCode}
-              AND  d.division     = ${division}
-              AND  d.row_id       = t.row_id
-              AND  d.project_id   = t.project_id
-              AND  COALESCE(d.po_num, '') = t.po_num
-              AND  d.field_type   = 'Material'
-              AND  d.timesheet_entry_id IS NULL
-            RETURNING d.row_id
-          `;
-          removedRowIds = (Array.isArray(removed) ? removed : []).map(r => String(r.row_id));
+          // Each row removed is tombstoned in the same statement, so the tab's
+          // queued write of it cannot put it back (/api/daily-rows answers
+          // 409 removed, and the tab drops it).
+          const removed = await _deleteDropRows(sql, { companyCode, division, dropRows, by: payload.username, via: putVia });
+          removedRowIds = removedRowIds.concat((Array.isArray(removed) ? removed : []).map(r => String(r.row_id))
+            .filter(id => !swept.has(id)));
           console.warn(`[purchase-orders] removed ${removedRowIds.length} of ${dropRows.length} duplicate cost row(s) a stale copy minted for ${blobKey}`);
         } catch (err) {
           console.error('[purchase-orders] could not remove duplicate cost rows:', err.message);
@@ -1056,7 +1277,7 @@ module.exports = async (req, res) => {
       }
 
       // Mirror to normalized table (awaited so serverless doesn't kill it).
-      try { await _syncPOs(sql, companyCode, division, toWrite); }
+      try { await _syncPOs(sql, companyCode, division, toWrite, { by: payload.username, via: putVia }); }
       catch (err) { console.error('[purchase-orders] normalize failed:', err.message); }
 
       if (rowsFailed) {
@@ -1077,7 +1298,14 @@ module.exports = async (req, res) => {
       // out different from what it sent — merged, settled, derived, stamped.
       // It takes them on wherever it has no newer edit of its own, after which
       // it does hold the stored list, and can adopt this version.
-      const mergedOrders = toWrite.length - purchaseOrders.length;
+      //
+      // What the tombstone check dropped counts as merged too: the tab's list
+      // is behind what is stored, so an older tab must not take this version
+      // (it re-reads, and its next poll drops them), and `dropped` says what
+      // and why, for a page that shows it.
+      const droppedOrders = gated ? gated.orders.length : 0;
+      const droppedLines = gated ? gated.lines.length : 0;
+      const mergedOrders = toWrite.length - (purchaseOrders.length - droppedOrders);
       const orders = newProtocol
         ? toWrite.filter(po => po && po.id && sentById.get(String(po.id)) !== JSON.stringify(po))
         : undefined;
@@ -1087,8 +1315,25 @@ module.exports = async (req, res) => {
         // Kept fields count too: a tab told nothing was merged adopts this
         // version, its next save skips the merge, and its stale copy of those
         // fields goes straight back out.
-        merged: mergedOrders + mergedLines + mergedLinks + mergedFields + mergedLineFigures,
+        merged: mergedOrders + mergedLines + mergedLinks + mergedFields + mergedLineFigures + droppedOrders + droppedLines,
         mergedOrders, mergedLines, mergedLinks, mergedFields, mergedLineFigures,
+        ...(droppedOrders || droppedLines ? { dropped: {
+          orders: gated.orders.map(o => ({ id: o.id, po_number: o.po_number,
+            // A whole-list save carries every order: whether it carried an
+            // edit of this one (only then was a change of the user's lost).
+            edited: headerEditsFor(o.id).size > 0 || lineEditsFor(o.id).size > 0 || deletedLinesFor(o.id).size > 0,
+            ...(o.moved ? { moved: true, division: o.division } : { deleted: true, deletedBy: o.deletedBy || null }) })),
+          // As the purchasing POST names one (droppedLineOf): its date,
+          // invoice and job row, so the page can name it without the copy
+          // its adopt has just let go; and whether this save carried an edit
+          // of it — only then was a change of the user's not kept.
+          lines: gated.lines.map(l => ({ orderId: l.orderId, lineId: l.lineId, po_number: l.po_number,
+            date: (l.line && l.line.date) || null, invoice_num: (l.line && l.line.invoice_num) || null,
+            project_id: (l.job && l.job.project_id) || null, cost_code: (l.job && l.job.cost_code) || '',
+            sub_code: (l.job && l.job.sub_code) || '',
+            edited: lineEditsFor(l.orderId).has(String(l.lineId)),
+            deleted: true, deletedBy: l.deletedBy || null })),
+        } } : {}),
         // Orders whose Daily Tracking lines the job rows changed from what the
         // tab sent: its copy is behind, and it re-reads the list.
         derived,
@@ -1134,6 +1379,28 @@ module.exports = async (req, res) => {
           updatedAt: at.length ? at[0].updated_at : null,
         });
       }
+      // ── req.mathis.release — the clean-up of an interrupted card ─────────
+      // The cost rows a create confirmed from a card raised under its own
+      // derived ids (rowSeed) and never stored an order for: deleted in this
+      // division when no stored order names them, each tombstoned. And the
+      // rows the stored order owns that the attempt changed in place (an edit
+      // re-coded or re-figured them before its list write died): set back as
+      // the stored order has them. Only ever in-process (mathisKnobs); a page
+      // cannot ask for it.
+      const knobs = mathisKnobs(req);
+      if (knobs && knobs.release) {
+        const out = knobs.release.rowIds.length ? await poSync.releaseActionRows(sql, {
+          companyCode, division, orderId: knobs.release.orderId, rowIds: knobs.release.rowIds,
+          username: payload.username, via: 'mathis-release',
+        }) : { released: 0, rowIds: [] };
+        const back = knobs.release.restore ? await poSync.restoreActionRows(sql, {
+          companyCode, division, orderId: knobs.release.orderId,
+          sent: knobs.release.restore.sent, figureLineIds: knobs.release.restore.figureLineIds,
+        }) : { restored: 0, rowIds: [] };
+        return res.json({ ok: true, released: out.released || 0, rowIds: out.rowIds || [],
+          restored: back.restored || 0, restoredIds: back.rowIds || [] });
+      }
+
       const po = (req.body || {}).purchaseOrder;
       if (!po || typeof po !== 'object' || Array.isArray(po)) {
         return res.status(400).json({ error: 'purchaseOrder object required' });
@@ -1192,6 +1459,13 @@ module.exports = async (req, res) => {
         return res.status(403).json({ error: 'You do not have permission to change the purchase orders of the division this order is moving from' });
       }
 
+      // Restoring a deleted order takes the right to delete one (the DELETE's
+      // canManage, below), whoever deleted it; a delivery, the right to change
+      // the order, which this POST already checked.
+      if (knobs && knobs.restore && knobs.restore.order && !poCapabilities(payload, division).canManage) {
+        return res.status(403).json({ error: 'You do not have permission to restore purchase orders' });
+      }
+
       const result = await poSync.upsertPO(sql, {
         companyCode,
         division,
@@ -1202,9 +1476,34 @@ module.exports = async (req, res) => {
         editedFields,
         editedLineFields,
         // Stamped as who raised the order only if it is new and the page sent
-        // no stamp of its own.
+        // no stamp of its own — and named on the tombstones and reject log.
         username: payload.username,
+        userId: payload.userId,
+        ...(knobs ? { via: 'mathis' } : {}),
+        ...(knobs && knobs.expectOrder ? { expectOrder: knobs.expectOrder } : {}),
+        ...(knobs && knobs.requireUniqueNumber ? { requireUniqueNumber: knobs.requireUniqueNumber } : {}),
+        ...(knobs && knobs.rowSeed ? { rowSeed: knobs.rowSeed } : {}),
+        ...(knobs && knobs.restore ? { restore: knobs.restore } : {}),
       });
+      // Deleted stays deleted: a save of an order somebody deleted, or moved to
+      // another division, since this tab read it. Answered as landed — the PO
+      // page then drops it from what it still owes, and its next poll takes the
+      // list without it, where a refusal would have it retried with an error on
+      // every poll — and nothing is written: what it carried is in the reject
+      // log, for the restore card. No `purchaseOrder`: there is none stored.
+      if (result.ok && (result.deleted || result.moved)) {
+        return res.json(result.moved
+          ? { ok: true, moved: true, division: result.division, poNumber: result.poNumber || null }
+          : { ok: true, deleted: true, poNumber: result.poNumber || null,
+              deletedBy: result.deletedBy || null, deletedAt: result.deletedAt || null });
+      }
+      // A change confirmed from a card that the order no longer matches
+      // (expectOrder), or whose number is taken, or a restore of an order that
+      // lives on in another division ('elsewhere', naming it): nothing written.
+      if (result.aborted) {
+        return res.status(409).json({ error: 'Changed', reason: result.reason || 'stale',
+          ...(result.reason === 'elsewhere' && result.division ? { division: result.division } : {}) });
+      }
       if (!result.ok) {
         return res.status(409).json({
           error: 'Purchase order not saved',
@@ -1225,6 +1524,12 @@ module.exports = async (req, res) => {
         rows: result.rows,
         staleCopy: Boolean(result.staleCopy),
         mergedLines: result.mergedLines || 0,
+        // Deliveries it carried that somebody deleted since that copy was read
+        // ({ lines: [{ orderId, lineId, po_number, date, deleted, deletedBy }] },
+        // as the whole-list PUT's): not stored, kept in the reject log, and
+        // named here so the page can say the change was not kept. A page from
+        // before this ignores it.
+        ...(result.dropped ? { dropped: result.dropped } : {}),
       });
     }
 
@@ -1238,7 +1543,18 @@ module.exports = async (req, res) => {
       const id = String(req.query.id || '').trim();
       if (!id) return res.status(400).json({ error: 'id query param is required' });
 
-      const result = await poSync.removePO(sql, { companyCode, division, poId: id });
+      const knobs = mathisKnobs(req);
+      const result = await poSync.removePO(sql, {
+        companyCode, division, poId: id,
+        // Named on the order's tombstone and its rows'.
+        username: payload.username,
+        ...(knobs ? { via: 'mathis' } : {}),
+        ...(knobs && knobs.expectOrder ? { expectOrder: knobs.expectOrder } : {}),
+      });
+      // A delete confirmed from a card the order no longer matches.
+      if (result.aborted) {
+        return res.status(409).json({ error: 'Changed', reason: result.reason || 'stale' });
+      }
       if (!result.ok) {
         return res.status(409).json({
           error: 'Purchase order not deleted',
@@ -1264,7 +1580,7 @@ module.exports = async (req, res) => {
   }
 };
 
-async function _syncPOs(sql, companyCode, division, list) {
+async function _syncPOs(sql, companyCode, division, list, tomb) {
   const incomingIds = list.map(p => p && p.id).filter(Boolean);
 
   // Defense in depth: even if an empty list slips past the upstream guard,
@@ -1297,11 +1613,40 @@ async function _syncPOs(sql, companyCode, division, list) {
     .map(r => r.po_row_id)
     .filter(id => id && !/^ts\d+-/.test(String(id)));   // never a payroll-injected row
   if (orphanIds.length) {
-    await sql`
-      DELETE FROM daily_tracking
-      WHERE company_code = ${companyCode} AND row_id = ANY(${orphanIds})
-        AND division = ${division} AND timesheet_entry_id IS NULL
-    `;
+    // Each tombstoned in the same statement (`tomb`: who, and which save), so
+    // a job page's queued write of one cannot put it back.
+    let done = false;
+    if (tomb) {
+      try {
+        await sql`
+          WITH d AS (
+            DELETE FROM daily_tracking
+            WHERE company_code = ${companyCode} AND row_id = ANY(${orphanIds})
+              AND division = ${division} AND timesheet_entry_id IS NULL
+            RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
+            FROM d
+            ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id FROM d
+        `;
+        done = true;
+      } catch (err) {
+        if (!_tombMissing(err)) throw err;
+      }
+    }
+    if (!done) {
+      await sql`
+        DELETE FROM daily_tracking
+        WHERE company_code = ${companyCode} AND row_id = ANY(${orphanIds})
+          AND division = ${division} AND timesheet_entry_id IS NULL
+      `;
+    }
   }
 
   await sql`
@@ -1406,4 +1751,62 @@ async function _syncPOs(sql, companyCode, division, list) {
       `;
     }
   }
+}
+
+/** The tombstone tables not in this database yet (see po-sync's _tombTableMissing). */
+function _tombMissing(err) {
+  const msg = String((err && err.message) || '');
+  return Boolean(err) && (err.code === '42P01' || /relation "record_tombstone/i.test(msg));
+}
+
+/**
+ * The full-list PUT's delete of a stale copy's duplicate rows — and of the
+ * rows of what its tombstone check dropped — held to being this order's rows
+ * (the division, the order's project and number, a material row with no
+ * timesheet behind it), each removed row tombstoned in the same statement.
+ * Without the tombstone tables, the plain delete it always was.
+ */
+async function _deleteDropRows(sql, { companyCode, division, dropRows, by, via }) {
+  const ids = dropRows.map(r => r.rowId);
+  const jobs = dropRows.map(r => r.projectId);
+  const nums = dropRows.map(r => r.poNum);
+  try {
+    return await sql`
+      WITH gone AS (
+        DELETE FROM daily_tracking d
+        USING  unnest(${ids}::text[], ${jobs}::text[], ${nums}::text[]) AS t(row_id, project_id, po_num)
+        WHERE  d.company_code = ${companyCode}
+          AND  d.division     = ${division}
+          AND  d.row_id       = t.row_id
+          AND  d.project_id   = t.project_id
+          AND  COALESCE(d.po_num, '') = t.po_num
+          AND  d.field_type   = 'Material'
+          AND  d.timesheet_entry_id IS NULL
+        RETURNING d.row_id, d.division, d.po_num, to_jsonb(d.*) AS snap
+      ), tb AS (
+        INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                       po_number, snapshot, deleted_by, via)
+        SELECT ${companyCode}::text, 'daily_row', gone.division, gone.row_id, gone.division, 'deleted',
+               gone.po_num, gone.snap, ${by || null}::text, ${via || null}::text
+        FROM gone
+        ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+        RETURNING record_tombstones.record_id
+      )
+      SELECT row_id FROM gone
+    `;
+  } catch (err) {
+    if (!_tombMissing(err)) throw err;
+  }
+  return sql`
+    DELETE FROM daily_tracking d
+    USING  unnest(${ids}::text[], ${jobs}::text[], ${nums}::text[]) AS t(row_id, project_id, po_num)
+    WHERE  d.company_code = ${companyCode}
+      AND  d.division     = ${division}
+      AND  d.row_id       = t.row_id
+      AND  d.project_id   = t.project_id
+      AND  COALESCE(d.po_num, '') = t.po_num
+      AND  d.field_type   = 'Material'
+      AND  d.timesheet_entry_id IS NULL
+    RETURNING d.row_id
+  `;
 }

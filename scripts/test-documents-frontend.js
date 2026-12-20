@@ -3261,6 +3261,361 @@ console.log('\n[documents.js upload sequence]');
     pdom.window.close();
   }
 
+  // ── The uploader's own trash (24 hours) ─────────────────────────────────
+  // Owner's decision 2026-12-17: the uploader may move their OWN upload to the
+  // trash for 24 hours. The server says which files and until when, on its
+  // own clock (canTrash, trashUntil, serverNow); the page offers "Move to
+  // trash" on exactly those, asks first, and when the time runs out or the
+  // server says no, takes the button away and says why. A fresh documents.js
+  // in its own window, against an in-memory server.
+  {
+    console.log("\n[the uploader's own trash]");
+    const tdom = new JSDOM('<!doctype html><body><div id="mount"></div></body>',
+      { url: 'http://localhost/', runScripts: 'dangerously' });
+    const tw = tdom.window;
+    tw.localStorage.setItem('fct_token', 'test-token');
+    const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setTimeout(r, 0)); };
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const modals = () => [...tw.document.body.children].filter(el => el.querySelector && el.querySelector('[data-body]'));
+    const lastModal = () => modals().pop() || null;
+    const closeAll = () => modals().forEach(el => el.remove());
+    const toasts = () => [...tw.document.querySelectorAll('[data-fctdoc-toast]')];
+    const lastToast = () => toasts().pop() || null;
+    const flat = s => String(s || '').replace(/\s+/g, ' ').trim();
+    // Clicks that report a missing control as a failed check, not a crash.
+    const press = el => { if (el) el.click(); };
+    const inModal = sel => { const m = lastModal(); return m ? m.querySelector(sel) : null; };
+
+    const SERVER_NOW = Date.parse('2026-12-18T15:00:00Z');
+    const iso = ms => new Date(ms).toISOString();
+    const HOSTILE = '<img src=x onerror="window.__pwned=1">"\'&amp;.pdf';
+    const HOSTILE_ID = 'ev"il<b>&';
+    const mk = (id, filename, by, until, extra = {}) => ({
+      id, project_id: 'p1', filename, content_type: 'application/pdf', size_bytes: 2048, note: '',
+      uploaded_by: by, uploaded_at: iso(SERVER_NOW - 3600000), deleted_at: null,
+      folder_ids: ['f-safe'], po_ids: [], procurement_ids: [], po_line_ids: [],
+      canTrash: until !== null, trashUntil: until === null ? null : iso(SERVER_NOW + until), ...extra,
+    });
+    let DOCS = [];
+    const seed = () => {
+      DOCS = [
+        mk('d-own', 'wrong-photo.jpg', 'ben', 6 * 3600000),
+        mk('d-old', 'last-week.pdf', 'ben', null),
+        mk('d-other', 'sams-ticket.pdf', 'sam', null),
+        mk('d-refused', 'refused.pdf', 'ben', 6 * 3600000),
+        mk('d-again', 'twice.pdf', 'ben', 6 * 3600000),
+        mk(HOSTILE_ID, HOSTILE, 'ben', 6 * 3600000),
+      ];
+    };
+    seed();
+    let tcaps = { level: 'level2', canUpload: true, canManage: false, canDelete: false };
+    let oldServer = false;      // a server from before canTrash: no new fields at all
+    let demoted = false;        // the login's level lowered below level2 since the page loaded
+    const tcalls = [];
+    tw.fetch = async (url, init = {}) => {
+      const u = new URL(String(url), 'http://localhost');
+      const method = init.method || 'GET';
+      const qp = Object.fromEntries(u.searchParams);
+      tcalls.push({ method, path: u.pathname, q: qp });
+      const json = (data, status = 200) => {
+        const copy = JSON.parse(JSON.stringify(data));
+        return { ok: status < 400, status, json: async () => copy };
+      };
+      if (u.pathname === '/api/document-download') return json({ url: 'https://storage.example/x', inline: false });
+      if (u.pathname !== '/api/documents') return json({});
+      if (method === 'PUT') return json({});
+      if (method === 'GET' && (qp.poCounts || qp.procurementCounts || qp.poLineCounts || qp.costCodeCounts)) return json({ counts: {} });
+      if (method === 'GET' && qp.trash) {
+        return tcaps.canDelete ? json({ documents: DOCS.filter(d => d.deleted_at) })
+          : json({ error: 'Only an administrator can view deleted documents' }, 403);
+      }
+      if (method === 'GET') {
+        const live = DOCS.filter(d => !d.deleted_at).map(d => {
+          if (!oldServer) return d;
+          const { canTrash, trashUntil, ...rest } = d;
+          return rest;
+        });
+        return json({
+          folders: [{ id: 'f-safe', parent_id: null, name: 'Safety', kind: 'fixed', slug: 'safety', sort_order: 1 }],
+          documents: live, caps: tcaps, version: 'v1',
+          ...(oldServer ? {} : { serverNow: iso(SERVER_NOW) }),
+        });
+      }
+      if (method === 'DELETE') {
+        const d = DOCS.find(x => x.id === qp.id);
+        if (!d) return json({ error: 'Document not found' }, 404);
+        if (demoted) return json({ error: 'Only an administrator can delete a document', reason: 'level' }, 403);
+        if (qp.id === 'd-refused') {
+          return json({ error: 'You can move your own upload to the trash only within 24 hours of uploading it. Ask an administrator to delete it.', reason: 'too_old' }, 403);
+        }
+        if (d.deleted_at) return json({ ok: true, alreadyDeleted: true, recoverableDays: 30 });
+        d.deleted_at = iso(SERVER_NOW);
+        return json({ ok: true, recoverableDays: 30 });
+      }
+      return json({});
+    };
+
+    tw.eval(read('documents.js'));
+    const TD = tw.FCTDocuments;
+    TD.configure({
+      division: 'turf', getProjectId: () => 'p1', getProjectName: () => 'Route 30',
+      perm: { canUpload: true, canManage: false, canDelete: false },
+      getUserName: () => 'ben',
+    });
+    const mount = tw.document.getElementById('mount');
+    const open = async () => {
+      await TD.renderTab(mount);
+      mount.querySelector('[data-folder="f-safe"]').click();
+      await settle();
+    };
+    const trashBtn = id => [...mount.querySelectorAll('[data-trash-own]')].find(b => b.dataset.trashOwn === id) || null;
+    const row = id => [...mount.querySelectorAll('[data-doc]')].find(r => r.dataset.doc === id) || null;
+    const deletes = () => tcalls.filter(c => c.method === 'DELETE');
+
+    await open();
+    assert('a level2 uploader is offered "Move to trash" on their own fresh upload, and only there',
+      Boolean(trashBtn('d-own')) && /Move to trash/.test(trashBtn('d-own').textContent)
+        && trashBtn('d-own').title === 'Move to trash'
+        && !trashBtn('d-old') && !trashBtn('d-other') && Boolean(row('d-old')) && Boolean(row('d-other')),
+      mount.innerHTML.slice(0, 400));
+    assert('where an administrator\'s Delete sits, which a level2 is still not shown, nor the Deleted view',
+      Boolean(trashBtn('d-own')) && trashBtn('d-own').parentElement.classList.contains('fctdoc-row-actions')
+        && !mount.querySelector('[data-delete]') && !mount.querySelector('#fctdoc-trash'));
+
+    // The confirm the administrator's delete uses, in the uploader's words.
+    tcalls.length = 0;
+    press(trashBtn('d-own'));
+    let cm = lastModal();
+    assert('clicking it asks first, sending nothing yet',
+      Boolean(cm) && deletes().length === 0
+        && flat(cm.querySelector('[data-trash-ask]') && cm.querySelector('[data-trash-ask]').textContent)
+          === 'Move wrong-photo.jpg to the trash? An administrator can restore it for 30 days.',
+      cm && flat(cm.textContent));
+    press(cm && cm.querySelector('[data-cancel]'));
+    await settle();
+    assert('Cancel sends nothing and leaves the file and its button',
+      deletes().length === 0 && !lastModal() && Boolean(trashBtn('d-own')) && DOCS[0].deleted_at === null);
+
+    press(trashBtn('d-own'));
+    press(inModal('[data-yes]'));
+    await settle();
+    const sent = deletes();
+    assert('confirming sends the delete for that file in this division',
+      sent.length === 1 && sent[0].q.id === 'd-own' && sent[0].q.division === 'turf', JSON.stringify(sent));
+    assert('…and the file and its button leave the list, with a plain word that it can be restored',
+      !row('d-own') && !trashBtn('d-own') && !lastModal()
+        && lastToast() && /Moved to the trash\. An administrator can restore it for 30 days\./.test(lastToast().textContent),
+      lastToast() && lastToast().textContent);
+
+    // The server says no (the 24 hours passed by its clock, the level
+    // changed, the file is not theirs): the page says so and drops the button.
+    press(trashBtn('d-refused'));
+    press(inModal('[data-yes]'));
+    await settle();
+    const refusedToast = lastToast();
+    assert('a 403 is shown in the server\'s words as an error, never silently',
+      refusedToast && refusedToast.getAttribute('data-fctdoc-toast') === 'error'
+        && /only within 24 hours/.test(refusedToast.textContent) && !lastModal(),
+      refusedToast && refusedToast.textContent);
+    assert('…and the button goes, the file staying listed',
+      !trashBtn('d-refused') && Boolean(row('d-refused')) && Boolean(trashBtn('d-again')));
+    mount.querySelector('[data-folder="f-safe"]').click();      // the panel redrawn
+    await settle();
+    assert('…and stays gone when the panel is drawn again', !trashBtn('d-refused') && Boolean(trashBtn('d-again')));
+
+    // Already in the trash (another tab, an administrator): not an error.
+    DOCS.find(d => d.id === 'd-again').deleted_at = iso(SERVER_NOW);
+    press(trashBtn('d-again'));
+    press(inModal('[data-yes]'));
+    await settle();
+    assert('a file already in the trash is reported as such, not as a failure',
+      lastToast() && lastToast().getAttribute('data-fctdoc-toast') === 'info' && /already in the trash/.test(lastToast().textContent),
+      lastToast() && lastToast().textContent);
+
+    // A hostile file name and id are text, in the row and in the confirm.
+    tw.__pwned = undefined;
+    const evilBtn = trashBtn(HOSTILE_ID);
+    const evilRow = row(HOSTILE_ID);
+    assert('a hostile file name and id reach the row as text, not markup',
+      Boolean(evilBtn) && Boolean(evilRow) && !evilRow.querySelector('img') && !evilRow.querySelector('b')
+        && evilRow.querySelector('[data-open]').textContent === HOSTILE && tw.__pwned === undefined,
+      evilRow && evilRow.innerHTML.slice(0, 300));
+    press(evilBtn);
+    cm = lastModal();
+    assert('…and in the confirm',
+      Boolean(cm && cm.querySelector('[data-trash-ask] strong')) && !cm.querySelector('img')
+        && cm.querySelector('[data-trash-ask] strong').textContent === HOSTILE
+        && cm.querySelector('[data-yes]').dataset.trashOwn === HOSTILE_ID && tw.__pwned === undefined,
+      cm && cm.innerHTML.slice(0, 300));
+    tcalls.length = 0;
+    press(cm && cm.querySelector('[data-yes]'));
+    await settle();
+    assert('…and the delete names the id exactly, encoded',
+      deletes().length === 1 && deletes()[0].q.id === HOSTILE_ID, JSON.stringify(deletes()));
+
+    // The device's clock decides nothing: wrong by days either way, the
+    // button is offered exactly as the server's two times say.
+    seed();
+    const RealDate = tw.Date;
+    for (const skew of [-3 * 86400000, 3 * 86400000]) {
+      const realNow = RealDate.now.bind(RealDate);
+      tw.Date.now = () => realNow() + skew;
+      await open();
+      const shown = Boolean(trashBtn('d-own')) && !trashBtn('d-old');
+      tw.Date.now = realNow;
+      assert(`a device clock ${skew < 0 ? 'three days slow' : 'three days fast'} changes nothing`, shown);
+    }
+
+    // When the 24 hours run out with the page open, the button goes — from
+    // the row, and from an open preview with a plain note in its place.
+    DOCS.push(mk('d-soon', 'almost-out.pdf', 'ben', 700));
+    await open();
+    assert('a file with under a second left is still offered', Boolean(trashBtn('d-soon')));
+    press(mount.querySelector('[data-open="d-soon"]'));
+    await settle();
+    const pv = lastModal();
+    assert('…in its preview too', Boolean(pv && [...pv.querySelectorAll('[data-trash-own]')].some(b => b.dataset.trashOwn === 'd-soon')),
+      pv && flat(pv.textContent).slice(0, 200));
+    for (let i = 0; i < 40 && trashBtn('d-soon'); i++) await wait(100);
+    const note = pv && pv.querySelector('[data-trash-closed]');
+    assert('after the time is up the row\'s button is gone and the others stay',
+      !trashBtn('d-soon') && Boolean(row('d-soon')) && Boolean(trashBtn('d-own')));
+    assert('…and the open preview says so in a plain note instead of a button',
+      Boolean(note) && /24 hours to move almost-out\.pdf to the trash have passed/.test(note.textContent)
+        && ![...pv.querySelectorAll('[data-trash-own]')].length, pv && flat(pv.textContent).slice(-200));
+    closeAll();
+
+    // A click after the time ran out but before the page noticed: no dialog,
+    // a plain message, the button gone.
+    DOCS.push(mk('d-late', 'late.pdf', 'ben', 6 * 3600000));
+    await open();
+    const realPerfNow = tw.performance.now.bind(tw.performance);
+    Object.defineProperty(tw.performance, 'now', { configurable: true, value: () => realPerfNow() + 7 * 3600000 });
+    tcalls.length = 0;
+    press(trashBtn('d-late'));
+    await settle();
+    Object.defineProperty(tw.performance, 'now', { configurable: true, value: realPerfNow });
+    assert('a click once the time is up opens no dialog, sends nothing, and says why',
+      !lastModal() && deletes().length === 0 && !trashBtn('d-late')
+        && lastToast() && /24 hours to move late\.pdf to the trash have passed/.test(lastToast().textContent),
+      lastToast() && lastToast().textContent);
+
+    // An open tab served by a server from before this: nothing new.
+    seed();
+    oldServer = true;
+    await open();
+    assert('a listing without canTrash offers no button', Boolean(row('d-own')) && !mount.querySelector('[data-trash-own]'));
+    oldServer = false;
+
+    // Administrators keep their Delete and the Deleted view; no second button.
+    seed();
+    tcaps = { level: 'admin', canUpload: true, canManage: true, canDelete: true };
+    DOCS.forEach(d => { d.canTrash = true; d.trashUntil = null; });
+    await open();
+    assert('an administrator keeps Delete on every file and the Deleted view, and is not offered "Move to trash"',
+      mount.querySelectorAll('[data-delete]').length === DOCS.length && Boolean(mount.querySelector('#fctdoc-trash'))
+        && !mount.querySelector('[data-trash-own]'));
+    press(mount.querySelector('[data-delete="d-other"]'));
+    assert('…whose confirm is the administrator\'s own',
+      Boolean(lastModal()) && /Delete sams-ticket\.pdf\?/.test(flat(lastModal().textContent)) && !lastModal().querySelector('[data-trash-ask]'));
+    closeAll();
+
+    // The Deleted view stays an administrator's: a level2 is never offered it.
+    seed();
+    tcaps = { level: 'level2', canUpload: true, canManage: false, canDelete: false };
+    await open();
+    tcalls.length = 0;
+    assert('a level2 with a file to trash still has no Deleted view and no Restore',
+      Boolean(trashBtn('d-own')) && !mount.querySelector('#fctdoc-trash') && !tw.document.querySelector('[data-restore]'));
+
+    // Keyboard: the confirm takes the focus, onto Cancel, so a second Enter
+    // does not land on the row's button behind it and open a second confirm.
+    press(trashBtn('d-own'));
+    cm = lastModal();
+    assert('the uploader\'s confirm puts the focus on Cancel, off the button behind it',
+      Boolean(cm) && tw.document.activeElement === cm.querySelector('[data-cancel]') && modals().length === 1,
+      `focus on ${tw.document.activeElement && tw.document.activeElement.outerHTML.slice(0, 120)}`);
+    closeAll();
+
+    // A device that slept. Some platforms stop the monotonic clock while
+    // asleep, and every one stops this page's timers, while the calendar
+    // clock catches up on waking. A button whose time ran out in the sleep
+    // goes as soon as the page is shown again, from the row and from an open
+    // preview, and the others stay.
+    seed();
+    DOCS.push(mk('d-sleep', 'slept.pdf', 'ben', 2 * 3600000));
+    await open();
+    press(mount.querySelector('[data-open="d-sleep"]'));
+    await settle();
+    const spv = lastModal();
+    const sleptBefore = Boolean(trashBtn('d-sleep')) && Boolean(spv && spv.querySelector('[data-trash-own]'));
+    const wallNow = tw.Date.now;
+    tw.Date.now = () => wallNow.call(tw.Date) + 3 * 3600000;       // three hours asleep: performance.now() did not move
+    tw.document.dispatchEvent(new tw.Event('visibilitychange'));
+    await settle();
+    const sleepNote = spv && spv.querySelector('[data-trash-closed]');
+    assert('after a three-hour sleep with two hours left, the button goes as soon as the page is shown again',
+      sleptBefore && !trashBtn('d-sleep') && Boolean(row('d-sleep')) && Boolean(trashBtn('d-own')),
+      `before ${sleptBefore}, after ${Boolean(trashBtn('d-sleep'))}`);
+    assert('…and the open preview says so in a plain note instead of a button',
+      Boolean(sleepNote) && /24 hours to move slept\.pdf to the trash have passed/.test(sleepNote.textContent)
+        && !spv.querySelector('[data-trash-own]'));
+    tw.Date.now = wallNow;
+    closeAll();
+
+    // The same sleep with no event to say the page was shown again: the
+    // click itself checks, so it opens no dialog and says why.
+    seed();
+    DOCS.push(mk('d-nap', 'napped.pdf', 'ben', 2 * 3600000));
+    await open();
+    const napBefore = Boolean(trashBtn('d-nap'));
+    tw.Date.now = () => wallNow.call(tw.Date) + 3 * 3600000;
+    tcalls.length = 0;
+    press(trashBtn('d-nap'));
+    await settle();
+    tw.Date.now = wallNow;
+    assert('a click after such a sleep opens no dialog, sends nothing, and says why',
+      napBefore && !lastModal() && deletes().length === 0 && !trashBtn('d-nap')
+        && lastToast() && /24 hours to move napped\.pdf to the trash have passed/.test(lastToast().textContent),
+      `before ${napBefore}; ${lastToast() && lastToast().textContent}`);
+    closeAll();
+
+    // And with no event at all, the timer looks again at least every minute
+    // rather than once at the end (a timer stopped by sleep picks up where it
+    // left off, hours late).
+    seed();
+    const pageSetTimeout = tw.setTimeout;
+    const delays = [];
+    tw.setTimeout = function (fn, ms, ...rest) { delays.push(Number(ms) || 0); return pageSetTimeout.call(tw, fn, ms, ...rest); };
+    await open();
+    tw.setTimeout = pageSetTimeout;
+    assert('with six hours left, the expiry timer still looks again within a minute',
+      Boolean(trashBtn('d-own')) && delays.some(ms => ms > 50000 && ms <= 60000) && !delays.some(ms => ms > 60000),
+      JSON.stringify(delays));
+
+    // The login's level lowered while the page was open: the server refuses
+    // with reason 'level', which holds for every file — every button goes,
+    // not only the one clicked.
+    seed();
+    DOCS.push(mk('d-dem2', 'second.pdf', 'ben', 6 * 3600000));
+    await open();
+    const demBefore = Boolean(trashBtn('d-own')) && Boolean(trashBtn('d-dem2')) && Boolean(trashBtn('d-again'));
+    demoted = true;
+    press(trashBtn('d-own'));
+    press(inModal('[data-yes]'));
+    await settle();
+    demoted = false;
+    assert('a demoted login\'s refusal takes every "Move to trash" away, the files staying listed, and says why',
+      demBefore && !mount.querySelector('[data-trash-own]') && Boolean(row('d-own')) && Boolean(row('d-dem2'))
+        && !lastModal() && lastToast() && lastToast().getAttribute('data-fctdoc-toast') === 'error'
+        && /Only an administrator can delete/.test(lastToast().textContent),
+      `before ${demBefore}; left ${[...mount.querySelectorAll('[data-trash-own]')].map(b => b.dataset.trashOwn)}`);
+    mount.querySelector('[data-folder="f-safe"]').click();
+    await settle();
+    assert('…and they stay gone when the panel is drawn again', demBefore && !mount.querySelector('[data-trash-own]'));
+    tdom.window.close();
+  }
+
   console.log(failed ? `\n${failed} failed.` : '\nAll checks passed.');
   process.exit(failed ? 1 : 0);
 })().catch(err => {

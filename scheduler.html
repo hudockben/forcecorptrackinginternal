@@ -907,6 +907,49 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => { commitNoteTyping(); flushSaves(true); });
 window.addEventListener('online', () => { if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); });
+// A change confirmed from a Mathis card, in this tab or another of this
+// browser (mathis.js posts { kind, division, ids } on the 'fct-records'
+// channel): a row put on or taken off the board ('sched-rows'), or someone put
+// on or kept off the crew list ('people', division 'company'). The board is
+// read again as its Refresh reads it (refreshData), once this tab's own saves
+// have gone out: the row picks in flight, then flushSaves when anything is
+// unsaved. Not under the user's hand: while the tab is hidden it waits to be
+// shown, while a box has the focus for it to leave, and while a section's
+// checklist or a booking is open for it to close.
+window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['sched-rows', 'people']);
+let _boardRecordsOwed = false;
+async function _boardRecordsGo() {
+  if (!_boardRecordsOwed) return;
+  if (document.visibilityState === 'hidden') {
+    document.addEventListener('visibilitychange', _boardRecordsGo, { once: true });
+    return;
+  }
+  const a = document.activeElement;
+  // A box of the Mathis panel (its question box, a card's typed name) is
+  // not this page's: the change is read at once while the user types on.
+  if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)
+    && !(a.closest && a.closest('#mathis-panel'))) {
+    document.addEventListener('focusout', () => setTimeout(_boardRecordsGo, 0), { once: true });
+    return;
+  }
+  if (_rowPick || state.assignCtx) { setTimeout(_boardRecordsGo, 1000); return; }
+  _boardRecordsOwed = false;
+  try { await _rowsSaving; } catch (_) { /* its own toast said so */ }
+  if (_dirtyAssign || _dirtyCrews || truckDirty()) await flushSaves(false);
+  refreshData();
+}
+try {
+  if (typeof BroadcastChannel === 'function') {
+    new BroadcastChannel('fct-records').addEventListener('message', ev => {
+      const d = ev && ev.data;
+      if (!d || typeof d !== 'object') return;
+      if (!((d.kind === 'sched-rows' && d.division === 'scheduler') || (d.kind === 'people' && d.division === 'company'))) return;
+      const waiting = _boardRecordsOwed;
+      _boardRecordsOwed = true;
+      if (!waiting) _boardRecordsGo();
+    });
+  }
+} catch (_) { /* no channel in this browser: Refresh reads it */ }
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (e.key === 'Escape') {

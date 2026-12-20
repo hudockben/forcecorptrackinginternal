@@ -67,8 +67,12 @@ const EDIT_BOOKKEEPING = [
       'lineEditKey', 'lineEditSplit', 'editedLinesFor', 'editedLineFieldsFor', 'adoptStoredLines',
       // adoptStoredFields takes the order's other jobs back one by one, each
       // with its keys in one order.
-      'poSplitsOf', 'splitInOrder']
+      'poSplitsOf', 'splitInOrder',
+      // An order a save was answered "deleted" or "moved" for is let go of:
+      // nothing more is sent for it (_savePOWrite asks first).
+      '_letOrderGo', '_dropDeletedLines', 'droppedLineText', 'droppedRowName']
     .map(n => requireFn(PAGE, n, 'purchase-orders.html')),
+  (PAGE.match(/const _letGo = new WeakSet\(\);/) || [''])[0],
 ].join('\n');
 
 // The line math sits on top of the page's own number reading — a comma in a
@@ -171,8 +175,14 @@ console.log('\n[the schema lets the new division exist]');
 console.log('\n[purchase-orders.html]');
 assert('it declares itself as the purchasing division',
   /const DIVISION = 'purchase_orders';/.test(PAGE));
-assert('it guards on having come through the division selector',
-  /if \(fctDivision !== DIVISION\) \{\s*window\.location\.replace\('divisions\.html'\);/.test(PAGE));
+// Changed on purpose (the "Open in Purchase Orders" link on a Mathis change
+// card, opened from a console the user reached from Turf): an order link lets
+// a login that holds this system in whichever division the selector chose
+// last; everything else still goes back to the selector.
+assert('it guards on having come through the division selector — or an order link, from a login that holds this system',
+  /if \(fctDivision !== DIVISION && !\(_openAsked && _poSystemHeld\)\) \{\s*window\.location\.replace\('divisions\.html'\);/.test(PAGE)
+  && /const _poSystemHeld = Boolean\(fctUser && \(fctUser\.isPlatformAdmin \|\|\s*\(Array\.isArray\(fctUser\.allowedDivisions\) && fctUser\.allowedDivisions\.includes\(DIVISION\)\)\)\);/.test(PAGE)
+  && /const _openAsked = \(\(\) => \{[\s\S]*?q\.get\('po'\)[\s\S]*?\}\)\(\);/.test(PAGE));
 // fctUser.role is the caller's TURF role. Reading it here would answer about
 // the wrong division in both directions.
 assert('permissions come from the per-division map, not the turf role',

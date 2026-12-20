@@ -2,10 +2,14 @@
  * Equipment cost recovery, drawn from /api/equipment-utilization
  * (api/lib/equipment-metrics.js holds the rules).
  *
- *   EquipCost.panel(el, division)   the panel at the top of a division's
+ *   EquipCost.panel(el, division, opts)
+ *                                   the panel at the top of a division's
  *                                   Equipment Utilization tab: its machines'
  *                                   hours, utilization, break-even and
- *                                   recovery for the year.
+ *                                   recovery for the year. With
+ *                                   opts.costs === false it draws hours and
+ *                                   utilization only, whatever the server
+ *                                   sent (the page's own level rule).
  *   EquipCost.executive(el)         the Executive division's Equipment tab:
  *                                   the whole company, by division and
  *                                   machine by machine.
@@ -59,6 +63,55 @@
     cache.set(key, p);
     p.catch(() => cache.delete(key));
     return p;
+  }
+
+  // The panels drawn on this page, so a change of the company's hours a work
+  // day made elsewhere (a Mathis card, in this tab or another of this
+  // browser) reads them again: invalidate(). Never under the user's hand: a
+  // panel with the focus in it, or its hours editor open, waits until neither
+  // is so (looking again when the focus leaves it, and every few seconds); a
+  // page in a tab in the background waits until the tab is shown again (the
+  // card is confirmed in the Mathis console's own tab); a panel not showing
+  // waits until it is opened again (panel() and executive() are called each
+  // time their tab is).
+  const live = [];
+  function track(el, refresh, busy) {
+    const e = { el, refresh, busy, stale: false };
+    live.push(e);
+    return e;
+  }
+  function settle(e) {
+    if (!e || !e.stale || !e.el.isConnected) return;
+    if (document.visibilityState === 'hidden') {
+      if (!e.hidden) {
+        e.hidden = true;
+        document.addEventListener('visibilitychange', () => { e.hidden = false; settle(e); }, { once: true });
+      }
+      return;
+    }
+    if (!e.el.getClientRects().length) return;
+    if (e.busy() || e.el.contains(document.activeElement)) {
+      if (!e.waiting) {
+        e.waiting = true;
+        e.el.addEventListener('focusout', () => setTimeout(() => { e.waiting = false; settle(e); }, 0), { once: true });
+      }
+      if (!e.timer) e.timer = setTimeout(() => { e.timer = null; settle(e); }, 2000);
+      return;
+    }
+    e.stale = false;
+    e.refresh();
+  }
+  function invalidate() {
+    cache.clear();
+    for (let i = live.length - 1; i >= 0; i--) {
+      const e = live[i];
+      if (!e.el.isConnected) { live.splice(i, 1); continue; }
+      e.stale = true;
+      settle(e);
+    }
+  }
+  function staleFor(el) {
+    return live.find(e => e.el === el && e.stale) || null;
   }
 
   // ── Look ─────────────────────────────────────────────────────────────────
@@ -181,10 +234,10 @@
 
   // ── The division panel ───────────────────────────────────────────────────
 
-  function panel(el, division) {
+  function panel(el, division, opts) {
     if (!el) return;
     style();
-    if (el.getAttribute('data-ec') === division) return;      // drawn already; the ↻ reloads it
+    if (el.getAttribute('data-ec') === division) { settle(staleFor(el)); return; }      // drawn already; the ↻ reloads it
     el.setAttribute('data-ec', division);
     el.className = 'ec';
     const st = { year: null, sort: { key: null, asc: false }, all: false, data: null };
@@ -193,7 +246,11 @@
       if (!r) return;
       const here = m => (m.byDivision || {})[division] || 0;
       const reg = r.machines.filter(m => m.onRegister);
-      const costs = r.costs;
+      // The page can hold the costs back where the server would send them
+      // (opts.costs === false): a machine's state then reads as the server
+      // gives it without costs.
+      const costs = r.costs && !(opts && opts.costs === false);
+      const stateOf = m => (!costs && ['covering', 'short', 'no-cost'].includes(m.state) ? 'used' : m.state);
       if (!st.sort.key) st.sort.key = costs ? 'short' : 'here';
       const f = r.fleet;
       const tiles = [
@@ -218,7 +275,7 @@
         cols.push({ key: 'rec', label: 'Recovery', num: true, get: m => m.recovery, title: 'Hours ÷ break-even hours to date', cell: m => `${bar(m.recovery == null ? null : Math.min(1, m.recovery), recoveryCls(m.recovery))}${pct(m.recovery)}` });
         cols.push({ key: 'short', label: 'Short by', num: true, get: m => m.shortfall, cell: m => (m.shortfall ? `<span class="ec-warn">${money(m.shortfall)}</span>` : m.shortfall === 0 ? '—' : '') });
       }
-      cols.push({ key: 'state', label: 'Status', get: m => (STATE[m.state] || STATE.used).rank, cell: m => tag(m.state) });
+      cols.push({ key: 'state', label: 'Status', get: m => (STATE[stateOf(m)] || STATE.used).rank, cell: m => tag(stateOf(m)) });
       const LIMIT = 12;
       const sorted = r.machines;
       let html = table(sorted, cols, st.sort);
@@ -256,6 +313,7 @@
         el.querySelector('.ec-retry').addEventListener('click', () => go(year, true));
       });
     };
+    track(el, () => go(st.year, true), () => false);
     go(null);
   }
 
@@ -264,7 +322,7 @@
   function executive(el) {
     if (!el) return;
     style();
-    if (el.getAttribute('data-ec') === 'all') return;
+    if (el.getAttribute('data-ec') === 'all') { settle(staleFor(el)); return; }
     el.setAttribute('data-ec', 'all');
     el.classList.add('ec');
     const st = { year: null, division: '', state: '', search: '', sort: { key: 'short', asc: false }, data: null, editing: false };
@@ -446,8 +504,9 @@
         el.querySelector('.ec-retry').addEventListener('click', () => go(year, true));
       });
     };
+    track(el, () => go(st.year, true), () => st.editing);
     go(null);
   }
 
-  window.EquipCost = { panel, executive, _test: { esc, periodLine, STATE } };
+  window.EquipCost = { panel, executive, invalidate, _test: { esc, periodLine, STATE } };
 })();

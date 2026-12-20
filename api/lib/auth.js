@@ -59,10 +59,10 @@ const SHARED_KEY_PREFIXES = [
 // Cross-division keys: blobs that aggregate data from multiple source
 // divisions, so anyone with access to any of those source divisions (or to
 // intercompany itself) must be able to read and write them. The canonical
-// example is intercompany billing — a trucking/dust/paving user clicks
-// "Send to Intercompany" on a row in their division and that has to write
-// to the IC list. Without this carve-out the PUT 403s and the entry is
-// silently dropped, leaving the IC sent badge in memory only.
+// example is intercompany billing — Trucking and Dust Control send their
+// rows to the IC list from their own pages (trucking.html, dust.html), and
+// that has to write to it. Without this carve-out the PUT 403s and the entry
+// is silently dropped, leaving the IC sent badge in memory only.
 const CROSS_DIVISION_KEYS = new Set([
   'fct_intercompany_billing_entries',
   'fct_intercompany_companies',
@@ -72,7 +72,11 @@ const CROSS_DIVISION_KEYS = new Set([
   // the next sync, which is exactly the behaviour it exists to prevent.
   'fct_intercompany_removed_entries',
 ]);
-const CROSS_DIVISION_CONTRIBUTORS = ['trucking', 'dust', 'paving', 'intercompany'];
+// Who sends to them, and Intercompany, which bills from them. Not Paving: no
+// Paving page reads or writes any of the three, and the grant let every
+// Paving login, sales included, read the whole billing list (each haul's
+// fee and total, Dust Control's amounts) and save over it.
+const CROSS_DIVISION_CONTRIBUTORS = ['trucking', 'dust', 'intercompany'];
 
 function isCrossDivisionKey(key) {
   return Boolean(key) && CROSS_DIVISION_KEYS.has(key);
@@ -234,6 +238,19 @@ async function authenticate(req) {
   if (!access) return { status: 401, error: 'Unauthorized — please log in' };
 
   return { payload: { ...claims, ...access } };
+}
+
+/**
+ * The request's own Authorization header, passed on unchecked to a page's
+ * handler run in-process (Mathis's change cards run the Purchase Orders
+ * handler itself). Nothing here trusts it: the handler it is passed to runs
+ * requireAuth on it again, so the account behind it is read afresh and every
+ * check the page's own request meets runs again. It lives here so the only
+ * code that takes a sign-in out of a request header is the code that checks
+ * one.
+ */
+function forwardedAuthorization(req) {
+  return String((req && req.headers && req.headers.authorization) || '');
 }
 
 /**
@@ -471,12 +488,56 @@ function levelFor(payload, division) {
 }
 
 /**
+ * Who may change a job's bid lines, by division: whoever the division's page
+ * opens the Bid Items view for, the only place a line is edited from. Turf's
+ * job card offers it to level 2 and up (perm.canEdit, tracker.html); Paving's,
+ * Kiewit Pinetree's and Kiewit Mansio's only to level 3 and admin
+ * (perm.canDeleteProject). Read per division (levelFor), as the pages do: a
+ * Turf level 3 who is level 2 in Paving does not edit Paving's bid. A platform
+ * admin comes back from levelFor as admin. api/bid-items.js holds a line's
+ * save to it, and api/data/[key].js a partial update of a job's bid.
+ */
+const BID_EDIT_LEVELS = Object.freeze({
+  turf:   Object.freeze(['admin', 'level3', 'level2']),
+  paving: Object.freeze(['admin', 'level3']),
+  kiewit: Object.freeze(['admin', 'level3']),
+  mansio: Object.freeze(['admin', 'level3']),
+});
+
+function mayEditBid(payload, division) {
+  return (BID_EDIT_LEVELS[division] || []).includes(levelFor(payload, division));
+}
+
+/**
+ * Who may set job money, by division: a bid line's price, and Cost Tracking's
+ * bid figures. Admin and level 3. Turf level 2 edits a line's quantity,
+ * dates, Plan / Day and change orders, and the codes and unit of a line with
+ * no price (mayEditBid): not a price, nor what a price is for.
+ * A save from anyone else keeps the stored money (api/lib/job-money-keep.js).
+ * The division is checked first: levelFor falls back to the highest role the
+ * account holds anywhere, which says nothing about this division.
+ */
+const BID_PRICE_LEVELS = Object.freeze({
+  turf:   Object.freeze(['admin', 'level3']),
+  paving: Object.freeze(['admin', 'level3']),
+  kiewit: Object.freeze(['admin', 'level3']),
+  mansio: Object.freeze(['admin', 'level3']),
+});
+
+function mayPriceBid(payload, division) {
+  return hasDivisionAccess(payload, division)
+    && (BID_PRICE_LEVELS[division] || []).includes(levelFor(payload, division));
+}
+
+/**
  * What a caller may do in a division. Mirrors the `perm` object the division
  * pages build:
  *   sales   view only (turf and paving; see SALES_LEVEL)
  *   level1  view only
- *   level2  upload, and edit their own uploads
- *   level3  everything except destroying a file
+ *   level2  upload, and edit their own uploads (and move one to the trash
+ *           within 24 hours of uploading it: api/documents.js trashOwnUpload,
+ *           which is not a capability here, since it depends on the file)
+ *   level3  everything except destroying a file (bar that same own trash)
  *   admin   destroy and restore
  */
 function capabilities(payload, division) {
@@ -571,6 +632,7 @@ module.exports = {
   accessFromRow,
   currentAccess,
   authenticate,
+  forwardedAuthorization,
   PO_SOURCE_DIVISIONS,
   PO_JOB_DIVISIONS,
   PO_GENERAL_DIVISION,
@@ -585,6 +647,10 @@ module.exports = {
   requirePODivision,
   levelFor,
   capabilities,
+  BID_EDIT_LEVELS,
+  mayEditBid,
+  BID_PRICE_LEVELS,
+  mayPriceBid,
   CROSS_DIVISION_CONTRIBUTORS,
   IC_QUARRY_READONLY_KEYS,
   requireAuth,

@@ -687,6 +687,15 @@
       background: var(--calc); color: #86efac; text-align: right;
       padding: 0 0.5rem; font-variant-numeric: tabular-nums; white-space: nowrap;
     }
+    /* "No price on file" (below level 3, which sees no rates): hours or units
+       on the entry with no rate or price behind them (_dailyNoPrice). */
+    .daily-inner-table .dr-np:empty { display: none; }
+    .daily-inner-table .dr-np { display: block; padding: 0 0.45rem 0.2rem; }
+    .dr-noprice {
+      display: inline-block; padding: 0 0.35rem; border-radius: 8px; white-space: nowrap;
+      font-size: 0.64rem; line-height: 1.45; cursor: help;
+      color: var(--yellow); background: rgba(234, 179, 8, 0.12); border: 1px solid rgba(234, 179, 8, 0.45);
+    }
     /* Hide native number-input spinners in the daily tracker
        (users type values; arrow keys are repurposed for cell navigation). */
     .daily-inner-table td input[type="number"] {
@@ -2779,10 +2788,10 @@
   <script src="bid-xlsx.js" defer></script>
   <script src="documents.js" defer></script>
   <script src="custom-reports-engine.js?v=2" defer></script>
-  <script src="custom-reports.js?v=2" defer></script>
+  <script src="custom-reports.js?v=3" defer></script>
   <script src="custom-reports-ai.js?v=2" defer></script>
   <script src="mathis.js" defer></script>
-  <script src="equipment-cost.js" defer></script>
+  <script src="equipment-cost.js?v=2" defer></script>
 </head>
 <body>
 
@@ -3523,7 +3532,7 @@ const DIVISION    = 'mansio';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '2';
+const FCT_PAGE_REV = '4';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -3868,9 +3877,10 @@ async function _walReplay() {
         const url = entry.method === 'POST'
           ? `${API_BASE}/daily-rows?division=${DIVISION}`
           : `${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(entry.rowId)}`;
+        // As this page sends a row (_drOut): one kept by an older build of it went with its money.
         const body = entry.method === 'POST'
-          ? JSON.stringify({ projectId: entry.projectId, row: entry.row })
-          : JSON.stringify({ row: entry.row, projectId: entry.projectId });
+          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row) })
+          : JSON.stringify({ row: _drOut(entry.row), projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
         const r = await _fetchRetry(url, {
           method: entry.method,
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
@@ -4024,6 +4034,27 @@ function _drDropRowLocally(rowId) {
   return touched;
 }
 
+/**
+ * A Daily Tracking row as this page sends it (drPost, drPostBulk, _drPutNow,
+ * _drFlushPending), and as the write-ahead log keeps it to send again. Below
+ * level 3 the page draws no job money and sends none: the row goes without
+ * its pay rate, its machine's price and the two import totals, and without a
+ * material's unit cost and cost unless it names a purchase order (order money
+ * is seen at every level, and the order's save writes the row's from its
+ * line). It says costFree, so the server prices it from the division's lists
+ * as stored, or keeps what is stored (api/lib/daily-money.js), whoever is
+ * signed in when it is sent. Level 3 and admin send the row as it is. The row
+ * in hand is not changed.
+ */
+function _drOut(row) {
+  if (!row || typeof row !== 'object' || !(typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false)) return row;
+  const out = Object.assign({}, row);
+  ['rate', 'equip_unit_cost', 'equip_total_override', 'total_cost', 'noPrice'].forEach(k => { delete out[k]; });
+  if (String(out.po_num == null ? '' : out.po_num).trim() === '') { delete out.unit_cost; delete out.material_cost; }
+  out.costFree = true;
+  return out;
+}
+
 /** Insert one row into the DB — WAL-protected with retry + indicator. */
 function drPost(projectId, row) {
   if (_drIsInjectedRow(row)) {
@@ -4033,12 +4064,14 @@ function drPost(projectId, row) {
   if (_deletedRowIds.has(String(row.id))) return;   // deleted here since — see drDelete
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   const walId = 'post_' + row.id;
-  _walAdd(walId, { method: 'POST', projectId, row, rowId: row.id });
+  // As this page sends a row (_drOut): what goes is what is kept to send again.
+  const sent = _drOut(row);
+  _walAdd(walId, { method: 'POST', projectId, row: sent, rowId: row.id });
   _drSaveStart();
   _drTrackWrite(row.id, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ projectId, row })
+    body: JSON.stringify({ projectId, row: sent })
   }).then(r => {
     if (r.ok || r.status === 409) {
       _walRemove(walId);
@@ -4069,13 +4102,15 @@ async function drPostBulk(projectId, allRows) {
   if (!toSend.length) return;
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   const walIds = toSend.map(r => 'post_' + r.id);
-  toSend.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
+  // As this page sends a row (_drOut).
+  const sent = toSend.map(r => _drOut(r));
+  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
   _drSaveStart();
   try {
     const req = _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-      body: JSON.stringify({ projectId, rows: toSend })
+      body: JSON.stringify({ projectId, rows: sent })
     });
     // A DELETE of any of these rows goes after this POST (drDelete).
     toSend.forEach(row => _drTrackWrite(row.id, req.then(() => {}, () => {})));
@@ -4161,6 +4196,49 @@ function drPutNow(rowId, row) {
   _drPutNow(rowId, row);
 }
 
+/**
+ * The delivery a cost row is the row of, as this page's copy of the orders
+ * has it: { orderId, lineId, project_id, cost_code, sub_code } for a row an
+ * order raised, else null (a Daily Tracking delivery's codes are the row's
+ * own). Sent with the row's write: where the order as stored has re-coded
+ * that delivery since, the server keeps the row's codes (codesKept).
+ */
+function _drPoJobOf(rowId) {
+  try {
+    const want = String(rowId);
+    for (const po of (Array.isArray(purchaseOrders) ? purchaseOrders : [])) {
+      for (const l of ((po && po.lines) || [])) {
+        if (!l || l.po_row_id == null || String(l.po_row_id) !== want || _poLineFromDaily(l)) continue;
+        const j = _poLineJob(po, l);
+        return { orderId: String(po.id), lineId: String(l.id), project_id: String(j.project_id || ''),
+                 cost_code: j.cost_code || '', sub_code: j.sub_code || '' };
+      }
+    }
+  } catch { /* no orders in hand */ }
+  return null;
+}
+/**
+ * A row write the server answered with the codes it kept (codesKept: this
+ * page's copy of the order had missed a re-code of the row's delivery): this
+ * copy of the row takes them, redrawn once the cursor is out of a box.
+ */
+function _drTakeKeptCodes(response, rowId, projectId) {
+  if (!response || typeof response.clone !== 'function') return;
+  response.clone().json().then(j => {
+    const k = j && j.codesKept;
+    const proj = k && projectId ? getProj(projectId) : null;
+    const r = proj && (proj.dailyRows || []).find(x => String(x.id) === String(rowId));
+    if (!r) return;
+    r.cost_code = k.cost_code || '';
+    r.sub_code  = k.sub_code  || '';
+    _aggCacheRowCount = -1;
+    _projSubAggCacheRowCount = -1;
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+      document.addEventListener('focusout', () => setTimeout(() => renderDailyTable(projectId), 0), { once: true });
+    } else renderDailyTable(projectId);
+  }).catch(() => {});
+}
 function _drPutNow(rowId, row) {
   if (_deletedRowIds.has(String(rowId))) return;   // deleted here since — see drDelete
   // An in-place row value edit (quantity, loads→quantity, rate, hours, …) does
@@ -4170,12 +4248,18 @@ function _drPutNow(rowId, row) {
   _aggCacheRowCount = -1;
   _projSubAggCacheRowCount = -1;
   const walId = 'put_' + rowId;
-  _walAdd(walId, { method: 'PUT', rowId, row, projectId: row._projectId || null });
+  // A row an order raised: the job and codes this page's copy of the order
+  // gives it (_drPoJobOf), so a copy that missed a re-code of the delivery
+  // does not write the old codes back (api/daily-rows.js, poJob).
+  const poJob = _drPoJobOf(rowId);
+  // As this page sends a row (_drOut).
+  const sent = _drOut(row);
+  _walAdd(walId, { method: 'PUT', rowId, row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
   _drSaveStart();
   _drTrackWrite(rowId, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ row, projectId: row._projectId || null })
+    body: JSON.stringify({ row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) })
   }).then(r => {
     if (!r.ok) {
       console.warn('[daily-rows] PUT failed:', r.status);
@@ -4186,14 +4270,22 @@ function _drPutNow(rowId, row) {
       // memory instead and let the table redraw without it.
       if (r.status === 409) {
         _drDropRowLocally(rowId);
-        _drSaveFail('Row un-approved in payroll — removed');
-        return;
+        // A cost row removed with its purchase order or delivery says so
+        // (removedWith 'po', "This cost row was removed with PO-0120"): shown
+        // as the server words it, never as a payroll un-approve.
+        const said = typeof r.json === 'function' ? r.json().catch(() => null) : Promise.resolve(null);
+        return said.then(j => {
+          _drSaveFail(j && j.removedWith === 'po' && j.error
+            ? String(j.error).slice(0, 120)
+            : 'Row un-approved in payroll — removed');
+        });
       }
       _drSaveFail('Update failed');
     } else {
       _walRemove(walId);
       _drSaveOk();
       _drAdoptPO(r);   // the orders this row is a delivery on
+      _drTakeKeptCodes(r, rowId, row._projectId || null);
     }
   }).catch(err => {
     console.warn('[daily-rows] PUT error:', err.message);
@@ -4210,8 +4302,11 @@ function _drFlushPending() {
     delete _drSaveTimers[rowId];
     _walRemove('put_' + rowId);
     try {
-      // As keepalive while it fits beside what is out (_keepaliveTake).
-      const body = JSON.stringify({ row, projectId: row._projectId || null });
+      // As keepalive while it fits beside what is out (_keepaliveTake). A row
+      // an order raised goes with its delivery's codes as this page has them
+      // (_drPoJobOf), as _drPutNow sends it.
+      const poJob = _drPoJobOf(rowId);
+      const body = JSON.stringify({ row: _drOut(row), projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
       const release = _keepaliveTake(body);
       const sent = fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
         method: 'PUT',
@@ -4467,8 +4562,17 @@ const perm = (() => {
     isAdmin:          r === 'admin',
     canEdit:          ['admin', 'level3', 'level2'].includes(r),
     canDeleteProject: ['admin', 'level3'].includes(r),
+    // What a job costs: bid budgets, projected cost and profit, unit costs,
+    // pay and equipment rates, and the cost of daily entries. Admin and
+    // level 3 only. Below that the pages leave those figures out of the
+    // screen, reports, exports and emails; contract, invoices, retention and
+    // purchase-order money stay where they are.
+    canSeeJobCost:    ['admin', 'level3'].includes(r),
     // tabs visible to this role (null = all)
-    visibleTabs: (r === 'level1') ? new Set(['info', 'po', 'trucking', 'docs'])
+    // Level 1 reads the Schedule too, view only: Mark Complete and the
+    // Projection Planner are level 2 and up (perm.canEdit). The Construction
+    // Schedule stays level 2 and up.
+    visibleTabs: (r === 'level1') ? new Set(['info', 'schedule', 'po', 'trucking', 'docs'])
                : (r === 'level2') ? new Set(['home', 'schedule', 'construction', 'info', 'po', 'trucking', 'docs'])
                : null,
   };
@@ -4533,6 +4637,19 @@ const perm = (() => {
   }
 })();
 
+/* Job money below level 3 (perm.canSeeJobCost): Analytics keeps Equipment
+   Utilization (hours, no costs) and Custom Reporting (customer-safe columns).
+   Labor Analytics, Scale of Economy and Sub Code Performance are job money.
+   Daily Tracking's head is made cost-free beside _dailyCostFreeHead; the
+   other money views draw a cost-free form, or refuse, where they are built. */
+(function () {
+  if (perm.canSeeJobCost) return;
+  ['labor', 'scale', 'subcode'].forEach(t => {
+    const item = document.getElementById('analytics-item-' + t);
+    if (item) item.style.display = 'none';
+  });
+})();
+
 /* ═══════════════════════════════════════════
    NEON DATABASE API LAYER
    Replaces localStorage with server-backed persistence.
@@ -4573,6 +4690,13 @@ async function apiGetChecked(key) {
     });
     if (r.status === 401) { logout(); return { ok: false, value: null }; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // The job index names the oldest build of this page the server takes job
+    // saves from (X-FCT-Min-Page-Rev). Newer than this one: the page says it
+    // is out of date before a save of its is refused. Blocks nothing.
+    try {
+      const min = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('X-FCT-Min-Page-Rev')) : 0;
+      if (min > Number(FCT_PAGE_REV)) _showPageOutOfDate();
+    } catch { /* advisory only */ }
     const { value } = await r.json();
     return { ok: true, value };
   } catch (err) {
@@ -4603,6 +4727,18 @@ function _showSaveError(isAuth, customMsg, keptLocally = true) {
     if (link) link.hidden = true;
   }
   banner.style.display = '';
+}
+
+/**
+ * The server asks for a newer build of this page than this one (the job
+ * index's X-FCT-Min-Page-Rev, read by apiGetChecked): said once, in the save
+ * banner. Nothing was refused; the next job save from this page will be.
+ */
+let _pageOutOfDateShown = false;
+function _showPageOutOfDate() {
+  if (_pageOutOfDateShown) return;
+  _pageOutOfDateShown = true;
+  _showSaveError(false, 'This page is out of date. Reload the page before you make any more changes.', false);
 }
 
 /**
@@ -4672,20 +4808,34 @@ async function apiBatchGet(keys) {
   return (await apiBatchGetChecked(keys)).values;
 }
 
-/** Partially update fields in an existing JSONB blob (no full rewrite needed). */
-function apiPatch(key, fields) {
-  fetch(`${API_BASE}/data/${key}`, {
+/**
+ * Partially update fields in an existing JSONB blob (no full rewrite needed).
+ * Resolves true once it has landed, false where it failed (shown here, with
+ * the server's reason where it gives one); never rejects. `opts.onMissing`:
+ * what to do instead where nothing is stored to merge into (404).
+ */
+function apiPatch(key, fields, opts = {}) {
+  return fetch(`${API_BASE}/data/${key}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ fields })
-  }).then(r => {
-    if (!r.ok) {
-      console.warn(`[DB] PATCH ${key} failed: HTTP ${r.status}`);
-      _showSaveError(r.status === 401);
+  }).then(async r => {
+    if (r.ok) return true;
+    console.warn(`[DB] PATCH ${key} failed: HTTP ${r.status}`);
+    if (r.status === 404 && typeof opts.onMissing === 'function') { opts.onMissing(); return false; }
+    // Refused with a reason (out of date, archived, not at this level): said
+    // as the server words it, and not as kept where the page is out of date.
+    if (r.status === 409 || r.status === 403 || r.status === 503) {
+      let detail = '', kept = true;
+      try { const j = await r.json(); detail = (j && (j.detail || j.error)) || ''; if (j && j.error === 'Reload') kept = false; } catch {}
+      if (detail) { _showSaveError(false, String(detail).slice(0, 200), kept); return false; }
     }
+    _showSaveError(r.status === 401);
+    return false;
   }).catch(err => {
     console.warn(`[DB] PATCH ${key} failed:`, err.message);
     _showSaveError(false);
+    return false;
   });
 }
 
@@ -4722,13 +4872,19 @@ function apiPut(key, value, opts = {}) {
   // Pass { keepalive: true } when flushing on page unload so the browser
   // keeps the request alive after navigation — one that would not fit what
   // the browser carries so goes as an ordinary request (below).
+  // A job's record, or Cost Tracking's rows, saved by a page that draws no
+  // job money (below level 3) says so (costFree): the server then keeps the
+  // money they carry as it is stored (bid prices, the rows' bid figures),
+  // whatever this page's copy of them holds (api/lib/job-money-keep.js).
+  const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost
+    && (String(key).indexOf('fct_mansio_project_') === 0 || key === 'fct_mansio_cost_rows');
   const init = {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ value })
+    body: JSON.stringify(costFree ? { value, costFree: true } : { value })
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake); one
   // that would not goes as an ordinary request — it goes while the page stays
@@ -4743,7 +4899,21 @@ function apiPut(key, value, opts = {}) {
   const sent = fetch(`${API_BASE}/data/${key}${opts.force ? '?force=1' : ''}`, init);
   if (release) sent.then(release, release);
   return sent.then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      // Below level 3 a job's save is answered with each bid line's weight in
+      // percent complete as the bid now stands (weights): taken on (_bidTakeMarks).
+      // A save whose contract or invoices the server kept as they were, the
+      // login's level no longer one that changes them (moved down to sales
+      // since this page loaded), names them (kept): said in the save banner.
+      if (String(key).indexOf('fct_mansio_project_') === 0) {
+        try {
+          const j = await r.json();
+          if (costFree && j && j.weights) _bidTakeMarks(String(key).slice(19), j);
+          if (j && Array.isArray(j.kept) && j.kept.length && j.detail) _showSaveError(false, String(j.detail).slice(0, 200), false);
+        } catch { /* saved either way */ }
+      }
+      return;
+    }
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. The server
     // returns a JSON body with a `detail` field explaining what would
@@ -5299,6 +5469,11 @@ document.querySelectorAll('.crm-sub-btn').forEach(btn =>
   btn.addEventListener('click', () => crmSwitchTab(btn.dataset.crmTab)));
 
 function analyticsSwitchTab(tab) {
+  // Below level 3 Analytics is Equipment Utilization (hours, no costs) and
+  // Custom Reporting (customer-safe columns); the other views are job money,
+  // level 3 and admin only. The menu offers only those, and a call from
+  // anywhere else draws nothing.
+  if (!perm.canSeeJobCost && !['equip', 'customrpt'].includes(tab)) return;
   if (activeTab === 'cost') { pvPreview.active = false; pvPreview.rate = 0; _pvUpdateBanner(); }
   activeTab = tab;
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -5358,6 +5533,9 @@ function schedulesSwitchTab(tab) {
 })();
 
 function adminSwitchTab(tab) {
+  // The Admin menu (suppliers, rates) is level 3 and admin only: hidden
+  // below that, and refused from anywhere else.
+  if (!perm.canSeeJobCost) return;
   if (activeTab === 'cost') { pvPreview.active = false; pvPreview.rate = 0; _pvUpdateBanner(); }
   activeTab = tab;
   // Deactivate all regular tab buttons, activate the Admin button
@@ -5377,7 +5555,10 @@ function adminSwitchTab(tab) {
 function renderHeaderActions() {
   const el = document.getElementById('header-actions');
   const logoutBtn = `<button class="btn btn-ghost" onclick="logout()">Sign Out</button>`;
-  const summaryBtn = `<button class="btn btn-ghost" onclick="openDailySummaryReport()" title="Download a PDF summary of today's production across all projects">&#8659; Daily Summary</button><button class="btn btn-ghost" onclick="openCrewSignInOverlay()" title="Print crew sign-in sheet for a given day">&#128221; Sign-In Sheet</button>`;
+  // The Daily Summary prints labor, equipment and material dollars per row:
+  // level 3 and admin only (perm.canSeeJobCost).
+  const summaryBtn = (perm.canSeeJobCost ? `<button class="btn btn-ghost" onclick="openDailySummaryReport()" title="Download a PDF summary of today's production across all projects">&#8659; Daily Summary</button>` : '')
+    + `<button class="btn btn-ghost" onclick="openCrewSignInOverlay()" title="Print crew sign-in sheet for a given day">&#128221; Sign-In Sheet</button>`;
   const canSwitch = fctUser && (fctUser.isPlatformAdmin || (Array.isArray(fctUser.allowedDivisions) && fctUser.allowedDivisions.length > 1));
   const switchBtn = canSwitch ? `<button class="btn btn-ghost" onclick="switchDivision()">Switch Division</button>` : '';
   if (activeTab === 'cost') {
@@ -5439,6 +5620,9 @@ function renderMobileProjCards() {
     const aPin = a.pinned ? 1 : 0, bPin = b.pinned ? 1 : 0;
     return bPin - aPin || (a['project-name']||'').localeCompare(b['project-name']||'');
   });
+  // Below level 3 a card is the job's name, status and number: no budget bar
+  // and no Bid, Actual or Remaining.
+  const money = !!perm.canSeeJobCost;
   el.innerHTML = `<div class="mob-section-title">Projects</div>` + sorted.map(p => {
     const _eb = b => (parseFloat(b.quantity)||0) + (b.change_orders||[]).reduce((s,co)=>s+(parseFloat(co.qty_delta)||0),0);
     const bid    = (p.bidItems||[]).reduce((s,b) => s + _eb(b)*(parseFloat(b.unit_cost)||0), 0);
@@ -5457,7 +5641,7 @@ function renderMobileProjCards() {
         <span style="font-size:0.7rem;color:${statusColor};font-weight:600;flex-shrink:0;margin-left:0.5rem">${esc(status)||'—'}</span>
       </div>
       ${meta ? `<div class="mob-proj-card-meta">${esc(meta)}</div>` : ''}
-      <div class="mob-proj-bar-track">
+      ${!money ? '' : `<div class="mob-proj-bar-track">
         <div class="mob-proj-bar-fill" style="width:${pct.toFixed(1)}%;background:${barColor}"></div>
       </div>
       <div class="mob-proj-cost-grid">
@@ -5473,7 +5657,7 @@ function renderMobileProjCards() {
           <div class="mob-proj-cost-val" style="color:${varColor}">${varTxt}</div>
           <div class="mob-proj-cost-lbl">Remaining</div>
         </div>
-      </div>
+      </div>`}
     </div>`;
   }).join('');
 }
@@ -5490,6 +5674,9 @@ function updateMobEntryBadge() {
 function renderHomeTab() {
   if (window.innerWidth <= 768) renderMobileProjCards();
   updateMobEntryBadge();
+  // Drawn only where it is shown; below level 3 without what a job costs.
+  if (perm.visibleTabs && !perm.visibleTabs.has('home')) return;
+  if (!perm.canSeeJobCost) { _homeLiteRender(); return; }
   const today = new Date();
   const todayNoon = new Date(_localDateStr() + 'T12:00:00');
   const weekAgo = _localDateStr(new Date(today - 7 * 24 * 60 * 60 * 1000));
@@ -6093,6 +6280,250 @@ function renderHomeTab() {
   </div><!-- /.home-wrap -->
   `;
   loadDeadlines();
+}
+
+// Home below level 3 (perm.canSeeJobCost): the deadlines board, the job
+// ticker with contract value only, Kiewit's job count and contract
+// figures, and the jobs with their status,
+// dates and contract. What a job costs, and the rubber inventory, are left out
+// of the page, not hidden on it. The money Home (renderHomeTab) is not drawn.
+function _homeLiteRender() {
+  const host = document.getElementById('home-content');
+  if (!host) return;
+  const contractOf = p => parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+  const today = new Date();
+
+  // ── Job ticker: contract value only, no bid budget and no projected arrow ──
+  const tickerJobs = projectsList
+    .filter(p => ['In Progress', 'Awarded'].includes(p['status'] || ''))
+    .map(p => {
+      const name = p['project-name'] || 'Untitled Project';
+      return { id: p.id, name, sym: name.length > 30 ? name.slice(0, 29).trimEnd() + '…' : name,
+               jobNo: String(p['job-number'] || '').trim(), status: p['status'] || '', contract: contractOf(p) };
+    })
+    .sort((a, b) => (a.status === b.status ? b.contract - a.contract
+                                           : a.status === 'In Progress' ? -1 : 1));
+  const tickMoney = v => !v ? '—'
+    : v >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M'
+    : v >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K'
+    : '$' + fmt(v, 0);
+  const tickItem = j => {
+    const tip = `${j.name}${j.jobNo ? ' · Job ' + j.jobNo : ''} — ${j.status}` + (j.contract ? ` · Contract $${fmt(j.contract)}` : '');
+    return `<span class="tick-item" title="${esc(tip)}" onclick="goToProject('${j.id}')">
+      <span class="tick-state" style="background:${statusTextColor(j.status)}"></span>
+      <span class="tick-sym">${esc(j.sym)}</span>
+      <span class="tick-price">${tickMoney(j.contract)}</span>
+    </span>`;
+  };
+  const tickerSeq = tickerJobs.length
+    ? Array.from({ length: Math.ceil(12 / tickerJobs.length) }, () => tickerJobs.map(tickItem).join('')).join('')
+    : '';
+  const tickerHTML = tickerJobs.length === 0 ? '' : `
+    <div class="job-ticker" style="--tick-duration:${Math.max(30, tickerJobs.length * 6)}s">
+      <span class="job-ticker-label" title="Every in-progress and awarded job, with its contract value."><span class="job-ticker-live"></span>Active Jobs</span>
+      <div class="job-ticker-viewport">
+        <div class="job-ticker-track">
+          <span class="tick-seq">${tickerSeq}</span>
+          <span class="tick-seq tick-dupe" aria-hidden="true">${tickerSeq}</span>
+        </div>
+      </div>
+    </div>`;
+
+  // ── Kiewit metric strip: the job count and contract figures only ──
+  let ipCount = 0, ipContract = 0, awCount = 0, awContract = 0;
+  projectsList.forEach(p => {
+    const s = p['status'] || '';
+    if (s === 'In Progress')  { ipCount++; ipContract += contractOf(p); }
+    else if (s === 'Awarded') { awCount++; awContract += contractOf(p); }
+  });
+  const stripHTML = `
+    <div class="home-metric-strip">
+      <div class="home-metric-item" title="Jobs in progress, plus jobs awarded and not yet started, of ${projectsList.length} projects.">
+        <span class="home-metric-label">Active Projects</span>
+        <span class="home-metric-value" style="color:var(--blue)">${ipCount + awCount}</span>
+        <span class="home-metric-sub">${awCount ? `${ipCount} in progress · ${awCount} awarded` : `in progress of ${projectsList.length}`}</span>
+      </div>
+      <div class="home-metric-item home-contract" title="Contract value on jobs in progress ($${fmt(ipContract, 0)}) and on awarded jobs ($${fmt(awContract, 0)}).">
+        <span class="home-metric-label">Total Contract Value</span>
+        <span class="home-metric-value" style="color:var(--blue)">$${fmt(ipContract + awContract, 0)}</span>
+        <span class="home-metric-sub">${awCount ? 'in progress + awarded' : 'in progress jobs'}</span>
+      </div>
+      <div class="home-metric-item home-contract" title="Contract value already won but not started — the work sitting in front of the crews.">
+        <span class="home-metric-label">Awarded Backlog</span>
+        <span class="home-metric-value"${awContract ? ` style="color:${statusTextColor('Awarded')}"` : ''}>$${fmt(awContract, 0)}</span>
+        <span class="home-metric-sub">${awCount ? `${awCount} awarded job${awCount === 1 ? '' : 's'} not started` : 'nothing awarded'}</span>
+      </div>
+    </div>`;
+
+  // ── Jobs: pinned first, then the most recent, six in all ──
+  const MAX_ROWS        = 6;
+  const pinnedProjects  = projectsList.filter(p => p.pinned).slice().reverse().slice(0, MAX_ROWS);
+  const recentNotPinned = projectsList.filter(p => !p.pinned).slice().reverse().slice(0, MAX_ROWS - pinnedProjects.length);
+  const displayProjects = [...pinnedProjects, ...recentNotPinned];
+  const hiddenNonPinned = Math.max(0, projectsList.filter(p => !p.pinned).length - recentNotPinned.length);
+  const titleDetail = pinnedProjects.length > 0 && recentNotPinned.length > 0
+    ? `${pinnedProjects.length} pinned · ${recentNotPinned.length} most recent`
+    : pinnedProjects.length > 0 ? `${pinnedProjects.length} pinned`
+    : `${recentNotPinned.length} most recent`;
+  const rows = displayProjects.map(p => {
+    const name     = p['project-name'] || 'Untitled Project';
+    const meta     = [p['job-number'], p['client']].filter(Boolean).map(v => esc(v)).join(' · ');
+    const pmNote   = p['pm'] ? (meta ? ` · PM: ${esc(p['pm'])}` : `PM: ${esc(p['pm'])}`) : '';
+    const status   = p['status'] || '';
+    const projDone = ['complete', 'closed'].includes(status.toLowerCase());
+    const endDate  = p['end-date'];
+    const daysLeft = endDate ? Math.ceil((new Date(endDate) - today) / (1000*60*60*24)) : null;
+    let deadlineNote = '';
+    if (!projDone && daysLeft !== null) {
+      if (daysLeft < 0)        deadlineNote = `<div style="font-size:0.61rem;color:var(--red);margin-top:0.1rem">${Math.abs(daysLeft)}d overdue</div>`;
+      else if (daysLeft <= 14) deadlineNote = `<div style="font-size:0.61rem;color:var(--yellow);margin-top:0.1rem">${daysLeft}d left</div>`;
+    }
+    const statusCell = status
+      ? `<span style="color:${statusTextColor(status)};font-size:0.7rem">${esc(status)}</span>`
+      : `<span style="color:var(--muted)">—</span>`;
+    const contract = contractOf(p);
+    return `<tr onclick="goToProject('${p.id}')">
+      <td>
+        <div class="pt-name">${esc(name)}</div>
+        ${(meta || pmNote) ? `<div class="pt-meta">${meta}${pmNote}</div>` : ''}
+      </td>
+      <td>${statusCell}${deadlineNote}</td>
+      <td>${esc(p['start-date'] || '') || '—'}</td>
+      <td>${esc(endDate || '') || '—'}</td>
+      <td class="pt-num home-contract" style="color:var(--blue)">${contract ? '$' + fmt(contract) : '—'}</td>
+      <td>
+        <button class="pin-btn" onclick="event.stopPropagation();togglePin('${p.id}')"
+          title="${p.pinned ? 'Unpin' : 'Pin to Home'}"
+          style="color:${p.pinned ? 'var(--green)' : 'var(--muted)'}">
+          ${p.pinned ? '★' : '☆'}
+        </button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  // An unsent deadline note, with its date and job, is carried across, and the
+  // deadlines as last drawn stay until loadDeadlines answers.
+  const DL_DRAFT = ['dl-input', 'dl-date', 'dl-proj'];
+  const dlDraft  = DL_DRAFT.map(id => { const el = document.getElementById(id); return el ? el.value : ''; });
+  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML
+    || '<div class="home-empty" style="font-size:0.78rem">Loading…</div>';
+  const dlProjOptions = projectsList.map(p =>
+    `<option value="${esc(p['project-name']||'')}">${esc(p['project-name']||'Untitled')}</option>`
+  ).join('');
+
+  host.innerHTML = `
+  <div class="home-wrap home-lite">
+
+    ${tickerHTML}
+
+    ${stripHTML}
+
+    <p class="home-section-title">Projects <span style="font-weight:400">(${titleDetail})</span></p>
+    ${projectsList.length === 0
+      ? `<div class="home-empty">No projects yet. Go to Project Dashboard to create one.</div>`
+      : `<div class="proj-table-wrap">
+          <table class="proj-table">
+            <thead><tr>
+              <th>Project</th>
+              <th>Status</th>
+              <th>Start</th>
+              <th>End</th>
+              <th>Contract Value</th>
+              <th></th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`
+    }
+    ${hiddenNonPinned > 0 ? `<p style="text-align:center;margin:-0.75rem 0 1.75rem;font-size:0.78rem;color:var(--muted)">${hiddenNonPinned} more — <a href="#" style="color:var(--green)" onclick="document.querySelector('.tab-btn[data-tab=info]').click();return false;">View all in Project Dashboard</a></p>` : ''}
+    ${_homeLiteStatusActivityHTML()}
+    <div class="home-widgets-row">
+      <div class="widget-card">
+        <p class="home-section-title">Upcoming Deadlines</p>
+        <div class="dl-compose">
+          <input id="dl-input" class="dl-input" type="text" placeholder="Note or description…">
+          <div class="dl-compose-row">
+            <input id="dl-date" class="dl-date-input" type="date" title="Deadline date">
+            <select id="dl-proj" class="dl-proj-select">
+              <option value="">— Project —</option>
+              ${dlProjOptions}
+            </select>
+          </div>
+          <button class="btn btn-green dl-post-btn" onclick="deadlinePost()">Post</button>
+        </div>
+        <div id="deadline-posts">${dlPosts}</div>
+      </div>
+    </div>
+
+  </div><!-- /.home-wrap -->
+  `;
+  DL_DRAFT.forEach((id, i) => { const el = document.getElementById(id); if (el && dlDraft[i]) el.value = dlDraft[i]; });
+  loadDeadlines();
+}
+
+// Home below level 3, under its jobs: the Status Breakdown (the bid lines'
+// statuses, counted) and the Activity Log (the latest daily entries, each
+// with its job, codes, worker and hours, and no cost). An entry's dot says
+// what it is by its hours and units, not by what it cost.
+function _homeLiteStatusActivityHTML() {
+  const counts = { Active: 0, Complete: 0, 'On Hold': 0, 'At Risk': 0 };
+  projectsList.forEach(p => (p.bidItems || []).forEach(b => {
+    if (b.status) counts[b.status] = (counts[b.status] || 0) + 1;
+  }));
+  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  const share = k => (counts[k] / total * 100).toFixed(1);
+  const recent = [...getAllDailyRows()]
+    .filter(r => r.date)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+    .slice(0, 8);
+  const todayStr = _localDateStr();
+  const yest     = _localDateStr(new Date(Date.now() - 86400000));
+  const activityRows = recent.map(row => {
+    const proj     = projectsList.find(p => (p.dailyRows || []).some(r => r.id === row.id));
+    const projName = proj ? (proj['project-name'] || 'Untitled') : '—';
+    const hrs      = parseFloat(row.labor_hours) || 0;
+    const dotColor = hrs > 0 ? 'var(--green)'
+      : (parseFloat(row.equip_hours) || 0) > 0 ? 'var(--blue)'
+      : (parseFloat(row.units_purchased) || 0) > 0 ? 'var(--yellow)' : '#555';
+    const dateLabel = row.date === todayStr ? 'today' : row.date === yest ? 'yesterday' : (row.date || '—');
+    const parts = [
+      row.cost_code ? `<span class="activity-code">${esc(row.cost_code)}</span>` : '',
+      row.employee  ? `<span class="activity-emp">${esc(row.employee)}</span>` : '',
+      (row.sub_code && row.sub_code !== row.cost_code) ? `<span style="color:var(--muted);font-size:0.68rem">${esc(row.sub_code)}</span>` : '',
+      hrs > 0       ? `<span style="color:var(--muted);font-size:0.7rem">${hrs}h</span>` : '',
+    ].filter(Boolean).join('<span class="activity-sep">·</span>');
+    return `<div class="activity-row">
+      <span class="activity-dot" style="background:${dotColor}"></span>
+      <span class="activity-proj">${esc(projName)}</span>
+      ${parts}
+      <span class="activity-date">${dateLabel}</span>
+    </div>`;
+  }).join('');
+  const notRead = (_drBackfillFailed || _drRecentFailed) && projectsList.some(p => !_drHistoryIn(p));
+  return `
+    <p class="home-section-title">Status Breakdown</p>
+    <div class="status-bar-wrap">
+      <div class="status-bar">
+        <div class="status-bar-seg sb-active"   style="width:${share('Active')}%"></div>
+        <div class="status-bar-seg sb-complete" style="width:${share('Complete')}%"></div>
+        <div class="status-bar-seg sb-hold"     style="width:${share('On Hold')}%"></div>
+        <div class="status-bar-seg sb-risk"     style="width:${share('At Risk')}%"></div>
+      </div>
+      <div class="status-legend">
+        <span><span class="dot sb-active"></span>Active — ${counts.Active}</span>
+        <span><span class="dot sb-complete"></span>Complete — ${counts.Complete}</span>
+        <span><span class="dot sb-hold"></span>On Hold — ${counts['On Hold']}</span>
+        <span><span class="dot sb-risk"></span>At Risk — ${counts['At Risk']}</span>
+      </div>
+    </div>
+
+    <p class="home-section-title">Activity Log</p>
+    ${recent.length === 0
+      ? (notRead ? `<div class="home-empty">No daily entries loaded yet: ${_drRecentFailed ? 'they' : 'those more than 90 days old'} could not be read from the server, and the page keeps trying.</div>`
+        : `<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>`)
+      : `<div class="activity-feed">${activityRows}</div>`
+    }
+`;
 }
 
 /* ═══════════════════════════════════════════
@@ -6913,6 +7344,14 @@ async function loadProjects() {
       // read the deletion (its next stamp of the list), was saved back whole
       // from this browser's copy, its contract and invoices counted again.
       if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_mansio_project_' + id)) return;
+      // Not this browser's copy of it if the sales level read that copy (it is
+      // marked contractHidden) and this page is not at the sales level: the
+      // copy holds the job without its contract and invoices, and the server
+      // makes no record from it (job-money-keep.js 'insert-sales'). A login
+      // moved up from sales kept it, and the job stayed without them, its save
+      // refused on every load. Left out here, the old single list below gives
+      // the job back as stored, and its record with it.
+      if (_lsById[id] && _lsById[id].contractHidden === true && !perm.isSales) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
@@ -7049,7 +7488,7 @@ async function loadProjects() {
       loadProjects._wrote = _lastProjIndexTs;
     }
 
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     return true;
   }
 
@@ -7097,7 +7536,7 @@ async function loadProjects() {
     saveProjectIndex();
     loadProjects._wrote = _lastProjIndexTs;
     await _loadAndMigrateDailyRows();
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     return true;
   }
 
@@ -7139,7 +7578,7 @@ async function loadProjects() {
         await _loadAndMigrateDailyRows();
         saveProjectIndex();
         loadProjects._wrote = _lastProjIndexTs;
-        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
         return true;
       }
     }
@@ -7159,6 +7598,43 @@ async function loadProjects() {
   try { localStorage.setItem(PROJECTS_KEY, '[]'); } catch {}
   await _loadAndMigrateDailyRows();
   return true;
+}
+
+/**
+ * A job as this browser's copy of the jobs keeps it (PROJECTS_KEY): its
+ * record (_projBlob), and below level 3 without job money — a bid line's
+ * prices (a line that had one is marked priced, as the server marks it) and
+ * each year's bid budget in the split by year. The page draws none of it
+ * there, and the server keeps the stored money whatever a save from below
+ * level 3 sends (api/lib/job-money-keep.js).
+ */
+function _projCopy(p) {
+  const blob = _projBlob(p);
+  return (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) ? _projWithoutPrices(blob) : blob;
+}
+function _projWithoutPrices(p) {
+  if (!p || typeof p !== 'object') return p;
+  const out = Object.assign({}, p);
+  if (Array.isArray(p.bidItems)) {
+    out.bidItems = p.bidItems.map(b => {
+      if (!b || typeof b !== 'object') return b;
+      const line = Object.assign({}, b);
+      if (_bidLinePriced(b)) line.priced = true;
+      ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
+      return line;
+    });
+  }
+  const cy = p['contract-years'];
+  if (cy && typeof cy === 'object' && !Array.isArray(cy) && Array.isArray(cy.years)) {
+    out['contract-years'] = Object.assign({}, cy, {
+      years: cy.years.map(y => {
+        if (!y || typeof y !== 'object') return y;
+        const { bid: _bid, ...rest } = y;
+        return rest;
+      }),
+    });
+  }
+  return out;
 }
 
 /**
@@ -7236,12 +7712,17 @@ async function _loadAndMigrateDailyRows(opts) {
   for (const { p, rows } of toMigrate) {
     try {
       await drPostBulk(p.id, rows);
-      // Re-save the blob without the embedded rows
-      await fetch(`${API_BASE}/data/fct_mansio_project_${p.id}`, {
+      // Re-save the blob without the embedded rows. Below level 3 it says
+      // costFree, as apiPut does, so the server keeps the stored money (and
+      // takes the save). One that did not land leaves the rows in the stored
+      // record, to be moved again at the next load: their POST adds no copy.
+      const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost;
+      const saved = await fetch(`${API_BASE}/data/fct_mansio_project_${p.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify({ value: _projBlob(p) })
+        body: JSON.stringify(costFree ? { value: _projBlob(p), costFree: true } : { value: _projBlob(p) })
       });
+      if (!saved.ok) throw new Error(`the job record was not saved (HTTP ${saved.status})`);
       console.log(`[migrate] moved ${rows.length} rows for project ${p.id} to DB`);
     } catch (err) {
       console.warn(`[migrate] project ${p.id} failed:`, err.message);
@@ -7392,7 +7873,7 @@ function saveProject(id) {
   // Not from this browser's copy of the job: it would go over the server's.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   _projSaveSeq++;
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
   clearTimeout(_saveProjTimers[id]);
   _saveProjTimers[id] = setTimeout(() => {
@@ -7498,7 +7979,12 @@ function _doBidItemPut(projId, biId, keepalive) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ bidItem: item, ts }),
+    // costFree: this page draws no job money (below level 3), so the server
+    // keeps the line's price as stored (api/bid-items.js). The line goes
+    // whole all the same, its price as read: never left out, which a server
+    // from before took for no price.
+    body: JSON.stringify(typeof perm !== 'undefined' && perm && !perm.canSeeJobCost
+      ? { bidItem: item, ts, costFree: true } : { bidItem: item, ts }),
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake).
   const release = keepalive ? _keepaliveTake(init.body) : null;
@@ -7510,7 +7996,27 @@ function _doBidItemPut(projId, biId, keepalive) {
   const sent = fetch(url, init);
   if (release) sent.then(release, release);
   _projSaveOut(sent.then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      // Where the server kept the line's price as stored, it says so and
+      // hands back the stored price keys: this page's copy takes them, so
+      // what it works out from the price is the stored one's. A server from
+      // before says neither.
+      try {
+        const j = await r.json();
+        if (j && j.pricesKept === true && j.prices && typeof j.prices === 'object') {
+          const q = getProj(projId);
+          const line = q && (q.bidItems || []).find(b => b && b.id === biId);
+          if (line) {
+            ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
+            Object.assign(line, j.prices);
+          }
+        }
+        // Below level 3 it says instead whether the stored line has a price,
+        // and each line's weight in percent complete (_bidTakeMarks).
+        if (j && typeof perm !== 'undefined' && perm && perm.canSeeJobCost === false) _bidTakeMarks(projId, j, biId);
+      } catch { /* the line is saved either way */ }
+      return;
+    }
     console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
     if (r.status === 401) { _showSaveError(true); return; }
     // 404 = blob doesn't exist yet (newly created project hasn't been
@@ -7552,7 +8058,7 @@ function saveProjectIndex() {
 // Save every project blob — only used for bulk operations that touch all projects
 function saveProjects() {
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   projectsList.forEach(p => apiPut('fct_mansio_project_' + p.id, _projBlob(p)));
   saveProjectIndex();
 }
@@ -7766,6 +8272,106 @@ function _poAdoptOrDefer(orders, links, updatedAt) {
   _poDeferredAdopt.push({ orders, links, updatedAt });
   _poApplyDeferred();
 }
+/**
+ * What a save's answer says it dropped (`dropped`): orders somebody deleted,
+ * or moved to another division, and deliveries somebody deleted, since this
+ * tab read them — from the Mathis console, central purchasing or another tab.
+ * Nothing of them was stored (the server keeps what was sent, for a restore).
+ * They come off this tab now, with whatever it still owed for them, and the
+ * user is told who deleted which: left to the poll, the order stayed on screen
+ * for up to a minute with no word, its edit looking saved, and every edit made
+ * meanwhile was dropped the same way. That their change to it was not kept
+ * only where this save carried one (`edited`; an answer from before that field
+ * is taken to mean it did) — a whole-list save carries every order, edited or
+ * not. A delivery is named by the answer's date, invoice and row, since this
+ * save's adopt has already let the tab's copy go (_poDroppedLineText). The
+ * redraw waits for the focus to leave a box, as a save's answer does
+ * (_poApplyDeferred).
+ */
+function _poTakeDropped(dropped) {
+  if (!dropped || typeof dropped !== 'object') return;
+  const orders = (Array.isArray(dropped.orders) ? dropped.orders : []).filter(o => o && o.id != null);
+  const lines = (Array.isArray(dropped.lines) ? dropped.lines : []).filter(l => l && l.orderId != null && l.lineId != null);
+  if (!orders.length && !lines.length) return;
+  const said = [];
+  const jobs = new Set();
+  orders.forEach(o => {
+    const id = String(o.id);
+    const po = purchaseOrders.find(p => p && String(p.id) === id);
+    if (po) {
+      _poProjectIds(po).forEach(p => jobs.add(p));
+      (po.lines || []).forEach(l => { if (l && l.id != null) _poLinkChanges.delete(String(l.id)); });
+    }
+    delete _poEditedFields[id];
+    delete _poEditedLines[id];
+    delete _poDeletedLines[id];
+    _poExpanded.delete(id);
+    purchaseOrders = purchaseOrders.filter(p => !p || String(p.id) !== id);
+    const num = String(o.po_number || (po && po.po_number) || 'An order');
+    said.push(o.moved ? num + ' was moved to another division' : num + ' was deleted' + (o.deletedBy ? ' by ' + o.deletedBy : '')
+      + (o.edited !== false ? ' — your change to it was not kept' : ''));
+  });
+  lines.forEach(l => {
+    const lineId = String(l.lineId);
+    const po = purchaseOrders.find(p => p && String(p.id) === String(l.orderId));
+    const line = po && (po.lines || []).find(x => x && String(x.id) === lineId);
+    if (po) {
+      po.lines = (po.lines || []).filter(x => !x || String(x.id) !== lineId);
+      const m = _poEditedLines[String(po.id)];
+      if (m) [...m.keys()].forEach(k => { if (k.slice(k.indexOf(':') + 1) === lineId) m.delete(k); });
+      _poLinkChanges.delete(lineId);
+      _poProjectIds(po).forEach(p => jobs.add(p));
+    }
+    said.push(_poDroppedLineText(po, l, line) + (l.edited !== false ? ' — your change to it was not kept' : ''));
+  });
+  _showSaveError(false, said.join('. ') + '.', false);
+  const draw = () => {
+    try {
+      renderPOTab();
+      jobs.forEach(p => renderProjectPOs(p));
+      if (typeof _poAfterAdopt === 'function') _poAfterAdopt(1);
+    } catch (err) { console.warn('[po] could not redraw after a dropped save:', err && err.message); }
+  };
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+    document.addEventListener('focusout', () => setTimeout(draw, 0), { once: true });
+  } else {
+    draw();
+  }
+}
+/**
+ * "alex.r deleted the 12/8 Curb delivery (KC-200) on PO-0301": a delivery a
+ * save's answer says was deleted (`d`, from dropped.lines), named from what the
+ * answer carries, else the tab's copy (`line`) where it still has it. `po` is
+ * the order as the tab now holds it, or null.
+ */
+function _poDroppedLineText(po, d, line) {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d.date || (line && line.date) || ''));
+  const when = m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '';
+  const inv = d.invoice_num || (line && line.invoice_num) || '';
+  const job = po && line ? _poLineJob(po, line)
+    : (d.project_id ? { project_id: String(d.project_id), cost_code: d.cost_code || '', sub_code: d.sub_code || '' } : null);
+  const row = po && job ? _poDroppedRowName(po, job) : '';
+  const what = 'the ' + when + (row ? row + ' ' : '') + 'delivery' + (inv ? ' (' + inv + ')' : '') +
+    ' on ' + String(d.po_number || (po && po.po_number) || 'an order');
+  return d.deletedBy ? d.deletedBy + ' deleted ' + what : what.charAt(0).toUpperCase() + what.slice(1) + ' was deleted';
+}
+/**
+ * The order's row a deleted delivery was on, as short as tells it apart: ''
+ * on an order of one row; its job's name where the order books several jobs;
+ * its sub code's name (or the codes) where it books the job under several.
+ */
+function _poDroppedRowName(po, job) {
+  if (!_poIsSplit(po)) return '';
+  const pid = String(job.project_id || '');
+  const name = _poProjectIds(po).length > 1 ? (_poProjName(pid) || 'another job') : '';
+  if (!pid || !_poJobHasCodes(po, pid)) return name;
+  const proj = getProj(pid);
+  const bi = ((proj && proj.bidItems) || []).find(b => (b.cost_code || '') === (job.cost_code || '') && (b.sub_code || '') === (job.sub_code || ''));
+  const code = bi && bi.description ? bi.description
+    : ([job.cost_code, job.sub_code].filter(Boolean).join(' / ') || 'no sub code');
+  return name ? name + ' · ' + code : code;
+}
 window.addEventListener('online', () => { if (_poSaveFailed && !_poSaving) savePurchaseOrders(); });
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('focusout', () => setTimeout(_poApplyDeferred, 0));
@@ -7870,7 +8476,7 @@ let _poLoadOk = false;
 
 async function loadPurchaseOrders() {
   try {
-    const r = await fetch(`${API_BASE}/purchase-orders?division=mansio`, {
+    const r = await fetch(`${API_BASE}/purchase-orders?division=mansio&retired=1`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
     if (r.status === 401) { logout(); return; }
@@ -7879,6 +8485,7 @@ async function loadPurchaseOrders() {
       purchaseOrders = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
       _poBaseUpdatedAt = data.updatedAt || null;
       _poLoadOk = true;
+      _poTakeRetired(data);
     } else {
       purchaseOrders = [];
     }
@@ -8040,6 +8647,9 @@ function savePurchaseOrders(held) {
           // The server's merge, taken on wherever this tab has nothing newer —
           // after which this tab holds the stored list, and its version.
           _poAdoptOrDefer(j.orders, sent.links, j.updatedAt || null);
+          // What it carried that somebody deleted (or moved) since this tab
+          // read it: let go now, and the user told (_poTakeDropped).
+          if (j.dropped && typeof _poTakeDropped === 'function') _poTakeDropped(j.dropped);
         } else {
           // A server from before this: it wrote no cost rows, so they go from
           // here, and the version is handled as it always was. Not after a
@@ -8076,12 +8686,39 @@ function savePurchaseOrders(held) {
     });
 }
 
+// The numbers this division must not hand out again: its deleted and
+// moved-out orders', and the ones its Daily Tracking rows carry (the server's
+// retiredNumbers). A row still naming PO-0043 on a job would be taken by a new
+// order given that number, and a deleted order's number would come back on
+// another. With them, the number every one up to which is taken (the server's
+// retiredThrough: a run longer than one read). Read with the list at load
+// (?retired=1), and again every five minutes and when a change confirmed from
+// a Mathis card names an order of this division (_poRefreshRetired). Until a
+// read answers them, the list alone numbers, as before.
+let _poRetired = new Set();
+let _poRetiredThrough = 0;
+function _poTakeRetired(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.retiredNumbers)) return;
+  _poRetired = new Set(data.retiredNumbers.map(n => {
+    const m = String(n == null ? '' : n).trim().match(/^PO-(\d+)$/i);
+    return m ? parseInt(m[1], 10) : 0;
+  }).filter(n => n > 0));
+  _poRetiredThrough = Number(data.retiredThrough) || 0;
+}
+// The Purchase Orders page's rule (purchase-orders.html nextPONumber): one past
+// the highest on the list, or past the retired run, then past every retired
+// number. Skipped, not jumped past: one mistyped number on a job row
+// (PO-00430) must not move all later numbering. Numbers handed to orders still
+// being saved (_poNumbersOut, where the page raises orders that way) count as
+// on the list.
 function nextPONumber() {
-  const nums = purchaseOrders.map(po => {
-    const m = (po.po_number || '').match(/^PO-(\d+)$/);
+  const out = typeof _poNumbersOut !== 'undefined' ? [..._poNumbersOut] : [];
+  const nums = (Array.isArray(purchaseOrders) ? purchaseOrders : []).map(po => (po && po.po_number) || '').concat(out).map(n => {
+    const m = String(n).match(/^PO-(\d+)$/);
     return m ? parseInt(m[1], 10) : 0;
   });
-  const next = nums.length ? Math.max(...nums) + 1 : 1;
+  let next = Math.max(nums.length ? Math.max(...nums) : 0, _poRetiredThrough) + 1;
+  while (_poRetired.has(next)) next++;
   return 'PO-' + String(next).padStart(4, '0');
 }
 
@@ -8108,12 +8745,20 @@ async function loadTruckingEntries() {
 
 function saveTruckingEntries() {
   try { localStorage.setItem('fct_mansio_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_mansio_trucking', JSON.stringify(truckingEntries)); }
+  // Level 1 and 2 are answered with each rate the server stored that is not
+  // the one this save sent (rates, by entry id: api/lib/trucking-keep.js).
+  const sentRates = new Map(truckingEntries.map(tr => [String(tr && tr.id), tr && tr.rate]));
   fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ truckingEntries })
   }).then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      if (perm.canSeeJobCost === false && !perm.isSales) {
+        try { const j = await r.json(); if (j && j.rates) _trTakeRates(j.rates, sentRates); } catch { /* saved either way */ }
+      }
+      return;
+    }
     if (r.status === 409) {
       let detail = 'A trucking save was refused to prevent accidental data loss.';
       try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
@@ -8122,6 +8767,29 @@ function saveTruckingEntries() {
     }
     _showSaveError(r.status === 401);
   }).catch(() => _showSaveError(false));
+}
+
+/* The rates a trucking save's answer names (by entry id) go on the entries,
+   the screen and this browser's copy — each where the entry's rate is still
+   the one that save sent: one typed since is newer, and goes with the next save. */
+function _trTakeRates(rates, sentRates) {
+  if (!rates || typeof rates !== 'object') return;
+  let changed = false;
+  truckingEntries.forEach(tr => {
+    if (!tr || !Object.prototype.hasOwnProperty.call(rates, String(tr.id))) return;
+    if (!sentRates.has(String(tr.id)) || sentRates.get(String(tr.id)) !== tr.rate) return;
+    const rate = rates[String(tr.id)] == null ? '' : String(rates[String(tr.id)]);
+    if (rate === tr.rate) return;
+    tr.rate = rate;
+    changed = true;
+    const input = [...document.querySelectorAll('[data-tr-field="rate"]')].find(el => el.dataset.trId === String(tr.id));
+    if (input && document.activeElement !== input) input.value = rate;
+    const totEl = document.getElementById('tr-tot-' + tr.id);
+    if (totEl) totEl.textContent = '$' + fmt((parseFloat(rate) || 0) * (parseFloat(tr.hours) || 0));
+  });
+  if (changed) {
+    try { localStorage.setItem('fct_mansio_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_mansio_trucking', JSON.stringify(truckingEntries)); }
+  }
 }
 
 function nextTRNumber() {
@@ -9086,12 +9754,26 @@ function _crmCommitUpload(type) {
 // Summarized jobs that feed Scale of Economy analysis without daily tracking rows.
 let scaleManualEntries = [];
 
+// True once the entries have been read from the server. Until then the empty
+// list is a stand-in, and saving it would replace the stored entries with it:
+// saveScaleManualEntries() refuses until this is set; the 60-second data poll
+// finishes a load that failed (_pollSoe).
+let _scaleManualLoaded = false;
+
 async function loadScaleManualEntries() {
-  const saved = await apiGet('fct_mansio_scale_manual');
-  scaleManualEntries = Array.isArray(saved) ? saved : [];
+  // Not below level 3: the entries are level 3 and admin money, and the
+  // server does not send them there.
+  if (perm.canSeeJobCost === false) return;
+  const got = await apiGetChecked('fct_mansio_scale_manual');
+  // A failed read says nothing about what is stored.
+  if (!got.ok) return;
+  scaleManualEntries = Array.isArray(got.value) ? got.value : [];
+  _scaleManualLoaded = true;
 }
 
 function saveScaleManualEntries() {
+  if (!perm.canSeeJobCost) return;   // Scale of Economy: level 3 and admin
+  if (!_scaleManualLoaded) { _unloadedSaveRefused('Scale of Economy entries'); return; }
   apiPut('fct_mansio_scale_manual', scaleManualEntries);
   _projSubAggCache = null; // invalidate so next render picks up the change
 }
@@ -9107,10 +9789,15 @@ async function loadSoeUnitOverrides() {
 }
 
 function saveSoeUnitOverrides() {
+  if (!perm.canSeeJobCost) return;   // Scale of Economy: level 3 and admin
   apiPut('fct_mansio_soe_units', soeUnitOverrides);
 }
 
 async function loadInventoryEntries() {
+  // Not below level 3: what the inventory holds is level 3 and admin money,
+  // and the server does not send it there. It lets go of a deleted Daily
+  // Tracking row's entry itself (api/lib/inventory-links.js).
+  if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;
   const got = await apiGetChecked('fct_mansio_inventory');
   // A failed read says nothing about what is stored. This used to push this
   // browser's own copy back instead — written only when it last saved, so
@@ -9313,7 +10000,18 @@ function _syncINVRowField(entry, field) {
 function togglePin(projId) {
   const p = getProj(projId); if (!p) return;
   p.pinned = !p.pinned;
-  saveProject(projId);
+  if (perm.canSeeJobCost === false) {
+    // Below level 3 a pin is a partial update of the job ({ pinned }), not a
+    // save of this page's copy of it, which carries no prices and goes
+    // through what the server keeps (api/lib/job-money-keep.js). The job list's
+    // stamp moves, so the other pages read the jobs again. A job with no
+    // record yet is saved whole, as a bid line's save does (_doBidItemPut).
+    if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); p.pinned = !p.pinned; return; }
+    _projSaveSeq++;
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+    apiPatch('fct_mansio_project_' + projId, { pinned: p.pinned }, { onMissing: () => saveProject(projId) })
+      .then(ok => { if (ok) saveProjectIndex(); });
+  } else saveProject(projId);
   renderHomeTab();
   renderDashProjectCards();
   renderProjectsTab();
@@ -9333,7 +10031,7 @@ function addProject() {
   // BEFORE saving the index, so the index never references a blob the server
   // doesn't have yet — that race could otherwise silently drop the project on
   // the next load.
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   apiPut('fct_mansio_project_' + p.id, _projBlob(p));
   saveProjectIndex();
   // Clear any active search filter — a freshly added project has no name yet,
@@ -9410,7 +10108,7 @@ function deleteProject(id) {
     projectsList = projectsList.filter(pr => pr.id !== id);
     // Keep the localStorage cache in sync so the load-time recovery can never
     // resurrect this project from a stale local copy (see loadProjects).
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     saveProjectIndex();
     apiPut('fct_mansio_project_' + id, null);
     fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
@@ -9664,9 +10362,121 @@ function addBidItem(projId) {
   renderBidTable(projId);
 }
 
+// Whether a bid line has a price, under any name one has been kept by — as
+// the server reads it (api/lib/job-money-keep.js): blank, 0 and junk are no
+// price. Below level 3 a priced line is not removed (it takes money off the
+// bid budget), and the cost-free view says so only by offering no ✕.
+function _bidLinePriced(b) {
+  if (!b || typeof b !== 'object') return false;
+  // Below level 3 the server sends no price, and marks a line that has one.
+  if (b.priced === true) return true;
+  return ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].some(k => {
+    const v = b[k];
+    if (v === undefined || v === null || v === '' || typeof v === 'boolean' || typeof v === 'object') return false;
+    const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+    return Number.isFinite(n) && Math.abs(n) > 1e-9;
+  });
+}
+
+/* Percent complete weighs each bid line by its bid dollars. Below level 3
+   the server sends no price, but each line's weight in percent complete
+   (pctWeight, worked out by the server from the bid's dollars), and a job
+   read so carries one on its lines. Weighed by those, a group and the job
+   read within about a point of what level 3 reads. A line such a job
+   carries none for (one added here and not saved yet) weighs 0.001. */
+function _bidHasPctWeights(lines) {
+  return Array.isArray(lines) && lines.some(b => b && b.pctWeight != null && b.pctWeight !== '' && Number.isFinite(Number(b.pctWeight)));
+}
+function _bidPctWeight(b) {
+  const w = b && b.pctWeight != null && b.pctWeight !== '' ? Number(b.pctWeight) : NaN;
+  return Number.isFinite(w) && w > 0 ? w : 0.001;
+}
+
+/* Below level 3 a save's answer says what the server holds of the bid that
+   this page is not sent: whether a bid line's save left it priced (`priced`,
+   for line `biId`), and each line's weight in percent complete as the bid now
+   stands (`weights`, by line id). The job's lines take them, so the locks on a
+   priced line and the percent follow. Where the bid view is open on the job,
+   the percents are drawn again in place (_bidRedrawPcts): the answer comes
+   while the next box is being typed in, and a table drawn anew would take
+   that box, and what it holds, away. A line whose lock changed needs its row
+   drawn again: the whole table is, once the cursor is in no box. */
+let _bidMarksRedrawWaits = false;
+function _bidTakeMarks(projId, j, biId) {
+  if (!j || typeof j !== 'object') return;
+  const q = getProj(projId); if (!q) return;
+  const lines = Array.isArray(q.bidItems) ? q.bidItems : [];
+  let locks = false, weights = false;
+  if (biId != null && typeof j.priced === 'boolean') {
+    const line = lines.find(b => b && b.id === biId);
+    if (line && line.priced !== j.priced) {
+      const was = _bidLinePriced(line);
+      line.priced = j.priced;
+      if (_bidLinePriced(line) !== was) locks = true;
+    }
+  }
+  if (j.weights && typeof j.weights === 'object' && !Array.isArray(j.weights)) {
+    lines.forEach(b => {
+      if (!b || !Object.prototype.hasOwnProperty.call(j.weights, b.id)) return;
+      const w = Number(j.weights[b.id]);
+      if (Number.isFinite(w) && b.pctWeight !== w) { b.pctWeight = w; weights = true; }
+    });
+  }
+  if (!(locks || weights) || typeof bidViewProjId === 'undefined' || bidViewProjId !== projId) return;
+  const inBox = el => Boolean(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if (locks && !inBox(document.activeElement)) { renderBidTable(projId); return; }
+  _bidRedrawPcts(projId);
+  if (!locks || _bidMarksRedrawWaits) return;
+  // Wait for the cursor to leave the boxes: moving from one box to the next is not that.
+  _bidMarksRedrawWaits = true;
+  document.addEventListener('focusout', function wait(e) {
+    if (inBox(e.relatedTarget)) return;
+    document.removeEventListener('focusout', wait);
+    setTimeout(() => {
+      _bidMarksRedrawWaits = false;
+      if (bidViewProjId === projId && !inBox(document.activeElement)) renderBidTable(projId);
+    }, 0);
+  });
+}
+/* The percent complete of each cost code's header in the bid view, and the
+   job's in its summary, drawn again where they stand: nothing else on the
+   table moves. A header renderBidTable did not draw (the view not open, or
+   filtered) is left as it is. */
+function _bidRedrawPcts(projId) {
+  const p = getProj(projId); if (!p) return;
+  const tbody = document.getElementById('btbody-' + projId);
+  if (tbody) {
+    const groups = new Map();
+    (p.bidItems || []).forEach(b => {
+      if (!b) return;
+      const cc = String(b.cost_code || '');
+      if (!groups.has(cc)) groups.set(cc, []);
+      groups.get(cc).push(b);
+    });
+    const scFilter = (typeof bidFilters !== 'undefined' && bidFilters && bidFilters.sub_code) || null;
+    groups.forEach((items, cc) => {
+      // The header's id, as renderBidTable names it.
+      const groupId = 'bg-' + projId + '-' + cc.replace(/\W/g, '_') + '_' + String(items[0].id).slice(0, 4);
+      const hdr = [...tbody.querySelectorAll('tr.bid-group-hdr')].find(tr => tr.dataset.group === groupId);
+      const was = hdr && hdr.querySelector('.bid-grp-pct');
+      if (!was) return;
+      const vis = scFilter ? items.filter(b => scFilter.has(b.sub_code || '')) : items;
+      const html = _bidGroupPctHTML(bidGroupPct(vis, projId));
+      if (html) was.insertAdjacentHTML('beforebegin', html);
+      was.remove();
+    });
+  }
+  renderBidFooter(projId);
+}
+
 function removeBidItem(projId, itemId) {
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId);
+  // Removing a priced line is level 3 and admin.
+  if (!perm.canSeeJobCost && p.bidItems.some(b => b.id === itemId && _bidLinePriced(b))) {
+    alert('This line has a price, so only level 3 or admin can remove it.');
+    return;
+  }
   const label = item ? (item.sub_code || 'this line') : 'this line';
   if (!confirm(`Are you sure you want to delete "${label}"?`)) return;
   p.bidItems = p.bidItems.filter(b => b.id !== itemId);
@@ -9678,8 +10488,12 @@ function updateBidItem(projId, itemId, field, value) {
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId); if (!item) return;
   item[field] = value;
+  // Level 3 or admin setting the quantity: percent complete below level 3
+  // weighs the line at it from now on (the quantity the server kept for its
+  // weight, pctBasis, goes; below level 3 a line is read without one).
+  if (field === 'quantity') delete item.pctBasis;
   // localStorage backup — saves regardless of which network path is used
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   // Use the per-bid-item endpoint so the network payload is ~500 bytes
   // instead of the full project blob (which can exceed the 64KB keepalive
   // cap on large projects with 100+ bid items).
@@ -9755,6 +10569,7 @@ function _addCO(projId, biId) {
   if (!date || isNaN(qty)) { alert('Enter a valid date and qty change (use negative to remove scope).'); return; }
   if (!bi.change_orders) bi.change_orders = [];
   bi.change_orders.push({ id: uid(), date, qty_delta: qty, note });
+  delete bi.pctBasis;   // its weight follows the change order (updateBidItem)
   saveProject(projId);
   showCOModal(projId, biId);
   renderBidTable(projId);
@@ -9763,11 +10578,14 @@ function _removeCO(projId, biId, coId) {
   const p = getProj(projId); if (!p) return;
   const bi = (p.bidItems || []).find(b => b.id === biId); if (!bi) return;
   bi.change_orders = (bi.change_orders || []).filter(co => co.id !== coId);
+  delete bi.pctBasis;   // its weight follows the change order (updateBidItem)
   saveProject(projId);
   showCOModal(projId, biId);
   renderBidTable(projId);
 }
 function toggleBidItemComplete(projId, biId) {
+  // Level 2 and up: level 1 and sales read the Schedule, view only.
+  if (!perm.canEdit) return;
   const p = getProj(projId); if (!p) return;
   const bi = (p.bidItems || []).find(b => b.id === biId); if (!bi) return;
   bi.is_complete = !bi.is_complete;
@@ -9870,6 +10688,9 @@ function bidItemComplete(b, projId) {
 function bidGroupPct(groupItems, projId) {
   const items = (groupItems || []).filter(Boolean);
   if (!items.length) return null;
+  // Below level 3, by each line's share of the bid where the job carries them (_bidPctWeight).
+  const pj = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false ? getProj(projId) : null;
+  const weighted = Boolean(pj) && _bidHasPctWeights(pj.bidItems);
 
   let wDone = 0, wAll = 0, done = 0;
   items.forEach(b => {
@@ -9882,7 +10703,7 @@ function bidGroupPct(groupItems, projId) {
       : 0;
     // abs(): a change order can drive a line's bid negative, and a negative
     // weight would subtract that line's progress from the group.
-    const w = Math.abs(bidQty * (parseFloat(b.unit_cost) || 0)) || 1;
+    const w = weighted ? _bidPctWeight(b) : Math.abs(bidQty * (parseFloat(b.unit_cost) || 0)) || 1;
     wDone += w * itemPct;
     wAll  += w;
   });
@@ -10780,6 +11601,22 @@ function offBidForProject(projIdOrProj) {
   if (!p) return { total: 0, codes: [] };
   const takers = (p.bidItems || []).filter(b => b && (b.cost_code || b.sub_code)).map(_bidLineMatcher);
   const map = new Map();
+  // Below level 3 there is no cost to go by (the server sends none): an entry
+  // counts by its hours, units or quantity — which codes are off the bid, not
+  // what they cost, which the badge does not show there.
+  if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) {
+    (p.dailyRows || []).forEach(r => {
+      if (!r || takers.some(takes => takes(r.cost_code, r.sub_code))) return;
+      const work = ['labor_hours', 'equip_hours', 'units_purchased', 'quantity'].reduce((s, k) => s + Math.abs(parseFloat(r[k]) || 0), 0);
+      if (!work) return;
+      const key = _codeKey(r.cost_code) + '\u0001' + _codeKey(r.sub_code);
+      const e = map.get(key) || { cost_code: r.cost_code || '', sub_code: r.sub_code || '', actual: 0 };
+      e.actual += work;
+      map.set(key, e);
+    });
+    const worked = [...map.values()].sort((a, b) => b.actual - a.actual);
+    return { total: worked.reduce((s, c) => s + c.actual, 0), codes: worked };
+  }
   (p.dailyRows || []).forEach(r => {
     if (takers.some(takes => takes(r.cost_code, r.sub_code))) return;  // on-bid — skip
     const cost = dailyRowCost(r);
@@ -11034,6 +11871,11 @@ function renderBidFooter(projId, opts = {}) {
 
 function removeBidGroup(projId, costCode) {
   const p = getProj(projId); if (!p) return;
+  // Removing priced lines is level 3 and admin (removeBidItem).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === costCode && _bidLinePriced(b))) {
+    alert('Lines under this cost code have prices, so only level 3 or admin can remove them.');
+    return;
+  }
   p.bidItems = (p.bidItems || []).filter(b => b.cost_code !== costCode);
   const ms = p['bid-group-measures'];
   if (ms && Object.prototype.hasOwnProperty.call(ms, costCode)) delete ms[costCode];
@@ -11043,6 +11885,12 @@ function removeBidGroup(projId, costCode) {
 
 function updateBidGroupCode(projId, oldCode, newCode) {
   const p = getProj(projId); if (!p) return;
+  // A section with priced lines keeps its cost code below level 3: their
+  // prices would go with a new one (api/lib/job-money-keep.js).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === oldCode && _bidLinePriced(b))) {
+    alert('This section has a priced line, so only level 3 or admin can change its cost code.');
+    return;
+  }
   (p.bidItems || []).forEach(b => { if (b.cost_code === oldCode) b.cost_code = newCode; });
   // The section's measured quantity is keyed by its cost code, so it follows
   // the rename. Renaming onto a code that already has one merges the two
@@ -11659,6 +12507,7 @@ function commitProcoreImport() {
       // Only the four estimate fields move — dates, change orders and the
       // item's id stay put so its daily costs and history stay attached.
       target.quantity  = r.quantity;
+      delete target.pctBasis;   // weighed at the new quantity (updateBidItem)
       target.unit_cost = r.unit_cost;
       if (r.unit) target.unit = r.unit;
     } else {
@@ -12138,6 +12987,7 @@ function commitBidCopy() {
   plan.forEach(({ r, action, target: hit }) => {
     if (action === 'update') {
       hit.quantity  = r.quantity;
+      delete hit.pctBasis;   // weighed at the new quantity (updateBidItem)
       hit.unit_cost = r.unit_cost;
       if (r.unit) hit.unit = r.unit;
     } else {
@@ -12588,7 +13438,7 @@ function _invBlockHTML(p) {
   return `
         <div class="inv-head">
           <span class="inv-title">Invoices</span>
-          <span class="inv-hint">Each counts in the year, quarter or month it is dated, set against the cost dated there.</span>
+          <span class="inv-hint">Each counts in the year, quarter or month it is dated${perm.canSeeJobCost ? ', set against the cost dated there' : ''}.</span>
           ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}${can && combos ? `<button type="button" class="btn btn-ghost inv-combo-add" title="One invoice billed for several jobs, shared out across them" onclick="invComboNew('${pid}')">+ Combined Invoice</button>` : ''}
         </div>
         ${lines.length ? `<div class="inv-table-wrap">
@@ -12606,9 +13456,12 @@ function _invBlockHTML(p) {
 function _invYearsHTML(p) {
   if (!_invLines(p).length) return '';
   const inv  = _invByYear(p);
+  // Below level 3 the table is what was billed, year by year: what the job's
+  // daily entries cost is job money that level is not shown.
+  const withCost = !!perm.canSeeJobCost;
   const cost = {};
   let costAll = 0;
-  (p.dailyRows || []).forEach(r => {
+  if (withCost) (p.dailyRows || []).forEach(r => {
     const v = dailyRowCost(r) || 0;
     const y = _dailySortDate(r.date, '').slice(0, 4);
     cost[y] = (cost[y] || 0) + v;
@@ -12621,21 +13474,30 @@ function _invYearsHTML(p) {
     .sort((a, b) => b.localeCompare(a));
   const rows = years.map(y => {
     const i = inv[y] || 0, c = cost[y] || 0;
-    return `<tr><td>${y}</td><td>${_invMoney(i)}</td><td>${_invMoney(c)}</td><td>${diff(i - c)}</td></tr>`;
+    return withCost ? `<tr><td>${y}</td><td>${_invMoney(i)}</td><td>${_invMoney(c)}</td><td>${diff(i - c)}</td></tr>`
+                    : `<tr><td>${y}</td><td>${_invMoney(i)}</td></tr>`;
   });
   const noDateInv = inv[''] || 0, noDateCost = cost[''] || 0;
   if (nz(noDateInv) || nz(noDateCost)) {
-    rows.push(`<tr class="inv-years-none"><td>No date</td><td>${nz(noDateInv) ? _invMoney(noDateInv) : '—'}</td><td>${nz(noDateCost) ? _invMoney(noDateCost) : '—'}</td><td>—</td></tr>`);
+    rows.push(withCost ? `<tr class="inv-years-none"><td>No date</td><td>${nz(noDateInv) ? _invMoney(noDateInv) : '—'}</td><td>${nz(noDateCost) ? _invMoney(noDateCost) : '—'}</td><td>—</td></tr>`
+                       : `<tr class="inv-years-none"><td>No date</td><td>${_invMoney(noDateInv)}</td></tr>`);
   }
   const total = _invTotal(p);
-  const notes = ['Invoiced by the date on each invoice; cost by the date of each daily entry.'];
+  const notes = [withCost ? 'Invoiced by the date on each invoice; cost by the date of each daily entry.' : 'Invoiced by the date on each invoice.'];
   if (nz(noDateInv)) notes.push(`${_invMoney(noDateInv)} invoiced has no date, so it counts in no year: set the date it was billed.`);
-  if (nz(noDateCost)) notes.push(`${_invMoney(noDateCost)} of cost is on daily entries whose date cannot be read.`);
-  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) {
+  if (withCost && nz(noDateCost)) notes.push(`${_invMoney(noDateCost)} of cost is on daily entries whose date cannot be read.`);
+  if (withCost && typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) {
     notes.push('Daily entries more than 90 days old are still loading, so the cost here leaves them out until they land.');
   }
-  const late = typeof _homeLateYear === 'function' ? _homeLateYear(p) : '';
+  const late = withCost && typeof _homeLateYear === 'function' ? _homeLateYear(p) : '';
   if (late) notes.push(`On Home, Cost Booked counts this job's entries in ${late}, the year it is filed under with Set years.`);
+  if (!withCost) return `
+          <div class="inv-years-wrap"><table class="inv-years-table">
+            <thead><tr><th>Year</th><th>Invoiced</th></tr></thead>
+            <tbody>${rows.join('')}</tbody>
+            <tfoot><tr><td>Total</td><td>${_invMoney(total)}</td></tr></tfoot>
+          </table></div>
+          <div class="inv-years-note">${notes.join(' ')}</div>`;
   return `
           <div class="inv-years-wrap"><table class="inv-years-table">
             <thead><tr><th>Year</th><th>Invoiced</th><th>Cost</th><th>Invoiced &minus; Cost</th></tr></thead>
@@ -12734,9 +13596,9 @@ function projectCardHTML(p) {
     <div class="proj-card-badges">
       <span class="proj-badge ${statusBadgeClass(status)}" id="pcb-${p.id}">${esc(status)}</span>
       ${contractValue ? `<span class="proj-badge badge-awarded">Contract $${fmt(contractValue,0)}</span>` : ''}
-      ${totalBid ? `<span class="proj-badge badge-default">Bid $${fmt(totalBid,0)}</span>` : ''}
-      ${totalActual ? `<span class="proj-badge ${(!totalBid||diff>=0)?'badge-awarded':'badge-on-hold'}">Actual $${fmt(totalActual,0)}</span>` : ''}
-      ${contractValue && totalActual ? (()=>{ const profit=contractValue-totalActual; const pct=(profit/contractValue*100).toFixed(1); return `<span class="proj-badge ${profit>=0?'badge-in-progress':'badge-on-hold'}" style="border:1px solid currentColor;background:transparent">${profit>=0?'$'+fmt(profit,0)+' profit':'$'+fmt(Math.abs(profit),0)+' loss'} (${pct}%)</span>`; })() : (totalBid && totalActual ? `<span class="proj-badge ${diff>=0?'badge-in-progress':'badge-on-hold'}" style="border:1px solid currentColor;background:transparent">${diff>=0?'$'+fmt(diff,0)+' under bid':'$'+fmt(Math.abs(diff),0)+' over bid'}</span>` : '')}
+      ${perm.canSeeJobCost && totalBid ? `<span class="proj-badge badge-default">Bid $${fmt(totalBid,0)}</span>` : ''}
+      ${perm.canSeeJobCost && totalActual ? `<span class="proj-badge ${(!totalBid||diff>=0)?'badge-awarded':'badge-on-hold'}">Actual $${fmt(totalActual,0)}</span>` : ''}
+      ${!perm.canSeeJobCost ? '' : contractValue && totalActual ? (()=>{ const profit=contractValue-totalActual; const pct=(profit/contractValue*100).toFixed(1); return `<span class="proj-badge ${profit>=0?'badge-in-progress':'badge-on-hold'}" style="border:1px solid currentColor;background:transparent">${profit>=0?'$'+fmt(profit,0)+' profit':'$'+fmt(Math.abs(profit),0)+' loss'} (${pct}%)</span>`; })() : (totalBid && totalActual ? `<span class="proj-badge ${diff>=0?'badge-in-progress':'badge-on-hold'}" style="border:1px solid currentColor;background:transparent">${diff>=0?'$'+fmt(diff,0)+' under bid':'$'+fmt(Math.abs(diff),0)+' over bid'}</span>` : '')}
     </div>
     <span style="width:1px;background:var(--border);align-self:stretch;margin:0 0.35rem;flex-shrink:0"></span>
     ${perm.canDeleteProject ? `<button class="btn" style="font-size:0.75rem;padding:0.3rem 0.85rem;background:#166534;color:#fff;border:1px solid #16a34a;" onclick="event.stopPropagation();openBidView('${p.id}')">Bid Items &#8594;</button>` : ''}
@@ -12838,7 +13700,7 @@ function projectCardHTML(p) {
               <label class="assign-check">
                 <input type="checkbox" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
                   onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${esc(eq.name)}',this.checked)">
-                ${esc(eq.name)}${eq.unit_cost ? ` <span style="color:var(--muted);font-size:0.75rem">($${fmt(eq.unit_cost)}/hr)</span>` : ''}
+                ${esc(eq.name)}${perm.canSeeJobCost && eq.unit_cost ? ` <span style="color:var(--muted);font-size:0.75rem">($${fmt(eq.unit_cost)}/hr)</span>` : ''}
               </label>`).join('')}</div>
         </div>
       </div>
@@ -12895,9 +13757,9 @@ function projectCardHTML(p) {
           <input type="text" id="inv-total-${p.id}" value="${_invTotalText(p)}" disabled
             style="color:var(--blue);cursor:default" placeholder="Sum of the invoices below"
             title="The invoices below, added up — Analytics ▸ Financials figures Net Profit and Bonus from this"></div>
-        <div class="info-field"><label>Total Bid Cost</label>
+        ${perm.canSeeJobCost ? `<div class="info-field"><label>Total Bid Cost</label>
           <input type="text" value="${totalBid?'$'+fmt(totalBid):''}" disabled
-            style="color:#86efac;cursor:default" placeholder="Sum of bid items below"></div>
+            style="color:#86efac;cursor:default" placeholder="Sum of bid items below"></div>` : ''}
       </div>
       <div class="inv-block" id="inv-block-${p.id}">${_invBlockHTML(p)}</div>
     </div>
@@ -13382,6 +14244,46 @@ function _poLineCountsRefresh() {
     .catch(() => null)
     .then(counts => { _poDocClipsRepaint(); return counts; });
 }
+
+/**
+ * A file filed from a Mathis card, in this tab or another of this browser:
+ * mathis.js posts { kind: 'doc', division, poIds, poLineIds, projectIds,
+ * documentIds } on the 'fct-records' channel once the card is done or taken
+ * back. The paperclips on the orders and their deliveries are counted again
+ * and repainted in place, the folder chips on an open bid are refetched, the
+ * Procurement sheet's counts too where the page has one, and the Documents
+ * tab reads the job again if it is showing the one the file went to (never
+ * under the user's hand: documents.js waits while a dialog of it is open or
+ * the cursor is in one of its boxes). Nothing is redrawn and nothing needs a
+ * reload. Another division's file, or a message of another kind, is ignored.
+ */
+function _poDocsFiled(d) {
+  if (!d || typeof d !== 'object' || d.kind !== 'doc' || d.division !== DOCS_DIVISION) return;
+  if (!window.FCTDocuments) return;
+  _docsEnsureConfigured();
+  if (_poDocCountsLoaded) {
+    Promise.resolve()
+      .then(() => FCTDocuments.refreshPoCounts())
+      .catch(() => null)
+      .then(() => _poDocClipsRepaint());
+    _poLineCountsRefresh();
+  }
+  if (typeof _procDocCountsChanged === 'function' && typeof activeTab !== 'undefined' && activeTab === 'procurement') {
+    _procDocCountsChanged();
+  }
+  _bidDocCountsStale();
+  if (typeof FCTDocuments.refreshIfShowing === 'function') {
+    FCTDocuments.refreshIfShowing(DOCS_DIVISION, Array.isArray(d.projectIds) ? d.projectIds : null);
+  }
+}
+// A panel on this page is offered changes to the Documents (a file's orders,
+// its delete, a new folder) because this listener reads them again.
+window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['doc']);
+try {
+  if (typeof BroadcastChannel === 'function') {
+    new BroadcastChannel('fct-records').addEventListener('message', ev => _poDocsFiled(ev && ev.data));
+  }
+} catch (_) { /* no channel in this browser: the counts catch up on the next read */ }
 
 /**
  * The folder chip on the bid page's green cost-code bar. Opens that cost
@@ -14335,7 +15237,7 @@ function _poAdoptSaved(orders, sentLinks, at) {
     if (JSON.stringify(local) !== before) {
       n++;
       _poProjectIds(local).forEach(p => projects.add(p));
-      _poRowsFollowOrder(local);
+      _poRowsFollowOrder(local, JSON.parse(before));
     }
   });
   if (n) {
@@ -14352,8 +15254,14 @@ function _poAdoptSaved(orders, sentLinks, at) {
  * stored — on screen only; the server holds them already. Without it a row
  * kept the figures this page loaded, and editing anything else on it in Daily
  * Tracking sends the row whole, old figures and all.
+ *
+ * `was`, the order as this page held it before: a delivery whose job's codes
+ * changed since (moved between its job's sub codes, or the order's own codes
+ * changed) had its row re-coded in place on the server (codesChangedFor in
+ * api/lib/po-sync.js), and this copy follows. Only then — a supervisor's own
+ * re-code of the row in Daily Tracking stays, as the server keeps it.
  */
-function _poRowsFollowOrder(po) {
+function _poRowsFollowOrder(po, was) {
   if (!po) return;
   // Each delivery's row is on its own job: the order's, or a split's.
   _poProjectIds(po).forEach(projId => {
@@ -14376,6 +15284,15 @@ function _poRowsFollowOrder(po) {
       if (!_poLineFromDaily(line)) {
         want.material = po.title || '';
         want.supplier = po.supplier || '';
+        const wl = was && (was.lines || []).find(x => x && String(x.id) === String(line.id));
+        if (wl && String(wl.po_row_id || '') === String(line.po_row_id)) {
+          const a = _poLineJob(was, wl), b = _poLineJob(po, line);
+          if (String(a.project_id || '') === String(b.project_id || '')
+              && ((a.cost_code || '') !== (b.cost_code || '') || (a.sub_code || '') !== (b.sub_code || ''))) {
+            want.cost_code = b.cost_code || '';
+            want.sub_code  = b.sub_code  || '';
+          }
+        }
       }
       Object.keys(want).forEach(k => {
         if (String(r[k] == null ? '' : r[k]) !== String(want[k] == null ? '' : want[k])) { r[k] = want[k]; n++; }
@@ -14400,6 +15317,9 @@ function _drAdoptPO(response) {
   if (!response || !response.ok || typeof response.clone !== 'function') return;
   response.clone().json()
     .then(j => {
+      // Below level 3 it also says which of the rows it wrote have no price
+      // on file (noPrice): their markers follow it.
+      if (j && j.noPrice) _drAdoptNoPrice(j.noPrice);
       if (!j || !j.po || !Array.isArray(j.po.orders)) return;
       const at = j.po.updatedAt;
       // Order by order: the answer holds only the orders this write changed,
@@ -14491,6 +15411,21 @@ function _dailyPONumbersWithoutOrder() {
 }
 
 /**
+ * A single-order POST (createPOFromDaily, and the order Procurement's "Create
+ * PO from selected" raises) answered "deleted" or "moved": an order with this
+ * id was deleted, or moved to another division, since — and nothing was
+ * stored. Said in the words of _poTakeDropped, and the order is not put on
+ * the list. True when it was such an answer.
+ */
+function _poSingleSaveDropped(j, po) {
+  if (!j || typeof j !== 'object' || !(j.deleted || j.moved)) return false;
+  const num = String(j.poNumber || (po && po.po_number) || 'The order');
+  _showSaveError(false, (j.moved ? num + ' was moved to another division'
+    : num + ' was deleted' + (j.deletedBy ? ' by ' + j.deletedBy : '')) + '.', false);
+  return true;
+}
+
+/**
  * Raise the purchase order a job's rows already name. Saved on its own — never
  * as a whole-list save, which from a page whose list failed to load would
  * replace every order in the division with this one — and the server records
@@ -14536,6 +15471,7 @@ async function createPOFromDaily(projId, poNum) {
       return;
     }
     const j = await r.json();
+    if (_poSingleSaveDropped(j, po)) return null;
     const saved = (j && j.purchaseOrder) || po;
     if (!purchaseOrders.some(x => x && x.id === saved.id)) purchaseOrders.push(saved);
     _poExpanded.add(saved.id);
@@ -14558,7 +15494,7 @@ function _poDailyOrphansHTML() {
   const groups = _dailyPONumbersWithoutOrder();
   if (!groups.length) return '';
   const items = groups.map(g => {
-    const money = g.material ? ` &middot; $${fmt(g.material)}` : '';
+    const money = perm.canSeeJobCost && g.material ? ` &middot; $${fmt(g.material)}` : '';
     const what  = `${g.rows} job row${g.rows === 1 ? '' : 's'}${money}`;
     let action = '';
     if (g.elsewhere) {
@@ -16358,6 +17294,10 @@ function _trAllEntries() {
     .map(x => x.tr);
 }
 
+// A truck's rate and the $ total are trucking money: every level keeps them
+// on this tab and in its CSV except sales, which sees the entries without them.
+function _trShowsMoney() { return !perm.isSales; }
+
 // One payroll row, drawn read-only. The job name opens its Daily Tracking for
 // anyone whose role can see Cost Tracking.
 function _trPayrollRowHTML(tr) {
@@ -16383,9 +17323,9 @@ function _trPayrollRowHTML(tr) {
     ${td(escT(tr.truck_type), ';min-width:140px')}
     ${td(escT(tr.material_hauled), ';min-width:150px')}
     ${td(num(tr.loads), ';min-width:65px;text-align:right')}
-    ${td(num(tr.rate), ';min-width:85px;text-align:right')}
+    ${_trShowsMoney() ? td(num(tr.rate), ';min-width:85px;text-align:right') : ''}
     ${td(num(tr.hours), ';min-width:75px;text-align:right')}
-    ${td('$' + fmt(tr._total), ';text-align:right;color:var(--yellow);font-weight:600;white-space:nowrap')}
+    ${_trShowsMoney() ? td('$' + fmt(tr._total), ';text-align:right;color:var(--yellow);font-weight:600;white-space:nowrap') : ''}
     ${td(escT(dateText), ';min-width:110px;white-space:nowrap')}
     ${td(escT(tr.notes), ';min-width:130px;color:var(--muted)')}
     ${td('Payroll<div style="font-size:0.6rem;color:var(--muted);margin-top:0.2rem">Approved timesheet</div>', ';min-width:140px;color:#93c5fd')}
@@ -16434,6 +17374,8 @@ function applyTRFilters() {
 function exportTRCSV() {
   const rows = applyTRFilters();
   const headers = ['TR #','Project','Driver','Truck Type','Material Hauled','Loads','Rate','Hours','Total','Date','Sub Code','Status','Notes'];
+  // Sales gets the file without Rate and Total (_trShowsMoney).
+  const pick = list => list.filter((_, i) => _trShowsMoney() || !['Rate', 'Total'].includes(headers[i]));
   // Quoting makes the file parse; it does not stop a spreadsheet EVALUATING a
   // field that begins with =, +, - or @. A driver, truck type, material or note
   // recorded as =HYPERLINK(...) or @SUM(...) runs the moment somebody opens the
@@ -16449,14 +17391,14 @@ function exportTRCSV() {
     if (/^[=+\-@\t\r]/.test(t) && !NUMERIC.test(t)) t = "'" + t;
     return '"' + t.replace(/"/g, '""') + '"';
   };
-  const lines = [headers.map(escape).join(',')];
+  const lines = [pick(headers).map(escape).join(',')];
   rows.forEach(tr => {
     const proj = projectsList.find(p => p.id === tr.project_id);
     const projName = proj ? (proj['project-name'] || '') : '';
     const loads = parseFloat(tr.loads) || 0;
     const rate  = parseFloat(tr.rate)  || 0;
     const hours = parseFloat(tr.hours) || 0;
-    lines.push([tr.tr_number, projName, tr.driver||'', tr.truck_type||'', tr.material_hauled||'', loads, rate.toFixed(2), hours, _trTotal(tr).toFixed(2), tr.date||'', tr.sub_code||'', tr.status||'', tr.notes||''].map(escape).join(','));
+    lines.push(pick([tr.tr_number, projName, tr.driver||'', tr.truck_type||'', tr.material_hauled||'', loads, rate.toFixed(2), hours, _trTotal(tr).toFixed(2), tr.date||'', tr.sub_code||'', tr.status||'', tr.notes||'']).map(escape).join(','));
   });
   const blob = new Blob([lines.join('\r\n')], {type:'text/csv'});
   const a = document.createElement('a');
@@ -16542,6 +17484,8 @@ function renderTruckingTab() {
   const th = (label, right) =>
     `<th style="padding:0.55rem 0.6rem;color:var(--muted);font-size:0.68rem;letter-spacing:0.08em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap${right?';text-align:right':''}">${label}</th>`;
 
+  const money       = _trShowsMoney();
+  const cols        = money ? 14 : 12;
   const filteredTRs = applyTRFilters();
   const nPayroll    = _trPayrollEntries().length;
   const allCount    = truckingEntries.length + nPayroll;
@@ -16553,9 +17497,9 @@ function renderTruckingTab() {
   const pageTRs   = filteredTRs.slice(pageStart, pageStart + TR_PAGE_SIZE);
 
   const bodyHTML = allCount === 0
-    ? `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries yet. Click + New Entry to begin.</td></tr>`
+    ? `<tr><td colspan="${cols}" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries yet. Click + New Entry to begin.</td></tr>`
     : filteredTRs.length === 0
-    ? `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries match the current filters.</td></tr>`
+    ? `<tr><td colspan="${cols}" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries match the current filters.</td></tr>`
     : pageTRs.map(tr => {
         if (tr._payroll) return _trPayrollRowHTML(tr);
         const loads = parseFloat(tr.loads) || 0;
@@ -16604,9 +17548,9 @@ function renderTruckingTab() {
           <td style="padding:0.35rem 0.6rem;min-width:140px">${cbHtml('equipment', tr.truck_type || '', '— select —', `data-tr-id="${tr.id}" data-tr-field="truck_type"`, 'data-cb-fixed="1"')}</td>
           <td style="padding:0.35rem 0.6rem;min-width:150px">${inp('material_hauled', 'text', 'placeholder="Material hauled"')}</td>
           <td style="padding:0.35rem 0.6rem;min-width:65px">${inp('loads', 'number', 'step="any" placeholder="0"')}</td>
-          <td style="padding:0.35rem 0.6rem;min-width:85px">${inp('rate', 'number', 'step="any" placeholder="0.00"')}</td>
+          ${money ? `<td style="padding:0.35rem 0.6rem;min-width:85px">${inp('rate', 'number', 'step="any" placeholder="0.00"')}</td>` : ''}
           <td style="padding:0.35rem 0.6rem;min-width:75px">${inp('hours', 'number', 'step="any" placeholder="0"')}</td>
-          <td style="padding:0.35rem 0.6rem;text-align:right;color:var(--yellow);font-size:0.8rem;font-weight:600;white-space:nowrap" id="tr-tot-${tr.id}">$${fmt(total)}</td>
+          ${money ? `<td style="padding:0.35rem 0.6rem;text-align:right;color:var(--yellow);font-size:0.8rem;font-weight:600;white-space:nowrap" id="tr-tot-${tr.id}">$${fmt(total)}</td>` : ''}
           <td style="padding:0.35rem 0.6rem;min-width:110px">${inp('date', 'date')}</td>
           <td style="padding:0.35rem 0.6rem;min-width:130px">${inp('notes', 'text', 'placeholder="Notes"')}</td>
           <td style="padding:0.35rem 0.6rem;min-width:140px;color:${statusColor}">${sel('status', statusOpts)}${statusMetaHtml}</td>
@@ -16651,7 +17595,7 @@ function renderTruckingTab() {
             <tr>
               ${thf('TR #','tr_number')} ${thf('Project','project_id')} ${thf('Sub Code','sub_code')}
               ${thf('Driver','driver')} ${thf('Truck Type','truck_type')} ${thf('Material Hauled','material_hauled')}
-              ${th('Loads',1)} ${th('Rate',1)} ${th('Hours',1)} ${th('Total',1)}
+              ${th('Loads',1)} ${money ? th('Rate',1) : ''} ${th('Hours',1)} ${money ? th('Total',1) : ''}
               ${thf('Date','date')} ${th('Notes')} ${thf('Status','status')}
               <th style="width:36px;border-bottom:1px solid var(--border)"></th>
             </tr>
@@ -17233,7 +18177,17 @@ document.getElementById('trucking-root').addEventListener('change', e => {
 
   if (field === 'truck_type') {
     const eq = (lists.equipment || []).find(e => e.name === el.value);
-    if (eq && eq.unit_cost) {
+    if (!perm.canSeeJobCost && !perm.isSales) {
+      // Level 1 and 2: the save goes without a rate, and the server fills the
+      // one for the new type (a truck's list rate, or the stored rate:
+      // api/lib/trucking-keep.js); its answer puts it here (saveTruckingEntries).
+      // A rate typed after the pick is the one sent.
+      tr.rate = '';
+      const rateInput = el.closest('tr').querySelector('[data-tr-field="rate"]');
+      if (rateInput) rateInput.value = '';
+      const totEl = document.getElementById('tr-tot-' + tr.id);
+      if (totEl) totEl.textContent = '$' + fmt(0);
+    } else if (eq && eq.unit_cost) {
       tr.rate = String(eq.unit_cost);
       const rateInput = el.closest('tr').querySelector('[data-tr-field="rate"]');
       if (rateInput) rateInput.value = eq.unit_cost;
@@ -17669,6 +18623,8 @@ function getSubCodes(projId, costCode) {
 let activeListPanel = 'field_types';
 
 function openModal() {
+  // Manage Lists holds the pay and equipment rates: level 3 and admin only.
+  if (!perm.canSeeJobCost) return;
   renderAllListPanels();
   document.getElementById('modal-overlay').classList.add('open');
 }
@@ -18819,7 +19775,7 @@ function renderMobileEntryForm(successMsg) {
 
   const equipOpts = `<option value="">— none —</option>` +
     (lists.equipment||[]).sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(eq =>
-      `<option value="${esc(eq.name)}" data-uc="${eq.unit_cost||0}">${esc(eq.name)}</option>`).join('');
+      `<option value="${esc(eq.name)}"${perm.canSeeJobCost === false ? '' : ` data-uc="${eq.unit_cost||0}"`}>${esc(eq.name)}</option>`).join('');
 
   const empList = (lists.employees||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||''));
   const empCheckboxes = empList.map(e => `
@@ -19000,7 +19956,7 @@ function _mobEquipBlockHTML(idx, equipOpts, operatorOpts, removable) {
   if (!equipOpts) {
     equipOpts = `<option value="">— none —</option>` +
       (lists.equipment||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(eq =>
-        `<option value="${esc(eq.name)}" data-uc="${eq.unit_cost||0}">${esc(eq.name)}</option>`).join('');
+        `<option value="${esc(eq.name)}"${perm.canSeeJobCost === false ? '' : ` data-uc="${eq.unit_cost||0}"`}>${esc(eq.name)}</option>`).join('');
   }
   if (!operatorOpts) {
     operatorOpts = `<option value="">— none (shared equipment) —</option>` +
@@ -19280,9 +20236,12 @@ async function submitMobileEntry() {
 
   // Build per-employee rate/job_class lookup from stored employee list
   const isPW = proj.prevailing_wage || false;
+  // Below level 3 the form reads no rate: the rows go without money, and the
+  // server prices them from the lists (api/lib/daily-money.js).
+  const costFree = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false;
   const empRateMap = {};
   (lists.employees || []).forEach(e => {
-    empRateMap[e.name] = {
+    empRateMap[e.name] = costFree ? { job_class: e.job_class || '' } : {
       job_class: e.job_class || '',
       rate: isPW ? (parseFloat(e.prevailing_rate) || 0) : (parseFloat(e.non_prevailing_rate) || 0),
     };
@@ -19336,6 +20295,8 @@ async function submitMobileEntry() {
   });
 
   if (newRows.length === 0) { alert('Nothing to submit.'); return; }
+  // Built without money below level 3 (above): none of its keys is kept on them.
+  if (costFree) newRows.forEach(r => { ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost'].forEach(k => { delete r[k]; }); });
 
   // Persist last project
   // Never in the way of the save below: with storage full it threw first.
@@ -19523,7 +20484,10 @@ function renderEquipTable() {
   if (!el) return;
   // The register's cost recovery for this division above the table (drawn
   // once; its own year picker and ↻ read it again).
-  if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('equip-recovery'), DIVISION);
+  // Below level 3 the tab is hours and utilization only (perm.canSeeJobCost):
+  // no rates, cost, cost per hour or share of cost, here or in the panel.
+  const money = !!perm.canSeeJobCost;
+  if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('equip-recovery'), DIVISION, { costs: money });
 
   const agg      = _buildEquipAgg(equipFilters);
   const allNames = Object.keys(agg);
@@ -19541,7 +20505,8 @@ function renderEquipTable() {
   }
 
   // ── Sort ──
-  const { sortCol, sortDir } = equipFilters;
+  const { sortDir } = equipFilters;
+  const sortCol = !money && ['avgUC', 'minRate', 'maxRate', 'cost', 'cph', 'pctCost'].includes(equipFilters.sortCol) ? 'hours' : equipFilters.sortCol;
   const sortVal = n => {
     const a = agg[n];
     switch (sortCol) {
@@ -19582,9 +20547,9 @@ function renderEquipTable() {
 
   const cards = `<div style="display:flex;gap:0.65rem;flex-wrap:wrap;margin-bottom:1.1rem">
     ${topHours ? card('Most Hours',    esc(topHours), fmt(agg[topHours].hours,1)+' hrs') : ''}
-    ${topCost  ? card('Highest Cost',  esc(topCost),  '$'+fmt(agg[topCost].cost)) : ''}
+    ${money && topCost ? card('Highest Cost',  esc(topCost),  '$'+fmt(agg[topCost].cost)) : ''}
     ${topProj  ? card('Most Projects', esc(topProj),  agg[topProj].projects.size+' project'+(agg[topProj].projects.size!==1?'s':'')) : ''}
-    ${card('Fleet Avg Cost / Hr', avgCPH ? '$'+fmt(avgCPH) : '—', allNames.length+' pieces tracked')}
+    ${money ? card('Fleet Avg Cost / Hr', avgCPH ? '$'+fmt(avgCPH) : '—', allNames.length+' pieces tracked') : ''}
   </div>`;
 
   // ── Project list for filter dropdown ──
@@ -19652,15 +20617,15 @@ function renderEquipTable() {
       const projRows = Object.entries(a.projectDetail).filter(([,d])=>d.hours>0).sort((x,y)=>y[1].hours-x[1].hours);
       const projTable = projRows.length
         ? `<table style="border-collapse:collapse;width:100%"><thead><tr>
-            <th style="${thStyleL}">Project</th><th style="${thStyle}">Hours</th><th style="${thStyle}">Cost</th><th style="${thStyle}">% of Hrs</th>
+            <th style="${thStyleL}">Project</th><th style="${thStyle}">Hours</th>${money ? `<th style="${thStyle}">Cost</th>` : ''}<th style="${thStyle}">% of Hrs</th>
            </tr></thead><tbody>${projRows.map(([proj,d])=>`<tr>
             ${tdL(`<span style="color:var(--text)">${esc(proj)}</span>`)}
             ${tdR(`<span style="color:#86efac">${fmt(d.hours,1)} hrs</span>`)}
-            ${tdR(`<span style="color:#86efac">$${fmt(d.cost)}</span>`)}
+            ${money ? tdR(`<span style="color:#86efac">$${fmt(d.cost)}</span>`) : ''}
             ${tdR(a.hours?(d.hours/a.hours*100).toFixed(1)+'%':'—')}
            </tr>`).join('')}</tbody></table>`
         : `<div style="color:var(--muted);font-size:0.78rem;padding:0.4rem 0">No project breakdown available.</div>`;
-      detailRow = `<tr><td colspan="13" style="padding:0;background:var(--bg);border-bottom:2px solid var(--border)">
+      detailRow = `<tr><td colspan="${money ? 13 : 8}" style="padding:0;background:var(--bg);border-bottom:2px solid var(--border)">
         <div style="padding:1rem 1.5rem;display:grid;grid-template-columns:1fr 1fr;gap:1.75rem">
           <div><div style="font-size:0.65rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--green);margin-bottom:0.6rem">&#128100; Top Operators</div>${empTable}</div>
           <div><div style="font-size:0.65rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--blue);margin-bottom:0.6rem">&#128196; Project Breakdown</div>${projTable}</div>
@@ -19674,13 +20639,13 @@ function renderEquipTable() {
       <td style="padding:0.45rem 0.75rem;font-weight:600;color:var(--text)">
         <span style="font-size:0.62rem;color:var(--muted);margin-right:0.35rem">${expanded?'▼':'▶'}</span>${esc(name)}${srcBadge}
       </td>
-      <td class="calc">${avgUC ? '$'+fmt(avgUC) : '—'}</td>
-      <td class="calc" style="font-size:0.72rem;color:var(--muted)">${rateRange}</td>
+      ${money ? `<td class="calc">${avgUC ? '$'+fmt(avgUC) : '—'}</td>
+      <td class="calc" style="font-size:0.72rem;color:var(--muted)">${rateRange}</td>` : ''}
       <td class="calc">${fmt(a.hours,1)}</td>
-      <td class="calc">$${fmt(a.cost)}</td>
-      <td class="calc">${cph ? '$'+fmt(cph) : '—'}</td>
+      ${money ? `<td class="calc">$${fmt(a.cost)}</td>
+      <td class="calc">${cph ? '$'+fmt(cph) : '—'}</td>` : ''}
       <td class="calc">${miniBar(pctHrs,'var(--green)')}</td>
-      <td class="calc">${miniBar(pctCost,'var(--blue)')}</td>
+      ${money ? `<td class="calc">${miniBar(pctCost,'var(--blue)')}</td>` : ''}
       <td class="calc">${a.dates.size}</td>
       <td class="calc">${a.lastUsed || '—'}</td>
       <td class="calc">${a.projects.size}</td>
@@ -19705,8 +20670,8 @@ function renderEquipTable() {
     return `<tr style="cursor:pointer" onclick="equipFilters.dateFrom='${mo}-01';equipFilters.dateTo='${mo}-31';equipMonthView=false;equipExpanded.clear();renderEquipTable()">
       <td style="padding:0.4rem 0.75rem;font-weight:600;color:var(--text)">${moLabel}</td>
       <td class="calc">${fmt(d.hours,1)}</td>
-      <td class="calc">$${fmt(d.cost)}</td>
-      <td class="calc">${cph ? '$'+fmt(cph) : '—'}</td>
+      ${money ? `<td class="calc">$${fmt(d.cost)}</td>
+      <td class="calc">${cph ? '$'+fmt(cph) : '—'}</td>` : ''}
       <td class="calc">${d.pieces.size}</td>
       <td style="padding:0.4rem 0.75rem;font-size:0.78rem;color:var(--muted)">${esc(d.topPiece)||'—'}</td>
     </tr>`;
@@ -19716,11 +20681,11 @@ function renderEquipTable() {
         <table style="width:100%">
           <thead><tr class="col-row">
             <th style="text-align:left;padding:0.4rem 0.75rem">Month</th>
-            <th class="calc-hdr">Fleet Hours</th><th class="calc-hdr">Fleet Cost</th>
-            <th class="calc-hdr">Cost / Hr</th><th class="calc-hdr">Active Pieces</th>
+            <th class="calc-hdr">Fleet Hours</th>${money ? `<th class="calc-hdr">Fleet Cost</th>
+            <th class="calc-hdr">Cost / Hr</th>` : ''}<th class="calc-hdr">Active Pieces</th>
             <th style="text-align:left;padding:0.4rem 0.75rem">Most Active</th>
           </tr></thead>
-          <tbody>${monthlyRows || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:1rem">No data.</td></tr>'}</tbody>
+          <tbody>${monthlyRows || `<tr><td colspan="${money ? 6 : 4}" style="text-align:center;color:var(--muted);padding:1rem">No data.</td></tr>`}</tbody>
         </table>
         <div style="font-size:0.7rem;color:var(--muted);margin-top:0.5rem">&#9654; Click a month to filter the main view to that period</div>
       </div>` : '';
@@ -19741,7 +20706,7 @@ function renderEquipTable() {
       ['Projects',       n => agg[n].projects.size],
       ['Top Operator',   n => { const e=Object.entries(agg[n].employees).sort((x,y)=>y[1].hours-x[1].hours)[0]; return e?`${esc(e[0])} (${fmt(e[1].hours,1)}h)`:'—'; }],
       ['Top Project',    n => { const p=Object.entries(agg[n].projectDetail).sort((x,y)=>y[1].hours-x[1].hours)[0]; return p?`${esc(p[0])} (${fmt(p[1].hours,1)}h)`:'—'; }],
-    ];
+    ].filter(([label]) => money || !['Avg Unit Cost', 'Rate Range', 'Total Cost', 'Cost / Hr', '% of Cost'].includes(label));
     const colW = `width:${Math.floor(80/compareNames.length)}%`;
     return `<div style="background:var(--surface);border:1px solid var(--green);border-radius:8px;padding:1rem 1.25rem;margin-bottom:1.25rem">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.75rem">
@@ -19780,7 +20745,7 @@ function renderEquipTable() {
     return `<tr style="border-bottom:1px solid var(--border)">
       <td style="padding:0.35rem 0.75rem;font-weight:${i===0?700:400};color:${i===0?'var(--green)':'var(--text)'}">${esc(emp)}</td>
       <td class="calc">${fmt(d.hours,1)}</td>
-      <td class="calc">$${fmt(d.cost)}</td>
+      ${money ? `<td class="calc">$${fmt(d.cost)}</td>` : ''}
       <td class="calc">${d.entries}</td>
       <td class="calc">${Object.keys(d.pieces).length}</td>
       <td style="padding:0.35rem 0.75rem;font-size:0.75rem;color:var(--muted)">${topPiece?esc(topPiece[0])+' ('+fmt(topPiece[1],1)+'h)':'—'}</td>
@@ -19796,7 +20761,7 @@ function renderEquipTable() {
       ${opOpen ? `<div class="table-wrap"><table style="width:100%">
         <thead><tr class="col-row">
           <th style="text-align:left;padding:0.4rem 0.75rem">Employee</th>
-          <th class="calc-hdr">Total Equip Hrs</th><th class="calc-hdr">Cost Driven</th>
+          <th class="calc-hdr">Total Equip Hrs</th>${money ? '<th class="calc-hdr">Cost Driven</th>' : ''}
           <th class="calc-hdr">Entries</th><th class="calc-hdr"># Pieces</th>
           <th style="text-align:left;padding:0.4rem 0.75rem">Most Used Piece</th>
         </tr></thead>
@@ -19815,14 +20780,14 @@ function renderEquipTable() {
       fleetCC[cc].pieces[n] += d.hours;
     });
   });
-  const ccRows = Object.entries(fleetCC).sort((a,b)=>b[1].cost-a[1].cost).map(([cc,d])=>{
+  const ccRows = Object.entries(fleetCC).sort((a,b)=>money ? b[1].cost-a[1].cost : b[1].hours-a[1].hours).map(([cc,d])=>{
     const topPiece = Object.entries(d.pieces).sort((a,b)=>b[1]-a[1])[0];
     const pct = totalCost ? (d.cost/totalCost*100) : 0;
     return `<tr style="border-bottom:1px solid var(--border)">
       <td style="padding:0.35rem 0.75rem;font-weight:600;color:var(--text)">${esc(cc)}</td>
       <td class="calc">${fmt(d.hours,1)}</td>
-      <td class="calc">$${fmt(d.cost)}</td>
-      <td class="calc">${miniBar(pct,'var(--yellow)')}</td>
+      ${money ? `<td class="calc">$${fmt(d.cost)}</td>
+      <td class="calc">${miniBar(pct,'var(--yellow)')}</td>` : ''}
       <td class="calc">${Object.keys(d.pieces).length}</td>
       <td style="padding:0.35rem 0.75rem;font-size:0.75rem;color:var(--muted)">${topPiece?esc(topPiece[0]):'—'}</td>
     </tr>`;
@@ -19837,8 +20802,8 @@ function renderEquipTable() {
       ${ccOpen ? `<div class="table-wrap"><table style="width:100%">
         <thead><tr class="col-row">
           <th style="text-align:left;padding:0.4rem 0.75rem">Cost Code</th>
-          <th class="calc-hdr">Equip Hours</th><th class="calc-hdr">Equip Cost</th>
-          <th class="calc-hdr">% of Fleet Cost</th><th class="calc-hdr"># Pieces</th>
+          <th class="calc-hdr">Equip Hours</th>${money ? `<th class="calc-hdr">Equip Cost</th>
+          <th class="calc-hdr">% of Fleet Cost</th>` : ''}<th class="calc-hdr"># Pieces</th>
           <th style="text-align:left;padding:0.4rem 0.75rem">Top Piece</th>
         </tr></thead>
         <tbody>${ccRows}</tbody>
@@ -19851,7 +20816,7 @@ function renderEquipTable() {
   el.innerHTML = `
     <div style="margin-bottom:0.85rem">
       <h2 style="margin:0 0 0.1rem;font-size:1rem;font-weight:700;color:var(--text)">Equipment Utilization</h2>
-      <span style="font-size:0.75rem;color:var(--muted)">${allNames.length} pieces tracked &nbsp;·&nbsp; ${fmt(totalHours,1)} total hours &nbsp;·&nbsp; $${fmt(totalCost)} total cost</span>
+      <span style="font-size:0.75rem;color:var(--muted)">${allNames.length} pieces tracked &nbsp;·&nbsp; ${fmt(totalHours,1)} total hours${money ? ` &nbsp;·&nbsp; $${fmt(totalCost)} total cost` : ''}</span>
     </div>
 
     ${cards}
@@ -19889,13 +20854,11 @@ function renderEquipTable() {
             <thead><tr class="col-row">
               <th style="width:32px"></th>
               ${shL('name','Equipment')}
-              ${shC('avgUC','Avg Unit Cost')}
-              ${shC('minRate','Rate Range')}
+              ${money ? shC('avgUC','Avg Unit Cost') + shC('minRate','Rate Range') : ''}
               ${shC('hours','Total Hours')}
-              ${shC('cost','Total Cost')}
-              ${shC('cph','Cost / Hr')}
+              ${money ? shC('cost','Total Cost') + shC('cph','Cost / Hr') : ''}
               ${shC('pctHours','% of Hours')}
-              ${shC('pctCost','% of Cost')}
+              ${money ? shC('pctCost','% of Cost') : ''}
               ${shC('days','Days Active')}
               ${shC('lastUsed','Last Used')}
               ${shC('projects','Projects')}
@@ -19905,11 +20868,11 @@ function renderEquipTable() {
             <tfoot><tr style="border-top:2px solid var(--border);font-weight:600">
               <td></td>
               <td style="padding:0.45rem 0.75rem">Total</td>
-              <td class="calc">—</td><td class="calc">—</td>
+              ${money ? '<td class="calc">—</td><td class="calc">—</td>' : ''}
               <td class="calc">${fmt(totalHours,1)}</td>
-              <td class="calc">$${fmt(totalCost)}</td>
-              <td class="calc">${totalHours?'$'+fmt(totalCost/totalHours):'—'}</td>
-              <td class="calc">100%</td><td class="calc">100%</td>
+              ${money ? `<td class="calc">$${fmt(totalCost)}</td>
+              <td class="calc">${totalHours?'$'+fmt(totalCost/totalHours):'—'}</td>` : ''}
+              <td class="calc">100%</td>${money ? '<td class="calc">100%</td>' : ''}
               <td class="calc">—</td><td class="calc">—</td><td class="calc">—</td><td></td>
             </tr></tfoot>
           </table>
@@ -19922,7 +20885,7 @@ function renderEquipTable() {
     <div class="legend" style="margin-top:0.5rem">
       <span>&#9654; Click row to expand · Checkbox to compare (select 2+)</span>
       <span>Monthly view: click a month row to filter main table to that period</span>
-      <span>Rate Range = min – max unit cost · % shares are of unfiltered fleet totals</span>
+      <span>${money ? 'Rate Range = min – max unit cost · ' : ''}% shares are of unfiltered fleet totals</span>
     </div>`;
 }
 
@@ -19933,7 +20896,10 @@ function exportEquipCSV() {
   const totalHours = names.reduce((s, n) => s + agg[n].hours, 0);
   const totalCost  = names.reduce((s, n) => s + agg[n].cost,  0);
   const headers = ['Equipment','Source','Avg Unit Cost','Min Rate','Max Rate','Total Hours','Total Cost','Cost/Hr','% of Hours','% of Cost','Days Active','Last Used','Projects','Top Employee','Top Employee Hrs','Cost Codes'];
-  const rows = [headers.join(',')];
+  // Below level 3 the file carries hours only (perm.canSeeJobCost).
+  const MONEY = ['Avg Unit Cost','Min Rate','Max Rate','Total Cost','Cost/Hr','% of Cost'];
+  const pick  = list => list.filter((_, i) => perm.canSeeJobCost || !MONEY.includes(headers[i]));
+  const rows = [pick(headers).join(',')];
   names.forEach(name => {
     const a       = agg[name];
     const avgUC   = a.unitCosts.length ? a.unitCosts.reduce((s,v)=>s+v,0)/a.unitCosts.length : 0;
@@ -19944,7 +20910,7 @@ function exportEquipCSV() {
     const pctCost = totalCost  ? (a.cost  / totalCost  * 100) : 0;
     const src     = a.source === 'trucking' ? 'Trucking' : a.source === 'both' ? 'Daily+Trucking' : 'Daily';
     const topEmp  = Object.entries(a.employees).sort((x,y)=>y[1].hours-x[1].hours)[0];
-    rows.push([
+    rows.push(pick([
       name, src,
       avgUC   ? avgUC.toFixed(2)   : '',
       minRate ? minRate.toFixed(2)  : '',
@@ -19960,7 +20926,7 @@ function exportEquipCSV() {
       topEmp ? topEmp[0] : '',
       topEmp ? topEmp[1].hours.toFixed(1) : '',
       [...a.costCodes].sort().join('; '),
-    ].map(v => `"${v}"`).join(','));
+    ]).map(v => `"${v}"`).join(','));
   });
   downloadCSV(rows.join('\n'), 'equipment_utilization.csv');
 }
@@ -19981,6 +20947,10 @@ function exportEquipPDF() {
 
   const r  = v => `<td style="padding:0.28rem 0.45rem;text-align:right;border-bottom:1px solid #e5e7eb">${v}</td>`;
   const rL = v => `<td style="padding:0.28rem 0.45rem;border-bottom:1px solid #e5e7eb">${v}</td>`;
+  // Below level 3 the report is hours only (perm.canSeeJobCost): a money
+  // cell, heading and total is left out.
+  const money = !!perm.canSeeJobCost;
+  const $c = html => (money ? html : '');
 
   const mainRows = names.map(name => {
     const a       = agg[name];
@@ -19995,13 +20965,13 @@ function exportEquipPDF() {
     const rateRange = minRate && maxRate && minRate !== maxRate ? `$${fmt(minRate)}–$${fmt(maxRate)}` : minRate ? `$${fmt(minRate)}` : '—';
     return `<tr>
       ${rL(`<strong>${esc(name)}</strong>${srcLabel}`)}
-      ${r(avgUC ? '$'+fmt(avgUC) : '—')}
-      ${r(rateRange)}
+      ${$c(r(avgUC ? '$'+fmt(avgUC) : '—'))}
+      ${$c(r(rateRange))}
       ${r(fmt(a.hours,1))}
-      ${r('$'+fmt(a.cost))}
-      ${r(cph ? '$'+fmt(cph) : '—')}
+      ${$c(r('$'+fmt(a.cost)))}
+      ${$c(r(cph ? '$'+fmt(cph) : '—'))}
       ${r(pctHrs.toFixed(1)+'%')}
-      ${r(pctCost.toFixed(1)+'%')}
+      ${$c(r(pctCost.toFixed(1)+'%'))}
       ${r(a.dates.size)}
       ${r(a.lastUsed || '—')}
       ${rL(topEmp ? `${esc(topEmp[0])} (${fmt(topEmp[1].hours,1)}h)` : '—')}
@@ -20023,22 +20993,22 @@ function exportEquipPDF() {
     @media print { body { padding: 0.4rem; } }
   </style></head><body>
   <h1>Equipment Utilization Report</h1>
-  <div class="sub">${dateStr} &nbsp;·&nbsp; ${names.length} pieces &nbsp;·&nbsp; ${fmt(totalHours,1)} total hrs &nbsp;·&nbsp; $${fmt(totalCost)} total cost</div>
+  <div class="sub">${dateStr} &nbsp;·&nbsp; ${names.length} pieces &nbsp;·&nbsp; ${fmt(totalHours,1)} total hrs${$c(` &nbsp;·&nbsp; $${fmt(totalCost)} total cost`)}</div>
   ${filterNote ? `<div class="filter-note">Filtered by: ${filterNote}</div>` : '<div style="margin-bottom:1rem"></div>'}
   <table>
     <thead><tr>
       <th class="left">Equipment</th>
-      <th>Avg Unit Cost</th><th>Rate Range</th><th>Total Hrs</th><th>Total Cost</th>
-      <th>Cost/Hr</th><th>% Hrs</th><th>% Cost</th><th>Days Active</th><th>Last Used</th>
+      ${$c('<th>Avg Unit Cost</th><th>Rate Range</th>')}<th>Total Hrs</th>${$c('<th>Total Cost</th><th>Cost/Hr</th>')}
+      <th>% Hrs</th>${$c('<th>% Cost</th>')}<th>Days Active</th><th>Last Used</th>
       <th class="left">Top Operator</th>
     </tr></thead>
     <tbody>${mainRows}</tbody>
     <tfoot><tr>
-      <td>Total</td><td></td><td></td>
+      <td>Total</td>${$c('<td></td><td></td>')}
       <td style="text-align:right">${fmt(totalHours,1)}</td>
-      <td style="text-align:right">$${fmt(totalCost)}</td>
-      <td style="text-align:right">${totalHours ? '$'+fmt(totalCost/totalHours) : '—'}</td>
-      <td style="text-align:right">100%</td><td style="text-align:right">100%</td>
+      ${$c(`<td style="text-align:right">$${fmt(totalCost)}</td>
+      <td style="text-align:right">${totalHours ? '$'+fmt(totalCost/totalHours) : '—'}</td>`)}
+      <td style="text-align:right">100%</td>${$c('<td style="text-align:right">100%</td>')}
       <td></td><td></td><td></td>
     </tr></tfoot>
   </table>
@@ -20540,6 +21510,9 @@ function exportLaborCSV() {
 // ── Scale of Economy — sent-entries helpers ──────────────────────────────────
 
 function _soeDeleteManual(id) {
+  // Scale of Economy is level 3 and admin (job costs): below that the page
+  // neither shows it nor saves it.
+  if (!perm.canSeeJobCost) return;
   if (!confirm('Remove this entry from Scale of Economy?')) return;
   scaleManualEntries = scaleManualEntries.filter(e => e.id !== id);
   saveScaleManualEntries();
@@ -20624,6 +21597,7 @@ function _soeSendFromCT(btn, costCode, subCode, runQty, totalCost, laborHrs, equ
 }
 
 function _soeSendConfirm() {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as _soeDeleteManual
   const pop = document.getElementById('soe-send-pop');
   if (!pop) return;
   const labelEl = document.getElementById('soe-send-label');
@@ -21619,6 +22593,7 @@ function _soeEditUnit(costCode, subCode, el) {
 }
 
 function _soeSetUnit(costCode, subCode, newUnit) {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as _soeDeleteManual
   // Always persist in the dedicated unit-override store so units stick even
   // when no bidItems exist for this cost code / sub code combination.
   const key = costCode + '||' + subCode;
@@ -21789,11 +22764,112 @@ function renderDailyTotals(projId) {
   const el = id => document.getElementById(id);
   if (!el('dft-lhrs')) return;
   el('dft-lhrs').textContent  = lhrs  ? fmt(lhrs)       : '—';
-  el('dft-lcost').textContent = lcost ? '$' + fmt(lcost) : '—';
   el('dft-ehrs').textContent  = ehrs  ? fmt(ehrs)        : '—';
+  // Below level 3 the dollar totals are not in the page (_dailyCostFreeHead):
+  // the hours are all there is to fill.
+  if (!perm.canSeeJobCost) return;
+  el('dft-lcost').textContent = lcost ? '$' + fmt(lcost) : '—';
   el('dft-ecost').textContent = ecost ? '$' + fmt(ecost) : '—';
   el('dft-mat').textContent   = mat   ? '$' + fmt(mat)   : '—';
   el('dft-total').textContent = total ? '$' + fmt(total) : '—';
+}
+
+/* Below level 3 (perm.canSeeJobCost) Daily Tracking draws no money: no pay
+   rate, no equipment or material price, no cost and no total, in the table,
+   its totals or its CSV. The columns are taken out of the page rather than
+   hidden, the group headings span what is left, and renderDailyTable,
+   renderDailyCalcCells and renderDailyTotals draw and fill only the cells
+   that are there. PV Preview (labor re-priced at a typed rate) and Manage
+   Lists (the pay and equipment rates) go with them. Each row keeps every
+   field as it was read, so an edit still saves the whole row. */
+function _dailyCostFreeHead() {
+  if (perm.canSeeJobCost) return;
+  const fs = document.getElementById('daily-fullscreen');
+  if (!fs) return;
+  const pv = fs.querySelector('#pv-toggle');
+  const pvWrap = pv && pv.closest('label') && pv.closest('label').parentElement;
+  if (pvWrap) pvWrap.remove();
+  fs.querySelectorAll('button[onclick="openModal()"]').forEach(b => b.remove());
+  const head = fs.querySelector('.daily-inner-table thead');
+  if (!head || head.dataset.costFree) return;
+  head.dataset.costFree = '1';
+  const span = (sel, n) => { const th = head.querySelector(sel); if (th) th.colSpan = n; };
+  span('.group-row .g-labor', 2);    // Job Class, Labor Hours
+  span('.group-row .g-equip', 2);    // Equipment, Equip Hours
+  span('.group-row .g-mat', 4);      // Material, Supplier, PO #, Units Purchased
+  head.querySelectorAll('.group-row .g-sum, #dft-lcost, #dft-ecost, #dft-mat, #dft-total').forEach(th => th.remove());
+  span('.totals-row .dft-label', 8);
+  const gaps = head.querySelectorAll('.totals-row .dft-empty');
+  if (gaps[0]) gaps[0].colSpan = 1;
+  if (gaps[1]) gaps[1].colSpan = 4;
+  const PRICES = ['rate', 'equip_unit_cost', 'unit_cost'];
+  head.querySelectorAll('.col-row th').forEach(th => {
+    const f = th.querySelector('.cfb');
+    if (th.classList.contains('calc-hdr') || (f && PRICES.includes(f.dataset.f))) th.remove();
+  });
+}
+// From the start, not only once a job's Daily Tracking is opened
+// (openDailyView makes the same call; it acts once on a head).
+_dailyCostFreeHead();
+
+/* "No price on file" (D11): below level 3 nobody on the page can see, or
+   set, a rate, so an entry whose hours or units have none behind them would
+   add nothing to the job's cost without anything on screen to say so. The
+   marker names the gap and no figure. A rate of 0 is a price — a haul's above
+   all, where the truck pays the driver — so only an empty one counts, and
+   never on a haul row; nor on an entry whose cost came in with it. */
+function _dailyNoPrice(row) {
+  const out = { labor: false, equip: false, material: false };
+  if (!row || perm.canSeeJobCost) return out;
+  // The server's word, where it has given one: what it holds for the entry
+  // has no price (noPrice, on a row read without its money, or taken from the
+  // answer to this page's own write of it: _drAdoptNoPrice).
+  const np = row.noPrice;
+  if (np && typeof np === 'object') {
+    out.labor = np.labor === true; out.equip = np.equip === true; out.material = np.material === true;
+    return out;
+  }
+  if (HAUL_FIELD_TYPE_RE.test(String(row.field_type || '').trim())) return out;
+  // A price the row was read without (undefined) is no gap: the server holds
+  // it, and says where it has none (above).
+  const none = v => v !== undefined && (v === null || String(v).trim() === '' || !isFinite(Number(v)));
+  const some = v => (parseFloat(v) || 0) > 0;
+  if (some(row.total_cost)) return out;
+  out.labor    = some(row.labor_hours) && none(row.rate);
+  out.equip    = some(row.equip_hours) && none(row.equip_unit_cost) && !some(row.equip_total_override);
+  out.material = some(row.units_purchased) && none(row.unit_cost) && !some(row.material_cost);
+  return out;
+}
+/* A daily write's answer, below level 3, says which of the rows it wrote have
+   no price on file as the server holds them (noPrice: { <row id>: { labor,
+   equip, material } }): each row in hand takes it, and its markers are drawn
+   again where its job's Daily Tracking is open (renderDailyCalcCells). */
+function _drAdoptNoPrice(map) {
+  try {
+    if (!(typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) || !map || typeof map !== 'object') return;
+    if (!Object.keys(map).length) return;
+    (projectsList || []).forEach(p => {
+      (p.dailyRows || []).forEach((r, i) => {
+        if (!r || !Object.prototype.hasOwnProperty.call(map, String(r.id))) return;
+        const f = map[String(r.id)];
+        if (!f || typeof f !== 'object') return;
+        r.noPrice = { labor: f.labor === true, equip: f.equip === true, material: f.material === true };
+        if (dailyViewProjId === p.id) renderDailyCalcCells(p.id, i);
+      });
+    });
+  } catch { /* drawn again at the next read of the rows */ }
+}
+
+const _DR_NOPRICE_TIP = {
+  labor:    'No pay rate is on file for this entry, so its labor hours add nothing to the job\'s cost. Level 3 or an admin can set it.',
+  equip:    'No rate is on file for this machine on this entry, so its hours add nothing to the job\'s cost. Level 3 or an admin can set it.',
+  material: 'No price is on file for this material, so it adds nothing to the job\'s cost. Level 3 or an admin can set it.',
+};
+function _dailyNoPriceChip(kind) {
+  return `<span class="dr-noprice" title="${_DR_NOPRICE_TIP[kind]}">No price on file</span>`;
+}
+function _dailyNoPriceHTML(row, kind) {
+  return `<span class="dr-np" data-np="${kind}">${_dailyNoPrice(row)[kind] ? _dailyNoPriceChip(kind) : ''}</span>`;
 }
 
 function makePOSelect(projId, selected, dataI, link) {
@@ -21902,6 +22978,8 @@ function renderDailyTable(projId) {
   // ai is the row's index in p.dailyRows (unaffected by filters or by the
   // newest-first drawing order), which is what every data-i handler reads.
   const poLinks = _poLinksByRow();   // which rows are deliveries on an order, for the PO # cell
+  // Below level 3 the rate, price and cost cells are not drawn (_dailyCostFreeHead).
+  const money = !!perm.canSeeJobCost;
   _dailyDisplayOrder(allRows, rows).forEach(({ row, ai }) => {
     const c  = calcDaily(row);
     // Rows auto-injected from payroll approval carry a timesheet_entry_id and
@@ -21926,20 +23004,20 @@ function renderDailyTable(projId) {
       <td>${cbHtml('daily_codes:' + projId, row.cost_code || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="cost_code"`, 'data-cb-fixed="1"')}</td>
       <td>${cbHtml('daily_subcodes:' + ai + '|' + projId, row.sub_code || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="sub_code"`, 'data-cb-fixed="1"')}</td>
       <td>${makeSelect(jobClassOpts,  row.job_class,        'daily', ai, 'job_class',        projId)}</td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="rate"            value="${row.rate}"            step="any" placeholder="0.00"></td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="labor_hours"     value="${row.labor_hours}"     step="any" placeholder="0"></td>
-      <td class="calc">$${fmt(c.labor_cost)}</td>
+      ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="rate"            value="${row.rate}"            step="any" placeholder="0.00"></td>` : ''}
+      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="labor_hours"     value="${row.labor_hours}"     step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'labor')}</td>
+      ${money ? `<td class="calc">$${fmt(c.labor_cost)}</td>` : ''}
       <td>${cbHtml('equipment', row.equipment || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equipment"`, 'data-cb-fixed="1"')}</td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_unit_cost" value="${row.equip_unit_cost}" step="any" placeholder="0.00"></td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_hours"     value="${row.equip_hours}"     step="any" placeholder="0"></td>
-      <td class="calc">$${fmt(c.equip_total)}</td>
+      ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_unit_cost" value="${row.equip_unit_cost}" step="any" placeholder="0.00"></td>` : ''}
+      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_hours"     value="${row.equip_hours}"     step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'equip')}</td>
+      ${money ? `<td class="calc">$${fmt(c.equip_total)}</td>` : ''}
       <td><input type="text"   data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="material"        value="${esc(row.material)}"   placeholder="Description&hellip;"></td>
       <td>${cbHtml('suppliers', row.supplier || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="supplier"`, 'data-cb-fixed="1"')}</td>
       <td>${makePOSelect(projId, row.po_num, ai, poLinks.get(String(row.id)))}</td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="units_purchased" value="${row.units_purchased}" step="any" placeholder="0"></td>
-      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="unit_cost"       value="${row.unit_cost}"       step="any" placeholder="0.00"></td>
+      <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="units_purchased" value="${row.units_purchased}" step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'material')}</td>
+      ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="unit_cost"       value="${row.unit_cost}"       step="any" placeholder="0.00"></td>
       <td class="calc" id="daily-mat-${projId}-${ai}">$${fmt(parseFloat(row.material_cost)||0)}</td>
-      <td class="calc">$${fmt(c.total_cost)}</td>
+      <td class="calc">$${fmt(c.total_cost)}</td>` : ''}
     `;
     tbody.appendChild(tr);
     if (isInjected) {
@@ -21981,6 +23059,14 @@ function renderDailyCalcCells(projId, i) {
   const tr = tbody ? [...tbody.children].find(r => r.querySelector(`[data-i="${i}"]`)) : null;
   if (!tr) return;
   const row = (p.dailyRows || [])[i];
+  // Below level 3 the row has no cost cells to write into (renderDailyTable):
+  // its "No price on file" markers and the hour totals follow the edit.
+  if (!perm.canSeeJobCost) {
+    const np = _dailyNoPrice(row);
+    tr.querySelectorAll('.dr-np[data-np]').forEach(s => { s.innerHTML = np[s.dataset.np] ? _dailyNoPriceChip(s.dataset.np) : ''; });
+    renderDailyTotals(projId);
+    return;
+  }
   const calcs = tr.querySelectorAll('td.calc');
   calcs[0].textContent = '$' + fmt(c.labor_cost);
   calcs[1].textContent = '$' + fmt(c.equip_total);
@@ -21998,7 +23084,9 @@ function copyDailyRow(projId, i) {
   // order puts it on the next reload too. Splicing it in beside its source
   // drew it lower, then moved it on the next refresh.
   p.dailyRows.push(copy);
-  drPost(projId, copy);
+  // Below level 3 the copy names its source (copyOf): the server gives it the
+  // source's money as it holds it, which this page is not sent.
+  drPost(projId, perm.canSeeJobCost === false ? Object.assign({}, copy, { copyOf: src.id }) : copy);
   renderDailyTable(projId);
   const tbody = document.getElementById('daily-tbody-' + projId);
   const cell  = tbody && tbody.querySelector(`[data-i="${p.dailyRows.length - 1}"][data-f="date"]`);
@@ -22582,8 +23670,10 @@ function _jsBidScheduleHtml(proj) {
   const starts  = rows.map(r => r.startMs).filter(m => m != null);
   const targets = rows.filter(r => r.bi.target_date).map(r => _jsMs(r.bi.target_date));
   let wDone = 0, wAll = 0;
+  // Below level 3, by each line's share of the bid where the job carries them (_bidPctWeight).
+  const weighted = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false && _bidHasPctWeights(proj && proj.bidItems);
   rows.forEach(r => {
-    const w = (r.c.bidQty || 0) * (parseFloat(r.bi.unit_cost) || 0) || 1;
+    const w = weighted ? _bidPctWeight(r.bi) : (r.c.bidQty || 0) * (parseFloat(r.bi.unit_cost) || 0) || 1;
     wDone += w * Math.max(0, Math.min(100, r.c.forcedComplete ? 100 : r.c.pct));
     wAll  += w;
   });
@@ -22872,6 +23962,12 @@ async function exportJobSummary(projId, opts = {}) {
   const money = v => (v >= 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v)));
   const qfmt  = n => Number(Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
   const items = p.bidItems || [];
+  // Below level 3 the report is the cost-free one, printed and emailed alike:
+  // the contract, quantities, days and hours, and what the purchase orders
+  // hold. No bid budget, unit cost, cost, variance or profit, and no material
+  // priced on job rows (perm.canSeeJobCost).
+  const costs = !!perm.canSeeJobCost;
+  const COLS  = costs ? 10 : 5;
 
   // ── Section A: Cost & sub-code groups from bid items ──────────────
   const groupOrder = [];
@@ -22890,7 +23986,7 @@ async function exportJobSummary(projId, opts = {}) {
     const gItems = groups[cc];
     // Days worked reads the whole group — the printed report has no filters.
     const gDays = daysWorkedForGroup(gItems, projId);
-    bidRowsHTML += `<tr class="group-hdr"><td colspan="10"><strong>${esc(cc) || '(No Code)'}</strong>`
+    bidRowsHTML += `<tr class="group-hdr"><td colspan="${COLS}"><strong>${esc(cc) || '(No Code)'}</strong>`
       + (gDays ? `<span style="font-weight:400;color:#1d4ed8"> · ${gDays} day${gDays !== 1 ? 's' : ''} worked</span>` : '')
       + `</td></tr>`;
     let gBid = 0, gActual = 0;
@@ -22914,21 +24010,21 @@ async function exportJobSummary(projId, opts = {}) {
         <td class="ctr">${esc(b.unit || '')}</td>
         <td class="num">${bidQty ? qfmt(bidQty) : dash}</td>
         <td class="num">${rqty ? qfmt(rqty) : dash}</td>
-        <td class="num">${uc ? '$' + fmt(uc) : dash}</td>
+        ${costs ? `<td class="num">${uc ? '$' + fmt(uc) : dash}</td>
         <td class="num ${rucCls}">${runUC ? '$' + fmt(runUC) : dash}</td>
         <td class="num">${bidTot ? '$' + fmt(bidTot) : dash}</td>
         <td class="num actual">${actual ? '$' + fmt(actual) : dash}</td>
-        <td class="num ${varc >= 0 ? 'under' : 'over'}">${bidTot ? money(varc) : dash}</td>
+        <td class="num ${varc >= 0 ? 'under' : 'over'}">${bidTot ? money(varc) : dash}</td>` : ''}
         <td class="num days">${bDays ? bDays + ' day' + (bDays !== 1 ? 's' : '') : dash}</td>
       </tr>`;
     });
     grandBid += gBid; mappedActual += gActual;
     const gVar = gBid - gActual;
     bidRowsHTML += `<tr class="subtotal">
-      <td colspan="6"><em>${esc(cc) || '(No Code)'} — Subtotal</em></td>
-      <td class="num">${gBid ? '$' + fmt(gBid) : dash}</td>
+      <td colspan="${costs ? 6 : 4}"><em>${esc(cc) || '(No Code)'} — Subtotal</em></td>
+      ${costs ? `<td class="num">${gBid ? '$' + fmt(gBid) : dash}</td>
       <td class="num actual">${gActual ? '$' + fmt(gActual) : dash}</td>
-      <td class="num ${gVar >= 0 ? 'under' : 'over'}">${gBid ? money(gVar) : dash}</td>
+      <td class="num ${gVar >= 0 ? 'under' : 'over'}">${gBid ? money(gVar) : dash}</td>` : ''}
       <td class="num days">${gDays ? gDays + ' day' + (gDays !== 1 ? 's' : '') : dash}</td>
     </tr>`;
   });
@@ -22938,7 +24034,7 @@ async function exportJobSummary(projId, opts = {}) {
   // that remainder so the Actual column totals honestly.
   const totalActual = (p.dailyRows || []).reduce((s, r) => s + dailyRowCost(r), 0);
   const unmatched   = totalActual - mappedActual;
-  if (unmatched > 0.005) {
+  if (costs && unmatched > 0.005) {
     bidRowsHTML += `<tr class="group-hdr"><td colspan="10"><strong>Unmatched Job Rows</strong> <span style="font-weight:400;color:#777">(cost entered on job rows with no matching bid item)</span></td></tr>`;
     bidRowsHTML += `<tr class="subtotal">
       <td colspan="6"><em>Unmatched — Subtotal</em></td>
@@ -22949,7 +24045,7 @@ async function exportJobSummary(projId, opts = {}) {
     </tr>`;
   }
   if (!bidRowsHTML) {
-    bidRowsHTML = `<tr><td colspan="10" style="text-align:center;color:#888;padding:8px">No bid items on this project.</td></tr>`;
+    bidRowsHTML = `<tr><td colspan="${COLS}" style="text-align:center;color:#888;padding:8px">No bid items on this project.</td></tr>`;
   }
 
   const grandActual = totalActual;
@@ -22995,7 +24091,7 @@ async function exportJobSummary(projId, opts = {}) {
 
   // Material typed straight onto a job row that is NOT synced from a PO
   // line. These are the entries the PO tab would miss.
-  const manualRows = (p.dailyRows || []).filter(r =>
+  const manualRows = !costs ? [] : (p.dailyRows || []).filter(r =>
     !poRowIds.has(String(r.id)) && (parseFloat(r.material_cost) || 0) > 0);
   manualRows.forEach(r => {
     const amt     = parseFloat(r.material_cost) || 0;
@@ -23014,7 +24110,7 @@ async function exportJobSummary(projId, opts = {}) {
   });
 
   if (!purchRowsHTML) {
-    purchRowsHTML = `<tr><td colspan="6" style="text-align:center;color:#888;padding:8px">No purchase orders or material entries recorded.</td></tr>`;
+    purchRowsHTML = `<tr><td colspan="6" style="text-align:center;color:#888;padding:8px">${costs ? 'No purchase orders or material entries recorded.' : 'No purchase orders recorded.'}</td></tr>`;
   }
 
   // ── Header work metrics (from job rows) ───────────────────────────
@@ -23044,20 +24140,20 @@ async function exportJobSummary(projId, opts = {}) {
   const profitPct   = gpE ? ` (${(gpE.gp / gpE.earned * 100).toFixed(1)}%)` : '';
   const finBarHTML = `<div class="sum-bar">
     <div class="sum-metric"><div class="sum-label">Contract Value</div><div class="sum-val">${contractVal ? '$' + fmt(contractVal) : dash}</div></div>
-    <div class="sum-metric"><div class="sum-label">Bid Budget</div><div class="sum-val">${grandBid ? '$' + fmt(grandBid) : dash}</div></div>
+    ${costs ? `<div class="sum-metric"><div class="sum-label">Bid Budget</div><div class="sum-val">${grandBid ? '$' + fmt(grandBid) : dash}</div></div>
     <div class="sum-sep"></div>
-    <div class="sum-metric"><div class="sum-label">GP Earned to Date</div><div class="sum-val ${profitCls}">${profitVal === null ? dash : money(profitVal) + profitPct}</div></div>
+    <div class="sum-metric"><div class="sum-label">GP Earned to Date</div><div class="sum-val ${profitCls}">${profitVal === null ? dash : money(profitVal) + profitPct}</div></div>` : ''}
   </div>`;
 
   const workBarHTML = `<div class="sum-bar">
     <div class="sum-metric"><div class="sum-label">Days Worked</div><div class="sum-val">${daysWorked || dash}</div></div>
     <div class="sum-metric"><div class="sum-label">Labor Hours</div><div class="sum-val">${laborHours ? qfmt(laborHours) : dash}</div></div>
-    <div class="sum-metric"><div class="sum-label">Labor Cost</div><div class="sum-val">${laborCost ? '$' + fmt(laborCost) : dash}</div></div>
+    ${costs ? `<div class="sum-metric"><div class="sum-label">Labor Cost</div><div class="sum-val">${laborCost ? '$' + fmt(laborCost) : dash}</div></div>
     <div class="sum-metric"><div class="sum-label">Equipment Cost</div><div class="sum-val">${equipCost ? '$' + fmt(equipCost) : dash}</div></div>
-    <div class="sum-metric"><div class="sum-label">Trucking Cost</div><div class="sum-val">${truckingCost ? '$' + fmt(truckingCost) : dash}</div></div>
+    <div class="sum-metric"><div class="sum-label">Trucking Cost</div><div class="sum-val">${truckingCost ? '$' + fmt(truckingCost) : dash}</div></div>` : ''}
     <div class="sum-metric"><div class="sum-label">Total Purchases</div><div class="sum-val">${purchTotal ? '$' + fmt(purchTotal) : dash}</div></div>
-    <div class="sum-sep"></div>
-    <div class="sum-metric"><div class="sum-label">Actual Cost</div><div class="sum-val sqft-actual">${grandActual ? '$' + fmt(grandActual) : dash}</div></div>
+    ${costs ? `<div class="sum-sep"></div>
+    <div class="sum-metric"><div class="sum-label">Actual Cost</div><div class="sum-val sqft-actual">${grandActual ? '$' + fmt(grandActual) : dash}</div></div>` : ''}
   </div>`;
 
   const divLabel = 'Mobile Home Setup';
@@ -23151,23 +24247,23 @@ async function exportJobSummary(projId, opts = {}) {
     <thead><tr>
       <th>Sub Code</th><th class="ctr" style="text-align:center">Unit</th>
       <th class="num">Bid Qty</th><th class="num">Running Qty</th>
-      <th class="num">Bid Unit Cost</th><th class="num">Running Unit Cost</th>
-      <th class="num">Bid Cost</th><th class="num">Actual Cost</th><th class="num">Variance</th>
+      ${costs ? `<th class="num">Bid Unit Cost</th><th class="num">Running Unit Cost</th>
+      <th class="num">Bid Cost</th><th class="num">Actual Cost</th><th class="num">Variance</th>` : ''}
       <th class="num">Days Worked</th>
     </tr></thead>
     <tbody>${bidRowsHTML}
     <tr class="totals">
-      <td colspan="6">Project Totals</td>
-      <td class="num">${grandBid ? '$' + fmt(grandBid) : dash}</td>
+      <td colspan="${costs ? 6 : 4}">Project Totals</td>
+      ${costs ? `<td class="num">${grandBid ? '$' + fmt(grandBid) : dash}</td>
       <td class="num actual">${grandActual ? '$' + fmt(grandActual) : dash}</td>
-      <td class="num ${grandVar >= 0 ? 'under' : 'over'}">${grandBid ? money(grandVar) : dash}</td>
+      <td class="num ${grandVar >= 0 ? 'under' : 'over'}">${grandBid ? money(grandVar) : dash}</td>` : ''}
       <td class="num days">${daysWorked ? daysWorked + ' day' + (daysWorked !== 1 ? 's' : '') : dash}</td>
     </tr></tbody>
   </table>
-  <p class="note">Bid Unit Cost is the rate the sub code was bid at. Running Unit Cost is actual cost &divide; running quantity — what the work has cost per unit put down so far — printed beside it to be read against it: <span class="under">green</span> at or under the bid rate, <span class="over">red</span> above it, blank on a sub code with no quantity recorded against it. Neither is totalled per cost code, because a cost code mixes units.</p>
+  ${costs ? `<p class="note">Bid Unit Cost is the rate the sub code was bid at. Running Unit Cost is actual cost &divide; running quantity — what the work has cost per unit put down so far — printed beside it to be read against it: <span class="under">green</span> at or under the bid rate, <span class="over">red</span> above it, blank on a sub code with no quantity recorded against it. Neither is totalled per cost code, because a cost code mixes units.</p>` : ''}
   <p class="note">Days Worked counts the distinct dates booked to a sub code — a date counts once however many crew were on it, and the gaps between work days are not counted. The figures do not add down the column: a day two sub codes were both worked on is one day on the job, so each cost code and the project total count their own days rather than summing the rows above.</p>
 
-  <h3>Purchases — Purchase Orders &amp; Job-Row Material</h3>
+  <h3>${costs ? 'Purchases — Purchase Orders &amp; Job-Row Material' : 'Purchases — Purchase Orders'}</h3>
   <table>
     <thead><tr>
       <th>Source</th><th>Vendor</th><th>Cost / Sub Code</th><th>Description</th>
@@ -23179,7 +24275,7 @@ async function exportJobSummary(projId, opts = {}) {
       <td class="num">${purchTotal ? '$' + fmt(purchTotal) : dash}</td>
     </tr></tbody>
   </table>
-  <p class="note">Purchases include formal POs plus material entered directly on job rows. Rows tagged “Job row” were not entered through the Purchase Order tab.</p>
+  <p class="note">${costs ? 'Purchases include formal POs plus material entered directly on job rows. Rows tagged “Job row” were not entered through the Purchase Order tab.' : 'Purchases are the job\'s purchase orders.'}</p>
 
   <div class="sched-page">
     ${mastheadHTML}
@@ -23442,6 +24538,21 @@ function exportBidPDF(projId, selectedCostCodes = null, opts = {}) {
 
 function exportDailyCSV(projId) {
   const p = getProj(projId); if (!p) return;
+  // Below level 3 the CSV has the columns the table draws: no rate, price,
+  // cost or total.
+  if (!perm.canSeeJobCost) {
+    const out = [['Date','Field Type','Employee','Cost Code','Sub Code','Job Class',
+      'Labor Hours','Equipment','Equip Hours','Material','Supplier','PO #','Units Purchased','Quantity'].join(',')];
+    (p.dailyRows || []).forEach(row => {
+      out.push([row.date, row.field_type, row.employee, row.cost_code, row.sub_code, row.job_class,
+        row.labor_hours, row.equipment, row.equip_hours, row.material, row.supplier, row.po_num,
+        row.units_purchased, row.quantity
+      ].map(v => `"${String(v ?? '')}"`).join(','));
+    });
+    const fname = (p['project-name'] || 'project').replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    downloadCSV(out.join('\n'), `daily_${fname}.csv`);
+    return;
+  }
   const headers = ['Date','Field Type','Employee','Cost Code','Sub Code','Job Class',
     'Rate','Labor Hours','Labor Cost','Equipment','Equip Unit Cost','Equip Hours',
     'Equip Total Cost','Material','Supplier','PO #','Units Purchased','Unit Cost',
@@ -24562,9 +25673,9 @@ function _crEngineCfg() {
     user:          fctUser,
     perm: {
       role:             perm.role,
-      // This page's perm has no canSeeCosts — it has no sales role to keep
-      // costs from — so it reads as true, the same as for everyone here.
-      canSeeCosts:      perm.canSeeCosts !== false,
+      // What a job costs is level 3 and admin only (perm.canSeeJobCost):
+      // below that a report is the customer-safe one, internal columns off.
+      canSeeCosts:      !!perm.canSeeJobCost,
       // The same rule that takes the Financials item off level1/level2.
       canSeeFinancials: !perm.visibleTabs || perm.visibleTabs.has('financials'),
       canShare:         ['admin', 'level3'].includes(perm.role),
@@ -25731,6 +26842,7 @@ function _fsTitleHTML(p, viewLabel) {
 function openDailyView(projId) {
   const p = getProj(projId); if (!p) return;
   dailyViewProjId = projId;
+  _dailyCostFreeHead();
   document.getElementById('daily-fs-title').innerHTML = _fsTitleHTML(p, 'Daily Tracking');
   const addBtn = document.getElementById('daily-fs-add');
   addBtn.style.display = perm.canEdit ? '' : 'none';
@@ -25979,6 +27091,9 @@ function exportCrewSignInPDF(date) {
   // Collect all entries for the date across all projects
   let grandLaborHrs = 0, grandEquipHrs = 0, grandCost = 0;
   const sections = [];
+  // Below level 3 the sheet is names, codes, classes and hours: no labor or
+  // equipment dollars, no project or day cost.
+  const money = !!perm.canSeeJobCost;
 
   projectsList.forEach(p => {
     const rows = (p.dailyRows || []).filter(r => r.date === date);
@@ -25997,8 +27112,8 @@ function exportCrewSignInPDF(date) {
       projCost += c.total_cost;
       const td = v => `<td style="padding:0.25rem 0.4rem;border-bottom:1px solid #e5e7eb;font-size:10px">${v||'—'}</td>`;
       const tdr = v => `<td style="padding:0.25rem 0.4rem;border-bottom:1px solid #e5e7eb;font-size:10px;text-align:right">${v||'—'}</td>`;
-      if (!isEquip) return `<tr>${td(r.employee)}${td(r.cost_code+(r.sub_code?' / '+r.sub_code:''))}${td(r.field_type)}${td(r.job_class)}${tdr(r.labor_hours||'—')}${tdr(c.labor_cost>0?'$'+fmt(c.labor_cost):'—')}${tdr(c.total_cost>0?'$'+fmt(c.total_cost):'—')}</tr>`;
-      return `<tr>${td(r.equipment)}${td(r.cost_code+(r.sub_code?' / '+r.sub_code:''))}${td(r.field_type)}${td('')}${tdr(r.equip_hours||'—')}${tdr(c.equip_total>0?'$'+fmt(c.equip_total):'—')}${tdr(c.total_cost>0?'$'+fmt(c.total_cost):'—')}</tr>`;
+      if (!isEquip) return `<tr>${td(r.employee)}${td(r.cost_code+(r.sub_code?' / '+r.sub_code:''))}${td(r.field_type)}${td(r.job_class)}${tdr(r.labor_hours||'—')}${money ? `${tdr(c.labor_cost>0?'$'+fmt(c.labor_cost):'—')}${tdr(c.total_cost>0?'$'+fmt(c.total_cost):'—')}` : ''}</tr>`;
+      return `<tr>${td(r.equipment)}${td(r.cost_code+(r.sub_code?' / '+r.sub_code:''))}${td(r.field_type)}${td('')}${tdr(r.equip_hours||'—')}${money ? `${tdr(c.equip_total>0?'$'+fmt(c.equip_total):'—')}${tdr(c.total_cost>0?'$'+fmt(c.total_cost):'—')}` : ''}</tr>`;
     }).join('');
 
     grandLaborHrs += projLaborHrs;
@@ -26015,14 +27130,14 @@ function exportCrewSignInPDF(date) {
           <thead><tr>
             <th style="${thStyle}">Employee</th><th style="${thStyle}">Code / Sub</th>
             <th style="${thStyle}">Type</th><th style="${thStyle}">Class</th>
-            <th style="${thrStyle}">Hrs</th><th style="${thrStyle}">Labor $</th><th style="${thrStyle}">Total $</th>
+            <th style="${thrStyle}">Hrs</th>${money ? `<th style="${thrStyle}">Labor $</th><th style="${thrStyle}">Total $</th>` : ''}
           </tr></thead>
           <tbody>${tbl(laborRows, false)}</tbody>
           <tfoot><tr>
             <td colspan="4" style="padding:0.2rem 0.4rem;font-size:9px;color:#6b7280">Labor subtotal</td>
             <td style="padding:0.2rem 0.4rem;text-align:right;font-size:10px;font-weight:600">${fmt(projLaborHrs,1)}</td>
-            <td></td>
-            <td style="padding:0.2rem 0.4rem;text-align:right;font-size:10px;font-weight:600"></td>
+            ${money ? `<td></td>
+            <td style="padding:0.2rem 0.4rem;text-align:right;font-size:10px;font-weight:600"></td>` : ''}
           </tr></tfoot>
         </table>` : ''}
         ${equipRows.length ? `
@@ -26030,13 +27145,13 @@ function exportCrewSignInPDF(date) {
           <thead><tr>
             <th style="${thStyle}">Equipment</th><th style="${thStyle}">Code / Sub</th>
             <th style="${thStyle}">Type</th><th style="${thStyle}"></th>
-            <th style="${thrStyle}">Hrs</th><th style="${thrStyle}">Equip $</th><th style="${thrStyle}">Total $</th>
+            <th style="${thrStyle}">Hrs</th>${money ? `<th style="${thrStyle}">Equip $</th><th style="${thrStyle}">Total $</th>` : ''}
           </tr></thead>
           <tbody>${tbl(equipRows, true)}</tbody>
         </table>` : ''}
-        <div style="text-align:right;font-size:10px;font-weight:700;margin-top:0.3rem;color:#111">
+        ${money ? `<div style="text-align:right;font-size:10px;font-weight:700;margin-top:0.3rem;color:#111">
           Project Total: $${fmt(projCost)}
-        </div>
+        </div>` : ''}
       </div>`);
   });
 
@@ -26058,7 +27173,7 @@ function exportCrewSignInPDF(date) {
   <div class="totals">
     <div><div class="tot-lbl">Labor Hours</div><div class="tot-val">${fmt(grandLaborHrs,1)}</div></div>
     <div><div class="tot-lbl">Equipment Hours</div><div class="tot-val">${fmt(grandEquipHrs,1)}</div></div>
-    <div><div class="tot-lbl">Total Cost</div><div class="tot-val">$${fmt(grandCost)}</div></div>
+    ${money ? `<div><div class="tot-lbl">Total Cost</div><div class="tot-val">$${fmt(grandCost)}</div></div>` : ''}
     <div><div class="tot-lbl">Projects</div><div class="tot-val">${sections.length}</div></div>
   </div>
   ${sections.join('')}
@@ -26069,6 +27184,8 @@ function exportCrewSignInPDF(date) {
 }
 
 function openDailySummaryReport() {
+  // Labor, equipment and material dollars: level 3 and admin only.
+  if (!perm.canSeeJobCost) return;
   _dsrSelected = 'all';
   const today = _localDateStr();
 
@@ -26134,6 +27251,8 @@ function exportDailySummaryPDF(projVal, startDate, endDate, opts) {
   // emailDailySummaryReport().
   const _returnHtml = Boolean(opts && opts.returnHtml);
   if (!startDate || !endDate) return null;
+  // Labor, equipment and material dollars: level 3 and admin only.
+  if (!perm.canSeeJobCost) return null;
   const histAgg  = buildDailyAgg();
   const user     = JSON.parse(localStorage.getItem('fct_user') || '{}');
   const userName = user.name || user.username || '';
@@ -26426,6 +27545,7 @@ function exportDailySummaryPDF(projVal, startDate, endDate, opts) {
 }
 
 function emailDailySummaryReport(projVal, startDate, endDate) {
+  if (!perm.canSeeJobCost) return;   // labor and equipment dollars: level 3 and admin only
   if (typeof window.openReportEmailModal !== 'function') {
     alert('Email module is still loading — please try again in a moment.');
     return;
@@ -26913,6 +28033,10 @@ function renderProductionRateView(projId) {
 
   // ── Separator between header-row groups ─────────────────────────────────
   const SEP = 'border-left:2px solid rgba(255,255,255,0.12);';
+  // Below level 3 the four unit-cost columns, and the pace suggestion made of
+  // them, are not drawn (perm.canSeeJobCost): quantities, hours, days and MU
+  // stay. The sub code's PDF is read off this table, so it follows.
+  const showUC = !!perm.canSeeJobCost;
 
   let html = '';
   let ccIdx = 0;
@@ -27015,10 +28139,10 @@ function renderProductionRateView(projId) {
           <td style="${TD('qty')}">${day.qty > 0 ? fmt(day.qty) : '—'}</td>
           <td style="${TD('qty')}">${fmt(cumQty)}</td>
           <td style="${TD('qty')}${c_pct}">${pctComp !== null ? fmt(pctComp,1)+'%' : '—'}</td>
-          <td style="${TD('uc')}${SEP}${c_dailyUC}">${dailyUC > 0 ? '$'+fmt(dailyUC) : '—'}</td>
+          ${showUC ? `<td style="${TD('uc')}${SEP}${c_dailyUC}">${dailyUC > 0 ? '$'+fmt(dailyUC) : '—'}</td>
           <td style="${TD('uc')}${c_runUC}">${runUC > 0 ? '$'+fmt(runUC) : '—'}</td>
           <td style="${TD('uc')}${c_projUC}">${projUC > 0 ? '$'+fmt(projUC) : '—'}</td>
-          <td style="${TD_H('uc')}color:var(--muted);"${histTip('Unit Cost Past Avg')}>${histUC > 0 ? '$'+fmt(histUC) : '—'}</td>
+          <td style="${TD_H('uc')}color:var(--muted);"${histTip('Unit Cost Past Avg')}>${histUC > 0 ? '$'+fmt(histUC) : '—'}</td>` : ''}
           <td style="${TD('lbr')}${SEP}">${day.labor_hours > 0 ? fmt(day.labor_hours) : '—'}</td>
           <td style="${TD_H('lbr')}color:var(--muted);"${histTip('Labor Hrs/Day Past Avg')}>${histLbrPD > 0 ? fmt(histLbrPD) : '—'}</td>
           <td style="${TD('days')}${SEP}">${cumDays}</td>
@@ -27038,7 +28162,7 @@ function renderProductionRateView(projId) {
       const avgLbrPD     = cumDays > 0 ? cumLbr / cumDays : 0;
       const avgEqPD      = cumDays > 0 ? cumEq  / cumDays : 0;
       const suggestionsHtml = buildPaceSuggestions({
-        projUC: finalProjUC, histUC, runUC: finalRunUC,
+        projUC: showUC ? finalProjUC : null, histUC: showUC ? histUC : null, runUC: showUC ? finalRunUC : null,
         runMU: finalRunMU,   histMU, avgLbrPD, histLbrPD,
         avgEqPD, histEqPD,   pctComp: finalPctComp,
         bidQty, cumQty, cumDays,
@@ -27049,7 +28173,7 @@ function renderProductionRateView(projId) {
         <tr>
           <th style="${THL_BASE}${BG.date}" rowspan="2">Date</th>
           <th style="${THR_BASE}${BG.qty}" colspan="4">Quantity${unit ? ' ('+esc(unit)+')' : ''}</th>
-          <th style="${THR_BASE}${BG.uc}${SEP}" colspan="4">Unit Cost</th>
+          ${showUC ? `<th style="${THR_BASE}${BG.uc}${SEP}" colspan="4">Unit Cost</th>` : ''}
           <th style="${THR_BASE}${BG.lbr}${SEP}" colspan="2">Labor Hrs</th>
           <th style="${THR_BASE}${BG.days}${SEP}" colspan="2">Days</th>
           <th style="${THR_BASE}${BG.eq}${SEP}" colspan="2">Equip Hrs</th>
@@ -27060,10 +28184,10 @@ function renderProductionRateView(projId) {
           <th style="${TH('qty')}">Today</th>
           <th style="${TH('qty')}">Running</th>
           <th style="${TH('qty')}">% Complete</th>
-          <th style="${TH('uc')}${SEP}">Today</th>
+          ${showUC ? `<th style="${TH('uc')}${SEP}">Today</th>
           <th style="${TH('uc')}">Running</th>
           <th style="${TH('uc')}">Projected</th>
-          <th style="${TH_H('uc')}" title="Similar-size job avg (${_hBandStr}, n=${histCount})">Past Avg${histBand != null ? ' (\u00b1'+Math.round(histBand*100)+'%)' : ''}</th>
+          <th style="${TH_H('uc')}" title="Similar-size job avg (${_hBandStr}, n=${histCount})">Past Avg${histBand != null ? ' (\u00b1'+Math.round(histBand*100)+'%)' : ''}</th>` : ''}
           <th style="${TH('lbr')}${SEP}">Today</th>
           <th style="${TH_H('lbr')}" title="Similar-size job avg (${_hBandStr}, n=${histCount})">Past Avg/Day</th>
           <th style="${TH('days')}${SEP}">Worked</th>
@@ -27654,6 +28778,8 @@ const _bootReady = (async () => {
   try {
     const cached = JSON.parse(localStorage.getItem(PROJECTS_KEY));
     if (Array.isArray(cached) && cached.length) {
+      // Below level 3 without job money, whatever an older build kept (_projCopy).
+      if (perm.canSeeJobCost === false) cached.forEach((p, i) => { cached[i] = _projWithoutPrices(p); });
       projectsList = cached;
       projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
       // None of their rows is in hand yet, old or new (_drHistoryIn).
@@ -27779,7 +28905,15 @@ const _bootReady = (async () => {
     return AR.capture(() => emailDailyPMReport());
   }, { perJob: true });
 
+  // A schedule runs as the account that set it up. Below level 3 that
+  // account sees no job money, so a report made of it is refused rather
+  // than sent empty or with the figures in it.
+  const needsL3 = what => {
+    if (!perm.canSeeJobCost) throw new Error(what + ' needs level 3 or admin in Kiewit Mansio, and the account this schedule runs as is below that — edit or delete this schedule.');
+  };
+
   AR.register('mansio_daily_summary', async spec => {
+    needsL3('The Daily Summary');
     const projVal = spec.projectId ? String(projectsList.indexOf(jobFor(spec))) : 'all';
     const item = await AR.capture(() => emailDailySummaryReport(projVal, spec.start, spec.end));
     // The button's subject names the first day only; a week's summary says so.
@@ -27790,6 +28924,7 @@ const _bootReady = (async () => {
   });
 
   AR.register('mansio_bid_items', spec => {
+    needsL3('The Bid Items report');
     const p = jobFor(spec);
     showBidPDFOptions(p.id, 'email');   // opens with every cost code ticked
     return AR.capture(() => generateBidEmail());
@@ -27902,10 +29037,14 @@ const _bootReady = (async () => {
   const POLL_MS  = 60_000;
   const BOARD_MS = 30_000;
 
-  // Skip re-render while a user is typing/selecting
+  // Skip re-render while a user is typing/selecting. Not for a box of the
+  // Mathis panel (its question box, a card's typed name), which is not this
+  // page's: a change confirmed there is read at once while the user types on
+  // in the panel.
   function _isEditing() {
     const el = document.activeElement;
-    return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+    return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+      && !(el.closest && el.closest('#mathis-panel'));
   }
 
   async function _pollCostRows() {
@@ -28036,7 +29175,7 @@ const _bootReady = (async () => {
     // edit to one in Daily Tracking sends it whole, old figures and all.
     incoming.forEach(po => {
       const was = po && _poBefore.find(p => p && p.id === po.id);
-      if (po && (!was || JSON.stringify(was) !== JSON.stringify(po))) _poRowsFollowOrder(po);
+      if (po && (!was || JSON.stringify(was) !== JSON.stringify(po))) _poRowsFollowOrder(po, was);
     });
     if (activeTab === 'po') renderPOTab();
     _bidMatListChanged(_poBefore, incoming);   // an open bid's material tags
@@ -28062,6 +29201,7 @@ const _bootReady = (async () => {
   }
 
   async function _pollInventory() {
+    if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;   // not read below level 3 (loadInventoryEntries)
     const got = await apiGetChecked('fct_mansio_inventory');
     // A failed read is not an empty list — see _pollCostRows.
     if (!got.ok) return;
@@ -28109,15 +29249,18 @@ const _bootReady = (async () => {
   }
 
   async function _pollSoe() {
+    // The entries are not read below level 3 (loadScaleManualEntries).
     const [mRes, uRes] = await Promise.allSettled([
-      apiGet('fct_mansio_scale_manual'),
+      perm.canSeeJobCost === false ? Promise.resolve({ ok: false, value: null }) : apiGetChecked('fct_mansio_scale_manual'),
       apiGet('fct_mansio_soe_units'),
     ]);
-    const inManual = mRes.status === 'fulfilled' && Array.isArray(mRes.value) ? mRes.value : null;
+    const manualRead = mRes.status === 'fulfilled' && Boolean(mRes.value) && mRes.value.ok === true;
+    const inManual = manualRead && Array.isArray(mRes.value.value) ? mRes.value.value : null;
     const inUnits  = uRes.status === 'fulfilled' && uRes.value && typeof uRes.value === 'object' && !Array.isArray(uRes.value) ? uRes.value : null;
     if (_isEditing()) return; // don't overwrite pending edits on the Scale of Economy tab
     let changed = false;
     if (inManual && JSON.stringify(inManual) !== JSON.stringify(scaleManualEntries)) { scaleManualEntries = inManual; changed = true; }
+    if (manualRead) _scaleManualLoaded = true;   // a load that failed, finished (saveScaleManualEntries)
     if (inUnits  && JSON.stringify(inUnits)  !== JSON.stringify(soeUnitOverrides))   { soeUnitOverrides  = inUnits;  changed = true; }
     if (changed && activeTab === 'scale') renderScaleOfEconomy();
   }
@@ -28154,11 +29297,134 @@ const _bootReady = (async () => {
     }
   }
 
+  // The retired PO numbers (nextPONumber) read again, as the Purchase Orders
+  // page does: only those above the highest number on this page's list (the
+  // ones nextPONumber can reach), since the server's list can be a poll ahead.
+  // A failed read keeps the numbers read before.
+  let _poRetiredBusy = false;
+  async function _poRefreshRetired() {
+    if (_poRetiredBusy || !_poLoadOk || document.visibilityState === 'hidden' || _fctPollsSuspended()) return;
+    let highest = 0;
+    (Array.isArray(purchaseOrders) ? purchaseOrders : []).forEach(po => {
+      const m = String((po && po.po_number) || '').match(/^PO-(\d+)$/);
+      if (m && parseInt(m[1], 10) > highest) highest = parseInt(m[1], 10);
+    });
+    _poRetiredBusy = true;
+    try {
+      const r = await fetch(`${API_BASE}/purchase-orders?division=${DIVISION}&retired=1&above=${highest}`, {
+        headers: { 'Authorization': `Bearer ${fctToken}` }
+      });
+      if (r.ok) _poTakeRetired(await r.json());
+    } catch (_) {
+      /* the numbers read before stand */
+    } finally {
+      _poRetiredBusy = false;
+    }
+  }
+
+  // A change confirmed from a Mathis card, in this tab or another of this
+  // browser: mathis.js posts { kind, division, ids } on the 'fct-records'
+  // channel. An order of this division ('po') is read now, with the retired
+  // numbers, rather than at the next tick; so is the Procurement sheet, which
+  // shows the orders its rows are on. A Procurement row ('procurement') reads
+  // the sheet again if it is showing. A supplier contact ('supplier-contact')
+  // reads the contacts again for the pickers, and for the Suppliers tab if it
+  // is showing. Each through the read the page already polls with, so its own
+  // guards hold: nothing is taken over edits not saved yet. Nothing is read
+  // under the cursor either: while a box of the page has the focus it waits
+  // for the focus to leave (a box of the Mathis panel is not the page's: the
+  // change is read at once while the user types on there), and while the
+  // tab is hidden for it to be shown. Another division's message, or a kind
+  // this page does not show, is ignored.
+  //
+  // A deadline ('deadline') reads the Home tab's deadlines again if Home is
+  // showing (it reads them each time it opens), and the Schedule's (a job
+  // with no end date takes its deadline from them) if the Schedule is
+  // showing, else when it is next opened. The company's hours a work
+  // day ('equipment-hours', division 'company') drops the equipment figures
+  // read so far, and the Equipment Utilization panel reads them again when it
+  // is showing, else when it is next opened (equipment-cost.js invalidate).
+  //
+  // A saved custom report ('custom-report'), a saved report contact
+  // ('report-contact') and the company's report branding ('branding',
+  // division 'company') are Custom Reporting's: it reads them again if its
+  // tab is on the page and no report or contact is open for editing there
+  // (custom-reports.js recordsChanged), else when it is next opened.
+  //
+  // What this page reads again on such a message: a panel on it is offered
+  // changes of these kinds only. Procurement and supplier contacts are on the
+  // Turf page alone.
+  const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding']);
+  // The company's records, whichever division's page shows them.
+  const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
+  window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
+  const _recordsOwed = new Set();
+  function _fctRecordsRead(kind) {
+    if (kind === 'po') {
+      // The orders first: the retired numbers are then asked for above the
+      // list as it now stands.
+      Promise.resolve(_pollPurchaseOrders()).catch(() => {}).then(() => _poRefreshRetired());
+      if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'procurement') {
+      if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'supplier-contact') {
+      if (typeof _supContactsChanged === 'function') _supContactsChanged();
+    } else if (kind === 'deadline') {
+      if (typeof activeTab !== 'undefined' && activeTab === 'home' && typeof loadDeadlines === 'function') loadDeadlines();
+      // A job with no end date takes its Schedule deadline from these: the
+      // Schedule reads them again, as its Refresh does, if it is showing,
+      // else the next time it is opened.
+      if (typeof _schedDeadlinesLoaded !== 'undefined') {
+        _schedDeadlinesLoaded = false;
+        if (typeof activeTab !== 'undefined' && activeTab === 'schedule' && typeof renderScheduleTab === 'function') {
+          Promise.resolve(loadScheduleDeadlines()).then(renderScheduleTab).catch(() => {});
+        }
+      }
+    } else if (kind === 'equipment-hours') {
+      if (window.EquipCost && typeof window.EquipCost.invalidate === 'function') window.EquipCost.invalidate();
+    } else if (kind === 'custom-report' || kind === 'report-contact' || kind === 'branding') {
+      if (window.FCTCustomReports && typeof window.FCTCustomReports.recordsChanged === 'function') window.FCTCustomReports.recordsChanged(kind);
+    }
+  }
+  function _fctRecordsGo() {
+    if (!_recordsOwed.size) return;
+    if (document.visibilityState === 'hidden') {
+      document.addEventListener('visibilitychange', _fctRecordsGo, { once: true });
+      return;
+    }
+    if (_isEditing()) {
+      document.addEventListener('focusout', () => setTimeout(_fctRecordsGo, 0), { once: true });
+      return;
+    }
+    const kinds = [..._recordsOwed];
+    _recordsOwed.clear();
+    if (_AUTO_REPORT || _fctPollsSuspended()) return;
+    kinds.forEach(_fctRecordsRead);
+  }
+  function _fctRecordsChanged(d) {
+    if (!d || typeof d !== 'object') return;
+    const kind = String(d.kind || '');
+    if (!_RECORDS_KINDS.includes(kind)) return;
+    // The hours a work day and the branding are the company's: every page
+    // that shows them reads them.
+    if (d.division !== (_RECORDS_COMPANY.includes(kind) ? 'company' : DIVISION)) return;
+    const waiting = _recordsOwed.size > 0;
+    _recordsOwed.add(kind);
+    if (!waiting) _fctRecordsGo();
+  }
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      new BroadcastChannel('fct-records').addEventListener('message', ev => _fctRecordsChanged(ev && ev.data));
+    }
+  } catch (_) { /* no channel in this browser: the polls still come */ }
+
   // Not on the report robot's page: a run can outlast a poll, and a poll
   // there would load the CRM it skips, reload every job when anyone saves
   // one, and draw the home tab — the memory the lean boot exists to save.
   if (!_AUTO_REPORT) {
     setInterval(_pollAll,      POLL_MS);
+    setInterval(_poRefreshRetired, POLL_MS * 5);
     setInterval(_pollHomeFeeds, BOARD_MS);
   }
 
@@ -28982,9 +30248,10 @@ function renderScheduleProjectDetail(proj) {
         ${targetDateFmt ? `<div style="font-size:0.68rem;color:var(--blue);margin-top:0.1rem${schedDates.autoTarget ? ';opacity:0.6;font-style:italic' : ''}" title="${schedDates.autoTarget ? 'No target date entered — this is the latest day the crew booked work to this sub code. Days left, required pace and projected finish are still measured against the project deadline, never against this date.' : 'Target date entered on the bid line — days left and projected finish are measured against it.'}">◼ ${schedDates.autoTarget ? 'Last worked' : 'Target'}: ${targetDateFmt}</div>` : ''}
         <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">${esc(employees)}</div>
         ${equipment !== '—' ? `<div style="font-size:0.7rem;color:var(--muted)">${esc(equipment)}</div>` : ''}
-        <button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
+        ${perm.canEdit ? `<button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
           style="margin-top:0.3rem;font-size:0.62rem;padding:0.1rem 0.35rem;border-radius:3px;cursor:pointer;border:1px solid ${forcedComplete?'var(--green)':'var(--border)'};background:${forcedComplete?'rgba(34,197,94,0.12)':'var(--surface2)'};color:${forcedComplete?'var(--green)':'var(--muted)'}"
-          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>
+          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>`
+          : forcedComplete ? `<div class="sched-marked-done" style="margin-top:0.3rem;font-size:0.62rem;color:var(--green)">✓ Marked Complete</div>` : ''}
       </td>
       <td class="num">${bidQty > 0
         ? fmt(bidQty, 1) + (uLabel ? `<span style="font-size:0.65rem;color:var(--muted)">${uLabel}</span>` : '')
@@ -29024,7 +30291,8 @@ function renderScheduleProjectDetail(proj) {
         : (() => {
             const hrs = Math.round(hoursLeft);
             const hrsColor = hrs <= 8 ? 'var(--green)' : hrs <= 40 ? 'var(--yellow)' : 'var(--text)';
-            const costNote = costToComplete !== null ? `<br><span style="font-size:0.62rem;color:var(--yellow)">$${fmt(costToComplete)} est. cost</span>` : '';
+            // What finishing the line will cost: level 3 and admin only.
+            const costNote = perm.canSeeJobCost && costToComplete !== null ? `<br><span style="font-size:0.62rem;color:var(--yellow)">$${fmt(costToComplete)} est. cost</span>` : '';
             return `<span style="font-weight:700;font-size:0.9rem;color:${hrsColor}">${hrs}</span><span style="font-size:0.72rem;color:var(--muted)"> hr${hrs !== 1 ? 's' : ''}</span>${costNote}`;
           })()
       }</td>
@@ -29280,7 +30548,7 @@ async function renderScheduleTab() {
       // so the chart is offered for a job that has never been dated by hand.
       const hasGanttData = hasBidItems && (proj.bidItems || []).some(bi => _schedBidDates(bi, proj.id).start);
       if (aiBtn)    aiBtn.style.display    = hasBidItems  ? '' : 'none';
-      if (ppBtn)    ppBtn.style.display    = hasBidItems  ? '' : 'none';
+      if (ppBtn)    ppBtn.style.display    = hasBidItems && perm.canEdit ? '' : 'none';
       if (pmBtn)    pmBtn.style.display    = hasBidItems  ? '' : 'none';
       if (pdfBtn)   pdfBtn.style.display   = hasBidItems  ? '' : 'none';
       if (ganttBtn) ganttBtn.style.display = hasGanttData ? '' : 'none';
@@ -30884,6 +32152,8 @@ function _ppAutoFill(proj, biKey) {
 
 /** Persist the current PP schedule into the project blob and save to DB. */
 function _ppSave() {
+  // Level 2 and up: below that the Schedule is view only.
+  if (!perm.canEdit) return;
   const proj = getProj(_pp.projId);
   if (!proj) return;
   proj.ppSchedule = JSON.parse(JSON.stringify(_pp.schedule));

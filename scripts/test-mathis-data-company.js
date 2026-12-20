@@ -16,6 +16,7 @@
 
 const engine = require('../api/lib/mathis-data/engine');
 const mod = require('../api/lib/mathis-data/company');
+const ctx = require('../api/lib/mathis-context');
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -602,10 +603,12 @@ console.log('\nEmployee directory');
   const exP = rp.digest && rp.digest.excludedDivisions.find(e => e.division === 'Paving');
   assert('  and Paving, whose Analytics shows equipment at level 1, held at the sales level, needs level 1 or above',
     exP && /level 1 or above/.test(exP.reason) && /this login holds the sales level/.test(exP.reason), JSON.stringify(rp.digest ? rp.digest.excludedDivisions : rp));
+  // Level 1 has the Schedule tab since the job pages changed, and it shows
+  // deadlines, so a division held at level 1 is no longer left out of them.
   const d = await run(who({ turf: 'level1', paving: 'level2' }), { dataset: 'deadlines' });
-  const exD = d.digest && d.digest.excludedDivisions.find(e => e.division === 'Turf Management');
-  assert('deadlines: a division held at level 1 is named, with the level held',
-    exD && /this login holds level 1/.test(exD.reason), JSON.stringify(d.digest ? d.digest.excludedDivisions : d));
+  assert('deadlines: a division held at level 1 is read like the others (its Schedule tab shows them), none left out',
+    d.digest && d.digest.excludedDivisions.length === 0 && d.digest.divisions.includes('Turf Management') && d.digest.divisions.includes('Paving'),
+    JSON.stringify(d.digest ? { divisions: d.digest.divisions, excluded: d.digest.excludedDivisions } : d));
   const b = await run(who({ turf: 'level2', paving: 'level2' }), { dataset: 'company_board' });
   const exB = b.digest && b.digest.excludedDivisions.find(e => e.division === 'Turf Management');
   assert('company_board: Turf at level 2 is named as needing level 3 or admin',
@@ -684,8 +687,29 @@ console.log('\nSuppliers and contacts');
 // ── Deadlines and the board ───────────────────────────────────────────────
 console.log('\nDeadlines and the company board');
 {
+  // REGRESSION (job pages, 2026-12-18). The schedule is open to level 1, and
+  // the pages now give level 1 a Schedule tab to look at, deadlines and all.
+  // Mathis refused level 1 deadlines and told it the tab was not shown.
   const r = await run(who({ turf: 'level1' }), { dataset: 'deadlines' });
-  assert('turf level 1 is refused deadlines (no Home or Schedule tab at level 1)', !!r.error, JSON.stringify(r.digest && r.digest.rows));
+  assert('turf level 1 reads turf\'s deadlines (its Schedule tab shows them)',
+    !!r.digest && col(r, 'division').every(d => d === 'turf') && rowsOf(r).length === 2, r.error || JSON.stringify(rowsOf(r)));
+  const k = await run(who({ kiewit: 'sales' }), { dataset: 'deadlines' });
+  assert('  and a Kiewit sales grant, which the Kiewit page reads as level 1, is not refused either', !!k.digest && !k.error, k.error);
+  const ds = registry.get('deadlines');
+  assert('  so no job division tells any level it lacks the Home or Schedule tab',
+    ['turf', 'paving', 'kiewit', 'mansio'].every(x => ds.needWords(x, who({ [x]: 'level1' })) === null),
+    JSON.stringify(['turf', 'paving', 'kiewit', 'mansio'].map(x => ds.needWords(x, who({ [x]: 'level1' })))));
+  const tabs = ctx.JOB_PAGE_TABS.paving;
+  const was = { level1: tabs.level1, sales: tabs.sales };
+  let one, both;
+  try {
+    tabs.level1 = was.level1.filter(t => t !== 'schedule');
+    one = ds.needWords('paving', who({ paving: 'level1' }));
+    tabs.sales = was.sales.filter(t => t !== 'schedule');
+    both = ds.needWords('paving', who({ paving: 'level1' }));
+  } finally { Object.assign(tabs, was); }
+  assert('  and its words come from the pages\' tab sets: a level shut out is the level named',
+    /^any level but level 1 \(/.test(one || '') && /^level 2 or above \(.*level 1 or the sales level/.test(both || ''), JSON.stringify({ one, both }));
 }
 {
   const r = await run(who({ turf: 'level2' }), { dataset: 'deadlines' });
@@ -783,8 +807,10 @@ const idOf = name => (DOCS.find(d => d.filename === name) || {}).doc_id;
   const d = r.digest || {};
   assert('REGRESSION: a plain list of files carries a link per row, on the file-name column',
     Array.isArray(d.links) && d.links.length === (d.rows || []).length && d.linkColumn === 'filename', r.error || JSON.stringify({ links: d.links, linkColumn: d.linkColumn }));
-  assert('  each link is the vault document\'s own division and id',
-    JSON.stringify(d.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: idOf('contract.pdf') }]), JSON.stringify(d.links));
+  // Preview (m16): the link also carries the file's size in bytes, for the
+  // widget's "small enough to show under the answer" only.
+  assert('  each link is the vault document\'s own division and id, and its size in bytes',
+    JSON.stringify(d.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: idOf('contract.pdf'), sizeBytes: 2097152 }]), JSON.stringify(d.links));
   assert('  the rows are just the contract file asked for, in the columns asked for',
     JSON.stringify(d.rows) === JSON.stringify([{ filename: 'contract.pdf', folders: 'Contract' }]), JSON.stringify(d.rows));
   assert('  the id is never a column or a row value',
@@ -840,6 +866,23 @@ const idOf = name => (DOCS.find(d => d.filename === name) || {}).doc_id;
   assert('a link to another division, an odd id or an unknown kind is dropped, the row kept',
     out.digest && JSON.stringify(out.digest.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: 'ok-1' }, null, null, null, null])
       && out.digest.rows.length === 5, JSON.stringify(out.digest && out.digest.links));
+  // A size rides on a link only as a positive whole number of bytes (m16).
+  const sized = Object.assign({}, bad, { key: 'sized', async load() {
+    return [
+      { division: 'turf', filename: 'a.pdf', link: { kind: 'vault', division: 'turf', id: 's-1', sizeBytes: 4096 } },
+      { division: 'turf', filename: 'b.pdf', link: { kind: 'vault', division: 'turf', id: 's-2', sizeBytes: -5 } },
+      { division: 'turf', filename: 'c.pdf', link: { kind: 'vault', division: 'turf', id: 's-3', sizeBytes: '12<b>' } },
+      { division: 'turf', filename: 'd.pdf', link: { kind: 'vault', division: 'turf', id: 's-4', sizeBytes: 1.5 } },
+      { division: 'turf', filename: 'e.pdf', link: { kind: 'vault', division: 'turf', id: 's-5', sizeBytes: 1, poId: 'x', extra: 'no' } },
+    ];
+  } });
+  const reg2 = new Map([['sized', engine.checkDataset(sized)]]);
+  const out2 = await engine.runQuery({ sql: makeSql(), companyCode: CO, authz: who({ turf: 'level1' }) }, reg2, { dataset: 'sized', columns: ['filename'], sort: { by: 'filename', dir: 'asc' } });
+  assert('  a link carries sizeBytes only as a positive whole number, and nothing else a dataset adds',
+    out2.digest && JSON.stringify(out2.digest.links) === JSON.stringify([
+      { kind: 'vault', division: 'turf', id: 's-1', sizeBytes: 4096 }, { kind: 'vault', division: 'turf', id: 's-2' },
+      { kind: 'vault', division: 'turf', id: 's-3' }, { kind: 'vault', division: 'turf', id: 's-4' },
+      { kind: 'vault', division: 'turf', id: 's-5', sizeBytes: 1 }]), JSON.stringify(out2.digest && out2.digest.links));
   let threw = null;
   try { engine.checkDataset(Object.assign({}, bad, { link: { column: 'nope', of: () => null } })); } catch (e) { threw = e.message; }
   assert('  and registration refuses a link on a column that is not a text field', /link must be/.test(threw || ''), threw);

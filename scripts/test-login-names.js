@@ -491,8 +491,12 @@ const LOGINS = ['toddaaron', 'strickallen', 'forcebryan', 'mcmillancolton', 'hop
     assert('  reads people, not login rows', /fetch\('\/api\/employees\?view=people'/.test(DIVS));
     assert('  Manage Users → Roles still reads the rows as stored', /fetch\('\/api\/employees',\s+\{ headers/.test(DIVS));
     const save = requireFn(DIVS, 'dirSave', 'divisions.html');
+    // The fields typed into go, to the person and to each login alike (a
+    // cleared number is typed into); the ones left as filled go to neither.
     assert('  a saved card goes onto the person’s logins too, so a cleared number stays cleared',
-      /for \(const login of \(card && card\.logins\) \|\| \[\]\)/.test(save) && /JSON\.stringify\(\{ phone, email, supervisor_name: sup \}\)/.test(save));
+      /for \(const login of \(card && card\.logins\) \|\| \[\]\)/.test(save) && (save.match(/body:\s+JSON\.stringify\(change\)/g) || []).length === 2
+      && /\['phone', 'dir-edit-phone'\], \['email', 'dir-edit-email'\], \['supervisor_name', 'dir-edit-sup'\]/.test(save)
+      && /input\.value !== input\.defaultValue/.test(save));
     assert('  and only the card: no role flag is sent to a login', !/is_supervisor|is_driver/.test(save));
     assert('  a login name still finds its person in the search', /\.\.\.\(e\.logins \|\| \[\]\)/.test(DIVS));
   }

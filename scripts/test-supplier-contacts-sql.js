@@ -174,6 +174,7 @@ function sectionStatements() {
   const L1    = await mk('s_l1', { turf: 'level1', paving: 'level2' });
   const SALES = await mk('s_sales', { turf: 'sales' });
   const PAVE  = await mk('s_paving', { paving: 'level3' });
+  const KIEW2 = await mk('s_kiewit2', { kiewit: 'level2' });
   const DUSTY = await mk('s_dust', { dust: 'admin' });
   const PLAT  = await mk('s_platform', {}, { platform: true });
   const RIVAL = await mk('s_rival', { turf: 'admin' }, { co: CO2 });
@@ -188,7 +189,8 @@ function sectionStatements() {
       assert(`${who} may edit (canEdit true)`, r.statusCode === 200 && r.body.canEdit === true, show(r));
     }
     r = await list(L2, 'paving');
-    assert('…levels are per division (level1 in paving: canEdit false)', r.statusCode === 200 && r.body.canEdit === false, show(r));
+    assert('…levels are per division (level1 in paving is refused paving\'s: 403 no_access)', r.statusCode === 403 && r.body.error === 'no_access'
+      && !r.body.contacts, show(r));
     r = await list(SALES);
     assert('a sales login is refused (403 no_access)', r.statusCode === 403 && r.body.error === 'no_access', show(r));
     r = await save(SALES, { supplier_name: 'Acme', name: 'X' });
@@ -214,8 +216,32 @@ function sectionStatements() {
       r = await p();
       assert(`a level1 user cannot ${what} (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
     }
-    r = await save(L1, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving');
-    assert('…while the same person, level2 in paving, may save a paving contact (201)', r.statusCode === 201, show(r));
+    // Outside Turf no page reads or writes a contact (procurement.js is
+    // Turf's alone), so only a level3 or admin there reads or writes one; a
+    // level1 or level2 is refused outright (owner: outside Turf they lose
+    // supplier contacts).
+    for (const [what, p] of [
+      ['save a paving contact', () => save(L1, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving')],
+      ['change one', () => call('PATCH', { division: 'paving', id: 'sc-x' }, { name: 'Y' }, L1)],
+      ['delete one', () => call('DELETE', { division: 'paving', id: 'sc-x' }, null, L1)],
+      ['move them on a rename', () => call('POST', { division: 'paving', action: 'rename' }, { from: 'Acme', to: 'Acme 2' }, L1)],
+    ]) {
+      r = await p();
+      assert(`…the same person, level2 in paving, cannot ${what} (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
+    }
+    r = await save(PAVE, { supplier_name: 'Paving Supply', name: 'Pat', email: 'pat@paving.example', phone: '555-0142' }, 'paving');
+    assert('…while a level3 in paving may save a paving contact (201)', r.statusCode === 201, show(r));
+    r = await list(PAVE, 'paving');
+    assert('…and reads paving\'s, told it can edit', r.statusCode === 200 && r.body.canEdit === true && r.body.contacts.length === 1, show(r));
+    for (const [who, u] of [['a level2 in paving', L1], ['a level1 in paving', L2], ['a level2 in kiewit', KIEW2]]) {
+      r = await list(u, who.endsWith('kiewit') ? 'kiewit' : 'paving');
+      assert(`${who} is refused that division's contacts (403 no_access), with none of them in the answer`,
+        r.statusCode === 403 && r.body.error === 'no_access' && !r.body.contacts && !/Pat|555-0142|paving\.example/.test(JSON.stringify(r.body)), show(r));
+    }
+    r = await list(PLAT, 'paving');
+    assert('…a platform admin reads them', r.statusCode === 200 && r.body.contacts.length === 1, show(r));
+    r = await list(L2);
+    assert('…and in Turf a level2 still reads Turf\'s, told it can edit', r.statusCode === 200 && r.body.canEdit === true, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────

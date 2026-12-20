@@ -2147,6 +2147,220 @@ CREATE TABLE IF NOT EXISTS mathis_messages (
 CREATE INDEX IF NOT EXISTS idx_mathis_messages_thread
     ON mathis_messages (thread_id, id);
 
+-- MATHIS FILES WHAT IT IS GIVEN (PR 1F): the library documents a chat
+-- question carried (a JSON array of ids), so a later turn can file "the
+-- receipt I sent earlier". NULL on every message written before this column
+-- and on every answer.
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS attachment_ids JSONB;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS THREAD MARKS — one person's pins on conversations
+--
+-- One row per (person, conversation) that person has marked. pinned_at is
+-- set by a pin (POST /api/ai/mathis-module, at most 20 per person) and
+-- cleared by an unpin. A mark changes nothing for anybody else, and no read
+-- deletes one: a pin on a conversation its person cannot open right now is
+-- kept but neither listed nor counted. A mark goes with its conversation or
+-- its person (ON DELETE CASCADE), never otherwise.
+--
+-- hidden_at and seen_through_id are for conversations shared with the person
+-- (a later change): nothing writes them yet.
+--
+-- idx_mathis_thread_marks_thread backs the cascade from mathis_threads, so
+-- forgetting a conversation does not scan this table. The partial index is
+-- the drawer's read and the pin limit's count.
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS mathis_thread_marks (
+    user_id          INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    thread_id        BIGINT        NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    company_code     TEXT          NOT NULL,
+    pinned_at        TIMESTAMPTZ,
+    hidden_at        TIMESTAMPTZ,
+    seen_through_id  BIGINT,
+    PRIMARY KEY (user_id, thread_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_marks_thread
+    ON mathis_thread_marks (thread_id);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_marks_pins
+    ON mathis_thread_marks (company_code, user_id) WHERE pinned_at IS NOT NULL;
+
+-- ─────────────────────────────────────────────────
+-- RECORD TOMBSTONES — deleted stays deleted, moved stays moved
+--
+-- One row per record a delete (or a division move) took away, keyed by
+-- (company, kind, scope, record id). Kinds written today:
+--   po         a purchase order, scope = the division whose list it left.
+--              A half-landed move leaves the same order id in two division
+--              lists on purpose, so deleting the leftover in one division
+--              never touches the live copy in the other.
+--   po_line    a delivery on an order, scope '' and record id
+--              '<orderId>:<lineId>' (the same delivery in either copy).
+--              Never written for a Daily Tracking line (id 'dr-<row>'), which
+--              is re-derived from its row.
+--   daily_row  a job cost row (daily_tracking.row_id), scope = its division.
+--
+-- reason is 'deleted' or 'moved' (moved_to then names the division the order
+-- went to). snapshot is the record as removed, which is what a restore puts
+-- back. via says which path removed it (po-delete, job-page-put, po-save,
+-- po-move, po-cascade, daily-delete, mathis ...). kind, reason and via are
+-- checked in code, not here, so the lists can grow.
+--
+-- The tombstone is written in the SAME statement as the removal (a
+-- data-modifying CTE beside the list's compare-and-set, or on the row
+-- DELETE ... RETURNING), so there is never a state with one and not the
+-- other. Every write that could bring the record back reads it inside its
+-- own compare-and-set attempt (api/lib/po-sync.js, api/purchase-orders.js,
+-- api/daily-rows.js). A restore lifts it in the statement that writes the
+-- record back.
+--
+-- idx_record_tombstones_num backs the retired PO numbers a division answers
+-- with (GET /api/purchase-orders).
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS record_tombstones (
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    kind          TEXT         NOT NULL,
+    scope         TEXT         NOT NULL DEFAULT '',
+    record_id     TEXT         NOT NULL,
+    division      TEXT,
+    parent_id     TEXT,
+    reason        TEXT         NOT NULL DEFAULT 'deleted',
+    moved_to      TEXT,
+    po_number     TEXT,
+    snapshot      JSONB,
+    deleted_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    deleted_by    TEXT,
+    via           TEXT,
+    PRIMARY KEY (company_code, kind, scope, record_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_record_tombstones_num
+    ON record_tombstones (company_code, kind, division, po_number);
+
+-- ─────────────────────────────────────────────────
+-- RECORD TOMBSTONE REJECTS — what open tabs sent after a delete or a move
+--
+-- Append-only. A save from a tab opened before a delete or a move is answered
+-- "deleted" or "moved" and its record is not stored again. What it carried is
+-- kept here instead (capped at 64 KB), with who sent it and when, so the
+-- restore card and the division's change log can show it. answer is 'deleted'
+-- or 'moved'. The same payload from the same person for the same record is
+-- stored once (a tab re-sends its list on every save). No foreign key to
+-- users, so a deleted login keeps its history.
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS record_tombstone_rejects (
+    id            BIGSERIAL    PRIMARY KEY,
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    kind          TEXT         NOT NULL,
+    scope         TEXT         NOT NULL DEFAULT '',
+    record_id     TEXT         NOT NULL,
+    division      TEXT,
+    answer        TEXT         NOT NULL,
+    user_id       INTEGER,
+    username      TEXT,
+    via           TEXT,
+    payload       JSONB,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_rec
+    ON record_tombstone_rejects (company_code, kind, scope, record_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_div
+    ON record_tombstone_rejects (company_code, division, created_at DESC);
+
+-- ============================================================
+-- MATHIS ACTIONS (Mathis action framework, PR 1b)
+-- ============================================================
+-- A change Mathis proposes in the chat is a row here. Nothing is saved to
+-- the record until the user confirms the card. The card the user sees comes
+-- from mathis_actions.card, built on the server from a fresh read at the
+-- confirming login's level, never from message text. A confirm checks the
+-- company, the user and the action's own thread in the same UPDATE.
+-- turn_id makes a re-sent chat turn (the widget's JSON retry) reuse the
+-- proposal it already made. Status and kind are checked in code, so the
+-- lists can grow without a schema change. No FK to users or threads: the
+-- log outlives a deleted thread.
+CREATE TABLE IF NOT EXISTS mathis_actions (
+    id            TEXT         PRIMARY KEY,
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    user_id       INTEGER      NOT NULL,
+    username      TEXT         NOT NULL,
+    thread_id     BIGINT,
+    turn_id       TEXT,
+    source_text   TEXT         NOT NULL,
+    kind          TEXT         NOT NULL,
+    verb          TEXT         NOT NULL,
+    division      TEXT         NOT NULL,
+    status        TEXT         NOT NULL DEFAULT 'proposed',
+    card          JSONB        NOT NULL,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    expires_at    TIMESTAMPTZ  NOT NULL,
+    confirmed_by  INTEGER,
+    confirmed_at  TIMESTAMPTZ,
+    finished_at   TIMESTAMPTZ,
+    attempts      INTEGER      NOT NULL DEFAULT 0,
+    result        JSONB,
+    undo_of       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_actions_owner
+    ON mathis_actions (company_code, user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_actions_thread
+    ON mathis_actions (thread_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_actions_div
+    ON mathis_actions (company_code, division, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mathis_actions_turn
+    ON mathis_actions (company_code, user_id, turn_id) WHERE turn_id IS NOT NULL;
+
+-- One row per record a card changes (PR 1 cards change one record each).
+-- base_print is the fingerprint of the shown fields when the card was built,
+-- after_print the fingerprint right after the confirm (undo needs it).
+CREATE TABLE IF NOT EXISTS mathis_action_items (
+    action_id     TEXT         NOT NULL,
+    seq           INTEGER      NOT NULL,
+    kind          TEXT         NOT NULL,
+    division      TEXT         NOT NULL,
+    record_id     TEXT         NOT NULL,
+    base_print    TEXT,
+    request       JSONB        NOT NULL,
+    before        JSONB,
+    after         JSONB,
+    after_print   TEXT,
+    status        TEXT         NOT NULL DEFAULT 'proposed',
+    result        JSONB,
+    PRIMARY KEY (action_id, seq)
+);
+
+-- Append-only audit of every proposal, confirm, refusal and result. Rate
+-- limits count rows here. Division admins read their division's rows.
+CREATE TABLE IF NOT EXISTS mathis_action_log (
+    id            BIGSERIAL    PRIMARY KEY,
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    action_id     TEXT         NOT NULL,
+    seq           INTEGER,
+    event         TEXT         NOT NULL,
+    user_id       INTEGER,
+    username      TEXT,
+    division      TEXT,
+    detail        JSONB,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_action_log_user
+    ON mathis_action_log (company_code, user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_action_log_action
+    ON mathis_action_log (action_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_action_log_div
+    ON mathis_action_log (company_code, division, created_at DESC);
+
 -- Spend cap. One row per user per day, incremented atomically BEFORE the model
 -- is called. A read-then-write counter is a race every concurrent serverless
 -- instance wins at once, which is exactly the case a cap exists for.
@@ -3373,6 +3587,23 @@ CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_list
 CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_owner
   ON mathis_library_docs (company_code, owner_id, status);
 
+-- Why a document did not read, as a word the page can act on (busy,
+-- timeout, too_big_to_read, no_text_found, unreadable, damaged, wrong_type).
+-- NULL for documents settled before the word was kept.
+ALTER TABLE mathis_library_docs ADD COLUMN IF NOT EXISTS error_code TEXT;
+
+-- A start's own random reference, so a start sent again after its answer
+-- was lost gets the same upload back instead of a second one.
+ALTER TABLE mathis_library_docs ADD COLUMN IF NOT EXISTS upload_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_docs_ref
+  ON mathis_library_docs (company_code, owner_id, upload_ref)
+  WHERE upload_ref IS NOT NULL;
+
+-- Whether a file is already in the library (folder upload's have action),
+-- by its fingerprint.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_sha
+  ON mathis_library_docs (company_code, sha256);
+
 -- The original file, in parts of 2 MB each (the last one shorter). Written
 -- with decode(..., 'base64') and read with encode(bytes, 'base64') a part at
 -- a time, so no request or answer passes the platform's 4.5 MB body limit.
@@ -3603,6 +3834,15 @@ CREATE TABLE IF NOT EXISTS mathis_plan_reader (
   updated_by      INTEGER
 );
 
+-- MATHIS FILES WHAT IT IS GIVEN (PR 1F): made_from_tier. For a file Mathis
+-- made, the tier of the figures it was made from ('sales', 'basic' or 'full',
+-- checked in code). NULL means a person uploaded it. Mathis files a library
+-- document into Documents or onto a purchase order only when this is NULL or
+-- 'sales', because every login that holds the division reads those places,
+-- sales included. Kept before the folders section, which stays last.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS made_from_tier TEXT;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
@@ -3659,3 +3899,12 @@ ALTER TABLE mathis_library_docs
 -- One folder's documents (the empty check before a delete).
 CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_folder
   ON mathis_library_docs (company_code, folder_id);
+
+-- A folder upload's own random reference for each folder it makes, so a
+-- create sent again after its answer was lost (by the page, or by the
+-- browser itself on a dropped connection) gets the same folder back
+-- instead of a second one of the same name. NULL for every other folder.
+ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref
+  ON mathis_library_folders (company_code, owner_id, create_ref)
+  WHERE create_ref IS NOT NULL;

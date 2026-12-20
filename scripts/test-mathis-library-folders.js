@@ -380,9 +380,11 @@ async function dbSection() {
         .split('\n').filter(l => !l.trim().startsWith('--')).join('\n')
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
-      const mine = all.filter(s => /mathis_library_folders|mathis_library_docs[^;]*folder_id/.test(s));
-      assert('the folders section: 4 statements at the very end of neon-schema.sql (the table, its index, the documents\' folder_id, its index)',
-        mine.length === 4 && all.indexOf(mine[0]) === all.length - 4
+      // The folder upload's create_ref and its index follow these (2 more
+      // statements, at the very end: scripts/test-mathis-library-have-sql.js).
+      const mine = all.filter(s => /mathis_library_folders|mathis_library_docs[^;]*folder_id/.test(s) && !/\bcreate_ref\b/.test(s));
+      assert('the folders section: 4 statements at the end of neon-schema.sql (the table, its index, the documents\' folder_id, its index), then the folder upload\'s 2',
+        mine.length === 4 && all.indexOf(mine[0]) === all.length - 6
           && /^CREATE TABLE IF NOT EXISTS mathis_library_folders/.test(mine[0]) && /^CREATE INDEX IF NOT EXISTS \w+\s+ON mathis_library_folders \(company_code, parent_id\)/.test(mine[1])
           && /^ALTER TABLE mathis_library_docs\s+ADD COLUMN IF NOT EXISTS folder_id BIGINT REFERENCES mathis_library_folders\(id\)$/.test(mine[2])
           && /^CREATE INDEX IF NOT EXISTS \w+\s+ON mathis_library_docs \(company_code, folder_id\)/.test(mine[3]), mine.map(s => s.slice(0, 60)).join(' | '));

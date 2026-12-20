@@ -72,7 +72,17 @@ const origLoad = Module._load;
 Module._load = function (request) {
   if (request === '@neondatabase/serverless') return { neon: () => makeSql() };
   if (request === './lib/auth') {
-    return { requireAuth: async () => ({ companyCode: CO, userId: 1, username: 'dustguard', role: 'admin' }) };
+    // The real module, so the handler's division check is the real one; only
+    // who is asking is stubbed, as a dust admin. Who may ask at all is
+    // scripts/test-dust-access.js.
+    const real = origLoad.apply(this, arguments);
+    return {
+      ...real,
+      requireAuth: async () => ({
+        companyCode: CO, userId: 1, username: 'dustguard', role: 'admin',
+        divisionRoles: { dust: 'admin' }, allowedDivisions: ['dust'], isPlatformAdmin: false,
+      }),
+    };
   }
   return origLoad.apply(this, arguments);
 };

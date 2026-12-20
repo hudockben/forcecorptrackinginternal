@@ -5317,6 +5317,7 @@
     let brLogoDirty = false;   // picked or removed since the last read — only then is it sent
     let brLoadSeq   = 0;       // the latest read wins
     let brSaving    = false;
+    let brFilledAs  = null;    // the text fields as the last read filled them: unsaved typing differs
 
     function brStatus(msg, kind) {
       const el = document.getElementById('br-status');
@@ -5370,6 +5371,7 @@
       brSetEnabled(brCanEdit);
       if (!brCanEdit) brStatus('Only a company admin can change the branding.', 'ok');
       brRender();
+      brFilledAs = JSON.stringify(brValues());
     }
 
     function brSetEnabled(on) {
@@ -5518,9 +5520,14 @@
         brResult('The website must be a web address (http or https).', 'err');
         return;
       }
-      // Every field goes, so a cleared one is cleared; the logo only when it
-      // was picked or removed (left out, the saved one stays).
-      const body = Object.assign({}, v);
+      // Only the fields changed since the last read filled the form go (a
+      // cleared one is cleared), so a change made elsewhere while this tab
+      // stood open (another screen, or a Mathis card) is not put back; the
+      // logo only when it was picked or removed (left out, the saved one stays).
+      let filled = null;
+      try { filled = brFilledAs === null ? null : JSON.parse(brFilledAs); } catch { filled = null; }
+      const body = {};
+      Object.keys(v).forEach(k => { if (!filled || filled[k] !== v[k]) body[k] = v[k]; });
       if (brLogoDirty) body.logo = brLogo ? { mime: brLogo.mime, base64: brLogo.base64, width: brLogo.width, height: brLogo.height } : null;
       const btn = document.getElementById('br-save');
       brSaving = true;
@@ -6063,20 +6070,31 @@
 
     async function dirSave(el) {
       const name  = el.dataset.dirName || '';
-      const phone = (document.getElementById('dir-edit-phone') || {}).value || '';
-      const email = (document.getElementById('dir-edit-email') || {}).value || '';
-      const sup   = (document.getElementById('dir-edit-sup')   || {}).value || '';
+      // Only the fields typed into since the row opened go: one left as the
+      // row was filled is not sent, so a change made elsewhere while the row
+      // stood open (another screen, or a Mathis card) is not put back.
+      const change = {};
+      [['phone', 'dir-edit-phone'], ['email', 'dir-edit-email'], ['supervisor_name', 'dir-edit-sup']].forEach(([k, id]) => {
+        const input = document.getElementById(id);
+        if (input && input.value !== input.defaultValue) change[k] = input.value || '';
+      });
+      if (!Object.keys(change).length) {
+        dirEditName = null;
+        renderDirectory();
+        dirStatus(`Nothing changed for ${name}.`, 'ok');
+        return;
+      }
 
       el.disabled = true;
       dirStatus('Saving…', 'ok', true);
       try {
-        // All three go in one PATCH: the row is edited as a card, and three
-        // separate requests would leave a half-saved person behind whenever
-        // one of them failed.
+        // The changed fields go in one PATCH: the row is edited as a card,
+        // and separate requests would leave a half-saved person behind
+        // whenever one of them failed.
         const res  = await fetch('/api/employees?name=' + encodeURIComponent(name), {
           method:  'PATCH',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body:    JSON.stringify({ phone, email, supervisor_name: sup }),
+          body:    JSON.stringify(change),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'Save failed');
@@ -6085,14 +6103,15 @@
         // number typed in when it was listed as a person of its own, and the
         // directory falls back to it where the person has none — so a number
         // cleared here would come straight back from the login unless the
-        // login is cleared with it. Only the card is sent: the login's
-        // Supervisor and Driver flags are left exactly as they are.
+        // login is cleared with it. Only the changed fields of the card are
+        // sent: the login's Supervisor and Driver flags are left exactly as
+        // they are.
         const card = dirEmployees.find(x => x.name.toLowerCase() === name.toLowerCase());
         for (const login of (card && card.logins) || []) {
           const r = await fetch('/api/employees?name=' + encodeURIComponent(login), {
             method:  'PATCH',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body:    JSON.stringify({ phone, email, supervisor_name: sup }),
+            body:    JSON.stringify(change),
           });
           if (!r.ok) throw new Error(`Saved ${name}, but not the login ${login} — try again`);
         }
@@ -6150,6 +6169,73 @@
       }], `${slug}-team-directory-${_todayStamp()}.xlsx`);
       dirStatus(`Exported ${list.length} ${list.length === 1 ? 'person' : 'people'} to Excel.`, 'ok');
     }
+
+    // ── A change confirmed from a Mathis card ──────────────────────────────
+    // In this tab or another of this browser, the Mathis widget posts { kind,
+    // division, ids } on the 'fct-records' channel. The company's records
+    // this page shows are read again, through the loaders it already uses,
+    // where they are showing:
+    //   'people'       the Team Directory, if it is open and no row is open
+    //                  for editing, and Manage System's Scheduler list;
+    //   'vacation'     Manage System's Vacation tab;
+    //   'auto-report'  its Reports tab (Auto Reports), unless a schedule's
+    //                  form is open, and the flag on the Manage System button;
+    //   'branding'     its Branding tab, unless something typed there is not
+    //                  saved yet.
+    // Each is read again the next time it is opened in any case. Nothing is
+    // read under the cursor: while a box has the focus it waits for the focus
+    // to leave, and while the tab is hidden for it to be shown. Another
+    // kind, or a division's message, is ignored.
+    const _RECORDS_KINDS = ['people', 'vacation', 'auto-report', 'branding'];
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
+    const _recordsOwed = new Set();
+    function _recordsTyping() {
+      const a = document.activeElement;
+      return Boolean(a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
+    }
+    function _fctRecordsRead(kind) {
+      const manage = document.getElementById('userModalBackdrop').classList.contains('open');
+      if (kind === 'people') {
+        if (document.getElementById('dirModalBackdrop').classList.contains('open') && dirEditName === null) loadDirectory();
+        if (manage && muActiveSubTab === 'scheduler') loadSchedulerList();
+      } else if (kind === 'vacation') {
+        if (manage && muActiveSubTab === 'vacation') loadVacationList();
+      } else if (kind === 'auto-report') {
+        if (!(user && (user.role === 'admin' || isPlatformAdmin))) return;
+        const list = manage && muActiveSubTab === 'reports' && !document.getElementById('ar-form').classList.contains('open');
+        loadAutoReports(list ? { quiet: true } : { quiet: true, flagsOnly: true });
+      } else if (kind === 'branding') {
+        if (manage && muActiveSubTab === 'branding' && !brSaving && !brLogoDirty
+          && (brFilledAs === null || brFilledAs === JSON.stringify(brValues()))) brLoad();
+      }
+    }
+    function _fctRecordsGo() {
+      if (!_recordsOwed.size) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _fctRecordsGo, { once: true });
+        return;
+      }
+      if (_recordsTyping()) {
+        document.addEventListener('focusout', () => setTimeout(_fctRecordsGo, 0), { once: true });
+        return;
+      }
+      const kinds = [..._recordsOwed];
+      _recordsOwed.clear();
+      kinds.forEach(_fctRecordsRead);
+    }
+    function _fctRecordsChanged(d) {
+      if (!d || typeof d !== 'object' || d.division !== 'company') return;
+      const kind = String(d.kind || '');
+      if (!_RECORDS_KINDS.includes(kind)) return;
+      const waiting = _recordsOwed.size > 0;
+      _recordsOwed.add(kind);
+      if (!waiting) _fctRecordsGo();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => _fctRecordsChanged(ev && ev.data));
+      }
+    } catch (_) { /* no channel in this browser: each list is read when it is opened */ }
 
     // ── Sign out ────────────────────────────────────────────────────────────
     function signOut() {

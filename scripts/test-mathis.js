@@ -3956,9 +3956,10 @@ console.log('\n══════════ the help text is still true ══
   // likely to drift and most costly if they do.
   const perm = pages['tracker.html'];
   // Turf's level1 also reads Procurement, a tab only tracker.html has. The
-  // four the common access_levels text names are still exactly the rest.
-  assert('level1 really does see only those four tabs (plus turf\'s Procurement)',
-    /visibleTabs: \(r === 'level1'\) \? new Set\(\['info', 'po', 'procurement', 'trucking', 'docs'\]\)/.test(perm),
+  // five the common access_levels text names are still exactly the rest
+  // (the Schedule is view only there: Mark Complete is level2 and up).
+  assert('level1 really does see only those five tabs (plus turf\'s Procurement)',
+    /visibleTabs: \(r === 'level1'\) \? new Set\(\['info', 'schedule', 'po', 'procurement', 'trucking', 'docs'\]\)/.test(perm),
     'the access_levels topic lists exactly these');
   assert('  and the Admin menu really is hidden below level3',
     /anyAdminVisible = perm\.visibleTabs\.has\('equip'\) \|\| perm\.visibleTabs\.has\('supplier'\) \|\| perm\.isAdmin/.test(perm),
@@ -3973,6 +3974,48 @@ console.log('\n══════════ the help text is still true ══
   assert('  and a document really does get a 30-day trash window',
     /TRASH_WINDOW_DAYS = 30/.test(fs.readFileSync(root('api/documents.js'), 'utf8')),
     'telling somebody a delete is recoverable had better be true');
+  // Since 2026-12-17 whoever uploaded a file may move it to the trash for
+  // OWN_TRASH_HOURS (api/documents.js trashOwnUpload), with "Move to trash"
+  // on the Documents tab (documents.js). Help still saying deleting needs an
+  // administrator would talk a foreman out of fixing his own wrong upload.
+  {
+    const hours = (fs.readFileSync(root('api/documents.js'), 'utf8').match(/const OWN_TRASH_HOURS = (\d+);/) || [])[1];
+    const within = new RegExp(`trash[^.]*within ${hours} hours of uploading it`);
+    const docsText = help.JOB_TOPICS.documents.text;
+    assert('  and the uploader really may trash their own upload for the hours the help says, from a "Move to trash" the page draws',
+      Boolean(hours) && within.test(docsText) && within.test(help.JOB_TOPICS.access_levels.text)
+        && /"Move to trash"/.test(docsText) && fs.readFileSync(root('documents.js'), 'utf8').includes('Move to trash')
+        && /only an administrator can restore/.test(docsText) && !/Deleting needs an administrator/.test(docsText),
+      `OWN_TRASH_HOURS ${hours}; documents: ${docsText.slice(-330)}`);
+  }
+
+  // REGRESSION (job pages, 2026-12-18). The help describes the pages as the
+  // job-pages change leaves them: level1 has the Schedule, Manage Lists is
+  // level3 whichever way it is opened, and Daily Tracking opens for every
+  // level that sees the job card, its rates and costs at level3 and admin.
+  // The help said level1 had no Schedule, that the Admin menu alone kept
+  // level1 and 2 out of Manage Lists (Daily Tracking's own button opened it),
+  // and that the Daily Tracking view needed level3. Mathis' tab table and the
+  // help say the same thing about level1; scripts/test-job-page-tabs-sync.js
+  // holds that table to the pages themselves.
+  {
+    const al = help.JOB_TOPICS.access_levels.text;
+    const l1 = (al.match(/level1 sees [^.]*\./) || [''])[0];
+    assert('the help gives level1 the Schedule, as Mathis\' tab table does on all four pages',
+      /the Schedule/.test(l1) && ['turf', 'paving', 'kiewit', 'mansio'].every(d => ctxlib.JOB_PAGE_TABS[d].level1.includes('schedule')), l1);
+    const lists = help.JOB_TOPICS.lists_and_rates.text;
+    assert('  lists_and_rates: Manage Lists needs level3, from the Admin menu and from Daily Tracking alike',
+      /Manage Lists needs level3 or admin/.test(lists) && /Admin menu and the Daily Tracking button are both hidden/.test(lists)
+        && !/cannot reach this modal/.test(lists), lists);
+    const dt = help.JOB_TOPICS.daily_tracking.text;
+    assert('  daily_tracking: every level with the card opens it, and its rates and costs are level3 and admin',
+      /Every level that sees the job's card can open its Daily Tracking/.test(dt)
+        && /Pay rates, unit costs and what each row cost are shown at level3 and admin only/.test(dt)
+        && !/view itself needs level3/.test(dt), dt);
+    const ungated = /^\s*<button class="btn btn-green"[^\n]*onclick="event\.stopPropagation\(\);openDailyView\('\$\{p\.id\}'\)">Daily Tracking &#8594;<\/button>\s*$/m;
+    assert('  and the "Daily Tracking →" button really is on every job card with no level check around it',
+      help.JOB_PAGES.every(f => ungated.test(pages[f])), help.JOB_PAGES.filter(f => !ungated.test(pages[f])).join(', '));
+  }
 
   // Nothing is written about the other divisions' screens, and pretending
   // otherwise is exactly the failure this whole file exists to prevent.

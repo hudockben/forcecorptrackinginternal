@@ -385,6 +385,12 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
         isCrossDivisionKey: () => false,
         isIcQuarryReadOnlyGet: () => false,
         CROSS_DIVISION_CONTRIBUTORS: [],
+        // A platform admin (requireAuth above) sets job money and the lists'
+        // rates in every division (a save below level 3 keeps them as
+        // stored: scripts/test-lists-merge-sql.js).
+        mayPriceBid: () => true,
+        mayEditBid: () => true,
+        isSalesIn: () => false,
       };
     }
     if (req === '../lib/sync-normalized' && parent && parent.filename.includes('data')) {

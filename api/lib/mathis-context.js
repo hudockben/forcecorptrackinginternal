@@ -140,15 +140,13 @@ function resolveDivision(requested, authz) {
 /**
  * Whether this user may see what people are paid, and the hours behind it.
  *
- * tracker.html shows employee rates in the Manage Lists modal, which hangs
- * off the Admin dropdown, hidden outright below level3, and Turf's Labor
- * Analytics is hidden for level1 and level2 by `visibleTabs`. Not every view
- * holds that line today: Daily Tracking, opened from any level's Project
- * Dashboard card, and the Daily Summary report show each entry's rate or
- * labor cost, and Paving's and Kiewit's Analytics menu leaves Labor Analytics
- * open below level 3. The owner's decision of 2026-12-16 (see JOB_PAGE_TABS)
- * is that level 1 and 2 get no daily-entry costs, so Mathis keeps pay at
- * level 3 and admin, tighter than those views.
+ * The job pages show employee rates in the Manage Lists modal, which opens
+ * from the Admin dropdown and from Daily Tracking, and both are hidden below
+ * level3. Below level 3 Daily Tracking leaves out each entry's rate and
+ * labor cost, the Daily Summary report is not offered, and Labor Analytics
+ * is hidden on every job page. The owner's decision of 2026-12-16 (see
+ * JOB_PAGE_TABS) is that level 1 and 2 get no pay rates or labor dollars,
+ * so Mathis keeps pay at level 3 and admin, as the pages do.
  *
  * So a paving foreman cannot see what his crew earns on his own page, and an
  * assistant that answered it for him would be a permissions bypass wearing a
@@ -165,28 +163,33 @@ function canSeePay(authz, division) {
 /*
  * The owner's decision of 2026-12-16 ("Match the pages"): level 1 and level 2
  * get what their job-page tabs show them — job info, purchase orders,
- * Procurement, trucking, documents, and the schedule (level 1 too, as the
- * Job Summary Report shows it) — and NO
- * projected cost or profit, bid budgets, unit costs or daily-entry costs.
- * Level 3 and admin keep everything.
+ * Procurement, trucking, documents and the schedule — and NO projected cost
+ * or profit, bid budgets, unit costs or daily-entry costs. Level 3 and admin
+ * keep everything. The follow-up answers: the schedule is open to level 1
+ * (a Schedule tab to look at, no changes), contract value, invoices and
+ * retention stay visible to level 1 and 2, purchase-order line prices are
+ * visible at every level, and Paving, Kiewit and Mansio level 1 and 2 keep
+ * machine hours without costs.
  *
- * JOB_PAGE_TABS is each job page's `perm.visibleTabs`, word for word:
- * tracker.html (_levelHere / perm, ~5232-5262), paving.html (~4631-4657),
- * kiewit-pinetree.html (~4451-4474), kiewit-mansio.html (~4452-4475). On
- * top of that set, two things those pages open that visibleTabs does not
- * list:
+ * JOB_PAGE_TABS is each job page's `perm.visibleTabs`, the sets in the
+ * `const perm = (() => {` block right after `_levelHere()` in tracker.html,
+ * paving.html, kiewit-pinetree.html and kiewit-mansio.html (built from
+ * kiewit-pinetree.html). scripts/test-job-page-tabs-sync.js boots each page
+ * at each level and fails when the two differ. On top of that set, two
+ * things those pages open that visibleTabs does not list:
  *   - 'mob-entry', Daily Entry: the phone stylesheet forces it on with
  *     !important for every level but Turf's and Paving's sales login, which
  *     the pages hide with an !important of their own.
- *   - On Paving, Kiewit Pinetree and Kiewit Mansio the Analytics menu: those
- *     pages hide only its Financials item below level 3 (and, on Paving, the
- *     whole menu from sales), so level 1 and 2 can open Equipment
- *     Utilization, Labor Analytics, Scale of Economy, Sub Code Performance
- *     and Custom Reporting there. Turf hides every Analytics item that is not
- *     in visibleTabs.
+ *   - On Paving, Kiewit Pinetree and Kiewit Mansio the Analytics menu: below
+ *     level 3 those pages hide Labor Analytics, Scale of Economy, Sub Code
+ *     Performance and Financials (and, on Paving, the whole menu from sales),
+ *     so level 1 and 2 open Equipment Utilization, with machine hours and no
+ *     costs, and Custom Reporting, with the customer-safe columns only. Turf
+ *     hides every Analytics item that is not in visibleTabs.
  * Kiewit has no sales grant (api/company/users.js refuses one) and its pages
  * read any level they do not know as level 1, so a 'sales' grant there opens
- * level 1's tabs.
+ * level 1's tabs. Kiewit's and Mansio's Construction Schedule stays level 2
+ * and up; level 1 gets their Schedule only.
  *
  * Every dataset field and digest figure for these four divisions names the
  * tab(s) whose page shows it, and is given to a level only if one of those
@@ -195,37 +198,34 @@ function canSeePay(authz, division) {
  * costs, cost to date and what each daily entry cost — is tied to Cost
  * Tracking and Financials alone, which no job page opens below level 3.
  *
- * Mathis is never looser than a page. Where a page today shows level 1 or 2
- * money the owner's decision withholds, Mathis follows the decision, not the
- * page, and is TIGHTER than it:
- *   - every page's Project Dashboard card: Contract, Bid, Actual and a profit
- *     badge, Total Bid Cost, the Job Summary Report (Bid Budget, GP Earned to
- *     Date, unit costs) and Daily Tracking (each entry's rate and cost);
- *   - every page's Daily Summary report (labor, equipment and material
- *     dollars per entry, unit costs against the bid), open below level 3;
- *   - level 2's Bid Items view (unit costs, budgets), reached from the card;
- *   - Paving's and Kiewit's level 2 Home tab (contract, bid budget, cost,
- *     projected profit, GP earned) and their open Analytics menu (Scale of
- *     Economy, Sub Code Performance and Labor Analytics carry unit costs and
- *     labor cost).
- * The non-money parts of those places (a job's Construction Schedule in the
- * Job Summary Report, machines' hours on Equipment Utilization) are followed.
+ * Mathis is never looser than a page, and gives each level what its page
+ * still shows. The job pages leave job money out below level 3 wherever it
+ * is drawn (`perm.canSeeJobCost`): the Project Dashboard card's Bid, Actual
+ * and profit badges and Total Bid Cost, Daily Tracking's rates and costs, the
+ * Daily Summary report, the Job Summary Report's budgets and unit costs, Turf
+ * level 2's Bid Items view, and Paving's and Kiewit's level 2 Home. What the
+ * pages keep below level 3 — contract value on the card, purchase-order
+ * prices, trucking rates and totals at level 1 and 2, machine hours on
+ * Equipment Utilization, the schedule — Mathis gives on the tab that shows
+ * it.
  */
 const JOB_PAGE_TABS = (() => {
-  const PAVING_KIEWIT_ANALYTICS = ['equip', 'labor', 'scale', 'subcode', 'customrpt'];
+  // Analytics items Paving, Kiewit and Mansio show below level 3: Equipment
+  // Utilization (hours, no costs) and Custom Reporting (customer columns).
+  const PAVING_KIEWIT_ANALYTICS = ['equip', 'customrpt'];
   const kiewit = {
-    level1: ['info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+    level1: ['info', 'schedule', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
     level2: ['home', 'schedule', 'construction', 'info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
   };
   kiewit.sales = kiewit.level1;
   return {
     turf: {
-      level1: ['info', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
+      level1: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
       level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
       sales:  ['crm', 'schedule', 'construction', 'po', 'docs', 'trucking'],
     },
     paving: {
-      level1: ['info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+      level1: ['info', 'schedule', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
       level2: ['home', 'schedule', 'info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
       sales:  ['crm', 'schedule', 'po', 'docs', 'trucking'],
     },

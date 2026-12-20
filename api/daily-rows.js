@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -10,6 +10,16 @@ const { isCurrentPage, refuseOldPage, refuseOldEntry } = require('./lib/page-rev
 // name (a tab loaded before the rename, an offline entry replayed) is saved
 // under the new one (api/lib/equipment-rename.js).
 const { renameRecords } = require('./lib/equipment-rename');
+// Daily-row money below level 3 is the server's: a keeper's row is priced
+// from the division's lists, its stored money kept (api/lib/daily-money.js).
+const dailyMoney = require('./lib/daily-money');
+// Below level 3 a row is sent without its money, with its "no price on file"
+// flags; the sales level is sent no payroll haul's money either
+// (api/lib/money-redact.js).
+const { dailyRowWithoutMoney, dailyRowShown, dailyNoPrice, payrollHaulShown, noStore } = require('./lib/money-redact');
+// An Inventory entry lets go of a Daily Tracking row deleted here
+// (api/lib/inventory-links.js).
+const { unlinkInventoryRows } = require('./lib/inventory-links');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -35,6 +45,196 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 }
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
+
+// ── Deleted stays deleted ──────────────────────────────────────────────────
+// A cost row removed with its purchase order or delivery — or deleted here
+// while it named one — is tombstoned (record_tombstones, kind daily_row,
+// scope its division: "Deleted stays deleted" in api/lib/po-sync.js). A job
+// page replays its own queued writes for a week, and a tab opened before the
+// delete still holds the row: either would otherwise put it back, the job
+// charged for a delivery its order no longer has. Answered 409 { removed },
+// which every job page build answers by dropping the row.
+
+/** The tombstones standing among `ids` in this division: Map id → row. */
+async function rowTombstones(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(Boolean))];
+  if (!want.length) return new Map();
+  try {
+    const found = await sql`
+      SELECT record_id, po_number, deleted_by, deleted_at FROM record_tombstones
+      WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division}
+        AND record_id = ANY(${want})
+    `;
+    return new Map((Array.isArray(found) ? found : []).map(t => [String(t.record_id), t]));
+  } catch (err) {
+    if (tombTableMissing(err)) return new Map();
+    throw err;
+  }
+}
+
+/**
+ * Delete, again, every row of `ids` in this division whose tombstone stands:
+ * run straight after a write, it closes the moment between the check above and
+ * a delete with its order committing. Never a payroll row. Answers the ids it
+ * removed; never fails the write it follows.
+ */
+async function sweepRemoved(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(id => id && !isInjectedRowId(id)))];
+  if (!want.length) return new Set();
+  try {
+    const gone = await sql`
+      DELETE FROM daily_tracking d
+      WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
+        AND  d.timesheet_entry_id IS NULL
+        AND  EXISTS (SELECT 1 FROM record_tombstones t
+                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                       AND t.scope = d.division AND t.record_id = d.row_id)
+      RETURNING d.row_id
+    `;
+    return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not sweep removed cost rows:', err.message);
+    return new Set();
+  }
+}
+
+/**
+ * The delivery a tombstoned cost row went with, where it went with one rather
+ * than with its whole order: the po_line tombstone, on the same order number
+ * in the same division, whose delivery named the row. Its date and invoice,
+ * or null — a whole-order delete, or a row deleted here. Never fails the 409
+ * it words.
+ */
+async function rowsDelivery(sql, companyCode, division, rowId, t) {
+  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  if (!num || rowId == null) return null;
+  try {
+    const hit = await sql`
+      SELECT snapshot->>'date' AS date, snapshot->>'invoice_num' AS invoice_num
+      FROM   record_tombstones
+      WHERE  company_code = ${companyCode} AND kind = 'po_line' AND division = ${division}
+        AND  po_number = ${num} AND snapshot->>'po_row_id' = ${String(rowId)}
+      ORDER  BY deleted_at DESC
+      LIMIT  1
+    `;
+    return Array.isArray(hit) && hit.length ? hit[0] : null;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not read the delivery a removed row went with:', err.message);
+    return null;
+  }
+}
+
+/**
+ * The 409 a write of a tombstoned row gets: "removed with PO-0301" for a row
+ * that went with its order, "removed with the 12/8 delivery (KC-200) on
+ * PO-0301" for one that went with a delivery (`line`, rowsDelivery) — the
+ * order itself is still there.
+ */
+function removedAnswer(res, t, line) {
+  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const m = line ? /^\d{4}-(\d{2})-(\d{2})/.exec(String(line.date || '')) : null;
+  const what = line
+    ? 'the ' + (m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '') + 'delivery'
+      + (line.invoice_num ? ` (${String(line.invoice_num).trim()})` : '') + ` on ${num}`
+    : num;
+  return res.status(409).json({
+    error: what ? `This cost row was removed with ${what}` : 'This cost row was removed',
+    removed: true,
+    // Removed with its purchase order or delivery, not by a payroll
+    // un-approve (whose 409 also says removed): the job pages show `error`
+    // for this one, and their payroll wording for that one.
+    removedWith: 'po',
+  });
+}
+
+/**
+ * A cost row an order raised is coded as its delivery's row on the order is:
+ * moving the delivery between its job's sub codes, or changing the order's
+ * own codes, re-codes the row in place (codesChangedFor in po-sync.js). A job
+ * page writes a row whole, from its copy — and a copy that has not taken that
+ * order since put the old codes back, the job charged under a sub code the
+ * order no longer has it on. Answers the codes the row keeps, as stored
+ * ({ cost_code, sub_code }, for the answer's codesKept), or null — the codes
+ * the page sent stand. Never fails the write it guards.
+ *
+ *   - A page that says which delivery the row is of, and its codes as its
+ *     copy of the order has them (`poJob`: { orderId, lineId, cost_code,
+ *     sub_code }): where the order as stored gives that delivery other
+ *     codes, that copy is behind, and the row keeps its own. A current copy's
+ *     codes stand — a supervisor's re-code of the row among them.
+ *   - A page that says nothing of it — a tab still running a build from
+ *     before poJob, which nobody can be asked to reload, or one without the
+ *     order in hand: the row keeps its codes only where (1) it is the row of
+ *     one of the stored orders' deliveries, (2) it follows that delivery's
+ *     row on the order (nobody has re-coded it away from the order's codes),
+ *     (3) the write would change its codes, and (4) it changes something else
+ *     on the row too — a quantity, a date, a note: what a stale copy sends
+ *     with the edit it was opened for. A write that changes the codes alone
+ *     is a re-code, and stands.
+ */
+const ROW_CMP_TEXT = ['field_type', 'employee', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
+const ROW_CMP_NUM  = ['rate', 'labor_hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'material_cost', 'quantity'];
+const codeKey = v => String(v == null ? '' : v).trim().toLowerCase();
+/**
+ * Does the write `row` change anything on `stored` besides its codes? Money
+ * the write does not set is no change: a money key the row leaves out, and
+ * any money a keeper sends (`keep`: the server keeps or prices it).
+ */
+function changesMoreThanCodes(row, stored, keep) {
+  if (String(dateOrToday(row.date)).slice(0, 10) !== _isoDate(stored.date)) return true;
+  if (ROW_CMP_TEXT.some(k => String(row[k] == null ? '' : row[k]).trim() !== String(stored[k] == null ? '' : stored[k]).trim())) return true;
+  return ROW_CMP_NUM.some(k => !(dailyMoney.MONEY_KEYS.includes(k) && (keep || !(k in row)))
+    && Math.abs(parseFloatOrZero(row[k]) - parseFloatOrZero(stored[k])) > 0.00005);
+}
+async function staleRowCodes(sql, companyCode, division, rowId, poJob, row, keep) {
+  try {
+    if (!row || !(PO_JOB_DIVISIONS || []).includes(division)) return null;
+    const told = poJob && typeof poJob === 'object' && !Array.isArray(poJob) && poJob.orderId != null && poJob.lineId != null;
+    // The row as stored: only a row that names an order is read (the caller
+    // asks for no other), and only here.
+    const [stored] = await sql`
+      SELECT timesheet_entry_id, po_num, cost_code, sub_code,
+             date, field_type, employee, job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours,
+             material, supplier, units_purchased, unit_cost, material_cost, quantity
+      FROM daily_tracking
+      WHERE row_id = ${rowId} AND company_code = ${companyCode} AND division = ${division}
+    `;
+    if (!stored || stored.timesheet_entry_id != null) return null;
+    if (codeKey(row.cost_code) === codeKey(stored.cost_code) && codeKey(row.sub_code) === codeKey(stored.sub_code)) return null;
+    if (!told && (!namesPO(stored.po_num) || !changesMoreThanCodes(row, stored, keep))) return null;
+    const { list } = await poSync.readPOBlob(sql, poSync.blobKeyFor(companyCode, division));
+    const orders = Array.isArray(list) ? list : [];
+    const isRow = l => l && !poSync.isDailyLine(l) && String(l.po_row_id == null ? '' : l.po_row_id) === String(rowId);
+    if (told) {
+      const po = orders.find(p => p && String(p.id) === String(poJob.orderId));
+      const line = po && (Array.isArray(po.lines) ? po.lines : []).find(l => l && String(l.id) === String(poJob.lineId));
+      if (!isRow(line)) return null;
+      const now = poSync.lineJob(po, line);
+      if ((now.cost_code || '') === String(poJob.cost_code || '') && (now.sub_code || '') === String(poJob.sub_code || '')) return null;
+      return { cost_code: stored.cost_code || '', sub_code: stored.sub_code || '' };
+    }
+    let po = null, line = null;
+    for (const p of orders) {
+      const l = p && Array.isArray(p.lines) ? p.lines.find(isRow) : null;
+      if (l) { po = p; line = l; break; }
+    }
+    if (!line) return null;
+    const now = poSync.lineJob(po, line);
+    if (codeKey(now.cost_code) !== codeKey(stored.cost_code) || codeKey(now.sub_code) !== codeKey(stored.sub_code)) return null;
+    console.warn(`[daily-rows] kept the codes of ${po.po_number || 'an order'}'s cost row ${rowId} (${stored.cost_code || ''}/${stored.sub_code || ''})`
+      + ` against a whole-row write carrying ${row.cost_code || ''}/${row.sub_code || ''} from a page that did not say which delivery it is of`);
+    return { cost_code: stored.cost_code || '', sub_code: stored.sub_code || '' };
+  } catch (err) {
+    console.error('[daily-rows] could not check a raised row\'s codes against its order:', err.message);
+    return null;
+  }
+}
+
+/** Missing tombstone tables (a schema not applied yet): the delete as it always was. */
+function tombTableMissing(err) {
+  const msg = String((err && err.message) || '');
+  return Boolean(err) && (err.code === '42P01' || /relation "record_tombstone/i.test(msg));
+}
 
 // The start of a job record's key, its id to follow, for a division that
 // keeps job records; null for one that keeps none. A bulk delete by code
@@ -265,6 +465,124 @@ async function insertRows(sql, projectId, companyCode, division, rows) {
   }
 }
 
+// ── Daily-row money below level 3 ─────────────────────────────────────────
+// A keeper's row (a caller below level 3 in the division, or a row that says
+// its page draws no job money: dailyMoney.isKeeper) is priced here, not taken
+// as sent: new rows by dailyMoney.priceNewRow, stored rows kept unless an
+// input that sets a price changed (the PUT below). Admin and level 3 write as
+// before, except that a money key a PUT leaves out keeps what is stored.
+//
+// So is a row a tab read without its money (below level 3, which is sent
+// none) and wrote back, whoever sends it: an edit, a copy, a row moved out of
+// its job's record, that the browser kept and sent later under a level 3 who
+// signed in there. Such a row carries no price above 0, and either neither
+// a rate nor a machine price, or the "no price" flags it was read with
+// (noPrice, sent with no other read; an older build's tab, whose lists have
+// no rates, blanks the rate of an employee picked). A level 3 is sent no
+// flags, and every page's own rows carry both keys (a new row has them
+// blank), so a level 3's own writes are as before, a price typed taken as
+// sent; so is a row from outside the pages that leaves both keys out but
+// carries a price, a material price say. Without this a copy left so would
+// be stored at $0 instead of its source's money, and that employee at $0
+// instead of the list's rate.
+
+const sentKey = (row, k) => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+const pricedAbove0 = v => { const f = parseFloat(v); return Number.isFinite(f) && f > 0; };
+const ROW_PRICE_KEYS = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
+/** A row written back from a read without money. */
+const carriesNoPrice = row => Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+  && !ROW_PRICE_KEYS.some(k => sentKey(row, k) && pricedAbove0(row[k]))
+  && (!['rate', 'equip_unit_cost'].some(k => sentKey(row, k))
+    || (Boolean(row.noPrice) && typeof row.noPrice === 'object'));
+
+/** Is this write a keeper's? Per row: a level 3 tab may send a row a level 1 or 2 tab left unsent. */
+const keeperRow = (mayPrice, row, body) =>
+  dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
+
+/**
+ * New truck's rows `ids` (api/lib/trucking-keep.js isTruckRow, as stored)
+ * given the rate of the trucking entry of their job that links each, read in
+ * this one statement: from the stored list, else the table. A trucking save
+ * that links a row as it is being added finds no row to give its rate to,
+ * and the row was priced from what was read before that save landed: of the
+ * two, the write landing last leaves the row at the entry's rate. Logged,
+ * never fatal: the row is stored, at the rate it was priced or sent at.
+ */
+async function settleTruckRows(sql, companyCode, division, ids) {
+  const { SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
+  try {
+    await sql`
+      UPDATE daily_tracking d
+         SET equip_unit_cost = x.rate, updated_at = NOW()
+        FROM (
+          SELECT DISTINCT ON (l.row_id, l.project_id) l.row_id, l.project_id, l.rate
+            FROM (
+              SELECT e->>'tr_row_id' AS row_id, e->>'project_id' AS project_id, 0 AS pref,
+                     round(COALESCE(substring(e->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+                FROM app_data a,
+                     jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) e
+               WHERE a.key = ${companyCode + ':fct_trucking:' + division} AND jsonb_typeof(e) = 'object'
+                 AND e->>'tr_row_id' = ANY(${ids})
+              UNION ALL
+              SELECT t.tr_row_id, t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4)
+                FROM trucking_entries t
+               WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ANY(${ids})
+            ) l
+           ORDER BY l.row_id, l.project_id, l.pref
+        ) x
+       WHERE d.company_code = ${companyCode} AND d.division = ${division}
+         AND d.row_id = x.row_id AND d.project_id = x.project_id
+         AND d.timesheet_entry_id IS NULL
+         AND COALESCE(d.job_class, '') ~* ${TRUCK_RE}::text
+         AND COALESCE(d.labor_hours, 0) = 0
+         AND abs(x.rate) < 10000000000
+         AND d.equip_unit_cost IS DISTINCT FROM x.rate
+    `;
+  } catch (err) {
+    console.error('[daily-rows] a truck\'s row not given its entry\'s rate:', err.message);
+  }
+}
+
+/**
+ * The "no price on file" flags of rows a keeper's write just stored, as they
+ * stand now ({ <row id>: { labor, equip, material } }, dailyNoPrice): the
+ * answer to that write carries them, and the page below level 3, which is
+ * sent no row's money, marks the rows by them at once (a GET sends each row
+ * its own). Read after the write, never in its way: undefined when there is
+ * nothing to say, or the read fails (logged; the next read of the rows says).
+ */
+async function noPriceOf(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(Boolean))];
+  if (!want.length) return undefined;
+  try {
+    const rows = await sql`
+      SELECT row_id, field_type, rate, labor_hours, equip_unit_cost, equip_hours, equip_total_override,
+             units_purchased, unit_cost, material_cost, total_cost_override
+      FROM daily_tracking
+      WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${want})
+    `;
+    const out = {};
+    for (const r of Array.isArray(rows) ? rows : []) out[String(r.row_id)] = dailyNoPrice(dbRowToFrontend(r));
+    return Object.keys(out).length ? out : undefined;
+  } catch (err) {
+    console.error('[daily-rows] could not read back which rows have no price on file:', err.message);
+    return undefined;
+  }
+}
+
+/**
+ * What a keeper's row is priced from could not be read: nothing is saved,
+ * rather than a row priced from nothing (stored as $0). A 503, which every
+ * job page build keeps in its write-ahead log and sends again.
+ */
+function refusePriceRead(res, err) {
+  console.error('[daily-rows] could not read the lists a row is priced from; refused:', err && err.message);
+  return res.status(503).json({
+    error: 'Unavailable',
+    detail: 'The server could not read the prices this entry is worked out from, so nothing was saved. Try again in a moment.',
+  });
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -284,6 +602,25 @@ module.exports = async (req, res) => {
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
+      // Below level 3 in the division (level 1, level 2 and sales:
+      // mayPriceBid, which asks for access to the division first) the rows
+      // come without their money keys (rate, the machine's price, a
+      // material's unit cost and cost, the import totals), each with its "no
+      // price on file" flags (noPrice, api/lib/money-redact.js), and the
+      // answer says `moneyHidden`. A save of such a row keeps the stored money
+      // (PUT: a keeper's money is the server's, and a money key a row does
+      // not carry is kept). The Trucking tab's payroll hauls keep the truck's
+      // price and total for level 1 and 2, who see trucking money; the sales
+      // level follows its jobs, not what they cost, and is sent none of it.
+      // What is sent depends on who asks, so the browser keeps no copy.
+      noStore(res);
+      const belowL3 = !mayPriceBid(payload, division);
+      const sales = isSalesIn(payload, division);
+      const sendRows = (rows, hasMore, hauls) => {
+        if (!belowL3 && !sales) return res.json({ rows, hasMore });
+        const shown = hauls ? (sales ? dailyRowWithoutMoney : payrollHaulShown) : dailyRowShown;
+        return res.json({ rows: rows.map(shown), hasMore, moneyHidden: true });
+      };
 
       // Payroll trucking for the division's Trucking tab — see
       // isPayrollTruckingRow, which the WHERE clause restates and which still
@@ -319,10 +656,7 @@ module.exports = async (req, res) => {
           ORDER BY dt.date DESC NULLS LAST, dt.created_at DESC
           LIMIT ${TRUCKING_ROW_LIMIT}
         `;
-        return res.json({
-          rows:    found.filter(isPayrollTruckingRow).map(dbRowToFrontend),
-          hasMore: found.length === TRUCKING_ROW_LIMIT,
-        });
+        return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT, true);
       }
 
       let rows;
@@ -378,7 +712,7 @@ module.exports = async (req, res) => {
           LIMIT ${limitVal} OFFSET ${offsetVal}
         `;
       }
-      return res.json({ rows: rows.map(dbRowToFrontend), hasMore: rows.length === limitVal });
+      return sendRows(rows.map(dbRowToFrontend), rows.length === limitVal);
     }
 
     // ── POST — insert one or many rows ────────────────────────────────────
@@ -394,25 +728,64 @@ module.exports = async (req, res) => {
       // page goes on showing it: its entries were stored under a job no page
       // lists once reloaded. Told now that they are not saved (404: see
       // refuseOldEntry). To a job that has its record it adds as before.
-      if (!isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+      if (!isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
       // Payroll owns injected rows — see isInjectedRowId. Skip rather than
       // reject so a legitimate batch (CSV import, offline WAL replay) still
       // lands the rows it is allowed to write.
-      const clean   = await renameRecords(sql, companyCode, division,
+      const named   = await renameRecords(sql, companyCode, division,
         toInsert.filter(r => r && !isInjectedRowId(r.id)), 'equipment', String(projectId));
-      const skipped = toInsert.length - clean.length;
-      if (skipped) {
-        console.warn(`[daily-rows] refused ${skipped} payroll-injected row(s) on POST — approve/un-approve owns these`);
+      const injected = toInsert.length - named.length;
+      if (injected) {
+        console.warn(`[daily-rows] refused ${injected} payroll-injected row(s) on POST — approve/un-approve owns these`);
       }
-      if (clean.length) await insertRows(sql, projectId, companyCode, division, clean);
+      // ...nor a cost row removed with its purchase order or delivery: skipped
+      // the same way, so the rest of a replayed batch still lands.
+      const tombs = await rowTombstones(sql, companyCode, division, named.map(r => r && r.id));
+      const clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
+      const removedIds = named.filter(r => r && r.id != null && tombs.has(String(r.id))).map(r => String(r.id));
+      if (removedIds.length) {
+        console.warn(`[daily-rows] skipped ${removedIds.length} cost row(s) removed with their purchase order on POST`);
+      }
+      // A keeper's rows: their money is the server's (dailyMoney.priceNewRow).
+      let toWrite = clean;
+      const mayPrice = mayPriceBid(payload, division);
+      const keepers = clean.filter(r => keeperRow(mayPrice, r, req.body));
+      if (keepers.length) {
+        let ctx;
+        try {
+          ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: String(projectId), rows: keepers, newRows: true });
+        } catch (err) { return refusePriceRead(res, err); }
+        const kept = new Set(keepers);
+        toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
+      }
+      if (toWrite.length) await insertRows(sql, projectId, companyCode, division, toWrite);
+      // A keeper's truck's row takes its entry's rate, read again now the
+      // row is in: a trucking save linking it may have landed after the read
+      // above, and found no row to give its rate to (settleTruckRows). So
+      // does anyone's truck's row sent with its price 0 or blank: the row a
+      // tab sent no trucking rates (the sales level) adds for a job picked on
+      // an entry, sent again from the write-ahead log under another login.
+      const followers = clean.filter(r => r && dailyMoney.isTruckRow(r)
+        && (keepers.includes(r) || parseFloatOrZero(r.equip_unit_cost) === 0)).map(r => String(r.id));
+      if (followers.length) await settleTruckRows(sql, companyCode, division, followers);
+      // A row deleted with its order between the check above and the insert
+      // is deleted again (sweepTombstonedRows), and counted as skipped.
+      const swept = clean.length ? await sweepRemoved(sql, companyCode, division, clean.map(r => String(r.id))) : new Set();
+      const landed = swept.size ? clean.filter(r => !swept.has(String(r.id))) : clean;
+      swept.forEach(id => removedIds.push(id));
+      const skipped = toInsert.length - landed.length;
       // An imported or copied row that names one of its job's orders is a
       // delivery on it from the moment it lands.
       const po = await syncOrders(sql, companyCode, division,
-        clean.filter(r => namesPO(r.po_num)).map(r => String(r.id)));
-      return res.json({ ok: true, inserted: clean.length, skipped, ...(po ? { po } : {}) });
+        landed.filter(r => namesPO(r.po_num)).map(r => String(r.id)));
+      // A keeper's rows are priced here: which of them have no price on file.
+      const noPrice = await noPriceOf(sql, companyCode, division,
+        landed.filter(r => keepers.includes(r)).map(r => String(r.id)));
+      return res.json({ ok: true, inserted: landed.length, skipped,
+        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}) });
     }
 
     // ── PUT — upsert a single row (insert if missing, update if exists) ──────
@@ -468,30 +841,120 @@ module.exports = async (req, res) => {
         });
       }
 
+      // Nor a cost row removed with its purchase order or delivery since this
+      // tab read it (see "Deleted stays deleted" above): 409, the row dropped.
+      if (!existingDt) {
+        const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+        if (t) return removedAnswer(res, t, await rowsDelivery(sql, companyCode, division, id, t));
+      }
+
       // Nor is a row added here for a job with no record, by a page that is
       // out of date (see POST). A row that is there it still changes.
-      if (projectId && !existingDt && !isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+      if (projectId && !existingDt && !isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
+      // Below level 3 the money is the server's (dailyMoney): a keeper's row
+      // keeps what is stored, or is priced where an input that sets a price
+      // changed; a row not stored yet is priced as a new one.
+      const keep = keeperRow(mayPriceBid(payload, division), row, req.body);
+
+      // A row an order raised, written whole from a copy of the order that
+      // missed a re-code of its delivery (staleRowCodes): the codes it
+      // carries are that copy's, and the row keeps its own.
+      const codesKept = existingDt && existingDt.timesheet_entry_id == null && namesPO(existingDt.po_num)
+        ? await staleRowCodes(sql, companyCode, division, id, req.body.poJob, row, keep) : null;
+      if (codesKept) {
+        row.cost_code = codesKept.cost_code;
+        row.sub_code  = codesKept.sub_code;
+      }
+
+      // The money each branch below writes. As sent for admin and level 3
+      // (a key the row leaves out keeps what is stored, `has`); for a keeper
+      // the new row's prices (`fresh`, stored only by an insert) and what a
+      // change may re-price the stored row to (`cand`).
+      const has = k => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+      let fresh = {
+        rate: parseFloatOrZero(row.rate), equip_unit_cost: parseFloatOrZero(row.equip_unit_cost),
+        unit_cost: parseFloatOrZero(row.unit_cost), material_cost: parseFloatOrZero(row.material_cost),
+        equip_total_override: null, total_cost: null,
+      };
+      let cand = { candRate: null, empOnList: false, eqOnList: false, eqPrice: 0 };
+      if (keep) {
+        try {
+          // The job a stored row is stored under (the write does not move it),
+          // else the one sent.
+          let job = projectId != null && projectId !== '' ? String(projectId) : '';
+          if (existingDt) {
+            const [at] = await sql`
+              SELECT project_id FROM daily_tracking
+              WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+            `;
+            if (at && at.project_id != null) job = String(at.project_id);
+          }
+          const asNew = Object.assign({}, row, { id });
+          const ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: job, rows: [asNew], newRows: !existingDt });
+          fresh = dailyMoney.priceNewRow(asNew, ctx);
+          cand = dailyMoney.putCandidates(row, ctx);
+        } catch (err) { return refusePriceRead(res, err); }
+      }
+      const truckKey = `${companyCode}:fct_trucking:${division}`;
+      const { SQL_HAUL_RE: HAUL_RE, SQL_TRAVEL_RE: TRAVEL_RE, SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
+      // A truck's own row (job class Trucking, no labour hours) that an entry
+      // of its job links (tr_row_id) is a truck's row: its machine price is
+      // the entry's rate. Each write below reads that link itself (`link`:
+      // the entries naming this row, from the stored list, else the table, by
+      // job), so of this write and a trucking save racing it, whichever lands
+      // last leaves the row at the entry's rate. A keeper's write of such a
+      // row takes that rate whatever it sent; a row an entry names that is
+      // not a truck's own is priced as any other.
+      // So does anyone's write that sends the row's price as 0 or blank: a
+      // tab that is sent no trucking rates (the sales level) sends a linked
+      // row's price as 0 on an hours edit, and a write it could not send is
+      // sent again later from the browser's write-ahead log, under whoever
+      // signs in there next — a level 3 too.
+      const sentNoPrice = parseFloatOrZero(row.equip_unit_cost) === 0;
+      const followsEntry = keep || (has('equip_unit_cost') && sentNoPrice);
+      const sentTruck = dailyMoney.isTruckRow(row);
+
+      // The keeper's test of "changed" is made in the write itself, against
+      // the row as stored then: a stale copy cannot put back a price a level 3
+      // set meanwhile. A truck's row is never re-priced here.
       if (projectId) {
         await sql`
+          WITH link AS (
+            SELECT te->>'project_id' AS project_id, 0 AS pref,
+                   round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+              FROM app_data ta,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(ta.value) = 'array' THEN ta.value ELSE '[]'::jsonb END) te
+             WHERE ta.key = ${truckKey} AND jsonb_typeof(te) = 'object' AND te->>'tr_row_id' = ${id}
+            UNION ALL
+            SELECT t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4) AS rate
+              FROM trucking_entries t
+             WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ${id}
+          )
           INSERT INTO daily_tracking (
             row_id, project_id, company_code, division,
             date, field_type, employee, cost_code, sub_code, job_class,
             rate, labor_hours, equipment, equip_unit_cost, equip_hours,
             material, supplier, po_num, units_purchased, unit_cost,
-            material_cost, quantity, updated_at
+            material_cost, quantity, equip_total_override, total_cost_override, updated_at
           ) VALUES (
             ${id}, ${projectId}, ${companyCode}, ${division},
             ${dateOrToday(row.date)}, ${row.field_type || null}, ${row.employee || null},
             ${row.cost_code || null}, ${row.sub_code || null}, ${row.job_class || null},
-            ${parseFloatOrZero(row.rate)}, ${parseFloatOrZero(row.labor_hours)},
-            ${row.equipment || null}, ${parseFloatOrZero(row.equip_unit_cost)},
+            ${fresh.rate}, ${parseFloatOrZero(row.labor_hours)},
+            ${row.equipment || null},
+            COALESCE(CASE WHEN ${(keep || sentNoPrice) && sentTruck}::boolean
+                          THEN (SELECT link.rate FROM link
+                                 WHERE link.project_id = ${String(projectId)}::text AND abs(link.rate) < 10000000000
+                                 ORDER BY link.pref LIMIT 1) END,
+                     ${fresh.equip_unit_cost}::numeric),
             ${parseFloatOrZero(row.equip_hours)}, ${row.material || null},
             ${row.supplier || null}, ${row.po_num || null},
-            ${parseFloatOrZero(row.units_purchased)}, ${parseFloatOrZero(row.unit_cost)},
-            ${parseFloatOrZero(row.material_cost)}, ${parseFloatOrZero(row.quantity)},
+            ${parseFloatOrZero(row.units_purchased)}, ${fresh.unit_cost},
+            ${fresh.material_cost}, ${parseFloatOrZero(row.quantity)},
+            ${fresh.equip_total_override}, ${fresh.total_cost},
             NOW()
           )
           ON CONFLICT (row_id) DO UPDATE SET
@@ -501,24 +964,72 @@ module.exports = async (req, res) => {
             cost_code       = EXCLUDED.cost_code,
             sub_code        = EXCLUDED.sub_code,
             job_class       = EXCLUDED.job_class,
-            rate            = EXCLUDED.rate,
+            rate            = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('rate')}::boolean THEN EXCLUDED.rate ELSE daily_tracking.rate END
+              WHEN ${cand.candRate}::numeric IS NOT NULL
+                AND (   (daily_tracking.employee IS DISTINCT FROM EXCLUDED.employee AND ${cand.empOnList}::boolean)
+                     OR ((COALESCE(daily_tracking.field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(EXCLUDED.field_type, '') ~* ${HAUL_RE}::text))
+                     OR ((COALESCE(daily_tracking.sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(EXCLUDED.sub_code, '') ~* ${TRAVEL_RE}::text)))
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(daily_tracking.labor_hours, 0) = 0)
+                THEN ${cand.candRate}::numeric
+              ELSE daily_tracking.rate END,
             labor_hours     = EXCLUDED.labor_hours,
             equipment       = EXCLUDED.equipment,
-            equip_unit_cost = EXCLUDED.equip_unit_cost,
+            equip_unit_cost = CASE
+              WHEN ${followsEntry}::boolean
+                AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                AND COALESCE(daily_tracking.labor_hours, 0) = 0
+                AND EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                THEN COALESCE((SELECT link.rate FROM link
+                                WHERE link.project_id = daily_tracking.project_id AND abs(link.rate) < 10000000000
+                                ORDER BY link.pref LIMIT 1), daily_tracking.equip_unit_cost)
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('equip_unit_cost')}::boolean THEN EXCLUDED.equip_unit_cost ELSE daily_tracking.equip_unit_cost END
+              WHEN ${cand.eqOnList}::boolean
+                AND daily_tracking.equipment IS DISTINCT FROM EXCLUDED.equipment
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(daily_tracking.labor_hours, 0) = 0)
+                THEN ${cand.eqPrice}::numeric
+              ELSE daily_tracking.equip_unit_cost END,
             equip_hours     = EXCLUDED.equip_hours,
             material        = EXCLUDED.material,
             supplier        = EXCLUDED.supplier,
             po_num          = EXCLUDED.po_num,
             units_purchased = EXCLUDED.units_purchased,
-            unit_cost       = EXCLUDED.unit_cost,
-            material_cost   = EXCLUDED.material_cost,
+            unit_cost       = CASE WHEN NOT ${keep}::boolean AND ${has('unit_cost')}::boolean
+                                   THEN EXCLUDED.unit_cost ELSE daily_tracking.unit_cost END,
+            material_cost   = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('material_cost')}::boolean THEN EXCLUDED.material_cost ELSE daily_tracking.material_cost END
+              WHEN daily_tracking.units_purchased IS DISTINCT FROM EXCLUDED.units_purchased
+                THEN round(EXCLUDED.units_purchased * daily_tracking.unit_cost, 4)
+              ELSE daily_tracking.material_cost END,
             quantity        = EXCLUDED.quantity,
             updated_at      = NOW()
           WHERE daily_tracking.company_code = ${companyCode}
             AND daily_tracking.division     = ${division}
         `;
       } else {
+        // No job sent (a row added on the phone form, edited before a reload):
+        // only a stored row changes. The same money rules, the new values
+        // as sent here, the stored ones as the row has them.
+        const units = parseFloatOrZero(row.units_purchased);
         await sql`
+          WITH link AS (
+            SELECT te->>'project_id' AS project_id, 0 AS pref,
+                   round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+              FROM app_data ta,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(ta.value) = 'array' THEN ta.value ELSE '[]'::jsonb END) te
+             WHERE ta.key = ${truckKey} AND jsonb_typeof(te) = 'object' AND te->>'tr_row_id' = ${id}
+            UNION ALL
+            SELECT t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4) AS rate
+              FROM trucking_entries t
+             WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ${id}
+          )
           UPDATE daily_tracking SET
             date            = ${dateOrToday(row.date)},
             field_type      = ${row.field_type || null},
@@ -526,22 +1037,66 @@ module.exports = async (req, res) => {
             cost_code       = ${row.cost_code || null},
             sub_code        = ${row.sub_code || null},
             job_class       = ${row.job_class || null},
-            rate            = ${parseFloatOrZero(row.rate)},
+            rate            = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('rate')}::boolean THEN ${parseFloatOrZero(row.rate)}::numeric ELSE rate END
+              WHEN ${cand.candRate}::numeric IS NOT NULL
+                AND (   (employee IS DISTINCT FROM ${row.employee || null}::text AND ${cand.empOnList}::boolean)
+                     OR ((COALESCE(field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(${row.field_type || null}::text, '') ~* ${HAUL_RE}::text))
+                     OR ((COALESCE(sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(${row.sub_code || null}::text, '') ~* ${TRAVEL_RE}::text)))
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(labor_hours, 0) = 0)
+                THEN ${cand.candRate}::numeric
+              ELSE rate END,
             labor_hours     = ${parseFloatOrZero(row.labor_hours)},
             equipment       = ${row.equipment || null},
-            equip_unit_cost = ${parseFloatOrZero(row.equip_unit_cost)},
+            equip_unit_cost = CASE
+              WHEN ${followsEntry}::boolean
+                AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                AND COALESCE(labor_hours, 0) = 0
+                AND EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                THEN COALESCE((SELECT link.rate FROM link
+                                WHERE link.project_id = daily_tracking.project_id AND abs(link.rate) < 10000000000
+                                ORDER BY link.pref LIMIT 1), equip_unit_cost)
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('equip_unit_cost')}::boolean THEN ${parseFloatOrZero(row.equip_unit_cost)}::numeric ELSE equip_unit_cost END
+              WHEN ${cand.eqOnList}::boolean
+                AND equipment IS DISTINCT FROM ${row.equipment || null}::text
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(labor_hours, 0) = 0)
+                THEN ${cand.eqPrice}::numeric
+              ELSE equip_unit_cost END,
             equip_hours     = ${parseFloatOrZero(row.equip_hours)},
             material        = ${row.material || null},
             supplier        = ${row.supplier || null},
             po_num          = ${row.po_num || null},
-            units_purchased = ${parseFloatOrZero(row.units_purchased)},
-            unit_cost       = ${parseFloatOrZero(row.unit_cost)},
-            material_cost   = ${parseFloatOrZero(row.material_cost)},
+            units_purchased = ${units},
+            unit_cost       = CASE WHEN NOT ${keep}::boolean AND ${has('unit_cost')}::boolean
+                                   THEN ${parseFloatOrZero(row.unit_cost)}::numeric ELSE unit_cost END,
+            material_cost   = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('material_cost')}::boolean THEN ${parseFloatOrZero(row.material_cost)}::numeric ELSE material_cost END
+              WHEN units_purchased IS DISTINCT FROM ${units}::numeric(14,4)
+                THEN round(${units}::numeric(14,4) * unit_cost, 4)
+              ELSE material_cost END,
             quantity        = ${parseFloatOrZero(row.quantity)},
             updated_at      = NOW()
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
         `;
+      }
+      // A delete with its order landing between the check above and this
+      // write: the row is deleted again, and the tab told it is gone. Only a
+      // row that can be one of an order's: new here, or naming a PO, or a
+      // material row.
+      if (!existingDt || namesPO(existingDt.po_num) || namesPO(row.po_num) || row.field_type === 'Material') {
+        const swept = await sweepRemoved(sql, companyCode, division, [String(id)]);
+        if (swept.has(String(id))) {
+          const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+          return removedAnswer(res, t || null, t ? await rowsDelivery(sql, companyCode, division, id, t) : null);
+        }
       }
       // A row that named an order before this write, or does now, may have
       // moved, changed or stopped being a delivery. A row that never named one
@@ -551,19 +1106,33 @@ module.exports = async (req, res) => {
       const po = (namesPO(existingDt && existingDt.po_num) || namesPO(row.po_num))
         ? await syncOrders(sql, companyCode, division, [String(id)])
         : undefined;
-      return res.json({ ok: true, ...(po ? { po } : {}) });
+      // A keeper's row: whether it has a price on file, as this write left it.
+      const noPrice = keep ? await noPriceOf(sql, companyCode, division, [String(id)]) : undefined;
+      return res.json({ ok: true, ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}), ...(noPrice ? { noPrice } : {}) });
     }
 
     // ── DELETE — by row id, by project, or by cost/sub code ───────────────
     if (req.method === 'DELETE') {
       const { id, projectId, costCode, subCode } = req.query;
 
+      // Every row deleted here, by any branch below: an Inventory entry
+      // linked to it lets go of it (api/lib/inventory-links.js), as the job
+      // pages did on their own copy of the inventory, which below level 3
+      // they no longer read. After the delete, and never in its way: a
+      // failure is logged.
+      const letGoOfRows = async gone => {
+        const ids = (Array.isArray(gone) ? gone : []).map(r => r && r.row_id).filter(v => v !== undefined && v !== null);
+        if (!ids.length) return;
+        try { await unlinkInventoryRows(sql, companyCode, division, ids); }
+        catch (err) { console.error('[inventory-links] daily-rows DELETE', division, err.message); }
+      };
+
       // One row at a time is all a job page that is out of date deletes
       // (api/lib/page-rev.js). A whole job's rows go with the job, and a sub
       // code's with its bid lines, and that page can save neither: the rows
       // went, the job or the bid lines stayed, and the page said nothing had
       // been saved. Refused whole, as the other half is: reload.
-      if (!id && !isCurrentPage(req)) {
+      if (!id && !isCurrentPage(req, payload, division)) {
         return refuseOldPage(res, req, payload, projectId
           ? `a delete of every daily entry of job ${projectId}`
           : `a delete of the daily entries under a sub code (${subCode})`);
@@ -583,10 +1152,42 @@ module.exports = async (req, res) => {
             timesheet_entry_id: String(existingDt.timesheet_entry_id),
           });
         }
-        await sql`
-          DELETE FROM daily_tracking
-          WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
-        `;
+        // A row that named a purchase order is tombstoned in the statement
+        // that deletes it: it was a delivery on that order (raised by it, or
+        // recorded from Daily Tracking), and a write of it still queued in
+        // another tab must not put it back on the job and the order.
+        let deleted = false;
+        let gone = [];
+        try {
+          gone = await sql`
+            WITH d AS (
+              DELETE FROM daily_tracking
+              WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+              RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+            ), t AS (
+              INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                             po_number, snapshot, deleted_by, via)
+              SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                     d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete'
+              FROM d
+              WHERE COALESCE(TRIM(d.po_num), '') <> ''
+              ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+              RETURNING record_tombstones.record_id
+            )
+            SELECT row_id FROM d
+          `;
+          deleted = true;
+        } catch (err) {
+          if (!tombTableMissing(err)) throw err;
+        }
+        if (!deleted) {
+          gone = await sql`
+            DELETE FROM daily_tracking
+            WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+            RETURNING row_id
+          `;
+        }
+        await letGoOfRows(gone);
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
         const po = await syncOrders(sql, companyCode, division, [], [String(id)]);
@@ -598,6 +1199,7 @@ module.exports = async (req, res) => {
             AND division = ${division}
           RETURNING row_id, po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });
@@ -620,6 +1222,7 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });
@@ -637,6 +1240,7 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });

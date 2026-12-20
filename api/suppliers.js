@@ -4,13 +4,24 @@
  * PUT  /api/suppliers          — full replace: sync entire supplier array
  * POST /api/suppliers          — create a single supplier
  * DELETE /api/suppliers?id=N   — hard-delete one supplier by id
+ *
+ * Company admins only (see below).
  */
 const { neon }       = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
+const { refuseUnlessCompanyAdmin } = require('./lib/company-admin');
 
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // Company admins only, for every method. No page calls this endpoint: each
+  // division keeps its suppliers in its own lists record (Manage Lists, saved
+  // through /api/data), and Mathis reads them there. This table is only a
+  // copy of Turf's names. Before this check any login, a field hand or a
+  // sales login among them, could delete a supplier here or empty the table
+  // but one. Checked before anything touches the database.
+  if (refuseUnlessCompanyAdmin(payload, res)) return;
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

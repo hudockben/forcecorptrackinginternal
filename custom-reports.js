@@ -5341,9 +5341,33 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     if (!S.doc && readDraft()) Promise.resolve(p).then(() => { if (!S.doc && S.mount && S.mount.isConnected) offerDraft(); });
   }
 
+  // A change confirmed from a Mathis card, in this tab or another (the job
+  // page's 'fct-records' listener calls this with the message's kind): a
+  // saved report ('custom-report') reads the list again, with Recently
+  // Deleted if it was read and the schedules; a saved contact
+  // ('report-contact') the contacts; the branding ('branding') the branding.
+  // Only while the tab is on the page, and never under an edit: with a report
+  // open in the builder, or a contact's form open, nothing is read now (the
+  // tab reads them all again when it is next opened).
+  function recordsChanged(kind) {
+    if (!S.configured || !S.mount || !S.mount.isConnected) return;
+    if (kind === 'custom-report') {
+      if (S.view === 'edit' && S.doc) return;
+      loadList();
+      if (Array.isArray(S.deleted)) loadDeleted();
+      if (S.canShare || S.canSchedule) loadSchedules();
+    } else if (kind === 'report-contact') {
+      if (S.contactEdit) return;
+      loadContacts(true);
+    } else if (kind === 'branding') {
+      loadBranding(true);
+    }
+  }
+
   window.FCTCustomReports = {
     configure,
     renderTab,
+    recordsChanged,
     _internals: { state: () => S, api },
   };
 })();

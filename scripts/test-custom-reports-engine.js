@@ -72,7 +72,9 @@ const OPTIONAL = ['projectContract', 'originalContract', 'revisedContract', 'con
   // Paving's per-line actuals: equipment on a Labor row counts on the cost
   // code's Equipment line. Its projected cost adds every line up off one walk
   // of the job's rows (_bidCodeTotals).
-  '_bidEachCostPiece', '_bidCodeTotals'];
+  '_bidEachCostPiece', '_bidCodeTotals',
+  // Below level 3 the bid pages weigh a line by its share of the bid (pctWeight).
+  '_bidHasPctWeights', '_bidPctWeight'];
 function pageEngine(file) {
   const SRC = fs.readFileSync(path.join(ROOT, file), 'utf8');
   const haul = /const HAUL_FIELD_TYPE_RE\s*=\s*([^;]+);/.exec(SRC);
@@ -1532,6 +1534,57 @@ function deepNear(a, b, at = '') {
           `${tot.pct_complete} / ${sum.pct_complete} / ${pagePct}`);
         assert(`${env.file}: …so the printed report says 66.6% and never 66.7%`, /66\.6%/.test(html) && !/66\.7%/.test(html));
       });
+    }
+
+    // ── A job read without its bid prices (below level 3): % complete by each line's share ──
+    {
+      // As the server sends a job below level 3 (api/lib/money-redact.js).
+      const { redactJob } = require(path.join(ROOT, 'api/lib/money-redact.js'));
+      assert('(control) the server\'s redaction is there to read the job through', typeof redactJob === 'function');
+      // $5,000 of the bid done, $200 not, an unpriced line done: by dollars the
+      // job is about 96% done; counted alike, about 50%.
+      const job = () => ({ id: 'wj', 'project-name': 'Weighted Job', status: 'In Progress',
+        bidItems: [
+          { id: 'd1', cost_code: 'CC1', sub_code: 'S1', unit: 'EA', quantity: '100', unit_cost: '50' },
+          { id: 'd2', cost_code: 'CC1', sub_code: 'S2', unit: 'EA', quantity: '100', unit_cost: '1' },
+          { id: 'd3', cost_code: 'CC2', sub_code: 'S3', unit: 'EA', quantity: '10', unit_cost: '10' },
+          { id: 'd4', cost_code: 'CC2', sub_code: 'S4', unit: 'EA', quantity: '10' },
+        ],
+        dailyRows: [
+          { id: 'x1', date: '2026-11-02', cost_code: 'CC1', sub_code: 'S1', quantity: '100', labor_hours: '1' },
+          { id: 'x2', date: '2026-11-02', cost_code: 'CC2', sub_code: 'S4', quantity: '10', labor_hours: '1' },
+        ] });
+      const read = typeof redactJob === 'function' ? redactJob(job()) : job();
+      const unweighted = Object.assign({}, read, { bidItems: read.bidItems.map(b => { const o = Object.assign({}, b); delete o.pctWeight; return o; }) });
+      assert('(control) the job as read below level 3: no price, a weight on each line',
+        read.bidItems.every(b => !('unit_cost' in b) && typeof b.pctWeight === 'number'), JSON.stringify(read.bidItems));
+      const below = { role: 'level2', canSeeCosts: false, canSeeFinancials: false, canShare: false };
+      for (const env of [pav, noHelp]) {
+        const E2 = env.ctx.FCTReportEngine;
+        const def = E2.normalizeDefinition(J(E2.STARTERS.find(st => st.id === 'customer_progress').definition));
+        // The page's own perm, as it stands below level 3, for its helpers.
+        const pctOf = (p, perm) => {
+          const data = { projects: [p], pos: [], trucks: [] };
+          const had = env.ctx.perm;
+          if (perm) env.ctx.perm = { canSeeJobCost: false };
+          try {
+            return withData(env, data, () => {
+              const ctx = E2.makeContext(def, cfgFor(env, data, perm ? { perm } : {}), { pickedIds: ['wj'], today: TODAY, now: NOW });
+              const sum = rowsOf(E2.buildSectionData(def.sections[1], def, ctx))[0];
+              const tot = E2.buildSectionData(def.sections[2], def, ctx).blocks[0].totals;
+              return { sum: sum.pct_complete, tot: tot.pct_complete };
+            });
+          } finally { env.ctx.perm = had; }
+        };
+        const priced = pctOf(job());
+        const weighed = pctOf(read, below);
+        const flat = pctOf(unweighted, below);
+        assert(`${env.file}: (control) the priced job reads about 96% done`, priced.sum > 95 && priced.sum < 97, JSON.stringify(priced));
+        assert(`${env.file}: read without its prices, the job's % complete is the priced one's within a point (summary and Totals)`,
+          Math.abs(weighed.sum - priced.sum) <= 1 && Math.abs(weighed.tot - priced.tot) <= 1, `${JSON.stringify(weighed)} vs ${JSON.stringify(priced)}`);
+        assert(`${env.file}: (control) without the weights it would read about 50%: the fixture tells them apart`,
+          Math.abs(flat.sum - priced.sum) > 10, `${JSON.stringify(flat)} vs ${JSON.stringify(priced)}`);
+      }
     }
 
     // ── A tax-only PO line counts; the blank line still does not ──

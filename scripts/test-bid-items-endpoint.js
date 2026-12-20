@@ -23,6 +23,9 @@ const Module = require('module');
 // The build a current job page names on every request: the server takes a
 // job's save from no older one (api/lib/page-rev.js).
 const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
+// The real level rule, so the handler's level check is the real one (who may
+// change a bid line at all is scripts/test-server-tier-gaps-sql.js).
+const { mayEditBid: realMayEditBid, BID_PRICE_LEVELS, levelFor } = require('../api/lib/auth');
 
 let passed = 0;
 let failed = 0;
@@ -46,7 +49,11 @@ function assert(label, cond, detail) {
 // bidAfter: the bid a later read of the blob finds. poThrows: reading the
 // job's purchase-order list fails. keyHolds: what the job's key holds, read
 // when the UPDATE found no job there (undefined: no row at all).
-function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefore, bidAfter, poThrows = false, keyHolds } = {}) {
+// preRead: what the read of the line's stored copies finds, for a save below
+// level 3 (rows of { kind, archived, lines }); lineAfter: the line as stored
+// after the write; bidWritten: the whole bid as stored after it (handed back
+// to a save that keeps prices, for the lines' weights).
+function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefore, bidAfter, poThrows = false, keyHolds, preRead, lineAfter, bidWritten } = {}) {
   const calls = [];
   let mirrorCallSeen = false;
   function sql(strings, ...vals) {
@@ -61,7 +68,14 @@ function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefor
     // Project blob UPDATE ... RETURNING 1
     if (/UPDATE app_data[\s\S]+RETURNING 1/i.test(str)) {
       if (!projectBlobExists) return Promise.resolve([]);
-      return Promise.resolve([lineBefore === undefined ? { '?column?': 1 } : { found: 1, line_before: lineBefore }]);
+      const row = lineBefore === undefined ? { '?column?': 1 } : { found: 1, line_before: lineBefore };
+      if (lineAfter !== undefined) row.line_after = lineAfter;
+      if (bidWritten !== undefined) row.bid_after = bidWritten;
+      return Promise.resolve([row]);
+    }
+    // The line's stored copies, read before a save below level 3
+    if (/SELECT jsonb_typeof\(a\.value\) AS kind/i.test(str)) {
+      return Promise.resolve(preRead || []);
     }
     // What the job's key holds, read after an UPDATE that found no job
     if (/^SELECT value FROM app_data WHERE key = \$1$/i.test(str.trim())) {
@@ -121,6 +135,9 @@ function loadEndpoint({ sql, authPayload, divisionAllowed = true }) {
       },
       hasDivisionAccess: () => divisionAllowed,
       divisionForKey: (key) => key && key.startsWith('fct_paving_') ? 'paving' : null,
+      mayEditBid: realMayEditBid,
+      // The real level rule over this stand-in's division access.
+      mayPriceBid: (p, d) => divisionAllowed && (BID_PRICE_LEVELS[d] || []).includes(levelFor(p, d)),
     },
   };
 
@@ -156,7 +173,9 @@ function makeRes() {
   return res;
 }
 
-const goodAuth = { companyCode: 'forcecorp', userId: 'u1' };
+// An admin in every division (an account with no per-division map is read by
+// its account-wide role).
+const goodAuth = { companyCode: 'forcecorp', userId: 'u1', role: 'admin' };
 
 // ─────────────────────────────────────────────────────────────────────
 // TESTS
@@ -494,6 +513,100 @@ async function run() {
     t = await run1({ lineBefore: was, bidAfter: [{ ...was, sub_code: 'Geofabric 8oz' }], poThrows: true });
     assert('the order list failing to read never fails the bid edit (200)', t.res.statusCode === 200 && t.res.body && t.res.body.ok === true
       && t.poCalls.length > 0);
+  }
+
+  console.log('\n[a line saved below level 3 keeps its stored price]');
+  {
+    // Turf level 2 opens the Bid Items view (mayEditBid) but does not set a
+    // price (mayPriceBid). scripts/test-job-money-keep-sql.js runs the same
+    // saves against a real Postgres.
+    const l2 = { companyCode: 'forcecorp', userId: 'u2', role: 'level2', divisionRoles: { turf: 'level2' } };
+    const put = async (opts, body, auth = l2) => {
+      const sql = makeMockSql({ projectBlobExists: true, ...opts });
+      const handler = loadEndpoint({ sql, authPayload: auth });
+      const res = makeRes();
+      const origWarn = console.warn;
+      console.warn = () => {};
+      try {
+        await handler(makeReq({ query: { id: 'b1', projectId: 'p1', projectKey: 'fct_project_p1' }, body }), res);
+      } finally { console.warn = origWarn; }
+      const upd = sql._calls.find(c => /UPDATE app_data[\s\S]+jsonb_agg/i.test(c.sql));
+      const mirror = sql._calls.find(c => /INSERT INTO bid_items/i.test(c.sql));
+      return { res, sql, upd, mirror };
+    };
+    const stored = { id: 'b1', cost_code: 'Sod', quantity: 10, unit_cost: 5 };
+    const found = [{ kind: 'object', archived: false, lines: [stored] }];
+
+    // From a page that says it draws no money: no read first, the price kept in the statement.
+    let t = await put({ lineAfter: { ...stored, quantity: 12 }, bidWritten: [{ ...stored, quantity: 12 }, { id: 'b2', quantity: 4, unit_cost: 7 }, { id: 'b3', quantity: 2 }] },
+      { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 }, costFree: true });
+    assert('level 2, costFree: 200', t.res.statusCode === 200, JSON.stringify(t.res.body));
+    assert('  no read of the stored line first (the statement keeps the price)', !t.sql._calls.some(c => /AS kind/.test(c.sql)));
+    assert('  the statement is told to keep the price (true), and names every price key',
+      t.upd && t.upd.values.includes(true) && t.upd.values.some(v => Array.isArray(v) && ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].every(k => v.includes(k))),
+      t.upd && JSON.stringify(t.upd.values.filter(v => typeof v !== 'string')));
+    assert('  the statement keeps the stored line\'s price keys (jsonb_each of the line it replaces)', t.upd && /jsonb_each\(e\)/.test(t.upd.sql) && /- 'unit_cost'/.test(t.upd.sql));
+    assert('  a line the bid does not hold would be added with no price ("")', t.upd && t.upd.values.some(v => typeof v === 'string' && v.startsWith('{"id"') && JSON.parse(v).unit_cost === ''));
+    assert('  the mirror takes the stored price (5), not the sent 99', t.mirror && t.mirror.values.includes(5) && !t.mirror.values.includes(99), t.mirror && JSON.stringify(t.mirror.values));
+    // The weights: 12 x 5 = 60 and 4 x 7 = 28 of 88, in tenths of a percent; a line with no price 0.001.
+    assert('  the answer says the price was kept and that the line has one, never what it is, with each line\'s weight in the bid',
+      JSON.stringify(t.res.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: { b1: 68.2, b2: 31.8, b3: 0.001 } }), JSON.stringify(t.res.body));
+
+    // From a page that does not say so: its price is checked against the stored one.
+    t = await put({ preRead: found, lineAfter: stored }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } });
+    assert('level 2, no costFree, a new price: 409 Reload, saying why', t.res.statusCode === 409 && t.res.body.error === 'Reload'
+      && /only level 3 and admin/.test(t.res.body.detail), JSON.stringify(t.res.body));
+    assert('  nothing written', !t.upd && !t.mirror && t.sql._calls.length === 1, `calls=${t.sql._calls.length}`);
+    t = await put({ preRead: found, lineAfter: { ...stored, quantity: 12 } }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: '5.00' } });
+    assert('level 2, no costFree, the price as stored ("5.00" = 5): 200', t.res.statusCode === 200 && t.res.body.pricesKept === true, JSON.stringify(t.res.body));
+    assert('  read first, then written keeping the price', t.sql._calls.length >= 2 && /AS kind/.test(t.sql._calls[0].sql) && t.upd && t.upd.values.includes(true));
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [] }] }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 1, unit_cost: 7 } });
+    assert('level 2, no costFree, a new line with a price: 409 Reload', t.res.statusCode === 409 && t.res.body.error === 'Reload');
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [] }], lineAfter: { id: 'b1', unit_cost: '' } }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 1 } });
+    assert('level 2, no costFree, a new line with no price: 200, added with "", the answer saying it has none', t.res.statusCode === 200
+      && JSON.stringify(t.res.body) === JSON.stringify({ ok: true, pricesKept: true, priced: false, weights: {} }) && t.mirror && t.mirror.values.includes(0), JSON.stringify(t.res.body));
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [{ ...stored }, { ...stored, unit_cost: 9 }] }] }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 5 } });
+    assert('level 2, no costFree, two stored lines of the id at 5 and 9, sending 5: 409 (it differs from one)', t.res.statusCode === 409);
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [{ id: 'b1', unitCost: 7 }] }], lineAfter: { id: 'b1', quantity: 3, unitCost: 7 } },
+      { bidItem: { id: 'b1', quantity: 3, unitCost: 7 } });
+    assert('level 2, no costFree, a line priced only by unitCost sent as read: 200, the answer says it has a price, without it',
+      t.res.statusCode === 200 && JSON.stringify(t.res.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: {} }) && t.mirror && t.mirror.values.includes(7), JSON.stringify(t.res.body));
+    for (const [what, row] of [['deleted', { kind: 'null', archived: null, lines: [] }], ['archived', { kind: 'object', archived: true, lines: [stored] }]]) {
+      t = await put({ preRead: [row], projectBlobExists: false, keyHolds: what === 'deleted' ? null : { archived: true } },
+        { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } });
+      assert(`level 2, no costFree, a ${what} job: answered as before (409 ${what === 'deleted' ? 'Deleted' : 'Archived'})`,
+        t.res.statusCode === 409 && t.res.body.error === (what === 'deleted' ? 'Deleted' : 'Archived'), JSON.stringify(t.res.body));
+    }
+    t = await put({ preRead: [], projectBlobExists: false }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } });
+    assert('level 2, no costFree, a job with no record: 404 as before (the page then saves the job whole)', t.res.statusCode === 404);
+
+    // A priced line keeps its codes and unit: its price would go with new ones.
+    const pricedLine = { id: 'b1', cost_code: 'Sod', sub_code: 'S1', unit: 'SY', quantity: 10, unit_cost: 5 };
+    t = await put({ lineAfter: { ...pricedLine, quantity: 12 } }, { bidItem: { ...pricedLine, sub_code: 'S2', unit: 'AC', quantity: 12 }, costFree: true });
+    assert('level 2, costFree, a priced line sent with another sub code and unit: 200', t.res.statusCode === 200, JSON.stringify(t.res.body));
+    assert('  the statement is told which keys a priced line keeps (its codes and unit)', t.upd
+      && t.upd.values.some(v => Array.isArray(v) && JSON.stringify(v) === JSON.stringify(['cost_code', 'sub_code', 'unit'])), t.upd && JSON.stringify(t.upd.values.filter(v => typeof v !== 'string')));
+    assert('  the mirror takes the line as stored after: sub code S1 and unit SY, not the sent S2 and AC', t.mirror
+      && t.mirror.values.includes('S1') && t.mirror.values.includes('SY') && !t.mirror.values.includes('S2') && !t.mirror.values.includes('AC'),
+      t.mirror && JSON.stringify(t.mirror.values));
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [pricedLine] }] }, { bidItem: { ...pricedLine, sub_code: 'S2' } });
+    assert('level 2, no costFree, a priced line renamed: 409 Reload, saying why', t.res.statusCode === 409 && t.res.body.error === 'Reload'
+      && /cost code, sub code or unit of a line that has a price/.test(t.res.body.detail), JSON.stringify(t.res.body));
+    assert('  nothing written', !t.upd && !t.mirror && t.sql._calls.length === 1, `calls=${t.sql._calls.length}`);
+    t = await put({ preRead: [{ kind: 'object', archived: false, lines: [{ ...pricedLine, unit_cost: '' }] }], lineAfter: { ...pricedLine, sub_code: 'S2', unit_cost: '' } },
+      { bidItem: { ...pricedLine, sub_code: 'S2', unit_cost: '' } });
+    assert('level 2, no costFree, a line with no price renamed: 200', t.res.statusCode === 200 && t.mirror && t.mirror.values.includes('S2'), JSON.stringify(t.res.body));
+    t = await put({ lineAfter: { id: 'b1', cost_code: 'Sod', quantity: 3, unit_cost: '', unitCost: 7 } }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 3 }, costFree: true });
+    assert('level 2, costFree, a line stored with unit_cost "" and unitCost 7: the mirror reads it as a whole save\'s does (0)', t.mirror
+      && t.mirror.values.includes(0) && !t.mirror.values.includes(7), t.mirror && JSON.stringify(t.mirror.values));
+
+    // Admin and level 3: as before — no read, the statement told not to keep, the sent price mirrored.
+    for (const auth of [goodAuth, { companyCode: 'forcecorp', userId: 'u3', role: 'level3', divisionRoles: { turf: 'level3' } }]) {
+      t = await put({}, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } }, auth);
+      assert(`${auth.role}: 200 with { ok: true } alone`, t.res.statusCode === 200 && JSON.stringify(t.res.body) === '{"ok":true}', JSON.stringify(t.res.body));
+      assert(`  ${auth.role}: 4 statements, no read first, the price as sent`, t.sql._calls.length === 4 && t.upd.values.includes(false)
+        && !t.upd.values.includes(true) && t.mirror.values.includes(99));
+    }
   }
 
   console.log('\n[SQL safety — no obvious injection vectors]');

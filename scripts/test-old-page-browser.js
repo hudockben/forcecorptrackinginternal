@@ -35,7 +35,12 @@
  *   - daily entries are left alone: one made, changed or deleted on that tab
  *     is saved, and the page shows no error for it;
  *   - Delete Job on that tab takes nothing of the job: its record refused,
- *     and its daily entries with it — they went, and the job stayed.
+ *     and its daily entries with it — they went, and the job stayed;
+ *   - a tab of the build before this one (it names it): a bid line is
+ *     refused 409, the reason shown, and nothing saved;
+ *   - build 4: a level 2 tab of build 3 is out of date in the same way (its
+ *     bid line refused 409, the reason shown, nothing saved), while an admin
+ *     tab of build 3 still saves.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -65,6 +70,9 @@ const USERS = {};
   USERS[u] = { userId: i + 1, username: u, name: u + ' user', companyCode: CO, role: 'admin', isPlatformAdmin: false,
                divisionRoles: { turf: 'admin' }, allowedDivisions: ['turf'] };
 });
+// A Turf level 2, who edits the bid without its prices.
+USERS.crew = { userId: 3, username: 'crew', name: 'crew user', companyCode: CO, role: 'level2', isPlatformAdmin: false,
+               divisionRoles: { turf: 'level2' }, allowedDivisions: ['turf'] };
 const whoOf = r => USERS[String((r.headers && (r.headers.authorization || r.headers.Authorization)) || '').replace(/^Bearer\s+/, '')] || null;
 const AUTH = path.resolve(ROOT, 'api/lib/auth.js');
 const SYNC = path.resolve(ROOT, 'api/lib/sync-normalized.js');
@@ -183,6 +191,8 @@ async function openPage(who, opts = {}) {
     const headers = Object.assign({}, rq.headers());
     const named = headers['x-fct-page-rev'];
     if (opts.outOfDate) delete headers['x-fct-page-rev'];
+    // A tab of an earlier build names that build.
+    if (opts.asBuild !== undefined) headers['x-fct-page-rev'] = opts.asBuild;
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
     const note = (key, extra) => { const e = Object.assign({ m, key, named, referer: headers.referer || '' }, extra || {}); log.push(e); return e; };
     if (p.startsWith('/api/data/')) {
@@ -452,6 +462,64 @@ const banner = page => page.evaluate(() => {
     assert('  the page says why', /out of date/.test(await banner(old.page)), await banner(old.page));
     assert('no page errors', old.errors.length === 0, old.errors.join(' | '));
     await old.ctx.close();
+
+    // REGRESSION (job money, C3): build 3 is the first build whose Turf level
+    // 2 has no Unit Cost box and marks its saves cost-free. A tab of build 2
+    // left open names its build, so its bid line is refused 409 — not 404 as
+    // a tab that names none — and it shows the reason itself, saving nothing.
+    const prev = '2';
+    const two = await openPage('peer', { asBuild: prev });
+    two.log.length = 0;
+    await two.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '3'; p.bidItems[0].unit_cost = '0.5'; patchBidItem('j2', 'b-j2'); });
+    await until(async () => two.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    await until(async () => (await banner(two.page)) !== '', 4000);
+    await quiet(two.log, 1500);
+    assert(`a tab of build ${prev}: its bid line is refused 409, and no whole-job save follows`,
+      two.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '409' && jobPuts(two.log).length === 0,
+      JSON.stringify(two.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.named, l.status])));
+    assert('  the stored bid is as it was', same(await getKey('fct_project_j2'), before.j2), JSON.stringify((await getKey('fct_project_j2')).bidItems));
+    assert('  and the page says why: out of date, reload — not that the edit was kept', /out of date/.test(await banner(two.page))
+      && /Reload the page/.test(await banner(two.page)) && !/kept locally/i.test(await banner(two.page)), await banner(two.page));
+    assert('  no page errors', two.errors.length === 0, two.errors.join(' | '));
+    await two.ctx.close();
+
+    // REGRESSION (job money, S8): below level 3 build 4 is the first build
+    // that reads a bid line's priced mark and weight from the server, and
+    // sends no money with a daily entry: a level 2 tab of build 3 is out of
+    // date — refused 409, as build 2 was. An admin's tab of build 3 is not:
+    // the server takes build 3 from admin and level 3 (MIN_PAGE_REV_PRICING).
+    const crew3 = await openPage('crew', { asBuild: '3' });
+    crew3.log.length = 0;
+    await crew3.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '4'; patchBidItem('j2', 'b-j2'); });
+    await until(async () => crew3.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    await until(async () => (await banner(crew3.page)) !== '', 4000);
+    await quiet(crew3.log, 1500);
+    assert('a level 2 tab of build 3: its bid line is refused 409, and no whole-job save follows',
+      crew3.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '409' && jobPuts(crew3.log).length === 0,
+      JSON.stringify(crew3.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.named, l.status])));
+    assert('  the stored bid is as it was', same(await getKey('fct_project_j2'), before.j2), JSON.stringify((await getKey('fct_project_j2')).bidItems));
+    assert('  and the page says why: out of date, reload', /out of date/.test(await banner(crew3.page)) && /Reload the page/.test(await banner(crew3.page)), await banner(crew3.page));
+    assert('  no page errors', crew3.errors.length === 0, crew3.errors.join(' | '));
+    await crew3.ctx.close();
+    const crew4 = await openPage('crew');
+    crew4.log.length = 0;
+    await crew4.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '1500'; patchBidItem('j2', 'b-j2'); });
+    await until(async () => crew4.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    await quiet(crew4.log, 1500);
+    const crewLine = (await getKey('fct_project_j2')).bidItems[0];
+    assert('(control) the same edit on a level 2 tab of this build is saved, the price as stored',
+      Number(crewLine.quantity) === 1500 && crewLine.unit_cost === '5' && (await banner(crew4.page)) === '', JSON.stringify(crewLine) + ' ' + await banner(crew4.page));
+    await crew4.ctx.close();
+    const office3 = await openPage('office', { asBuild: '3' });
+    office3.log.length = 0;
+    await office3.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '1600'; patchBidItem('j2', 'b-j2'); });
+    await until(async () => office3.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    await quiet(office3.log, 1500);
+    assert('an admin tab of build 3 still saves its bid line', office3.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '200'
+      && Number((await getKey('fct_project_j2')).bidItems[0].quantity) === 1600 && (await banner(office3.page)) === '',
+      JSON.stringify(office3.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.named, l.status])) + ' ' + await banner(office3.page));
+    assert('  no page errors', office3.errors.length === 0, office3.errors.join(' | '));
+    await office3.ctx.close();
   } finally {
     await cleanUp().catch(() => {});
     await browser.close().catch(() => {});

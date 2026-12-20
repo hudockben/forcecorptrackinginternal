@@ -234,7 +234,9 @@ async function cleanUp() {
   const KIEWIT = await mk('kpm',    { kiewit: 'level3' });
   const PLAT   = await mk('platform', {}, { platform: true });
   const RIVAL  = await mk('rival',  { paving: 'admin', turf: 'admin' }, { co: CO2 });
-  const THROT  = await mk('throttler', { paving: 'level1', turf: 'level1' });
+  // Level 3 in Turf: Turf takes no run from its level 1 and level 2 at all
+  // (Analytics is hidden from them there), and the limit is checked after that.
+  const THROT  = await mk('throttler', { paving: 'level1', turf: 'level3' });
 
   // ─────────────────────────────────────────────────────────────────────
   console.log('The database itself');

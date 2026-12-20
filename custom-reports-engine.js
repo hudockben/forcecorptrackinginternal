@@ -1260,7 +1260,7 @@
       else if (b.sub_code) { if (!unitSC.has(sc)) unitSC.set(sc, u); }
     });
     ix = { p, facts, byCC, bySC, byPair, eq, maxDate, items, unitPair, unitCC, unitSC, stats: new Map(), job: null,
-      plans: new Map(), cs: undefined };
+      plans: new Map(), cs: undefined, weighted: items.some(hasPctWeight) };
     // Each row's unit, by the same rule the daily table uses, worked out once:
     // whatever adds rows up across bid lines counts each row once, under it.
     facts.forEach(f => { const u = unitForRow(ix, f.r); f.on = u.on; f.unit = u.unit; });
@@ -1345,6 +1345,15 @@
                they are part of the job's history) — "to date"
        …P      rows inside the range — "this period"
        …All    every row — what the bid page shows today */
+  // Below level 3 a job is read without its bid prices, each line with its
+  // weight in percent complete instead (pctWeight: its share of the bid's
+  // dollars, worked out by the server, api/lib/money-redact.js bidWeights).
+  // % complete weighs a line by that there, as the bid pages do
+  // (_bidPctWeight), so it reads within about a point of level 3. A line such
+  // a job carries none for weighs 0.001.
+  const hasPctWeight = b => isObj(b) && b.pctWeight != null && b.pctWeight !== '' && isFinite(Number(b.pctWeight));
+  const pctWeightOf = b => { const w = hasPctWeight(b) ? Number(b.pctWeight) : NaN; return w > 0 ? w : 0.001; };
+
   function itemStats(ctx, ix, b) {
     let s = ix.stats.get(b);
     if (s) return s;
@@ -1379,12 +1388,15 @@
       if (e.inP) costP += e.lc;
     });
     const bidQty = effQty(b), unitCost = num(b.unit_cost), bidTotal = bidQty * unitCost;
+    // What the line weighs in % complete: its bid dollars, or, on a job read
+    // without its prices (below level 3), its share of them (pctWeight).
+    const w = ix.weighted ? pctWeightOf(b) : Math.abs(bidTotal) || 1;
     const complete = H.itemComplete(b, p);
     const projDone = jobDone(ctx, p);
     const worked = [...daysEnd].sort();
     const status = complete ? 'Complete' : (qtyEnd > 0 || daysEnd.size > 0 || ranEnd) ? 'In Progress' : 'Not Started';
     s = {
-      b, unit: txt(b.unit), bidQty, unitCost, bidTotal, complete, status,
+      b, unit: txt(b.unit), bidQty, unitCost, bidTotal, w, complete, status,
       qtyAll, costAll, qtyEnd, costEnd, hrsEnd, qtyP, costP, hrsP,
       daysEnd, empsEnd, daysP, qtyByDayP, empsByDayP,
       pctEnd: complete ? 100 : bidQty > 0 ? clamp(qtyEnd / bidQty * 100, 0, 100) : 0,
@@ -1412,8 +1424,9 @@
   }
 
   // The bid pages' % complete: each line by its installed share (100 once
-  // marked complete), weighed by bid dollars into its cost code, and the
-  // cost codes weighed into the job. Capped at 99.9 until every line is done.
+  // marked complete), weighed by bid dollars (its share of them, below level
+  // 3: itemStats) into its cost code, and the cost codes weighed into the
+  // job. Capped at 99.9 until every line is done.
   function rollPct(list) {
     let wDone = 0, wAll = 0, done = 0;
     list.forEach(x => { if (x.allDone) done++; wDone += x.weight * x.pct; wAll += x.weight; });
@@ -1421,7 +1434,7 @@
     const allDone = done === list.length, raw = wAll ? wDone / wAll : 0;
     return { pct: allDone ? 100 : Math.min(raw, 99.9), allDone, done, total: list.length, weight: wAll };
   }
-  const itemPctParts = s => ({ pct: s.pctEnd, allDone: s.complete, weight: Math.abs(s.bidTotal) || 1 });
+  const itemPctParts = s => ({ pct: s.pctEnd, allDone: s.complete, weight: s.w });
   function ownProjectPct(stats) {
     const groups = new Map();
     stats.forEach(s => {
@@ -2648,14 +2661,15 @@
         units_per_crew_hr: made > 0 && crewH > 0 ? made / crewH : null,
       },
       m: { unit: s.unit, nunit, pl, SP, EP, PQ, Q, I, PR, rated, worked, complete: done, past: pastTarget, ahead0, noQty,
-        w: Math.abs(s.bidTotal) || 1, pct: itemPctParts(s), cc: txt(b.cost_code), rows: rowsForItem(ix, b),
+        w: s.w, pct: itemPctParts(s), cc: txt(b.cost_code), rows: rowsForItem(ix, b),
         qtyP: s.qtyP, daysP: s.daysP, daysEnd: s.daysEnd, remainingNow: s.remainingNow, PF, facts },
       job: p,
     };
   }
   /* The roll-up (Totals = the job; a combined report's group per job): over
      the lines with a plan, each weighed by its bid dollars (|bid total|, or
-     1 — the weights never print), scheduled and earned % and the pace
+     1; on a job read without its prices, its share of them, pctWeight — the
+     weights never print), scheduled and earned % and the pace
      between them; days ahead from the gap across the plan's whole span —
      or, when every planned line is a "Planned per day" with no typed target,
      the lines' own days of planned output, weighed the same way, so a lone

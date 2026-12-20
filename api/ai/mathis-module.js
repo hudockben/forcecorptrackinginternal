@@ -2,13 +2,18 @@
 /**
  * /api/ai/mathis-module — what the Mathis page needs besides the questions.
  *
- *   GET                 the caller's own Mathis-page conversations, newest first
+ *   GET                 the caller's own Mathis-page conversations, newest first;
+ *                       each says whether the caller pinned it, and every
+ *                       pinned one is listed even when older than the newest 60
  *   GET    ?id=N        one of them: the words of each turn
  *   DELETE ?id=N        forget one of them
+ *   POST   { action: 'pin' | 'unpin', id }
+ *                       pin or unpin one of them for the caller (idempotent;
+ *                       at most PIN_LIMIT pinned)
  *   GET    ?catalog=1   what this login can ask about, and at which level
  *                       (per division, and per dataset as bestTier)
  *   GET    ?pulse=1     a few live figures per division this login holds, at
- *                       its own level there, for the page's neuron map — every
+ *                       its own level there, for the page's site plan — every
  *                       one read through the data engine as this login
  *
  * The questions themselves still go to /api/ai/mathis with division 'all'.
@@ -44,6 +49,16 @@ const data   = require('../lib/mathis-data');
 const LIST_LIMIT     = 60;    // conversations in the sidebar
 const MESSAGE_LIMIT  = 200;   // turns replayed when one is opened
 const TITLE_CHARS    = 90;
+const PIN_LIMIT      = 20;    // conversations one person may pin
+
+// The one answer for a conversation the caller cannot open, from every call
+// that names one by id apart from the two older owner calls (GET ?id and
+// DELETE ?id keep "Conversation not found."). Byte-identical whether the id
+// does not exist, is somebody else's, is another company's, belongs to a
+// division panel rather than this page, or was forgotten: nothing in the
+// answer tells those apart.
+const NOT_AVAILABLE  = 'This conversation isn\'t available.';
+const PIN_FULL       = `You can pin up to ${PIN_LIMIT} conversations. Unpin one first.`;
 
 // What a level gives, in words, for a division with no job page (and the
 // fallback for one). A job division's words are built from the tabs its page
@@ -79,9 +94,10 @@ function jobMeans(authz, d, tier) {
     return `${listWords(parts)} — no contract values, job cost or profit`;
   }
   const parts = ['job details and contract values'];
-  // The Schedule tab, or at level 1 the Job Summary Report on the Project
-  // Dashboard: the bid lines' dates, plan and status, and the Construction
-  // Schedule's tasks where the division keeps one.
+  // The Schedule tab, open to level 1 too since the job pages changed, and
+  // the Job Summary Report on the Project Dashboard: the bid lines' dates,
+  // plan and status, and the Construction Schedule's tasks where the
+  // division keeps one.
   if (has('schedule') || has('info')) parts.push('the schedule');
   if (has('po')) parts.push('purchase orders');
   if (has('procurement')) parts.push('Procurement');
@@ -120,7 +136,106 @@ function titleOf(first) {
   return s.length > TITLE_CHARS ? s.slice(0, TITLE_CHARS - 1) + '…' : s;
 }
 
-// A short name for the neuron map's labels (the map has its own table too,
+// ── Pins ─────────────────────────────────────────────────────────────────────
+// A pin is one person's mark on one conversation (mathis_thread_marks): it
+// changes nothing for anybody else, and no read ever deletes it. A pin on a
+// conversation the caller cannot open right now is kept, but neither listed
+// nor counted against the limit; it goes only by unpin, or with the
+// conversation or the person (ON DELETE CASCADE).
+//
+// Which conversations a caller can open, for a pin: their own from this page
+// (company, user and division 'all' — exactly the list's rule, so only a
+// conversation the drawer lists can be pinned). A conversation shared with
+// them joins this rule when sharing does: each statement below (and the
+// list's `pins`) checks it with the same three columns, the one place in
+// each statement to widen.
+
+const MARK_ACTIONS = new Set(['pin', 'unpin']);
+
+/** A body's JSON object; {} for none; null for anything that is not one. */
+function bodyOf(req) {
+  let b = req.body;
+  if (b == null || b === '') return {};
+  if (Buffer.isBuffer(b)) b = b.toString('utf8');
+  if (typeof b === 'string') {
+    try { b = JSON.parse(b); } catch { return null; }
+  }
+  return b && typeof b === 'object' && !Array.isArray(b) ? b : null;
+}
+
+/** A thread id from a body: a whole number above 0, or its digits as a string. */
+function bodyIdFrom(raw) {
+  if (typeof raw === 'string' && !/^\d{1,15}$/.test(raw)) return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Pin one of the caller's conversations. → 'pinned' (also when it already
+ * was), 'gone' (not one the caller can open) or 'full' (PIN_LIMIT others
+ * pinned already).
+ *
+ * The count, the check and the write are one statement, run behind a lock on
+ * this person's pins in a READ COMMITTED transaction, so the count is read
+ * after the lock is held: two tabs pinning at once with PIN_LIMIT - 1 pinned
+ * cannot both get in (the library's open-upload limit works the same way,
+ * insertUnderLimit in api/lib/mathis-library.js). Pinning one already pinned
+ * keeps its first pinned_at and does not count itself.
+ */
+async function pinThread(sql, authz, id) {
+  const c = authz.companyCode, u = authz.userId;
+  const [, rows] = await sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-pins:${c}:${u}`})) IS NULL AS n`,
+    sql`
+      WITH t AS (
+        SELECT id FROM mathis_threads
+        WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+      ), n AS (
+        SELECT COUNT(*)::int AS pins
+        FROM mathis_thread_marks k
+        JOIN mathis_threads o ON o.id = k.thread_id
+        WHERE k.company_code = ${c} AND k.user_id = ${u} AND k.pinned_at IS NOT NULL
+          AND k.thread_id <> ${id}
+          AND o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all'
+      ), put AS (
+        INSERT INTO mathis_thread_marks (user_id, thread_id, company_code, pinned_at)
+        SELECT ${u}::int, t.id, ${c}::text, NOW() FROM t, n WHERE n.pins < ${PIN_LIMIT}::int
+        ON CONFLICT (user_id, thread_id)
+          DO UPDATE SET pinned_at = COALESCE(mathis_thread_marks.pinned_at, EXCLUDED.pinned_at)
+        RETURNING thread_id
+      )
+      SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM put)::int AS pinned
+    `,
+  ], { isolationLevel: 'ReadCommitted' });
+  const r = (rows && rows[0]) || {};
+  if (!Number(r.found)) return 'gone';
+  return Number(r.pinned) ? 'pinned' : 'full';
+}
+
+/**
+ * Unpin one of the caller's conversations. → 'unpinned' (also when it was
+ * not pinned) or 'gone'. Only pinned_at is cleared: the mark row stays for
+ * whatever else it will hold for this person.
+ */
+async function unpinThread(sql, authz, id) {
+  const c = authz.companyCode, u = authz.userId;
+  const rows = await sql`
+    WITH t AS (
+      SELECT id FROM mathis_threads
+      WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+    ), off AS (
+      UPDATE mathis_thread_marks k SET pinned_at = NULL
+      FROM t
+      WHERE k.thread_id = t.id AND k.user_id = ${u} AND k.company_code = ${c} AND k.pinned_at IS NOT NULL
+      RETURNING k.thread_id
+    )
+    SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM off)::int AS unpinned
+  `;
+  return Number(((rows && rows[0]) || {}).found) ? 'unpinned' : 'gone';
+}
+
+// A short name for the site plan's labels (the map has its own table too,
 // for a catalogue from before this field).
 const SHORT = {
   turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry',
@@ -132,7 +247,7 @@ const SHORT = {
  * Per-division level, for the page's "what I can read" panel. Only divisions
  * this caller holds are named; one they do not hold is never mentioned.
  *
- * `narrows` says whether choosing the division on the neuron map narrows a
+ * `narrows` says whether choosing the division on the site plan narrows a
  * question at all for this login: true only where a dataset it reads in that
  * division can be filtered to it (mathis-tools narrows — the same test the
  * question endpoint applies to a focus, so the two cannot disagree).
@@ -157,7 +272,7 @@ function levelsFor(authz, scope) {
   return out;
 }
 
-/* ── The pulse: figures for the neuron map (GET ?pulse=1) ──────────────────
+/* ── The pulse: figures for the site plan (GET ?pulse=1) ───────────────────
  *
  * A few figures per division this login holds, each read through the data
  * engine (data.runQuery) with THIS login's authz — the very path a question
@@ -345,7 +460,44 @@ const LABEL = {
   activeJobs:     ['Active jobs', 'active jobs'],
   posAwaiting:    ['POs awaiting delivery', 'POs awaiting'],
 };
-const figure = (key, value, extra) => Object.assign({ key, label: LABEL[key][0], short: LABEL[key][1], value }, extra || {});
+// A count of one reads singular on the map's figure line and in its
+// description: "1 PO awaiting", not "1 POs awaiting". Every count word of
+// LABEL and of the department figures below has its one-form here; a figure
+// that is not a count (a percent) or reads the same either way has none.
+// With "of" (1/4 dailies missing) the words follow the whole.
+const ONE = {
+  'Jobs trending over budget':   'Job trending over budget',
+  'Jobs behind bid production':  'Job behind bid production',
+  'Dailies missing today':       'Daily missing today',
+  'dailies missing':             'daily missing',
+  'Active jobs':                 'Active job',
+  'active jobs':                 'active job',
+  'POs awaiting delivery':       'PO awaiting delivery',
+  'POs awaiting':                'PO awaiting',
+  'Loads sold this week':        'Load sold this week',
+  'loads this week':             'load this week',
+  'Production days this week':   'Production day this week',
+  'production days':             'production day',
+  'Billing entries this month':  'Billing entry this month',
+  'billing entries':             'billing entry',
+  'Hauls this week':             'Haul this week',
+  'hauls this week':             'haul this week',
+  'Trucks on jobs today':        'Truck on jobs today',
+  'trucks on jobs':              'truck on jobs',
+  'Deliveries this week':        'Delivery this week',
+  'deliveries':                  'delivery',
+  'Timesheet entries this week': 'Timesheet entry this week',
+  'timesheet entries':           'timesheet entry',
+  'Bookings this week':          'Booking this week',
+  'bookings this week':          'booking this week',
+  'Schedule tasks past their end date': 'Schedule task past its end date',
+  'tasks past due':              'task past due',
+  'Fill-ups this week':          'Fill-up this week',
+  'fill-ups':                    'fill-up',
+};
+const countWords = (words, value, of) => (Number(of != null ? of : value) === 1 && ONE[words]) || words;
+const figure = (key, value, extra) => Object.assign({ key, label: countWords(LABEL[key][0], value, extra && extra.of),
+  short: countWords(LABEL[key][1], value, extra && extra.of), value }, extra || {});
 
 /** A job division's figures at this login's level there. */
 async function jobPulse(run, authz, d, level, days) {
@@ -496,7 +648,7 @@ async function departmentPulse(run, authz, d, level, days) {
   if (d === 'executive') return e;   // its level only, for now (the owner's call)
   const sales = level === 'sales';
   const week = { from: days.monday, to: days.today, prevFrom: days.lastMonday, prevTo: addDays(days.today, -7) };
-  const fig = (key, label, short, value, extra) => Object.assign({ key, label, short, value }, extra || {});
+  const fig = (key, label, short, value, extra) => Object.assign({ key, label: countWords(label, value), short: countWords(short, value), value }, extra || {});
 
   // A count of this week's records, last week's to the same weekday as prev,
   // and the fortnight's count and newest day for the map's pace and card.
@@ -717,11 +869,16 @@ function pulseFor(c, authz, scope) {
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'GET' && req.method !== 'DELETE') {
+  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+  // POST is the pin and unpin only. The catalog and the site plan's figures
+  // are reads, GET only, as they were before pins made POST a method here.
+  if (req.method === 'POST' && req.query && (req.query.pulse || req.query.catalog)) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
@@ -760,7 +917,7 @@ module.exports = async (req, res) => {
     });
   }
 
-  // ── The neuron map's figures ──────────────────────────────────────────────
+  // ── The site plan's figures ───────────────────────────────────────────────
   // Recomputed from this login's levels (re-read above), never from anything
   // the request says; a field-only login holds no division to show.
   if (req.method === 'GET' && req.query && req.query.pulse) {
@@ -777,6 +934,27 @@ module.exports = async (req, res) => {
   }
 
   const sql = neon(process.env.DATABASE_URL);
+
+  // ── Pin or unpin one conversation ─────────────────────────────────────────
+  // Checked when written: the caller must be able to open it at that moment.
+  // Anything they cannot open is the one NOT_AVAILABLE answer.
+  if (req.method === 'POST') {
+    const b = bodyOf(req);
+    if (!b) return res.status(400).json({ error: 'The request body must be a JSON object.' });
+    if (!MARK_ACTIONS.has(b.action)) return res.status(400).json({ error: 'Unknown action.' });
+    const tid = bodyIdFrom(b.id);
+    if (!tid) return res.status(400).json({ error: 'id is required' });
+    try {
+      const out = b.action === 'pin' ? await pinThread(sql, authz, tid) : await unpinThread(sql, authz, tid);
+      if (out === 'gone') return res.status(404).json({ error: NOT_AVAILABLE });
+      if (out === 'full') return res.status(409).json({ error: PIN_FULL });
+      return res.status(200).json({ ok: true, id: tid, pinned: out === 'pinned' });
+    } catch (err) {
+      console.error('[mathis-module] ' + b.action + ' failed:', err.message);
+      return res.status(503).json({ error: b.action === 'pin' ? 'Could not pin that just now.' : 'Could not unpin that just now.' });
+    }
+  }
+
   const id = threadIdFrom(req);
 
   // ── Forget one conversation ───────────────────────────────────────────────
@@ -839,19 +1017,45 @@ module.exports = async (req, res) => {
   // Only 'all' threads: a conversation started on the paving page belongs to
   // the paving page's panel, and reopening it here would carry on a paving
   // conversation with the whole company in scope.
+  //
+  // The newest LIST_LIMIT, and with them every one the caller pinned (at most
+  // PIN_LIMIT, the most recently pinned first), however old: one list in
+  // today's order, newest first. A pinned one older than the newest 60 lands
+  // at the end, so a page from before pins (which ignores `pinned`) sees the
+  // same list with those few added after it. The Pinned section is the page's
+  // own sort; the site plan is handed this order unchanged.
   try {
     const rows = await sql`
+      WITH newest AS (
+        SELECT id FROM mathis_threads
+        WHERE company_code = ${authz.companyCode} AND user_id = ${authz.userId}
+          AND division = 'all'
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ${LIST_LIMIT}
+      ), pins AS (
+        SELECT k.thread_id AS id
+        FROM mathis_thread_marks k
+        JOIN mathis_threads o ON o.id = k.thread_id
+        WHERE k.company_code = ${authz.companyCode} AND k.user_id = ${authz.userId}
+          AND k.pinned_at IS NOT NULL
+          AND o.company_code = ${authz.companyCode} AND o.user_id = ${authz.userId}
+          AND o.division = 'all'
+        ORDER BY k.pinned_at DESC, k.thread_id DESC
+        LIMIT ${PIN_LIMIT}
+      )
       SELECT t.id, t.updated_at,
+             (p.id IS NOT NULL) AS pinned,
              (SELECT m.content FROM mathis_messages m
                WHERE m.thread_id = t.id AND m.role = 'user'
                ORDER BY m.id ASC LIMIT 1) AS first_question,
              (SELECT COUNT(*) FROM mathis_messages m
                WHERE m.thread_id = t.id AND m.role = 'user') AS questions
       FROM mathis_threads t
+      LEFT JOIN pins p ON p.id = t.id
       WHERE t.company_code = ${authz.companyCode} AND t.user_id = ${authz.userId}
         AND t.division = 'all'
+        AND (t.id IN (SELECT id FROM newest) OR p.id IS NOT NULL)
       ORDER BY t.updated_at DESC, t.id DESC
-      LIMIT ${LIST_LIMIT}
     `;
     return res.status(200).json({
       threads: rows
@@ -863,6 +1067,9 @@ module.exports = async (req, res) => {
           title: titleOf(r.first_question),
           questions: Number(r.questions),
           updatedAt: r.updated_at,
+          // Always a boolean: its presence is how the page knows this server
+          // keeps pins.
+          pinned: r.pinned === true,
         })),
     });
   } catch (err) {
@@ -873,10 +1080,15 @@ module.exports = async (req, res) => {
 
 module.exports.LIST_LIMIT    = LIST_LIMIT;
 module.exports.MESSAGE_LIMIT = MESSAGE_LIMIT;
+module.exports.PIN_LIMIT     = PIN_LIMIT;
+module.exports.NOT_AVAILABLE = NOT_AVAILABLE;
+module.exports.PIN_FULL      = PIN_FULL;
 module.exports.titleOf       = titleOf;
 module.exports.levelsFor     = levelsFor;
 module.exports.TIER_WORDS    = TIER_WORDS;
 module.exports.jobMeans      = jobMeans;
+module.exports.FIGURE_LABEL  = LABEL;
+module.exports.FIGURE_ONE    = ONE;
 module.exports.SHORT         = SHORT;
 // The pulse's limits, clock and kept answers. Tests change them; nothing else should.
 module.exports.pulse = { PULSE, clock: pulseClock, cache: pulseCache, keyFor: pulseKey, readable, ACTIVE_STATUSES };

@@ -73,9 +73,43 @@
  * scripts/build-kiewit-mansio.js), whenever a release fixes something an open
  * tab would otherwise go on doing to stored jobs. A page that sends no build is
  * older than any.
+ *
+ * Build 3 (December 2026): the job pages draw what a job costs at level 3 and
+ * admin only, a level 1 reads the Schedule without changing it, and a Turf
+ * level 2 edits the bid without its prices. A tab from before still offers a
+ * level 2 the price box (every price it typed would be refused now:
+ * api/lib/job-money-keep.js), and a level 1 or a salesman Mark Complete and
+ * the Projection Planner; at its next job save it is told to reload.
+ *
+ * Build 4 (December 2026): below level 3 the job pages draw from what the
+ * server sends that level, where it holds job money back (a bid line's
+ * "priced" mark and percent-complete weight, a Daily Tracking row's "no
+ * price" flags), and send none of it: no rate or price with a Daily Tracking
+ * row (each says costFree, and the server prices it), no price in the
+ * browser's copy of the jobs, no read of the inventory or the Scale of
+ * Economy entries. A tab of build 3 below level 3 would read the bid lines
+ * as unpriced once the prices are no longer sent, and offer to delete or
+ * re-code a priced one: so below level 3 the server takes job saves from
+ * build 4 on. Admin and level 3 are not asked to reload: build 4 is build 3
+ * for them, and their saves from build 3 are taken as before
+ * (MIN_PAGE_REV_PRICING).
+ *
+ * The job index, read (GET), carries the build this server asks of the
+ * caller in the X-FCT-Min-Page-Rev header (minPageRevFor): a page from build
+ * 3 on that finds itself older says so in a banner, without waiting for a
+ * save to be refused. Advisory: it blocks nothing, and a tab from before
+ * build 3 does not read it.
  */
 
-const MIN_PAGE_REV = 2;
+const { mayPriceBid } = require('./auth');
+
+// The oldest build the server takes job saves from, at every level: the build
+// every caller is current at (Mathis sends it as its own: mathis-actions/invoke.js).
+const MIN_PAGE_REV = 4;
+// The oldest build taken from a caller who may set job money in the division
+// (admin and level 3: auth.js mayPriceBid). A later raise that concerns every
+// level raises both.
+const MIN_PAGE_REV_PRICING = 3;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {
@@ -102,9 +136,23 @@ function pageRev(req) {
   return named.every(s => /^\d{1,9}$/.test(s)) ? Math.min(...named.map(Number)) : 0;
 }
 
-/** Whether the request came from a page of a build the server takes job saves from. */
-function isCurrentPage(req) {
-  return pageRev(req) >= MIN_PAGE_REV;
+/**
+ * The oldest build the server takes job saves from this caller in this
+ * division: MIN_PAGE_REV_PRICING from one who may set job money there,
+ * MIN_PAGE_REV from anyone else (and wherever the caller or the division is
+ * not named).
+ */
+function minPageRevFor(payload, division) {
+  return payload && division && mayPriceBid(payload, division) ? MIN_PAGE_REV_PRICING : MIN_PAGE_REV;
+}
+
+/**
+ * Whether the request came from a page of a build the server takes job saves
+ * from: `payload`, the caller's token, and `division`, the division of what
+ * the request saves or deletes (minPageRevFor).
+ */
+function isCurrentPage(req, payload, division) {
+  return pageRev(req) >= minPageRevFor(payload, division);
 }
 
 /**
@@ -115,7 +163,10 @@ function isCurrentPage(req) {
  * that sends no Referer.
  */
 function oldJobPage(req) {
-  if (isCurrentPage(req)) return null;
+  // What it reads is held back from a page of a build before 3, as it was
+  // before build 4: build 4 changes what a tab of build 3 may save below
+  // level 3, not what it reads.
+  if (pageRev(req) >= MIN_PAGE_REV_PRICING) return null;
   const ref = header(req, 'referer') || header(req, 'referrer');
   if (!ref) return null;
   let path = '';
@@ -187,4 +238,4 @@ function refuseOldEntry(res, req, who, what) {
   return res.status(404).json(RELOAD);
 }
 
-module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldEntry };
+module.exports = { MIN_PAGE_REV, MIN_PAGE_REV_PRICING, JOB_PAGES, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldEntry };

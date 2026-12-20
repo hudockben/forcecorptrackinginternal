@@ -512,7 +512,13 @@ console.log('\n[a division list or map that names kiewit names mansio too]');
     // The divisions' deleted-record lists as they stood before records were
     // kept per job; Mansio never had one.
     { file: 'api/company/deleted-came-back.js', has: 'kiewit' },
+    // The Mathis site plan draws each division in a function of its own, a
+    // few dozen lines long, so Mansio's drawing is the next entry rather than
+    // the next line. Checked below that it is there.
+    { file: 'mathis-neurons.js',         has: 'kiewit: function (c, w, h, hue, R, small)' },
   ];
+  assert("  the site plan draws Mansio too (its own drawing, after Pinetree's)",
+    /\bkiewit: function \(c, w, h, hue, R, small\)[\s\S]{0,4000}?\bmansio: function \(c, w, h, hue, R, small\)/.test(read('mathis-neurons.js')));
   const skipDir = new Set(['node_modules', '.git', '.vercel', 'fixtures']);
   const files = [];
   (function walk(dir) {
