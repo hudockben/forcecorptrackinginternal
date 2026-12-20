@@ -716,18 +716,25 @@ function browseForModel(digest, code) {
     facts.unreadable_note = `The job list of ${d.unreadable.join(' and ')} could not be read just now, so its jobs are not named here `
       + '(each is "a job whose name could not be read just now") and a job there cannot be found by its name. Say so when it bears on the answer; never call a job missing because of it.';
   }
-  // Where a cut listing started, and the call that lists its next ones
-  // (ids, numbers and fixed words only, made by the server).
+  // How many came before this part, and the call that lists the next ones
+  // (ids, numbers, fixed words and the server's sealed `after` only).
   if (d.offset > 0) facts.offset = d.offset;
   const cut = d.truncated && (d.truncated.places || d.truncated.folders || d.truncated.files);
   if (cut && d.mode === 'find') {
     facts.more = 'More are named like this than were listed; the closest names are first. Narrow it only if the user asks: more of the name, or where, division or job.';
   } else if (cut && d.next && typeof d.next === 'object') {
-    facts.more = 'This place holds more than were listed. When the user asks for the rest, list the next ones with more_with.';
+    facts.more = 'This place holds more than were listed. When the user asks for the rest, list the next ones with more_with, exactly as it is.';
     const n = d.next;
-    if ((n.job_id == null || idOk(n.job_id)) && (n.folder_id == null || idOk(n.folder_id))) {
+    if ((n.job_id == null || idOk(n.job_id)) && (n.folder_id == null || idOk(n.folder_id))
+        && typeof n.after === 'string' && /^[A-Za-z0-9_-]{1,4096}$/.test(n.after)) {
       facts.more_with = `${browse.BROWSE_TOOL} ${JSON.stringify(n)}`;
     }
+  } else if (cut && d.capped > 0) {
+    // A division's places past the last that can be read: none to list next.
+    facts.more = `Only the ${Number(d.capped)} jobs of this division changed most recently can be listed, and these are the last of them. `
+      + 'Open any other job by its name or number (browse_files with job), or find its files with find_files.';
+  } else if (cut) {
+    facts.more = 'This place holds more than were listed.';
   }
   if (d.resolve === 'ambiguous') facts.found = 'Several jobs this user may open match the job asked for. Ask the user which one they mean, naming these; nothing was listed.';
   else if (d.resolve === 'none') facts.found = counts.places

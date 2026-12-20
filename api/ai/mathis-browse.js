@@ -18,7 +18,8 @@
  *   ?where=job_documents&division=<key>&job=<id>  a job's Documents tab
  *   ?where=job_documents&division=<key>&general=1 a division's General / Non-Job files
  *   ?where=job_documents&division=<key>           a division's places
- *   [&offset=N]                                   the next part of a cut listing
+ *   [&after=<sealed>]                             the next part of a cut listing:
+ *                                                 the `after` its digest's next gave
  *
  *   → 200 { digest }: the 'list' digest browse_files gives this login for the
  *     same place (its model guidance, `limits`, left out), at most
@@ -26,11 +27,15 @@
  *   → 404 { error }: the ONE answer for an id this login may not open, one
  *     that does not exist, one of another company, a division it does not
  *     hold and a request that names nothing. Nothing tells them apart.
+ *   → 409 { error }: an `after` this place's listing did not give (decided
+ *     from the request alone, before anything is read).
  *   → 429 { error }: more than RATE_MAX opens a minute from one login.
- *   → 503 { error }: the read failed; nothing was listed.
+ *   → 503 { error }: the read failed, or this company's library cannot be
+ *     read at all just now (the library's own sentence); nothing was listed.
  *
  * Nothing the page sends is taken but the item's id (with, for a job or a
- * division's place, the division the id is in) and the offset: no limit, no
+ * division's place, the division the id is in) and the sealed `after` of a
+ * cut listing, which only says where its next part starts: no limit, no
  * job named by words, no tree of its choosing beyond where it says to look.
  * Who is asking is re-read from the account on every request (requireAuth),
  * so a level taken away this morning is gone from the next tap.
@@ -47,12 +52,14 @@ const browse = require('../lib/mathis-browse');
 
 const NOT_HERE = 'That folder isn\u2019t available. It may have been moved or removed, or it isn\u2019t open to you.';
 const TOO_MANY = 'Too many folders opened at once. Wait a moment, then try again.';
+const STALE = 'The rest of this list could not be loaded. Open the folder again to see it.';
+const NOT_NOW = 'That folder could not be opened just now. Try again in a moment.';
 
 // A login opens at most RATE_MAX places a minute. Counted in this server
 // instance's memory (no table, no schema change): a cap on a runaway tab or
 // a held-down key, not an exact count across instances. Every open is
-// bounded anyway: at most BROWSE_DEFAULT folders and files each, from at
-// most OFFSET_MAX in.
+// bounded anyway: at most BROWSE_DEFAULT folders and files each, each part
+// read from just after the last row of the one before.
 const RATE_MAX = 60;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_KEYS = 5000;            // logins remembered at once; the oldest windows go first
@@ -101,8 +108,11 @@ async function handler(req, res) {
     out = await browse.openForPage(c, req.query || {}, tools_.browseReach(authz));
   } catch (err) {
     console.error('[mathis-browse] open failed:', err && err.message);
-    return res.status(503).json({ error: 'That folder could not be opened just now. Try again in a moment.' });
+    return res.status(503).json({ error: NOT_NOW });
   }
+  if (out && out.stale) return res.status(409).json({ error: STALE });
+  // The whole library cannot be read just now: said as such, never "not here".
+  if (out && out.unavailable) return res.status(503).json({ error: typeof out.unavailable === 'string' ? out.unavailable : NOT_NOW });
   if (!out || !out.digest) return res.status(404).json({ error: NOT_HERE });
   // `limits` is guidance addressed to the model, as the chat leaves it out
   // of what the widget is sent (api/ai/mathis.js clientDigest).
@@ -114,4 +124,5 @@ module.exports = handler;
 module.exports.RATE_MAX = RATE_MAX;
 module.exports.RATE_WINDOW_MS = RATE_WINDOW_MS;
 module.exports.NOT_HERE = NOT_HERE;
+module.exports.STALE = STALE;
 module.exports._test = { clock, windows, allow };

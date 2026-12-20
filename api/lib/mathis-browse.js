@@ -75,7 +75,7 @@ const JOB_TEXT_MAX = 120;
 const ID_MAX = 128;
 const VAULT_DEPTH = 20;                          // a vault folder path: deeper is cut, never followed for ever
 const PLACES_READ = 5000;                        // distinct jobs read in one division
-const OFFSET_MAX = 100000;                       // how far into one place a listing may start
+const AFTER_MAX = 4096;                          // characters of a sealed `after`
 const NAME_CAP = 200;                            // a folder's or a file's name, as listed
 const WHO_CAP = 80;                              // who uploaded a file
 // The Documents tab's own words for the files filed under no job.
@@ -112,11 +112,91 @@ const clampRows = (v, dflt, max) => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(max, n) : dflt;
 };
-/** Rows to skip before a listing starts (the next ones of a long place): a whole number from 0. */
-const offsetOf = v => {
-  const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n > 0 ? Math.min(OFFSET_MAX, n) : 0;
-};
+
+// ── Where a cut listing carries on ────────────────────────────────────────
+//
+// The next part of a place too long for one listing starts just after the
+// last row already listed, in the listing's own order — never by skipping a
+// count of rows, which a file trashed or uploaded between two parts would
+// throw out: a live file passed over without a word, or one listed twice.
+// That row is named by its place in the order (a folder's sort order and
+// name, a file's upload time, and its id), so the key holds words people
+// wrote; it travels sealed (AES-256-GCM, under a key made from the server's
+// JWT_SECRET, as the library's clear-out token is), so the page and the model
+// hold only an opaque `after`: never a name, never a row they cannot open,
+// and never one they could make up. It is a position and nothing more: it
+// narrows the same statement under the same read rules, it is good only for
+// the company and the place it was made for, and it is checked before
+// anything is read. Without JWT_SECRET none is made, and a cut listing
+// offers no next part.
+const AFTER_V = 1;
+const BAD_AFTER = 'That after is not one a listing of this place gave. List the place again from its start.';
+function afterKeys() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) return null;
+  const k = label => crypto.createHmac('sha256', String(secret)).update(label).digest();
+  return { enc: k('mathis-browse: where a listing carries on'), iv: k('mathis-browse: where a listing carries on, iv') };
+}
+/**
+ * A position, sealed. Its IV is made from the position itself, so the same
+ * position always seals to the same text (a listing reads the same twice)
+ * and two different ones never share an IV. null without a key, or when it
+ * would be longer than AFTER_MAX.
+ */
+function sealAfter(o) {
+  const keys = afterKeys();
+  if (!keys) return null;
+  const plain = Buffer.from(JSON.stringify({ v: AFTER_V, ...o }), 'utf8');
+  const iv = crypto.createHmac('sha256', keys.iv).update(plain).digest().subarray(0, 12);
+  const c = crypto.createCipheriv('aes-256-gcm', keys.enc, iv);
+  const body = Buffer.concat([c.update(plain), c.final()]);
+  const t = Buffer.concat([iv, c.getAuthTag(), body]).toString('base64url');
+  return t.length <= AFTER_MAX ? t : null;
+}
+/** A sealed position opened, or null for anything this server did not seal. */
+function openAfter(t) {
+  if (typeof t !== 'string' || !t || t.length > AFTER_MAX || !/^[A-Za-z0-9_-]+$/.test(t)) return null;
+  const keys = afterKeys();
+  if (!keys) return null;
+  try {
+    const b = Buffer.from(t, 'base64url');
+    if (b.length < 12 + 16 + 2) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', keys.enc, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    const o = JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
+    return o && typeof o === 'object' && !Array.isArray(o) && o.v === AFTER_V ? o : null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * The call's `after`, for `place` (where the listing is, made from the call:
+ * 'L:<library folder id or top>', 'F:<job folder id>', 'J:<job id as
+ * listed>', 'G:<division>' for General, 'D:<division>' for its places): undefined
+ * when none was sent (the start), the position when it was made for this
+ * company and this place, or null for any other (BAD_AFTER). Decided from
+ * the call alone, before anything is read, so the answer says nothing about
+ * whether the place exists or may be opened.
+ */
+function afterFor(c, i, place) {
+  if (i.after == null || i.after === '') return undefined;
+  const o = openAfter(i.after);
+  return o && o.c === c.companyCode && o.p === place && Number.isSafeInteger(o.n) && o.n > 0 ? o : null;
+}
+/** The next part's call: `base` and a sealed position, or null where none could be sealed. */
+function nextCall(c, base, place, n, groups) {
+  const after = sealAfter(Object.assign({ c: c.companyCode, p: place, n }, groups));
+  return after ? Object.assign({}, base, { after }) : null;
+}
+const SEEK_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$/;
+/** A group's position: undefined (from its start), 0 (listed to its end) or a key `ok` holds; false for anything else. */
+const groupOf = (v, ok) => (v === undefined || v === 0 ? v : (Array.isArray(v) && ok(v) ? v : false));
+// A job Documents folder's place in its order (sort_order, name, id); a job file's (uploaded_at, id).
+const folderKeyOk = v => v.length === 3 && Number.isSafeInteger(v[0]) && typeof v[1] === 'string' && typeof v[2] === 'string';
+const fileKeyOk = v => v.length === 2 && typeof v[0] === 'string' && SEEK_TIME.test(v[0]) && typeof v[1] === 'string';
+// A division's place in its order: General (0), a job on the list by its name (1), any other (2); then its id.
+const placeKeyOk = v => v.length === 3 && [0, 1, 2].includes(v[0]) && typeof v[2] === 'string'
+  && (v[0] === 1 ? typeof v[1] === 'string' : v[1] === 0);
 /**
  * A name people wrote, as it is listed: one line (control characters and
  * runs of space made one space, mathis-context.js safeText), at most `cap`
@@ -209,7 +289,7 @@ function definitions({ wheres, divisions, show }) {
         folder_id: { type: 'string', maxLength: 64, description: 'A folder id from an earlier browse_files or find_files result. Leave it out for the top.' },
       }, divProp, {
         limit: { type: 'integer', minimum: 1, maximum: BROWSE_MAX, description: `Folders and files to list, each. Defaults to ${BROWSE_DEFAULT}.` },
-        offset: { type: 'integer', minimum: 0, maximum: OFFSET_MAX, description: 'Only for the next ones of a listing that was cut: how many of each list to skip. A cut listing\'s more_with gives the call.' },
+        after: { type: 'string', maxLength: AFTER_MAX, description: 'Only for the next ones of a listing that was cut: the after its more_with gives, copied exactly. The call in more_with is the whole call.' },
         show,
       }),
       required: both ? ['where'] : [],
@@ -477,7 +557,6 @@ function unresolved(jn, divisions, r, text) {
 async function browseVault(c, input, held) {
   const i = input || {};
   const max = clampRows(i.limit, BROWSE_DEFAULT, BROWSE_MAX);
-  const skip = offsetOf(i.offset);
   const me = c.authz && c.authz.username ? String(c.authz.username) : '';
   let divisions = held.slice();
   if (i.division != null && i.division !== '') {
@@ -490,6 +569,11 @@ async function browseVault(c, input, held) {
   const fid = i.folder_id == null || i.folder_id === '' ? null : idFrom(i.folder_id);
   if (i.folder_id != null && i.folder_id !== '' && !fid) return { error: NO_FOLDER };
   if (fid) {
+    const tag = `F:${fid}`;
+    const a = afterFor(c, i, tag);
+    const fk = a ? groupOf(a.f, folderKeyOk) : undefined;
+    const dk = a ? groupOf(a.d, fileKeyOk) : undefined;
+    if (a === null || fk === false || dk === false) return { error: BAD_AFTER, stale: true };
     const rows = await c.sql`
       SELECT f.id, f.parent_id, f.project_id, f.division, f.name, f.kind, f.archived, f.sort_order
         FROM project_folders f
@@ -501,45 +585,36 @@ async function browseVault(c, input, held) {
     const jn = await jobNamesOf(c, [division]);
     const place = placeOf(c, jn, division, pid);
     const [children, files] = await Promise.all([
-      c.sql`
-        SELECT f.id, f.parent_id, f.project_id, f.division, f.name, f.kind, f.archived, f.sort_order
-          FROM project_folders f
-         WHERE f.company_code = ${c.companyCode} AND f.division = ${division} AND COALESCE(f.project_id, '') = ${pid}
-           AND f.parent_id = ${fid}
-         ORDER BY f.sort_order ASC, f.name ASC, f.id
-         LIMIT ${max + 1} OFFSET ${skip}`,
-      c.sql`
-        SELECT d.id, d.filename, d.content_type, d.size_bytes, d.uploaded_by, d.uploaded_at
-          FROM project_documents d
-         WHERE d.company_code = ${c.companyCode} AND d.division = ${division} AND COALESCE(d.project_id, '') = ${pid}
-           AND d.deleted_at IS NULL
-           AND EXISTS (SELECT 1 FROM document_links l WHERE l.document_id = d.id AND l.link_type = 'folder' AND l.target_id = ${fid})
-         ORDER BY d.uploaded_at DESC, d.id
-         LIMIT ${max + 1} OFFSET ${skip}`,
+      vaultFoldersIn(c, division, pid, fid, max, fk),
+      vaultFilesIn(c, division, pid, fid, max, dk),
     ]);
     const paths = await vaultPaths(c, [fid], held);
     const own = paths.get(String(fid));
     const base = [divName(division), place.name];
     const here = own ? base.concat(own) : null;
+    const n = a ? a.n : 0;
     return {
       digest: digestOf({
         mode: 'list', where: JOBS,
         at: { tree: JOBS, division, divisionName: divName(division), job: place.general ? null : { id: place.id, name: place.name },
           general: place.general, folder: { id: String(f.id), name: cleanName(f.name) }, path: here },
-        folders: (children || []).slice(0, max).map(r => folderOfRow(r, division, place, here)),
-        files: (files || []).slice(0, max).map(r => fileOfRow(r, division, place, here, me)),
-        truncated: { places: false, folders: (children || []).length > max, files: (files || []).length > max },
-        offset: skip,
-        next: { where: JOBS, folder_id: String(f.id), limit: max, offset: skip + max },
+        folders: children.rows.map(r => folderOfRow(r, division, place, here)),
+        files: files.rows.map(r => fileOfRow(r, division, place, here, me)),
+        truncated: { places: false, folders: children.truncated, files: files.truncated },
+        offset: n,
+        next: nextCall(c, { where: JOBS, folder_id: String(f.id), limit: max }, tag, n + max, { f: children.last, d: files.last }),
         unreadable: unreadIn(jn, [division]),
       }),
     };
   }
 
   // A job (by id, by name, or General), or a division's jobs, or the divisions.
-  const wantsJob = (i.job_id != null && i.job_id !== '') || (typeof i.job === 'string' && i.job.trim() !== '') || i.general === true;
+  const byId = i.job_id != null && i.job_id !== '';
+  const byName = typeof i.job === 'string' && i.job.trim() !== '';
+  const wantsJob = byId || byName || i.general === true;
   if (!wantsJob) {
     if (divisions.length > 1) {
+      if (i.after != null && i.after !== '') return { error: BAD_AFTER, stale: true };
       return {
         digest: digestOf({
           mode: 'list', where: JOBS,
@@ -548,19 +623,31 @@ async function browseVault(c, input, held) {
         }),
       };
     }
-    return { digest: await divisionPlaces(c, divisions[0], max, skip) };
+    const a = afterFor(c, i, `D:${divisions[0]}`);
+    const qk = a ? groupOf(a.q, placeKeyOk) : undefined;
+    if (a === null || (a && !Array.isArray(qk))) return { error: BAD_AFTER, stale: true };
+    return { digest: await divisionPlaces(c, divisions[0], max, a ? { n: a.n, q: qk } : null) };
   }
+
+  // Where the next part of a job or General carries on: by the job's id as
+  // sent (a job named by words is never continued: its next part is asked
+  // for by the id the first part gave).
+  const jid = byId ? idFrom(i.job_id) : null;
+  if (byId && !jid) return { error: NO_JOB };
+  const tag = byId ? `J:${jid}` : (!byName && divisions.length === 1 ? `G:${divisions[0]}` : null);
+  const a = tag ? afterFor(c, i, tag) : (i.after != null && i.after !== '' ? null : undefined);
+  const fk = a ? groupOf(a.f, folderKeyOk) : undefined;
+  const dk = a ? groupOf(a.d, fileKeyOk) : undefined;
+  if (a === null || fk === false || dk === false) return { error: BAD_AFTER, stale: true };
 
   let division = null;
   let pid = '';
   let jn;
-  if (i.general === true && !(i.job_id != null && i.job_id !== '') && !(typeof i.job === 'string' && i.job.trim())) {
+  if (i.general === true && !byId && !byName) {
     if (divisions.length !== 1) return { error: 'Name the division as well: the General / Non-Job files are kept a division at a time.' };
     division = divisions[0];
     jn = await jobNamesOf(c, [division]);
-  } else if (i.job_id != null && i.job_id !== '') {
-    const jid = idFrom(i.job_id);
-    if (!jid) return { error: NO_JOB };
+  } else if (byId) {
     jn = await jobNamesOf(c, divisions);
     const hit = await jobFromId(c, jn, divisions, jid);
     if (!hit) return noJob(jn, divisions, jid);
@@ -576,78 +663,152 @@ async function browseVault(c, input, held) {
   }
   const place = placeOf(c, jn, division, pid);
   const [folders, files] = await Promise.all([
-    c.sql`
-      SELECT f.id, f.parent_id, f.project_id, f.division, f.name, f.kind, f.archived, f.sort_order
-        FROM project_folders f
-       WHERE f.company_code = ${c.companyCode} AND f.division = ${division} AND COALESCE(f.project_id, '') = ${pid}
-         AND f.parent_id IS NULL
-       ORDER BY f.sort_order ASC, f.name ASC, f.id
-       LIMIT ${max + 1} OFFSET ${skip}`,
+    vaultFoldersIn(c, division, pid, null, max, fk),
     // Files in no folder of this job: the tab shows them only through its search.
-    c.sql`
-      SELECT d.id, d.filename, d.content_type, d.size_bytes, d.uploaded_by, d.uploaded_at
-        FROM project_documents d
-       WHERE d.company_code = ${c.companyCode} AND d.division = ${division} AND COALESCE(d.project_id, '') = ${pid}
-         AND d.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM document_links l
-                           JOIN project_folders f ON f.id = l.target_id AND f.company_code = d.company_code
-                            AND f.division = d.division AND COALESCE(f.project_id, '') = COALESCE(d.project_id, '')
-                          WHERE l.document_id = d.id AND l.link_type = 'folder')
-       ORDER BY d.uploaded_at DESC, d.id
-       LIMIT ${max + 1} OFFSET ${skip}`,
+    vaultFilesIn(c, division, pid, null, max, dk),
   ]);
   const here = [divName(division), place.name];
+  const n = a ? a.n : 0;
+  // The next part is asked for by the place's own id (or General), as the
+  // first part listed it, whichever way the job was asked for.
+  const nextTag = place.general ? `G:${division}` : `J:${place.id}`;
   return {
     digest: digestOf({
       mode: 'list', where: JOBS,
       at: { tree: JOBS, division, divisionName: divName(division), job: place.general ? null : { id: place.id, name: place.name },
         general: place.general, folder: null, path: here },
-      folders: (folders || []).slice(0, max).map(r => folderOfRow(r, division, place, here)),
-      files: (files || []).slice(0, max).map(r => fileOfRow(r, division, place, here, me)),
-      truncated: { places: false, folders: (folders || []).length > max, files: (files || []).length > max },
-      offset: skip,
-      next: place.general
-        ? { where: JOBS, division, general: true, limit: max, offset: skip + max }
-        : { where: JOBS, job_id: place.id, limit: max, offset: skip + max },
+      folders: folders.rows.map(r => folderOfRow(r, division, place, here)),
+      files: files.rows.map(r => fileOfRow(r, division, place, here, me)),
+      truncated: { places: false, folders: folders.truncated, files: files.truncated },
+      offset: n,
+      next: nextCall(c, place.general
+        ? { where: JOBS, division, general: true, limit: max }
+        : { where: JOBS, job_id: place.id, limit: max }, nextTag, n + max, { f: folders.last, d: files.last }),
       unreadable: unreadIn(jn, [division]),
     }),
   };
 }
 
-/** One division's places: General (when anything is filed there) and every job with folders or live files, by name. */
-async function divisionPlaces(c, division, max, skip = 0) {
+/**
+ * The folders directly in one place of a job's (or General's) Documents tab
+ * — in folder `parent`, or at its top (null) — as the tab orders them: by
+ * sort order, then name, then id. `seek` (a folder's [sort_order, name, id])
+ * starts just after that folder, 0 lists nothing (that group was listed to
+ * its end). → { rows, truncated, last }: at most `max`, whether more were
+ * left out, and the key of the last one where it was cut (0 where not).
+ */
+async function vaultFoldersIn(c, division, pid, parent, max, seek) {
+  if (seek === 0) return { rows: [], truncated: false, last: 0 };
+  const k = Array.isArray(seek) ? seek : [null, null, null];
+  const rows = (await c.sql`
+    SELECT f.id, f.parent_id, f.project_id, f.division, f.name, f.kind, f.archived, f.sort_order
+      FROM project_folders f
+     WHERE f.company_code = ${c.companyCode} AND f.division = ${division} AND COALESCE(f.project_id, '') = ${pid}
+       AND (${parent}::text IS NULL AND f.parent_id IS NULL OR f.parent_id = ${parent}::text)
+       AND (${k[0]}::int IS NULL OR (f.sort_order, f.name, f.id) > (${k[0]}::int, ${k[1]}::text, ${k[2]}::text))
+     ORDER BY f.sort_order ASC, f.name ASC, f.id
+     LIMIT ${max + 1}`) || [];
+  const page = rows.slice(0, max);
+  const end = page[page.length - 1];
+  const cut = rows.length > max;
+  return { rows: page, truncated: cut, last: cut && end ? [Number(end.sort_order), String(end.name), String(end.id)] : 0 };
+}
+
+/**
+ * The live files directly in one place of a job's (or General's) Documents
+ * tab — linked into folder `parent`, or (null) in no folder of it — newest
+ * first, as the tab lists them. `seek` (a file's [uploaded_at to the
+ * microsecond, id]) starts just after that file; 0 lists nothing. → { rows,
+ * truncated, last }, as vaultFoldersIn.
+ */
+async function vaultFilesIn(c, division, pid, parent, max, seek) {
+  if (seek === 0) return { rows: [], truncated: false, last: 0 };
+  const k = Array.isArray(seek) ? seek : [null, null];
+  const rows = (await (parent != null ? c.sql`
+    SELECT d.id, d.filename, d.content_type, d.size_bytes, d.uploaded_by, d.uploaded_at,
+           to_char(d.uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS seek_at
+      FROM project_documents d
+     WHERE d.company_code = ${c.companyCode} AND d.division = ${division} AND COALESCE(d.project_id, '') = ${pid}
+       AND d.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM document_links l WHERE l.document_id = d.id AND l.link_type = 'folder' AND l.target_id = ${parent})
+       AND (${k[0]}::timestamptz IS NULL OR d.uploaded_at < ${k[0]}::timestamptz
+            OR (d.uploaded_at = ${k[0]}::timestamptz AND d.id > ${k[1]}::text))
+     ORDER BY d.uploaded_at DESC, d.id
+     LIMIT ${max + 1}` : c.sql`
+    SELECT d.id, d.filename, d.content_type, d.size_bytes, d.uploaded_by, d.uploaded_at,
+           to_char(d.uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS seek_at
+      FROM project_documents d
+     WHERE d.company_code = ${c.companyCode} AND d.division = ${division} AND COALESCE(d.project_id, '') = ${pid}
+       AND d.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM document_links l
+                         JOIN project_folders f ON f.id = l.target_id AND f.company_code = d.company_code
+                          AND f.division = d.division AND COALESCE(f.project_id, '') = COALESCE(d.project_id, '')
+                        WHERE l.document_id = d.id AND l.link_type = 'folder')
+       AND (${k[0]}::timestamptz IS NULL OR d.uploaded_at < ${k[0]}::timestamptz
+            OR (d.uploaded_at = ${k[0]}::timestamptz AND d.id > ${k[1]}::text))
+     ORDER BY d.uploaded_at DESC, d.id
+     LIMIT ${max + 1}`)) || [];
+  const page = rows.slice(0, max);
+  const end = page[page.length - 1];
+  const cut = rows.length > max;
+  return { rows: page, truncated: cut, last: cut && end ? [String(end.seek_at), String(end.id)] : 0 };
+}
+
+/**
+ * One division's places: General (when anything is filed there) and every
+ * job with folders or live files — General first, then the jobs on the
+ * division's list by name, then any other (each named alike: not on the
+ * list, or its list not read) by its id, each tie by its id. Nothing in that
+ * order moves when a file is added or trashed, so `from` ({ n, q }: how many
+ * came before, and the last place listed, placeKeyOk) lists the next part
+ * from just after that place without passing one over or listing one twice.
+ * At most PLACES_READ jobs, the ones changed most recently, can be listed:
+ * past the last of them there is no next part, and the listing says so
+ * (capped) rather than offer one that lists nothing.
+ */
+async function divisionPlaces(c, division, max, from = null) {
   const [rows, jn] = await Promise.all([
     c.sql`
-      SELECT p.project_id, max(p.at) AS last_at FROM (
+      SELECT COALESCE(p.project_id, '') AS project_id, max(p.at) AS last_at FROM (
         SELECT f.project_id, f.updated_at AS at FROM project_folders f
          WHERE f.company_code = ${c.companyCode} AND f.division = ${division}
         UNION ALL
         SELECT d.project_id, d.uploaded_at AS at FROM project_documents d
          WHERE d.company_code = ${c.companyCode} AND d.division = ${division} AND d.deleted_at IS NULL
       ) p
-      GROUP BY p.project_id
-      ORDER BY max(p.at) DESC
+      GROUP BY COALESCE(p.project_id, '')
+      ORDER BY max(p.at) DESC, COALESCE(p.project_id, '')
       LIMIT ${PLACES_READ + 1}`,
     jobNamesOf(c, [division]),
   ]);
   const list = (rows || []).slice(0, PLACES_READ).map(r => {
     const pid = r.project_id == null ? '' : String(r.project_id);
     const place = placeOf(c, jn, division, pid);
+    const on = place.general || onList(jn, division, pid);
     return { type: place.general ? 'general' : 'job', division, divisionName: divName(division), id: place.id, name: place.name,
-      onList: place.general || onList(jn, division, pid), at: r.last_at };
+      rank: place.general ? 0 : on ? 1 : 2, pid };
   });
-  // General first, then the jobs on the list by name, then any not on it, newest first.
-  list.sort((a, b) => (a.type === 'general' ? -1 : b.type === 'general' ? 1 : 0)
-    || (a.onList === b.onList ? 0 : a.onList ? -1 : 1)
-    || (a.onList ? a.name.localeCompare(b.name) : 0));
-  const places = list.slice(skip, skip + max).map(({ onList: _on, at, ...p }) => p);
+  const cmp = (a, b) => (a.rank - b.rank)
+    || (a.rank === 1 ? a.name.localeCompare(b.name) : 0)
+    || (a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0);
+  list.sort(cmp);
+  const q = from && from.q;
+  const anchor = q ? { rank: q[0], name: q[0] === 1 ? q[1] : '', pid: q[2] } : null;
+  const rest = anchor ? list.filter(x => cmp(x, anchor) > 0) : list;
+  const page = rest.slice(0, max);
+  const more = rest.length > max;
+  const capped = (rows || []).length > PLACES_READ;
+  const end = page[page.length - 1];
+  const n = from ? from.n : 0;
   return digestOf({
     mode: 'list', where: JOBS,
     at: { tree: JOBS, division, divisionName: divName(division), job: null, general: false, folder: null, path: [divName(division)] },
-    places,
-    truncated: { places: list.length > skip + max || (rows || []).length > PLACES_READ, folders: false, files: false },
-    offset: skip,
-    next: { where: JOBS, division, limit: max, offset: skip + max },
+    places: page.map(({ rank: _r, pid: _p, ...p }) => p),
+    truncated: { places: more || capped, folders: false, files: false },
+    offset: n,
+    next: more && end ? nextCall(c, { where: JOBS, division, limit: max }, `D:${division}`, n + max,
+      { q: [end.rank, end.rank === 1 ? end.name : 0, end.pid] }) : null,
+    capped: !more && capped ? PLACES_READ : 0,
     unreadable: unreadIn(jn, [division]),
   });
 }
@@ -762,23 +923,47 @@ function libFile(d) {
 }
 const libFolder = f => ({ tree: LIBRARY, id: String(f.id), name: cleanName(f.name), path: libPath(f.path) });
 
-/** A LibraryError as a sentence for the model; anything else is thrown on. */
+/**
+ * A LibraryError as a sentence for the model; anything else is thrown on.
+ * A library that cannot be read at all just now (503: more folders than it
+ * reads at once) is `unavailable`: true of the whole company's library and
+ * of no one folder, so the page is told so as well, never "not here".
+ */
 function libraryRefusal(err) {
   if (!(err instanceof library.LibraryError)) throw err;
   if (err.status === 404) return { error: NO_FOLDER };
   if (err.status === 403) return { error: NO_LIBRARY };
-  return { error: mctx.safeText(err.message, 300) || 'The library could not be read just now.' };
+  const out = { error: mctx.safeText(err.message, 300) || 'The library could not be read just now.' };
+  if (err.status >= 500) out.unavailable = true;
+  return out;
 }
+
+/** Where a library listing is, for its `after`: its top, or a folder by its id as a number. Made from the call alone. */
+function libTag(raw) {
+  const s = raw == null ? '' : String(raw).trim();
+  if (s === '' || s.toLowerCase() === 'top') return 'L:top';
+  return /^[0-9]{1,15}$/.test(s) ? `L:${Number(s)}` : `L:?${s}`;
+}
+const libKeyOk = {
+  f: v => v.length === 2 && typeof v[0] === 'string' && Number.isSafeInteger(v[1]),
+  d: v => v.length === 2 && typeof v[0] === 'string' && SEEK_TIME.test(v[0]) && Number.isSafeInteger(v[1]),
+};
 
 async function browseLib(c, input) {
   const i = input || {};
   const raw = i.folder_id == null || i.folder_id === '' ? null : i.folder_id;
   if (raw != null && !(typeof raw === 'string' || typeof raw === 'number')) return { error: NO_FOLDER };
   const max = clampRows(i.limit, BROWSE_DEFAULT, BROWSE_MAX);
-  const skip = offsetOf(i.offset);
+  const tag = libTag(raw);
+  const a = afterFor(c, i, tag);
+  const fk = a ? groupOf(a.f, libKeyOk.f) : undefined;
+  const dk = a ? groupOf(a.d, libKeyOk.d) : undefined;
+  if (a === null || fk === false || dk === false) return { error: BAD_AFTER, stale: true };
   let r;
-  try { r = await library.browseLibrary(c, c.authz, { folder: raw == null ? null : String(raw), limit: max, offset: skip }); }
+  try { r = await library.browseLibrary(c, c.authz, { folder: raw == null ? null : String(raw), limit: max, after: a ? { f: fk, d: dk } : undefined }); }
   catch (err) { return libraryRefusal(err); }
+  const n = a ? a.n : 0;
+  const base = Object.assign({ where: LIBRARY }, r.folder ? { folder_id: String(r.folder.id) } : {}, { limit: max });
   return {
     digest: digestOf({
       mode: 'list', where: LIBRARY,
@@ -787,8 +972,8 @@ async function browseLib(c, input) {
       folders: r.folders.map(libFolder),
       files: r.documents.map(libFile),
       truncated: { places: false, folders: r.truncated.folders, files: r.truncated.documents },
-      offset: skip,
-      next: Object.assign({ where: LIBRARY }, r.folder ? { folder_id: String(r.folder.id) } : {}, { limit: max, offset: skip + max }),
+      offset: n,
+      next: nextCall(c, base, libTag(r.folder ? r.folder.id : null), n + max, { f: r.last.folders || 0, d: r.last.documents || 0 }),
     }),
   };
 }
@@ -814,12 +999,15 @@ function digestOf(o) {
   d.folders = Array.isArray(o.folders) ? o.folders : [];
   d.files = Array.isArray(o.files) ? o.files : [];
   d.truncated = Object.assign({ places: false, folders: false, files: false }, o.truncated || {});
-  // Where this listing started (the next ones of a long place), and, when it
-  // was cut, the call that lists the next ones: ids, numbers and fixed words
-  // only (a library folder's id, a job folder's uuid, a listed job's id or a
-  // stand-in, a division key).
+  // How many of each list came before this part (the next ones of a long
+  // place), and, when it was cut, the call that lists the next ones: ids,
+  // numbers, fixed words and a sealed `after` only (a library folder's id, a
+  // job folder's uuid, a listed job's id or a stand-in, a division key) —
+  // or, for a division's places past the last PLACES_READ, that no more can
+  // be listed (capped), never a next part that lists nothing.
   if (o.mode === 'list' && o.offset > 0) d.offset = o.offset;
   if (o.mode === 'list' && o.next && (d.truncated.places || d.truncated.folders || d.truncated.files)) d.next = o.next;
+  if (o.mode === 'list' && o.capped > 0 && !d.next && d.truncated.places) d.capped = o.capped;
   if (o.resolve) { d.resolve = o.resolve; d.asked = mctx.safeText(o.asked, JOB_TEXT_MAX); }
   const unreadable = (o.unreadable || []).filter(Boolean);
   if (unreadable.length) d.unreadable = unreadable.map(divName);
@@ -986,8 +1174,10 @@ function pageInput(query) {
   const where = one('where');
   if (where !== LIBRARY && where !== JOBS) return null;
   const input = { where, limit: BROWSE_DEFAULT };
-  const offset = offsetOf(one('offset'));
-  if (offset) input.offset = offset;
+  // Where a cut listing carries on: the sealed position its digest gave,
+  // passed on as it came (browse_files opens it, for this place only).
+  const after = one('after');
+  if (after !== '') input.after = after;
   const folder = one('folder');
   if (folder !== '') {
     const fid = idFrom(folder);
@@ -1018,11 +1208,18 @@ function pageInput(query) {
  * every item this login may not open, an id that does not exist, an id of
  * another company, a division it does not hold, a job list that could not
  * be read, and a request that names no item: nothing tells them apart.
+ * Two answers say something else, and neither says anything of the item:
+ * { unavailable } (the library's own sentence), when this company's library
+ * cannot be read at all just now, whatever was asked for in it; and
+ * { stale: true }, an `after` that is not one this place's listing gave,
+ * decided from the request alone before anything is read.
  */
 async function openForPage(c, query, reach) {
   const input = pageInput(query);
   if (!input) return { missing: true };
   const r = await run(c, BROWSE_TOOL, input, reach);
+  if (r && r.error && r.stale) return { stale: true };
+  if (r && r.error && r.unavailable) return { unavailable: r.error };
   const d = r && r.digest;
   if (!d || r.error || d.kind !== 'browse' || d.mode !== 'list' || asksWhich(d)) return { missing: true };
   return { digest: d };
@@ -1040,7 +1237,7 @@ function libraryIds(d) {
 module.exports = {
   BROWSE_TOOL, FIND_TOOL, TOOL_NAMES, LIBRARY, JOBS,
   BROWSE_DEFAULT, BROWSE_MAX, FIND_DEFAULT, FIND_MAX, NAME_MIN, NAME_MAX, VAULT_DEPTH,
-  NOTICE, LIMITS, NO_FOLDER, NO_JOB, NO_DIVISION, NO_LIBRARY, GENERAL, OFF_LIST, UNNAMED, OFFSET_MAX,
+  NOTICE, LIMITS, NO_FOLDER, NO_JOB, NO_DIVISION, NO_LIBRARY, GENERAL, OFF_LIST, UNNAMED, PLACES_READ, AFTER_MAX, BAD_AFTER,
   wheresFor, definitions, run, asksWhich, libraryIds, openForPage,
-  _test: { resolveJob, kindOfName, vaultPaths, digestOf, idFrom, cleanName, offRef, mergeClosest, closeness, pageInput },
+  _test: { resolveJob, kindOfName, vaultPaths, digestOf, idFrom, cleanName, offRef, mergeClosest, closeness, pageInput, sealAfter, openAfter },
 };

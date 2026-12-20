@@ -36,10 +36,14 @@
  *     button; tapped, it opens right there, under the row, and tapped again it
  *     folds. The page asks GET /api/ai/mathis-browse with the item's id and
  *     nothing else; no question goes to Mathis and no model is asked. A cut
- *     listing ends in "Show more", which loads the next part in place. Files
+ *     listing ends in "Show more", which loads the next part in place, asked
+ *     for by the sealed `after` its listing gave, so a photo trashed between
+ *     the two presses passes no live one over and draws none twice; the last
+ *     part a division can list says so where "Show more" was. Files
  *     in an opened folder open as the list's files do (library: Preview,
  *     Download; job: Preview, Open through /api/document-download). An id
- *     gone since the list was drawn says so and stays folded. By keyboard
+ *     gone since the list was drawn says so and stays folded; a library that
+ *     cannot be read at all just now says that, never "isn't available". By keyboard
  *     (a visible green ring), in the console and the floating panel, at a
  *     desk's 1366x768 and a phone's 390x844; never purple. A conversation
  *     reopened from History redraws as before: its words only;
@@ -610,10 +614,26 @@ function overflow(page) {
 }
 const browseCalls = from => st.calls.slice(from).filter(c => c.path === '/api/ai/mathis-browse');
 
+// The call the model was last handed for a listing's next part (more_with):
+// the stand-in asks for "the next ones" with it, as it is told to.
+function lastMoreWith() {
+  for (let i = sent.length - 1; i >= 0; i--) {
+    for (const m of (sent[i].messages || []).slice().reverse()) {
+      for (const tr of (Array.isArray(m.content) ? m.content : []).filter(x => x && x.type === 'tool_result')) {
+        for (const b of Array.isArray(tr.content) ? tr.content : []) {
+          let f = null;
+          try { f = JSON.parse(b && b.text); } catch { f = null; }
+          if (f && typeof f.more_with === 'string') return JSON.parse(f.more_with.replace(/^browse_files /, ''));
+        }
+      }
+    }
+  }
+  return null;
+}
 // The stand-in's choices: the words asked pick the tool.
 function plan(words, offered) {
   const w = words.toLowerCase();
-  if (/next daily photos/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', folder_id: V.photos, limit: 3, offset: 3 } };
+  if (/next daily photos/.test(w)) return { tool: 'browse_files', input: lastMoreWith() || { where: 'job_documents', folder_id: V.photos, limit: 3 } };
   if (/daily photos/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', folder_id: V.photos, limit: 3 } };
   if (/turf places/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', division: 'turf' } };
   if (/gradeplan/.test(w)) return { tool: 'search_library', input: { query: 'gradeplan' } };
@@ -752,8 +772,10 @@ async function reviewFixes() {
     a2 && a2.count === a.count && a2Files.length === 5 && !a2.rows.some(r => /mathis-browse-more/.test(r.cls))
       && flat(a2Files.slice(0, 3).map(r => r.t)) === flat(aFiles.map(r => r.t))
       && flat(a2Files.map(r => r.t).sort()) === flat(['IMG_0001.jpg', 'IMG_0002.jpg', 'IMG_0003.jpg', 'IMG_0004.jpg', 'IMG_0005.jpg']), a2);
-  ok('  the page asked /api/ai/mathis-browse for the folder from where it was cut, and nothing else (200)', mc.length === 1 && mc[0].method === 'GET'
-    && flat(mc[0].query) === flat({ where: 'job_documents', folder: V.photos, offset: '3' }) && mc[0].status === 200, mc.map(c => [c.query, c.status]));
+  ok('  the page asked /api/ai/mathis-browse for the folder from just after where it was cut (the digest\'s sealed after), and nothing else (200)',
+    mc.length === 1 && mc[0].method === 'GET' && flat(Object.keys(mc[0].query)) === flat(['where', 'folder', 'after'])
+      && mc[0].query.where === 'job_documents' && mc[0].query.folder === V.photos && /^[A-Za-z0-9_-]{20,}$/.test(mc[0].query.after)
+      && !/IMG|jpg|photos/i.test(mc[0].query.after) && mc[0].status === 200, mc.map(c => [c.query, c.status]));
   ok('  no question went to Mathis and no model was asked', asks().length === k0 && sent.length === s0, [asks().length - k0, sent.length - s0]);
   ok('  each loaded photo opens as the list\'s do (Preview, Open)', a2Files.slice(3).every(r => flat(r.buttons) === flat(['Preview', 'Open'])), a2Files.slice(3));
   const foc = await page.evaluate(() => { const e = document.activeElement; const li = e && e.closest('li'); return li ? (li.querySelector('.mathis-src-t') || {}).textContent : (e && e.tagName); });
@@ -980,15 +1002,25 @@ async function openInPlace() {
   ok('  a folder in it opens one step further in: 50 of its 55 photos, then a "Show more" row', o7 && o7.isOpen && fileRows.length === 50
     && o7.rows[o7.rows.length - 1].kind === 'more' && flat(o7.rows[o7.rows.length - 1].buttons) === flat(['Show more']), o7 && [o7.rows.length, o7.rows.slice(-2)]);
   await shot(page, 'console-show-more-in-opened-folder', page.locator('#mathis-log .mathis-browse').last().locator('li.mathis-browse-more').last());
+  // Someone trashes the newest of the 50 shown before Show more is pressed:
+  // the next part still starts just after the last one shown.
+  const shown7 = fileRows.map(r => r.t);
+  const gone7 = V.siteImgs[V.siteImgs.length - 1];
+  await q('UPDATE project_documents SET deleted_at = now(), deleted_by = $2 WHERE id = $1', [gone7, 'lee.k']);
   const m0 = st.calls.length;
   await page.locator('#mathis-log .mathis-browse').last().locator('li.mathis-browse-more button').click();
   await settle(page);
+  await q('UPDATE project_documents SET deleted_at = NULL, deleted_by = NULL WHERE id = $1', [gone7]);
   const o8 = await opened(page, 'Site photos');
   const all8 = o8 ? o8.rows.filter(r => r.kind === 'file').map(r => r.t) : [];
   const mc = browseCalls(m0);
   ok('  Show more loads the other 5 in place, and its row goes', all8.length === 55 && new Set(all8).size === 55
     && all8.every(n => /^SITE_\d{4}\.jpg$/.test(n)) && !o8.rows.some(r => r.kind === 'more'), [all8.length, o8 && o8.rows.slice(-2)]);
-  ok('  asked by the folder\'s id and where it was cut', mc.length === 1 && flat(mc[0].query) === flat({ where: 'job_documents', folder: V.site, offset: '50' })
+  ok('  the newest photo was trashed between the two: still the 5 oldest come, so no live photo is passed over and none is drawn twice',
+    shown7.length === 50 && shown7[0] === 'SITE_0055.jpg' && flat(all8.slice(50)) === flat(['SITE_0005.jpg', 'SITE_0004.jpg', 'SITE_0003.jpg', 'SITE_0002.jpg', 'SITE_0001.jpg']),
+    all8.slice(48));
+  ok('  asked by the folder\'s id and the sealed after its listing gave', mc.length === 1 && flat(Object.keys(mc[0].query)) === flat(['where', 'folder', 'after'])
+    && mc[0].query.folder === V.site && /^[A-Za-z0-9_-]{20,}$/.test(mc[0].query.after) && !/SITE|jpg/i.test(mc[0].query.after)
     && mc[0].status === 200, mc.map(c => c.query));
   const foc = await focusRing(page);
   ok('  the focus goes on to the first photo loaded', foc && foc.t === 'Preview' && await page.evaluate(() => {
@@ -1023,6 +1055,65 @@ async function openInPlace() {
   ok('a folder removed since the list was drawn: the server\'s one sentence, under the row, and it stays folded',
     o11 && !o11.isOpen && o11.expanded === 'false' && !o11.subId && o11.msg === NOT_HERE && xc.length === 1 && xc[0].status === 404, [o11, xc.map(c => c.status)]);
   ok('  no question went to Mathis for any of it, and no model was asked', asks().length === k0 + 3 && sent.length === s0 + 6, [asks().length - k0, sent.length - s0]);
+
+  // The whole library cannot be read just now (more folders than it reads at
+  // once): the library's own sentence under the row, never "isn't available".
+  await ask(page, "What's in the library?");
+  await q(`INSERT INTO mathis_library_folders (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level)
+           SELECT $1, NULL, $2, 'Bulk', 'Bulk zq8 ' || g, 'company', NULL, 'sales' FROM generate_series(1, 20001) g`, [CO, IDS['sam.t']]);
+  let o12 = null, yc = [];
+  try {
+    c0 = st.calls.length;
+    await opener(page, 'Quotes').click();
+    await settle(page);
+    o12 = await opened(page, 'Quotes');
+    yc = browseCalls(c0);
+  } finally {
+    await q("DELETE FROM mathis_library_folders WHERE company_code = $1 AND name LIKE 'Bulk zq8 %'", [CO]);
+  }
+  ok('a library with more folders than it reads at once: the library\'s own sentence under the row (503), not "isn\'t available", and it stays folded',
+    o12 && !o12.isOpen && o12.expanded === 'false' && /more folders than it can read at once/.test(o12.msg || '') && o12.msg !== NOT_HERE
+      && yc.length === 1 && yc[0].status === 503, [o12, yc.map(c => c.status)]);
+  await shot(page, 'console-library-unavailable', page.locator('#mathis-log .mathis-browse').last());
+  c0 = st.calls.length;
+  await opener(page, 'Quotes').click();
+  await settle(page);
+  const o13 = await opened(page, 'Quotes');
+  ok('  back under the limit, tapped again, it opens', o13 && o13.isOpen && o13.rows.some(r => r.t === 'Quote Acme 2026'), o13);
+
+  // A division with more jobs than the server reads: the last part that can
+  // be listed says so where "Show more" was, never a "Show more" that lists
+  // nothing. (The server's half is scripts/test-mathis-browse-sql.js; here
+  // the page draws two parts the server is stood in for.)
+  await ask(page, 'Turf places');
+  const part = (places, extra) => JSON.stringify({ digest: Object.assign({ kind: 'browse', mode: 'list', notice: 'n', where: 'job_documents',
+    at: { tree: 'job_documents', division: 'turf', divisionName: 'Turf', job: null, general: false, folder: null, path: ['Turf'] },
+    places: places.map(n => ({ type: 'job', division: 'turf', divisionName: 'Turf', id: 'cap-' + n, name: 'Capped job ' + n })),
+    folders: [], files: [], truncated: { places: true, folders: false, files: false } }, extra) });
+  const asked = [];
+  await page.route('**/api/ai/mathis-browse?**', route => {
+    const u = new URL(route.request().url());
+    asked.push(Object.fromEntries(u.searchParams));
+    return route.fulfill({ status: 200, contentType: 'application/json',
+      body: u.searchParams.get('after') ? part([3], { offset: 2, capped: 5000 }) : part([1, 2], { next: { where: 'job_documents', division: 'turf', limit: 50, after: 'c2VhbGVkLXN0YW5kLWlu' } }) });
+  });
+  try {
+    await opener(page, 'Northfield Park').click();
+    await settle(page);
+    await page.locator('#mathis-log .mathis-browse').last().locator('li.mathis-browse-more button').click();
+    await settle(page);
+  } finally {
+    await page.unroute('**/api/ai/mathis-browse?**');
+  }
+  const o14 = await opened(page, 'Northfield Park');
+  const last14 = o14 && o14.rows[o14.rows.length - 1];
+  ok('the last part a division can list: its job, then the sentence where Show more was, and no Show more',
+    o14 && flat(o14.rows.filter(r => r.kind === 'place').map(r => r.t)) === flat(['Capped job 1', 'Capped job 2', 'Capped job 3'])
+      && last14 && last14.kind === 'more' && last14.buttons.length === 0
+      && last14.note === 'Only the 5000 jobs here changed most recently can be listed. Ask Mathis for any other job by its name.'
+      && asked.length === 2 && asked[1].after === 'c2VhbGVkLXN0YW5kLWlu' && asked[1].division === 'turf', [o14 && o14.rows, asked]);
+  await shot(page, 'console-places-capped', page.locator('#mathis-log .mathis-browse').last().locator('.mathis-browse-sub').first());
+  ok('  nothing purple in it', (await purples(page, '#mathis-log .mathis-browse')).length === 0, await purples(page, '#mathis-log .mathis-browse'));
 
   // "Only if nothing found": passages matched, so no list of names.
   await ask(page, 'Find the quote acme');

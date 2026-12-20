@@ -1363,19 +1363,39 @@ async function folderListing(c, authz, which) {
  * The documents directly in one folder (null: in no folder, the top), that
  * this scope may read, newest first: at most `max` rows that passed the read
  * rule (readableFilter, recheck, confirmNow), and whether more were left out
- * (one more row is asked for). `offset` skips that many readable rows first
- * (Mathis asking for the next ones of a long folder). The listing's own
- * statement: the drawer's folder listing (folderListing) and Mathis's
- * (browseLibrary) both read here.
+ * (one more row is asked for). `seek` ([created_at as SEEK_CREATED writes
+ * it, id] of the last row of a part already listed) starts just after that
+ * row in this order:
+ * Mathis listing the next part of a long folder. A file added or removed
+ * meanwhile then moves nothing: nothing is listed twice and nothing live is
+ * passed over, as skipping a count of rows would. `last` is the key of the
+ * last row of this part, where it was cut. The listing's own statement: the
+ * drawer's folder listing (folderListing) and Mathis's (browseLibrary) both
+ * read here.
  */
-async function docRowsIn(sql, s, folderId, max, offset = 0) {
-  const skip = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
-  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+async function docRowsIn(sql, s, folderId, max, seek = null) {
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, ${SEEK_CREATED} AS seek_at FROM mathis_library_docs d
     WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
+      ${seek ? F`AND (d.created_at, d.id) < (${seek[0]}::timestamptz, ${seek[1]}::bigint)` : F``}
     ORDER BY d.created_at DESC, d.id DESC
-    LIMIT ${max + 1}${skip ? F` OFFSET ${skip}` : F``}`)) || [];
-  return { rows: confirmNow(s, recheck(s, rows.slice(0, max))), truncated: rows.length > max };
+    LIMIT ${max + 1}`)) || [];
+  const page = rows.slice(0, max);
+  const end = page[page.length - 1];
+  return {
+    rows: confirmNow(s, recheck(s, page)),
+    truncated: rows.length > max,
+    last: rows.length > max && end ? [String(end.seek_at), Number(end.id)] : null,
+  };
 }
+
+/**
+ * A document's created_at as the text a seek key holds: UTC to the
+ * microsecond, so the next part starts exactly after the row it names (a
+ * JavaScript Date keeps only milliseconds). Read back as `<text>::timestamptz`.
+ */
+const SEEK_CREATED = F`to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+/** A seek key's time, as SEEK_CREATED (and the Documents tabs' own, api/lib/mathis-browse.js) write it. */
+const SEEK_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$/;
 
 /** One document's metadata, or null when it does not exist or is not readable. */
 async function getDocument(c, authz, id) {
@@ -3600,12 +3620,27 @@ const clampRows = (v, dflt, max) => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(max, n) : dflt;
 };
-const OFFSET_MAX = 100000;      // how far into one place a listing may start
-/** Rows to skip before a listing starts: a whole number from 0, at most OFFSET_MAX; anything else is 0. */
-const offsetOf = v => {
-  const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n > 0 ? Math.min(OFFSET_MAX, n) : 0;
-};
+/**
+ * Where the next part of a place starts, as browseLibrary takes it: for each
+ * group, undefined (from its start), 0 (that group was listed to its end) or
+ * the seek key of the last row already listed — a folder's [lower(name), id],
+ * a document's [created_at as SEEK_CREATED writes it, id]. → the same, each
+ * group checked, or null for anything else.
+ */
+function seekOf(after) {
+  if (after == null) return {};
+  if (typeof after !== 'object' || Array.isArray(after)) return null;
+  const out = {};
+  for (const [k, ok] of [['f', v => typeof v[0] === 'string' && v[0].length <= 4000],
+    ['d', v => typeof v[0] === 'string' && SEEK_TIME.test(v[0])]]) {
+    const v = after[k];
+    if (v === undefined) continue;
+    if (v === 0) { out[k] = 0; continue; }
+    if (!Array.isArray(v) || v.length !== 2 || !ok(v) || !Number.isSafeInteger(v[1]) || v[1] <= 0) return null;
+    out[k] = v;
+  }
+  return out;
+}
 
 /**
  * One word's stem for a name match: lower case, a plural or a verb ending
@@ -3754,19 +3789,23 @@ function namedFolder(r, s, pathOf) {
 /**
  * One place in the library as this login may read it (browse_files): the
  * top (`folder` null, '' or 'top'), or a folder by id. → { folder: null |
- * { id, name, path }, folders, documents, truncated: { folders, documents } }:
- * the folders directly in it, by name, and the documents directly in it,
- * newest first, each group at most `limit` (BROWSE_DEFAULT, at most
- * BROWSE_MAX), after the first `offset` of each (the next ones of a place
- * too long for one listing). A folder it may not read, an id that is no
+ * { id, name, path }, folders, documents, truncated: { folders, documents },
+ * last: { folders, documents } }: the folders directly in it, by name, and
+ * the documents directly in it, newest first, each group at most `limit`
+ * (BROWSE_DEFAULT, at most BROWSE_MAX). `after` (seekOf) lists the next part
+ * of a place too long for one listing: each group from just after the last
+ * row already listed, so a folder or a document added or removed meanwhile
+ * moves nothing; `last` is each group's key to carry on from, where it was
+ * cut (null where it was not). A folder it may not read, an id that is no
  * folder, or one of another company throws LibraryError 404 NO_FOLDER — the
  * same error.
  */
-async function browseLibrary(c, authz, { folder = null, limit, offset } = {}) {
+async function browseLibrary(c, authz, { folder = null, limit, after } = {}) {
   const sql = sqlOf(c);
   const s = await withFolders(sql, requireScope(authz));
   const max = clampRows(limit, BROWSE_DEFAULT, BROWSE_MAX);
-  const skip = offsetOf(offset);
+  const seek = seekOf(after);
+  if (!seek) throw new LibraryError(400, 'after must be where a listing of this place was cut.');
   const raw = folder == null ? '' : String(folder).trim();
   let folderId = null;
   let here = null;
@@ -3780,20 +3819,31 @@ async function browseLibrary(c, authz, { folder = null, limit, offset } = {}) {
     if (!here) throw new LibraryError(404, NO_FOLDER, 'no_folder');
   }
   const fids = [...s.folders.readable];
-  const folderRows = fids.length ? ((await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+  const fk = Array.isArray(seek.f) ? seek.f : null;
+  // A group already listed to its end (0) is not read again.
+  const rawFolders = fids.length && seek.f !== 0 ? ((await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain,
+      lower(f.name) AS seek_name
     FROM mathis_library_folders f
     WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
       AND ${folderId == null ? F`f.parent_id IS NULL` : F`f.parent_id = ${folderId}`}
+      ${fk ? F`AND (lower(f.name), f.id) > (${fk[0]}::text, ${fk[1]}::bigint)` : F``}
     ORDER BY lower(f.name), f.id
-    LIMIT ${max + 1}${skip ? F` OFFSET ${skip}` : F``}`)) || []).filter(r => folderRowNow(s, r)) : [];
-  const docs = await docRowsIn(sql, s, folderId, max, skip);
+    LIMIT ${max + 1}`)) || []) : [];
+  const folderPage = rawFolders.slice(0, max);
+  const folderEnd = folderPage[folderPage.length - 1];
+  const docs = seek.d === 0 ? { rows: [], truncated: false, last: null }
+    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null);
   const places = new Set(folderId == null ? [] : [folderId]);
   const pathOf = await placePaths(sql, s, places);
   return {
     folder: here ? { id: Number(here.id), name: here.name, path: pathOf(folderId) } : null,
-    folders: folderRows.slice(0, max).map(r => namedFolder(r, s, pathOf)),
+    folders: folderPage.filter(r => folderRowNow(s, r)).map(r => namedFolder(r, s, pathOf)),
     documents: docs.rows.map(r => namedDoc(r, s, pathOf)),
-    truncated: { folders: folderRows.length > max, documents: docs.truncated },
+    truncated: { folders: rawFolders.length > max, documents: docs.truncated },
+    last: {
+      folders: rawFolders.length > max && folderEnd ? [String(folderEnd.seek_name), Number(folderEnd.id)] : null,
+      documents: docs.last,
+    },
   };
 }
 

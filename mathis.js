@@ -3712,12 +3712,13 @@
     return null;
   }
   /* The next part of a cut listing, from its digest's own `next`: the same
-   * place, from where it was cut. null where it was not cut. */
+   * place, from just after the last row listed (`after`, sealed by the
+   * server and sent back as it came). null where it was not cut. */
   function browseNextOf(d) {
     var n = d && d.next, tr = (d && d.truncated) || {};
     if (!d || d.mode !== 'list' || !n || typeof n !== 'object' || !(tr.places || tr.folders || tr.files)) return null;
-    var off = Math.floor(Number(n.offset));
-    if (!isFinite(off) || off <= 0) return null;
+    var after = typeof n.after === 'string' ? n.after : '';
+    if (!/^[A-Za-z0-9_-]{1,4096}$/.test(after)) return null;
     var k;
     if (n.where === 'library') {
       k = { where: 'library' };
@@ -3732,8 +3733,14 @@
       else k = { where: 'job_documents' };
     }
     if (!k) return null;
-    k.offset = String(off);
+    k.after = after;
     return k;
+  }
+  /* What a listing says when it cannot list the rest: a division's places
+   * past the last the server reads (capped). '' otherwise. */
+  function browseCapNote(d) {
+    var n = Math.floor(Number(d && d.capped));
+    return n > 0 ? 'Only the ' + n + ' jobs here changed most recently can be listed. Ask Mathis for any other job by its name.' : '';
   }
   /* Asks for one place. Resolves with its digest; rejects with a sentence. */
   function browseFetch(key) {
@@ -3745,7 +3752,8 @@
         var d = j && j.digest;
         if (r.ok && d && typeof d === 'object' && d.kind === 'browse' && d.mode === 'list') return d;
         throw new Error(r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
-          : (r.status === 404 || r.status === 429) && j && typeof j.error === 'string' && j.error ? j.error
+          : (r.status === 404 || r.status === 409 || r.status === 429 || r.status === 503) && j && typeof j.error === 'string' && j.error
+            ? j.error.slice(0, 300)
             : 'That folder could not be opened just now. Try again in a moment.');
       });
     }, function () {
@@ -3867,6 +3875,13 @@
       none.textContent = 'Nothing here that you can open.';
       box.appendChild(none);
     }
+    var cap = browseCapNote(dd);
+    if (cap) {
+      var cn = document.createElement('div');
+      cn.className = 'mathis-note';
+      cn.textContent = cap;
+      box.appendChild(cn);
+    }
     var un = listOf(dd.unreadable);
     if (un.length) {
       var warn = document.createElement('div');
@@ -3930,6 +3945,18 @@
         var added = browseRows(ol, dd, false, true, li);
         var next = browseMoreRow(ol, dd);
         if (next) ol.insertBefore(next, li);
+        // The last part that can be listed says so where "Show more" was.
+        var cap = browseCapNote(dd);
+        if (cap && !next) {
+          var capLi = document.createElement('li');
+          capLi.className = 'mathis-browse-more';
+          capLi.setAttribute('data-kind', 'more');
+          var capNote = document.createElement('div');
+          capNote.className = 'mathis-note';
+          capNote.textContent = cap;
+          capLi.appendChild(capNote);
+          ol.insertBefore(capLi, li);
+        }
         var hadFocus = document.activeElement === b;
         ol.removeChild(li);
         if (!hadFocus) return;
@@ -4011,7 +4038,7 @@
       more.className = 'mathis-note';
       more.textContent = find ? 'Showing the closest matches first. Ask with more of the name to narrow it.'
         : [from ? 'These follow the first ' + from + '.' : '',
-          cut && !moreRow ? 'There are more here than are listed. Ask for the next ones to see them.' : ''].filter(Boolean).join(' ');
+          cut && !moreRow ? (browseCapNote(d) || 'There are more here than are listed. Ask for the next ones to see them.') : ''].filter(Boolean).join(' ');
       if (more.textContent) el.appendChild(more);
     }
     var un = listOf(d.unreadable);

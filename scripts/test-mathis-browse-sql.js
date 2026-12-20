@@ -39,10 +39,18 @@
  *      /api/ai/mathis-browse, the widget's own request for one place by its
  *      id, answers with exactly browse_files' listing for the same login and
  *      place, from the login's access as it is now; every id it may not open
- *      answers exactly like one that does not exist; the page's limit and
- *      words are never taken; offsets page through to the end; a login is
+ *      answers exactly like one that does not exist; the page's limit,
+ *      words and any offset are never taken; "Show more" carries on from
+ *      just after the last row listed (a sealed `after`, opaque, good only
+ *      for its own place and company), so a file trashed or uploaded between
+ *      two presses neither hides a live one nor lists one twice; a login is
  *      held to RATE_MAX opens a minute; and no model is called, nothing is
  *      counted or kept as a question, and nothing is logged.
+ *   8. What cannot be listed whole is said as it is: a library with more
+ *      folders than it reads at once answers 503 with its own sentence (the
+ *      same for every id), never "not here"; a division with more jobs than
+ *      are read lists to the last of them and then says so, never a "Show
+ *      more" that lists nothing.
  */
 
 const path   = require('path');
@@ -383,6 +391,11 @@ async function setUp() {
 }
 
 const digestOf = r => (r && r.digest) || null;
+// The page's request for the next part of a cut listing: what its `next`
+// gives (a sealed after; the same check run on a build that paged by an
+// offset asks by that offset, so it shows what that build did).
+const moreQs = (base, d) => (!d || !d.next ? null
+  : d.next.after ? `${base}&after=${encodeURIComponent(d.next.after)}` : `${base}&offset=${d.next.offset}`);
 const json = o => JSON.stringify(o || null);
 const markersIn = (text, list) => list.filter(m => String(text).includes(m));
 const libFilesOf = d => (d && d.files || []).filter(f => f.tree === 'library');
@@ -1081,7 +1094,8 @@ async function openInList() {
   const back = await open('turf.l1', `where=job_documents&folder=${V.nfSpecs}`);
   ok('  given back, it opens again', back.statusCode === 200, back.statusCode);
 
-  // Offsets: "Show more" pages through to the end, at the server's own size.
+  // "Show more": each part from just after the last row of the part before
+  // (a sealed `after`), at the server's own size, to the end.
   const ADM = IDS['co.admin'];
   const big = await libFolder({ owner: ADM, name: 'Show more folder zq7', visibility: 'company', min_level: 'sales' });
   const bigDocs = [];
@@ -1093,34 +1107,154 @@ async function openInList() {
     if (r.statusCode !== 200) { pages.push({ error: r.statusCode }); break; }
     const d = r.body.digest;
     pages.push(d);
-    qs = d.next ? `where=library&folder=${big}&offset=${d.next.offset}` : null;
+    qs = moreQs(`where=library&folder=${big}`, d);
   }
   const seen = new Set(pages.flatMap(d => (d.files || []).map(f => f.id)));
-  ok('a library folder of 62 files: 50 (a page\'s limit of 500 is not taken), then the last 12 from offset 50, then no next',
-    pages.length === 2 && flat(pages.map(d => (d.files || []).length)) === flat([50, 12]) && pages[0].next && pages[0].next.offset === 50
-      && pages[1].offset === 50 && !pages[1].next && seen.size === 62 && bigDocs.every(id => seen.has(id)),
+  const after0 = pages[0] && pages[0].next && typeof pages[0].next.after === 'string' ? pages[0].next.after : '';
+  ok('a library folder of 62 files: 50 (a page\'s limit of 500 is not taken), then the last 12, then no next',
+    pages.length === 2 && flat(pages.map(d => (d.files || []).length)) === flat([50, 12]) && typeof after0 === 'string' && after0.length > 0
+      && !('offset' in pages[0].next) && pages[1].offset === 50 && !pages[1].next && seen.size === 62 && bigDocs.every(id => seen.has(id)),
     pages.map(d => [d.files && d.files.length, d.offset, d.next, d.error]));
-  const neg = await open('turf.sal', `where=library&folder=${big}&offset=-5`);
-  const far = await open('turf.sal', `where=library&folder=${big}&offset=99999999999`);
-  ok('  an offset below 0 is the start; one past the end lists nothing and offers no next',
-    neg.statusCode === 200 && neg.body.digest.files.length === 50 && !('offset' in neg.body.digest)
-      && far.statusCode === 200 && far.body.digest.files.length === 0 && !far.body.digest.next && far.body.digest.offset === browse.OFFSET_MAX,
-    [neg.statusCode, far.statusCode, far.body && far.body.digest && far.body.digest.offset]);
-  for (const id of bigDocs) await q('DELETE FROM mathis_library_docs WHERE id = $1', [id]);
+  ok('  the next part\'s after is sealed: base64url only, no title, file name, folder name or date in it, and it is the same each time',
+    /^[A-Za-z0-9_-]+$/.test(after0) && !/Site|photo|zq7|2026|T[0-9]{2}:/.test(after0) && !/Site photo/.test(Buffer.from(after0, 'base64url').toString('latin1'))
+      && (await open('turf.sal', `where=library&folder=${big}`)).body.digest.next.after === after0, after0);
+  const offs = await open('turf.sal', `where=library&folder=${big}&offset=50`);
+  ok('  an offset from the page is not taken: it lists from the start', offs.statusCode === 200 && flat(offs.body.digest) === flat(pages[0]), offs.body);
+
+  // An after this place's listing did not give: 409, one sentence, decided
+  // from the request alone (the same for an id it may open, one it may not,
+  // and one that does not exist), nothing listed.
+  const tampered = after0.slice(0, 20) + (after0[20] === 'A' ? 'B' : 'A') + after0.slice(21);
+  const stale = async (u, qs2, label) => {
+    const r = await open(u, qs2);
+    ok(`${u}: ${label}: 409 and the one sentence, nothing listed`, r.statusCode === 409 && flat(r.body) === flat({ error: h.STALE })
+      && !markersIn(json(r.body), LIB_MARKERS.concat(VAULT_MARKERS)).length, [r.statusCode, r.body]);
+  };
+  await stale('turf.sal', `where=library&folder=${big}&after=${tampered}`, 'an after with one letter changed');
+  await stale('turf.sal', `where=library&folder=${big}&after=notone`, 'an after the server never made');
+  await stale('turf.sal', `where=library&folder=${L.sales}&after=${after0}`, 'an after made for another folder');
+  await stale('turf.sal', `where=library&after=${after0}`, 'a folder\'s after sent for the top of the library');
+  await stale('turf.l3', `where=job_documents&folder=${V.nfSpecs}&after=${after0}`, 'a library folder\'s after sent for a job folder');
+  await stale('turf.l1', `where=library&folder=${L.priv}&after=${after0}`, 'another place\'s after, on a folder it may not open');
+  await stale('turf.l1', `where=library&folder=987654321&after=${after0}`, 'another place\'s after, on a folder that does not exist');
+  await stale('other', `where=library&folder=${big}&after=${after0}`, 'another company\'s login sending this company\'s after');
+  const salesRoles = PEOPLE['turf.sal'].roles;
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify({ timesheet: 'level1' }), IDS['turf.sal']]);
+  let lostMore;
+  try { lostMore = await open('turf.sal', `where=library&folder=${big}&after=${encodeURIComponent(after0)}`); }
+  finally { await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify(salesRoles), IDS['turf.sal']]); }
+  ok('  the place\'s own after, once its login may no longer open it: like any id it may not open (404)',
+    lostMore.statusCode === 404 && flat(lostMore.body) === flat(gone.body), [lostMore.statusCode, lostMore.body]);
+
+  // A document added, or one already shown removed, between two parts moves
+  // nothing: no live one is passed over and none is listed twice.
+  const l1 = await open('turf.sal', `where=library&folder=${big}`);
+  const lFirst = l1.body.digest.files.map(f => f.id);
+  const newer = await libDoc({ owner: ADM, folder: big, visibility: 'company', min_level: 'sales', title: 'Site photo new' });
+  await q('DELETE FROM mathis_library_docs WHERE id = $1', [lFirst[0]]);
+  const l2 = await open('turf.sal', moreQs(`where=library&folder=${big}`, l1.body.digest));
+  const lSecond = l2.statusCode === 200 ? l2.body.digest.files.map(f => f.id) : [];
+  ok('a library folder: the newest document shown removed and a new one added before Show more: the last 12 come, none of the 50 again',
+    lSecond.length === 12 && !lSecond.some(id => lFirst.includes(id)) && bigDocs.slice(1).every(id => lFirst.includes(id) || lSecond.includes(id))
+      && !l2.body.digest.next, [l2.statusCode, lSecond.length, lSecond.filter(id => lFirst.includes(id))]);
+  for (const id of bigDocs.concat([newer])) await q('DELETE FROM mathis_library_docs WHERE id = $1', [id]);
   await q('DELETE FROM mathis_library_folders WHERE id = $1', [big]);
   FOLDERS.delete(big);
+
   const photos = await vFolder('turf', 'nf1', 'Show more photos zq7', null);
   const vdocs = [];
   for (let i = 0; i < 55; i++) vdocs.push(await vDoc('turf', 'nf1', `PIC_${String(i).padStart(4, '0')}.jpg`, [photos], { ct: 'image/jpeg', by: 'lee.k' }));
-  const v1 = await open('turf.sal', `where=job_documents&folder=${photos}`);
-  const v2 = v1.statusCode === 200 && v1.body.digest.next ? await open('turf.sal', `where=job_documents&folder=${photos}&offset=${v1.body.digest.next.offset}`) : null;
+  const vOpen = async () => open('turf.sal', `where=job_documents&folder=${photos}`);
+  const vMore = async d => open('turf.sal', moreQs(`where=job_documents&folder=${photos}`, d));
+  const v1 = await vOpen();
+  const v2 = v1.statusCode === 200 && v1.body.digest.next ? await vMore(v1.body.digest) : null;
   const vseen = new Set([v1, v2].filter(Boolean).flatMap(r => (r.body.digest ? r.body.digest.files : []).map(f => f.id)));
   ok('a job\'s folder of 55 files: 50, then the last 5', v1.statusCode === 200 && v1.body.digest.files.length === 50 && v2 && v2.statusCode === 200
     && v2.body.digest.files.length === 5 && !v2.body.digest.next && vseen.size === 55 && vdocs.every(id => vseen.has(id)),
     [v1.statusCode, v1.body.digest && v1.body.digest.next, v2 && v2.statusCode]);
+  const trash = id => q('UPDATE project_documents SET deleted_at = now(), deleted_by = $2 WHERE id = $1', [id, 'lee.k']);
+  const untrash = id => q('UPDATE project_documents SET deleted_at = NULL, deleted_by = NULL WHERE id = $1', [id]);
+  {
+    const p1 = await vOpen();
+    const first = p1.body.digest.files.map(f => f.id);
+    await trash(first[0]);
+    const p2 = await vMore(p1.body.digest);
+    const second = p2.statusCode === 200 ? p2.body.digest.files.map(f => f.id) : [];
+    const live = vdocs.filter(id => id !== first[0]);
+    ok('a job folder of 55: the newest of the 50 shown trashed before Show more: the last 5 come, so every live file is listed, once (not 4, one passed over)',
+      second.length === 5 && live.every(id => first.includes(id) || second.includes(id)) && !second.some(id => first.includes(id)) && !p2.body.digest.next,
+      [p2.statusCode, second.length, live.filter(id => !first.includes(id) && !second.includes(id))]);
+    await untrash(first[0]);
+  }
+  {
+    const p1 = await vOpen();
+    const first = p1.body.digest.files.map(f => f.id);
+    const added = await vDoc('turf', 'nf1', 'PIC_new.jpg', [photos], { ct: 'image/jpeg', by: 'lee.k' });
+    const p2 = await vMore(p1.body.digest);
+    const second = p2.statusCode === 200 ? p2.body.digest.files.map(f => f.id) : [];
+    ok('  a file uploaded before Show more: the last 5 come, none of the 50 again (not one twice)',
+      second.length === 5 && !second.some(id => first.includes(id)) && vdocs.every(id => first.includes(id) || second.includes(id)),
+      [p2.statusCode, second.length, second.filter(id => first.includes(id))]);
+    const again = await vOpen();
+    ok('  and opened again, the new file is first', again.body.digest.files[0] && again.body.digest.files[0].id === added, again.body.digest.files[0]);
+    await q('DELETE FROM document_links WHERE document_id = $1', [added]);
+    await q('DELETE FROM project_documents WHERE id = $1', [added]);
+  }
+  {
+    const p1 = await vOpen();
+    const first = p1.body.digest.files.map(f => f.id);
+    const notYet = vdocs.find(id => !first.includes(id));
+    await trash(notYet);
+    const p2 = await vMore(p1.body.digest);
+    const second = p2.statusCode === 200 ? p2.body.digest.files.map(f => f.id) : [];
+    ok('  a file not yet shown trashed before Show more: the 4 others come, and never the trashed one',
+      second.length === 4 && !second.includes(notYet) && vdocs.filter(id => id !== notYet).every(id => first.includes(id) || second.includes(id)), second);
+    await untrash(notYet);
+  }
+  {
+    // Through the model's own call: more_with carries on the same way.
+    const d1 = digestOf(await runAs('turf.sal', 'browse_files', { where: 'job_documents', folder_id: photos }));
+    const f1 = JSON.parse(tools.browseForModel(d1, 'f00d')[0].text);
+    await trash(d1.files[0].id);
+    const d2 = f1.more_with ? digestOf(await runAs('turf.sal', 'browse_files', JSON.parse(f1.more_with.replace(/^browse_files /, '')))) : null;
+    ok('  and the model\'s more_with: the next 5, after a trash in between', d2 && d2.files.length === 5 && d2.offset === 50
+      && !d2.files.some(f => d1.files.some(x => x.id === f.id)), d2 && d2.files.map(f => f.filename));
+    await untrash(d1.files[0].id);
+  }
+  {
+    // A position is only a position: one far into a place lists from there,
+    // however many came before (no ceiling on how far in a part may start).
+    const keys = await q(`SELECT id, to_char(uploaded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM project_documents
+      WHERE id = ANY($1) ORDER BY uploaded_at DESC, id`, [vdocs]);
+    const seal = browse._test.sealAfter;
+    const deep = seal ? seal({ c: CO, p: `F:${photos}`, n: 150000, f: 0, d: [keys[9].at, keys[9].id] }) : '';
+    const r = await open('turf.sal', `where=job_documents&folder=${photos}&after=${deep}`);
+    ok('a part 150,000 rows in (sealed by the server) lists the 45 after its row, with nothing listed again and no next',
+      r.statusCode === 200 && r.body.digest && r.body.digest.files.length === 45 && r.body.digest.offset === 150000 && !r.body.digest.next
+        && flat(r.body.digest.files.map(f => f.id)) === flat(keys.slice(10).map(k => k.id)), [r.statusCode, r.body.digest && r.body.digest.files.length]);
+  }
   await q('DELETE FROM document_links WHERE document_id = ANY($1)', [vdocs]);
   await q('DELETE FROM project_documents WHERE id = ANY($1)', [vdocs]);
   await q('DELETE FROM project_folders WHERE id = $1', [photos]);
+
+  // A job's top: a folder shown removed before Show more, and its folders
+  // listed to the end; the files in no folder (all in the first part) are
+  // not listed again.
+  {
+    const tops = [];
+    for (let i = 0; i < 53; i++) tops.push(await vFolder('turf', 'rv', `Area ${String(i).padStart(2, '0')} zq7`, null, { sort: 5 }));
+    const p1 = await open('turf.l3', 'where=job_documents&division=turf&job=rv');
+    const first = p1.body.digest.folders.map(f => f.id);
+    await q('DELETE FROM project_folders WHERE id = $1', [first[1]]);
+    const p2 = p1.body.digest.next ? await open('turf.l3', moreQs('where=job_documents&division=turf&job=rv', p1.body.digest)) : null;
+    const second = p2 && p2.statusCode === 200 ? p2.body.digest.folders.map(f => f.id) : [];
+    const liveF = [V.rvCon].concat(tops).filter(id => id !== first[1]);
+    ok('a job\'s top of 54 folders, one shown removed before Show more: the last 4 come, every folder listed once',
+      p1.body.digest.folders.length === 50 && second.length === 4 && liveF.every(id => first.includes(id) || second.includes(id))
+        && !second.some(id => first.includes(id)) && p2.body.digest.files.length === 0 && !p2.body.digest.next,
+      [p2 && p2.statusCode, second.length, p2 && p2.body]);
+    for (const id of tops) await q('DELETE FROM project_folders WHERE id = $1', [id]);
+  }
 
   // A held-down key or a runaway tab: at most RATE_MAX opens a minute from one login.
   if (T.windows && T.clock) {
@@ -1170,6 +1304,73 @@ async function openInList() {
   ok('  and no question is counted, no conversation or message kept', flat(after) === flat(before), [before, after]);
 }
 
+// ── What cannot be listed whole is said as such ───────────────────────────
+async function capsSaid() {
+  section('A library that cannot be read at all, and a division with more jobs than are read: each said as it is');
+  const h = pageHandler;
+  if (typeof h !== 'function' || !browse) { ok('the endpoint and the module are there', false); return; }
+  const T = h._test || {};
+  const open = (u, qs) => { if (T.windows) T.windows.clear(); return call(h, 'GET', '/api/ai/mathis-browse?' + qs, null, u); };
+
+  // More folders than the library reads at once (FOLDER_LOAD_MAX): its whole
+  // library cannot be read just now. Said so, never "isn't available".
+  await q(`INSERT INTO mathis_library_folders (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level)
+           SELECT $1, NULL, $2, 'Bulk', 'Bulk zq8 ' || g, 'company', NULL, 'sales' FROM generate_series(1, $3::int) g`,
+    [CO2, IDS.other, library.FOLDER_LOAD_MAX + 1]);
+  let top, known, none, tool;
+  try {
+    top = await open('other', 'where=library');
+    known = await open('other', `where=library&folder=${L.other}`);
+    none = await open('other', 'where=library&folder=987654321');
+    tool = await runAs('other', 'browse_files', { where: 'library', folder_id: String(L.other) });
+  } finally {
+    await q("DELETE FROM mathis_library_folders WHERE company_code = $1 AND name LIKE 'Bulk zq8 %'", [CO2]);
+  }
+  ok('a library past FOLDER_LOAD_MAX folders: 503 with the library\'s own sentence, never "That folder isn\'t available\u2026 not open to you"',
+    top.statusCode === 503 && Object.keys(top.body).length === 1 && /more folders than it can read at once/.test(top.body.error)
+      && top.body.error !== h.NOT_HERE, [top.statusCode, top.body]);
+  ok('  the same answer for a folder it may open and for an id that does not exist: nothing about either',
+    known.statusCode === 503 && none.statusCode === 503 && flat(known.body) === flat(top.body) && flat(none.body) === flat(top.body), [known.body, none.body]);
+  ok('  and the same sentence browse_files gives the model', tool && !tool.digest && tool.error === top.body.error, tool);
+  const back = await open('other', `where=library&folder=${L.other}`);
+  ok('  back under the limit, it opens', back.statusCode === 200 && back.body.digest.files.length === 1, back.statusCode);
+
+  // More jobs with folders in one division than are read (PLACES_READ): listed
+  // to the last that can be, and then said so, never a "Show more" that lists
+  // nothing for ever.
+  const READ = browse.PLACES_READ || 5000;
+  const N = READ + 3;
+  await q(`INSERT INTO project_folders (id, company_code, division, project_id, parent_id, name, kind, sort_order, updated_at)
+           SELECT 'cap-' || g, $1, 'turf', 'capjob-' || lpad(g::text, 5, '0'), NULL, 'Contract', 'fixed', 1, timestamptz '2026-01-01' + g * interval '1 minute'
+             FROM generate_series(1, $2::int) g`, [CO2, N]);
+  const parts = [];
+  try {
+    let qs = 'where=job_documents&division=turf';
+    for (let k = 0; k < 200 && qs; k++) {
+      const r = await open('other', qs);
+      if (r.statusCode !== 200) { parts.push({ status: r.statusCode, body: r.body }); break; }
+      const d = r.body.digest;
+      parts.push(d);
+      qs = moreQs('where=job_documents&division=turf', d);
+    }
+  } finally {
+    await q("DELETE FROM project_folders WHERE company_code = $1 AND id LIKE 'cap-%'", [CO2]);
+  }
+  const last = parts[parts.length - 1] || {};
+  const listed = parts.flatMap(d => (d.places || []).map(p => p.id));
+  ok(`a division with ${N} jobs with folders: Show more to the last of the ${READ} read, each part listing some`,
+    parts.length === Math.ceil(READ / 50) && parts.every(d => d.places && d.places.length > 0)
+      && listed.length === READ && new Set(listed).size === READ,
+    [parts.length, listed.length, new Set(listed).size, parts.filter(d => !d.places || !d.places.length).length]);
+  ok('  the last part offers no next and says no more can be listed (capped), never an empty part',
+    last.truncated && last.truncated.places === true && !last.next && last.capped === READ, last && [last.truncated, last.next, last.capped]);
+  const facts = last.kind ? JSON.parse(tools.browseForModel(last, 'f00d')[0].text) : {};
+  ok('  the model is told only the most recently changed can be listed, and to open any other by its name; no more_with',
+    /Only the 5000 jobs of this division changed most recently can be listed/.test(facts.more || '') && !('more_with' in facts), facts.more);
+  const ref = g => browse._test.offRef(CO2, 'turf', 'capjob-' + String(g).padStart(5, '0'));
+  ok('  the jobs left out are the ones changed longest ago', [1, 2, 3].every(g => !listed.includes(ref(g))) && [N - 1, N].every(g => listed.includes(ref(g))), '');
+}
+
 (async () => {
   try {
     await basics();
@@ -1183,6 +1384,7 @@ async function openInList() {
     await part('chat turn', chatTurn);
     await part('review fixes', reviewFixes);
     await part('open in the list', openInList);
+    await part('caps said', capsSaid);
   } catch (err) {
     failed++;
     console.log('\nCRASH', err && err.stack);
