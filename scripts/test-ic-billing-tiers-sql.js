@@ -21,15 +21,11 @@
  *                                  wiped it)
  *   Turf, or sales in Turf         no grant in a division that sends:
  *                                  refused the same way
- *   a sales grant set by hand      no screen gives one there (api/company/
- *   in Trucking or Dust Control    users.js), and set on the account directly
- *                                  its tab saves the haul log or the dust
- *                                  rows with their amounts all the same: its
- *                                  sends are taken, a new entry and an edit to
- *                                  one already sent, so Intercompany bills
- *                                  what the page saved (were they refused, the
- *                                  edit would be saved and its send dropped
- *                                  with no word said)
+ *   a sales value set by hand      no screen gives one there (api/company/
+ *   in Trucking or Dust Control    users.js), and api/lib/auth.js reads one
+ *                                  set on the account directly as no access
+ *                                  there: refused the same way, as it is the
+ *                                  haul log and the dust rows themselves
  *   Trucking, Dust Control,        every level reads the lists as stored,
  *   Intercompany                   amounts intact, and sends a row as their
  *                                  pages do (a read, then a save carrying the
@@ -132,8 +128,9 @@ const PEOPLE = {
   TS_P_L3: { turf: 'sales', paving: 'level3' },
   LEGACY_PAVING: { legacy: 'level3', divisions: ['paving'] },
   T_L3: { turf: 'level3' },
-  // A sales grant in a sending division: no page gives one there
-  // (api/company/users.js), so it is set on the row directly.
+  // A sales value in a sending division: no page gives one there
+  // (api/company/users.js), so it is set on the row directly, and it counts
+  // as no access there (api/lib/auth.js accessFromRow).
   TRK_SALES_ROW: { trucking: 'sales' }, DUST_SALES_ROW: { dust: 'sales' },
   TRK_L1: { trucking: 'level1' }, TRK_L2: { trucking: 'level2' }, TRK_L3: { trucking: 'level3' }, TRK_ADMIN: { trucking: 'admin' },
   DUST_L1: { dust: 'level1' }, DUST_L2: { dust: 'level2' }, DUST_L3: { dust: 'level3' },
@@ -145,7 +142,7 @@ const PEOPLE = {
   LEGACY_TRK: { legacy: 'level1', divisions: ['trucking'] },
   PLAT: null,
 };
-const REFUSED = ['P_SALES', 'P_L1', 'P_L2', 'P_L3', 'P_ADMIN', 'TS_P_L3', 'LEGACY_PAVING', 'T_L3'];
+const REFUSED = ['P_SALES', 'P_L1', 'P_L2', 'P_L3', 'P_ADMIN', 'TS_P_L3', 'LEGACY_PAVING', 'T_L3', 'TRK_SALES_ROW', 'DUST_SALES_ROW'];
 const ALLOWED = ['TRK_L1', 'TRK_L2', 'TRK_L3', 'TRK_ADMIN', 'DUST_L1', 'DUST_L2', 'DUST_L3', 'IC_L1', 'IC_L3',
   'PS_TRK_L1', 'PS_DUST_L2', 'PL1_IC_L1', 'LEGACY_TRK', 'PLAT'];
 const U = {};
@@ -239,7 +236,7 @@ async function send(user, entry) {
 async function main() {
   await setup();
 
-  console.log('\n[a Paving login, sales included, and Turf: not sent the lists, nor saving them]');
+  console.log('\n[a Paving login, sales included, Turf, and a sales value set by hand in Trucking or Dust Control: not sent the lists, nor saving them]');
   for (const name of REFUSED) {
     await seed();
     const u = U[name];
@@ -300,35 +297,6 @@ async function main() {
       stale.statusCode === 409 && stale.body.error === 'Conflict' && (await read(BILL)).length === BILLING().length + 1, show(stale));
   }
 
-  console.log('\n[a sales grant set by hand in Trucking or Dust Control: its sends are taken, Intercompany kept in step]');
-  // Its tab saves the haul log or the dust rows with their amounts
-  // (api/truck-division.js, api/dust-rows.js) whatever this file decides, so
-  // a refusal here would stop only the send that follows such a save.
-  for (const name of ['TRK_SALES_ROW', 'DUST_SALES_ROW']) {
-    await seed();
-    const u = U[name];
-    const entry = { id: 'n-' + name, source: 'trucking', source_id: 'new-' + name, company_id: 'c1', company_name: 'EES',
-      actual_date: '2026-12-18', total_hours: 4, haul_fee: 121, total: 484, sent_at: '2026-12-18T15:00:00.000Z' };
-    const s = await send(u, entry);
-    assert(`${name}: a send reads the removed entries`, s.removed.statusCode === 200 && same(s.removed.body.value, REMOVED_LIST()), show(s.removed));
-    assert(`${name}: and the billing list`, s.read.statusCode === 200 && moneyIntact(s.read.body.value), show(s.read));
-    assert(`${name}: its save is taken`, s.write && s.write.statusCode === 200, s.write ? show(s.write) : show(s.read));
-    let after = await read(BILL);
-    assert(`${name}: the new entry stored whole, the others as they were`,
-      Array.isArray(after) && after.length === BILLING().length + 1 && same(after[0], entry) && same(after.slice(1), BILLING()),
-      JSON.stringify(after));
-    // A haul already sent, its fee changed on the page: sent again, the
-    // entry carries the new fee and total.
-    const g = await call('GET', { key: BILL }, undefined, u);
-    const was = g.statusCode === 200 && Array.isArray(g.body.value) ? g.body.value : BILLING();
-    const edited = was.map(e => (e.id === 'b1' ? Object.assign({}, e, { haul_fee: 150, total: 1200 }) : e));
-    const w = await call('PUT', { key: BILL }, { value: edited, baseUpdatedAt: g.body && g.body.updated_at }, u);
-    after = await read(BILL);
-    const b1 = Array.isArray(after) && after.find(e => e.id === 'b1');
-    assert(`${name}: an edit to an entry already sent is taken, the entry billing the new fee`,
-      w.statusCode === 200 && b1 && b1.haul_fee === 150 && b1.total === 1200 && after.length === BILLING().length + 1, show(w));
-  }
-
   console.log('\n[Intercompany removes an entry: the senders still read that it was removed]');
   {
     await seed();
@@ -353,7 +321,7 @@ async function main() {
       return Object.assign({ companyCode: CO, userId: U[name].id }, auth.accessFromRow(row));
     };
     const offered = authz => mathisData.catalogFor(authz).some(d => d && d.key === 'intercompany_billing');
-    for (const name of ['P_SALES', 'P_L1', 'P_L3', 'P_ADMIN', 'TRK_L1', 'DUST_L2', 'PS_TRK_L1']) {
+    for (const name of ['P_SALES', 'P_L1', 'P_L3', 'P_ADMIN', 'TRK_L1', 'DUST_L2', 'PS_TRK_L1', 'TRK_SALES_ROW', 'DUST_SALES_ROW']) {
       const a = await accessOf(name);
       assert(`${name}: not offered the Intercompany dataset`, !offered(a));
       assert(`${name}: nor the Intercompany digest`, !ctx.resolveDivision('intercompany', a));

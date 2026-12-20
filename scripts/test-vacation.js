@@ -52,6 +52,9 @@ Module._load = function (request) {
         return NEXT_AUTH;
       },
       payrollAccess: p => ({ canCode: !!p.canApprove, canApprove: !!p.canApprove || !!p.isPlatformAdmin, isCoder: false }),
+      // The real reading of a role map, which the tab's Timesheet list uses
+      // (a sales value outside Turf and Paving is no access).
+      accessFromRow: row => require(path.join(__dirname, '..', 'api', 'lib', 'auth.js')).accessFromRow(row),
     };
   }
   return origLoad.apply(this, arguments);
@@ -149,8 +152,8 @@ const vac = (id, date, status, hours, extra) => ({ id, user_id: 9, entry_type: '
     for (const bad of [{}, null, { hours: -1 }, { hours: 1000.5 }, { hours: 'ten' }, { hours: true }, { hours: [8] }, { hours: Infinity }]) {
       assert(`  ${JSON.stringify(bad)} is refused`, !!T.parseHours(bad).error, JSON.stringify(T.parseHours(bad)));
     }
-    eq('a Timesheet grant is an explicit one', [{ timesheet: 'level1' }, '{"timesheet":"level2"}', { timesheet: 'no_access' }, { turf: 'admin' }, null, 'not json'].map(T.hasTimesheetGrant),
-      [true, true, false, false, false, false]);
+    eq('a Timesheet grant is an explicit one', [{ timesheet: 'level1' }, '{"timesheet":"level2"}', { timesheet: 'no_access' }, { turf: 'admin' }, null, 'not json', { timesheet: 'sales' }].map(dr => T.hasTimesheetGrant(dr)),
+      [true, true, false, false, false, false, false]);
     eq('company admin: role admin or platform admin', [ADMIN, PLATFORM, PAYROLL, FIELD, null].map(T.isCompanyAdmin), [true, true, false, false, false]);
   }
 

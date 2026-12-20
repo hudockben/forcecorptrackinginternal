@@ -60,6 +60,9 @@ Module._load = function (request) {
         return AUTH;
       },
       payrollAccess: p => ({ canCode: !!p.canApprove, canApprove: !!p.canApprove, isCoder: false }),
+      // The real reading of a role map, which the tab's Timesheet list uses
+      // (a sales value outside Turf and Paving is no access).
+      accessFromRow: row => require(path.join(__dirname, '..', 'api', 'lib', 'auth.js')).accessFromRow(row),
     };
   }
   return origLoad.apply(this, arguments);

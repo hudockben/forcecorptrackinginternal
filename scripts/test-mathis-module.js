@@ -392,22 +392,27 @@ console.log('\n══════════ pinning one ═══════�
 // ── 5. What this login can read ───────────────────────────────────────────
 console.log('\n══════════ what this login can read ══════════');
 {
-  const MIXED = { turf: 'level3', paving: 'level2', kiewit: 'sales' };
+  // Mansio's 'sales' is set by hand: the sales level is Turf's and Paving's
+  // alone, and one anywhere else counts as no access (api/lib/auth.js).
+  const MIXED = { turf: 'level3', kiewit: 'level2', paving: 'sales', mansio: 'sales' };
   const res = await call(handler, { query: { catalog: '1' }, token: tokenFor({ divisionRoles: MIXED }), db: { divisionRoles: MIXED } });
   assert('the catalogue answers', res.statusCode === 200, String(res.statusCode));
   const c = res.body || {};
   const levels = Object.fromEntries((c.divisions || []).map(d => [d.division, d.level]));
   assert('each division the login holds comes with its level',
-    levels.turf === 'full' && levels.paving === 'basic' && levels.kiewit === 'sales', JSON.stringify(levels));
-  assert('  and no division it does not hold is named',
+    levels.turf === 'full' && levels.kiewit === 'basic' && levels.paving === 'sales', JSON.stringify(levels));
+  assert('  and no division it does not hold is named (a sales value set by hand on Mansio included)',
     Object.keys(levels).sort().join() === 'kiewit,paving,turf', Object.keys(levels).join());
+  const meansOf = d => ((c.divisions || []).find(x => x.division === d) || {}).means || '';
   assert('  each level says in words what it means',
     (c.divisions || []).every(d => typeof d.means === 'string' && d.means.length > 10)
       // Was /no dollar figures/: sales sees purchase-order values, so the
       // words now say what it does not get (match the pages, 2026-12-16).
-      && /no contract values, job cost or profit/.test(c.divisions.find(d => d.division === 'kiewit').means)
-      && /pay rates/.test(c.divisions.find(d => d.division === 'turf').means));
-  const authz = mctx.authzFrom({ userId: USER_ID, username: 'jsmith', companyCode: COMPANY, role: 'level2', divisionRoles: MIXED, isPlatformAdmin: false });
+      && /no contract values, job cost or profit/.test(meansOf('paving'))
+      && /pay rates/.test(meansOf('turf')));
+  // The map as the server reads it from the account (Mansio no_access).
+  const readMap = require(root('api/lib/auth.js')).accessFromRow({ role: 'level2', division_roles: MIXED }).divisionRoles;
+  const authz = mctx.authzFrom({ userId: USER_ID, username: 'jsmith', companyCode: COMPANY, role: 'level2', divisionRoles: readMap, isPlatformAdmin: false });
   assert('the datasets listed are exactly the ones the model is offered',
     (c.datasets || []).map(d => d.key).join() === data.catalogFor(authz).map(d => d.key).join(),
     (c.datasets || []).map(d => d.key).join());
