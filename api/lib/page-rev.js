@@ -145,6 +145,12 @@ const MIN_PAGE_REV_PRICING = 5;
 // one (oldJobPage): build 3 on. Not raised with the floors above, which say
 // what a page may save, not what it may read.
 const MIN_READ_REV = 3;
+// The oldest build the server will take a whole save of a list from (a
+// lists record, the CRM's records, the construction templates, the Scale of
+// Economy entries and units, Lucius's fields and spots): the build whose
+// pages save a list one change at a time on the version they read
+// (api/lib/list-entries.js). Not used yet: no page is at it.
+const MIN_LIST_REV = 8;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {
@@ -314,7 +320,7 @@ function refuseOldEntry(res, req, who, what) {
 }
 
 module.exports = {
-  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, JOB_PAGES, RELOAD, SIGNOUT_NOTE_COOKIE,
+  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, MIN_LIST_REV, JOB_PAGES, RELOAD, SIGNOUT_NOTE_COOKIE,
   pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldSchedule, refuseOldEntry,
   refuseOldSheet,
 };

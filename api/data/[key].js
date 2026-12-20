@@ -67,6 +67,13 @@ const { keepLists, notMergedBelowLevel3, refuseLists } = require('../lib/lists-k
 // a request that does neither runs as before. And the machines renamed in a
 // division, which a reread job names by their new names (renames below).
 const JV = require('../lib/job-version');
+// The lists (a division's pick lists, the CRM's records, the construction
+// templates, the Scale of Economy entries and units, Lucius's fields and
+// spots), changed one entry at a time on the version read (POST), and their
+// version on a read with versions=1 or a whole save that names one
+// (api/lib/list-entries.js). Opt-in: a request that does none of it runs as
+// before.
+const LE = require('../lib/list-entries');
 
 // The machines renamed in each division a set of job keys belongs to, read
 // once (api/lib/equipment-rename.js loadAliasMaps): names only, no rate. A
@@ -359,7 +366,7 @@ async function fileJobsByRecord(sql, companyCode, index) {
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
   res.setHeader('Access-Control-Expose-Headers', 'X-FCT-Min-Page-Rev');
 
@@ -401,7 +408,8 @@ module.exports = async (req, res) => {
     // Asked with versions=1 (api/lib/job-version.js): each versioned key's
     // version and age beside the values, read in the same statement (one
     // reading of the database's clock per row), and the machines renamed
-    // in the division of the job keys returned. Without it, as before.
+    // in the division of the job keys returned; a list key's version and age
+    // too (api/lib/list-entries.js). Without it, as before.
     const withVersions = JV.wantsVersions(req);
     const versions = {}, ages = {};
     if (!keys.length) return res.json(withVersions ? Object.assign(answer({}), { versions, ages }) : answer({}));
@@ -420,7 +428,7 @@ module.exports = async (req, res) => {
       const k = r.key.replace(prefix, '');
       result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
       // A value held back from an out-of-date page (above) has no version.
-      if (withVersions && JV.isVersionedKey(k)) {
+      if (withVersions && (JV.isVersionedKey(k) || LE.isListKey(k))) {
         const hidden = result[k] === null && r.value !== null;
         versions[k] = hidden ? null : r.version;
         ages[k] = hidden ? null : r.age;
@@ -536,6 +544,11 @@ module.exports = async (req, res) => {
   // Namespace the DB key by company so each company's data is isolated
   const scopedKey = `${payload.companyCode}:${key}`;
 
+  // A list changed one entry at a time, on the version read
+  // (api/lib/list-entries.js): no page sends one yet. Every other method is
+  // answered as before.
+  if (req.method === 'POST') return LE.handlePost(sql, req, res, payload, key, scopedKey);
+
   if (req.method === 'GET') {
     // The job index says which build of the job pages this server takes job
     // saves from, from this caller in its division (api/lib/page-rev.js): a
@@ -551,8 +564,9 @@ module.exports = async (req, res) => {
     // Asked with versions=1, a versioned key's record also carries its
     // version and its age, read in the same statement, and a job's the
     // machines renamed in its division (api/lib/job-version.js, renamesFor
-    // above). Without it, as before.
-    const withVersion = JV.wantsVersions(req) && JV.isVersionedKey(key);
+    // above), and a list key's its version and age (api/lib/list-entries.js).
+    // Without it, as before.
+    const withVersion = JV.wantsVersions(req) && (JV.isVersionedKey(key) || LE.isListKey(key));
     const rows = withVersion
       ? await sql`
           SELECT value, updated_at,
@@ -773,7 +787,12 @@ module.exports = async (req, res) => {
     const versionedKey = JV.isVersionedKey(key);
     const { base: baseVersion, error: baseError } = JV.readBase(req.body, key);
     if (baseError) return res.status(400).json({ error: baseError });
-    const answerVersion = versionedKey && JV.wantsVersions(req);
+    // A list key's (api/lib/list-entries.js) the same way, where the save
+    // names the version it read: written only over that version, in the
+    // write's own statement. One that names none runs as before.
+    const { base: listBase, error: listBaseError } = LE.readListBase(req.body, key);
+    if (listBaseError) return res.status(400).json({ error: listBaseError });
+    const answerVersion = (versionedKey || listBase !== null) && JV.wantsVersions(req);
     let writtenVersion = null;
 
     // Dust Control Other Billing audit: capture previous blob so we can
@@ -863,6 +882,26 @@ module.exports = async (req, res) => {
         return refuseUnchecked(res, key);
       }
       if (baseVersion !== null ? JV.refuseOnBase(res, row, { base: baseVersion, key }) : JV.refuseCreate(res, row, { key })) return;
+      _prevValue = row.value;
+      _prevValueLoaded = true;
+    }
+    // A list's whole save on the version it read: the version first too, so
+    // the wipe checks below weigh it against the list it would replace. A
+    // version that moved, or no list there, is answered Conflict before
+    // them. Below level 3, a division's lists are not saved whole on a
+    // version: such a save keeps the stored rates and suppliers (below),
+    // which is not the list the page read.
+    if (listBase !== null) {
+      if (LIST_BLOB_KEYS.has(key) && belowLevel3For(key, payload)) {
+        return refuseLists(res, 'whole', payload, `a save of ${key} on a version`);
+      }
+      let row;
+      try { row = await JV.readVersioned(sql, scopedKey); }
+      catch (err) {
+        console.error('[data] read prev failed:', err.message);
+        return refuseUnchecked(res, key);
+      }
+      if (LE.refuseListOnBase(res, row, { base: listBase, key })) return;
       _prevValue = row.value;
       _prevValueLoaded = true;
     }
@@ -1329,6 +1368,19 @@ module.exports = async (req, res) => {
       const made = await createOnly(stored);
       if (!made.length) return JV.missAnswer(sql, scopedKey, res, { base: null, key });
       writtenVersion = made[0].version;
+    } else if (listBase !== null) {
+      // A list's whole save on the version it read (api/lib/list-entries.js,
+      // its version checked once already, ahead of the wipe checks).
+      const wrote = await sql`
+        UPDATE app_data
+        SET value = ${JSON.stringify(stored)},
+            updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
+        WHERE key = ${scopedKey}
+          AND updated_at = ${listBase}::timestamptz
+        RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+      `;
+      if (!wrote.length) return LE.listMissAnswer(sql, scopedKey, res, { base: listBase, key });
+      writtenVersion = wrote[0].version;
     } else {
       // Not a versioned key (api/lib/job-version.js): as it was.
       await sql`
@@ -1447,6 +1499,12 @@ module.exports = async (req, res) => {
     const { base: baseVersion, error: baseError } = JV.readBase(req.body, key);
     if (baseError) return res.status(400).json({ error: baseError });
     if (baseVersion === null && JV.isVersionedKey(key)) return res.status(400).json({ error: JV.NEEDS_BASE_VERSION });
+    // A list key's version (api/lib/list-entries.js), where the merge names
+    // the one it read: merged only into the list at that version, as above.
+    // One that names none merges as before.
+    const { base: listBase, error: listBaseError } = LE.readListBase(req.body, key);
+    if (listBaseError) return res.status(400).json({ error: listBaseError });
+    const onBase = baseVersion !== null ? baseVersion : listBase;
     // Nor is a job's bid merged in below level 3 (mayPriceBid): the merge
     // replaces the bid with the caller's, prices and all, and a save below
     // level 3 keeps the stored prices (see the PUT handler). No page merges a
@@ -1524,12 +1582,12 @@ module.exports = async (req, res) => {
     }
     const archivedAs = isJob && typeof req.body.archivedAs === 'string' && req.body.archivedAs ? req.body.archivedAs : null;
     const nothingToMerge = r => r.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
-    const updated = baseVersion !== null ? await sql`
+    const updated = onBase !== null ? await sql`
       UPDATE app_data
       SET value = value || ${JSON.stringify(fields)}::jsonb,
           updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
       WHERE key = ${scopedKey}
-        AND updated_at = ${baseVersion}::timestamptz
+        AND updated_at = ${onBase}::timestamptz
         AND jsonb_typeof(value) = 'object'
         AND (NOT ${isJob}::boolean
              OR CASE WHEN ${archivedAs}::text IS NULL
@@ -1547,7 +1605,15 @@ module.exports = async (req, res) => {
     `;
     // On a version, a merge that wrote nothing: nothing to merge into (no
     // record, or a deleted one) as before, an archive it did not name as
-    // before, then another version (Conflict), else Refused (missAnswer).
+    // before, then another version (Conflict), else Refused (missAnswer). A
+    // list's: nothing to merge into (no list, or a null), then another
+    // version (Conflict, in the list's words), then nothing to merge into
+    // (one that holds no object), else Refused (listMissAnswer).
+    if (listBase !== null && !updated.length) {
+      return LE.listMissAnswer(sql, scopedKey, res, {
+        base: listBase, key, missing: nothingToMerge, nulled: nothingToMerge, notObject: nothingToMerge,
+      });
+    }
     if (baseVersion !== null && !updated.length) {
       return JV.missAnswer(sql, scopedKey, res, {
         base: baseVersion, key, archive: { merge: archivedAs }, missing: nothingToMerge, nulled: nothingToMerge,
@@ -1558,7 +1624,7 @@ module.exports = async (req, res) => {
     try { await syncForKey(sql, payload.companyCode, key, updated[0].value); }
     catch (err) { console.error('[sync-normalized] PATCH', key, err.message); }
     // And, asked with versions=1, the version a merge on a version wrote.
-    return res.json(Object.assign({ ok: true }, baseVersion !== null && JV.wantsVersions(req) ? { version: updated[0].version } : {}));
+    return res.json(Object.assign({ ok: true }, onBase !== null && JV.wantsVersions(req) ? { version: updated[0].version } : {}));
   }
 
   res.status(405).json({ error: 'Method not allowed' });

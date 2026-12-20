@@ -47,9 +47,8 @@
 
 const crypto = require('crypto');
 const { neon } = require('@neondatabase/serverless');
-const { requireDivision, levelFor, isSalesIn, poCapabilities } = require('./lib/auth');
+const { requireDivision, levelFor, isSalesIn } = require('./lib/auth');
 const { cleanStr, isPlainObject } = require('./lib/custom-report-runs');
-const poSync = require('./lib/po-sync');
 
 const DIVISIONS    = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS  = ['admin', 'level3', 'level2'];
@@ -106,20 +105,10 @@ const isUniqueViolation = err => Boolean(err) && (err.code === '23505' || /dupli
 const isCheckViolation  = err => Boolean(err) && (err.code === '23514' || /violates check constraint/i.test(err.message || ''));
 const fail = (res, status, error, message, extra) =>
   res.status(status).json({ ok: false, error, ...(message ? { message } : {}), ...(extra || {}) });
-// One supplier, however its name was spaced: the page matches an order or a
-// row to a supplier trimmed, lower-cased and with each run of white space (a
-// non-breaking space pasted from a web page or a spreadsheet included) read
-// as one space — so a rename moves every order and row the page takes for
-// `from`. SUP_WS is the same run, for Postgres (whose \s alone does not take
-// a non-breaking space). Contacts are still matched by lower() alone: two
-// spellings can each hold the same person (the unique indexes key on
-// lower(supplier_name)), and moving both onto `to` in one statement would
-// collide.
-const supKey = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();
-const SUP_WS = '[\\s\\u00a0]+';
-
-// What a rename says about the purchase orders (renamePOs).
-const poAnswer = po => ({ pos: po.pos, po_ids: po.ids, ...(po.error ? { po_error: po.error } : {}) });
+// How a rename moves a supplier's contacts, Procurement rows and purchase
+// orders (api/lib/supplier-rename.js): shared with the list endpoint's
+// rename of a supplier (api/lib/list-entries.js).
+const { poAnswer, renameStatement, recaseStatement, renamePOs } = require('./lib/supplier-rename');
 
 /**
  * The live contact a save of `v` is about, or null. With an email, the
@@ -203,134 +192,6 @@ async function remember(sql, scope, v, id) {
   return { duplicate: true };
 }
 
-/**
- * Move every live contact of supplier `from` to `to`, in one statement —
- * and the Procurement rows naming `from` as their Vendor (`vendors`), deleted
- * ones too, so one restored later ("removed earlier" on Send to Procurement)
- * comes back under the supplier's current name. Each such row's version
- * moves, so a page showing its job picks the new name up on its next poll.
- *
- * A contact `to` already has (the same email, or with no email the same name)
- * is not moved on top of it: the existing one takes whatever it was missing
- * (name, phone) from the one moving, and the one moving is soft-deleted. So a
- * supplier renamed onto another one ends with one copy of each person.
- *
- * The CTEs see one snapshot and touch disjoint rows — `to`'s contacts, and
- * `from`'s — so nothing is updated twice. Re-casing a name ("acme" → "Acme")
- * is the same supplier and is a plain rename.
- */
-function renameStatement(sql, { company, division, who }, from, to) {
-  return sql`
-    WITH moving AS (
-      SELECT id, name, email, phone FROM supplier_contacts
-       WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL
-         AND lower(supplier_name) = lower(${from})
-    ), dup AS (
-      SELECT m.id AS mid, t.id AS tid, m.name, m.phone
-        FROM moving m
-        JOIN supplier_contacts t
-          ON t.company_code = ${company} AND t.division = ${division} AND t.deleted_at IS NULL
-         AND lower(t.supplier_name) = lower(${to})
-         AND ((m.email <> '' AND lower(t.email) = lower(m.email))
-           OR (m.email = '' AND t.email = '' AND lower(t.name) = lower(m.name)))
-    ), filled AS (
-      UPDATE supplier_contacts t SET
-        name  = CASE WHEN t.name  = '' THEN d.name  ELSE t.name  END,
-        phone = CASE WHEN t.phone = '' THEN d.phone ELSE t.phone END,
-        updated_at = NOW(), updated_by = ${who}
-        FROM dup d
-       WHERE t.id = d.tid AND ((t.name = '' AND d.name <> '') OR (t.phone = '' AND d.phone <> ''))
-      RETURNING t.id
-    ), merged AS (
-      UPDATE supplier_contacts
-         SET deleted_at = NOW(), deleted_by = ${who}, updated_at = NOW(), updated_by = ${who}
-       WHERE id IN (SELECT mid FROM dup)
-      RETURNING id
-    ), moved AS (
-      UPDATE supplier_contacts
-         SET supplier_name = ${to}, updated_at = NOW(), updated_by = ${who}
-       WHERE id IN (SELECT id FROM moving) AND id NOT IN (SELECT mid FROM dup)
-      RETURNING id
-    ), vendors AS (
-      UPDATE procurement_items
-         SET vendor = ${to}, version = version + 1, updated_at = NOW(), updated_by = ${who}
-       WHERE company_code = ${company} AND division = ${division}
-         AND lower(btrim(regexp_replace(vendor, ${SUP_WS}, ' ', 'g'))) = ${supKey(from)} AND vendor <> ${to}
-      RETURNING id
-    )
-    SELECT (SELECT count(*) FROM moved)::int   AS moved,
-           (SELECT count(*) FROM merged)::int  AS merged,
-           (SELECT count(*) FROM filled)::int  AS filled,
-           (SELECT count(*) FROM vendors)::int AS rows`;
-}
-
-/**
- * Rename the supplier on the division's purchase orders. Procurement fills a
- * row's PO # from the job's order with its codes AND its vendor, so orders
- * left on the old name would drop every row that was on one to "Not Ordered"
- * (and Late), and "Create PO from selected" would raise a second order.
- *
- * Done here, not by the page: the page's copy of the order list can be
- * minutes old (its poll does not take a new list while a box has focus, and
- * on Admin > Suppliers one nearly always has), and saving that copy whole put
- * back orders colleagues had deleted and undid their approvals. This touches
- * ONLY the Supplier of the orders that name `from`, on the stored list as it
- * is at the instant of the write — a compare-and-set that starts again from a
- * fresh read whenever someone else saved in between (api/lib/po-sync.js) —
- * then the normalized mirror and the job cost rows those orders' own
- * deliveries made (the rows a Daily Tracking delivery came from keep their
- * own supplier, as on every purchasing save).
- */
-async function renamePOs(sql, payload, scope, from, to) {
-  // The contacts and rows are renamed by now: a failure here is reported
-  // with them (po_error), not as a failed rename.
-  try { return await renamePOsNow(sql, payload, scope, from, to); } catch (err) {
-    console.error('[supplier-contacts] rename: purchase orders not renamed:', err.message);
-    return { pos: 0, ids: [], error: 'failed' };
-  }
-}
-async function renamePOsNow(sql, payload, { company, division }, from, to) {
-  const key = poSync.blobKeyFor(company, division);
-  const k = supKey;
-  const names = po => po && k(po.supplier) === k(from) && po.supplier !== to;
-  if (!poCapabilities(payload, division).canUpload) {
-    // Not allowed to change orders: said only when there is one to change.
-    const { list } = await poSync.readPOBlob(sql, key);
-    return list.some(names) ? { pos: 0, ids: [], error: 'no_access' } : { pos: 0, ids: [] };
-  }
-  let hit = [];
-  const saved = await poSync.mutatePOBlob(sql, key, list => {
-    hit = [];
-    const next = list.map(po => {
-      if (!names(po)) return po;
-      const renamed = { ...po, supplier: to };
-      hit.push(renamed);
-      return renamed;
-    });
-    return hit.length ? next : null;
-  });
-  if (!saved.ok) return { pos: 0, ids: [], error: 'busy' };
-  if (!saved.changed || !hit.length) return { pos: 0, ids: [] };
-  const ids = hit.map(po => String(po.id));
-  // The stored list is the truth on read; these follow it, best effort.
-  try {
-    await sql`
-      UPDATE purchase_orders SET supplier = ${to}, updated_at = NOW()
-       WHERE company_code = ${company} AND division = ${division} AND id = ANY(${ids}::text[])`;
-    const rowIds = [...new Set(hit.flatMap(po => (Array.isArray(po.lines) ? po.lines : [])
-      .filter(l => l && l.po_row_id && !poSync.isDailyLine(l)).map(l => String(l.po_row_id))))];
-    if (rowIds.length) {
-      await sql`
-        UPDATE daily_tracking SET supplier = ${to}, updated_at = NOW()
-         WHERE company_code = ${company} AND division = ${division}
-           AND row_id = ANY(${rowIds}::text[]) AND timesheet_entry_id IS NULL`;
-    }
-  } catch (err) {
-    console.error('[supplier-contacts] rename: PO mirror / cost rows not updated:', err.message);
-  }
-  return { pos: hit.length, ids };
-}
-
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
@@ -395,20 +256,7 @@ module.exports = async (req, res) => {
       if (!from.value || !to.value) return fail(res, 400, 'invalid', 'Both the old and the new supplier name are needed.');
       if (from.value.toLowerCase() === to.value.toLowerCase()) {
         // Re-cased: the same supplier, so nothing can merge — just the labels.
-        const r = (await sql`
-          WITH moved AS (
-            UPDATE supplier_contacts SET supplier_name = ${to.value}, updated_at = NOW(), updated_by = ${who}
-             WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL
-               AND lower(supplier_name) = lower(${from.value}) AND supplier_name <> ${to.value}
-             RETURNING id
-          ), vendors AS (
-            UPDATE procurement_items
-               SET vendor = ${to.value}, version = version + 1, updated_at = NOW(), updated_by = ${who}
-             WHERE company_code = ${company} AND division = ${division}
-               AND lower(btrim(regexp_replace(vendor, ${SUP_WS}, ' ', 'g'))) = ${supKey(from.value)} AND vendor <> ${to.value}
-             RETURNING id
-          )
-          SELECT (SELECT count(*) FROM moved)::int AS moved, (SELECT count(*) FROM vendors)::int AS rows`)[0] || {};
+        const r = (await recaseStatement(sql, scope, from.value, to.value, who))[0] || {};
         const po = await renamePOs(sql, payload, scope, from.value, to.value);
         return res.json({ ok: true, moved: Number(r.moved) || 0, merged: 0, rows: Number(r.rows) || 0, ...poAnswer(po) });
       }
