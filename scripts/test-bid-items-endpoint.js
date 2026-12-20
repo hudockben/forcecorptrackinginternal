@@ -23,6 +23,9 @@ const Module = require('module');
 // The build a current job page names on every request: the server takes a
 // job's save from no older one (api/lib/page-rev.js).
 const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
+// The version of the job's record a line was read at: every line names one
+// (api/lib/job-version.js; 400 without), and this stand-in's record is at it.
+const BASE = '2026-12-01T00:00:00.000000Z';
 // The real level rule, so the handler's level check is the real one (who may
 // change a bid line at all is scripts/test-server-tier-gaps-sql.js).
 const { mayEditBid: realMayEditBid, BID_PRICE_LEVELS, levelFor } = require('../api/lib/auth');
@@ -73,13 +76,15 @@ function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefor
       if (bidWritten !== undefined) row.bid_after = bidWritten;
       return Promise.resolve([row]);
     }
-    // The line's stored copies, read before a save below level 3
+    // The line's stored copies, read before a save below level 3, with the
+    // record's version (the one the line names, unless a row says another)
     if (/SELECT jsonb_typeof\(a\.value\) AS kind/i.test(str)) {
-      return Promise.resolve(preRead || []);
+      return Promise.resolve((preRead || []).map(r => Object.assign({ version: BASE }, r)));
     }
-    // What the job's key holds, read after an UPDATE that found no job
-    if (/^SELECT value FROM app_data WHERE key = \$1$/i.test(str.trim())) {
-      return Promise.resolve(keyHolds === undefined ? [] : [{ value: keyHolds }]);
+    // What the job's key holds, read after an UPDATE that found no job, with
+    // its version (api/lib/job-version.js missAnswer)
+    if (/^SELECT value(, to_char\(updated_at[^\n]*AS version)?\s+FROM app_data WHERE key = \$1$/i.test(str.trim())) {
+      return Promise.resolve(keyHolds === undefined ? [] : [{ value: keyHolds, version: BASE }]);
     }
     // The bid as stored, read for a rename (step 6)
     if (/SELECT value->'bidItems' AS bid FROM app_data/i.test(str)) {
@@ -158,7 +163,8 @@ function loadEndpoint({ sql, authPayload, divisionAllowed = true }) {
 // Minimal req/res mocks.
 // ─────────────────────────────────────────────────────────────────────
 function makeReq({ method = 'PUT', query = {}, body = {}, headers = {} } = {}) {
-  return { method, query, body, headers: { 'x-fct-page-rev': PAGE_REV, ...headers } };
+  // Each line names the version it was read at, as the pages send it.
+  return { method, query, body: { baseVersion: BASE, ...body }, headers: { 'x-fct-page-rev': PAGE_REV, ...headers } };
 }
 function makeRes() {
   const res = {
@@ -354,7 +360,7 @@ async function run() {
     // The one read after it: what the key holds, which tells a deleted or an
     // archived job from one never saved (the cases below).
     assert('  stops after blob UPDATE attempt and a read of what the key holds',
-      sql._calls.length === 2 && /^SELECT value FROM app_data WHERE key = \$1$/i.test(sql._calls[1].sql)
+      sql._calls.length === 2 && /^SELECT value(, to_char\(updated_at[^\n]*AS version)?\s+FROM app_data WHERE key = \$1$/i.test(sql._calls[1].sql)
       && sql._calls[1].values[0] === 'forcecorp:fct_project_p1');
     assert('  does NOT bump index ts',               !sql._calls.some(c => /COALESCE\(value,\s*'\{"ids"/.test(c.sql)));
     assert('  does NOT touch mirror table',          !sql._mirrorSeen);

@@ -1666,8 +1666,57 @@
     // Bounced here by a page that hit a 401 (see sessionExpired in
     // timesheet.html). Say why, so a signed-out phone doesn't read as the app
     // having simply forgotten them for no reason.
-    if (new URLSearchParams(window.location.search).get('expired') === '1') {
-      showError('Your session expired. Please sign in again.');
+    // And signed out with a change that was not saved, from a job page: say
+    // what, once. A job page that signs out holding a change it could not
+    // save writes the jobs' names first (localStorage fct_signout_note:
+    // { jobs: [names], at }). The server sets the cookie
+    // fct_signout_note=old-page when it signs out a tab left open since
+    // before an update, at that tab's construction schedule save, whose edits
+    // were not saved (api/lib/page-rev.js refuseOldSchedule). Each is removed
+    // once shown. Not while this page is about to go on to the divisions (a
+    // token still stored: the first script above sends it there), so that a
+    // note is never removed unread.
+    function signOutNotes() {
+      const notes = [];
+      let hasToken = false;
+      try { hasToken = Boolean(localStorage.getItem('fct_token')); } catch (e) { /* storage off */ }
+      if (hasToken) return notes;
+      let kept = null;
+      try { kept = localStorage.getItem('fct_signout_note'); localStorage.removeItem('fct_signout_note'); } catch (e) { /* storage off */ }
+      if (kept !== null) {
+        let names = [], stale = false;
+        try {
+          const o = JSON.parse(kept);
+          const list = o && Array.isArray(o.jobs) ? o.jobs : [];
+          names = list.map(n => String(n == null ? '' : n).replace(/\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).slice(0, 12);
+          // Written as the page signed out, which comes here at once: one
+          // older than a quarter of an hour is from a page that stayed (the
+          // person chose Stay at a leave prompt) and may have saved the
+          // change since. Not said.
+          stale = Boolean(o) && Number.isFinite(o.at) && Date.now() - o.at > 15 * 60 * 1000;
+        } catch (e) { /* a note that is not ours: said plainly below */ }
+        const joined = names.length < 2 ? names.join('')
+          : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+        if (!stale) notes.push(names.length
+          ? 'You were signed out. Your change to ' + joined + ' was not saved: make it again.'
+          : 'You were signed out. Your last change was not saved: make it again.');
+      }
+      const cookie = /(?:^|;\s*)fct_signout_note=([^;]*)/.exec(document.cookie || '');
+      if (cookie) {
+        // Removed as it was set (Secure, where the page may hold a Secure
+        // cookie): a write without it would not replace it.
+        document.cookie = 'fct_signout_note=; Max-Age=0; Path=/; SameSite=Lax' + (window.isSecureContext ? '; Secure' : '');
+        if (cookie[1] === 'old-page') {
+          notes.push('You were signed out because your page was out of date. Your last change to a construction schedule was not saved: make it again.');
+        }
+      }
+      return notes;
+    }
+    {
+      const said = [];
+      if (new URLSearchParams(window.location.search).get('expired') === '1') said.push('Your session expired. Please sign in again.');
+      said.push(...signOutNotes());
+      if (said.length) showError(said.join(' '));
     }
 
     // ── Company code ───────────────────────────────────────────────

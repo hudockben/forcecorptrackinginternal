@@ -111,6 +111,13 @@ function assert(label, cond, detail) {
 const show = r => `${r.statusCode} ${JSON.stringify(r.body)}`;
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const q = (text, values = []) => pool.query(text, values).then(r => r.rows);
+// G1b: a save over a stored job record names the version the page read it
+// at (baseVersion), as a read with versions=1 hands it out; read here just
+// before each save, as a page holds the version of its last read.
+const versionOf = async scopedKey => {
+  const r = await q(`SELECT ${require(path.join(ROOT, 'api/lib/job-version.js')).VERSION_SQL} AS v FROM app_data WHERE key = $1`, [scopedKey]);
+  return r.length ? r[0].v : undefined;
+};
 
 function fakeRes() {
   return {
@@ -975,7 +982,7 @@ function schemaStatements() {
     const putLine = async (user, pid, item, key = `fct_project_${pid}`) => {
       const res = fakeRes();
       await bidHandler({ method: 'PUT', query: { id: item.id, projectId: pid, projectKey: key },
-        body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + user.token, 'x-fct-page-rev': PAGE_REV } }, res);
+        body: { bidItem: item, ts: Date.now(), baseVersion: await versionOf(`${CO}:${key}`) }, headers: { authorization: 'Bearer ' + user.token, 'x-fct-page-rev': PAGE_REV } }, res);
       return res;
     };
     const PID = 'prtest-renamejob';
@@ -1048,13 +1055,13 @@ function schemaStatements() {
     // The bid page's whole-job save (saveProject), and its per-line save.
     const putJob = async (user, items, key = `fct_project_${PID}`) => {
       const res = fakeRes();
-      await dataHandler({ method: 'PUT', query: { key }, body: { value: { id: PID, name: 'PO codes job', bidItems: items } }, headers: auth(user) }, res);
+      await dataHandler({ method: 'PUT', query: { key }, body: { value: { id: PID, name: 'PO codes job', bidItems: items }, baseVersion: await versionOf(`${CO}:${key}`) }, headers: auth(user) }, res);
       return res;
     };
     const putLine = async (user, item, key = `fct_project_${PID}`) => {
       const res = fakeRes();
       await bidHandler({ method: 'PUT', query: { id: item.id, projectId: PID, projectKey: key },
-        body: { bidItem: item, ts: Date.now() }, headers: auth(user) }, res);
+        body: { bidItem: item, ts: Date.now(), baseVersion: await versionOf(`${CO}:${key}`) }, headers: auth(user) }, res);
       return res;
     };
     const BL = (id, cost, sub) => ({ id, cost_code: cost, sub_code: sub, quantity: 10, unit: 'LF' });
@@ -1337,7 +1344,7 @@ function schemaStatements() {
       const putBidLine = async item => {
         const res = fakeRes();
         await bidHandler({ method: 'PUT', query: { id: item.id, projectId: PID, projectKey: `fct_project_${PID}` },
-          body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + L2.token, 'x-fct-page-rev': PAGE_REV } }, res);
+          body: { bidItem: item, ts: Date.now(), baseVersion: await versionOf(`${CO}:fct_project_${PID}`) }, headers: { authorization: 'Bearer ' + L2.token, 'x-fct-page-rev': PAGE_REV } }, res);
         // Keep this test's copy of the bid in step with what the PUT stored.
         bid = bid.map(x => (x.id === item.id ? BL(item.id, item.cost_code, item.sub_code) : x));
         return res;
