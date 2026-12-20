@@ -36,6 +36,10 @@
  *   Mathis                          not in its scope, no digest, no tier, no
  *                                   dataset offered, a query refused without
  *                                   naming the division
+ *   Safety Center sign-off roster   not listed as owing a signature it may not
+ *                                   give: the report, the badge and Mathis's
+ *                                   safety_documents count without it
+ *   Manage System > Vacation        not listed as on the Timesheet
  *
  * And what does not change: Turf and Paving sales (still sales, isSalesIn,
  * trucking without rates, a job's record without its contract, Custom
@@ -46,6 +50,8 @@
  * Manage Users still refusing to store one.
  *
  * Fails on the code before: every one of the refusals above was answered 200.
+ * The roster and the Vacation tab read the stored map themselves, so they
+ * fail without their own reads going through accessFromRow too.
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/fct_test node scripts/test-sales-outside-divisions-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -106,6 +112,10 @@ const H = {
   financials:    require(path.join(ROOT, 'api/executive/financials.js')),
   execReport:    require(path.join(ROOT, 'api/executive/report.js')),
   customReports: require(path.join(ROOT, 'api/custom-reports.js')),
+  safetySigs:    require(path.join(ROOT, 'api/safety-signatures.js')),
+  safetyDocs:    require(path.join(ROOT, 'api/safety-documents.js')),
+  vacation:      require(path.join(ROOT, 'api/vacation.js')),
+  tsSupervisors: require(path.join(ROOT, 'api/timesheet-supervisors.js')),
   users:         require(path.join(ROOT, 'api/company/users.js')),
   login:         require(path.join(ROOT, 'api/auth/login.js')),
   verify:        require(path.join(ROOT, 'api/auth/verify.js')),
@@ -176,10 +186,19 @@ const PEOPLE = {
   // Manage Users is a Turf admin's.
   T_ADMIN: { roles: { turf: 'admin' } },
   // A platform admin whose map carries hand-set sales values: left as stored.
-  PLAT_SALES: { roles: { trucking: 'sales', safety: 'sales' }, plat: true },
+  PLAT_SALES: { roles: { trucking: 'sales', safety: 'sales', timesheet: 'sales' }, plat: true },
+  // The Safety Center's roster and the Vacation tab read the stored map
+  // themselves; a sales value there is no access in them as well.
+  SAFE_SALES: { roles: { safety: 'sales', turf: 'level1' } },
+  SAFE_L1:    { roles: { safety: 'level1' } },
+  SAFE_SUP:   { roles: { safety: 'level3', turf: 'admin' } },
+  TS_SALES:   { roles: { timesheet: 'sales' } },
+  TS_L1:      { roles: { timesheet: 'level1' } },
 };
 const U = {};
 async function teardown() {
+  await q(`DELETE FROM safety_signatures WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM safety_documents WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM truck_division_entries WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM dust_control_entries WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
@@ -189,7 +208,7 @@ async function teardown() {
 async function setup() {
   await teardown();
   await q(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Sales Outside Test', $2)`,
-    [CO, ['turf', 'paving', 'trucking', 'dust', 'intercompany', 'kiewit', 'executive', 'payroll']]);
+    [CO, ['turf', 'paving', 'trucking', 'dust', 'intercompany', 'kiewit', 'executive', 'payroll', 'safety', 'timesheet']]);
   const hash = bcrypt.hashSync(PW, 4);
   for (const [name, spec] of Object.entries(PEOPLE)) {
     const username = ('salesna_' + name).toLowerCase();
@@ -558,6 +577,60 @@ async function main() {
       same(safety.safetyCapabilities(p), { level: 'sales', canView: true, canManage: false }), JSON.stringify(safety.safetyCapabilities(p)));
     const g = await call(H.truckDivision, 'GET', {}, undefined, U.PLAT_SALES);
     assert('  and it reads the haul log, as before', g.statusCode === 200 && Array.isArray(g.body.entries) && g.body.entries.length === 2, show(g));
+  }
+
+  console.log('\n[Safety Center: a sales value there is not on the sign-off roster]');
+  {
+    const DOC = 'salesna_sd1';
+    await q(`DELETE FROM safety_signatures WHERE company_code = $1`, [CO]);
+    await q(`DELETE FROM safety_documents WHERE company_code = $1`, [CO]);
+    await q(`INSERT INTO safety_documents (id, company_code, title, week_of, filename, storage_key)
+             VALUES ($1, $2, 'Tailgate', '2026-12-14', 'tailgate.pdf', 'salesna/tailgate.pdf')`, [DOC, CO]);
+    const roster = await safety.requiredSigners(sqlTag, CO);
+    const listed = roster.map(r => r.username + ':' + r.level).sort();
+    assert('the roster: level 1, level 3, and the platform admin at the level set there',
+      same(listed, [U.PLAT_SALES.username + ':sales', U.SAFE_L1.username + ':level1', U.SAFE_SUP.username + ':level3'].sort()),
+      listed.join(','));
+    assert('  SAFE_SALES is not on it (before: listed as owing a signature it may not give)',
+      !roster.some(r => r.userId === U.SAFE_SALES.id), listed.join(','));
+    const no = await call(H.safetySigs, 'POST', {}, { documentId: DOC, fullName: 'Sales Person', acknowledged: true }, U.SAFE_SALES);
+    assert('SAFE_SALES: may not sign', no.statusCode === 403, show(no));
+    const yes = await call(H.safetySigs, 'POST', {}, { documentId: DOC, fullName: 'Level One', acknowledged: true }, U.SAFE_L1);
+    assert('SAFE_L1: signs, as before', yes.statusCode === 201, show(yes));
+    const plat = await payloadOf('PLAT_SALES');
+    assert('PLAT_SALES: may still sign, so it stays on the roster', safety.safetyCapabilities(plat).canView === true);
+    const rep = await call(H.safetySigs, 'GET', { documentId: DOC }, undefined, U.SAFE_SUP);
+    const d = rep.body && Array.isArray(rep.body.documents) ? rep.body.documents[0] : null;
+    const owing = d && Array.isArray(d.outstanding) ? d.outstanding.map(o => o.username).sort() : null;
+    assert('the sign-off report: 3 expected, 1 signed, the supervisor and the platform admin outstanding',
+      rep.statusCode === 200 && d && d.expectedCount === 3 && d.signedCount === 1
+        && same(owing, [U.PLAT_SALES.username, U.SAFE_SUP.username].sort()), show(rep));
+    const docs = await call(H.safetyDocs, 'GET', {}, undefined, U.SAFE_SUP);
+    const dd = docs.body && Array.isArray(docs.body.documents) ? docs.body.documents[0] : null;
+    assert('  the supervisor\'s badge: 3 expected, 2 outstanding',
+      docs.statusCode === 200 && dd && dd.expectedCount === 3 && dd.outstandingCount === 2, show(docs));
+    const sup = await authzOf('SAFE_SUP');
+    const r = await quiet(() => mathisData.runQuery({ authz: sup, sql: sqlTag, companyCode: CO }, { dataset: 'safety_documents' }));
+    const row = r && r.digest && Array.isArray(r.digest.rows) ? r.digest.rows.find(x => x.title === 'Tailgate') : null;
+    assert('  Mathis\'s safety_documents: 3 expected, 1 signed, 2 outstanding',
+      row && row.expected_signers === 3 && row.roster_signed === 1 && row.outstanding === 2, JSON.stringify(r && (r.error || r.digest)));
+  }
+
+  console.log('\n[Manage System > Vacation: a sales value in Timesheet is not on the Timesheet]');
+  {
+    const vac = require(path.join(ROOT, 'api/vacation.js'))._test;
+    assert('hasTimesheetGrant: a sales value is no grant, a level is, a platform admin\'s map as stored',
+      vac.hasTimesheetGrant({ timesheet: 'sales' }) === false && vac.hasTimesheetGrant('{"timesheet":"sales"}') === false
+        && vac.hasTimesheetGrant({ timesheet: 'level1' }) === true && vac.hasTimesheetGrant({ timesheet: 'sales' }, true) === true);
+    const v = await call(H.vacation, 'GET', { year: '2026' }, undefined, U.T_ADMIN);
+    const people = (v.body && Array.isArray(v.body.people)) ? v.body.people : [];
+    const on = name => { const p = people.find(x => Number(x.user_id) === Number(U[name].id)); return p ? p.timesheet : 'not listed'; };
+    assert('the tab answers', v.statusCode === 200 && Array.isArray(v.body.people), show(v));
+    assert('  TS_SALES is not listed (before: listed as on the Timesheet)', on('TS_SALES') === 'not listed', String(on('TS_SALES')));
+    assert('  TS_L1 is on the Timesheet, as before', on('TS_L1') === true, String(on('TS_L1')));
+    assert('  PLAT_SALES, a platform admin, as stored: on the Timesheet', on('PLAT_SALES') === true, String(on('PLAT_SALES')));
+    const ts = await call(H.tsSupervisors, 'GET', {}, undefined, U.TS_SALES);
+    assert('TS_SALES: the Timesheet itself refuses it, so the tab and the Timesheet agree', ts.statusCode === 403, show(ts));
   }
 
   console.log('\n[Manage Users still refuses to store one]');
