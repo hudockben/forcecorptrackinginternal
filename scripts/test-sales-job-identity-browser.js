@@ -24,9 +24,11 @@
  *            the embedded row is moved out, and the record it saves keeps the
  *            contract and the invoices as stored;
  *   build 3  the pages that first said build 3, Turf: the same tabs, no
- *   build 2  error, nothing of the job's money held; the record's save is
- *            refused as before (below level 3 the server takes job saves from
- *            build 4 on), sent once, the record as stored, its row not lost;
+ *   build 2  error, nothing of the job's money held; the record's save, which
+ *            changes nothing but moves the row out, is answered ok with
+ *            nothing written (one that changed anything would be refused:
+ *            the server takes job saves from build 5 on), sent once, the
+ *            record as stored, its row not lost;
  *   level 1  (build 4, the control) still holds the contract and invoices.
  *
  * And two more, build 4, Turf:
@@ -382,7 +384,10 @@ async function checkStored(label, prefix) {
       tab = await openTab(build, 'sales', TURF);
       checkHeld(`build ${build}, Turf sales`, await held(tab.page, 'fct_'));
       saves = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_project_' + JOB);
-      assert(`build ${build}, Turf sales: the record's save refused as before (409), sent once`, saves.length <= 1 && saves.every(s => s.status === 409), J(saves));
+      // Its copy as read, the row moved out: it changes nothing, so it is
+      // answered ok and nothing is written (checkStored: the record as
+      // stored). A change from it would be refused (409 Reload).
+      assert(`build ${build}, Turf sales: the record's save, changing nothing, answered ok (nothing written), sent once`, saves.length <= 1 && saves.every(s => s.status === 200), J(saves));
       await checkStored(`build ${build}, Turf sales`, 'fct_');
       const r = await eachTab(tab);
       checkTabs(`build ${build}, Turf sales`, r, r.tabs.length ? r.tabs : ['(none)']);
@@ -397,8 +402,12 @@ async function checkStored(label, prefix) {
       bidItems: [{ id: 'ob1', cost_code: 'Paint', sub_code: 'Lines', unit: 'EA', quantity: '4', change_orders: [] }] });
     await putKey('fct_projects', [OLDJOB()]);
     tab = await openTab(4, 'sales', TURF);
+    // The save banner, or (from build 5, Turf) the job saves' message list,
+    // where a job's refused or kept save is said.
     const banner = pg => pg.evaluate(() => {
       const b = document.getElementById('save-error-banner'), m = document.getElementById('save-error-msg');
+      const lines = [...document.querySelectorAll('#job-notices .job-notice .job-notice-msg')].map(el => el.textContent);
+      if (lines.length) return { shown: true, text: lines.join(' | ') };
       return { shown: Boolean(b && b.style.display !== 'none'), text: m ? m.textContent : '' };
     });
     const oldSaves = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_project_oldjob');

@@ -81,15 +81,20 @@ function companyStore(page, jobs, extra = {}) {
  * first and may return a response ({status, body}), 'network' for a request
  * that never reaches the server, or null to fall through.
  */
+// A key's version as this server hands it out (a read with versions=1, a
+// save's answer): of what it holds, so a change made here by hand moves it.
+// A save naming another (baseVersion) is a Conflict, as the real one answers.
+const verOf = v => { const t = JSON.stringify(v === undefined ? null : v); let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'h' + (h >>> 0).toString(36) + '.' + t.length; };
 function server(page, store, answer) {
   return (call, u) => {
     const first = answer && answer(call, u);
     if (first) return first;
     const p = u.pathname, m = call.method;
+    const withVersions = u.searchParams.get('versions') === '1';
     if (p === '/api/data/_batch') {
-      const values = {};
-      (u.searchParams.get('keys') || '').split(',').forEach(k => { if (k in store) values[k] = clone(store[k]); });
-      return { status: 200, body: { values } };
+      const values = {}, versions = {}, ages = {};
+      (u.searchParams.get('keys') || '').split(',').forEach(k => { if (k in store) { values[k] = clone(store[k]); versions[k] = verOf(store[k]); ages[k] = null; } });
+      return { status: 200, body: withVersions ? { values, versions, ages } : { values } };
     }
     if (p === '/api/data/_keys') {
       const prefix = u.searchParams.get('prefix') || '';
@@ -98,8 +103,13 @@ function server(page, store, answer) {
     }
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
-      if (m === 'GET') return { status: 200, body: { value: key in store ? clone(store[key]) : null } };
-      if (m === 'PUT') { store[key] = call.body && 'value' in call.body ? clone(call.body.value) : null; return { status: 200, body: { ok: true } }; }
+      if (m === 'GET') return { status: 200, body: withVersions ? { value: key in store ? clone(store[key]) : null, version: key in store ? verOf(store[key]) : null, age: null }
+                                                   : { value: key in store ? clone(store[key]) : null } };
+      if (m === 'PUT') {
+        if (call.body && call.body.baseVersion && call.body.baseVersion !== verOf(store[key])) return { status: 409, body: { error: 'Conflict' } };
+        store[key] = call.body && 'value' in call.body ? clone(call.body.value) : null;
+        return { status: 200, body: withVersions ? { ok: true, version: verOf(store[key]) } : { ok: true } };
+      }
       return { status: 200, body: { ok: true } };
     }
     if (p === '/api/daily-rows') return m === 'GET' ? { status: 200, body: { rows: [], hasMore: false } } : { status: 200, body: { ok: true } };
@@ -564,9 +574,11 @@ const indexWrites = (b, page) => b.writes(new RegExp(`^/api/data/${page.pre}proj
       if (u.pathname === idxPath && c.method === 'GET' && idxFails-- > 0) return { status: 500, body: {} };
       if (u.pathname === '/api/bid-items' && c.method === 'PUT') {
         const blob = S[u.searchParams.get('projectKey')];
+        // Only on the version the page read (G1b), as the server does it.
+        if (c.body.baseVersion && c.body.baseVersion !== verOf(blob)) return { status: 409, body: { error: 'Conflict' } };
         const i = blob.bidItems.findIndex(b => b.id === c.body.bidItem.id);
         if (i >= 0) blob.bidItems[i] = c.body.bidItem; else blob.bidItems.push(c.body.bidItem);
-        return { status: 200, body: { ok: true } };
+        return { status: 200, body: { ok: true, version: verOf(blob) } };
       }
       return null;
     }));

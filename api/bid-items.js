@@ -44,6 +44,10 @@ const procDocs = require('./lib/procurement-docs');
 const poCodes = require('./lib/bid-po-codes');
 // A bid line is saved only by a page of the current build.
 const { isCurrentPage, refuseOldBidLine } = require('./lib/page-rev');
+// The version of the job's record a line was read at (api/lib/job-version.js):
+// a line sent with `baseVersion` is written only into the record at that
+// version. Opt-in: a line sent without one is saved as before.
+const JV = require('./lib/job-version');
 
 const STATUS_VALUES = new Set(['Active', 'Complete', 'On Hold', 'At Risk']);
 
@@ -150,6 +154,16 @@ module.exports = async (req, res) => {
   if (bidItem.id !== id) {
     return res.status(400).json({ error: 'bidItem.id must match the query id' });
   }
+  // The version of the job's record the line was read at: the line goes into
+  // the record only at that version, so a line read before a colleague's
+  // save neither overwrites what the colleague changed in it nor brings back
+  // a line the colleague deleted (step 1). Its replace-or-append stays: on
+  // the version, a line the bid does not hold is the page's own new one. A
+  // line that names no version is refused (400): it changes a record that
+  // is there, read with its version (versions=1).
+  const { base: baseVersion, error: baseError } = JV.readBase(req.body, projectKey);
+  if (baseError) return res.status(400).json({ error: baseError });
+  if (baseVersion === null) return res.status(400).json({ error: JV.NEEDS_BASE_VERSION });
   // Use the client's ts (Date.now() at edit time) so the caller's own
   // poll doesn't re-trigger loadProjects on its next 60s tick — the
   // client also updates its local _lastProjIndexTs to this same value.
@@ -193,9 +207,16 @@ module.exports = async (req, res) => {
     //    by step 1, as before. A price a level 3 saves after this read is kept
     //    all the same: step 1 keeps the price the line holds then.
     if (keep && !costFree) {
+      //    The version first, read in the same statement as the
+      //    line it weighs: a line read before another save is answered
+      //    Conflict, not weighed for its price against a record its page did
+      //    not read, and a save landing just after this read makes step 1
+      //    miss (Conflict too). A record gone or archived is answered by
+      //    step 1, as before.
       const had = await sql`
         SELECT jsonb_typeof(a.value) AS kind,
                (a.value->'archived' = 'true'::jsonb) AS archived,
+               to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
                COALESCE((SELECT jsonb_agg(e.v ORDER BY e.ord)
                            FROM jsonb_array_elements(
                                   CASE WHEN jsonb_typeof(a.value->'bidItems') = 'array' THEN a.value->'bidItems' ELSE '[]'::jsonb END)
@@ -205,6 +226,7 @@ module.exports = async (req, res) => {
          WHERE a.key = ${scopedProjectKey}
       `;
       if (had.length && had[0].kind === 'object' && had[0].archived !== true) {
+        if (had[0].version !== baseVersion) return JV.answerConflict(res, projectKey);
         const lines = Array.isArray(had[0].lines) ? had[0].lines : [];
         if (lines.length ? lines.some(l => !samePrice(bidItem, l)) : hasPrice(bidItem)) {
           return refuseMoney(res, 'price', payload, `a bid line of ${projectKey}`);
@@ -244,6 +266,8 @@ module.exports = async (req, res) => {
     const itemKept = Object.assign({}, item, { unit_cost: '' });
     delete itemKept.pctBasis;
     const addJson = keep ? JSON.stringify(itemKept) : itemJson;
+    // On a version (above): the same statement, into the record only at that
+    // version, stamped with a version of its own, which it hands back.
     const result = await sql`
       WITH was AS (
         SELECT e.v AS line
@@ -304,7 +328,7 @@ module.exports = async (req, res) => {
               ELSE COALESCE(value->'bidItems', '[]'::jsonb) || ${addJson}::jsonb
             END
           ),
-          updated_at = NOW()
+          updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
       WHERE key = ${scopedProjectKey}
         -- Only into a job: not a deleted one (its record is JSON null, which
         -- the jsonb_set above cannot take), and not an archived one, which
@@ -312,6 +336,7 @@ module.exports = async (req, res) => {
         -- job before it was archived changed its bid unseen.
         AND jsonb_typeof(value) = 'object'
         AND value->'archived' IS DISTINCT FROM 'true'::jsonb
+        AND updated_at = ${baseVersion}::timestamptz
       RETURNING 1 AS found, (SELECT line FROM was) AS line_before,
                 (SELECT e.v FROM jsonb_array_elements(
                                    CASE WHEN jsonb_typeof(value->'bidItems') = 'array' THEN value->'bidItems' ELSE '[]'::jsonb END)
@@ -319,29 +344,24 @@ module.exports = async (req, res) => {
                   WHERE e.v->>'id' = ${id}
                   ORDER BY e.ord DESC
                   LIMIT 1) AS line_after,
-                CASE WHEN ${keep}::boolean THEN value->'bidItems' END AS bid_after
+                CASE WHEN ${keep}::boolean THEN value->'bidItems' END AS bid_after,
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     `;
+    // A line that went nowhere: a deleted job, an archived one and one with
+    // no record as before, then another version (Conflict), else Refused
+    // (api/lib/job-version.js missAnswer).
     if (!result.length) {
-      const now = await sql`SELECT value FROM app_data WHERE key = ${scopedProjectKey}`;
-      if (now.length && now[0].value === null) {
-        return res.status(409).json({
-          error: 'Deleted',
-          detail: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.',
-        });
-      }
-      if (now.length && now[0].value && now[0].value.archived === true) {
-        return res.status(409).json({
-          error: 'Archived',
-          detail: 'This job was archived, so it was not saved. Reload the page to see the current jobs.',
-        });
-      }
-      return res.status(404).json({ error: 'Project blob not found — create the project first' });
+      return JV.missAnswer(sql, scopedProjectKey, res, {
+        base: baseVersion, key: projectKey, archive: { line: true },
+        missing: r => r.status(404).json({ error: 'Project blob not found — create the project first' }),
+      });
     }
 
     // 2. Bump the projects-index _ts so other tabs' 60s poll detects
     //    the change. The client passes its Date.now() so its own poll
     //    sees the same value and skips a redundant loadProjects().
     await sql`
+      -- Not a versioned key: the job index, which every daily entry saves.
       UPDATE app_data
       SET value = jsonb_set(
             COALESCE(value, '{"ids": []}'::jsonb),
@@ -545,11 +565,13 @@ module.exports = async (req, res) => {
     // bid now weighs in percent complete (`weights`, by line id, as the job is
     // read below level 3): the page that saved a quantity or a change order
     // reads its own change without reading the job again.
+    // And, asked with versions=1, the version a line on a version wrote.
+    const versionWritten = JV.wantsVersions(req) ? { version: result[0].version } : {};
     if (keep) {
       const bidAfter = result[0] && Array.isArray(result[0].bid_after) ? result[0].bid_after : [];
-      return res.json({ ok: true, pricesKept: true, priced: hasPrice(lineAfter), weights: bidWeightsById(bidAfter) });
+      return res.json(Object.assign({ ok: true, pricesKept: true, priced: hasPrice(lineAfter), weights: bidWeightsById(bidAfter) }, versionWritten));
     }
-    return res.json({ ok: true });
+    return res.json(Object.assign({ ok: true }, versionWritten));
   } catch (err) {
     console.error('[bid-items]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });

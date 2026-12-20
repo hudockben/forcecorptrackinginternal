@@ -194,12 +194,19 @@ console.log('\n[tracker.html — wiring]');
     const did = [];
     let landed = true;
     const timers = [];
+    // With the job saves (G1b) the whole-job save goes through the job's
+    // queue (_jobSend), which answers whether it landed, as apiPut did before;
+    // the change's stamp (_jobTouch) and this browser's copy (_projCopy) are
+    // nothing here.
+    const put = (key, v, opts) => { did.push(['put', key, !!(opts && opts.keepalive)]); return { then: f => f(landed) }; };
     const mk = new Function('getProj', 'apiPut', 'patchBidItem', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
       'projectsList', 'PROJECTS_KEY', '_saveProjTimers', 'setTimeout', 'clearTimeout', '_bidRenamedLines', '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
+      '_jobSend', '_jobTouch', '_projCopy',
       `const perm = { canSeeJobCost: true }; let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
-    const page = mk(() => proj, (key, v, opts) => { did.push(['put', key, !!(opts && opts.keepalive)]); return { then: f => f(landed) }; },
+    const page = mk(() => proj, put,
       (pid, id) => did.push(['line', pid, id]), () => {}, () => {}, x => x, { setItem() {} }, [proj], 'k', {},
-      fn => { timers.push(fn); return timers.length; }, () => {}, {}, true, () => did.push(['refused']), {});
+      fn => { timers.push(fn); return timers.length; }, () => {}, {}, true, () => did.push(['refused']), {},
+      (id, what) => put('fct_project_' + id, null, { keepalive: !!(what && what.keepalive) }), () => {}, x => x);
     page.updateBidGroupCode('j1', 'Stormwater', 'Storm Drainage');
     assert('  the rename itself sends no line saves yet', JSON.stringify(did) === '[]' && proj.bidItems.map(b => b.cost_code).join() === 'Storm Drainage,Storm Drainage,Base', JSON.stringify(did));
     timers.splice(0).forEach(f => f());
@@ -597,9 +604,13 @@ async function runRenameFlushChecks() {
   let landed = true;
   const timers = new Map();
   let tid = 0;
+  // With the job saves (G1b) the whole-job save goes through the job's queue
+  // (_jobSend), which keeps it among the job's saves out (_bidSaveOut) and
+  // answers whether it landed, as apiPut did before; the change's stamp
+  // (_jobTouch) and this browser's copy (_projCopy) are nothing here.
   const mk = new Function('getProj', 'apiPut', '_doBidItemPut', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
     'projectsList', 'PROJECTS_KEY', '_saveProjTimers', '_biSaveTimers', '_biSavePending', 'setTimeout', 'clearTimeout', '_bidRenamedLines',
-    '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
+    '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut', '_jobSend', '_jobTouch', '_projCopy',
     `const perm = { canSeeJobCost: true }; let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
   // Each save lands a tick after it is sent, and says when it has.
   const later = (what, ok) => new Promise(res => setTimeout(() => { did.push(['landed', what]); res(ok); }, 5));
@@ -607,7 +618,8 @@ async function runRenameFlushChecks() {
     (key, v) => { did.push(['put', key]); return later(key, landed); },
     (pid, id) => { did.push(['line', pid, id]); return page._bidSaveOut(pid, later('line ' + id)); },
     () => {}, () => {}, x => x, { setItem() {} }, [proj], 'k', {}, {}, {},
-    fn => { timers.set(++tid, fn); return tid; }, id => { timers.delete(id); }, {}, true, () => did.push(['refused']), {});
+    fn => { timers.set(++tid, fn); return tid; }, id => { timers.delete(id); }, {}, true, () => did.push(['refused']), {},
+    (id, what) => { did.push(['put', 'fct_project_' + id]); return page._bidSaveOut(id, later('fct_project_' + id, landed)); }, () => {}, x => x);
   page.updateBidGroupCode('j1', 'Stormwater', 'Storm Drainage');
   await page._procFlushProjectSaves('j1');
   assert('rename then Send to Procurement: the whole-job save goes first, then each renamed line through the per-line save',

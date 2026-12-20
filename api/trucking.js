@@ -24,6 +24,10 @@ const {
 const { readDivisionLists } = require('./lib/division-lists');
 // The sales level is sent no rate (api/lib/money-redact.js).
 const { truckingEntryWithoutMoney, noStore } = require('./lib/money-redact');
+// An out-of-date job page's save keeps an entry's link to a row still in
+// Daily Tracking (api/lib/row-links.js).
+const { isCurrentPage } = require('./lib/page-rev');
+const { keepLinksOfOldPage, letGoOfGoneRows, unlinkTruckingRows } = require('./lib/row-links');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -207,6 +211,25 @@ module.exports = async (req, res) => {
       }
       const kept = keepTruckingRates({ tier, sent: truckingEntries, stored: keepFrom, lists });
 
+      // From a job page that is out of date (api/lib/page-rev.js): an entry
+      // whose link it cuts keeps the one stored, where that row is still in
+      // Daily Tracking. Such a page cuts it before it deletes the rows, and
+      // its delete of a sub code's rows is refused (the bid lines they go
+      // with it cannot save): cut, the truck was counted twice, by its row
+      // and by the entry. Its delete of one row lets go of the link itself
+      // (api/daily-rows.js). A read that fails saves nothing, as above.
+      let linksKept = [];
+      if (!isCurrentPage(req, payload, division)) {
+        try {
+          const r = await keepLinksOfOldPage(sql, companyCode, division, kept.list, keepFrom, 'tr_row_id');
+          kept.list = r.list;
+          linksKept = r.kept;
+        } catch (err) {
+          console.error('[trucking] linked rows unread before save:', err.message);
+          return refuseUnchecked(res, `fct_trucking:${division}`);
+        }
+      }
+
       // Always write to the division-specific JSON blob first — source of
       // truth. The list it replaced comes back with it.
       const written = await sql`
@@ -220,6 +243,13 @@ module.exports = async (req, res) => {
       // Mirror to normalized table — awaited before response so serverless doesn't kill it.
       try { await _syncTrucking(sql, companyCode, division, kept.list); }
       catch (err) { console.error('[trucking] normalize failed:', err.message); }
+
+      // A row whose link was kept above and that was deleted meanwhile: its
+      // entries let go of it now (api/lib/row-links.js).
+      if (linksKept.length) {
+        try { await letGoOfGoneRows(sql, companyCode, division, linksKept, unlinkTruckingRows); }
+        catch (err) { console.error('[row-links] trucking PUT', division, err.message); }
+      }
 
       // Each entry's linked Daily Tracking row carries its rate as the
       // equipment rate: the write the page makes when a rate is typed, made

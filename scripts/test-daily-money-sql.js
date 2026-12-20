@@ -595,6 +595,12 @@ const storedValue = async key => {
   const r = await q(`SELECT value FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.length ? r[0].value : undefined;
 };
+// G1b: a change to a stored job record names the version it was read at (baseVersion),
+// as each page sends it; this reads it the way a read with versions=1 hands it out.
+const storedVersion = async key => {
+  const r = await q(`SELECT ${require(path.join(ROOT, 'api/lib/job-version.js')).VERSION_SQL} AS version FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.length ? r[0].version : undefined;
+};
 const carriedIds = v => (v && Array.isArray(v.dailyRows) ? v.dailyRows.map(r => String(r.id)) : []);
 async function testCarriedRows() {
   console.log('\n[a job record saved below level 3 with priced rows in it, then the row posted]');
@@ -608,7 +614,7 @@ async function testCarriedRows() {
   for (const who of ['T_L1', 'T_L2', 'T_SALES']) {
     const date = '2026-12-0' + (day++);
     const id = 'cr_' + who.toLowerCase();
-    let r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: REC([PRICED(id, date)]) }, U[who]);
+    let r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: REC([PRICED(id, date)]), baseVersion: await storedVersion('fct_project_' + J1) }, U[who]);
     const v = await storedValue('fct_project_' + J1);
     assert(`${who}: the record saved with a row priced at 999 / 5000 in it: the row not taken into it`,
       (r.statusCode === 200 || r.statusCode === 403) && !carriedIds(v).includes(id), show(r) + ' ' + J(carriedIds(v)));
@@ -617,7 +623,7 @@ async function testCarriedRows() {
     assert(`${who}: …then the row posted: priced (31 / 85), no overrides`, r.statusCode === 200 && priced(m), show(r) + ' ' + J(m));
 
     const pid = 'cp_' + who.toLowerCase();
-    r = await call(H.data, 'PATCH', { key: 'fct_project_' + J1 }, { fields: { dailyRows: [PRICED(pid, date)] } }, U[who]);
+    r = await call(H.data, 'PATCH', { key: 'fct_project_' + J1 }, { fields: { dailyRows: [PRICED(pid, date)] }, baseVersion: await storedVersion('fct_project_' + J1) }, U[who]);
     assert(`${who}: a merge of rows into the record: refused (403), not taken`,
       r.statusCode === 403 && !carriedIds(await storedValue('fct_project_' + J1)).includes(pid), show(r));
     await post(U[who], J1, [AS_POSTED(pid, date)]);
@@ -639,11 +645,11 @@ async function testCarriedRows() {
   }
 
   console.log('\n[the record\'s rows at level 3, and below it after]');
-  let r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: REC([PRICED('cr_l3', '2026-12-07')]) }, U.T_L3);
+  let r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: REC([PRICED('cr_l3', '2026-12-07')]), baseVersion: await storedVersion('fct_project_' + J1) }, U.T_L3);
   assert('(control) a level 3 saves the record with a priced row in it: taken',
     r.statusCode === 200 && J(carriedIds(await storedValue('fct_project_' + J1))) === '["cr_l3"]', show(r));
   r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 },
-    { value: REC([Object.assign(PRICED('cr_l3', '2026-12-07'), { rate: '1', equip_unit_cost: '1', total_cost: '' }), PRICED('cr_new', '2026-12-07')]) }, U.T_L2);
+    { value: REC([Object.assign(PRICED('cr_l3', '2026-12-07'), { rate: '1', equip_unit_cost: '1', total_cost: '' }), PRICED('cr_new', '2026-12-07')]), baseVersion: await storedVersion('fct_project_' + J1) }, U.T_L2);
   let v = await storedValue('fct_project_' + J1);
   assert('a level 2 save that lists it with other money and adds one: the stored row kept as stored, none added',
     r.statusCode === 200 && J(carriedIds(v)) === '["cr_l3"]' && v.dailyRows[0].rate === '999' && v.dailyRows[0].total_cost === '123456', show(r) + ' ' + J(v));
@@ -651,7 +657,7 @@ async function testCarriedRows() {
   let m = await money('cr_l3');
   assert('…the row then posted below level 3: the money the level 3 entered (999 / 5000 / 50 / 400, 7777, 123456)',
     m && m.rate === 999 && m.equip === 5000 && m.uc === 50 && m.mc === 400 && m.eto === 7777 && m.tco === 123456, J(m));
-  r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: { id: J1, 'project-name': 'Plain Job', prevailing_wage: false } }, U.T_L2);
+  r = await call(H.data, 'PUT', { key: 'fct_project_' + J1 }, { value: { id: J1, 'project-name': 'Plain Job', prevailing_wage: false }, baseVersion: await storedVersion('fct_project_' + J1) }, U.T_L2);
   v = await storedValue('fct_project_' + J1);
   assert('a level 2 save without rows (as each page saves the record once it moved them out): none left',
     r.statusCode === 200 && v && !('dailyRows' in v), show(r) + ' ' + J(v));

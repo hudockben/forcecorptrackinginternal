@@ -102,7 +102,11 @@ process.env.DATABASE_URL = url;
 const dataHandler = require(path.resolve(__dirname, '../api/data/[key].js'));
 const truckingHandler = require(path.resolve(__dirname, '../api/trucking.js'));
 
-const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0' };
+// The pages send their build: a schedule save from no build (an old page) is
+// refused 401 before anything is weighed (api/lib/page-rev.js).
+const JV = require(path.resolve(__dirname, '../api/lib/job-version.js'));
+const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0',
+  'x-fct-page-rev': String(require(path.resolve(__dirname, '../api/lib/page-rev.js')).MIN_PAGE_REV) };
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   const req = { method, query: query || {}, headers: Object.assign({ authorization: 'Bearer t' }, FROM), body: body || {} };
   const res = {
@@ -119,6 +123,13 @@ const putTrucking = (division, list, query) => run(truckingHandler, 'PUT', Objec
 const seed = (key, value) => db.query(
   `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
+// A job's construction schedule is saved on the version the page read (G1b):
+// the version a read with versions=1 hands out.
+const versionOf = async key => {
+  const r = await db.query(`SELECT ${JV.VERSION_SQL} AS version FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.rows.length ? r.rows[0].version : null;
+};
+const onVersion = async key => (JV.isScheduleKey(key) ? { baseVersion: await versionOf(key) } : null);
 const stored = async key => {
   const r = await db.query(`SELECT value FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.rows.length ? r.rows[0].value : undefined;
@@ -199,7 +210,7 @@ async function cleanUp() {
     ];
     for (const [key, before, sent] of failedReadCases) {
       await seed(key, before);
-      const r = await put(key, sent);
+      const r = await put(key, sent, null, await onVersion(key));
       assert(`${key}: refused (409 Reload, with the counts)`, isWipe(r), JSON.stringify(r));
       assert(`${key}: the stored list is as it was`, same(await stored(key), before));
     }
@@ -239,10 +250,10 @@ async function cleanUp() {
     assert('Delete N Rows: 16 sales down to 3', ok(await put('fct_quarry_sales', Array.from({ length: 3 }, (_, i) => sale(i + 1)))));
     await seed('fct_conschedule_job2', { v: 1, header: {}, rows: [blankTask(1), blankTask(2)] });
     assert('a template applied over a schedule of two empty rows',
-      ok(await put('fct_conschedule_job2', { v: 1, header: {}, rows: [task(31), task(32), task(33)] })));
+      ok(await put('fct_conschedule_job2', { v: 1, header: {}, rows: [task(31), task(32), task(33)] }, null, await onVersion('fct_conschedule_job2'))));
     await seed('fct_conschedule_job3', { v: 1, header: {}, rows: Array.from({ length: 12 }, (_, i) => task(i + 1)) });
     assert('a schedule cleared (every row deleted, nothing added)',
-      ok(await put('fct_conschedule_job3', { v: 1, header: {}, rows: [] })));
+      ok(await put('fct_conschedule_job3', { v: 1, header: {}, rows: [] }, null, await onVersion('fct_conschedule_job3'))));
     await seed('fct_scheduler_assignments', schedule(60));
     const moved = schedule(60);
     // A crew of eight moved to another job: new ids.

@@ -147,14 +147,15 @@ function sql(strings, ...values) {
         allowed_divisions: null,
       })));
   }
-  if (/^SELECT id, username, division_roles FROM users/.test(flat)) {
+  if (/^SELECT id, username, division_roles, is_platform_admin FROM users/.test(flat)) {
     const [companyCode, divKey] = v;
     return Promise.resolve(DB.users
       .filter(u => u.company_code === companyCode
                 && u.division_roles
                 && (u.division_roles[divKey] || 'no_access') !== 'no_access')
       .sort((a, b) => a.username.toLowerCase().localeCompare(b.username.toLowerCase()))
-      .map(u => ({ id: u.id, username: u.username, division_roles: u.division_roles })));
+      .map(u => ({ id: u.id, username: u.username, division_roles: u.division_roles,
+                   is_platform_admin: Boolean(u.is_platform_admin) })));
   }
 
   // ── safety_documents ──

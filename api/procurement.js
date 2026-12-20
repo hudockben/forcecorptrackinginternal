@@ -64,6 +64,15 @@
 // — and would otherwise move rows back onto the lines just replaced. A job
 // with no blob at all (nothing to check against) is not refused.
 //
+// Nor is anything taken from a job page that is out of date (api/lib/
+// page-rev.js) that comes from its copy of the bid: a send, or a row's bid
+// figures at send (bid_qty_at_send, bid_unit_at_send). That page cannot save
+// the bid: an edit to a bid line, or a Procore estimate imported over it, is
+// refused and stays in the tab, where a send or "Use bid qty" would take it
+// up and have Procurement say the bid was what it never was. Answered 409
+// with the reload line (refuseOldSheet); the rest of what it changes on the
+// sheet (a vendor, a date, a quantity typed) is taken as before.
+//
 // Files attached to a line live in the Job Document Vault (api/documents.js),
 // filed in the folder for the line's cost code as well as the one picked. A
 // write here that changes a line's code moves its files to the new code's
@@ -98,7 +107,7 @@ const { cleanStr, isPlainObject } = require('./lib/custom-report-runs');
 // tests can stand a failing re-file in for the real one.
 const procDocs = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
-const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
+const { isCurrentPage, refuseOldPage, refuseOldSheet } = require('./lib/page-rev');
 
 const DIVISIONS             = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS           = ['admin', 'level3', 'level2'];
@@ -151,6 +160,10 @@ const FIELDS = {
   bid_unit_at_send: { kind: 'opttext', max: 20,  label: 'Bid unit at send' },
 };
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// A row's bid figures at send: what the bid said of its line when the row was
+// sent, which the "bid changed" mark measures the bid against. A page sets
+// them from its copy of the bid, so an out-of-date page may not (see above).
+const setsBidAtSend = f => isPlainObject(f) && (has(f, 'bid_qty_at_send') || has(f, 'bid_unit_at_send'));
 
 // ── Reading what the browser sends ───────────────────────────────────────
 // One line of text: NUL and half surrogate pairs (which Postgres refuses) go,
@@ -818,6 +831,12 @@ module.exports = async (req, res) => {
 
     // ── POST action=send — bid lines into rows ───────────────────────────
     if (req.method === 'POST' && action === 'send') {
+      // Not from a job page that is out of date: every line it sends carries
+      // the quantity and unit of its own copy of the bid (see above), and
+      // a restore re-ties rows to lines of that copy. Refused whole.
+      if (!isCurrentPage(req, payload, division)) {
+        return refuseOldSheet(res, req, payload, `a send to Procurement of job ${b.project_id}`);
+      }
       const pid = readProjectId(b.project_id);
       if (pid.error) return fail(res, 400, pid.code || 'invalid', pid.error, { field: 'project_id' });
       const rawItems = b.items === undefined || b.items === null ? [] : b.items;
@@ -1072,6 +1091,9 @@ module.exports = async (req, res) => {
       if (action) return fail(res, 400, 'invalid', `Unknown action "${action.slice(0, 40)}"`);
       const it = b.item;
       if (!isPlainObject(it)) return fail(res, 400, 'invalid', 'item must be an object', { field: 'item' });
+      if (setsBidAtSend(it) && !isCurrentPage(req, payload, division)) {
+        return refuseOldSheet(res, req, payload, `a Procurement row with the bid's figures at send (job ${it.project_id})`, 'stale_bid');
+      }
       const id = readRowId(it.id);
       if (id.error) return fail(res, 400, 'invalid', id.error, { field: 'id' });
       const pid = readProjectId(it.project_id);
@@ -1118,6 +1140,9 @@ module.exports = async (req, res) => {
       if (!ids.value.length) return fail(res, 400, 'invalid', 'Pick at least one row', { field: 'ids' });
       const f = readFields(b.fields);
       if (f.error) return fail(res, 400, f.code || 'invalid', f.error, f.field ? { field: f.field } : undefined);
+      if (setsBidAtSend(f.value) && !isCurrentPage(req, payload, division)) {
+        return refuseOldSheet(res, req, payload, `the bid's figures at send on ${ids.value.length} Procurement rows`, 'stale_bid');
+      }
       const ex = readExpect(b.expect);
       if (ex.error) return fail(res, 400, 'invalid', ex.error, ex.field ? { field: ex.field } : undefined);
       let pinned = null;
@@ -1170,6 +1195,13 @@ module.exports = async (req, res) => {
       if (id.error) return fail(res, 400, q.id === undefined ? 'id_required' : 'invalid', id.error, { field: 'id' });
       const f = readFields(b.fields);
       if (f.error) return fail(res, 400, f.code || 'invalid', f.error, f.field ? { field: f.field } : undefined);
+      // "Use bid qty" (or its dismissal) from a page that is out of date:
+      // the figures are its copy's of the line (see above). Refused whole;
+      // its sheet puts the row's cells back (stale_bid), and the changes it
+      // makes to the row after are taken.
+      if (setsBidAtSend(f.value) && !isCurrentPage(req, payload, division)) {
+        return refuseOldSheet(res, req, payload, `the bid's figures at send on Procurement row ${id.value}`, 'stale_bid');
+      }
       const ex = readExpect(b.expect);
       if (ex.error) return fail(res, 400, 'invalid', ex.error, ex.field ? { field: ex.field } : undefined);
       const codesWas = touchesCode(f.value) ? await codesBefore(sql, scope, [id.value]) : null;

@@ -14,7 +14,7 @@
  * other way for 'admin', which reads as a supervisor.
  */
 
-const { hasDivisionAccess, levelFor } = require('./auth');
+const { accessFromRow, hasDivisionAccess, levelFor } = require('./auth');
 
 const SAFETY_DIVISION = 'safety';
 
@@ -134,6 +134,10 @@ function safetyLevelFor(payload) {
  * by virtue of being platform admins, which is an access rule rather than a
  * statement that they attend this company's tailgate meeting; one appears here
  * only when their role map names safety explicitly, like anyone else's.
+ *
+ * Each map is read through accessFromRow, as requireAuth reads the signer's
+ * own: a sales value set by hand here counts as no access (api/lib/auth.js),
+ * so nobody is listed as owing a signature safetyCapabilities refuses them.
  */
 async function requiredSigners(sql, companyCode) {
   // The ::text on the key is not decoration. Postgres has both jsonb->>text
@@ -141,18 +145,20 @@ async function requiredSigners(sql, companyCode) {
   // ambiguous operator — the roster read fails outright rather than returning
   // the wrong people, which means the whole report fails to load.
   const rows = await sql`
-    SELECT id, username, division_roles
+    SELECT id, username, division_roles, is_platform_admin
     FROM   users
     WHERE  company_code = ${companyCode}
       AND  division_roles IS NOT NULL
       AND  COALESCE(division_roles->>${SAFETY_DIVISION}::text, 'no_access') <> 'no_access'
     ORDER  BY LOWER(username)
   `;
-  return rows.map(r => ({
-    userId:   r.id,
-    username: r.username,
-    level:    (r.division_roles && r.division_roles[SAFETY_DIVISION]) || 'level1',
-  }));
+  const roster = [];
+  for (const r of rows) {
+    const level = (accessFromRow(r).divisionRoles || {})[SAFETY_DIVISION];
+    if (level === 'no_access') continue;
+    roster.push({ userId: r.id, username: r.username, level: level || 'level1' });
+  }
+  return roster;
 }
 
 /**

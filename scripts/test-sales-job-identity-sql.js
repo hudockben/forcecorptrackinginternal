@@ -41,7 +41,10 @@
  *                                             rows moved out). Never refused
  *                                             for it. Level 2 still sets the
  *                                             contract. A page of build 3 is
- *                                             told to reload, as before. A copy
+ *                                             told to reload, as before, when
+ *                                             its copy changes anything; one
+ *                                             that changes nothing is answered
+ *                                             ok, nothing written. A copy
  *                                             read by the sales level and saved
  *                                             by a login moved up since (level
  *                                             2, level 3) keeps them as stored
@@ -155,7 +158,19 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
+// G1b: a save of a stored job record names the version the page read it at
+// (baseVersion, without versions=1, so each answer is as it was). Each save
+// here reads it just before, as a page holds the version of its last read.
+const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
+async function withBase(handler, method, query, body) {
+  if ((method !== 'PUT' && method !== 'PATCH') || !body || typeof body !== 'object' || 'baseVersion' in body) return body;
+  const key = handler === H.bid ? (query || {}).projectKey : (query || {}).key;
+  if (!key || !JV.isVersionedKey(key)) return body;
+  const r = await q(`SELECT ${JV.VERSION_SQL} AS v FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.length ? Object.assign({}, body, { baseVersion: r[0].v }) : body;
+}
 async function call(handler, method, query, body, user, rev = PAGE_REV) {
+  body = await withBase(handler, method, query, body);
   const res = fakeRes();
   const headers = { 'x-fct-page-rev': rev, authorization: 'Bearer ' + user.token };
   try {
@@ -442,11 +457,16 @@ async function testSaves() {
 
     assert(`${d}:   the mark of a sales copy is never stored`, !('contractHidden' in after) && !('contractHidden' in (await stored(key)).value));
 
-    // A page of build 3: told to reload, as before; nothing stored.
+    // A page of build 3: told to reload, as before, when its copy changes
+    // anything; nothing stored. Its copy as read, changing nothing: answered
+    // ok, nothing written (what such a page saves after an Inventory edit).
     await put(key, JOB());
     const was = JSON.stringify((await stored(key)).value);
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, moved, { notes: 'from an old page' }), costFree: true }, U[who], '3');
+    assert(`${d}: ${who} on a page of build 3, changing its note: 409 Reload, nothing stored (as before)`, r.statusCode === 409 && r.body.error === 'Reload'
+      && JSON.stringify((await stored(key)).value) === was, show(r));
     r = await call(H.data, 'PUT', { key }, { value: moved, costFree: true }, U[who], '3');
-    assert(`${d}: ${who} on a page of build 3: 409 Reload, nothing stored (as before)`, r.statusCode === 409 && r.body.error === 'Reload'
+    assert(`${d}: ${who} on a page of build 3, its copy as read: 200, nothing written`, r.statusCode === 200 && r.body.ok === true
       && JSON.stringify((await stored(key)).value) === was, show(r));
   }
 

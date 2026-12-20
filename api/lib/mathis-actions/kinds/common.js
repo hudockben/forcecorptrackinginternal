@@ -120,11 +120,18 @@ function failure(a, fallback) {
   return { outcome: 'refused', answer: a, message: answerWords(a.body, fallback) };
 }
 
-/** Run the page's own handler for an item's call, as the confirming login. */
+/**
+ * Run the page's own handler for an item's call, as the confirming login.
+ * `over` replaces parts of the call; its `mathis`, the knobs the kind builds
+ * in `run` as it runs, goes to the handler as `req.mathis` (invoke.js). A
+ * knob is never taken from the call itself, which is stored with the action.
+ */
 function runCall(ctx, call, over) {
   const { invoke } = require('../invoke');
-  const c = Object.assign({}, call, over || {});
-  return invoke(c.handler, { method: c.method, query: c.query, body: c.body, authorization: ctx.authorization });
+  const o = over || {};
+  const c = Object.assign({}, call, o);
+  const mathis = Object.prototype.hasOwnProperty.call(o, 'mathis') ? o.mathis : undefined;
+  return invoke(c.handler, { method: c.method, query: c.query, body: c.body, authorization: ctx.authorization, mathis });
 }
 
 module.exports = { TIERS, txt, clone, printOf, cardFields, preview, answerWords, plural, sameText, typeable,

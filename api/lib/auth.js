@@ -146,12 +146,23 @@ function isSharedKey(key) {
  *
  * `row` carries users.role, divisions, division_roles and is_platform_admin,
  * and the company's allowed_divisions.
+ *
+ * A sales value stored for a division outside Turf and Paving is read here as
+ * no access there (salesOnlyWhereSold, below), so every check made on the map
+ * agrees.
  */
 function accessFromRow(row) {
   const isPlatformAdmin = Boolean(row && row.is_platform_admin);
-  const divisionRoles = row && row.division_roles && typeof row.division_roles === 'object'
+  const stored = row && row.division_roles && typeof row.division_roles === 'object'
     ? row.division_roles
     : null;
+  // The sales level exists only in Turf and Paving. No screen gives it
+  // anywhere else and api/company/users.js refuses to store it anywhere else,
+  // so one there was set on the account by hand; the owner's call (2026-12-20)
+  // is that it counts as no access in that division. A platform admin's map
+  // is left as stored: it already reaches every division, and the Safety
+  // Center reads an explicit safety value as narrowing one.
+  const divisionRoles = stored && !isPlatformAdmin ? salesOnlyWhereSold(stored) : stored;
 
   // users.role for an account with no per-division map; otherwise the turf
   // role, for tracker.html. A platform admin keeps users.role.
@@ -532,7 +543,7 @@ function mayPriceBid(payload, division) {
 /**
  * What a caller may do in a division. Mirrors the `perm` object the division
  * pages build:
- *   sales   view only (turf and paving; see SALES_LEVEL)
+ *   sales   view only (turf and paving only; see SALES_LEVEL)
  *   level1  view only
  *   level2  upload, and edit their own uploads (and move one to the trash
  *           within 24 hours of uploading it: api/documents.js trashOwnUpload,
@@ -562,11 +573,26 @@ function capabilities(payload, division) {
 // Its own value rather than level1, because in those two pages level1's
 // landing tab IS the Project Dashboard. capabilities() grants it none of its
 // three booleans — view-only on every endpoint that asks — and
-// api/company/users.js refuses it for any division outside SALES_DIVISIONS.
+// api/company/users.js refuses it for any division outside SALES_DIVISIONS,
+// and accessFromRow reads one stored there by hand as no_access.
 // The CRM stays writable for it only because the CRM has never been gated on
 // level in the first place.
 const SALES_LEVEL = 'sales';
 const SALES_DIVISIONS = ['turf', 'paving'];
+
+/**
+ * A division_roles map with each sales value outside SALES_DIVISIONS read as
+ * 'no_access' (the key is kept: a map left empty would read as "no explicit
+ * roles" to divisions.html). The map itself when there is none to change;
+ * never written to.
+ */
+function salesOnlyWhereSold(map) {
+  const stray = Object.keys(map).filter(d => map[d] === SALES_LEVEL && !SALES_DIVISIONS.includes(d));
+  if (!stray.length) return map;
+  const out = Object.assign({}, map);
+  for (const d of stray) out[d] = 'no_access';
+  return out;
+}
 
 /** True when this caller holds the sales grant in `division`. */
 function isSalesIn(payload, division) {

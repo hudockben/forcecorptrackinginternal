@@ -35,7 +35,7 @@
 //        year's number for every login that has none for the new one
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth, payrollAccess } = require('./lib/auth');
+const { requireAuth, payrollAccess, accessFromRow } = require('./lib/auth');
 const { leaveHoursOf } = require('./lib/payroll-metrics');
 const { readPeopleRoster } = require('./lib/roster');
 
@@ -86,10 +86,17 @@ function parseHours(body) {
   return { hours: Math.round(n * 100) / 100 };
 }
 
-/** Is this login on the Timesheet? Only an explicit grant puts anyone there. */
-function hasTimesheetGrant(divisionRoles) {
+/**
+ * Is this login on the Timesheet? Only an explicit grant puts anyone there.
+ * The map is read through accessFromRow, as every request is: a sales value
+ * set by hand there counts as no access (api/lib/auth.js), so it is no grant.
+ */
+function hasTimesheetGrant(divisionRoles, isPlatformAdmin) {
   let dr = divisionRoles;
   if (typeof dr === 'string') { try { dr = JSON.parse(dr); } catch { dr = null; } }
+  if (dr && typeof dr === 'object') {
+    dr = accessFromRow({ division_roles: dr, is_platform_admin: isPlatformAdmin }).divisionRoles;
+  }
   return Boolean(dr && typeof dr === 'object' && dr.timesheet && dr.timesheet !== 'no_access');
 }
 
@@ -222,7 +229,7 @@ async function readMine(sql, payload, q, res) {
 async function readTab(sql, payload, year, res) {
   const company = payload.companyCode;
   const [users, current, previous, rows] = await Promise.all([
-    sql`SELECT id, username, division_roles FROM users WHERE company_code = ${company} ORDER BY id`,
+    sql`SELECT id, username, division_roles, is_platform_admin FROM users WHERE company_code = ${company} ORDER BY id`,
     allowancesFor(sql, company, year),
     allowancesFor(sql, company, year - 1),
     usageRows(sql, company, year - 1, year, null),
@@ -252,7 +259,7 @@ async function readTab(sql, payload, year, res) {
   for (const u of users) {
     const id = Number(u.id);
     const mine = grouped.get(`${id}|${year}`) || [];
-    const onTimesheet = hasTimesheetGrant(u.division_roles);
+    const onTimesheet = hasTimesheetGrant(u.division_roles, u.is_platform_admin);
     // Everyone on the Timesheet, and anyone else the year is about: a bank
     // set, last year's bank to copy, or vacation filed.
     if (!onTimesheet && !cur.has(id) && !prev.has(id) && !mine.length) continue;

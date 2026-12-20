@@ -23,8 +23,12 @@
  *     nothing is merged into an archived job (409), unless the update names
  *     the archive it was read under (archivedAs: a combined invoice shared
  *     again among the jobs left); restored or archived again since, refused;
- *   - Delete for Good: a delete with the updated_at it read is refused once
+ *   - Delete for Good: a delete with the version it read is refused once
  *     the job was saved since (a restore on another computer);
+ *   - G1b: every save over a record names the version the page read it at
+ *     (baseVersion), as a page does; one naming the stamp instead
+ *     (baseUpdatedAt) is answered 400; an archive whose answer was lost is
+ *     settled by a read, and sent again is told the job is archived;
  *   - PUT /api/data/fct_projects_index: each job it lists filed by its
  *     record (an archived job under `archived`, a restored one back among
  *     the jobs), as a page that had not read the change may have listed it;
@@ -114,8 +118,14 @@ const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   Promise.resolve(handler(req, res)).catch(reject);
 });
 const put   = (key, body)   => run(dataHandler, 'PUT', { key }, body);
-const patch = (key, fields) => run(dataHandler, 'PATCH', { key }, { fields });
+const patch = async (key, fields) => run(dataHandler, 'PATCH', { key }, { fields, baseVersion: await versionOf(key) });
 const get   = (key, query)  => run(dataHandler, 'GET', Object.assign({ key }, query || {}));
+// A save over a job's record names the version the page read it at
+// (baseVersion), as a read with versions=1 hands it out; one that names none
+// only makes a record (G1b). versionOf is that read, made now; a page that
+// read the job earlier sends the version it read then.
+const versionOf = async key => (await get(key, { versions: '1' })).body.version;
+const onRead = async (key, body) => Object.assign({}, body, { baseVersion: await versionOf(key) });
 const stored = async key => {
   const r = await db.query(`SELECT value, updated_at FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.rows.length ? r.rows[0] : undefined;
@@ -139,58 +149,74 @@ async function cleanUp() {
     {
       const made = await put(key, { value: JOB('arc', 'Union HS') });
       assert('the job saves', made.code === 200, JSON.stringify(made));
-      const edit = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete' }) });
+      const vMade = await versionOf(key);
+      const edit = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete' }), baseVersion: vMade });
       assert('an edit saves, as before', edit.code === 200 && (await stored(key)).value.status === 'Complete', JSON.stringify(edit));
 
       // The archive, as the page makes it: the record read afresh, changed,
-      // saved only if no one has saved it since (baseUpdatedAt).
+      // saved only if no one has saved it since (the version it read).
       const before = await stored(key);
+      const vBefore = await versionOf(key);
       const stale = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }),
-        baseUpdatedAt: new Date(before.updated_at.getTime() - 60000).toISOString() });
+        baseVersion: vMade });
       assert('an archive over a record saved since its read is refused as a conflict (the page reads again)', is409(stale, 'Conflict'), JSON.stringify(stale));
-      const arc = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }),
+      const byStamp = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }),
         baseUpdatedAt: before.updated_at.toISOString() });
+      assert('an archive that names the stamp it read (baseUpdatedAt), not the version: 400, nothing written',
+        byStamp.code === 400 && /Send baseVersion/.test((byStamp.body || {}).error || '') && (await stored(key)).value.archived === undefined, JSON.stringify(byStamp));
+      const arc = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }),
+        baseVersion: vBefore });
+      const vArc = await versionOf(key);
       let s = await stored(key);
       assert('the archive saves', arc.code === 200 && s.value.archived === true && s.value.archivedAt === '2026-12-03T15:00:00.000Z', JSON.stringify({ arc, s: s && s.value }));
       assert('  its bid kept', Array.isArray(s.value.bidItems) && s.value.bidItems.length === 1, JSON.stringify(s.value.bidItems));
 
       // A page open since before: its copy of the job, still listed, saved.
-      const old = await put(key, { value: { id: 'arc', 'project-name': 'Union HS', status: 'Complete', notes: 'typed on an old page' } });
+      const old = await put(key, { value: { id: 'arc', 'project-name': 'Union HS', status: 'Complete', notes: 'typed on an old page' }, baseVersion: vBefore });
       s = await stored(key);
       assert('a save of the job as read before the archive is refused (409 Archived)', is409(old, 'Archived', /archived/i), JSON.stringify(old));
       assert('  and says to reload', /Reload the page/.test((old.body || {}).detail || ''), JSON.stringify(old.body));
       assert('  the record still archived, unchanged', s.value.archived === true && !('notes' in s.value), JSON.stringify(s.value));
-      const oldBid = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', bidItems: [] }) });
+      const oldBid = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', bidItems: [] }), baseVersion: vBefore });
       s = await stored(key);
       assert('nor with its bid (the whole-bid save of a section rename)', is409(oldBid, 'Archived') && s.value.archived === true && s.value.bidItems.length === 1,
         JSON.stringify({ oldBid, s: s.value }));
-      const notArc = await put(key, { value: JOB('arc', 'Union HS', { archived: false, archivedAt: '2026-11-20T15:00:00.000Z' }) });
+      const notArc = await put(key, { value: JOB('arc', 'Union HS', { archived: false, archivedAt: '2026-11-20T15:00:00.000Z' }), baseVersion: vMade });
       s = await stored(key);
       assert('nor one restored from an earlier archive (another name)', is409(notArc, 'Archived') && s.value.archived === true,
         JSON.stringify(notArc));
-      const again = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }) });
-      assert('the record as archived saves again (an archive whose answer was lost, sent again)', again.code === 200, JSON.stringify(again));
+      // An archive whose answer was lost is settled by a read, not sent
+      // again (G1b): the read shows it landed. Sent again on the version it
+      // was sent on, it is told the job is archived, and the archive stands.
+      const settled = await get(key, { versions: '1' });
+      assert('the archive whose answer was lost: a read shows it landed, as sent', settled.code === 200 && settled.body.version === vArc
+        && settled.body.value.archived === true && settled.body.value.archivedAt === '2026-12-03T15:00:00.000Z', JSON.stringify(settled));
+      const again = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z', archivedBy: 'office' }), baseVersion: vBefore });
+      s = await stored(key);
+      assert('  sent again all the same: refused (409 Archived), the archive standing as sent', is409(again, 'Archived', /archived/i)
+        && s.value.archived === true && s.value.archivedAt === '2026-12-03T15:00:00.000Z' && (await versionOf(key)) === vArc, JSON.stringify(again));
 
       console.log('\n[restored: a copy from before the restore cannot archive it again]');
-      const back = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: false, archivedAt: '2026-12-03T15:00:00.000Z',
-        archivedBy: 'office', restoredAt: '2026-12-03T16:00:00.000Z', restoredBy: 'office' }) });
+      const back = await put(key, await onRead(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: false, archivedAt: '2026-12-03T15:00:00.000Z',
+        archivedBy: 'office', restoredAt: '2026-12-03T16:00:00.000Z', restoredBy: 'office' }) }));
       s = await stored(key);
       assert('the restore saves', back.code === 200 && s.value.archived === false && s.value.restoredAt === '2026-12-03T16:00:00.000Z', JSON.stringify(back));
       assert('  keeping the name of the archive it undid', s.value.archivedAt === '2026-12-03T15:00:00.000Z', JSON.stringify(s.value));
-      const arcCopy = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z' }) });
+      const arcCopy = await put(key, { value: JOB('arc', 'Union HS', { status: 'Complete', archived: true, archivedAt: '2026-12-03T15:00:00.000Z' }), baseVersion: vArc });
       s = await stored(key);
       assert('a save of the archived copy is refused (409), and says it was restored since', is409(arcCopy, 'Archived', /restored/i) && s.value.archived === false,
         JSON.stringify(arcCopy));
-      const preArc = await put(key, { value: { id: 'arc', 'project-name': 'Union HS', status: 'Complete' } });
+      const preArc = await put(key, { value: { id: 'arc', 'project-name': 'Union HS', status: 'Complete' }, baseVersion: vBefore });
       assert('so is a copy from before the archive', is409(preArc, 'Archived', /restored/i), JSON.stringify(preArc));
-      const onRestored = await put(key, { value: JOB('arc', 'Union HS', { status: 'In Progress', archived: false, archivedAt: '2026-12-03T15:00:00.000Z' }) });
+      const onRestored = await put(key, await onRead(key, { value: JOB('arc', 'Union HS', { status: 'In Progress', archived: false, archivedAt: '2026-12-03T15:00:00.000Z' }) }));
+      const vRestored = await versionOf(key);
       s = await stored(key);
       assert('an edit of the job as restored saves', onRestored.code === 200 && s.value.status === 'In Progress', JSON.stringify(onRestored));
 
       console.log('\n[archived again: each archive by its own name]');
-      const arc2 = await put(key, { value: JOB('arc', 'Union HS', { archived: true, archivedAt: '2026-12-04T09:00:00.000Z' }) });
+      const arc2 = await put(key, await onRead(key, { value: JOB('arc', 'Union HS', { archived: true, archivedAt: '2026-12-04T09:00:00.000Z' }) }));
       assert('a second archive saves', arc2.code === 200, JSON.stringify(arc2));
-      const restoredCopy = await put(key, { value: JOB('arc', 'Union HS', { archived: false, archivedAt: '2026-12-03T15:00:00.000Z' }) });
+      const restoredCopy = await put(key, { value: JOB('arc', 'Union HS', { archived: false, archivedAt: '2026-12-03T15:00:00.000Z' }), baseVersion: vRestored });
       s = await stored(key);
       assert('a copy as first restored is refused', is409(restoredCopy, 'Archived', /archived/i) && s.value.archivedAt === '2026-12-04T09:00:00.000Z',
         JSON.stringify(restoredCopy));
@@ -211,20 +237,21 @@ async function cleanUp() {
 
       console.log('\n[a bid line saved on its own (the bid page)]');
       const line = { id: 'b-arc', cost_code: 'Turf', sub_code: 'Install', quantity: '120', unit: 'SF', unit_cost: '5' };
-      const bArc = await run(bidHandler, 'PUT', { id: 'b-arc', projectId: 'arc', projectKey: key }, { bidItem: line, ts: 1 });
+      const bArc = await run(bidHandler, 'PUT', { id: 'b-arc', projectId: 'arc', projectKey: key }, { bidItem: line, ts: 1, baseVersion: await versionOf(key) });
       s = await stored(key);
       assert('into an archived job: refused (409 Archived)', is409(bArc, 'Archived', /archived/i), JSON.stringify(bArc));
       assert('  its bid unchanged', s.value.bidItems[0].quantity === '100', JSON.stringify(s.value.bidItems));
       const lineLive = { id: 'b-live', cost_code: 'Turf', sub_code: 'Install', quantity: '80', unit: 'SF', unit_cost: '5' };
-      const bLive = await run(bidHandler, 'PUT', { id: 'b-live', projectId: 'live', projectKey: 'fct_project_live' }, { bidItem: lineLive, ts: 2 });
+      const bLive = await run(bidHandler, 'PUT', { id: 'b-live', projectId: 'live', projectKey: 'fct_project_live' }, { bidItem: lineLive, ts: 2, baseVersion: await versionOf('fct_project_live') });
       assert('into a live job: saved, as before', bLive.code === 200 && Number((await stored('fct_project_live')).value.bidItems[0].quantity) === 80,
         JSON.stringify(bLive));
       await put('fct_project_gone', { value: JOB('gone', 'Windber Fields') });
+      const vGone = await versionOf('fct_project_gone');
       await put('fct_project_gone', { value: null });
-      const bGone = await run(bidHandler, 'PUT', { id: 'b-gone', projectId: 'gone', projectKey: 'fct_project_gone' }, { bidItem: { ...line, id: 'b-gone' }, ts: 3 });
+      const bGone = await run(bidHandler, 'PUT', { id: 'b-gone', projectId: 'gone', projectKey: 'fct_project_gone' }, { bidItem: { ...line, id: 'b-gone' }, ts: 3, baseVersion: vGone });
       assert('into a deleted job: refused (409 Deleted), the record still null', is409(bGone, 'Deleted', /deleted/i) && (await stored('fct_project_gone')).value === null,
         JSON.stringify(bGone));
-      const bNone = await run(bidHandler, 'PUT', { id: 'b-none', projectId: 'none', projectKey: 'fct_project_none' }, { bidItem: { ...line, id: 'b-none' }, ts: 4 });
+      const bNone = await run(bidHandler, 'PUT', { id: 'b-none', projectId: 'none', projectKey: 'fct_project_none' }, { bidItem: { ...line, id: 'b-none' }, ts: 4, baseVersion: vGone });
       assert('into a job with no record yet: 404, as before (the page saves the job whole)', bNone.code === 404, JSON.stringify(bNone));
 
       console.log('\n[deleted for good, and the rest as before]');
@@ -237,7 +264,7 @@ async function cleanUp() {
       const fresh = await put('fct_project_new', { value: JOB('new', 'Richland', { archived: true, archivedAt: '2026-12-04T10:00:00.000Z' }) });
       assert('a job with no record yet saves, archived or not', fresh.code === 200, JSON.stringify(fresh));
       const pv = await put('fct_paving_project_p1', { value: JOB('p1', 'Route 22') });
-      const pv2 = await put('fct_paving_project_p1', { value: JOB('p1', 'Route 22', { status: 'Complete' }) });
+      const pv2 = await put('fct_paving_project_p1', await onRead('fct_paving_project_p1', { value: JOB('p1', 'Route 22', { status: 'Complete' }) }));
       assert('Paving\'s jobs, never archived, save as before', pv.code === 200 && pv2.code === 200, JSON.stringify({ pv, pv2 }));
       const idx = await put('fct_projects_index', { value: { ids: ['live'], archived: ['arc2'], _ts: 9 } });
       assert('the job index (not a job) saves, its archived list with it', idx.code === 200 && (await stored('fct_projects_index')).value.archived[0] === 'arc2',
@@ -255,55 +282,67 @@ async function cleanUp() {
       const A1 = '2026-12-03T15:00:00.000Z', R1 = '2026-12-03T16:00:00.000Z';
       const A2 = '2026-12-04T09:00:00.000Z', R2 = '2026-12-04T10:00:00.000Z', A3 = '2026-12-05T09:00:00.000Z';
       await put(k, { value: JOB('rs', 'Westmont') });
-      const a1 = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1 }) });
+      const vNew = await versionOf(k);
+      const a1 = await put(k, await onRead(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1 }) }));
+      const vA1 = await versionOf(k);
       assert('a first archive (no restore on either side) saves', a1.code === 200, JSON.stringify(a1));
-      const r1 = await put(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A1, restoredAt: R1 }) });
+      const r1 = await put(k, await onRead(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A1, restoredAt: R1 }) }));
       assert('its restore saves', r1.code === 200, JSON.stringify(r1));
-      const fromOld = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, notes: 'old page' }) });
+      const fromOld = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, notes: 'old page' }), baseVersion: vNew });
       let s = await stored(k);
       assert('an archive made on a copy from before the restore (none carried): refused (409 Archived, restored since)',
         is409(fromOld, 'Archived', /restored/i) && s.value.archived === false && s.value.restoredAt === R1 && !('notes' in s.value),
         JSON.stringify({ fromOld, s: s.value }));
-      const fromOldNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A2 } });
+      const fromOldNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A2 }, baseVersion: vNew });
       s = await stored(k);
       assert('  without its bid too (a save of the job alone)', is409(fromOldNoBid, 'Archived', /restored/i) && s.value.archived === false && s.value.bidItems.length === 1,
         JSON.stringify({ fromOldNoBid, s: s.value }));
-      const otherRestore = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: '2026-12-01T08:00:00.000Z' }) });
+      const otherRestore = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: '2026-12-01T08:00:00.000Z' }), baseVersion: vNew });
       assert('  nor one carrying another restore', is409(otherRestore, 'Archived') && (await stored(k)).value.archived === false, JSON.stringify(otherRestore));
-      const a2 = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }) });
+      const a2 = await put(k, await onRead(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }) }));
+      const vA2 = await versionOf(k);
       s = await stored(k);
       assert('an archive made on the job as restored (its restoredAt) saves', a2.code === 200 && s.value.archived === true && s.value.archivedAt === A2,
         JSON.stringify({ a2, s: s.value }));
-      const firstCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }) });
+      const firstCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }), baseVersion: vA1 });
       s = await stored(k);
       assert('the copy from the first archive, over the second: refused, the second kept',
         is409(firstCopy, 'Archived', /archived/i) && s.value.archivedAt === A2 && !('notes' in s.value), JSON.stringify({ firstCopy, s: s.value }));
-      const r2 = await put(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A2, restoredAt: R2 }) });
+      const r2 = await put(k, await onRead(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A2, restoredAt: R2 }) }));
       assert('the second restore saves', r2.code === 200, JSON.stringify(r2));
-      const firstAgain = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }) });
+      const firstAgain = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }), baseVersion: vA1 });
       s = await stored(k);
       assert('the copy from the first archive, after the second restore: refused (restored since)',
         is409(firstAgain, 'Archived', /restored/i) && s.value.archived === false && s.value.archivedAt === A2 && !('notes' in s.value),
         JSON.stringify({ firstAgain, s: s.value }));
-      const firstAgainNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A1 } });
+      const firstAgainNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A1 }, baseVersion: vA1 });
       assert('  without its bid too', is409(firstAgainNoBid, 'Archived', /restored/i) && (await stored(k)).value.archived === false,
         JSON.stringify(firstAgainNoBid));
-      const secondCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }) });
+      const secondCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }), baseVersion: vA2 });
       assert('  so is the copy from the second archive', is409(secondCopy, 'Archived', /restored/i) && (await stored(k)).value.archived === false,
         JSON.stringify(secondCopy));
-      const a3 = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 } });
+      const vR2 = await versionOf(k);
+      const a3 = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 }, baseVersion: vR2 });
       s = await stored(k);
       assert('a third archive, on the job as it stands, saves (without its bid too)', a3.code === 200 && s.value.archived === true && s.value.archivedAt === A3,
         JSON.stringify({ a3, s: s.value }));
-      const resent = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 } });
-      assert('  and saves again (its answer lost, sent again)', resent.code === 200, JSON.stringify(resent));
+      // Its answer lost: a read settles it (G1b), and shows it landed; sent
+      // again all the same, it is told so and the archive stands.
+      const vA3 = await versionOf(k);
+      const resent = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 }, baseVersion: vR2 });
+      s = await stored(k);
+      assert('  its answer lost: a read shows it as sent; sent again, refused (409 Archived), the archive standing',
+        is409(resent, 'Archived', /archived/i) && s.value.archived === true && s.value.archivedAt === A3 && (await versionOf(k)) === vA3, JSON.stringify(resent));
     }
 
     console.log('\n[a partial update that names the archive (a combined invoice shared again): merged into that archive alone]');
     {
       const k = 'fct_project_inv';
       const A = '2026-12-02T10:00:00.000Z';
-      const named = (fields, archivedAs) => run(dataHandler, 'PATCH', { key: k }, archivedAs === undefined ? { fields } : { fields, archivedAs });
+      const named = async (fields, archivedAs, base) => {
+        const baseVersion = base || await versionOf(k);
+        return run(dataHandler, 'PATCH', { key: k }, archivedAs === undefined ? { fields, baseVersion } : { fields, archivedAs, baseVersion });
+      };
       await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '300', archived: true, archivedAt: A }) });
       const same = await named({ invoiced: '150' }, A);
       let s = await stored(k);
@@ -317,7 +356,7 @@ async function cleanUp() {
       assert('not named: refused, as before', is409(unnamed, 'Archived', /archived/i) && (await stored(k)).value.invoiced === '150', JSON.stringify(unnamed));
       const restoring = await named({ archived: false }, A);
       assert('naming it lets no partial update restore it (400)', restoring.code === 400 && (await stored(k)).value.archived === true, JSON.stringify(restoring));
-      await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '150', archived: false, archivedAt: A, restoredAt: '2026-12-02T11:00:00.000Z' }) });
+      await put(k, await onRead(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '150', archived: false, archivedAt: A, restoredAt: '2026-12-02T11:00:00.000Z' }) }));
       const restored = await named({ invoiced: '75' }, A);
       s = await stored(k);
       assert('restored since: refused (409 Archived), and says it was restored', is409(restored, 'Archived', /restored/i) && s.value.invoiced === '150',
@@ -325,12 +364,13 @@ async function cleanUp() {
       const live = await named({ invoiced: '75' });
       assert('  not named, into the restored job: merged, as into any job on the list', live.code === 200 && (await stored(k)).value.invoiced === '75',
         JSON.stringify(live));
-      await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '75', archived: true, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T11:00:00.000Z' }) });
+      await put(k, await onRead(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '75', archived: true, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T11:00:00.000Z' }) }));
       const again = await named({ invoiced: '0' }, A);
       assert('archived again since: refused (the page holds the earlier archive)', is409(again, 'Archived', /archived/i) && (await stored(k)).value.invoiced === '75',
         JSON.stringify(again));
+      const vInv = await versionOf(k);
       await put(k, { value: null });
-      const gone = await named({ invoiced: '0' }, '2026-12-02T12:00:00.000Z');
+      const gone = await named({ invoiced: '0' }, '2026-12-02T12:00:00.000Z', vInv);
       assert('deleted: nothing to merge into (404), the record still null', gone.code === 404 && (await stored(k)).value === null, JSON.stringify(gone));
     }
 
@@ -341,15 +381,15 @@ async function cleanUp() {
       // not deleted with it.
       const k = 'fct_project_dfg';
       await put(k, { value: JOB('dfg', 'Forest Hills', { archived: true, archivedAt: '2026-12-02T12:00:00.000Z' }) });
-      const read = await get(k);
+      const read = await get(k, { versions: '1' });
       await new Promise(r => setTimeout(r, 20));
-      await put(k, { value: JOB('dfg', 'Forest Hills', { archived: false, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T13:00:00.000Z' }) });
-      const late = await put(k, { value: null, baseUpdatedAt: read.body.updated_at });
+      await put(k, await onRead(k, { value: JOB('dfg', 'Forest Hills', { archived: false, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T13:00:00.000Z' }) }));
+      const late = await put(k, { value: null, baseVersion: read.body.version });
       let s = await stored(k);
       assert('read before a restore: refused as a conflict (409), the restored job kept', is409(late, 'Conflict') && s.value && s.value.archived === false,
         JSON.stringify({ late, s: s && s.value }));
-      const fresh = await get(k);
-      const gone = await put(k, { value: null, baseUpdatedAt: fresh.body.updated_at });
+      const fresh = await get(k, { versions: '1' });
+      const gone = await put(k, { value: null, baseVersion: fresh.body.version });
       assert('read again: deleted', gone.code === 200 && (await stored(k)).value === null, JSON.stringify(gone));
     }
 
@@ -440,11 +480,11 @@ async function cleanUp() {
       now = await left();
       assert('by cost code and sub code: the live job\'s row goes, the archived job\'s stays',
         byPair.code === 200 && !/\bl3\b/.test(now) && /\ba3\b/.test(now), JSON.stringify({ byPair, now }));
-      await put('fct_project_arc2', { value: JOB('arc2', 'Conemaugh', { archived: false, archivedAt: '2026-12-01T12:00:00.000Z' }) });
+      await put('fct_project_arc2', await onRead('fct_project_arc2', { value: JOB('arc2', 'Conemaugh', { archived: false, archivedAt: '2026-12-01T12:00:00.000Z' }) }));
       await run(rowsHandler, 'DELETE', { division: 'turf', subCode: 'Install' });
       now = await left();
       assert('once the job is restored, its rows go with the rest', !/\ba1\b|\ba2\b/.test(now) && /\ba3\b/.test(now), now);
-      await put('fct_project_arc2', { value: JOB('arc2', 'Conemaugh', { archived: true, archivedAt: '2026-12-05T12:00:00.000Z' }) });
+      await put('fct_project_arc2', await onRead('fct_project_arc2', { value: JOB('arc2', 'Conemaugh', { archived: true, archivedAt: '2026-12-05T12:00:00.000Z' }) }));
     }
 
     console.log('\n[the readers that list jobs leave an archived job out]');
@@ -456,7 +496,7 @@ async function cleanUp() {
       await db.query(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2, NOW())
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
         [CO + ':fct_projects_index', JSON.stringify({ ids: ['live', 'arc2', 'new'], _ts: 10 })]);
-      await put('fct_project_live', { value: JOB('live', 'Penn Cambria', { status: 'In Progress' }) });
+      await put('fct_project_live', await onRead('fct_project_live', { value: JOB('live', 'Penn Cambria', { status: 'In Progress' }) }));
       const exec = await report.readTurfProjects(neonShim(), CO);
       assert('the executive report (and Mathis, and the nightly job history): the live job alone',
         exec.map(p => p.id).join() === 'live', JSON.stringify(exec.map(p => p.id)));

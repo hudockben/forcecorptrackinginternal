@@ -233,9 +233,12 @@ async function quiet(log, ms = 3000) {
   await until(async () => { const n = log.length; const done = n === last; last = n; if (!done) await sleep(ms); return done; }, 90000);
 }
 const jobPuts = log => log.filter(l => l.m === 'PUT' && /^fct_project_/.test(l.key));
+// The save banner, and the job saves' message list (G1b), where a refused
+// job save says why.
 const banner = page => page.evaluate(() => {
   const b = document.getElementById('save-error-banner');
-  return b && b.style.display !== 'none' ? document.getElementById('save-error-msg').textContent : '';
+  const lines = [...document.querySelectorAll('#job-notices .job-notice .job-notice-msg')].map(el => el.textContent);
+  return [b && b.style.display !== 'none' ? document.getElementById('save-error-msg').textContent : ''].concat(lines).filter(Boolean).join(' | ');
 });
 
 (async () => {
@@ -269,10 +272,13 @@ const banner = page => page.evaluate(() => {
     // job j4, after the page has read the jobs and their rows and before its
     // recovery pass has finished: as its listing of the stored jobs is read.
     let colleague = null;
+    // A colleague's line goes on the version their page read (versions=1).
+    const versionOf = async key => ((await call(H.data, { method: 'GET', who: 'peer', query: { key, versions: '1' } })).body || {}).version;
     const one = await openPage('office', { onKeys: async () => {
       colleague = await call(H.bid, { method: 'PUT', who: 'peer',
-        query: { id: 'b-new', projectId: 'j3', projectKey: 'fct_project_j3' },
-        body: { bidItem: { id: 'b-new', cost_code: 'Turf', sub_code: 'Infill', quantity: '500', unit: 'SF', unit_cost: '2' }, ts: Date.now() } });
+        query: { id: 'b-new', projectId: 'j3', projectKey: 'fct_project_j3', versions: '1' },
+        body: { bidItem: { id: 'b-new', cost_code: 'Turf', sub_code: 'Infill', quantity: '500', unit: 'SF', unit_cost: '2' }, ts: Date.now(),
+                baseVersion: await versionOf('fct_project_j3') } });
       await pool.query('DELETE FROM daily_tracking WHERE row_id = $1', [`${CO}-j4-recent`]);
     } });
     assert('(control) the colleague\'s bid line was saved while the page loaded', colleague && colleague.status === 200, JSON.stringify(colleague));
@@ -320,8 +326,9 @@ const banner = page => page.evaluate(() => {
       }, null, { timeout: 30000 });
       // And then a colleague saves a bid line on that job, and deletes one of its entries.
       late = await call(H.bid, { method: 'PUT', who: 'peer',
-        query: { id: 'b-late', projectId: 'lost', projectKey: 'fct_project_lost' },
-        body: { bidItem: { id: 'b-late', cost_code: 'Turf', sub_code: 'Infill', quantity: '300', unit: 'SF', unit_cost: '2' }, ts: Date.now() } });
+        query: { id: 'b-late', projectId: 'lost', projectKey: 'fct_project_lost', versions: '1' },
+        body: { bidItem: { id: 'b-late', cost_code: 'Turf', sub_code: 'Infill', quantity: '300', unit: 'SF', unit_cost: '2' }, ts: Date.now(),
+                baseVersion: await versionOf('fct_project_lost') } });
       await pool.query('DELETE FROM daily_tracking WHERE row_id = $1', [`${CO}-lost-recent`]);
     } });
     assert('(control) with the listing slow, the colleague\'s bid line on the job put back was saved meanwhile', late && late.status === 200, JSON.stringify(late));
@@ -400,7 +407,7 @@ const banner = page => page.evaluate(() => {
       same((await getKey('fct_projects_index')).ids, INDEX.ids) && same((await getKey('fct_projects_index')).archived, ['arch']), JSON.stringify(await getKey('fct_projects_index')));
     assert('  and moved its stamp, so the other pages read again', (await getKey('fct_projects_index'))._ts > 1000, JSON.stringify(await getKey('fct_projects_index')));
 
-    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; });
+    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; document.querySelectorAll('#job-notices .job-notice').forEach(l => l.remove()); });
     old.log.length = 0;
     await old.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '0'; patchBidItem('j2', 'b-j2'); });
     await until(async () => old.log.some(l => /^bid-items:/.test(l.key) && l.status));
@@ -419,7 +426,7 @@ const banner = page => page.evaluate(() => {
 
     // Daily entries are left alone: the crews' day goes on being saved from a
     // tab nobody has reloaded.
-    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; });
+    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; document.querySelectorAll('#job-notices .job-notice').forEach(l => l.remove()); });
     await quiet(old.log, 1500);
     old.log.length = 0;
     const stampWas = (await getKey('fct_projects_index'))._ts;
@@ -447,7 +454,7 @@ const banner = page => page.evaluate(() => {
 
     // Delete Job on it. The page deletes the job's rows, then its record: the
     // record refused alone, the rows went and the job stayed.
-    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; });
+    await old.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; document.querySelectorAll('#job-notices .job-notice').forEach(l => l.remove()); });
     old.log.length = 0;
     const j1Rows = await rowIds('j1');
     await old.page.evaluate(() => { _deleteJobEverywhere('j1', getProj('j1')); });
@@ -486,8 +493,8 @@ const banner = page => page.evaluate(() => {
     // REGRESSION (job money, S8): below level 3 build 4 is the first build
     // that reads a bid line's priced mark and weight from the server, and
     // sends no money with a daily entry: a level 2 tab of build 3 is out of
-    // date — refused 409, as build 2 was. An admin's tab of build 3 is not:
-    // the server takes build 3 from admin and level 3 (MIN_PAGE_REV_PRICING).
+    // date — refused 409, as build 2 was. Since job saves carry versions
+    // (build 5), an admin's tab of build 3 is out of date too.
     const crew3 = await openPage('crew', { asBuild: '3' });
     crew3.log.length = 0;
     await crew3.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '4'; patchBidItem('j2', 'b-j2'); });
@@ -515,9 +522,12 @@ const banner = page => page.evaluate(() => {
     await office3.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '1600'; patchBidItem('j2', 'b-j2'); });
     await until(async () => office3.log.some(l => /^bid-items:/.test(l.key) && l.status));
     await quiet(office3.log, 1500);
-    assert('an admin tab of build 3 still saves its bid line', office3.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '200'
-      && Number((await getKey('fct_project_j2')).bidItems[0].quantity) === 1600 && (await banner(office3.page)) === '',
+    await until(async () => (await banner(office3.page)) !== '', 4000);
+    assert('an admin tab of build 3: its bid line is refused 409 too (build 3 is old at every level), nothing stored',
+      office3.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '409' && jobPuts(office3.log).length === 0
+      && Number((await getKey('fct_project_j2')).bidItems[0].quantity) === 1500,
       JSON.stringify(office3.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.named, l.status])) + ' ' + await banner(office3.page));
+    assert('  and the page says why: out of date, reload', /out of date/.test(await banner(office3.page)) && /Reload the page/.test(await banner(office3.page)), await banner(office3.page));
     assert('  no page errors', office3.errors.length === 0, office3.errors.join(' | '));
     await office3.ctx.close();
   } finally {

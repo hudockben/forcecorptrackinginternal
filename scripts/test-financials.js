@@ -26,6 +26,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { sliceSource } = require('./lib/fn-source');
 
 // The print path calls dwWrite(), which report-branding.js defines on window.
 // The real module is loaded rather than stubbed: printFinancials() produces a
@@ -121,9 +122,22 @@ function loadFinancials(file, projects, opts = {}) {
   const start = src.indexOf('/* ── Financials ───');
   const end   = src.indexOf('function renderSubCodePerf');
   if (start < 0 || end < 0) throw new Error(`Financials block not found in ${file}`);
+  // A page with the job saves (G1b, Turf) saves the bonus figures on the
+  // version it read of them, through the block's save and its parts: the
+  // block lifted, with the page's helpers it reaches here (no job is saved),
+  // its minute timer held, and its messages kept on the window.
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
+  const jobSavesCode = !jobSaves ? '' : [
+    'const setInterval = () => 0, _fctSessionOver = () => false, _projBlob = p => p;',
+    'const _saveProjTimers = {}, _biSavePending = {}, _biSaveTimers = {}; let _loggingOut = false;',
+    extractFunction(src, '_keepaliveTake'),
+    (src.match(/\nconst _JOB_KEY = [^\n]+\n/) || [''])[0],
+    sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', file + "'s job saves block"),
+    '_jobNotice = (key, text) => { (window.__notices = window.__notices || []).push([key, text]); }; _jobNoticeClear = () => {};',
+  ].join('\n');
   const code = contractHelperCode(src) + '\n\n' + invoiceHelperCode(src) + '\n\n'
              + CHAIN.concat(OWN_CHAIN.filter(n => src.includes(`function ${n}(`)))
-                 .map(n => extractFunction(src, n)).join('\n\n') + '\n\n' + src.slice(start, end);
+                 .map(n => extractFunction(src, n)).join('\n\n') + '\n\n' + jobSavesCode + '\n\n' + src.slice(start, end);
 
   const bar = { innerHTML: '' }, table = { innerHTML: '' };
   // The range menu: finSetDate() points it at Custom without a redraw.
@@ -227,9 +241,11 @@ function loadFinancials(file, projects, opts = {}) {
     BRANDING.dwWrite, BRANDING.dwBrand, win.dwReportTab,
     { canEdit: opts.canEdit !== false },
     { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
-    async key => {
+    async (key, o) => {
       captured.gets.push(key);
-      return typeof opts.server === 'function' ? opts.server() : (opts.server || { ok: true, value: null });
+      const got = await (typeof opts.server === 'function' ? opts.server() : (opts.server || { ok: true, value: null }));
+      // A read with versions=1 (Turf, G1b) says the version it read.
+      return o && o.versions && got && got.ok ? Object.assign({ version: 'v-read' + captured.gets.length }, got) : got;
     },
     (key, value, o) => {
       captured.puts.push({ key, value: JSON.parse(JSON.stringify(value)), keepalive: !!(o && o.keepalive) });
@@ -238,6 +254,14 @@ function loadFinancials(file, projects, opts = {}) {
     (fn) => { timers.set(++timerId, fn); return timerId; },
     (id) => { timers.delete(id); },
     async (url, init) => {
+      // The bonus figures saved through the job saves' save (Turf, G1b): kept
+      // as apiPut's are, answered with the version written.
+      if (init && init.method === 'PUT' && /\/data\//.test(url)) {
+        const body = JSON.parse(init.body);
+        captured.puts.push({ key: decodeURIComponent(url.split('/data/')[1].split('?')[0]), value: body.value, keepalive: !!init.keepalive, baseVersion: body.baseVersion });
+        await (opts.put ? opts.put() : undefined);
+        return { ok: true, status: 200, json: async () => ({ ok: true, version: 'v-saved' + captured.puts.length }) };
+      }
       captured.fetches.push({ url, auth: init && init.headers && init.headers.Authorization });
       // Honours the abort the page sends when a read hangs, as fetch does.
       const signal = init && init.signal;
@@ -257,7 +281,7 @@ function loadFinancials(file, projects, opts = {}) {
     store,
     boxes,
     // What the browser does when the page is closed or hidden.
-    fire: (type, state) => { if (state) doc.visibilityState = state; (listeners[type] || []).forEach(f => f()); },
+    fire: (type, state) => { if (state) doc.visibilityState = state; (listeners[type] || []).forEach(f => f({ preventDefault() {}, returnValue: undefined })); },
     // Run whatever is waiting — the debounced settings save.
     flushTimers: () => { const fns = [...timers.values()]; timers.clear(); fns.forEach(f => f()); },
     pendingTimers: () => timers.size,
@@ -1599,10 +1623,18 @@ async function settingsFromServer() {
       e.captured.puts.length === 1 && e.captured.puts[0].key === key
       && JSON.stringify(e.captured.puts[0].value) === JSON.stringify({ overhead: 7, target: 16, share: 50 }),
       JSON.stringify(e.captured.puts));
+    if (/\/\* ══ JOB SAVES: begin/.test(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8'))) {
+      assert('  on the version of the figures it read (baseVersion)', e.captured.puts[0].baseVersion === 'v-read1', JSON.stringify(e.captured.puts[0]));
+    }
+    // Its answer back (on Turf the next save goes on the version it hands back).
+    await settle();
     e.setBonus('target', '20');
     e.setBonus('target', '20', { value: '20' });
     assert('leaving the box saves at once rather than after the pause',
       e.captured.puts.length === 2 && e.captured.puts[1].value.target === 20 && e.pendingTimers() === 0);
+    if (/\/\* ══ JOB SAVES: begin/.test(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8'))) {
+      assert('  on the version the first save handed back', e.captured.puts[1].baseVersion === 'v-saved1', JSON.stringify(e.captured.puts[1]));
+    }
 
     const box = { value: '' };
     e.setBonus('share', '', box);
@@ -1802,7 +1834,11 @@ async function settingsKeyOnServer() {
     if (req === '@neondatabase/serverless') {
       return { neon: () => (strings, ...vals) => {
         const q = strings.join('?');
-        if (/^\s*INSERT INTO app_data/.test(q)) writes.push({ key: vals[0], value: JSON.parse(vals[1]) });
+        if (/^\s*INSERT INTO app_data/.test(q)) {
+          writes.push({ key: vals[0], value: JSON.parse(vals[1]) });
+          // A bonus key is made on a version (G1b): the store hands it out.
+          if (/RETURNING/.test(q)) return Promise.resolve([{ version: '2026-12-20T12:00:00.000000Z' }]);
+        }
         return Promise.resolve([]);
       } };
     }
@@ -1821,7 +1857,9 @@ async function settingsKeyOnServer() {
       setHeader() {}, status(c) { this._c = c; return this; },
       json(o) { resolve({ code: this._c || 200, body: o }); }, end() { resolve({ code: this._c || 200 }); },
     };
-    handler({ method, query: { key }, headers: {}, body }, res);
+    // The pages send their build: a bonus key's save from no build is an old
+    // page's, refused before it is weighed (api/lib/page-rev.js).
+    handler({ method, query: { key }, headers: { 'x-fct-page-rev': String(require(path.resolve(__dirname, '../api/lib/page-rev.js')).MIN_PAGE_REV) }, body }, res);
   });
 
   for (const file of FILES) {

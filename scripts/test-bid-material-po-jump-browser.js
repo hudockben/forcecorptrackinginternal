@@ -197,13 +197,16 @@ async function open(browser, cfg, context) {
       return m === 'GET' ? json({ purchaseOrders: list, updatedAt: stamp }) : json({ ok: true, changed: 0, purchaseOrders: list, updatedAt: stamp });
     }
     if (p === '/api/data/_batch') {
-      const values = {};
+      const values = {}, versions = {};
       (u.searchParams.get('keys') || '').split(',').forEach(k => {
         if (k === cfg.lists) values[k] = LISTS;
         else if (k.startsWith(cfg.project) && projects[k.slice(cfg.project.length)]) values[k] = projects[k.slice(cfg.project.length)];
+        if (values[k] !== undefined) versions[k] = '2026-11-10 00:00:01.000000';
       });
-      return json({ values });
+      // Each record's version, where the page asks for them (versions=1).
+      return json(u.searchParams.get('versions') === '1' ? { values, versions } : { values });
     }
+    if (p === '/api/bid-items' && m === 'PUT') return json({ ok: true, version: '2026-11-10 00:00:02.000000' });
     if (p === '/api/data/_keys') return json({ ids: ['p1', 'p2'] });
     if (p === '/api/data/' + cfg.index) return json({ value: ['p1', 'p2'] });
     if (p === '/api/data/' + cfg.lists && m === 'GET') return json({ value: LISTS });
@@ -556,16 +559,17 @@ async function desktop(browser, cfg) {
 
   // ── An edit to the bid, not saved yet ─────────────────────────────────────
   // A bid line saves itself 600ms after the last key. The link is followed
-  // inside that: the bid page sends the line as it closes.
+  // inside that: the bid page sends the line as it closes (where the page
+  // asks for the version written, versions=1 first in its address).
   await page.click('.tab-btn[data-tab="home"]');
   await sleep(150);
   await page.evaluate(() => openBidView('p1'));
   await page.fill(`#bid-fullscreen input[oninput*="'b1','quantity'"]`, '4010');
   s = await follow(page, 'b1', 'l4');
-  const sentBy = writes.filter(w => /^PUT \/api\/bid-items\?id=b1&projectId=p1&/.test(w)).length;
+  const sentBy = writes.filter(w => /^PUT \/api\/bid-items\?(versions=1&)?id=b1&projectId=p1&/.test(w)).length;
   await sleep(1200);
   const later = await state(page);
-  const lineSaves = writes.filter(w => /^PUT \/api\/bid-items\?id=b1&projectId=p1&/.test(w));
+  const lineSaves = writes.filter(w => /^PUT \/api\/bid-items\?(versions=1&)?id=b1&projectId=p1&/.test(w));
   ok('an edit to the bid not saved yet is sent as the link closes the bid page, once',
     onTab(s) && sentBy === 1 && lineSaves.length === 1 && await page.evaluate(() => getProj('p1').bidItems.find(b => b.id === 'b1').quantity === '4010'),
     writes.join(' | '));

@@ -71,12 +71,39 @@
  *     a job set Complete on its card completes the job's rows (one with no
  *     id among them), their bid figures as stored, another job's row as it
  *     was;
- *   - build 3, level 2: the same, and the job's save is refused ("Reload":
- *     below level 3 the server takes job saves from build 4 on), the job as
- *     stored, the refusal shown, sent once; no row's bid figure changed;
- *   - build 2, level 2: the same Complete is refused with the job's save (a
- *     page that does not say it draws no money): the rows as stored, the
- *     refusal shown, sent once;
+ *   - build 3, level 2: the job's save is refused ("Reload": the server
+ *     takes job saves from build 5 on), and so is its cost rows' save, which
+ *     the server holds to the build too: the job and every row as stored
+ *     (none Complete while the job is not), the refusal shown, each sent
+ *     once;
+ *   - build 3, level 3: the same, for a tab that draws the money: both
+ *     saves refused, the job and the rows as stored;
+ *   - build 2, level 2: the same Complete is refused with the job's save
+ *     (the page is out of date): the rows as stored, the refusal shown, sent
+ *     once;
+ *   - builds 4 and 3, level 3, a row added on Cost Tracking (the rows saved
+ *     alone): build 4's is stored; build 3's is refused, the rows as stored,
+ *     and the page shows the line a refused job save shows (out of date:
+ *     reload, then make the change again);
+ *   - builds 4 and 3, level 3, a unit set on the Scale of Economy (it saves
+ *     the units, then each job whose bid lines carry those codes): build 4
+ *     saves both; build 3's units' save is refused as its job's save is, the
+ *     units and the bid line's unit as stored, the refusal shown;
+ *   - build 3, level 3, a Procore estimate imported on the bid: the job's
+ *     record is the one thing it saves, refused, the bid as stored, the
+ *     refusal shown;
+ *   - builds 3 and 4, level 3, an estimate that only re-quantifies the bid's
+ *     own lines, then the Send to Procurement it offers, accepted and every
+ *     line added (over the real Procurement handler): build 3's job save and
+ *     its send are both refused (409 Reload), no Procurement row, the
+ *     checklist says reload; build 4 saves the job and the rows at the
+ *     estimate's quantities;
+ *   - build 3, level 3, a bid line's quantity typed (refused), then Add to
+ *     Procurement: the send is refused too, no row at the typed quantity;
+ *   - build 3, level 3, a row sent before, the line's quantity typed
+ *     (refused), then "Use bid qty" on the row the sheet flags: refused (409
+ *     stale_bid), the row as stored, the sheet puts its Quantity back and
+ *     says reload;
  *   - build 3, level 2: the tab was sent no inventory; a Daily Tracking row
  *     an Inventory entry drew, deleted: the entry lets go of it, the rest of
  *     it and the other entry as stored;
@@ -197,6 +224,7 @@ const H = {
   bid:      require(path.join(ROOT, 'api/bid-items.js')),
   rows:     require(path.join(ROOT, 'api/daily-rows.js')),
   trucking: require(path.join(ROOT, 'api/trucking.js')),
+  proc:     require(path.join(ROOT, 'api/procurement.js')),
 };
 
 let passed = 0, failed = 0;
@@ -213,6 +241,7 @@ const U = {};
 async function teardown() {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
   await q('DELETE FROM trucking_entries WHERE company_code = $1', [CO]);
+  await q('DELETE FROM procurement_items WHERE company_code = $1', [CO]);
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
   await q('DELETE FROM users WHERE company_code = $1', [CO]);
   await q('DELETE FROM companies WHERE code = $1', [CO]);
@@ -253,6 +282,7 @@ const TR = (id, extra) => Object.assign({ id, tr_number: 'TR-' + id, driver: 'Da
 async function seed(lists = LISTS()) {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
   await q('DELETE FROM trucking_entries WHERE company_code = $1', [CO]);
+  await q('DELETE FROM procurement_items WHERE company_code = $1', [CO]);
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
   await putKey('fct_project_' + JOB, { id: JOB, 'project-name': 'Hauling Job', status: 'In Progress', 'contract-amount': '50000',
     bidItems: [{ id: 'b1', cost_code: 'Haul', sub_code: 'Stone', unit: 'TN', quantity: '100', unit_cost: '5', change_orders: [] },
@@ -321,7 +351,9 @@ const server = http.createServer((rq, res) => {
 // Each write is handed to its handler in the order the page sent it, one at
 // a time: what reaches the server first is answered first.
 let chain = Promise.resolve();
-function viaHandler(handler, route, query) {
+// `entry`, given: the request's line in the tab's log, which takes the
+// answer's error name (a job save's Conflict from a Refused).
+function viaHandler(handler, route, query, entry) {
   const rq = route.request();
   let body = {};
   try { body = rq.postData() ? JSON.parse(rq.postData()) : {}; } catch { body = {}; }
@@ -334,6 +366,7 @@ function viaHandler(handler, route, query) {
   const p = rq.method() === 'GET' ? run() : (chain = chain.then(run, run));
   return p.then(({ status, body: out }) => {
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(out) }).catch(() => {});
+    if (entry && out && out.error) entry.error = out.error;
     return status;
   });
 }
@@ -349,6 +382,11 @@ const READY = {
 // Set: each Daily Tracking write is answered 503 (the server out of reach),
 // so the page keeps it in its write-ahead log.
 let failRowWrites = false;
+// Set: Procurement's requests go to its real handler (otherwise answered {}),
+// and the page's dialogs (an import's "Send the bid lines to Procurement
+// now?") are accepted rather than dismissed.
+let realProcurement = false;
+let acceptDialogs = false;
 // `page`: another division's page (file, division, the job it waits for).
 // `reuse`: a browser (context) already open, whose storage the page finds.
 async function openTab(build, who, where = 'trucking', page0 = { file: 'tracker.html', division: 'turf', job: JOB }, reuse = null) {
@@ -356,7 +394,7 @@ async function openTab(build, who, where = 'trucking', page0 = { file: 'tracker.
   const page = await ctx.newPage();
   const errors = [], log = [];
   page.on('pageerror', e => errors.push(e.message));
-  page.on('dialog', d => d.dismiss().catch(() => {}));
+  page.on('dialog', d => (acceptDialogs ? d.accept() : d.dismiss()).catch(() => {}));
   await page.addInitScript(({ t, user, division }) => {
     localStorage.setItem('fct_token', t);
     localStorage.setItem('fct_user', JSON.stringify(user));
@@ -370,14 +408,18 @@ async function openTab(build, who, where = 'trucking', page0 = { file: 'tracker.
     const qy = Object.fromEntries(url.searchParams);
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
     const note = key => { const e = { m, key }; log.push(e); return e; };
-    if (p.startsWith('/api/data/')) { const key = decodeURIComponent(p.slice('/api/data/'.length)); const e = note(key); e.status = await viaHandler(H.data, route, { ...qy, key }); return; }
-    if (p === '/api/bid-items') { const e = note('bid-items'); e.status = await viaHandler(H.bid, route, qy); return; }
+    if (p.startsWith('/api/data/')) { const key = decodeURIComponent(p.slice('/api/data/'.length)); const e = note(key); e.status = await viaHandler(H.data, route, { ...qy, key }, e); return; }
+    if (p === '/api/bid-items') { const e = note('bid-items'); e.status = await viaHandler(H.bid, route, qy, e); return; }
     if (p === '/api/daily-rows') {
       const e = note('daily-rows');
       if (failRowWrites && m !== 'GET') { e.status = 503; return json({ error: 'Unavailable', detail: 'Try again in a moment.' }, 503); }
       e.status = await viaHandler(H.rows, route, qy); return;
     }
     if (p === '/api/trucking') { const e = note('trucking'); e.status = await viaHandler(H.trucking, route, qy); return; }
+    if (p === '/api/procurement' && realProcurement) {
+      const e = note('procurement' + (qy.action ? ':' + qy.action : ''));
+      e.status = await viaHandler(H.proc, route, qy, e); return;
+    }
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
     if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
     if (p === '/api/job-overtime') return json({ jobs: {} });
@@ -800,25 +842,35 @@ const type = async (page, id, field, value) => {
     await tab.ctx.close();
 
     // ── Cost rows, inventory, scale entries, fin settings ──────────────────
-    for (const build of [4, 3]) {
-      console.log(`\n[build ${build}, level 2: a job set Complete on its card]`);
+    for (const [build, who] of [[4, 'l2'], [3, 'l2'], [3, 'l3']]) {
+      console.log(`\n[build ${build}, level ${who.slice(1)}: a job set Complete on its card]`);
       await seedLevel3Only();
-      tab = await openTab(build, 'l2', 'info');
+      tab = await openTab(build, who, 'info');
       const costHeld = await tab.page.evaluate(() => ({ n: costRows.length, keys: [...new Set(costRows.flatMap(r => Object.keys(r)))].sort() }));
-      assert('the tab holds the three cost rows as id, codes and status only',
-        costHeld.n === 3 && costHeld.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(costHeld));
+      if (who === 'l2') {
+        assert('the tab holds the three cost rows as id, codes and status only',
+          costHeld.n === 3 && costHeld.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(costHeld));
+      } else {
+        assert('(control) the tab holds the three cost rows with their bid figures', costHeld.n === 3 && costHeld.keys.includes('bid_item_cost'), JSON.stringify(costHeld));
+      }
       await setStatus(tab.page, 'Complete');
       await quiet(tab.log);
       const cr = (await getKey('fct_cost_rows')) || [];
       const jobPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB);
+      const crPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_cost_rows');
       if (build === 4) {
         assert('the job is saved Complete', ((await getKey('fct_project_' + JOB)) || {}).status === 'Complete');
+        assert('its cost rows\' save is taken (200), sent once', crPuts.length === 1 && crPuts[0].status === 200, JSON.stringify(crPuts));
         assert('its two rows Complete (the one with no id among them), the other job\'s row as it was',
           cr.length === 3 && cr[0].status === 'Complete' && cr[1].status === 'Complete' && cr[2].status === 'At Risk', JSON.stringify(cr));
         assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       } else {
         assert('the job\'s save is refused (409): the job as stored', jobPuts.length === 1 && jobPuts[0].status === 409
           && ((await getKey('fct_project_' + JOB)) || {}).status === 'In Progress', JSON.stringify(jobPuts));
+        assert('its cost rows\' save is refused too (409 Reload), sent once', crPuts.length === 1 && crPuts[0].status === 409 && crPuts[0].error === 'Reload',
+          JSON.stringify(crPuts));
+        assert('every row\'s status as stored: none Complete while the job is not', cr.map(r => r.status).join(',') === COST().map(r => r.status).join(','),
+          JSON.stringify(cr));
         assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
           (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       }
@@ -838,10 +890,226 @@ const type = async (page, id, field, value) => {
       assert('…and its cost rows\' with it: every row as stored', cr.map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(',')
         === COST().map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
       const crPuts = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_cost_rows');
-      assert('the cost rows\' save sent once, refused (409)', crPuts.length === 1 && crPuts[0].status === 409, JSON.stringify(crPuts));
+      assert('the cost rows\' save sent once, refused (409 Reload)', crPuts.length === 1 && crPuts[0].status === 409 && crPuts[0].error === 'Reload', JSON.stringify(crPuts));
       assert('the refusal is shown, no page error', (await saveError(tab.page)) !== '' && tab.errors.length === 0, tab.errors.join(' | '));
       await tab.ctx.close();
     }
+
+    for (const build of [4, 3]) {
+      console.log(`\n[build ${build}, level 3: a row added on Cost Tracking (a save of the rows alone)]`);
+      await seedLevel3Only();
+      tab = await openTab(build, 'l3', 'info');
+      await tab.page.evaluate(() => document.querySelector('.tab-btn[data-tab="cost"]').click());
+      await quiet(tab.log);
+      const n0 = tab.log.length;
+      await tab.page.evaluate(() => addCostRow());
+      await quiet(tab.log);
+      const crPuts = tab.log.slice(n0).filter(x => x.m === 'PUT' && x.key === 'fct_cost_rows');
+      const cr = (await getKey('fct_cost_rows')) || [];
+      if (build === 4) {
+        assert('the rows\' save is taken (200): the three rows and the new one', crPuts.length === 1 && crPuts[0].status === 200 && cr.length === 4, JSON.stringify(crPuts) + ' ' + cr.length);
+        assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        assert('the rows\' save is refused (409 Reload), sent once: the three rows as stored', crPuts.length === 1 && crPuts[0].status === 409 && crPuts[0].error === 'Reload'
+          && JSON.stringify(cr.map(r => r.id)) === JSON.stringify(COST().map(r => r.id)), JSON.stringify(crPuts) + ' ' + JSON.stringify(cr));
+        assert('the page says it is out of date, as for a job\'s save ("Reload the page, then make the change again"), no page error',
+          /out of date/.test(await saveError(tab.page)) && /Reload the page, then make the change again/.test(await saveError(tab.page)) && tab.errors.length === 0,
+          (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      await tab.ctx.close();
+    }
+
+    // Keys in order, as Postgres does not keep them.
+    const sorted = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x));
+    for (const build of [4, 3]) {
+      console.log(`\n[build ${build}, level 3: a unit set on the Scale of Economy]`);
+      await seedLevel3Only();
+      await putKey('fct_soe_units', { 'General||Travel': 'HR' });
+      tab = await openTab(build, 'l3', 'info');
+      await tab.page.evaluate(() => analyticsSwitchTab('scale'));
+      await quiet(tab.log);
+      // The unit box's commit (_soeEditUnit): Haul / Stone in CY.
+      const n0 = tab.log.length;
+      await tab.page.evaluate(() => _soeSetUnit('Haul', 'Stone', 'CY'));
+      await quiet(tab.log);
+      const units = await getKey('fct_soe_units');
+      const line = (((await getKey('fct_project_' + JOB)) || {}).bidItems || []).find(b => b.id === 'b1') || {};
+      const writes = tab.log.slice(n0).filter(x => x.m !== 'GET');
+      const unitPuts = writes.filter(x => x.key === 'fct_soe_units');
+      const jobPuts = writes.filter(x => x.key === 'fct_project_' + JOB);
+      if (build === 4) {
+        assert('the units\' save is taken (200), sent once', unitPuts.length === 1 && unitPuts[0].status === 200, JSON.stringify(writes));
+        assert('the units stored: Haul / Stone in CY beside the rest', sorted(units) === sorted({ 'General||Travel': 'HR', 'Haul||Stone': 'CY' }), JSON.stringify(units));
+        assert('the job\'s save is taken: its Haul / Stone line in CY', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200) && line.unit === 'CY',
+          JSON.stringify(jobPuts) + ' ' + JSON.stringify(line));
+        assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        assert('the units\' save is refused (409 Reload), sent once', unitPuts.length === 1 && unitPuts[0].status === 409 && unitPuts[0].error === 'Reload',
+          JSON.stringify(writes));
+        assert('the units as stored', sorted(units) === sorted({ 'General||Travel': 'HR' }), JSON.stringify(units));
+        assert('the job\'s save is refused (409): its Haul / Stone line in TN, as stored', jobPuts.length === 1 && jobPuts[0].status === 409 && line.unit === 'TN',
+          JSON.stringify(jobPuts) + ' ' + JSON.stringify(line));
+        assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+          (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      await tab.ctx.close();
+    }
+
+    console.log('\n[build 3, level 3: a Procore estimate imported on the bid]');
+    {
+      await seed();
+      tab = await openTab(3, 'l3', 'info');
+      const before = await getKey('fct_project_' + JOB);
+      const n0 = tab.log.length;
+      await tab.page.evaluate(job => showProcoreImport(job), JOB);
+      await tab.page.setInputFiles('#pc-file', { name: 'estimate.csv', mimeType: 'text/csv',
+        buffer: Buffer.from('Estimate,Name,Quantity,U/M,Unit Cost\nHaul,,,,\n,Stone,120,TN,6\n,Gravel,50,TN,7\n') });
+      await tab.page.waitForFunction(() => { const b = document.getElementById('pc-commit'); return !!b && !b.disabled; }, null, { timeout: 15000 });
+      await tab.page.click('#pc-commit');
+      await quiet(tab.log);
+      const held = await tab.page.evaluate(job => getProj(job).bidItems.map(b => [b.cost_code, b.sub_code, b.quantity, b.unit_cost].join('|')), JOB);
+      assert('(control) the tab took the estimate: Haul / Stone at 120 × 6, Haul / Gravel added',
+        held.includes('Haul|Stone|120|6') && held.includes('Haul|Gravel|50|7'), JSON.stringify(held));
+      const writes = tab.log.slice(n0).filter(x => x.m !== 'GET');
+      const jobPuts = writes.filter(x => x.key === 'fct_project_' + JOB);
+      assert('its one save is the job\'s record, refused (409 Reload)', jobPuts.length === 1 && jobPuts[0].status === 409 && jobPuts[0].error === 'Reload',
+        JSON.stringify(writes));
+      assert('nothing else written (the job index\'s stamp at most)', writes.every(x => x.key === 'fct_project_' + JOB || x.key === 'fct_projects_index'),
+        JSON.stringify(writes));
+      const after = await getKey('fct_project_' + JOB);
+      assert('the bid as stored', sorted(after) === sorted(before), JSON.stringify(after && after.bidItems));
+      assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+        (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
+    // What a tab sends to Procurement from its copy of the bid, over the real
+    // handler (api/procurement.js): the send it offers after an estimate
+    // that only re-quantifies the bid's own lines (the ids and codes as
+    // stored, so the checklist finds the bid it holds agrees with the
+    // server's), a send after a bid line's own edit, and "Use bid qty" on a
+    // row sent before. Build 4 is this checkout's page: its import is saved,
+    // its send taken.
+    realProcurement = true;
+    const procRows = () => q(`SELECT id, bid_item_id, quantity::float8 AS qty, unit, bid_qty_at_send::float8 AS at_send
+      FROM procurement_items WHERE company_code = $1 AND deleted_at IS NULL ORDER BY bid_item_id`, [CO]);
+    // The checklist's lines, every one ticked, then Add.
+    const sendAll = async page => {
+      const listed = await page.waitForFunction(() => document.querySelectorAll('[data-si]').length > 0, null, { timeout: 20000 }).then(() => true, () => false);
+      const lines = await page.evaluate(() => [...document.querySelectorAll('[data-si]')].map(b => b.closest('label').textContent.replace(/\s+/g, ' ').trim()));
+      if (listed) {
+        await page.evaluate(() => document.querySelectorAll('[data-si]').forEach(b => { if (!b.disabled) { b.checked = true; b.dispatchEvent(new Event('change', { bubbles: true })); } }));
+        await page.click('[data-send="go"]');
+      }
+      return lines;
+    };
+    const sendErr = page => page.evaluate(() => { const e = document.getElementById('fctproc-send-err'); return e ? e.textContent : ''; });
+    const procWrites = (tab, n0) => tab.log.slice(n0).filter(x => x.m !== 'GET' && /^procurement/.test(x.key));
+    for (const build of [3, 4]) {
+      console.log(`\n[build ${build}, level 3: a Procore estimate that only re-quantifies the bid's lines, then the Send to Procurement it offers, accepted]`);
+      await seed();
+      acceptDialogs = true;
+      tab = await openTab(build, 'l3', 'info');
+      const before = await getKey('fct_project_' + JOB);
+      const n0 = tab.log.length;
+      await tab.page.evaluate(job => showProcoreImport(job), JOB);
+      await tab.page.setInputFiles('#pc-file', { name: 'estimate.csv', mimeType: 'text/csv',
+        buffer: Buffer.from('Estimate,Name,Quantity,U/M,Unit Cost\nHaul,,,,\n,Stone,250,TN,6\nGeneral,,,,\n,Travel,12,HR,45\n') });
+      await tab.page.waitForFunction(() => { const b = document.getElementById('pc-commit'); return !!b && !b.disabled; }, null, { timeout: 15000 });
+      await tab.page.click('#pc-commit');
+      const lines = await sendAll(tab.page);
+      assert('(control) the checklist it offers lists both lines at the estimate\'s quantities',
+        lines.length === 2 && lines.some(l => /Stone/.test(l) && /250/.test(l)) && lines.some(l => /Travel/.test(l) && /12/.test(l)), JSON.stringify(lines));
+      await sleep(500);
+      await quiet(tab.log);
+      const writes = tab.log.slice(n0).filter(x => x.m !== 'GET');
+      const jobPuts = writes.filter(x => x.key === 'fct_project_' + JOB);
+      const sends = procWrites(tab, n0);
+      const rows = await procRows();
+      const after = await getKey('fct_project_' + JOB);
+      if (build === 3) {
+        assert('the job\'s save is refused (409 Reload), the bid as stored', jobPuts.length === 1 && jobPuts[0].status === 409 && sorted(after) === sorted(before),
+          JSON.stringify(jobPuts) + ' ' + JSON.stringify(after && after.bidItems));
+        assert('the send is refused too (409 Reload), sent once: no Procurement row', sends.length === 1 && sends[0].key === 'procurement:send'
+          && sends[0].status === 409 && sends[0].error === 'Reload' && rows.length === 0, JSON.stringify(sends) + ' ' + JSON.stringify(rows));
+        assert('the checklist says the page is out of date (reload, then make the change again), no page error',
+          /out of date/.test(await sendErr(tab.page)) && /Reload the page, then make the change again/.test(await sendErr(tab.page)) && tab.errors.length === 0,
+          (await sendErr(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        const q2 = id => ((after.bidItems || []).find(b => b.id === id) || {}).quantity;
+        assert('the job is saved at the estimate\'s quantities (250 and 12)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200) && q2('b1') === '250' && q2('b2') === '12',
+          JSON.stringify(jobPuts) + ' ' + JSON.stringify(after && after.bidItems));
+        assert('the send is taken: a row for each line at the bid\'s quantity, as its bid at send',
+          sends.length === 1 && sends[0].status === 200 && rows.length === 2 && rows[0].bid_item_id === 'b1' && rows[0].qty === 250 && rows[0].at_send === 250
+            && rows[1].bid_item_id === 'b2' && rows[1].qty === 12 && rows[1].at_send === 12, JSON.stringify(sends) + ' ' + JSON.stringify(rows));
+        assert('no error shown, no page error', (await sendErr(tab.page)) === '' && (await saveError(tab.page)) === '' && tab.errors.length === 0,
+          (await sendErr(tab.page)) + ' ' + (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      acceptDialogs = false;
+      await tab.ctx.close();
+    }
+
+    console.log('\n[build 3, level 3: a bid line\'s quantity typed (refused), then Add to Procurement]');
+    {
+      await seed();
+      tab = await openTab(3, 'l3', 'info');
+      const before = await getKey('fct_project_' + JOB);
+      const n0 = tab.log.length;
+      await tab.page.evaluate(job => updateBidItem(job, 'b1', 'quantity', '300'), JOB);
+      await sleep(1500);
+      await quiet(tab.log);
+      await tab.page.evaluate(job => { _procEnsureConfigured(); FCTProcurement.openSendModal(job); }, JOB);
+      const lines = await sendAll(tab.page);
+      assert('(control) the checklist lists the line at the quantity the tab holds (300)', lines.some(l => /Stone/.test(l) && /300/.test(l)), JSON.stringify(lines));
+      await sleep(500);
+      await quiet(tab.log);
+      const bidPuts = tab.log.slice(n0).filter(x => x.m === 'PUT' && x.key === 'bid-items');
+      const sends = procWrites(tab, n0);
+      const rows = await procRows();
+      assert('the bid line\'s save is refused (409 Reload), the bid as stored', bidPuts.length >= 1 && bidPuts.every(x => x.status === 409)
+        && sorted(await getKey('fct_project_' + JOB)) === sorted(before), JSON.stringify(bidPuts));
+      assert('the send is refused too (409 Reload), sent once: no Procurement row at 300', sends.length === 1 && sends[0].status === 409 && sends[0].error === 'Reload'
+        && rows.length === 0, JSON.stringify(sends) + ' ' + JSON.stringify(rows));
+      assert('the checklist says the page is out of date, no page error', /out of date/.test(await sendErr(tab.page)) && tab.errors.length === 0,
+        (await sendErr(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
+    console.log('\n[build 3, level 3: a row sent before at 100 TN; the bid line\'s quantity typed (refused); "Use bid qty" on the row]');
+    {
+      await seed();
+      await q(`INSERT INTO companies (code, name) VALUES ($1, 'Old Tabs Test') ON CONFLICT (code) DO NOTHING`, [CO]);
+      await q(`INSERT INTO procurement_items (id, company_code, division, project_id, source, bid_item_id, cost_code, sub_code, quantity, unit, bid_qty_at_send, bid_unit_at_send)
+               VALUES ('r15pr1', $1, 'turf', $2, 'bid', 'b1', 'Haul', 'Stone', 100, 'TN', 100, 'TN')`, [CO, JOB]);
+      tab = await openTab(3, 'l3', 'info');
+      await tab.page.evaluate(job => updateBidItem(job, 'b1', 'quantity', '300'), JOB);
+      await sleep(1500);
+      await quiet(tab.log);
+      // The sheet opened on the job, as one the person left it on.
+      await tab.page.evaluate(job => _fctScopedStorage(localStorage).setItem('fct_proc_project_turf', job), JOB);
+      await tab.page.evaluate(() => document.querySelector('.tab-btn[data-tab="procurement"]').click());
+      const USE = '[data-act="use-bid"][data-row="r15pr1"]', QTY = '[data-pr="r15pr1"][data-pf="quantity"]';
+      const flagged = await tab.page.waitForFunction(sel => !!document.querySelector(sel), USE, { timeout: 20000 }).then(() => true, () => false);
+      const flag = await tab.page.evaluate(() => { const e = document.querySelector('.fctproc-bidchg'); return e ? e.textContent : ''; });
+      assert('(control) the sheet flags the row: the bid line changed since it was sent, as the tab holds it (100 → 300)', flagged && /100/.test(flag) && /300/.test(flag), flag);
+      await quiet(tab.log);
+      const n0 = tab.log.length;
+      if (flagged) await tab.page.click(USE);
+      await sleep(800);
+      await quiet(tab.log);
+      const patches = procWrites(tab, n0);
+      const row = (await procRows())[0] || {};
+      assert('"Use bid qty" is refused (409 stale_bid), sent once: the row at 100 TN, its bid at send 100', patches.length === 1 && patches[0].m === 'PATCH'
+        && patches[0].status === 409 && patches[0].error === 'stale_bid' && row.qty === 100 && row.at_send === 100 && row.unit === 'TN',
+        JSON.stringify(patches) + ' ' + JSON.stringify(row));
+      const shown = await tab.page.evaluate(sel => { const e = document.querySelector(sel); return e ? e.value : null; }, QTY);
+      assert('the sheet puts the row\'s Quantity back as saved (100) and says the page is out of date, no page error',
+        shown === '100' && /out of date/.test(await saveError(tab.page)) && /Reload the page, then make the change again/.test(await saveError(tab.page)) && tab.errors.length === 0,
+        shown + ' ' + (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+    realProcurement = false;
 
     console.log('\n[build 3, level 2: a Daily Tracking row an Inventory entry drew, deleted]');
     await seedLevel3Only();
@@ -890,7 +1158,11 @@ const type = async (page, id, field, value) => {
       // bid it works out of its own copy is $0, which the server does not take.
       assert('(control) the tab, sent no price, worked 2026\'s bid out as $0', held === '0', held);
       if (build === 4) {
-        assert('the job\'s save is taken (200)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200), JSON.stringify(jobPuts));
+        // Sent on the version the tab read (build 5): the level 3's price
+        // since then meets it with one Conflict; the tab reads the job, puts
+        // its change on it, and the save lands.
+        assert('the job\'s save is taken (200)', jobPuts.length === 2 && jobPuts[0].status === 409 && jobPuts[0].error === 'Conflict' && jobPuts[1].status === 200,
+          JSON.stringify(jobPuts));
         assert('2026 stored with its $25,000 and the bid worked out from the stored prices ($1,150 × 0.5 = $575)',
           job['contract-years'] && job['contract-years'].rest === '2027' && job['contract-years'].years.length === 1
           && job['contract-years'].years[0].year === '2026' && job['contract-years'].years[0].amount === '25000' && job['contract-years'].years[0].bid === '575',
@@ -920,7 +1192,10 @@ const type = async (page, id, field, value) => {
       const linePuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'bid-items');
       const b1 = (((await getKey('fct_project_' + JOB)) || {}).bidItems || [])[0] || {};
       if (build === 4) {
-        assert('the line\'s save is taken (200)', linePuts.length === 1 && linePuts[0].status === 200, JSON.stringify(linePuts));
+        // On the version the tab read (build 5): one Conflict (the level 3's
+        // price since), then the line, put on the job as read, lands.
+        assert('the line\'s save is taken (200)', linePuts.length === 2 && linePuts[0].status === 409 && linePuts[0].error === 'Conflict' && linePuts[1].status === 200,
+          JSON.stringify(linePuts));
         assert('the line stored with its 120 and the level 3\'s price (6)', b1.quantity === 120 && b1.unit_cost === '6', JSON.stringify(b1));
         const tabLines = await tab.page.evaluate(job => getProj(job).bidItems.map(b => ({ id: b.id, unit_cost: b.unit_cost, priced: b.priced, w: b.pctWeight })), JOB);
         assert('the tab was sent no price, and the answer hands it none', tabLines.every(b => b.unit_cost === undefined), JSON.stringify(tabLines));
