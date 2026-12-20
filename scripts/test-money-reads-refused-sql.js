@@ -223,7 +223,13 @@ async function seed() {
 
 const dataGet = (user, key) => call(H.data, 'GET', { key }, undefined, user);
 const dataPut = (user, key, value, extra, query) => call(H.data, 'PUT', Object.assign({ key }, query || {}), Object.assign({ value }, extra || {}), user);
-const dataPatch = (user, key, fields) => call(H.data, 'PATCH', { key }, { fields }, user);
+const dataPatch = (user, key, fields, extra) => call(H.data, 'PATCH', { key }, Object.assign({ fields }, extra || {}), user);
+// A change to a stored bonus or job record names the version it was read at
+// (G1b), the version a read with versions=1 hands out.
+const onVersion = async key => {
+  const r = await q(`SELECT ${require(path.join(ROOT, 'api/lib/job-version.js')).VERSION_SQL} AS version FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return { baseVersion: r.length ? r[0].version : null };
+};
 const batch = (user, keys) => call(H.data, 'GET', { key: '_batch', keys: keys.join(',') }, undefined, user);
 const del = (user, division, query) => call(H.rows, 'DELETE', Object.assign({ division }, query), undefined, user);
 const refusedShape = (r, saving) => r.statusCode === 403 && r.body && r.body.error === 'Refused'
@@ -324,9 +330,9 @@ async function testWrites() {
   assert('a merge into fct_inventory by level 2: 403', refusedShape(r, true), show(r));
   r = await dataPut(U.T_L3, 'fct_scale_manual', [...SCALE, { id: 's2', total_cost: '9' }]);
   assert('level 3: the scale entries saved as sent', r.statusCode === 200 && ((await read('fct_scale_manual')) || []).length === 2, show(r));
-  r = await dataPatch(U.K_L3, 'fct_kiewit_fin_settings', { bonusPct: 9 });
+  r = await dataPatch(U.K_L3, 'fct_kiewit_fin_settings', { bonusPct: 9 }, await onVersion('fct_kiewit_fin_settings'));
   assert('Kiewit level 3: merged', r.statusCode === 200 && (await read('fct_kiewit_fin_settings')).bonusPct === 9, show(r));
-  r = await dataPut(U.M_ADMIN, 'fct_mansio_fin_settings', { bonusPct: 1 });
+  r = await dataPut(U.M_ADMIN, 'fct_mansio_fin_settings', { bonusPct: 1 }, await onVersion('fct_mansio_fin_settings'));
   assert('Mansio admin: saved', r.statusCode === 200 && (await read('fct_mansio_fin_settings')).bonusPct === 1, show(r));
 
   console.log('\n[PUT inventory below level 3: the stored entries kept, a deleted row let go of]');

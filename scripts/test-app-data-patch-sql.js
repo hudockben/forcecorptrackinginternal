@@ -76,8 +76,8 @@ Module._load = function (req, parent) {
 };
 const handler = require(path.resolve(__dirname, '../api/data/[key].js'));
 
-const call = (method, key, body) => new Promise((resolve, reject) => {
-  const req = { method, query: { key }, headers: { 'x-fct-page-rev': PAGE_REV }, body: body || {} };
+const call = (method, key, body, query) => new Promise((resolve, reject) => {
+  const req = { method, query: Object.assign({ key }, query || {}), headers: { 'x-fct-page-rev': PAGE_REV }, body: body || {} };
   const res = {
     setHeader() {}, status(c) { this._c = c; return this; },
     json(o) { resolve({ code: this._c || 200, body: o }); },
@@ -85,6 +85,9 @@ const call = (method, key, body) => new Promise((resolve, reject) => {
   };
   Promise.resolve(handler(req, res)).catch(reject);
 });
+// A partial update of a job names the version it read (api/lib/job-version.js;
+// 400 without one): read here with versions=1, as the pages read it.
+const versionOf = async key => (await call('GET', key, undefined, { versions: '1' })).body.version || null;
 const stored = async key => {
   const r = await db.query(`SELECT value, jsonb_typeof(value) AS type FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.rows.length ? r.rows[0] : undefined;
@@ -108,7 +111,7 @@ const stored = async key => {
       const key = 'fct_project_bb';
       await call('PUT', key, { value: { id: 'bb', 'project-name': 'Hempfield Baseball', 'revised-amount': '1000000', invoices: [] } });
       syncCalls = 0;
-      const r = await call('PATCH', key, { fields: { invoices: [{ id: 'l1', amount: '260000' }], invoiced: '260000' } });
+      const r = await call('PATCH', key, { fields: { invoices: [{ id: 'l1', amount: '260000' }], invoiced: '260000' }, baseVersion: await versionOf(key) });
       const s = await stored(key);
       assert('answered ok', r.code === 200 && r.body && r.body.ok === true, JSON.stringify(r));
       assert('its invoices are the fields sent; its name and contract kept', s.type === 'object' && s.value.invoiced === '260000'
@@ -120,11 +123,12 @@ const stored = async key => {
     {
       const key = 'fct_project_sc';
       await call('PUT', key, { value: { id: 'sc', 'project-name': 'Hempfield Soccer', invoices: [] } });
+      const read = await versionOf(key);          // the version the page read before the delete
       await call('PUT', key, { value: null });   // deleteProject's mark
       const was = await stored(key);
       assert('(the delete is stored as JSON null)', was && was.type === 'null', JSON.stringify(was));
       syncCalls = 0;
-      const r = await call('PATCH', key, { fields: { invoices: [{ id: 'l2', amount: '65000' }], invoiced: '65000' } });
+      const r = await call('PATCH', key, { fields: { invoices: [{ id: 'l2', amount: '65000' }], invoiced: '65000' }, baseVersion: read });
       const s = await stored(key);
       assert('404', r.code === 404, JSON.stringify(r));
       assert('still null — not the array [null, fields] every page then loaded as a job', s.type === 'null' && s.value === null, JSON.stringify(s));
@@ -133,7 +137,8 @@ const stored = async key => {
 
     console.log('\n[no row at all: nothing made, 404]');
     {
-      const r = await call('PATCH', 'fct_project_none', { fields: { invoiced: '5' } });
+      // On the version a page read before the row went (any version: there is none now).
+      const r = await call('PATCH', 'fct_project_none', { fields: { invoiced: '5' }, baseVersion: '2026-12-01T00:00:00.000000Z' });
       assert('404, and no row made', r.code === 404 && (await stored('fct_project_none')) === undefined, JSON.stringify(r));
     }
 
@@ -141,16 +146,19 @@ const stored = async key => {
     {
       const key = 'fct_project_arr';
       await db.query(`INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)`, [CO + ':' + key, JSON.stringify([1, 2])]);
-      const r = await call('PATCH', key, { fields: { invoiced: '5' } });
+      const r = await call('PATCH', key, { fields: { invoiced: '5' }, baseVersion: await versionOf(key) });
       const s = await stored(key);
-      assert('404, the list as it was', r.code === 404 && JSON.stringify(s.value) === '[1,2]', JSON.stringify({ r, s }));
+      // On its version, a merge that wrote nothing though nothing moved is
+      // answered 409 Refused (api/lib/job-version.js missAnswer; 404 before
+      // versions): told, either way, that nothing was written.
+      assert('409 Refused, the list as it was', r.code === 409 && r.body && r.body.error === 'Refused' && JSON.stringify(s.value) === '[1,2]', JSON.stringify({ r, s }));
     }
 
     console.log('\n[the merge is shallow, as before: a field sent replaces the field stored]');
     {
       const key = 'fct_project_sb';
       await call('PUT', key, { value: { id: 'sb', invoiceCombosGone: { c1: { rev: 2 } }, notes: 'kept' } });
-      const r = await call('PATCH', key, { fields: { invoiceCombosGone: { c2: { rev: 1 } } } });
+      const r = await call('PATCH', key, { fields: { invoiceCombosGone: { c2: { rev: 1 } } }, baseVersion: await versionOf(key) });
       const s = await stored(key);
       assert('the field replaced whole, the rest kept', r.code === 200 && JSON.stringify(s.value.invoiceCombosGone) === '{"c2":{"rev":1}}' && s.value.notes === 'kept',
         JSON.stringify(s));
