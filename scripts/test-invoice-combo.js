@@ -57,6 +57,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { sliceSource } = require('./lib/fn-source');
 
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 
@@ -113,8 +114,14 @@ const comboBlock = src => {
    with their answer lost on the way back — the connection gone; `readFails`
    fails every read while set, `readFailsNext` the next that many. */
 function makeServer(jobs) {
-  return { blobs: Object.fromEntries(jobs.map(p => [p.id, clone(p)])), fails: {}, lose: {}, readFails: false, readFailsNext: 0, log: [] };
+  return { blobs: Object.fromEntries(jobs.map(p => [p.id, clone(p)])), fails: {}, lose: {}, readFails: false, readFailsNext: 0, log: [],
+           at: {}, t0: Date.now(), sentOn: [] };
 }
+/* A job's version as the stub server hands it out (a read with versions=1,
+   a save's answer): of what it holds, so a colleague's change made here by
+   hand moves it as a save would. A PATCH naming another (baseVersion) is a
+   Conflict, as the real one answers. */
+const verOf = b => { const t = JSON.stringify(b === undefined ? null : b); let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return 'h' + (h >>> 0).toString(36) + '.' + t.length; };
 /* The page's invoice code and Turf's combined invoices over a stub of what
    they read besides, the page's jobs its own copies of the server's.
    `env`: perm, server, the page's jobs (else copies of the server's),
@@ -122,12 +129,27 @@ function makeServer(jobs) {
    saves of the page's waiting out their pause and out, by job. */
 function load(env = {}) {
   const src = read('tracker.html');
+  // The job saves (G1b): the block's queue orders each job's saves, the
+  // combined invoice's among them; it keeps the saves out (_bidSavesOut) and
+  // the messages it shows (here, in the log). Its minute timer held; no job
+  // is filed or drawn here.
+  const jobSaves = /\/\* ══ JOB SAVES: begin/.test(src);
+  const jobCode = !jobSaves ? '' : [
+    'const setInterval = () => 0, _fctSessionOver = () => false; let _loggingOut = false;',
+    'const _biSavePending = {}, _biSaveTimers = {};',
+    'function _jobFileAs() {} function _jobRedraw() {} function _bidTakeMarks() {}',
+    extractFunction(src, '_keepaliveTake'), extractConst(src, '_JOB_KEY'),
+    sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', "tracker.html's job saves block"),
+    extractFunction(src, '_jobSaveResent'),
+    '_jobNotice = (key, text) => hooks.notice(key, text); _jobNoticeClear = () => {};',
+    'Object.assign(_bidSavesOut, __out);',
+  ].join('\n');
   // Each scan of every job's invoices for one combined invoice, counted.
-  const code = [invBlock(src), comboBlock(src), extractFunction(src, 'fmt'), extractFunction(src, '_dailySortDate'),
+  const code = [jobCode, invBlock(src), comboBlock(src), extractFunction(src, 'fmt'), extractFunction(src, '_dailySortDate'),
                 extractFunction(src, 'escJs'), extractConst(src, '_cbEsc')].join('\n\n')
     .replace(/function _invComboPieces\(cid, jobs = projectsList\) \{/, m => m + ' hooks.scans++;');
   const server = env.server || makeServer([]);
-  const log = { order: [], banners: [], alerts: [], asked: [], refused: [], stamps: 0 };
+  const log = { order: [], banners: [], alerts: [], asked: [], refused: [], stamps: 0, notices: [] };
   const els = env.els || {};
   let n = 0;
   const box = { projects: env.projects || Object.values(server.blobs).map(clone), loaded: env.loaded !== false,
@@ -135,7 +157,7 @@ function load(env = {}) {
   const out = env.out || {};
   const timers = env.timers || {};
   const api = new Function('perm', 'box', 'document', 'uid', 'confirm', 'alert', 'CSS', 'dailyRowCost', '_unloadedSaveRefused',
-                           'window', 'localStorage', '_bidSavesOut', '_saveProjTimers', 'hooks', 'setTimeout', 'fetch', 'clearTimeout', `
+                           'window', 'localStorage', '__out', '_saveProjTimers', 'hooks', 'setTimeout', 'fetch', 'clearTimeout', `
     let projectsList = box.projects;
     let archivedProjects = box.archived;
     let _projectsLoaded = box.loaded;
@@ -144,11 +166,11 @@ function load(env = {}) {
     const getProj = id => projectsList.find(p => p.id === id);
     const saveProject = id => hooks.saveProject(id);
     const _projBlob = p => { const { dailyRows, _drFullLoaded, ...b } = p; return b; };
-    const _bidSaveOut = (id, pr) => hooks.saveOut(id, pr);
+    ${jobSaves ? '' : 'const _bidSavesOut = __out;\n    const _bidSaveOut = (id, pr) => hooks.saveOut(id, pr);'}
     const _putProjectThenRenamedLines = (id, p, opts) => hooks.put(id, p, opts);
     const saveProjectIndex = () => hooks.stamp();
     const _showSaveError = (auth, msg) => hooks.banner(msg);
-    const apiBatchGetChecked = keys => hooks.read(keys);
+    const apiBatchGetChecked = (keys, o) => hooks.read(keys, o);
     // The jobs read again whole, as the jobs poll reads them (env.loadFails:
     // the read failing); the redraw after; this page's saves out.
     // env.loadHold: the read held after the jobs are taken in, as the real
@@ -175,9 +197,11 @@ function load(env = {}) {
              _invComboSiblings, _invComboContract, _invBlockHTML, _invLines, _invTotal, invSet, invDel,
              seq: () => _projSaveSeq, saving: () => _invComboSaving, jobs: () => projectsList,
              setJobs: list => { projectsList = list; }, setLoaded: v => { _projectsLoaded = v; },
-             archived: () => archivedProjects, setArchived: list => { archivedProjects = list; } };`)(
+             archived: () => archivedProjects, setArchived: list => { archivedProjects = list; },
+             outs: () => _bidSavesOut };`)(
     env.perm || { canEdit: true }, box,
-    { getElementById: id => els[id] || null, get activeElement() { return env.active || null; }, body: {}, querySelector: () => (env.dialogOpen ? {} : null) },
+    { getElementById: id => els[id] || null, get activeElement() { return env.active || null; }, body: {}, querySelector: () => (env.dialogOpen ? {} : null),
+      addEventListener: () => {}, visibilityState: 'visible' },
     () => 'new' + (++n),
     m => { log.asked.push(m); return env.confirm === undefined ? true : env.confirm; },
     m => log.alerts.push(m),
@@ -193,18 +217,23 @@ function load(env = {}) {
       fromServer: () => Object.values(server.blobs).filter(b => b && typeof b === 'object' && !Array.isArray(b)).map(clone),
       saveProject: id => log.order.push('saveProject:' + id),
       saveOut: (id, pr) => { const set = out[id] || (out[id] = new Set()); set.add(pr); Promise.resolve(pr).then(() => set.delete(pr), () => set.delete(pr)); return pr; },
-      put: (id, p) => { log.order.push('put:' + id); server.blobs[id] = clone(p); return Promise.resolve(true); },
+      put: (id, p) => { log.order.push('put:' + id); server.blobs[id] = clone(p); server.at[id] = Date.now(); return Promise.resolve(true); },
+      notice: (key, text) => log.notices.push([key, text]),
       stamp: () => { log.stamps++; log.order.push('stamp'); },
       banner: m => log.banners.push(m),
-      read: keys => {
+      read: (keys, o) => {
         log.order.push('read:' + keys.map(k => k.replace('fct_project_', '')).sort().join(','));
         if (server.readFails) return Promise.resolve({ ok: false, values: {} });
         if (server.readFailsNext > 0) { server.readFailsNext--; return Promise.resolve({ ok: false, values: {} }); }
         const values = {};
         keys.forEach(k => { const b = server.blobs[k.replace('fct_project_', '')]; if (b !== undefined) values[k] = clone(b); });
+        // With versions=1: each job's version, and how long before the read it
+        // was last written.
+        const versions = {}, ages = {};
+        if (o && o.versions) keys.forEach(k => { const id = k.replace('fct_project_', ''); versions[k] = verOf(server.blobs[id]); ages[k] = Date.now() - (server.at[id] || server.t0); });
         // What lands on the server between this read and the writes after it.
         if (env.afterRead) { const f = env.afterRead; env.afterRead = null; f(); }
-        return Promise.resolve({ ok: true, values });
+        return Promise.resolve(o && o.versions ? { ok: true, values, versions, ages } : { ok: true, values });
       },
     },
     // The retry's pause, not waited out here; what lands on the server in it.
@@ -215,25 +244,32 @@ function load(env = {}) {
       return globalThis.setTimeout(() => { if (env.onPause) { const f = env.onPause; env.onPause = null; f(); } fn(); }, 0);
     },
     (url, init) => {
-      const id = decodeURIComponent(String(url).replace(/^.*\/data\/fct_project_/, ''));
+      const id = decodeURIComponent(String(url).replace(/^.*\/data\/fct_project_/, '').split('?')[0]);
       log.order.push('patch:' + id);
       const body = JSON.parse(init.body);
       server.log.push({ id, fields: body.fields, ...(body.archivedAs !== undefined ? { archivedAs: body.archivedAs } : {}) });
+      // The version the PATCH was sent on (G1b): written only on it.
+      if (body.baseVersion !== undefined) server.sentOn.push({ id, baseVersion: body.baseVersion, stored: verOf(server.blobs[id]) });
       if (server.fails[id] > 0) { server.fails[id]--; return Promise.resolve({ ok: false, status: 500 }); }
       const b = server.blobs[id];
       if (!b || typeof b !== 'object' || Array.isArray(b)) return Promise.resolve({ ok: false, status: 404 });
       if (b.archived === true ? body.archivedAs !== b.archivedAt : !!body.archivedAs) {
         return Promise.resolve({ ok: false, status: 409, json: () => Promise.resolve({ error: 'Archived' }) });
       }
+      if (body.baseVersion && body.baseVersion !== verOf(b)) {
+        return Promise.resolve({ ok: false, status: 409, json: () => Promise.resolve({ error: 'Conflict' }) });
+      }
       Object.assign(b, clone(JSON.parse(init.body).fields));
+      server.at[id] = Date.now();
       if (server.lose[id] > 0) { server.lose[id]--; return Promise.reject(new TypeError('Failed to fetch')); }
-      return Promise.resolve({ ok: true, status: 200 });
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, version: verOf(b) }) });
     },
     id => {
       if (typeof id === 'string' && id.startsWith('later')) { if (env.later) env.later = env.later.filter(w => w.id !== id); return; }
       globalThis.clearTimeout(id);
     });
-  return Object.assign(api, { log, els, out, timers, server, env });
+  // The saves out: the block's own where the page has the job saves.
+  return Object.assign(api, { log, els, out: jobSaves ? api.outs() : out, timers, server, env });
 }
 
 const jobs4 = () => [
@@ -340,6 +376,11 @@ console.log('\n══════════ Save ═════════�
     () => !I.log.order.some(x => x.startsWith('put:')) && S.log.every(x => same(Object.keys(x.fields).sort(), ['invoiced', 'invoices'])), () => JSON.stringify(I.log.order));
   check('  read, then written, then the job list\'s stamp once', () => same(I.log.order, ['read:bb,sb,sc', 'patch:bb', 'patch:sb', 'patch:sc', 'stamp']),
     () => JSON.stringify(I.log.order));
+  // The job saves (G1b): each written on the version the dialog read of it.
+  if (/\/\* ══ JOB SAVES: begin/.test(read('tracker.html'))) {
+    check('  each job\'s PATCH on the version the dialog\'s read had of it', () => S.sentOn.length === 3 && S.sentOn.every(x => x.baseVersion === x.stored),
+      () => JSON.stringify(S.sentOn));
+  }
   const pg = id => I.jobs().find(p => p.id === id);
   check('  the page takes in what the server now holds: each job\'s invoices, Soccer\'s own with its share',
     () => same(pg('sc').invoices, sc.invoices) && pg('sc').invoiced === '142000' && same(pg('bb').invoices, bb.invoices), () => JSON.stringify(pg('sc')));
