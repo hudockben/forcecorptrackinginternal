@@ -148,7 +148,9 @@ async function cleanUp() {
 // Scheduler admin whose Turf role is level 3, is an admin of a division but
 // not a company admin (the branding and report-schedule handlers let such a
 // login in, the pages do not); plat.c is a platform admin given a crew grant
-// in the Safety Center, which wins there over the platform default.
+// in the Safety Center, which wins there over the platform default. pat.s
+// is sales in Turf and Paving, with a sales value set by hand on the
+// Scheduler, where no screen gives one: it counts as no access there.
 const PEOPLE = {
   'alex.r':   { roles: { turf: 'admin', paving: 'admin', kiewit: 'admin', mansio: 'admin', safety: 'admin', scheduler: 'admin', timesheet: 'level1' } },
   'pave.a':   { roles: { paving: 'admin', turf: 'level3', scheduler: 'admin' } },
@@ -1194,7 +1196,7 @@ async function board() {
   ok('(setup) the Scheduler page saves its first pick', put.statusCode === 200, put.body);
 
   await whoMay('Scheduler board: who may (a Scheduler login, never sales)', 'propose_board_row', { job: 'Hillview Lot', on: false }, 'take Hillview Lot off the board', [
-    ['pat.s', 'sales', /sales login does not change the Scheduler board/],
+    ['pat.s', 'sales, and a sales value set by hand on the Scheduler', /do not have access to the Scheduler/],
     ['kim.k', 'no Scheduler role', /do not have access to the Scheduler/],
     ['turf.a', 'a company admin with no Scheduler role', /do not have access to the Scheduler/],
     ['sam.t', 'Scheduler level 1', true],
@@ -1602,7 +1604,7 @@ async function t1Pass() {
     { tool: 'propose_safety_document_restore', input: { document: 'Silica Dust Talk' }, message: 'unarchive the Silica Dust Talk toolbox talk',
       no: NOT_SUPERVISOR, by: 'sam.t', demote: { safety: 'level2' } },
     { tool: 'propose_board_row', input: { job: 'Hillview Lot', on: false }, message: 'take Hillview Lot off the board',
-      no: [['pat.s', 'sales', /sales login does not change the Scheduler board/], ['kim.k', 'no Scheduler role', /do not have access to the Scheduler/],
+      no: [['pat.s', 'sales, and a sales value set by hand on the Scheduler', /do not have access to the Scheduler/], ['kim.k', 'no Scheduler role', /do not have access to the Scheduler/],
         ['turf.a', 'a company admin with no Scheduler role', /do not have access to the Scheduler/], ['dana.w', 'a Timesheet login', /do not have access to the Scheduler/]],
       by: 'sam.t', demote: { scheduler: 'no_access' } },
   ];
