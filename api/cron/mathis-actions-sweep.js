@@ -14,11 +14,18 @@
  *     order names them), because an orphan row charges the job.
  * It never re-runs a change: it holds no user's sign-in.
  *
+ * And it tidies what a list's change one entry at a time leaves
+ * (api/lib/list-entries.js sweepListRows): an entry's tombstone after 30
+ * days, a request's receipt after 2 (a Mathis card's while the card is
+ * interrupted or executing, and for 2 days after it finished). Each part
+ * runs whether or not the other finished.
+ *
  * Vercel's scheduler calls it with `Authorization: Bearer $CRON_SECRET`.
  * Without the secret set it refuses rather than running open.
  */
 const { neon } = require('@neondatabase/serverless');
 const { execute } = require('../lib/mathis-actions');
+const { sweepListRows } = require('../lib/list-entries');
 
 module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -37,17 +44,28 @@ module.exports = async (req, res) => {
     return res.status(503).json({ error: 'The sweep is not configured.' });
   }
   const sql = neon(process.env.DATABASE_URL);
+  let answer;
   try {
     const out = await execute.sweep(sql);
     console.log('[mathis-actions-sweep]', JSON.stringify(out));
-    return res.status(200).json({ ok: true, ...out });
+    answer = { status: 200, body: { ok: true, ...out } };
   } catch (err) {
     // A table not there yet (the schema runs at deploy) is not an error worth
     // a page: nothing can have been proposed without it.
     if (err && /relation .*mathis_actions.* does not exist/i.test(String(err.message))) {
-      return res.status(200).json({ ok: true, expired: 0, stuck: 0, released: 0, note: 'no action table yet' });
+      answer = { status: 200, body: { ok: true, expired: 0, stuck: 0, released: 0, note: 'no action table yet' } };
+    } else {
+      console.error('[mathis-actions-sweep]', err.message);
+      answer = { status: 500, body: { ok: false, error: 'The sweep did not finish.' } };
     }
-    console.error('[mathis-actions-sweep]', err.message);
-    return res.status(500).json({ ok: false, error: 'The sweep did not finish.' });
   }
+  let lists;
+  try {
+    lists = await sweepListRows(sql);
+    console.log('[mathis-actions-sweep] lists', JSON.stringify(lists));
+  } catch (err) {
+    console.error('[mathis-actions-sweep] lists', err.message);
+    lists = { listSweep: 'not finished' };
+  }
+  return res.status(answer.status).json({ ...answer.body, ...lists });
 };
