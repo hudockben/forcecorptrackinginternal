@@ -1,0 +1,227 @@
+[
+ {
+  "label": null,
+  "phase": null,
+  "type": "launched",
+  "result": null
+ },
+ {
+  "label": "rebase G1a onto F5",
+  "phase": "Rebase G1a",
+  "type": "started"
+ },
+ {
+  "label": null,
+  "phase": null,
+  "type": "result",
+  "result": {
+   "worktree": "/tmp/claude-0/s/890422858378/scratchpad/pr4/wt2",
+   "tip": "58429e685d69ffa3c5e7e12c287084903baba822",
+   "summary": "G1a is now on top of the F5 and billing commits, in the detached worktree /tmp/claude-0/s/890422858378/scratchpad/pr4/wt2. Order: 2de0e917, then F5 af816b86, then billing f20e4733, then G1a 58429e68. Nothing was pushed.\n\n**Cherry-pick.** Only one hunk conflicted: the final answer of the PUT in api/data/[key].js. Both sides now go into it: `Object.assign({ok:true[, weights]}, keptSaid, versionWritten)`. Git merged the compare-and-set loop on its own, and I checked the result line by line against G1a's own diff. F5's keep steps run in their original order: keepBid, then keepSalesHidden (when salesKeeps), then keepCarriedRows, then withoutReadMarkers/withoutSalesMarker, then salesKept. G1a's version step is still one separate line, `refuseOnBase`, that runs before anything is weighed. Then there is one write on the version and missAnswer if it misses. api/lib/job-money-keep.js, api/bid-items.js and money-redact.js did not conflict, because G1a does not touch job-money-keep.js. REFUSALS 'busy' and 'insert-sales' are unchanged.\n\n**One code change beyond the merge** (api/data/[key].js, the keepers' loop):\n```js\nconst salesNoRecord = salesKeeps && !cur.length;\nif (onVersion && !salesNoRecord && JV.refuseOnBase(res, JV.rowOf(cur), versionOpts)) return;\n```\nWithout it, a sales save on a version of a job with no record (or a sales copy saved by level 3) was answered 409 Deleted. Now it falls through to F5's no-record branch and gets the same answer as without a version. That branch always returns for salesKeeps, so nothing is ever inserted on a version. A comment there says so.\n\n**Interplay, checked by reading and by requests.** All of these are now in scripts/test-job-version-sql.js as a new [F5] section, for Turf and Paving. They ride in the amended G1a commit, along with a sales extension of T36.\n- **Sales read with versions=1:** version and age, none of the SALES_HIDDEN_JOB_KEYS, contractHidden set, no figures. The batch read is the same.\n- **Sales save on the current version:** 200 `{ok, version, weights}`. Every hidden key is kept as stored, the note lands, prices are kept, and no mark is stored. Blank or 0 values on the version are also kept as stored.\n- **Sales save on a stale version:** Conflict with no record, no stamp and no figure. Nothing is written.\n- **L2 tab moved down to sales, saving with a base:** 200 `{detail, kept:['contract-amount','retention'], ok, version, weights}` with SALES_KEPT_DETAIL. Without versions=1 there is no version but `kept` is still there. On a stale base it gets Conflict alone, with no `kept`.\n- **Sales copy saved on its version by level 3:** 200 with its version. The contract and invoices are kept and no mark is stored.\n- **Sales PATCH of hidden keys:** 403 on a stale base and on the current base, nothing stored, version unmoved. The order is: page gate, then the base's format (a malformed base is 400 first), then the 403, then the version, which is weighed only in the merge's UPDATE. This follows spec 2.6, which leaves S6's who-may 403s where they are. The refusal does not depend on the version and writes nothing. A Conflict first would only send a current page round a re-read and re-apply, to meet the same 403.\n- **Sales save with a base to a job with no record:** 'insert-sales' (409 Refused), nothing made, for sales and for a sales copy saved by level 3. Level 3's own unmarked copy still gets Deleted.\n- **missAnswer order for sales:** job deleted since gives Deleted; a copy from before an archive gives Archived; a moved version gives Conflict; a write that missed with nothing moved gives the generic Refused, not insert-sales.\n- **Without baseVersion:** answers are exactly F5's: `{ok, weights}`, or `{ok, weights, kept, detail}`.\n- **T36:** a sales copy saved back on its version leaves the record byte for byte as it was. A static check pairs salesJobShown's SALES_HIDDEN_JOB_KEYS with keepSalesHidden, and SALES_COPY_MARKER with withoutSalesMarker.\n\n**Fail-before proofs**, each in a temporary worktree that has since been removed:\n- On f20e4733, the code before, the new suite gives 85 passed and 135 failed. 36 of its 40 regression checks fail there. The other 4 are the insert-sales checks, which pass on f20e4733 only because it ignores baseVersion.\n- On the merged tree without my salesNoRecord fix, exactly those 4 fail, answered 409 Deleted.\n- With keepSalesHidden removed from the loop, 16 checks fail, including both new T36 checks.\n\n**Suites, each run alone on a fresh g1r_ database, all passing.** Every database was dropped and none are left.\n\n| Suite | Result |\n|---|---|\n| test-job-version-sql | 220/0 (rerun on the final tip) |\n| test-sales-job-identity-sql | 313/0 |\n| test-sales-job-identity-browser | 116/0 |\n| test-job-redaction-sql | 846/0 |\n| test-job-money-keep-sql | 223/0 |\n| test-job-money-keep | 186/0 |\n| test-bid-items-endpoint | 126/0 |\n| test-money-reads-refused-sql | 102/0 |\n| test-ic-billing-tiers-sql | 269/0 |\n| test-old-page-sql | 323/0 |\n| test-job-save-races | 282/0 |\n| test-mathis-actions-sql | 177/0 |\n\nThe G1a commit message now has a paragraph about the sales level and a new Tests line. Its author is Claude <noreply@anthropic.com> and it ends with the exact two trailer lines. No .md or .txt files were committed.",
+   "suites_run": [
+    "test-job-version-sql 220/0 (rerun on final tip 58429e68)",
+    "test-sales-job-identity-sql 313/0",
+    "test-sales-job-identity-browser 116/0",
+    "test-job-redaction-sql 846/0",
+    "test-job-money-keep-sql 223/0",
+    "test-job-money-keep 186/0",
+    "test-bid-items-endpoint 126/0",
+    "test-money-reads-refused-sql 102/0",
+    "test-ic-billing-tiers-sql 269/0",
+    "test-old-page-sql 323/0",
+    "test-job-save-races 282/0",
+    "test-mathis-actions-sql 177/0"
+   ],
+   "commits": [
+    "af816b863b3f441e2c4d7a44a60f9d0b1de2be24 Sales is not sent a job's contract or invoices (F5)",
+    "f20e4733fb0e26f4838aed908e144519d4d4d33c Paving and sales logins are not sent the intercompany billing list (billing)",
+    "58429e685d69ffa3c5e7e12c287084903baba822 Job saves can carry a version, checked in one statement (opt-in) (G1a, cherry-picked from a57b9570 and amended with the sales-interplay fix and checks)"
+   ],
+   "deviations_from_spec": [
+    "Spec 2.5 step 5 J1 says that on a version with no row the save answers Deleted. For a sales save, or a sales copy saved by anyone, it now gets F5's no-record answer instead ('insert-sales', 409 Refused), as this stage asked. Within that path F5's order is kept: keepBid's no-record refusals ('insert-priced' or 'insert-read-copy', also 409 Refused) come before 'insert-sales', exactly as without a version. Level 1 and up with their own unmarked copy still get Deleted.",
+    "Sales PATCH of hidden keys: the 403 comes after the base's format check (a malformed base is 400) and before the version is weighed. A stale base therefore gets 403, not Conflict. This matches spec 2.6, which leaves S6's who-may 403s unchanged ahead of the versioned UPDATE."
+   ],
+   "fail_before": [
+    "On f20e4733 (F5+billing, no versions), the new test-job-version-sql gives 85 passed, 135 failed. 36 of its 40 regression checks fail there. The 4 'insert-sales' checks pass there only because f20e4733 ignores baseVersion.",
+    "On G1a auto-merged onto F5 without the salesNoRecord fix: 216 passed, 4 failed. The 4 failures are the 'insert-sales on a version' checks for Turf and Paving, sales and sales-copy-by-level-3, each answered 409 Deleted.",
+    "Mutation: with keepSalesHidden removed from the keepers' loop, 204 passed, 16 failed, including the new T36 sales round trip and the T36 keeper-pairing check."
+   ],
+   "open_questions": [
+    "G1b, create-only path: when 'without a base over an existing row: Conflict' and 'without a base and no row: create-only INSERT' are added to the J1 loop, the sales no-record case must still go to F5's branch. F5's insert-sales return already sits before the INSERT, and `salesNoRecord` now exempts it from the version weigh. Keep both when G1b reshapes the loop.",
+    "G1b page block: a 200 that carries `kept` must show SALES_KEPT_DETAIL and count as landed, not failed, and must take `version` from that same answer. 'insert-sales' is a 409 'Refused' and needs no retry. The [F5] checks pin the server side only."
+   ],
+   "pr_section": "Job saves can carry a version (G1a), now built on the sales-level change. A sales save on a version keeps the stored contract, change orders, split by year, retention and invoices, and is written once on that version. On an old version it is told Conflict, with nothing of the job in the answer. A level 1 or 2 tab whose login was moved down to sales still gets 200, with the ones it could not change named (`kept`), the banner line, and the version where asked. A sales partial update of any of them is refused 403 before its version is weighed. A sales save on a version of a job with no record is refused ('insert-sales'), never told Deleted, and nothing is made. Without a version, every answer is unchanged.",
+   "pr_test_line": "test-job-version-sql 220/0 (adds sales-level checks and the T36 sales round trip; 135 of its checks fail on the code before); test-sales-job-identity-sql, test-sales-job-identity-browser, test-job-redaction-sql, test-job-money-keep-sql, test-job-money-keep, test-bid-items-endpoint, test-money-reads-refused-sql, test-ic-billing-tiers-sql, test-old-page-sql, test-job-save-races, test-mathis-actions-sql all pass unchanged."
+  }
+ },
+ {
+  "label": "G1b server half",
+  "phase": "Build G1b",
+  "type": "started"
+ },
+ {
+  "label": null,
+  "phase": null,
+  "type": "result",
+  "result": {
+   "worktree": "/tmp/claude-0/s/890422858378/scratchpad/pr4/wt2",
+   "tip": "4d110b56c90cf94268aafa694f9d46ae409effcf",
+   "summary": "Stage 1 of 3 of G1b is done. The server half and index.html are committed as WIP 4d110b56 \"G1b server (wip)\". It is a detached commit on 58429e68 (G1a), author Claude <noreply@anthropic.com>, not pushed, no branch. The pages are not changed: FCT_PAGE_REV is still 4, so the gate refuses their job, schedule and bonus saves until stage 3.\n\nWHAT CHANGED (api/lib/job-version.js, api/lib/page-rev.js, api/data/[key].js, api/bid-items.js, index.html)\n- Versioned keys: job records `fct_(paving_|kiewit_|mansio_)?project_<id>`, schedules `fct_(kiewit_|mansio_)?conschedule_<id>` (not `_templates`) and bonus keys `fct_*fin_settings`.\n- With a baseVersion, a save is written on that version in one statement.\n- A PUT without a base is create-only (`INSERT ... ON CONFLICT DO NOTHING RETURNING version`). Over a stored record it gets 409: Deleted (a job's stored null), Archived, otherwise Conflict. Nothing is written.\n- A job delete (value null) without a base still lands, as a stamped upsert.\n- PATCH and bid-items without a base get 400.\n- baseUpdatedAt on a versioned key gets 400. Other keys keep it: fct_lists (the supplier add) and /api/purchase-orders still take baseUpdatedAt.\n- Build numbers: MIN_PAGE_REV and MIN_PAGE_REV_PRICING are 5, MIN_READ_REV is 3. New refuseOldSchedule and SIGNOUT_NOTE_COOKIE.\n- The static check T15 is in test-job-version-sql. Every write of app_data in [key].js and bid-items.js is either stamped and returns VERSION_SQL, or carries a \"-- Not a versioned key:\" comment.\n\nWHAT THE PAGE STAGES MUST KNOW\n1. Build and header. Pages must send `X-FCT-Page-Rev: 5`. Edit tracker.html, paving.html and kiewit-pinetree.html, then rebuild mansio. A read of the index answers `X-FCT-Min-Page-Rev: 5`; it is exposed to the browser through Access-Control-Expose-Headers.\n\n2. Answers to an old build (below 5, or no build sent):\n   - Job PUT, job PATCH, bid line, bonus PUT: `409 {error:'Reload', detail:'This page is out of date, so the change was not saved. Reload the page, then make the change again.'}`, with no cookie.\n   - A bid line that sends no build: 404 with the same body.\n   - Schedule PUT: `401` with the same Reload body, plus `Set-Cookie: fct_signout_note=old-page; Max-Age=900; Path=/; SameSite=Lax; Secure`. It is logged once as [old-page], and also refused with force=1. GET still reads.\n   - Bonus below level 3: 403 (the level-3-only refusal answers first).\n   - Index PUT: `200 {ok:true, listKept:true}`, and only `_ts` moves.\n   - Daily rows: single entries land from any build. From builds 3 and 4, a whole job's delete gets 409 Reload. From build 4, adding an entry to a job with no record gets 404. Whole-job deletes of documents and procurement rows use the same build check (isCurrentPage).\n   - A job page of build 2 reads archived jobs as null. Builds 3 and up read them as archived.\n\n3. Base rules (versioned keys):\n   - Version token: `YYYY-MM-DDTHH:MM:SS.ffffffZ` (UTC, microseconds). GET or _batch with `versions=1` hands it out.\n   - Every versioned write answers `version` when the query has versions=1 (creates too). Without versions=1 the answer is exactly as before, e.g. `{ok:true}`.\n   - baseUpdatedAt gets `400 {error:'Send baseVersion for this key: the version a read with versions=1 hands out. baseUpdatedAt is not taken for it.'}`.\n   - PATCH or bid-items without a base gets `400 {error:'Send baseVersion for this key: the version a read with versions=1 hands out. A change to a record that is there names the version it was read at.'}`.\n   - A malformed base gets `400 {error:'`baseVersion` must be a version as read with versions=1 (for example 2026-12-19T17:04:44.113377Z).'}`.\n   - Conflict detail texts:\n     - Job: 'This job was changed by someone else since this page read it, so this save was not written.'\n     - Schedule: 'This construction schedule was changed by someone else since this page read it, so this save was not written.'\n     - Bonus: 'The bonus settings were changed by someone else since this page read them, so this save was not written.'\n   - Deleted: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.'\n   - Archived: two texts, 'archived' and 'restored since'.\n   - Refused (the write missed, but the version did not move): 'This change could not be saved. Reload the page, then make the change again.'\n   - Over an archived record, a whole save lands only as its restore. So a lost-answer resend of an archive gets 409 Archived; the page must settle a lost answer by a read (spec 2.9).\n   - Job records have no compare-and-set loop any more. A write that meets another version gets Conflict at once; there is no 503 'Unavailable' for job saves.\n   - A schedule save with no base, over a stored schedule, gets Conflict before the wipe check runs. A save on a matching version that wipes rows still gets the wipe guard's 409 Reload with counts. force=1 passes the wipe check but never the version check.\n   - F5 interplay is kept:\n     - A versioned save from an L1/L2 tab moved down to sales still gets 200 with kept:[...] and SALES_KEPT_DETAIL.\n     - 'insert-sales' is still a 409 Refused.\n     - A sales create of a job with no record is still refused with insert-sales.\n\n4. Sign-in note (index.html, next to ?expired=1):\n   - It reads and removes localStorage `fct_signout_note` = JSON `{jobs:[names], at:ms}`; the page must write this before it logs out. Names are joined \"A, B and C\", up to 12 names and 120 characters.\n     - With names: \"You were signed out. Your change to <jobs> was not saved: make it again.\"\n     - Bad JSON or no names: \"You were signed out. Your last change was not saved: make it again.\"\n   - It reads and deletes the cookie. For old-page it adds: \"You were signed out because your page was out of date. Your last change to a construction schedule was not saved: make it again.\"\n   - It does not consume either note while a valid fct_token is stored, so the next sign-in page shows them.\n   - The notes appear in the existing error box after \"Your session expired. Please sign in again.\"\n   - Screenshots: /tmp/claude-0/s/890422858378/scratchpad/pr4/g1b/shots/note-desk.png and /tmp/claude-0/s/890422858378/scratchpad/pr4/g1b/shots/note-phone.png.\n\n5. Page code that must change:\n   - tracker.html `_jobRecordChange` (~17919) and the archived job's delete (~18078) send baseUpdatedAt; they must send baseVersion.\n   - The schedule save `_csSaveNow` (~48352) sends no base; it must send its version.\n   - The supplier add (~28792, fct_lists) and the PO list (~11505) keep baseUpdatedAt.\n\n6. Browser suites that will fail until stage 3 (pages at build 4, or no baseVersion sent):\n   - The spec names test-old-page-browser (486-495), test-r15-old-tabs-browser, test-money-pages-browser (484) and test-job-archive-browser.\n   - Not run here, from the spec's grep: test-bid-costfree-view, test-bid-material-po-jump, test-contract-years, test-home-cost-booked, test-home-scroll-keep, test-home-stage-breakdown, test-home-stage-period, test-ic-mansio, test-invoice-combo, test-invoices, test-mathis-actions, test-mathis-actions-tabs, test-mathis-files, the test-po-* browser suites, test-procurement-browser, test-procurement-po-race, test-sales-job-identity-browser and test-server-tier-gaps-browser.\n\n7. test-old-page-sql has 4 expected failures that wait for stage 3: \"tracker.html / paving.html / kiewit-pinetree.html / kiewit-mansio.html: its build is one the server takes job saves from \u2014 4\".\n\nMemory: nothing new from memory.",
+   "suites_run": [
+    "test-job-version-sql: 388 passed, 0 failed",
+    "test-old-page-sql: 440 passed, 4 failed (only the 4 page-build checks, which wait for stage 3)",
+    "test-signin-note-browser (new, desk 1366x768 and phone 390x844, real Chromium): 37 passed, 0 failed",
+    "test-app-data-patch-sql: 10/0",
+    "test-bid-items-endpoint: 126/0",
+    "test-daily-money-sql: 140/0",
+    "test-deleted-job-guard-sql: 40/0",
+    "test-equipment-rename-writes-sql: 30/0",
+    "test-financials: 1150/0",
+    "test-job-archive-sql: 83/0",
+    "test-job-money-keep-sql: 225/0",
+    "test-job-redaction-sql: 847/0",
+    "test-money-reads-refused-sql: 102/0",
+    "test-procurement-sql: 423/0",
+    "test-sales-job-identity-sql: 313/0",
+    "test-server-tier-gaps-sql: 528/0",
+    "test-wipe-guard-sql: 89/0",
+    "unchanged and passing on the new server code (background sweep s1, one at a time): test-bid-items-frontend 100/0, test-bid-items-sql 39/0, test-custom-report-schedules 245/0, test-daily-redaction-sql 83/0, test-data-keys 21/0, test-division-isolation 125/0, test-documents-sql 419/0, test-equipment-tie-sql 74/0, test-equipment-utilization-sql 54/0, test-haul-approve-e2e 59/0, test-home-metrics 1283/0, test-invoice-combo 184/0, test-job-save-races 282/0, test-mathis-actions-g1-sql 228/0, -g2 301/0, -g3 493/0, -g4 238/0, -g6 170/0, -g7 60/0, -split-codes 69/0, -subcode-review 82/0, test-mathis-files-sql 195/0, test-po-page all passed, test-po-split-codes-sql 48/0, test-procurement-page 275/0, test-report-schedules-sql 136/0, test-sales-money-reads-sql 91/0, test-timesheet-entries-sql 88/0, test-trucking-rate-keep-sql 87/0",
+    "Not run: the browser suites that drive the real job pages (listed in the summary). They cannot pass until the pages are build 5 and send baseVersion (stage 3)."
+   ],
+   "commits": [
+    "4d110b56c90cf94268aafa694f9d46ae409effcf G1b server (wip)"
+   ],
+   "deviations_from_spec": [
+    "Some old answers cannot come back under G1b, because over an archived record a whole save lands only as its restore (D-DS-1 / T35) and job saves now always run on a version. In those cases the test now checks the refusal and that nothing stored was lost:",
+    "- test-job-archive-sql: 'the record as archived saves again (its answer lost, sent again)' and 'a third archive ... saves again' were 200. Now a read with versions=1 shows the archive landed, and the resend gets 409 Archived with the archive and its version unchanged.",
+    "- test-job-money-keep-sql: '\u2026a copy of the archive itself: saved, as before' now expects 409 Archived, with the archive as stored.",
+    "- test-job-money-keep-sql, the race where the level 2 save waits on a row the level 3 holds: the first answer is now 409 Conflict with nothing of it written. Sent again on the new version, it lands with price 6 and quantity 50, the same end state as the old assertion.",
+    "- test-job-money-keep-sql, compare-and-set section. 'read again, lands' is now a Conflict, then a resend that lands with 6 and 41. 'six lost rounds then 503 Unavailable' is now 'Conflict at once, one write tried, nothing written'. Job records no longer have an unversioned compare-and-set loop. Cost rows keep theirs, and that test is unchanged.",
+    "test-job-redaction-sql: 'level 3 on a page of build 3 saves a new price: 200' now expects 409 Reload with nothing stored, since build 3 is out of date at every level. A build-5 control that saves was added.",
+    "test-app-data-patch-sql: a job key holding a list [1,2], merged on its version, now expects 409 Refused (missAnswer, as in G1a T50) where it was 404. Nothing is written either way.",
+    "To send the version, job-money-keep, job-redaction, sales-job-identity and server-tier-gaps read it just before each PUT or PATCH, through a helper in their call()/putJob, without versions=1, so their exact answers stand. job-archive sends the earlier version explicitly wherever a save stands for a stale page.",
+    "The 404 cases for a bid line or PATCH into a job with no record (job-archive, job-money-keep, app-data-patch) now send a well-formed made-up version. Without one they would get the 400 first.",
+    "test-wipe-guard-sql now sends the current build on every request, because a schedule save from no build gets 401. Its schedule cases send the schedule's version so that the wipe guard's 409 Reload with counts is still reached.",
+    "test-financials: its stub driver now returns a version for INSERT ... RETURNING, and its requests send the current build.",
+    "Order of refusals: a job PATCH or bid line without a base gets 400 before any level-based 403. Bonus keys below level 3 still get the level-3-only 403 first. Suites that test the 403s now send a base.",
+    "Browser suites that drive the real pages were not run. They need the build-5 pages from stage 3."
+   ],
+   "fail_before": [
+    "Proof worktree: a temporary detached worktree of 58429e68 (G1a), with the three new or changed test files copied in. Its node_modules symlink was deleted and the worktree removed afterwards. All g1b_ databases were dropped.",
+    "test-job-version-sql on G1a: 234 passed, 60 failed, then T11 stopped the suite with 'Cannot read properties of undefined (reading detail)'. Rerun with T11's crash caught so the rest would run: 241 passed, 61 failed.",
+    "  Failing on G1a:",
+    "  - T1: a no-base save over the record answered 200, and a base with milliseconds only was handled the old way.",
+    "  - T4: every create-only case answered 200 and wrote over the record, including over an archived job.",
+    "  - T4: creates with versions=1 handed back no version.",
+    "  - T4: a held-open colleague INSERT was written over.",
+    "  - T4: a second no-base save of a schedule, and of the bonus settings, was written over.",
+    "  - T5: all 8 baseUpdatedAt cases were taken or Conflict instead of 400.",
+    "  - T6/T7: every no-base PATCH (admin, level 3, level 2, level 1, schedule, bonus) and every no-base bid line answered 200.",
+    "  - T9: a matching baseUpdatedAt wipe answered 200 and the rows were gone, and the colleague race got Reload instead of Conflict.",
+    "  - T35: a no-base save over an archived job answered 200.",
+    "  - F5: no-base saves over the record answered 200.",
+    "  - T15: 15 writes in [key].js and 3 in bid-items.js were not all stamped and versioned, and 143 writes made by the suite's requests included NOW().",
+    "test-old-page-sql on G1a: 327 passed, 117 failed:",
+    "  - The build numbers are 3 and 4, not 5.",
+    "  - An admin's build-3 bid line was taken.",
+    "  - The index reads do not name build 5.",
+    "  - Builds 3 and 4 at level 2 and level 3 were taken.",
+    "  - No cookie is set.",
+    "  - Every schedule save from builds 2, 3, 4 or none, in every division, answered 200.",
+    "  - Bonus settings from old builds were taken.",
+    "  - T12: a whole job's daily entries deleted from builds 3 and 4 answered 200, and the entries were gone.",
+    "test-signin-note-browser on G1a: stops at once with 'pageRev.refuseOldSchedule is not a function'. With the new page-rev.js copied in, to test the old index.html alone: 17 passed, 20 failed. No note line shows at either size, and neither the cookie nor the localStorage note is removed."
+   ],
+   "open_questions": [
+    "A job PATCH or bid line without a base gets 400 before any level-based 403 (bonus keys below level 3 still get 403 first). The spec's T6/T7 says 400 at every level. Confirm this order is wanted.",
+    "Job records no longer have the 503 'Unavailable' answer: a write that meets another version gets Conflict at once. Cost rows keep their retry loop and its 409 Reload. The page stages should not expect 503 on job saves.",
+    "A lost-answer resend of an archive or restore now gets 409 Archived (D-DS-1). The pages' _jobSaveResent and the archive flow must settle a lost answer with a read first (spec 2.9), or the person sees an Archived message for their own archive."
+   ],
+   "pr_section": "### G1b (server): every job, schedule and bonus save names its version\n\n- **Versioned keys:** a job's record, its construction schedule and a division's bonus settings.\n- **A save with a version** is written only on the version it names, in one statement. If something changed since, it is told what: Conflict, Archived, Deleted, or Refused when nothing moved.\n- **A save with no version** only makes a record that is not there yet. Over an existing record it is told what the record is, and nothing is written.\n- **A job's delete** still goes through as the person asked.\n- **A partial update or a single bid line with no version** is answered 400.\n- **The old stamp field (`baseUpdatedAt`)** is answered 400 on these keys. Other keys, such as the supplier list and the purchase orders, still take it.\n- **Old pages:** builds 4 and older are now out of date for everyone, admin and level 3 included.\n  - Their job saves, partial updates, bid lines and bonus settings get 409 Reload.\n  - Their construction-schedule saves get 401. The tab is signed out, and a 15-minute cookie lets the sign-in page say why.\n  - Their index saves keep the list and move only its stamp.\n  - Single daily entries are still taken from any build.\n- **Sign-in page:** a one-time note beside the session-expired line. It says that the page was out of date and the schedule change was not saved, or names the jobs whose change was not saved. Each note is shown once, then removed.\n- **Not in this stage:** the job pages still say build 4 and still send the old fields. Stage 3 raises them to build 5.\n- **Existing server suites** that save these keys now read and send the version. Where an old answer cannot come back (a copy of an archive saved over it, a lost answer sent again, a level 3 tab of build 3, a write that met another version), they check the refusal and that nothing stored was lost.",
+   "pr_test_line": "Tests: test-job-version-sql 388/0 (new T4, T5, T6/T7, T9, T11, T15), test-old-page-sql 440/4 (the 4 are the pages' build-4 checks, left for stage 3; new T12, T48), new test-signin-note-browser 37/0 (desk and phone), and the 43 other server suites that save job, schedule or bonus keys, all passing. The new checks fail on the code before."
+  }
+ },
+ {
+  "label": "G1b Turf page",
+  "phase": "Build G1b",
+  "type": "started"
+ },
+ {
+  "label": null,
+  "phase": null,
+  "type": "result",
+  "result": {
+   "worktree": "/tmp/claude-0/s/890422858378/scratchpad/pr4/wt2",
+   "tip": "ec9e0bdedf7111b5490dec22dc279f86e9227df1",
+   "summary": "Stage 2 of 3 is done. The Turf page half of G1b is committed as the WIP \"G1b Turf page (wip)\" (ec9e0bde, detached, on 4d110b56; author Claude <noreply@anthropic.com>; not pushed). The worktree is clean.\n\nWhat tracker.html now does:\n- It saves every job on the version it last read or saved, one request per job at a time.\n- On a Conflict it reads the job again, puts the person's own changes on the stored copy, and sends that.\n- Where both tabs changed the same field, rule 8 decides by elapsed times.\n- Other behaviour covered: parking after 4 misses, with a 60 s retry that also runs in a hidden tab; a lost answer is settled part by part; rule 0 (archived, restored or deleted since) files the job and shows one message.\n- Refused and Reload answers are shown once and not sent again. A 401 marks the change not saved and leaves a sign-in note.\n- Sign Out asks first when a change is not saved (`_jobSignOut`). The leave prompt skips only `_loggingOut`. logout() releases its latch after 2 s. switchDivision removes fct_division on pagehide.\n- The message list is `#job-notices`. \"kept locally\" is gone from job saves. F5's kept:[...] is shown as info, and insert-sales is refused once.\n- W1-W18 are applied, with `#mathis-panel` exempt from the redraw. `FCT_PAGE_REV` is '5'.\n\nFixed this session:\n- `_jobTakeReapplied` now stamps changes made while a request is out before rule 8 weighs them. Before, they counted as older than every write, so a newer change was dropped as not kept. A new T17 check covers this.\n- Added T19, T42 and T43 to the browser suite. Added pattern holds and held answers to its routes, and bounded the T43 wait.\n- Two version fixes in test-bid-material-po-jump-browser: its fake answers versions when asked, and it accepts versions=1 in the bid-line URL.\n\nPORT NOTES for paving.html and kiewit-pinetree.html.\n\nCopy word for word:\n- The block from `/* \u2550\u2550 JOB SAVES: begin` to `/* \u2550\u2550 JOB SAVES: end \u2550\u2550\u2550\u2026*/` (tracker.html lines 10953-12097). It includes apiPutAnswer, `_jobPatchAnswer`, `_jobPutLine`, `_JOB_SHAPE`, the queue and cycle, `_jobNotice` and its list, the retry timer and its listeners, `_jobSignOut`, `_jobSignoutNote` and `_jobAdoptRead`.\n\nWhat differs per page:\n- **The key line before the block:** `const _JOB_KEY = 'fct_paving_project_'` on Paving and `'fct_kiewit_project_'` on Kiewit.\n- **`_jobFileAs(id, rec)` (hook after the block):** Turf files an archived record into archivedProjects with `_jobTakeRecord` and `_isArchivedJob`. P and K have no archive: drop the job when rec is null or archived, otherwise take the record onto the job. Then write PROJECTS_KEY and call `_jobRedraw(id)`.\n- **`_jobRedraw(id)` (hook after the block):** keep the focus guard (INPUT, TEXTAREA or SELECT, except the home picker and #mathis-panel), the in-place `_bidRedrawPcts(id)` call, and the single focusout wait. Then call that page's own redraws. P and K have no `_ppWaiting` or `_procRerender`. K has no `_homeRedrawData` or `_homePickerFocused`, so use typeof guards or the page's equivalents.\n\nPage globals the block calls, which must behave as on Turf:\n- `apiGetChecked(key, {versions})`, returning version, age, renames and at.\n- `apiBatchGetChecked(keys, {versions})`, returning versions, ages and renames.\n- `_projBlob`, `_projCopy`, `_invLines`, `_invSync`, `_bidTakeMarks`, `_keepaliveTake`, `_fctSessionOver`.\n- `getProj`, `getArchivedProj` (optional), `projectsList`, `PROJECTS_KEY`, `perm`.\n- `_saveProjTimers`, `_biSavePending`, `_biSaveTimers`, `_lastProjIndexTs`, `_loggingOut`, `logout`, `API_BASE`, `fctToken`, `confirm`.\n\nW edits outside the block, made as on Turf:\n- **Header and session:** FCT_PAGE_REV '5'. logout() writes the note and releases its latch after 2 s. switchDivision removes fct_division on pagehide. Header Sign Out calls `_jobSignOut()`. `_showPageOutOfDate` as on Turf.\n- **Reads and saves:** loadProjects gets `_baseSeqAtRead` and `_jobAdoptRead`, and its recovery uses `_jobCreate`. saveProject calls `_jobTouch`. `_putProjectThenRenamedLines` calls `_jobSend`. `_flushPendingProjectSaves` sends one request per job, and a lone line goes as `{line}`. Bid-line saves, the pin, addProject (`_jobCreate`) and `_deleteJobEverywhere` (`_jobForget`) all go through the queue, as do Mathis's `_jobRecordChange` and the combined-invoice dialog (on its own version).\n- **Edits that send only what changed:** the quick edit sends only changed fields. The bonus goes on FIN_SETTINGS_KEY: 'fct_paving_fin_settings' and 'fct_kiewit_fin_settings'. The planner and construction schedule follow, where the page has them: K has a schedule, P has none. `_syncINVRowField` as on Turf.\n- **`_loadAndMigrateDailyRows`:** make the W12 change identically, or test-home-metrics' identity check stays red.\n\nAfter the edits:\n- Run `node scripts/build-kiewit-mansio.js`, then `--check`.\n- Flip the P and K build-4 expectations in: money-pages-browser (20), sales-job-identity-browser (2), server-tier-gaps-browser (48), old-page-sql (3) and home-metrics (1).\n\nProof worktrees fb-g1a and fb-f5 were removed, after deleting their node_modules links. No g1t_ databases are left. The f5/*, ic40/*, r15/* scratchpads and pr4/wt were not touched. Memory: nothing new.",
+   "suites_run": [
+    "test-job-sync-pure 53/0 (new)",
+    "test-job-sync-browser 114/0 twice in a row (new; desk 1366x768 and phone 390x844)",
+    "test-job-save-races 283/0",
+    "test-job-archive-browser 75/0",
+    "test-bid-items-frontend 100/0",
+    "test-custom-reports-pages 673/0",
+    "test-financials 1152/0",
+    "test-invoice-combo 185/0",
+    "test-invoice-combo-sweep 8/0",
+    "test-procurement-page 275/0",
+    "test-job-money-tiers 1021/0",
+    "test-project-cache-guards 272/0",
+    "test-old-page-browser 66/0",
+    "test-bid-costfree-view-browser 62/0",
+    "test-r15-old-tabs-browser 160/0",
+    "test-procurement-browser 483/0",
+    "test-job-money-tiers-browser 518/0",
+    "test-invoice-combo-browser 131/0",
+    "test-bid-material-po-jump-browser 162/0",
+    "test-app-data-cas 24/0",
+    "test-lists-wipe-guard 86/0",
+    "test-sales-job-identity-browser 114/2 (both Paving build 4: stage 3)",
+    "test-money-pages-browser 199/20 (all 20 Paving or Kiewit build 4: stage 3)",
+    "test-server-tier-gaps-browser 204/48 (all P/K build 4; every Turf section passes)",
+    "test-old-page-sql 441/3 (P, K, Mansio build 4)",
+    "test-home-metrics 1282/1 (_loadAndMigrateDailyRows identity across T/P/K until the port)",
+    "test-equipment-install-sql 60/1 (known, not ours)",
+    "test-home-scroll-keep-browser 66/4 (known, not ours)",
+    "sweep3, 28 browser suites that load tracker.html: auto-report 183/0, contract-years 51/0, crm-schools 92/0, daily-date-required 16/0, home-stage-breakdown 212/0, home-stage-period 328/0, invoices 94/0, manage-lists 63/0, mathis-panel-pages 122/0, po-daily-sync 84/0, po-keystroke-race 108/0, po-line-attachments 71/0, report-email-pdf 275/0, report-tab 65/0 (xvfb), row-delete 60/0, custom-report-schedules 245/0, custom-reports-browser 190/0, equipment-cost 77/0, mathis-files 148/0, mathis-panel-action 72/0, po-split-codes 48/0, po-splits 35/0, po-splits-edges 20/0, po-tab-lists 129/0, procurement-po-race 58/0",
+    "sweep2, 45 plain and DB suites that reference tracker: all pass but equipment-install-sql 60/1. Includes mathis-actions 1772/0, mathis-actions-sql 177/0, job-version-sql 388/0, job-archive-sql 83/0, procurement-frontend 1184/0, wipe-guard-sql 89/0, deleted-came-back-sql 43/0. Plus data-backup, ees-other-injection, po-division, login-names 120/0, off-scheduler 104/0",
+    "sweep1 (others, unchanged and passing): bid-copy, bid-group-unit-cost, failed-read-guards, home-boot-draw-browser, home-cost-booked-browser 560/0, injected-row-guard, invoices, job-money-keep 186/0, mathis-actions-tabs-browser 76/0, mathis-records-jobpages-browser 107/0, po-daily-sync 371/0, po-delete-race-browser, po-failed-read-browser, po-page, poll-convergence, procore-import, procurement-sql 423/0, server-tier-gaps-sql 528/0, trucking-payroll-view 157/0"
+   ],
+   "commits": [
+    "ec9e0bdedf7111b5490dec22dc279f86e9227df1 G1b Turf page (wip) \u2014 detached, on 4d110b56 (G1b server wip) / 58429e68 (G1a) / f20e4733 (F5); tracker.html, new scripts/test-job-sync-pure.js and scripts/test-job-sync-browser.js, 19 existing suites changed only in how they get or send the version or read the message list"
+   ],
+   "deviations_from_spec": [
+    "Rule-0 and the other messages name the job (\"Union HS was restored since this page read it\u2026\"). The message list sits at the top of the page where the old banner was, and the old banner moves into it.",
+    "`_jobDiff` sets a new map entry whole, as one change, rather than field by field.",
+    "A combined-invoice share answered 5xx is 'failed', as before, not 'lost'. Only a request with no answer at all is 'lost'.",
+    "`_jobRedraw` redraws the bid percents in place (`_bidRedrawPcts`) while the cursor is in a box. The full redraw still waits for focusout.",
+    "New this session: `_jobTakeReapplied` stamps changes made while the request was out before rule 8 weighs them. Before, such a change counted as older than every write. It keeps `q.t0` for what the read leaves.",
+    "Where a colleague changed the job since the tab read it, these suites now expect one Conflict, then 200 on the re-send: r15-old-tabs, bid-costfree-view and money-pages. money-pages also compares b2's quantity as a number. job-archive uses a third page for its Archive-from-another-tab step.",
+    "The structural checks in test-bid-items-frontend now look at `_jobPutLine`, `_jobCycle`, `_jobAnswerKind` and `_jobCostFree` instead of the old patchBidItem body.",
+    "The fake databases in test-lists-wipe-guard and test-app-data-cas now skip SQL `--` comments. This is fallout from stage 1: both suites already failed at 4d110b56.",
+    "T42 is exercised through a parked job's retry, which lands without moving `_projSaveSeq`. A read overtaken by an ordinary save is still dropped whole by loadProjects, as on head.",
+    "Not written in this stage: T32 (old builds; the existing old-page suites cover part of it), T33 (needs P/K), T34 (the existing Mathis suites pass), T36 and T37 (G1a)."
+   ],
+   "fail_before": [
+    "test-job-sync-pure at 4d110b56 and at f20e4733 exits with 'could not extract the job saves block (marker moved: /* \u2550\u2550 JOB SAVES: begin)'.",
+    "test-job-sync-browser at 4d110b56 (the old build-4 page against the build-5 server): 2 passed, 14 failed, then it throws at T21 with `_jobQ is not defined`.",
+    "test-job-sync-browser at f20e4733 (page and server from before versions): 6 passed, 10 failed, then it throws at T21.",
+    "A proof-only copy of the browser suite, run at f20e4733, kept only the sections old code can run (T16-T19, T22-T24, T28, T43): 9 passed, 24 failed. What failed: T16, A's client written back; T17, the earlier value written over the colleague's with no message; T18, a deleted line brought back; T19, both saves out at once; T22, the colleague's field lost; T23, the planner overwrote the colleague's day; T24, the quick edit wrote the old quantity back; T28, a bonus figure lost; T43, a lost create never read again, and the recovery create wrote over the colleague's record.",
+    "The new T17 check ('changed after the colleague's save while A's own save was out') was run with the stamp fix in `_jobTakeReapplied` removed (G1b page on the G1b server): 112/2, the person's value dropped as not kept. With the fix: 114/0.",
+    "The proof worktrees (fb-g1a at 4d110b56, fb-f5 at f20e4733) and their g1t_ databases were removed afterwards."
+   ],
+   "open_questions": [
+    "A job delete still goes through apiPut(_JOB_KEY + id, null), outside the block. If it fails, the old banner still says 'Your edits are kept locally', which is wrong for a delete. Change it in stage 3, or leave it as a save the block does not own?",
+    "test-home-metrics (1282/1) stays red until Paving and Kiewit get the same `_loadAndMigrateDailyRows` (W12). Stage 3 must port it identically.",
+    "Should T33 (identical block on T/P/K plus `build-kiewit-mansio --check`) and a T34 guard be written in stage 3, where all three pages exist?"
+   ],
+   "pr_section": "### G1b (Turf page): saves on a version, one request per job\n\ntracker.html now saves each job on the version it last read or saved, and says build 5.\n\n- **When someone else saved first.** A save that meets another person's change reads the job again, puts only the person's own changes on what is stored, and sends that. Fields, bid lines, invoices and contract years are each matched by their id. Where both changed the same field, the later change stands, judged by when each was made. A change that is not kept is named in a message with the job and the field.\n- **Parking and retrying.** Four misses in a row park the job. The change stays on the page with a message, and it is tried again every minute, the tab hidden too, until it lands. A read of the jobs meanwhile puts the change on what it reads instead of replacing it.\n- **Lost answers.** A save whose answer is lost is settled by reading the job, so nothing is sent twice. A new job edited before its create was answered sends only the edit.\n- **Archived, restored or deleted elsewhere.** The job is filed where its record now is, with one message. Nothing is written into an archived record.\n- **Refused and signed out.** A refused save (Refused, or the page out of date) is said once and not retried. A 401 marks the change not saved, and the sign-in page names those jobs.\n- **Everything through one queue.** The planner, the bid quick edit, the pin, the schedule, the bonus figures, the combined-invoice dialog and Mathis's job changes all go through it, each sending only what changed.\n- **Messages and leaving.** Messages sit in a list at the top of the page, each closed on its own. \"Your edits are kept locally\" is gone from job saves. Leaving or signing out with a change waiting asks first; a sign-out from a 401 does not ask.\n\nPaving and Kiewit stay on build 4, with their job saves refused, until the next stage gives them the same block.",
+   "pr_test_line": "G1b Turf page: new test-job-sync-pure 53/0 and test-job-sync-browser 114/0 (two tabs on the real handlers and Postgres, desk and phone; both fail on the code before). 19 changed suites pass, changed only in how they get or send the version. All other suites that load tracker.html pass except the known home-scroll-keep-browser 66/4 and equipment-install-sql 60/1. Paving and Kiewit build-4 sections wait for stage 3."
+  }
+ },
+ {
+  "label": "G1b port + squash",
+  "phase": "Build G1b",
+  "type": "started"
+ }
+]

@@ -1,0 +1,276 @@
+[
+ {
+  "label": null,
+  "phase": null,
+  "type": "launched",
+  "result": null
+ },
+ {
+  "label": "map",
+  "phase": "Map",
+  "type": "started"
+ },
+ {
+  "label": null,
+  "phase": null,
+  "type": "result",
+  "result": {
+   "divisions": [
+    {
+     "division": "trucking",
+     "today": "Today the server treats the value as full access. hasDivisionAccess counts anything other than no_access, and no trucking endpoint checks level. It can read and save the haul log and its rosters through /api/truck-division GET/PUT (fees and totals included, ?lists=1 too). It can also use /api/trucking-driver-reports, /api/driver/logins GET/PUT, /api/driver/schedule, /api/timesheet-jobs, the /api/data fct_truck_division* blobs, and the old Turf fct_trucking list (rates are stripped by oldTruckingForCaller's trucking arm). It can read and save the three IC lists, because trucking is in CROSS_DIVISION_CONTRIBUTORS. /api/trucking?division=trucking lets it in with rates hidden. trucking.html has no level gate, so the page works like admin. levelFor gives 'sales'. capabilities gives {level:'sales', canUpload:false, canManage:false, canDelete:false}, so document upload is refused. In Mathis, trucking is in its scope and engine.tierIn gives 'sales'. Mathis sends the whole trucking digest (revenue, hours, customers with revenue, average fee, invoice state), because BUILDERS has no level gate. The truck_hauls dataset (minTier basic) is refused.",
+     "after": "Every trucking endpoint answers 403: truck-division (including ?lists=1 unless the account also holds payroll or timesheet), driver-reports, driver/logins, the fct_truck_division blobs and old fct_trucking, and /api/trucking?division=trucking. The three IC lists are refused unless the account also holds dust or intercompany. hasDivisionAccess is false. levelFor falls back to payload.role (the Turf role, else users.role). isSalesIn(trucking) is true only if the Turf role is 'sales', the same as for any no_access division today, and every caller checks access first. Mathis drops trucking from its scope. Its widget answers 403 'You do not have access to that division.'"
+    },
+    {
+     "division": "dust",
+     "today": "Today the account has full access: /api/dust-rows GET/PUT (rows with amounts), /api/dust-config GET/PUT, /api/dust-audit, the /api/data dust_* blobs (Other Billing, EES Other, Product Cost) read and write, and the three IC lists read and write (dust is a contributor). dust.html has no level gate, so the account works the whole page and its IC auto-send. levelFor gives 'sales'. capabilities gives all false. In Mathis, dust is in scope at tier 'sales'. Mathis gives the whole dust digest (revenue across the three books, invoice ageing, product margin per gallon). The dust dataset (minTier basic) is refused.",
+     "after": "Every endpoint above answers 403. The IC lists are refused unless the account holds trucking or intercompany. Mathis has no dust in its scope."
+    },
+    {
+     "division": "intercompany",
+     "today": "Today the account has full access: the /api/data fct_intercompany_* blobs including fct_intercompany_rates (read and write), the three IC lists (billing, companies, removed), read-only GET of fct_quarry_daily and fct_quarry_crushing (isIcQuarryReadOnlyGet), /api/executive/financials, and /api/dust-config GET. intercompany.html has no level gate, so the account can change rates, delete entries and edit invoice dates. In Mathis, intercompany is in scope (resolveDivision gives intercompany). Mathis gives the whole IC digest (billed amounts, uninvoiced and aged). The intercompany_billing dataset (minTier basic) is refused, but catalogFor still lists it at tier sales.",
+     "after": "Every one of these reads and writes answers 403, the IC lists included unless the account holds trucking or dust. Mathis drops intercompany from its scope, so resolveDivision('intercompany') is null, no IC digest is built and no IC dataset is offered."
+    },
+    {
+     "division": "kiewit / mansio",
+     "today": "requireDivision lets the account in. levelFor gives 'sales', so capabilities gives none and everything is view-only. Job records are read with the sales redaction (salesFor/salesJobShown: no contract, invoices, change orders or year split). Bid edits, deadline posts, Custom Reporting, Procurement and supplier contacts are refused by their sales or level gates. Trucking rates are hidden. kiewit-pinetree.html and kiewit-mansio.html read an unknown level as level 1 (_levelHere), so the account gets level 1's tabs. In Mathis, tier is 'sales', JOB_PAGE_TABS has kiewit.sales = level1, and the library tier is 'sales'.",
+     "after": "Everything answers 403 (plain 403 from requireDivision). Once fct_user is refreshed the picker tile is gone. Mathis has nothing for these divisions. test-server-tier-gaps-sql's K_SALES/M_SALES cases still pass, because they assert only a plain 403."
+    },
+    {
+     "division": "quarry",
+     "today": "Today the account has full access: the /api/data fct_quarry_* blobs read and write, the office side of quarry-sales-submissions (canOffice), quarry-sales-lists, and equipment-utilization ?division=quarry (hours, no costs). quarry.html has no level gate. In Mathis, the quarry digest is given whole, quarry datasets (minTier basic) are refused, and the pulse shows the department 'held at sales' with no figures.",
+     "after": "Everything answers 403. The quarry is gone from Mathis's scope and from the pulse."
+    },
+    {
+     "division": "executive",
+     "today": "hasDivisionAccess(executive) is true, so the account reads the whole Executive report (/api/executive/report: every division's contract, cost and profit), /api/labor-analytics, and equipment-utilization ?division=all with costs (canSeeCosts accepts any Executive access). executive.html opens, because it reads the stored execRole as anything other than no_access. In Mathis, the executive rollup covers the divisions the account holds, except those held at sales.",
+     "after": "All of it answers 403. executive.html keeps opening only from a stale fct_user, and its reads then fail."
+    },
+    {
+     "division": "scheduler",
+     "today": "/api/scheduler/board, /api/scheduler/trucking, the /api/data fct_scheduler_* blobs and /api/ai/scheduler-insights (whose hasScheduler accepts anything other than no_access) all let it in. scheduler.html opens on a stored role other than no_access and has no level gate, so the account can edit the whole board. In Mathis, the scheduler digest is given. boardPolicy refuses a board change with 'A sales login does not change the Scheduler board.'",
+     "after": "Everything answers 403. Mathis boardPolicy now answers 'You do not have access to the Scheduler.' (test-mathis-actions-g3-sql lines 1197 and 1605 expect the old message)."
+    },
+    {
+     "division": "payroll",
+     "today": "This is the most dangerous case. payrollAccess gives hasDivisionAccess true, and since 'sales' is not the coder level (level2), it gives canCode AND canApprove = TRUE: full approve, resplit, un-approve, reports and audit log. Checked in a scratch simulation. readSendTargets also offers the account as an approver that coders can send days to.",
+     "after": "No payroll access: payrollAccess is all false. The account is no longer a send target, and attachWaitingOnCoder is unaffected."
+    },
+    {
+     "division": "timesheet / fuel / fuel_admin / driver / quarry_sales / safety",
+     "today": "Each queue's grant works in full. A timesheet account submits its own time and is listed in Manage System > Vacation. A fuel account submits fuel. A fuel_admin account reviews fuel, vehicles, audit log and statement matches, and Mathis gives it the fuel_admin digest. A driver account sees its own hauls (/api/driver/schedule). A quarry_sales account submits loads; quarry_sales is a DIVISION KEY, and only the value 'sales' in it is affected. A safety account can view and sign (safetyLevelFor gives 'sales', canManage false) and is on the sign-off roster.",
+     "after": "No access in that queue. Two raw reads bypass the change. A safety:'sales' account stays on the sign-off roster (safety.js requiredSigners raw SQL) although it can no longer open or sign. A timesheet:'sales' account stays listed in the Vacation tab (vacation.js hasTimesheetGrant raw)."
+    },
+    {
+     "division": "purchase_orders",
+     "today": "canAccessPODivision lets central purchasing reach turf, paving, kiewit, mansio, quarry and the general list. poCapabilities via purchasing gives level 'sales' with no booleans, so the account sees every PO there view-only. purchase-orders.html reads the stored map. In Mathis, tierFor gives 'sales', and the pulse shows posAwaiting only.",
+     "after": "No access to purchasing, so no reach into other divisions' POs. Mathis and the pulse drop purchase_orders (test-mathis-neurons-server line 426 expects it)."
+    },
+    {
+     "division": "turf / paving (control)",
+     "today": "The sales grant as designed: view-only, money hidden.",
+     "after": "Identical. The map entries are left untouched: role stays 'sales' for a Turf salesman, isSalesIn is true, and every sales redaction and refusal is unchanged."
+    },
+    {
+     "division": "platform admins (any division)",
+     "today": "An explicit value such as trucking:'sales' still draws that tile in divisions.html. safety:'sales' wins over the platform default (canView only). Server access is everything.",
+     "after": "Unchanged by design. The plan skips normalisation for is_platform_admin. If the map were normalised, safetyLevelFor would fall to 'admin' (canManage), which widens access, and the divisions.html tiles would change."
+    }
+   ],
+   "consumers": [
+    {
+     "where": "api/lib/auth.js:150 accessFromRow",
+     "reads": "row.division_roles \u2192 divisionRoles, role, allowedDivisions",
+     "agrees_after_change": true,
+     "note": "The single place for the change"
+    },
+    {
+     "where": "api/lib/auth.js:189 currentAccess / authenticate / requireAuth (283)",
+     "reads": "users row \u2192 accessFromRow",
+     "agrees_after_change": true,
+     "note": "Every endpoint that calls requireAuth/requireDivision/requirePODivision/authenticate (about 100 files under api/) gets the normalised map"
+    },
+    {
+     "where": "api/lib/auth.js hasDivisionAccess 312, hasAnyDivisionAccess, levelFor 480, capabilities, isSalesIn 572, payrollAccess, canAccessPODivision, poCapabilities, mayEditBid, mayPriceBid, requireDivision, requirePODivision",
+     "reads": "payload.divisionRoles[...]",
+     "agrees_after_change": true,
+     "note": "levelFor still falls back to payload.role for a division read as no_access (pre-existing). For a Turf salesman, isSalesIn(trucking) therefore stays true, but hasDivisionAccess is false"
+    },
+    {
+     "where": "api/auth/login.js:143",
+     "reads": "accessFromRow(user) \u2192 token claims and the login response (fct_user)",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/auth/verify.js:40",
+     "reads": "payload.divisionRoles from requireAuth",
+     "agrees_after_change": true,
+     "note": "divisions.html and timesheet.html refresh fct_user from it"
+    },
+    {
+     "where": "api/custom-reports.js:206-211 ownerCanStillOpen",
+     "reads": "raw users SQL, then accessFromRow",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/timesheet-entries.js:4877/4892 readSendTargets, 4926/4940 attachWaitingOnCoder",
+     "reads": "raw users SQL (prefilter payroll='level2'), then accessFromRow + payrollAccess",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/lib/report-schedule-runner.js:145, 565, 747",
+     "reads": "currentAccess; robot token and page user built from acct",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/equipment-utilization.js:34 canSeeCosts",
+     "reads": "payload.divisionRoles[focus] in admin/level3",
+     "agrees_after_change": true,
+     "note": "sales and no_access both false"
+    },
+    {
+     "where": "api/lib/mathis-data/company.js:129 canSeeEquipCosts",
+     "reads": "authz.divisionRoles[focus]",
+     "agrees_after_change": true,
+     "note": "authz comes from requireAuth via authzFrom"
+    },
+    {
+     "where": "api/lib/mathis-actions/kinds/scheduler.js:57 boardPolicy",
+     "reads": "authz.divisionRoles.scheduler",
+     "agrees_after_change": true,
+     "note": "The refusal text changes from the sales message to 'You do not have access to the Scheduler.'"
+    },
+    {
+     "where": "api/ai/mathis-module.js:836 pulseKey",
+     "reads": "authz.divisionRoles \u2192 cache key",
+     "agrees_after_change": true,
+     "note": "The key is built from the normalised map; the cache is in memory only"
+    },
+    {
+     "where": "api/lib/mathis-context.js:90 authzFrom, mayAskAbout/divisionScope/resolveDivision, canSeePay, jobTabsFor/tabVisible",
+     "reads": "payload.divisionRoles via hasDivisionAccess/levelFor",
+     "agrees_after_change": true,
+     "note": "The kiewit.sales = level1 entry and its comment (lines 189-191, 220) become unreachable from real logins"
+    },
+    {
+     "where": "api/lib/mathis-data/engine.js:177 tierIn, ops.js truckingAccess/poTierIn, planning.js, divisions.js datasets, mathis-digests.js jobView/buildDigest, mathis-actions/policy.js tierFor/levelIn/rowTier",
+     "reads": "resolveDivision + isSalesIn/levelFor",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/ai/scheduler-insights.js:33 hasScheduler",
+     "reads": "payload.divisionRoles.scheduler !== no_access",
+     "agrees_after_change": true
+    },
+    {
+     "where": "api/company/branding.js:55, api/email/report-schedules.js:63, api/email/recipient-groups.js:50 isAdmin",
+     "reads": "any divisionRoles value === 'admin'",
+     "agrees_after_change": true,
+     "note": "Not affected by sales"
+    },
+    {
+     "where": "api/lib/safety.js:116 safetyLevelFor / safetyCapabilities",
+     "reads": "payload.divisionRoles.safety (explicit wins, even for a platform admin)",
+     "agrees_after_change": true,
+     "note": "For non-platform accounts only; platform admins are deliberately left unnormalised"
+    },
+    {
+     "where": "api/data/[key].js:149 salesFor, 183 oldTruckingForCaller, 258 isKeyAllowedForUser",
+     "reads": "hasDivisionAccess + isSalesIn on the payload",
+     "agrees_after_change": true,
+     "note": "The trucking arm of oldTruckingForCaller becomes unreachable. The comment at lines 266-272 and the one above line 178 become false"
+    },
+    {
+     "where": "api/lib/safety.js:141-156 requiredSigners",
+     "reads": "raw SQL division_roles->>'safety' <> 'no_access'",
+     "agrees_after_change": false,
+     "note": "BYPASS: a safety:'sales' account stays on the sign-off roster"
+    },
+    {
+     "where": "api/vacation.js:90 hasTimesheetGrant, 225/255",
+     "reads": "raw users.division_roles.timesheet",
+     "agrees_after_change": false,
+     "note": "Display-only bypass: the account stays listed in the Vacation tab"
+    },
+    {
+     "where": "api/company/users.js:70 GET",
+     "reads": "raw division_roles returned to Manage Users",
+     "agrees_after_change": false,
+     "note": "Shows 'Sales' in that division's column"
+    },
+    {
+     "where": "api/company/users.js:105-118 POST validation, deriveLegacyRole, deriveDivisions",
+     "reads": "the submitted division_roles",
+     "agrees_after_change": true,
+     "note": "Refuses 'sales' outside turf/paving (line 116), before and after"
+    },
+    {
+     "where": "divisions.html:2787-2860 picker",
+     "reads": "stored fct_user; refreshes via /api/auth/verify (async, fire-and-forget)",
+     "agrees_after_change": true,
+     "note": "Agrees after the first verify; the single-division auto-skip can race it"
+    },
+    {
+     "where": "divisions.html:3191 Manage Users userRoleMap / editUser 3365",
+     "reads": "raw division_roles from /api/company/users",
+     "agrees_after_change": false,
+     "note": "Display and edit form"
+    },
+    {
+     "where": "scheduler.html:382, executive.html:789, kiewit-pinetree.html/kiewit-mansio.html/paving.html/tracker.html _levelHere, purchase-orders.html:619, payroll.html, fuel.html, fuel-admin.html, quarry-sales.html, safety.html, coding.html, driver.html, mathis.html:5183, report-email.js",
+     "reads": "stored login response fct_user",
+     "agrees_after_change": true,
+     "note": "Only once fct_user is refreshed (divisions.html or timesheet.html verify, or a new sign-in). Until then the page draws the old access and the server refuses its requests"
+    },
+    {
+     "where": "trucking.html, dust.html, intercompany.html, quarry.html",
+     "reads": "no roles at all (fct_division from the picker only)",
+     "agrees_after_change": true,
+     "note": "Server-enforced only"
+    }
+   ],
+   "bypasses": [
+    "No endpoint verifies the JWT and trusts its claims. jwt.verify is called only in api/lib/auth.js authenticate(), which lays currentAccess over the claims. login.js and report-schedule-runner.js only sign. admin/users.js uses X-Admin-Secret and never reads or writes division_roles. scripts/eval-mathis.js is a dev script, not an endpoint.",
+    "api/lib/safety.js:141-156 requiredSigners reads users.division_roles raw in SQL (COALESCE(division_roles->>'safety','no_access') <> 'no_access'). After the change, a safety:'sales' account stays on the tailgate sign-off roster at level 'sales' although safetyCapabilities refuses it: it shows as outstanding forever.",
+    "api/vacation.js:90/225/255 hasTimesheetGrant reads users.division_roles raw. A timesheet:'sales' account stays listed in Manage System > Vacation as on the Timesheet. Display only.",
+    "api/company/users.js:70 GET returns raw division_roles, and divisions.html Manage Users (userRoleMap 3191, divRoleBadge, the Sales role filter, grantedCount) shows 'Sales' in that division's column and counts it as granted. Display only.",
+    "Pages that read the stored login response fct_user without refreshing it: scheduler.html, executive.html, kiewit-pinetree.html, kiewit-mansio.html, paving.html, tracker.html, purchase-orders.html, payroll.html, fuel*.html, quarry-sales.html, safety.html, coding.html, driver.html, mathis.html. They draw the old access until divisions.html or timesheet.html calls /api/auth/verify or the user signs in again. The server refuses them regardless.",
+    "Raw SQL that does go through accessFromRow, so it is not a bypass: custom-reports.js ownerCanStillOpen, timesheet-entries.js readSendTargets and attachWaitingOnCoder (its prefilter only selects payroll='level2'), report-schedule-runner.js (currentAccess).",
+    "Readers of the users table that make no role decision: fuel-employees.js, driver/logins.js, employees.js, timesheet-supervisors.js, roster.js.",
+    "Test fakes that build authz directly (test-mathis-actions, test-mathis-data, test-mathis-data-company, test-mathis-module, test-mathis-library, test-job-page-tabs-sync, test-mathis-neurons-page) bypass accessFromRow and keep exercising the now-dead kiewit/scheduler/quarry/PO 'sales' paths. That is harmless."
+   ],
+   "pages": [
+    "index.html (sign-in). Today: login.js puts the raw 'sales' in the token and in fct_user, then redirects to divisions.html. After: login.js puts 'no_access' there, so a fresh sign-in is correct at once.",
+    "divisions.html (picker). Today: a Trucking, Dust Control or Billing tile (and any other affected division's) is drawn, plus the Mathis door. If that is the account's only grant, the single-division auto-skip sends it straight into the page. After: the async /api/auth/verify returns the normalised map, the cached and live copies differ, fct_user is rewritten and the page reloads once. The tile is gone. An account with nothing else sees an empty grid and no Mathis door. Race: the auto-skip runs synchronously on the cached fct_user before verify answers, so a single-division account can be sent into trucking.html or dust.html once more with the stale cache. This race already exists for any revocation.",
+    "trucking.html. Today: full read and write (no level gate on the page or the server), with IC sends. After, fresh load: the haul log reads 403, so the page is empty. An edit shows the banner 'The truck rows have not loaded, so a change made now cannot be saved\u2026' (_DIV_NOT_LOADED, because _divReadStatus is 403, not 401). After, OPEN tab: the next save to /api/truck-division gets 403. _handleSaveResponse shows the red banner '\u26a0 Changes could not be saved to the server. Your edits are kept locally.' and 'Saved' never shows. autoSyncIntercompanyTrucking reads the IC lists, gets 403 and returns without writing, so IC keeps its old figure, consistent with the refused haul. The 60-second poll gets null and keeps the tab's own copy. The edit is lost on reload, but the user is told, not silently.",
+    "dust.html. Today: full. After, fresh load: /api/dust-rows gets 403 and loadDustRows returns null, so there are no rows. After, OPEN tab: saveDustRows and dustConfigPut get 403, so ok is false and setSaveState('error') turns the save dot red. autoSyncIntercompanyDust is skipped. No text banner: dust.html has none, and the red dot is how it reports every failed save. The signal is weak but never 'Saved'. The edit stays in memory only.",
+    "intercompany.html. Today: full billing, rates, companies, removals, quarry labor pulls and IC financials. After, fresh load: the billing read gets 403, and loadBillingEntries sets an empty list and icEntriesLoaded=true, so the page shows no entries; its writes are refused anyway. After, OPEN tab: every PUT (rates, billing edits, companies) gets 403 and the red banner '\u26a0 Changes could not be saved\u2026'. A delete first shows 'Removed here, but this row is owned by its division and could not be marked as removed\u2026' and then the banner. Rates also live in localStorage on that browser only.",
+    "Mathis panel (the mathis.js widget on trucking, dust and intercompany, and mathis.html). Today: digests for trucking, dust and IC are given whole at tier 'sales' (revenue, customers, billed amounts, product margin), and the datasets (minTier basic) are refused. After: the widget's next question gets 403 'You do not have access to that division.' (api/ai/mathis.js:372), shown as the widget's error line. An account with no other division gets 'You do not have access to any division yet. Ask an administrator to grant one.' (:351). The catalog and pulse drop the division (an empty scope gives pulse divisions []). No reload is needed: authz is re-read on every request.",
+    "scheduler.html, executive.html, Kiewit pages, purchase-orders.html. They read the stale fct_user until it is refreshed, so they keep drawing. Every server call answers 403. scheduler.html toasts 'Could not save: \u2026'.",
+    "No page needs a reload for the server to be right. The rule is enforced in requireAuth on every request, which matches the memory note 'fixes-cannot-rely-on-reloads' (repository memory)."
+   ],
+   "manage_users": "Table: the matrix reads raw division_roles from GET /api/company/users (users.js:70). It shows an amber 'Sales' badge in that division's column (for example Trucking, Dust, or Billing for intercompany). The Sales role filter matches the account and grantedCount counts the division as granted. Edit form: editUser sets each select's value from the raw map (divisions.html ~3365). The Trucking, Dust, Intercompany and other non-Turf/Paving selects have no 'sales' option, so the select is left blank: selectedIndex -1, value ''. I checked this in this container's Chromium with a scratch page. Saving unchanged: submitUserForm sends division_roles.<division> = ''. users.js:112 refuses it with 400 'Invalid role \"\" for division \"trucking\"', shown in red under the form, and nothing is stored. It is NOT the users.js:116 message, which fires only when the value 'sales' itself is sent (from the API or a hand-made request). To save, the admin must pick a level for that select (for example No Access, or 'Set all divisions: No Access'), which stores a real value and ends the mismatch. This is the same before and after, because neither divisions.html nor users.js changes. After the change, one mismatch remains: Manage Users still says 'Sales' in that column while the server treats it as no access.",
+   "scope": "Normalise every division outside SALES_DIVISIONS, all 16 of them: dust, kiewit, mansio, trucking, quarry, intercompany, executive, scheduler, timesheet, payroll, fuel, fuel_admin, driver, quarry_sales, purchase_orders, safety. Do not limit it to trucking, dust and intercompany. Platform admins are excluded. Reasons:\n(1) Nothing can store the value. users.js has refused it since the level was introduced (24388aca, 'Add a Sales access level for Turf and Paving'). admin/users.js never writes division_roles, and no other writer exists.\n(2) Nothing legitimately relies on it. Every reader of a 'sales' value outside Turf/Paving is defensive, mirroring a page's fallback for a value no screen gives: mathis-context JOB_PAGE_TABS kiewit.sales = level1 ('Kiewit has no sales grant'), the scheduler boardPolicy sales message, the pulse's 'department held at sales', the trucking arm of oldTruckingForCaller, and library tiers in tests built from direct authz. The pages themselves do not know the value: Kiewit reads it as level 1; trucking, dust, intercompany, quarry and scheduler have no level gate, so it means full edit.\n(3) Leaving the others would keep holes that contradict the owner's reasoning. payroll:'sales' is a full payroll APPROVER today (payrollAccess canApprove true, confirmed in a scratch simulation). executive:'sales' reads every division's profit. scheduler, quarry and fuel_admin get full edit.\n'quarry_sales' is a division key: only the value 'sales' is matched, never the key name. Platform admins are left as stored, because normalising them would widen safety (safetyLevelFor would fall to 'admin') and change their divisions.html tiles, against 'Platform admins unchanged'.",
+   "plan": "Commit layout: one commit, author 'Claude <noreply@anthropic.com>'. Logic changes only in api/lib/auth.js; test files updated alongside; no .md or .txt files; no schema change; no packages; no mansio source touched (so no kiewit-mansio rebuild); no PO blocks touched.\n\n1) api/lib/auth.js, accessFromRow (lines 150-154). Replace\n  const divisionRoles = row && row.division_roles && typeof row.division_roles === 'object' ? row.division_roles : null;\nwith\n  const stored = row && row.division_roles && typeof row.division_roles === 'object' ? row.division_roles : null;\n  // (comment: owner's decision 2026-12-20: a sales value set by hand outside Turf and Paving counts as no access there)\n  const divisionRoles = stored && !isPlatformAdmin ? salesOnlyWhereSold(stored) : stored;\nAdd the helper below SALES_DIVISIONS (after line 569), or move the two consts above accessFromRow:\n  function salesOnlyWhereSold(map) {\n    const stray = Object.keys(map).filter(d => map[d] === SALES_LEVEL && !SALES_DIVISIONS.includes(d));\n    if (!stray.length) return map;\n    const out = Object.assign({}, map);\n    for (const d of stray) out[d] = 'no_access';\n    return out;\n  }\nRules:\n- Exact equality with 'sales'.\n- Replace the value with 'no_access'. Never delete the key: a map that becomes {} makes divisions.html treat the account as having no explicit roles and draw a Turf tile, because allowedDivisions is empty and it falls back to ['turf'].\n- Never mutate the row.\n- Return the same object when nothing is stray.\n- Do not build anything at module load from SALES_DIVISIONS above line 568 (TDZ).\nThe rest of accessFromRow (role from turf, allowedDivisions filter) then works as is. isSalesIn, levelFor, requireAuth, login.js and verify.js are untouched. Also update the comments: the accessFromRow docblock (136-149), capabilities doc line 535, and the SALES block line 565 ('\u2026and accessFromRow reads one stored there as no_access').\n\n2) Comments outside auth.js become false. Recommended as a comment-only edit, or leave them and tell the orchestrator:\n- api/data/[key].js:266-272: 'A sales value in Trucking, Dust Control or Intercompany is no different\u2026'\n- api/data/[key].js ~178: oldTruckingForCaller '\u2026or in Trucking'\n- api/lib/mathis-context.js:189-191: Kiewit sales opens level 1's tabs.\nLeave the code (the trucking arm, kiewit.sales, the boardPolicy sales line) as harmless defence in depth.\n\n3) New regression suite, for example scripts/test-sales-outside-turf-paving-sql.js, modelled on test-ic-billing-tiers-sql (pg Pool, neon stub through Module._load, real handlers, users rows, tokens signed with role 'admin' so that only the row decides; refuse a DB name without 'test'; company code of its own). Write it FIRST and run it on unchanged b6773748 to see it fail, then apply step 1 and see it pass, all in the same worktree. It must assert:\n(a) No DB needed. For each of the 16 divisions, accessFromRow({division_roles:{[d]:'sales'}}) gives divisionRoles[d]==='no_access', d not in allowedDivisions, and hasDivisionAccess false. A mixed map {turf:'sales', paving:'sales', trucking:'sales', dust:'level2', payroll:'sales', quarry_sales:'level1'} keeps turf and paving as 'sales', role 'sales', isSalesIn true in turf and paving, dust level2, quarry_sales level1, trucking and payroll no_access, and payrollAccess all false. The row object is not mutated. An untouched map is returned by identity. A legacy row (no map) is unchanged. A platform-admin row with {trucking:'sales', safety:'sales'} is returned unchanged and safetyCapabilities is still {level:'sales', canView:true, canManage:false}. Do NOT assert isSalesIn(trucking)===false for a Turf-sales account: levelFor falls back to the Turf role.\n(b) DB, trucking:'sales'. /api/truck-division GET, PUT and ?lists=1, /api/trucking-driver-reports, /api/driver/logins and /api/data fct_truck_division all give 403, with the stored haul log byte-identical.\n(c) DB, dust:'sales'. /api/dust-rows GET and PUT, /api/dust-config GET and PUT, /api/dust-audit and /api/data dust_other_billing all give 403, with rows unchanged.\n(d) DB, intercompany:'sales'. fct_intercompany_rates GET and PUT, billing GET and PUT, fct_quarry_daily GET, /api/executive/financials and /api/dust-config GET all give 403.\n(e) The three IC lists. GET, PUT and a forced empty PUT give 403 for the trucking, dust and intercompany sales rows. trucking:'sales' together with dust:'level1' still reads and sends through dust.\n(f) /api/auth/verify and login.js (bcrypt hash in the row). The response and the token claims show 'no_access' there and allowedDivisions without it.\n(g) Turf and Paving sales unchanged. /api/trucking?division=turf answers with moneyHidden, a Paving job record comes back contractHidden, and Custom Reporting gives the sales 403 message.\n(h) payroll:'sales', executive:'sales' (/api/executive/report), scheduler:'sales' (/api/scheduler/board) and purchase_orders:'sales' (requirePODivision for paving) all give 403. safety:'sales' gives a safetyCapabilities refusal.\n(i) Mathis without the chat endpoint: divisionScope excludes the division, resolveDivision is null, engine.tierIn is null, and catalogFor offers no truck_hauls, dust or intercompany_billing dataset. Do not set ANTHROPIC_API_KEY.\n(j) users.js POST with trucking:'sales' is still 400 (line 116). SALES_DIVISIONS in auth.js equals the copy in users.js.\n\n4) Update existing suites in the same commit:\n- test-ic-billing-tiers-sql.js: the header lines 22-30, the PEOPLE comment at 135-136, and the section at lines 303-331. TRK_SALES_ROW and DUST_SALES_ROW are now refused all three lists (403 read and write, list unchanged): move them into REFUSED or a new section. Add them to the Mathis 'not offered' loop.\n- test-mathis-actions-g3-sql.js lines 1197 and 1605: pat.s now gets /do not have access to the Scheduler/. Relabel it, for example 'sales in Turf and Paving, and a sales value set by hand on the Scheduler'. Line 158 can keep scheduler:'sales' as the hand-set case.\n- test-mathis-neurons-server.js lines 424-433: purchase_orders at sales is no longer in the pulse (only turf). quarry:'sales' alone gives 200 with divisions [] (empty scope, mathis-module ~898).\n\n5) Run each suite one at a time on its own sna_*test* database (mkdb.sh):\n- the new suite (fail on base, pass after)\n- test-ic-billing-tiers-sql, test-mathis-actions-g3-sql, test-mathis-neurons-server, test-server-tier-gaps-sql (K_SALES/M_SALES expect a plain 403 and should still pass), test-server-tier-gaps-browser, test-mathis-library-folders (dual and dual2 carry kiewit:'sales' through accessFromRow; the oracle-based checks should still pass)\n- test-sales-role, test-sales-money-reads-sql, test-sales-job-identity-sql, test-sales-job-identity-browser\n- test-live-access, test-dust-access, test-division-isolation, test-safety-center, test-timesheet-entries-sql (known baseline failures), test-coder-crew-scope-sql, test-po-page, test-trucking-injection, test-ic-sources\n- test-mathis-data-company, test-mathis, test-mathis-module, test-mathis-data, test-job-page-tabs-sync, test-mathis-actions, test-mathis-library, test-mathis-neurons-page\n- test-custom-reports-sql, test-report-schedules-sql, test-executive-tiers, test-driver-schedule, test-vacation-sql\nCompare any failure against the same suite on b6773748 before blaming the change (known base failures and flakes as listed in the task).\n\n6) Commit message.\nTitle: 'A sales setting outside Turf and Paving counts as no access'.\nBody, in the style of b6773748:\n- What was wrong: no screen gives one, but set on an account directly it opened the division at full strength where pages have no level (trucking, dust, intercompany, quarry, scheduler), made the account a payroll approver, opened the whole Executive report, and opened Kiewit as level 1.\n- What is true now: it counts as no access in that division, everywhere the server checks, in Mathis, in the sign-in answer, and on the picker after its next check.\n- What does not change: Turf and Paving sales, platform admins, Manage Users (it still shows the stored value and still refuses to store one), the safety roster and the vacation list, which read the stored value directly.\n- Tabs: no reload needed. Open tabs are refused on their next request; trucking and intercompany say so in their banner, dust turns its save dot red.\nThen a 'Tests:' line, then exactly the two trailer lines given in the task.\n\nFacts from memory: the server-not-reload principle (note fixes-cannot-rely-on-reloads); NODE_PATH must stay set for browser suites or they skip silently (note test-environment-baseline).",
+   "risks": [
+    "An account that really carries such a value in the live database loses that division on its next request, on every device. Before merging, the owner should check Neon with a read-only query, for example SELECT username, company_code, k FROM users, jsonb_each_text(division_roles) AS e(k,v) WHERE v='sales' AND k NOT IN ('turf','paving') AND NOT is_platform_admin. That is for the user or main session to run; this map touched no production data.",
+    "Safety roster bypass: api/lib/safety.js requiredSigners reads the raw value, so a safety:'sales' account remains an expected signer it can never clear. Fixing it needs a second change (SQL or accessFromRow), so it is outside the one-place rule and is the owner's call. The vacation tab listing a timesheet:'sales' login is the same class, display only.",
+    "Manage Users keeps showing 'Sales' in that division (raw GET). Its edit form shows a blank select, and saving unchanged is refused with 400 'Invalid role \"\" for division \"<d>\"', not the line-116 message. This is the same before and after. It is a visible mismatch with what the server now enforces.",
+    "levelFor falls back to payload.role for a division read as no_access. For a Turf salesman, isSalesIn(payload, 'trucking'|'safety'|any unheld division) is therefore true, before and after. Every caller checks hasDivisionAccess first, but the new tests must assert access, not isSalesIn, and nobody should read isSalesIn alone as 'holds the sales grant'.",
+    "Deleting the key instead of setting 'no_access' would break divisions.html for an account left with {}: hasExplicitRoles goes false and the Turf tile is drawn. The helper must also not run at module load above line 568 (TDZ on SALES_LEVEL and SALES_DIVISIONS).",
+    "Normalising platform admins would widen access (safetyLevelFor falls to 'admin') and change their tiles. The isPlatformAdmin skip is required to keep 'Platform admins unchanged'.",
+    "Three existing suites assert today's behaviour and must be edited in the same commit: test-ic-billing-tiers-sql (TRK_SALES_ROW and DUST_SALES_ROW sends), test-mathis-actions-g3-sql (lines 1197 and 1605), and test-mathis-neurons-server (lines 426 and 432). test-mathis-actions-g3-sql and possibly test-mathis-neurons-server may also be touched by the PR 4 workflow building in scratchpad/pr4/wt2, so a rebase or merge conflict is likely there.",
+    "Comments that become false if left: api/data/[key].js:266-272 and ~178, api/lib/mathis-context.js:189-191, the header of test-ic-billing-tiers-sql, and the rationale of b6773748's message (which said refusing would drop IC sends silently; now the haul save itself is refused with a banner). Dead but harmless code stays: the oldTruckingForCaller trucking arm, JOB_PAGE_TABS kiewit.sales, and the boardPolicy sales line.",
+    "dust.html signals a refused save only with the red save dot (no banner). An open dust tab's unsaved edits are lost on reload with only that signal. intercompany.html reads a 403 on billing as an empty loaded list; its writes are refused too, so stored data is safe.",
+    "Picker race: divisions.html's single-division auto-skip uses the cached fct_user before the async verify returns. An account whose only grant was such a value may land once more on trucking.html or dust.html, which then load empty and refuse edits with a message. This exists already for any revocation.",
+    "Out of scope but same class: other hand-set unknown values (for example 'Sales' with a capital letter, 'viewer', 'level4') still count as access with no capabilities. That means full edit on trucking, dust, intercompany, quarry and scheduler, and payroll APPROVE through payrollAccess. The change matches exactly 'sales' only. Worth asking the owner about.",
+    "On the first picker visit after deploy, each affected account's verify answer differs from its cache, so divisions.html rewrites fct_user and reloads once. This is expected. The Mathis pulse cache is in memory and keyed on the normalised map, so nothing stale is shared."
+   ]
+  }
+ },
+ {
+  "label": "build",
+  "phase": "Build",
+  "type": "started"
+ }
+]
