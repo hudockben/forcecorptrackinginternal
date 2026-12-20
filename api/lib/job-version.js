@@ -24,10 +24,15 @@
  * reason the read does not show (`Refused`, which the caller is not to send
  * again).
  *
- * Opt-in for now: only a request that sends `baseVersion` is checked, and
- * only one that asks with `versions=1` is told versions (reads) or the
- * version written (saves). Every other request runs as before. Nothing sends
- * either yet; the job pages and Mathis's job changes will.
+ * Every save of one of these keys is checked. A whole save (PUT) that sends
+ * no `baseVersion` only makes a record that is not there yet: over one that
+ * is, it is told what the record now is, as a save on an old version is. A
+ * partial update (PATCH) and a bid line, which change a record that is
+ * there, must send one (400 without). `baseUpdatedAt`, the millisecond check
+ * of other keys, is refused on these (400): it is a separate read, and a
+ * save could land between it and the write. Only a request that asks with
+ * `versions=1` is told versions (reads) or the version written (saves); any
+ * other answer is as it was.
  */
 
 // The keys that carry a version (company prefix off): a job's record, a
@@ -58,6 +63,10 @@ const isVersionedKey = key => isJobRecordKey(key) || isScheduleKey(key) || isBon
 const VERSION_SQL = `to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 const STAMP_SQL = `GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')`;
 const AGE_SQL = `FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - updated_at)) * 1000)::float8`;
+//   CREATE_STAMP_SQL  the stamp a record made by a save that names no
+//                version is written with (INSERT ... ON CONFLICT (key) DO
+//                NOTHING: it makes the record, or writes nothing)
+const CREATE_STAMP_SQL = 'clock_timestamp()';
 
 // A version as VERSION_SQL writes one.
 const VERSION_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
@@ -77,22 +86,28 @@ const wantsVersions = req => Boolean(req && req.query && req.query.versions === 
 /**
  * The version a save of `key` was read at, from its body:
  *   { base: '<version>' }  sent, on a versioned key
- *   { base: null }         none sent, or a key that carries no version: the
- *                          save runs as it did before versions
- *   { error }              a base that is not a version as handed out, or one
- *                          sent with `baseUpdatedAt` as well (400)
+ *   { base: null }         none sent (on a versioned key, a whole save only
+ *                          makes the record: createOnly), or a key that
+ *                          carries no version
+ *   { error }              a base that is not a version as handed out, or
+ *                          `baseUpdatedAt` on a versioned key (400)
  */
 function readBase(body, key) {
   const b = body && typeof body === 'object' ? body : {};
-  if (!isVersionedKey(key) || b.baseVersion === undefined || b.baseVersion === null) return { base: null };
+  if (!isVersionedKey(key)) return { base: null };
+  // The millisecond check a few callers send for other keys is a read of its
+  // own: on these keys the version is checked in the write's statement.
+  if (b.baseUpdatedAt !== undefined && b.baseUpdatedAt !== null) return { error: SEND_BASE_VERSION };
+  if (b.baseVersion === undefined || b.baseVersion === null) return { base: null };
   if (!isVersion(b.baseVersion)) {
     return { error: '`baseVersion` must be a version as read with versions=1 (for example 2026-12-19T17:04:44.113377Z).' };
   }
-  if (b.baseUpdatedAt !== undefined && b.baseUpdatedAt !== null) {
-    return { error: 'Send baseVersion or baseUpdatedAt for this key, not both.' };
-  }
   return { base: b.baseVersion };
 }
+// What a save of a versioned key that sends `baseUpdatedAt` is told (400),
+// and a partial update or a bid line that sends no `baseVersion`.
+const SEND_BASE_VERSION = 'Send baseVersion for this key: the version a read with versions=1 hands out. baseUpdatedAt is not taken for it.';
+const NEEDS_BASE_VERSION = 'Send baseVersion for this key: the version a read with versions=1 hands out. A change to a record that is there names the version it was read at.';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 // `value->>'k'` with COALESCE(..., ''): a string as it is, anything else as
@@ -118,9 +133,9 @@ function archiveOf(sent) {
  *                               or not archived, under the record's own archive
  *                               name (an edit, or the restore itself). So over
  *                               an archived record a whole save lands only as
- *                               its restore. (A save on no version is also
- *                               written as "archived, as it stands", for
- *                               pages from before the archive was named.)
+ *                               its restore. A save that names no version
+ *                               makes a record only, and is weighed the same
+ *                               where there is one.
  *   { merge: archivedAs }       a partial update: into a record not archived,
  *                               or into the archive it names
  *   { line: true }              a bid line: into a record not archived
@@ -228,6 +243,18 @@ function refuseOnBase(res, row, opts) {
   return true;
 }
 
+/**
+ * Before a save that names no version, which only makes a record: answers,
+ * and returns true, where the record is there already (weighed as above:
+ * Deleted, Archived, then Conflict, for its version is not the none the
+ * save names); false where there is none, and the save may make it.
+ */
+function refuseCreate(res, row, opts) {
+  if (!row || !row.exists) return false;
+  answer(res, weigh(row, Object.assign({}, opts, { base: null })) || 'conflict', opts);
+  return true;
+}
+
 /** A read of a record with its version (rows of `value, <VERSION_SQL> AS version`) as { exists, value, version }. */
 const rowOf = rows => (rows && rows.length
   ? { exists: true, value: rows[0].value, version: rows[0].version }
@@ -259,7 +286,8 @@ const answerConflict = (res, key) => res.status(409).json(conflictBody(key));
 
 module.exports = {
   VERSIONED_KEY_RES, isVersionedKey, isJobRecordKey, isScheduleKey, isBonusKey,
-  VERSION_SQL, STAMP_SQL, AGE_SQL, isVersion, wantsVersions, readBase,
-  archiveOf, archiveRefusal, weigh, refuseOnBase, rowOf, readVersioned, missAnswer, answerConflict,
+  VERSION_SQL, STAMP_SQL, AGE_SQL, CREATE_STAMP_SQL, isVersion, wantsVersions, readBase,
+  SEND_BASE_VERSION, NEEDS_BASE_VERSION,
+  archiveOf, archiveRefusal, weigh, refuseOnBase, refuseCreate, rowOf, readVersioned, missAnswer, answerConflict,
   DELETED, ARCHIVED, REFUSED, conflictBody,
 };

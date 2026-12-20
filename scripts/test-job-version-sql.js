@@ -12,13 +12,14 @@
  * (`baseUpdatedAt`) is a read of its own, to the millisecond, so a save could
  * still land between it and the write.
  *
- * A save may now send `baseVersion`: the record's updated_at to the
- * microsecond, as fixed text, which a read hands out when it asks with
- * versions=1. It is written only over the record at that version, in the
- * write's own statement. Opt-in: no page or Mathis kind sends either yet, and
- * a request that sends neither runs as before (the existing suites pin that:
- * test-bid-items-endpoint, test-job-money-keep-sql, test-job-redaction-sql,
- * test-money-reads-refused-sql). Checked here, by the spec's numbers:
+ * A save sends `baseVersion`: the record's updated_at to the microsecond, as
+ * fixed text, which a read hands out when it asks with versions=1. It is
+ * written only over the record at that version, in the write's own
+ * statement. A whole save that sends none only makes a record that is not
+ * there yet; a partial update or a bid line that sends none is answered 400,
+ * and so is `baseUpdatedAt` on these keys. Pages of a build before 5, which
+ * send no version, save none of these keys (the build gate). Checked here,
+ * by the spec's numbers:
  *
  *   T1  the token: the single read, the batch read and the save answer hand
  *       out the same version; a second save on it is told Conflict; a base
@@ -30,18 +31,38 @@
  *       costFree, and under contention: Conflict, never the 503 'busy'), a
  *       bid saved whole, a job saved whole, a construction schedule, the
  *       bonus settings, a delete with a version and one without
- *   T6  a partial update: stale, archived, missing, landed
+ *   T4  create-only: a whole save naming no version, over a record (each
+ *       branch): Conflict, over a deleted job Deleted, over an archived one
+ *       Archived, nothing written; where there is none it makes it, stamped
+ *       by the database, and answers its version; a record a colleague makes
+ *       while the save's statement waits: Conflict
+ *   T5  the base: `baseUpdatedAt` on these keys is 400, a base that is no
+ *       version is 400; the lists and the purchase-order list keep
+ *       `baseUpdatedAt` (guard)
+ *   T6  a partial update: stale, archived, missing, landed; none: 400
  *   T7  a bid line: stale (a colleague's change to the line kept), a line
  *       deleted since (not put back), a new line, the index's stamp; below
- *       level 3, a save landing while the price check reads: Conflict
+ *       level 3, a save landing while the price check reads: Conflict;
+ *       none: 400
  *   T8  the stamp: past a stamp an hour ahead by one microsecond; never two
  *       writes on one version
  *   T9  a schedule's version is checked before its wipe check: a tab behind
  *       a colleague's template or added rows is told Conflict, not reload; a
- *       wipe on the current version is still refused, and lands with force
+ *       wipe on the current version is still refused, and lands with force;
+ *       a matching `baseUpdatedAt` no longer passes it (400), and a tab's
+ *       first save over a schedule saved meanwhile is told Conflict
  *   T10 no money in any answer below level 3, the new answers included
+ *   T11 the build gate: builds 2, 3 and 4, and none, at every level: a
+ *       job's save, partial update and bid line 409 Reload (a bid line from
+ *       no build 404), a schedule save 401 with the sign-in note's cookie,
+ *       the bonus settings 409 at level 3 (403 below, as always); build 5
+ *       lands; the job index from an old build moves its stamp alone; an
+ *       archived job reads as archived from build 3 on
  *   T13 the restore SQL and the rename pass move the version
  *   T14 a write between a page's read and its write: the page is told
+ *   T15 every statement in api/data/[key].js and api/bid-items.js that
+ *       writes app_data is stamped and hands back its version, or says it
+ *       writes no versioned key; and every such write this suite sent was
  *   T35 the archive: a copy put back onto an archived record is not written
  *       into the archive; a restore and a new archive still land
  *   T36 a level 1, level 2 or sales copy saved back on its version leaves
@@ -58,8 +79,8 @@
  *       its version is weighed; a sales save on a version of a job with no
  *       record is refused 'insert-sales', as without a version, never made
  *       nor told Deleted; a miss is still answered Deleted, Archived,
- *       Conflict, then Refused; and without a version every answer is the
- *       one it was before versions
+ *       Conflict, then Refused; without a version a save over the record
+ *       is told Conflict, and one of a job with no record 'insert-sales'
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/<a test db> node scripts/test-job-version-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -93,11 +114,14 @@ const other = new Client({ connectionString: URL });
 // (an object { rows } is the statement's answer; it is then not sent).
 let before = null;
 let statements = [];
+// Every write of app_data the handlers sent, over the whole suite (T15).
+const allWrites = [];
 const sqlTag = async (strings, ...values) => {
   let text;
   if (typeof strings === 'string') { text = strings; values = values[0] || []; }
   else text = strings.reduce((q, s, i) => q + s + (i < values.length ? '$' + (i + 1) : ''), '');
   statements.push({ text, values });
+  if (/\b(UPDATE\s+app_data|INSERT\s+INTO\s+app_data)\b/i.test(text)) allWrites.push({ text, values });
   if (before) {
     const r = await before(text, values);
     if (r) return r.rows;
@@ -127,6 +151,7 @@ const R = require(path.join(ROOT, 'api/lib/equipment-rename.js'));
 const { restoreSql } = require(path.join(ROOT, 'api/lib/data-backup.js'));
 const { redactJob, SALES_HIDDEN_JOB_KEYS } = require(path.join(ROOT, 'api/lib/money-redact.js'));
 const { REFUSALS, SALES_KEPT_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -136,9 +161,11 @@ function assert(label, cond, detail) {
 const show = r => `${r.statusCode} ${JSON.stringify(r.body)}`;
 const q = (text, values = []) => pool.query(text, values).then(r => r.rows);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// What the handlers warn, kept (the old-page refusals are logged so).
+const warned = [];
 const quiet = async fn => {
   const w = console.warn, e = console.error;
-  console.warn = () => {}; console.error = () => {};
+  console.warn = (...a) => { warned.push(a.map(String).join(' ')); }; console.error = () => {};
   try { return await fn(); } finally { console.warn = w; console.error = e; }
 };
 // Equal whatever order their keys come in.
@@ -382,11 +409,11 @@ async function testToken() {
   assert('a read without versions=1 is answered as before: { value, updated_at } only (guard)',
     r.statusCode === 200 && same(keysOf(r.body), ['updated_at', 'value']), show(r));
   r = await put(U.T_L3, job.key, Object.assign({}, first, { notes: 'fourth' }));
-  assert('a save without a version is answered as before, exactly { ok: true } (guard)',
-    r.statusCode === 200 && JSON.stringify(r.body) === JSON.stringify({ ok: true }), show(r));
+  assert('a save without a version over the record makes nothing: Conflict, with no record in it, nothing written (create-only, T4)',
+    conflictOnly(r) && (await blob(job.key)).notes === 'second', show(r));
   r = await put(U.T_L3, job.key, Object.assign({}, first, { notes: 'fifth' }), on('2026-12-19T17:04:44.113Z'));
   assert('a version that is not the fixed form (milliseconds only) is answered 400, nothing written',
-    r.statusCode === 400 && (await blob(job.key)).notes === 'fourth', show(r));
+    r.statusCode === 400 && (await blob(job.key)).notes === 'second', show(r));
 
   // Year 0000 is in the fixed form and JavaScript reads it as a date, but the
   // database cannot: the cast in the write would fail the save. Every save
@@ -415,7 +442,7 @@ async function testToken() {
   }
   const kept = (await blob(job.key)) || {};
   assert('…nothing written: the job, its schedule and the bonus settings as they were',
-    kept.notes === 'fourth' && !kept.bidItems && (await raw(cs)) === csBefore
+    kept.notes === 'second' && !kept.bidItems && (await raw(cs)) === csBefore
     && (await blob('fct_fin_settings')) === undefined, `${JSON.stringify(await blob(job.key))} ${await raw(cs)}`);
 }
 
@@ -851,8 +878,13 @@ async function testRestoreAndRename() {
 // ── T14: a write between a page's read and its write ──────────────────────
 async function testBetween() {
   console.log('\n[T14] a write between a page\'s read and its write');
-  const mathisPatch = (key, fields) => quiet(() => invoke('data/[key]', {
-    method: 'PATCH', query: { key }, body: { fields }, authorization: 'Bearer ' + U.T_L3.token, mathis: { note: 'a hand-made knob' } }));
+  // Every partial update of a job, schedule or bonus key names the version
+  // it read (400 without one): Mathis's reads it just before.
+  const mathisPatch = async (key, fields) => {
+    const baseVersion = await dbVersion(key);
+    return quiet(() => invoke('data/[key]', {
+      method: 'PATCH', query: { key }, body: { fields, baseVersion }, authorization: 'Bearer ' + U.T_L3.token, mathis: { note: 'a hand-made knob' } }));
+  };
   const job = await seed('turf', { status: 'In Progress', notes: 'x', bidItems: [line('a', 5)] });
   // Its whole save.
   let read = await get(U.T_L3, job.key, V1);
@@ -865,8 +897,8 @@ async function testBetween() {
   // Its line save.
   read = await get(U.T_L3, job.key, V1);
   read0 = { value: read.body.value, version: read.body.version || await dbVersion(job.key) };
-  r = await patch(U.T_L2, job.key, { notes: 'a colleague\'s note' });
-  assert('a page\'s partial update (no version) lands between', r.statusCode === 200, show(r));
+  r = await patch(U.T_L2, job.key, { notes: 'a colleague\'s note' }, on(await dbVersion(job.key)));
+  assert('another page\'s partial update, on the version it read just now, lands between', r.statusCode === 200, show(r));
   r = await putLine(U.T_L3, job, Object.assign({}, read0.value.bidItems[0], { quantity: 77 }), on(read0.version), V1);
   assert('the page\'s line save on the version it read: Conflict', conflictOnly(r) && (await lineOf(job.key, 'a')).quantity === 10, show(r));
   // Its pin.
@@ -932,8 +964,8 @@ async function testArchive() {
   assert('a copy carrying no archive, on the archived record\'s current version: Archived', isArchived(r), show(r));
   const before0 = await raw(job.key);
   r = await put(U.T_L3, job.key, Object.assign({}, await blob(job.key), { notes: 'without a version' }));
-  assert('without a version, the archived record as it stands is still written, as before (guard: old pages\' rule)',
-    r.statusCode === 200 && (await raw(job.key)) !== before0, show(r));
+  assert('without a version, over the archived record: Archived, nothing written (create-only; before, the record as it stands was written)',
+    isArchived(r) && (await raw(job.key)) === before0, show(r));
 }
 
 // ── T36: a level 1, level 2 or sales copy saved back ──────────────────────
@@ -1145,11 +1177,12 @@ async function testSales() {
       r = await put(U[down], job.key, Object.assign({}, change, { notes: 'stale' }), Object.assign(on(v0), { costFree: true }), V1);
       assert(`${d}:   on an old version: Conflict alone (no kept, no record), nothing written`,
         conflictOnly(r) && (await raw(job.key)) === before0, show(r));
-      // Without a version: as before versions, exactly.
+      // Without a version: a create only, so over the record it makes
+      // nothing (T4): Conflict, nothing named, nothing written.
+      before0 = await raw(job.key);
       r = await put(U[down], job.key, Object.assign({}, change, { notes: 'no version' }), { costFree: true });
-      assert(`${d}:   without a version: 200 { ok, weights, kept, detail }, as before (guard)`,
-        r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'weights']) && r.body.detail === SALES_KEPT_DETAIL
-        && hiddenAsStored(await blob(job.key), was) && (await blob(job.key)).notes === 'no version', show(r));
+      assert(`${d}:   without a version: Conflict alone (create-only), nothing written`,
+        conflictOnly(r) && (await raw(job.key)) === before0, show(r));
     } finally { await moveTo(U[down], PEOPLE[down]); }
 
     // A copy read by the sales level, saved on its version by a login that
@@ -1226,14 +1259,425 @@ async function testSales() {
       isRefused(r) && misses() === 1 && r.body.detail === 'This change could not be saved. Reload the page, then make the change again.'
       && (await raw(job.key)) === before0, show(r));
 
-    // Without a version: as before versions, exactly.
+    // Without a version: a create only (T4), so over the record: Conflict,
+    // no record and no figure in it, nothing written.
     job = await seed(d, CONTRACTED());
     copy = (await get(sales, job.key)).body.value;
+    before0 = await raw(job.key);
     r = await put(sales, job.key, Object.assign({}, copy, { notes: 'no version' }), { costFree: true });
-    after = await blob(job.key);
-    assert(`${d} sales: without a version: 200 { ok, weights } as before, the contract and invoices as stored (guard)`,
-      r.statusCode === 200 && same(keysOf(r.body), ['ok', 'weights']) && hiddenAsStored(after, CONTRACTED()) && after.notes === 'no version', show(r));
+    assert(`${d} sales: without a version over the record: Conflict, no figure in it, nothing written (create-only)`,
+      conflictOnly(r) && !contractIn(r.body).length && (await raw(job.key)) === before0, show(r));
   }
+}
+
+// ── G1b: the version required ─────────────────────────────────────────────
+// A request from a page of a build: `rev` the X-FCT-Page-Rev it names (null:
+// none), `extra` more headers (a Referer).
+async function callAt(rev, handler, method, query, body, user, extra) {
+  const res = fakeRes();
+  const headers = Object.assign({}, extra || {});
+  if (rev !== null) headers['x-fct-page-rev'] = String(rev);
+  if (user) headers.authorization = 'Bearer ' + user.token;
+  try {
+    await quiet(() => handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
+  } catch (err) {
+    res.statusCode = 'threw'; res.body = { error: err.message };
+  }
+  return res;
+}
+const SEND_BASE = JV.SEND_BASE_VERSION;
+const NEEDS_BASE = JV.NEEDS_BASE_VERSION;
+const told400 = (r, text) => r.statusCode === 400 && typeof text === 'string' && r.body && r.body.error === text;
+// A colleague's record made while the save is under way: its INSERT held
+// open across the handler's next write of `key` (which waits on it, then
+// finds the record there), then committed.
+function holdOpenInsert(key, value) {
+  heldWaited = null;
+  before = async (text, values) => {
+    if (!isWriteOf(text, values, key)) return null;
+    before = null;
+    await other.query('BEGIN');
+    await other.query(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, clock_timestamp())`, [S(key), JSON.stringify(value)]);
+    const p = pool.query(text, values);
+    p.catch(() => {});
+    heldWaited = await waitForLockWait();
+    await other.query('COMMIT');
+    return { rows: (await p).rows };
+  };
+}
+
+// ── T4: a whole save that names no version only makes the record ──────────
+async function testCreateOnly() {
+  console.log('\n[T4] create-only: a whole save naming no version makes the record where there is none, and nothing over one');
+  const over = [
+    ['a job saved whole (level 3, no bid)', U.T_L3, { status: 'In Progress', notes: 'stored' }, {}],
+    ['a bid saved whole (level 3)', U.T_L3, { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] }, {}],
+    ['the keepers (level 2, costFree)', U.T_L2, { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] }, { costFree: true }],
+    ['the keepers (level 2, the prices as stored)', U.T_L2, { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] }, {}],
+    ['the keepers (level 1, costFree)', U.T_L1, { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] }, { costFree: true }],
+  ];
+  for (const [who, user, rec, extra] of over) {
+    const job = await seed('turf', rec);
+    const page = extra.costFree ? (await get(user, job.key)).body.value : await blob(job.key);
+    const before0 = await raw(job.key);
+    let r = await put(user, job.key, Object.assign({}, page, { notes: 'no version' }), extra, V1);
+    assert(`${who}, over the record: Conflict, with no record in it (regression: before, written over it)`, conflictOnly(r), show(r));
+    assert(`${who}:   nothing written`, (await raw(job.key)) === before0, await raw(job.key));
+    await q(`UPDATE app_data SET value = 'null'::jsonb WHERE key = $1`, [S(job.key)]);
+    r = await put(user, job.key, Object.assign({}, page, { notes: 'no version, deleted' }), extra, V1);
+    assert(`${who}, over a deleted job (its stored null): Deleted, and it stays deleted`, isDeleted(r) && (await blob(job.key)) === null, show(r));
+  }
+  // Over an archived record: Archived, at every branch (T35 has level 3's).
+  for (const [who, user, extra] of [['a bid saved whole (level 3)', U.T_L3, {}], ['the keepers (level 2, costFree)', U.T_L2, { costFree: true }]]) {
+    const job = await seed('turf', { status: 'Complete', archived: true, archivedAt: '2026-12-01T00:00:00.000Z', bidItems: [line('a', 5)] });
+    const before0 = await raw(job.key);
+    const page = (await get(user, job.key)).body.value;
+    const r = await put(user, job.key, Object.assign({}, page, { notes: 'no version' }), extra, V1);
+    assert(`${who}, over an archived job: Archived, nothing written`, isArchived(r) && (await raw(job.key)) === before0, show(r));
+  }
+
+  // A job with no record: made, on the database's clock, its version answered.
+  const made = [
+    ['a job saved whole (level 3, no bid)', U.T_L3, { status: 'Not Started', notes: 'new' }, {}],
+    ['a bid saved whole (level 3)', U.T_L3, { status: 'Not Started', notes: 'new', bidItems: [line('a', 5)] }, {}],
+    ['the keepers (level 2, costFree, a bid with no price)', U.T_L2, { status: 'Not Started', notes: 'new', bidItems: [line('a')] }, { costFree: true }],
+  ];
+  for (const [who, user, rec, extra] of made) {
+    const id = 'jvnew' + (++jobN);
+    const key = PREFIX.turf + id;
+    const value = Object.assign({ id, 'project-name': 'New ' + id }, clone(rec));
+    const r = await put(user, key, value, extra, V1);
+    const v = await dbVersion(key);
+    assert(`${who}, a job with no record: made, 200 and the version it wrote`,
+      r.statusCode === 200 && typeof v === 'string' && r.body.version === v, `${v} ${show(r)}`);
+    const got = await blob(key);
+    assert(`${who}:   stored as sent`, got && got.id === id && got.notes === 'new'
+      && same((got.bidItems || []).map(l => l.id), (rec.bidItems || []).map(l => l.id)), JSON.stringify(got));
+    const age = (await q(`SELECT EXTRACT(EPOCH FROM (clock_timestamp() - updated_at)) AS s FROM app_data WHERE key = $1`, [S(key)]))[0].s;
+    assert(`${who}:   stamped by the database's clock, just now`, Number(age) >= 0 && Number(age) < 30, age);
+  }
+  let id = 'jvnew' + (++jobN);
+  let r = await put(U.T_L3, PREFIX.turf + id, { id, 'project-name': 'New ' + id, status: 'Not Started' });
+  assert('a job made without versions=1: answered exactly { ok: true }, as a save always was (guard)',
+    r.statusCode === 200 && JSON.stringify(r.body) === JSON.stringify({ ok: true }) && (await blob(PREFIX.turf + id)).id === id, show(r));
+
+  // A record made by a colleague while the save is under way.
+  id = 'jvrace' + (++jobN);
+  let key = PREFIX.turf + id;
+  holdOpenInsert(key, { id, 'project-name': 'The colleague\'s', notes: 'theirs' });
+  r = await put(U.T_L3, key, { id, 'project-name': 'Mine', notes: 'mine' }, {}, V1);
+  before = null;
+  assert('a job a colleague makes while the save\'s own statement waits on it: Conflict, the colleague\'s record stands (regression: before, written over)',
+    heldWaited === true && conflictOnly(r) && (await blob(key)).notes === 'theirs', `${heldWaited} ${show(r)} ${JSON.stringify(await blob(key))}`);
+  id = 'jvrace' + (++jobN);
+  key = PREFIX.turf + id;
+  holdOpenInsert(key, { id, 'project-name': 'The colleague\'s', notes: 'theirs', bidItems: [line('a', 5)] });
+  r = await put(U.T_L2, key, { id, 'project-name': 'Mine', notes: 'mine', bidItems: [line('a')] }, { costFree: true }, V1);
+  before = null;
+  assert('the same below level 3 (the keepers): Conflict, the colleague\'s record and price stand',
+    heldWaited === true && conflictOnly(r) && (await blob(key)).notes === 'theirs' && (await lineOf(key, 'a')).unit_cost === 5,
+    `${heldWaited} ${show(r)} ${JSON.stringify(await blob(key))}`);
+
+  // A construction schedule and a division's bonus settings.
+  const cs = 'fct_conschedule_create1';
+  r = await put(U.T_L3, cs, { rows: [row('r1'), row('r2')] }, {}, V1);
+  assert('a construction schedule with none stored: made, 200 and its version', r.statusCode === 200 && r.body.version === await dbVersion(cs), show(r));
+  let before0 = await raw(cs);
+  r = await put(U.T_L3, cs, { rows: [row('r1', 'Changed'), row('r2')] }, {}, V1);
+  assert('…a second save naming no version: Conflict, in the schedule\'s words, nothing written (regression: before, written over)',
+    conflictOnly(r) && /construction schedule/.test(r.body.detail) && (await raw(cs)) === before0, show(r));
+  const fin = 'fct_kiewit_fin_settings';
+  r = await put(U.TK_L3, fin, { overhead: 12, target: 20, share: 30 }, {}, V1);
+  assert('bonus settings with none stored: made, 200 and their version', r.statusCode === 200 && r.body.version === await dbVersion(fin), show(r));
+  before0 = await raw(fin);
+  r = await put(U.TK_L3, fin, { overhead: 12, target: 25, share: 30 }, {}, V1);
+  assert('…a second save naming no version: Conflict, in the settings\' words, nothing written (regression: before, written over)',
+    conflictOnly(r) && /bonus settings/.test(r.body.detail) && (await raw(fin)) === before0, show(r));
+  r = await put(U.TK_L3, fin, { overhead: 12, target: 25, share: 30 }, on(await dbVersion(fin)), V1);
+  assert('…on its version: lands', r.statusCode === 200 && (await blob(fin)).target === 25, show(r));
+}
+
+// ── T5: the base ──────────────────────────────────────────────────────────
+async function testBaseRules() {
+  console.log('\n[T5] the base: baseVersion, never baseUpdatedAt, on a key that carries a version');
+  const job = await seed('turf', { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] });
+  const cs = 'fct_conschedule_' + job.id;
+  await seedKey(cs, { rows: [row('r1'), row('r2')] });
+  const fin = 'fct_paving_fin_settings';
+  await seedKey(fin, { overhead: 1, target: 2, share: 3 });
+  const was = async () => [await raw(job.key), await raw(cs), await raw(fin)].join('|');
+  const before0 = await was();
+  const at = async k => (await get(U.TK_L3, k)).body.updated_at;
+  const atJob = await at(job.key), atCs = await at(cs), atFin = await at(fin);
+  const v = await dbVersion(job.key);
+  const sent = [
+    ['a job saved whole (level 3)', await put(U.T_L3, job.key, Object.assign({}, await blob(job.key), { notes: 'x' }), { baseUpdatedAt: atJob }, V1)],
+    ['the keepers (level 2, costFree)', await put(U.T_L2, job.key, Object.assign({}, (await get(U.T_L2, job.key)).body.value, { notes: 'x' }), { baseUpdatedAt: atJob, costFree: true }, V1)],
+    ['a job\'s delete (what an archived job\'s delete sent)', await put(U.T_L3, job.key, null, { baseUpdatedAt: atJob })],
+    ['a job saved whole with both baseVersion and baseUpdatedAt (before: 400, "not both")', await put(U.T_L3, job.key, Object.assign({}, await blob(job.key), { notes: 'x' }), { baseVersion: v, baseUpdatedAt: atJob }, V1)],
+    ['a partial update', await patch(U.T_L3, job.key, { notes: 'x' }, { baseUpdatedAt: atJob }, V1)],
+    ['a bid line', await putLine(U.T_L3, job, line('a', 5, { quantity: 3 }), { baseUpdatedAt: atJob }, V1)],
+    ['a construction schedule', await put(U.T_L3, cs, { rows: [row('r1', 'x'), row('r2')] }, { baseUpdatedAt: atCs }, V1)],
+    ['the bonus settings', await put(U.TK_L3, fin, { overhead: 9, target: 2, share: 3 }, { baseUpdatedAt: atFin }, V1)],
+  ];
+  for (const [what, r] of sent) {
+    assert(`baseUpdatedAt, ${what}: 400, the line to send baseVersion${/before:/.test(what) ? '' : ' (regression: before, checked by a read of its own and taken)'}`,
+      told400(r, SEND_BASE), show(r));
+  }
+  assert('…nothing written: the job, its schedule and the bonus settings as they were', (await was()) === before0, await was());
+  const bad = [
+    ['a number', 1766000000000], ['a word', 'yesterday'], ['an object', { at: v }], ['milliseconds only', '2026-12-19T17:04:44.113Z'],
+  ];
+  for (const [what, base] of bad) {
+    const rs = [
+      await put(U.T_L3, job.key, Object.assign({}, await blob(job.key), { notes: 'x' }), { baseVersion: base }, V1),
+      await patch(U.T_L3, job.key, { notes: 'x' }, { baseVersion: base }, V1),
+      await putLine(U.T_L3, job, line('a', 5, { quantity: 3 }), { baseVersion: base }, V1),
+      await put(U.T_L3, cs, { rows: [row('r1', 'x'), row('r2')] }, { baseVersion: base }, V1),
+    ];
+    assert(`a baseVersion that is ${what}: 400 on a whole save, a partial update, a bid line and a schedule`,
+      rs.every(r => r.statusCode === 400 && /baseVersion/.test(String(r.body && r.body.error))), rs.map(show).join(' | '));
+  }
+  assert('…nothing written', (await was()) === before0, await was());
+
+  // Guards: the keys that carry no version keep baseUpdatedAt.
+  await seedKey('fct_lists', { suppliers: [{ name: 'Acme Sod' }], employees: [], equipment: [] });
+  for (const [who, user] of [['level 3', U.T_L3], ['level 2', U.T_L2]]) {
+    const got = await get(user, 'fct_lists');
+    const next = Object.assign({}, got.body.value, { suppliers: (got.body.value.suppliers || []).concat([{ name: 'Supplier ' + who }]) });
+    let r = await put(user, 'fct_lists', next, { baseUpdatedAt: got.body.updated_at });
+    assert(`a supplier added (${who}) on the lists' baseUpdatedAt: lands, as before (guard)`, r.statusCode === 200
+      && (await blob('fct_lists')).suppliers.some(s => s.name === 'Supplier ' + who), show(r));
+    r = await put(user, 'fct_lists', Object.assign({}, next, { suppliers: next.suppliers.concat([{ name: 'Stale ' + who }]) }), { baseUpdatedAt: got.body.updated_at });
+    assert(`…on the stamp it read before that: 409 Conflict with the stored stamp, as before (guard)`, r.statusCode === 409 && r.body.error === 'Conflict'
+      && typeof r.body.updated_at === 'string' && !(await blob('fct_lists')).suppliers.some(s => s.name === 'Stale ' + who), show(r));
+  }
+  const po = require(path.join(ROOT, 'api/purchase-orders.js'));
+  const poGet = await call(po, 'GET', { division: 'turf' }, undefined, U.T_L3);
+  const poBase = poGet.body && (poGet.body.updatedAt || poGet.body.updated_at) || null;
+  const order = { id: 'jvpo1', poNumber: 'JV-1', vendor: 'Acme Sod', projectId: job.id, date: '2026-12-01', lines: [] };
+  const r = await call(po, 'PUT', { division: 'turf' }, { purchaseOrders: [order], baseUpdatedAt: poBase || new Date().toISOString(),
+    editedFields: { jvpo1: ['vendor'] }, editedLineFields: {}, deletedLineIds: {}, deletedOrderIds: [] }, U.T_L3);
+  assert('the purchase-order list saved with its baseUpdatedAt: taken, never the 400 (guard)', r.statusCode === 200, show(r));
+}
+
+// ── T6, T7: a partial update and a bid line name their version ────────────
+async function testNoBase() {
+  console.log('\n[T6/T7] a partial update or a bid line that names no version: 400');
+  const job = await seed('turf', { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] });
+  await seedKey(INDEX.turf, { ids: [job.id], _ts: 7 });
+  const cs = 'fct_conschedule_' + job.id;
+  await seedKey(cs, { rows: [row('r1')], header: { pm: 'Ann' } });
+  await seedKey('fct_fin_settings', { overhead: 1, target: 2, share: 3 });
+  const was = async () => [await raw(job.key), await raw(cs), await raw('fct_fin_settings'), await raw(INDEX.turf)].join('|');
+  const before0 = await was();
+  for (const [who, user] of [['admin', U.T_ADMIN], ['level 3', U.T_L3], ['level 2', U.T_L2], ['level 1', U.T_L1]]) {
+    const r = await patch(user, job.key, { pinned: true }, {}, V1);
+    assert(`${who}: a job's partial update naming no version: 400, the line to send one (regression: before, merged over newer work)`,
+      told400(r, NEEDS_BASE), show(r));
+  }
+  let r = await patch(U.T_L3, cs, { header: { pm: 'Bea' } });
+  assert('a schedule\'s partial update naming no version: 400', told400(r, NEEDS_BASE), show(r));
+  r = await patch(U.T_L3, 'fct_fin_settings', { target: 9 });
+  assert('the bonus settings\' partial update naming no version: 400', told400(r, NEEDS_BASE), show(r));
+  r = await patch(U.T_L3, PREFIX.turf + 'nosuchjob', { pinned: true });
+  assert('…into a job with no record: 400 all the same (the base is read before the record)', told400(r, NEEDS_BASE), show(r));
+  for (const [who, user, extra] of [['level 3', U.T_L3, {}], ['level 2', U.T_L2, { costFree: true }]]) {
+    r = await putLine(user, job, line('a', 5, { quantity: 99 }), extra, V1);
+    assert(`${who}: a bid line naming no version: 400 (regression: before, the line was written over newer work)`, told400(r, NEEDS_BASE), show(r));
+    r = await putLine(user, job, line('z', 5), extra, V1);
+    assert(`${who}: a new bid line naming no version: 400, not appended`, told400(r, NEEDS_BASE), show(r));
+  }
+  assert('…nothing written: the job, its schedule, the bonus settings, and the index\'s stamp as they were', (await was()) === before0, await was());
+  // Guard: a key that carries no version (the schedule templates) is saved
+  // and merged without one, as before.
+  await seedKey('fct_conschedule_templates', { a: 1 });
+  r = await patch(U.T_L3, 'fct_conschedule_templates', { b: 2 });
+  assert('a partial update of a key that carries no version (the schedule templates) lands without one, as before (guard)',
+    r.statusCode === 200 && same(await blob('fct_conschedule_templates'), { a: 1, b: 2 }), show(r));
+  r = await put(U.T_L3, 'fct_conschedule_templates', [{ id: 't1', name: 'Sod job' }]);
+  const r2 = await put(U.T_L3, 'fct_conschedule_templates', [{ id: 't1', name: 'Sod job' }, { id: 't2', name: 'Seed job' }]);
+  assert('…and saved whole twice without one: both land, the second over the first, as before (guard: not create-only)',
+    r.statusCode === 200 && r2.statusCode === 200 && (await blob('fct_conschedule_templates')).length === 2, `${show(r)} ${show(r2)}`);
+}
+
+// ── T9: the wipe check, without a base it can take for leave ──────────────
+async function testWipeNoBase() {
+  console.log('\n[T9] a schedule\'s wipe check: no baseUpdatedAt passes it; a save naming no version meets Conflict, not Reload');
+  const cs = 'fct_conschedule_wipe4';
+  await seedKey(cs, { rows: [row('r1'), row('r2')] });
+  const at = (await get(U.T_L3, cs)).body.updated_at;
+  const before0 = await raw(cs);
+  let r = await put(U.T_L3, cs, { rows: [row('r3')] }, { baseUpdatedAt: at });
+  assert('a save on a matching baseUpdatedAt that empties both filled rows and adds one: 400 (regression: before, 200 and the rows were gone)',
+    told400(r, SEND_BASE), show(r));
+  assert('…the two rows stand', (await raw(cs)) === before0 && (await blob(cs)).rows.length === 2, await raw(cs));
+  r = await put(U.T_L3, cs, { rows: [row('r3')] }, { baseUpdatedAt: at }, { force: '1' });
+  assert('…the same with force: 400 all the same, the rows stand', told400(r, SEND_BASE) && (await raw(cs)) === before0, show(r));
+
+  // A tab's first save of a job's schedule (it read none) after a colleague saved one.
+  const cs2 = 'fct_conschedule_wipe5';
+  const read = await get(U.T_L3, cs2, V1);
+  assert('a schedule that is not there reads as none, with no version', read.statusCode === 200 && read.body.value === null && read.body.version == null, show(read));
+  await other.query(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, clock_timestamp())`,
+    [S(cs2), JSON.stringify({ rows: [row('c1', 'Colleague 1'), row('c2', 'Colleague 2')] })]);
+  const theirs = await raw(cs2);
+  r = await put(U.T_L3, cs2, { rows: [row('mine', 'This tab\'s first row')] }, {}, V1);
+  assert('its save (no version: a create) over the colleague\'s: Conflict in the schedule\'s words, never Reload (regression: before, refused as a wipe)',
+    conflictOnly(r) && /construction schedule/.test(r.body.detail), show(r));
+  assert('…nothing written: the colleague\'s rows stand', (await raw(cs2)) === theirs, await raw(cs2));
+  r = await put(U.T_L3, cs2, { rows: [row('mine', 'This tab\'s first row')] }, {}, { versions: '1', force: '1' });
+  assert('…with force too: Conflict, nothing written (force passes the wipe check, never the version)', conflictOnly(r) && (await raw(cs2)) === theirs, show(r));
+  // Its re-apply: the colleague's rows plus its own, on their version.
+  const fresh = await get(U.T_L3, cs2, V1);
+  r = await put(U.T_L3, cs2, { rows: fresh.body.value.rows.concat([row('mine', 'This tab\'s first row')]) }, on(fresh.body.version), V1);
+  assert('…its row put on the schedule read again, on its version: lands, all three rows', r.statusCode === 200 && (await blob(cs2)).rows.length === 3, show(r));
+}
+
+// ── T11: the build gate ───────────────────────────────────────────────────
+async function testBuildGate() {
+  console.log('\n[T11] builds 2, 3 and 4 (and none) save no job, schedule or bonus settings, at any level; build 5 does');
+  const PR = require(path.join(ROOT, 'api/lib/page-rev.js'));
+  const isReload = r => r.body && r.body.error === 'Reload' && r.body.detail === PR.RELOAD.detail;
+  const cookieOf = r => r.headers['set-cookie'];
+  const job = await seed('turf', { status: 'In Progress', notes: 'stored', bidItems: [line('a', 5)] });
+  const cs = 'fct_conschedule_' + job.id;
+  await seedKey(cs, { rows: [row('r1')] });
+  const fin = 'fct_fin_settings';
+  await seedKey(fin, { overhead: 1, target: 2, share: 3 });
+  const levels = [['admin', U.T_ADMIN], ['level 3', U.T_L3], ['level 2', U.T_L2], ['level 1', U.T_L1]];
+  const was = async () => [await raw(job.key), await raw(cs), await raw(fin)].join('|');
+  for (const [build, rev] of [['build 2', '2'], ['build 3', '3'], ['build 4', '4'], ['a page naming no build', null]]) {
+    for (const [who, user] of levels) {
+      const before0 = await was();
+      const v = await dbVersion(job.key), vcs = await dbVersion(cs), vfin = await dbVersion(fin);
+      const page = (await get(user, job.key)).body.value;
+      const cf = who === 'admin' || who === 'level 3' ? {} : { costFree: true };
+      warned.length = 0;
+      const jp = await callAt(rev, H.data, 'PUT', { key: job.key }, Object.assign({ value: Object.assign({}, page, { notes: build }), baseVersion: v }, cf), user);
+      const pp = await callAt(rev, H.data, 'PATCH', { key: job.key }, { fields: { pinned: true }, baseVersion: v }, user);
+      const lp = await callAt(rev, H.bid, 'PUT', { id: 'a', projectId: job.id, projectKey: job.key },
+        Object.assign({ bidItem: Object.assign({}, page.bidItems[0], { quantity: 42 }), ts: 4242, baseVersion: v }, cf), user);
+      const sp = await callAt(rev, H.data, 'PUT', { key: cs }, { value: { rows: [row('r1', build)] }, baseVersion: vcs }, user);
+      const fp = await callAt(rev, H.data, 'PUT', { key: fin }, { value: { overhead: 9, target: 2, share: 3 }, baseVersion: vfin }, user);
+      const at = `${build}, ${who}`;
+      assert(`${at}: a job's save, partial update and bid line: 409 Reload${rev === null ? ' (the bid line 404 Reload: what such a page shows)' : ''}, no cookie`,
+        jp.statusCode === 409 && isReload(jp) && pp.statusCode === 409 && isReload(pp) && lp.statusCode === (rev === null ? 404 : 409) && isReload(lp)
+        && !cookieOf(jp) && !cookieOf(pp) && !cookieOf(lp), `${show(jp)} | ${show(pp)} | ${show(lp)}`);
+      assert(`${at}: its schedule save: 401 with the Reload body and the sign-in note's cookie (regression: before, taken)`,
+        sp.statusCode === 401 && isReload(sp) && cookieOf(sp) === PR.SIGNOUT_NOTE_COOKIE, `${show(sp)} ${cookieOf(sp)}`);
+      const mayFin = who === 'admin' || who === 'level 3';
+      assert(`${at}: the bonus settings: ${mayFin ? '409 Reload (regression: before, taken)' : '403, as below level 3 always (guard)'}, no cookie`,
+        (mayFin ? fp.statusCode === 409 && isReload(fp) : fp.statusCode === 403) && !cookieOf(fp), show(fp));
+      assert(`${at}:   nothing written, and each refusal logged [old-page]`, (await was()) === before0
+        && warned.filter(w => /^\[old-page\] refused/.test(w)).length === (mayFin ? 5 : 4), `${warned.join(' / ')}`);
+    }
+  }
+  for (const [who, user] of levels) {
+    const cf = who === 'admin' || who === 'level 3' ? {} : { costFree: true };
+    let v = await dbVersion(job.key);
+    const page = (await get(user, job.key)).body.value;
+    const jp = await callAt('5', H.data, 'PUT', { key: job.key, versions: '1' }, Object.assign({ value: Object.assign({}, page, { notes: 'build 5 ' + who }), baseVersion: v }, cf), user);
+    v = await dbVersion(job.key);
+    const pp = await callAt('5', H.data, 'PATCH', { key: job.key, versions: '1' }, { fields: { notes: 'build 5 patch ' + who }, baseVersion: v }, user);
+    v = await dbVersion(job.key);
+    const lp = await callAt('5', H.bid, 'PUT', { id: 'a', projectId: job.id, projectKey: job.key, versions: '1' },
+      Object.assign({ bidItem: Object.assign({}, page.bidItems[0], { quantity: 50 }), ts: 4242, baseVersion: v }, cf), user);
+    const sp = await callAt('5', H.data, 'PUT', { key: cs, versions: '1' }, { value: { rows: [row('r1', 'build 5 ' + who)] }, baseVersion: await dbVersion(cs) }, user);
+    const fp = await callAt('5', H.data, 'PUT', { key: fin, versions: '1' }, { value: { overhead: 5, target: 2, share: 3 }, baseVersion: await dbVersion(fin) }, user);
+    const mayFin = who === 'admin' || who === 'level 3';
+    const mayLine = who !== 'level 1';
+    assert(`build 5, ${who}: the job's save and partial update land`, jp.statusCode === 200 && pp.statusCode === 200
+      && (await blob(job.key)).notes === 'build 5 patch ' + who, `${show(jp)} | ${show(pp)}`);
+    assert(`build 5, ${who}: the bid line ${mayLine ? 'lands' : 'is 403, as level 1 edits no line (guard)'}`,
+      mayLine ? lp.statusCode === 200 && (await lineOf(job.key, 'a')).quantity === 50 : lp.statusCode === 403, show(lp));
+    assert(`build 5, ${who}: the schedule save lands, no cookie`, sp.statusCode === 200 && !cookieOf(sp)
+      && (await blob(cs)).rows[0].description === 'build 5 ' + who, `${show(sp)} ${cookieOf(sp)}`);
+    assert(`build 5, ${who}: the bonus settings ${mayFin ? 'land' : '403, as always'}`, mayFin ? fp.statusCode === 200 : fp.statusCode === 403, show(fp));
+    if (lp.statusCode === 200) await q(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,quantity}', '10') WHERE key = $1`, [S(job.key)]);
+  }
+
+  // The job index from an old build: the stamp moves, the list is the stored one's.
+  await seedKey(INDEX.turf, { ids: [job.id, 'jvother'], archived: ['jvold'], _ts: 1000 });
+  for (const [build, rev] of [['build 2', '2'], ['build 3', '3'], ['build 4', '4']]) {
+    const ts = 2000 + Number(rev);
+    const r = await callAt(rev, H.data, 'PUT', { key: INDEX.turf }, { value: { ids: [job.id], archived: [], _ts: ts } }, U.T_L2);
+    const idx = await blob(INDEX.turf);
+    assert(`${build}: its save of the job index: { ok, listKept }, the stamp moved, the list as stored (guard)`,
+      r.statusCode === 200 && r.body.listKept === true && idx._ts === ts && same(idx.ids, [job.id, 'jvother']) && same(idx.archived, ['jvold']),
+      `${show(r)} ${JSON.stringify(idx)}`);
+  }
+  // An archived job, read by an old job page (the Referer names it).
+  const arch = await seed('turf', { status: 'Complete', archived: true, archivedAt: '2026-12-01T00:00:00.000Z' });
+  const ref = { referer: 'https://app.example/tracker.html' };
+  for (const [build, rev, asArchived] of [['build 2', '2', false], ['build 3', '3', true], ['build 4', '4', true], ['build 5', '5', true]]) {
+    const r = await callAt(rev, H.data, 'GET', { key: arch.key }, undefined, U.T_L3, ref);
+    const b = await callAt(rev, H.data, 'GET', { key: '_batch', keys: arch.key }, undefined, U.T_L3, ref);
+    const one = r.body && r.body.value;
+    const many = b.body && b.body.values ? b.body.values[arch.key] : undefined;
+    assert(`${build}: reads an archived job as ${asArchived ? 'archived' : 'deleted (null)'}, in the read and the batch read (guard: MIN_READ_REV)`,
+      r.statusCode === 200 && (asArchived ? one && one.archived === true && many && many.archived === true : one === null && many === null),
+      `${show(r)} | ${show(b)}`);
+  }
+}
+
+// ── T15: every statement that writes a versioned key is stamped and versioned ──
+// The SQL of each tagged template in a file (sql`...`), as written.
+function sqlTemplates(src) {
+  const out = [];
+  let i = 0;
+  for (;;) {
+    const at = src.indexOf('sql`', i);
+    if (at < 0) break;
+    let j = at + 4, depth = 0, text = '';
+    while (j < src.length) {
+      const c = src[j];
+      if (depth === 0 && c === '`') break;
+      if (c === '$' && src[j + 1] === '{') { depth++; text += '${'; j += 2; continue; }
+      if (depth > 0 && c === '}') { depth--; text += '}'; j++; continue; }
+      if (depth > 0 && c === '{') { depth++; text += c; j++; continue; }
+      text += c; j++;
+    }
+    out.push({ at: src.slice(0, at).split('\n').length, text });
+    i = j + 1;
+  }
+  return out;
+}
+const isAppDataWrite = text => /\b(UPDATE\s+app_data|INSERT\s+INTO\s+app_data)\b/i.test(text);
+const UNVERSIONED_MARK = '-- Not a versioned key';
+function stampedAndVersioned(text) {
+  const returnsVersion = new RegExp('RETURNING[\\s\\S]*' + JV.VERSION_SQL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(text);
+  const stamped = text.includes(JV.STAMP_SQL);
+  const created = /\bINSERT\s+INTO\s+app_data\b/i.test(text) && /VALUES\s*\([\s\S]*?clock_timestamp\(\)\s*\)\s*ON\s+CONFLICT/i.test(text)
+    && /ON\s+CONFLICT\s*\(key\)\s+DO\s+NOTHING/i.test(text);
+  const upserted = /ON\s+CONFLICT\s*\(key\)\s+DO\s+UPDATE/i.test(text);
+  return !/\bNOW\(\)/i.test(text) && returnsVersion && (created || (stamped && (!/\bINSERT\b/i.test(text) || upserted)));
+}
+async function testStatic() {
+  console.log('\n[T15] every statement that writes a job, schedule or bonus key is stamped and hands back its version');
+  for (const file of ['api/data/[key].js', 'api/bid-items.js']) {
+    const all = sqlTemplates(fs.readFileSync(path.join(ROOT, file), 'utf8')).filter(t => isAppDataWrite(t.text));
+    const bad = all.filter(t => !t.text.includes(UNVERSIONED_MARK) && !stampedAndVersioned(t.text));
+    const marked = all.filter(t => t.text.includes(UNVERSIONED_MARK));
+    assert(`${file}: each of its ${all.length} writes of app_data is stamped (STAMP_SQL, or made at clock_timestamp() with ON CONFLICT DO NOTHING) and returns VERSION_SQL, or says it writes no versioned key (regression: before, the saves without a version wrote with NOW())`,
+      all.length > 0 && !bad.length, bad.map(t => `line ${t.at}: ${t.text.replace(/\s+/g, ' ').slice(0, 200)}`).join(' || '));
+    assert(`${file}:   none of the ${marked.length} marked "not a versioned key" carries the stamp (a mark on a versioned write would hide it)`,
+      marked.every(t => !t.text.includes(JV.STAMP_SQL) && !/RETURNING[\s\S]*to_char\(updated_at/.test(t.text)), marked.map(t => t.at).join(','));
+  }
+  // The checker itself: it fails the statements a save without a version used to send.
+  const old = [
+    'INSERT INTO app_data (key, value, updated_at) VALUES (${scopedKey}, ${x}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()',
+    'UPDATE app_data SET value = ${x}, updated_at = NOW() WHERE key = ${scopedKey} AND updated_at = ${t}',
+    `UPDATE app_data SET value = \${x}, updated_at = ${JV.STAMP_SQL} WHERE key = \${scopedKey}`,
+  ];
+  assert('the check fails an upsert with NOW(), a compare-and-set with NOW(), and a stamped write that hands back no version (not vacuous)',
+    old.every(t => !stampedAndVersioned(t)), old.filter(stampedAndVersioned).join(' || '));
+  // And as run: every write of a versioned key this suite sent through the handlers.
+  const versioned = allWrites.filter(w => w.values.some(x => typeof x === 'string' && x.startsWith(CO + ':') && JV.isVersionedKey(x.slice(CO.length + 1))
+    && (new RegExp('key\\s*=\\s*\\$' + (w.values.indexOf(x) + 1) + '\\b').test(w.text) || /INSERT\s+INTO\s+app_data/i.test(w.text) && w.values.indexOf(x) === 0)));
+  const loose = versioned.filter(w => !stampedAndVersioned(w.text));
+  assert(`as run: the ${versioned.length} writes of a job, schedule or bonus key this suite's requests made were each stamped and versioned, none with NOW()`,
+    versioned.length > 50 && !loose.length, loose.slice(0, 3).map(w => w.text.replace(/\s+/g, ' ').slice(0, 220)).join(' || '));
 }
 
 // ── Mathis's runCall hands its knobs to the handler ───────────────────────
@@ -1271,6 +1715,12 @@ async function testRunCall() {
     await testRenames();
     await testRefused();
     await testSales();
+    await testCreateOnly();
+    await testBaseRules();
+    await testNoBase();
+    await testWipeNoBase();
+    await testBuildGate();
+    await testStatic();
     await testRunCall();
   } catch (err) {
     failed++;

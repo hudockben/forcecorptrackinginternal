@@ -1802,7 +1802,11 @@ async function settingsKeyOnServer() {
     if (req === '@neondatabase/serverless') {
       return { neon: () => (strings, ...vals) => {
         const q = strings.join('?');
-        if (/^\s*INSERT INTO app_data/.test(q)) writes.push({ key: vals[0], value: JSON.parse(vals[1]) });
+        if (/^\s*INSERT INTO app_data/.test(q)) {
+          writes.push({ key: vals[0], value: JSON.parse(vals[1]) });
+          // A bonus key is made on a version (G1b): the store hands it out.
+          if (/RETURNING/.test(q)) return Promise.resolve([{ version: '2026-12-20T12:00:00.000000Z' }]);
+        }
         return Promise.resolve([]);
       } };
     }
@@ -1821,7 +1825,9 @@ async function settingsKeyOnServer() {
       setHeader() {}, status(c) { this._c = c; return this; },
       json(o) { resolve({ code: this._c || 200, body: o }); }, end() { resolve({ code: this._c || 200 }); },
     };
-    handler({ method, query: { key }, headers: {}, body }, res);
+    // The pages send their build: a bonus key's save from no build is an old
+    // page's, refused before it is weighed (api/lib/page-rev.js).
+    handler({ method, query: { key }, headers: { 'x-fct-page-rev': String(require(path.resolve(__dirname, '../api/lib/page-rev.js')).MIN_PAGE_REV) }, body }, res);
   });
 
   for (const file of FILES) {
