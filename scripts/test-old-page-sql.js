@@ -59,10 +59,17 @@
  *     can be asked to reload every device. What is let through logs nothing;
  *   - the three job pages name a build the server takes, on every request to
  *     this site's API and on no other;
- *   - build 4: below level 3 a tab of build 3 is out of date (its job saves,
- *     bid lines, partial updates and its index's list are refused or held
- *     back, the job index names build 4 to it), and build 4 saves; admin and
- *     level 3 keep saving from build 3, and the index names build 3 to them.
+ *   - build 5: builds 3 and 4 are out of date at every level, admin's and
+ *     level 3's build 3 included (their job saves, bid lines, partial updates
+ *     and their index's list are refused or held back, the job index names
+ *     build 5 to everyone), and build 5 saves, naming the version it read;
+ *   - a job's construction schedule and the division's bonus settings are
+ *     held to the build too: an old page's schedule save is answered 401
+ *     with the reload line and the cookie fct_signout_note=old-page (every
+ *     old build signs out on a 401; the sign-in page then says why), its
+ *     bonus save 409; build 5's land, with no cookie;
+ *   - one daily entry at a time is taken from builds 2 to 5 as before, never
+ *     answered 409; a whole job's entries go only for build 5.
  *
  * The real handlers run here, their SQL sent to Postgres through a stand-in
  * for the Neon driver; auth and the normalized mirror are stubbed. Only this
@@ -175,10 +182,14 @@ const OLD_TURF = { referer: SITE + '/tracker.html' };
 const NO_PAGE = {};
 const run = (handler, method, query, body, from) => new Promise((resolve, reject) => {
   const req = { method, query: query || {}, headers: Object.assign({ authorization: 'Bearer t' }, from || {}), body: body || {} };
+  // The headers it sets (a schedule refused from an old page sets a cookie),
+  // kept off what JSON.stringify shows of the answer.
+  const headers = {};
+  const answered = (code, b) => { const r = { code, body: b }; Object.defineProperty(r, 'headers', { value: headers }); resolve(r); };
   const res = {
-    setHeader() {}, status(c) { this._c = c; return this; },
-    json(o) { resolve({ code: this._c || 200, body: o }); return this; },
-    end() { resolve({ code: this._c || 200, body: null }); return this; },
+    setHeader(k, v) { headers[String(k).toLowerCase()] = v; }, status(c) { this._c = c; return this; },
+    json(o) { answered(this._c || 200, o); return this; },
+    end() { answered(this._c || 200, null); return this; },
   };
   Promise.resolve(handler(req, res)).catch(reject);
 });
@@ -187,6 +198,14 @@ const patch = (key, fields, from) => run(dataHandler, 'PATCH', { key }, { fields
 const get   = (key, from, query)  => run(dataHandler, 'GET', Object.assign({ key }, query || {}), null, from);
 const bid   = (jobKey, jobId, item, from) => run(bidHandler, 'PUT',
   { id: item.id, projectId: jobId, projectKey: jobKey }, { bidItem: item, ts: 777 }, from);
+// A current page's save names the version it read (api/lib/job-version.js):
+// read with versions=1, as the pages read it.
+const CURRENT_READ = { 'x-fct-page-rev': REV };
+const versionOf = async key => (await get(key, CURRENT_READ, { versions: '1' })).body.version || null;
+const putV   = async (key, value, from, more) => run(dataHandler, 'PUT', { key }, Object.assign({ value, baseVersion: await versionOf(key) }, more || {}), from);
+const patchV = async (key, fields, from) => run(dataHandler, 'PATCH', { key }, { fields, baseVersion: await versionOf(key) }, from);
+const bidV   = async (jobKey, jobId, item, from, more) => run(bidHandler, 'PUT',
+  { id: item.id, projectId: jobId, projectKey: jobKey }, Object.assign({ bidItem: item, ts: 777, baseVersion: await versionOf(jobKey) }, more || {}), from);
 const seed = (key, value) => db.query(
   `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
@@ -274,17 +293,17 @@ async function cleanUp() {
       await fresh();
       const cur = { referer: page, 'x-fct-page-rev': REV };
       const edited = Object.assign({}, job, { 'contract-amount': '260000' });
-      const ok = await put(key, edited, cur);
+      const ok = await putV(key, edited, cur);
       assert(`${div}: (control) a page of the current build saves the job`, ok.code === 200 && same(await stored(key), edited), JSON.stringify(ok));
-      const okPatch = await patch(key, { invoiced: '90000' }, cur);
+      const okPatch = await patchV(key, { invoiced: '90000' }, cur);
       assert(`${div}: (control) and updates part of it`, okPatch.code === 200 && (await stored(key)).invoiced === '90000', JSON.stringify(okPatch));
-      const okLine = await bid(key, 'j1', { id: 'b2-j1', cost_code: 'Turf', sub_code: 'Infill', quantity: '650', unit: 'SF', unit_cost: '2' }, cur);
+      const okLine = await bidV(key, 'j1', { id: 'b2-j1', cost_code: 'Turf', sub_code: 'Infill', quantity: '650', unit: 'SF', unit_cost: '2' }, cur);
       const after = await stored(key);
       assert(`${div}: (control) and saves a bid line, the index's stamp moved`, okLine.code === 200
         && Number(after.bidItems.find(b => b.id === 'b2-j1').quantity) === 650 && (await stored(indexKey))._ts === 777, JSON.stringify(okLine));
-      const newer = await put(key, after, { referer: page, 'x-fct-page-rev': String(pageRev.MIN_PAGE_REV + 3) });
+      const newer = await putV(key, after, { referer: page, 'x-fct-page-rev': String(pageRev.MIN_PAGE_REV + 3) });
       assert(`${div}: (control) as does a page of a newer build than the server asks for`, newer.code === 200, JSON.stringify(newer));
-      const okDel = await put(prefix + 'j1', null, cur);
+      const okDel = await putV(prefix + 'j1', null, cur);
       assert(`${div}: (control) and deletes it`, okDel.code === 200 && (await stored(key)) === null, JSON.stringify(okDel));
     }
 
@@ -308,7 +327,9 @@ async function cleanUp() {
       const unnamed = await bidNext(LINE, OLD_TURF);
       assert('  one from a page that names none is still answered 404', told(unnamed, 404) && same(await stored('fct_project_j1'), job), JSON.stringify(unnamed));
       assert('  the index\'s stamp as it was through both', (await stored('fct_projects_index'))._ts === 1000, JSON.stringify(await stored('fct_projects_index')));
-      const next = await bidNext(Object.assign({}, LINE, { quantity: '1200', unit_cost: '5' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': NEXT });
+      const next = await run(bidHandlerNext, 'PUT', { id: LINE.id, projectId: 'j1', projectKey: 'fct_project_j1' },
+        { bidItem: Object.assign({}, LINE, { quantity: '1200', unit_cost: '5' }), ts: 777, baseVersion: await versionOf('fct_project_j1') },
+        { referer: SITE + '/tracker.html', 'x-fct-page-rev': NEXT });
       assert('(control) and a page of the next build saves the line', next.code === 200
         && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1200, JSON.stringify(next));
     }
@@ -320,10 +341,13 @@ async function cleanUp() {
     // saves are refused with the Reload message rather than taken. The job
     // index's reads name the build (X-FCT-Min-Page-Rev), so a page of this
     // build or later can say it is out of date before a save is refused.
+    // Build 5 (versions, api/lib/job-version.js): no build before it names
+    // the version a save was read at, so none of them saves a job, at any
+    // level, admin's build 3 included; the index names build 5 to everyone.
     console.log('\n[build 3: a page of build 2 is out of date, and the job index says which build is taken]');
     {
-      assert('the server takes job saves from admin and level 3 from build 3 on, from everyone from build 4 on',
-        pageRev.MIN_PAGE_REV_PRICING === 3 && pageRev.MIN_PAGE_REV === 4, `${pageRev.MIN_PAGE_REV_PRICING} ${pageRev.MIN_PAGE_REV}`);
+      assert('the server takes job saves from build 5 on, from admin and level 3 as from everyone (build 5: versions)',
+        pageRev.MIN_PAGE_REV_PRICING === 5 && pageRev.MIN_PAGE_REV === 5, `${pageRev.MIN_PAGE_REV_PRICING} ${pageRev.MIN_PAGE_REV}`);
       await cleanUp();
       const job = JOB('j1', 'Job one');
       await seed('fct_project_j1', job);
@@ -335,8 +359,11 @@ async function cleanUp() {
       const twoJob = await put('fct_project_j1', Object.assign({}, job, { 'contract-amount': '1' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': '2' });
       assert('  and so is its save of the whole job', isReload(twoJob) && same(await stored('fct_project_j1'), job), JSON.stringify(twoJob));
       const three = await bid('fct_project_j1', 'j1', LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': '3' });
-      assert('(control) an admin\'s page of build 3 saves the line', three.code === 200
-        && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1500, JSON.stringify(three));
+      assert('an admin\'s page of build 3 is refused too, 409 Reload, the bid as it was (regression: before build 5, taken)',
+        isReload(three) && same(await stored('fct_project_j1'), job), JSON.stringify(three));
+      const five = await bidV('fct_project_j1', 'j1', LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': '5' });
+      assert('(control) an admin\'s page of build 5 saves the line', five.code === 200
+        && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1500, JSON.stringify(five));
       // What a read answers in its headers.
       const getH = (key, from) => new Promise((resolve, reject) => {
         const headers = {};
@@ -350,13 +377,13 @@ async function cleanUp() {
       });
       for (const key of ['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']) {
         const r = await getH(key, CURRENT);
-        assert(`an admin's read of ${key} names build 3 (X-FCT-Min-Page-Rev), and the browser may read it`,
-          r.code === 200 && r.headers['x-fct-min-page-rev'] === '3' && /X-FCT-Min-Page-Rev/.test(r.headers['access-control-expose-headers'] || ''),
+        assert(`an admin's read of ${key} names build 5 (X-FCT-Min-Page-Rev), and the browser may read it`,
+          r.code === 200 && r.headers['x-fct-min-page-rev'] === '5' && /X-FCT-Min-Page-Rev/.test(r.headers['access-control-expose-headers'] || ''),
           JSON.stringify(r.headers));
       }
       const old = await getH('fct_projects_index', OLD_TURF);
       assert('  a page that names no build reads it as before, the header with it', old.code === 200 && old.body && old.body.value
-        && old.headers['x-fct-min-page-rev'] === '3', JSON.stringify(old));
+        && old.headers['x-fct-min-page-rev'] === '5', JSON.stringify(old));
       const other = await getH('fct_project_j1', CURRENT);
       assert('(control) a read of a job record does not name it', other.code === 200 && other.headers['x-fct-min-page-rev'] === undefined,
         JSON.stringify(other.headers));
@@ -367,10 +394,13 @@ async function cleanUp() {
     // priced mark and percent-complete weight — and sends no money with a
     // daily entry. A tab of build 3 below level 3 would read the lines as
     // unpriced once their prices are not sent, and offer to delete or re-code
-    // a priced one: below level 3 the server takes job saves from build 4 on.
-    // Admin and level 3 are not asked to reload: their build-3 tabs keep
-    // saving (MIN_PAGE_REV_PRICING), in the divisions they price in.
-    console.log('\n[build 4: below level 3 a page of build 3 is out of date; admin and level 3 keep saving from it]');
+    // a priced one: below level 3 the server took job saves from build 4 on,
+    // and from build 3 at admin and level 3 (MIN_PAGE_REV_PRICING).
+    // REGRESSION (versions, build 5): no build before 5 names the version a
+    // save was read at, so builds 3 and 4 are out of date at every level now:
+    // a level 3 tab of build 3, taken until build 5, is refused, and build 4
+    // is old for everyone.
+    console.log('\n[build 5: builds 3 and 4 are out of date at every level; build 5 saves]');
     {
       const L2 = { companyCode: CO, isPlatformAdmin: false, userId: 2, username: 'leveltwo', role: 'level2',
         divisionRoles: { turf: 'level2', paving: 'level2' }, allowedDivisions: ['turf', 'paving'] };
@@ -387,17 +417,24 @@ async function cleanUp() {
         await seed('fct_paving_project_p1', pjob);
         await seed('fct_paving_projects_index', { ids: ['p1'], _ts: 1000 });
       };
-      const putFrom = (key, value, from) => run(dataHandler, 'PUT', { key }, { value, costFree: true }, from);
-      const lineFrom = (item, from) => run(bidHandler, 'PUT', { id: item.id, projectId: 'j1', projectKey: 'fct_project_j1' },
-        { bidItem: item, ts: 777, costFree: true }, from);
+      // As the pages send them: below level 3 with costFree, and from build 5
+      // on, the version the page read (an old build sends none).
+      const putFrom = async (key, value, from) => run(dataHandler, 'PUT', { key },
+        Object.assign({ value, costFree: true }, from['x-fct-page-rev'] === '5' ? { baseVersion: await versionOf(key) } : {}), from);
+      const lineFrom = async (item, from) => run(bidHandler, 'PUT', { id: item.id, projectId: 'j1', projectKey: 'fct_project_j1' },
+        Object.assign({ bidItem: item, ts: 777, costFree: true }, from['x-fct-page-rev'] === '5' ? { baseVersion: await versionOf('fct_project_j1') } : {}), from);
+      const pinFrom = async (from) => run(dataHandler, 'PATCH', { key: 'fct_project_j1' },
+        Object.assign({ fields: { pinned: true } }, from['x-fct-page-rev'] === '5' ? { baseVersion: await versionOf('fct_project_j1') } : {}), from);
       const noted = (j, note) => Object.assign({}, j, { notes: note });
 
-      assert('(control) the rule: build 3 is current for admin and for a Turf level 3 in Turf, not for level 2 nor that level 3 in Paving',
-        pageRev.isCurrentPage({ headers: B('3') }, PAYLOAD, 'turf') && pageRev.isCurrentPage({ headers: B('3') }, L3, 'turf')
-        && !pageRev.isCurrentPage({ headers: B('3') }, L2, 'turf') && !pageRev.isCurrentPage({ headers: B('3') }, L3, 'paving')
-        && pageRev.isCurrentPage({ headers: B('4') }, L2, 'turf') && !pageRev.isCurrentPage({ headers: B('3') })
+      assert('(control) the rule: builds 3 and 4 are current for no one — admin, a Turf level 3 in Turf, level 2 — and build 5 for each',
+        !pageRev.isCurrentPage({ headers: B('3') }, PAYLOAD, 'turf') && !pageRev.isCurrentPage({ headers: B('3') }, L3, 'turf')
+        && !pageRev.isCurrentPage({ headers: B('4') }, PAYLOAD, 'turf') && !pageRev.isCurrentPage({ headers: B('4') }, L3, 'turf')
+        && !pageRev.isCurrentPage({ headers: B('4') }, L2, 'turf') && !pageRev.isCurrentPage({ headers: B('3') })
+        && pageRev.isCurrentPage({ headers: B('5') }, L2, 'turf') && pageRev.isCurrentPage({ headers: B('5') }, L3, 'turf')
+        && pageRev.isCurrentPage({ headers: B('5') }, L3, 'paving') && pageRev.isCurrentPage({ headers: B('5') }, PAYLOAD, 'mansio')
         && typeof pageRev.minPageRevFor === 'function'
-        && pageRev.minPageRevFor(L2, 'turf') === 4 && pageRev.minPageRevFor(L3, 'turf') === 3 && pageRev.minPageRevFor(PAYLOAD, 'mansio') === 3);
+        && pageRev.minPageRevFor(L2, 'turf') === 5 && pageRev.minPageRevFor(L3, 'turf') === 5 && pageRev.minPageRevFor(PAYLOAD, 'mansio') === 5);
 
       await as(L2, async () => {
         await fresh();
@@ -405,41 +442,56 @@ async function cleanUp() {
         assert('level 2: a job save from a page of build 3 is refused (409 Reload), the record as it was',
           isReload(r3) && same(await stored('fct_project_j1'), job), JSON.stringify(r3));
         const r4 = await putFrom('fct_project_j1', noted(job, 'from build 4'), B('4'));
+        assert('level 2: so is one from build 4 (regression: before build 5, taken)',
+          isReload(r4) && same(await stored('fct_project_j1'), job), JSON.stringify(r4));
+        const r5 = await putFrom('fct_project_j1', noted(job, 'from build 5'), B('5'));
         const after = await stored('fct_project_j1');
-        assert('level 2: (control) build 4 saves it, the bid prices as stored',
-          r4.code === 200 && after.notes === 'from build 4' && same(after.bidItems, job.bidItems), JSON.stringify(r4) + ' ' + JSON.stringify(after));
+        assert('level 2: (control) build 5 saves it, the bid prices as stored',
+          r5.code === 200 && after.notes === 'from build 5' && same(after.bidItems, job.bidItems), JSON.stringify(r5) + ' ' + JSON.stringify(after));
 
         await fresh();
         const LINE = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '1200', unit: 'SF', change_orders: [] };
         const l3 = await lineFrom(LINE, B('3'));
         assert('level 2: a bid line from build 3 is refused (409 Reload), the bid as it was',
           isReload(l3) && same(await stored('fct_project_j1'), job), JSON.stringify(l3));
-        assert('level 2:   the index\'s stamp as it was', (await stored('fct_projects_index'))._ts === 1000);
         const l4 = await lineFrom(LINE, B('4'));
+        assert('level 2: so is one from build 4 (regression: before build 5, taken)',
+          isReload(l4) && same(await stored('fct_project_j1'), job), JSON.stringify(l4));
+        assert('level 2:   the index\'s stamp as it was', (await stored('fct_projects_index'))._ts === 1000);
+        const l5 = await lineFrom(LINE, B('5'));
         const line = ((await stored('fct_project_j1')).bidItems || []).find(b => b.id === 'b1-j1');
-        assert('level 2: (control) build 4 saves the line, its price as stored',
-          l4.code === 200 && line && Number(line.quantity) === 1200 && line.unit_cost === '5', JSON.stringify(l4) + ' ' + JSON.stringify(line));
+        assert('level 2: (control) build 5 saves the line, its price as stored',
+          l5.code === 200 && line && Number(line.quantity) === 1200 && line.unit_cost === '5', JSON.stringify(l5) + ' ' + JSON.stringify(line));
 
         await fresh();
-        const p3 = await patch('fct_project_j1', { pinned: true }, B('3'));
+        const p3 = await pinFrom(B('3'));
         assert('level 2: a partial update (a pin) from build 3 is refused, the record as it was',
           isReload(p3) && same(await stored('fct_project_j1'), job), JSON.stringify(p3));
-        const p4 = await patch('fct_project_j1', { pinned: true }, B('4'));
-        assert('level 2: (control) build 4 pins it', p4.code === 200 && (await stored('fct_project_j1')).pinned === true, JSON.stringify(p4));
+        const p4 = await pinFrom(B('4'));
+        assert('level 2: so is one from build 4 (regression: before build 5, taken)',
+          isReload(p4) && same(await stored('fct_project_j1'), job), JSON.stringify(p4));
+        const p5 = await pinFrom(B('5'));
+        assert('level 2: (control) build 5 pins it', p5.code === 200 && (await stored('fct_project_j1')).pinned === true, JSON.stringify(p5));
 
         await fresh();
         const i3 = await put('fct_projects_index', { ids: ['j1', 'ghost'], _ts: 2000 }, B('3'));
         const idx3 = await stored('fct_projects_index');
         assert('level 2: build 3\'s save of the index moves the stamp alone', i3.code === 200 && idx3._ts === 2000 && same(idx3.ids, ['j1']), JSON.stringify(idx3));
-        const i4 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3000 }, B('4'));
+        const i4 = await put('fct_projects_index', { ids: ['j1', 'ghost'], _ts: 2500 }, B('4'));
         const idx4 = await stored('fct_projects_index');
-        assert('level 2: (control) build 4\'s is stored', i4.code === 200 && same(idx4.ids, ['j1', 'j9']) && idx4._ts === 3000, JSON.stringify(idx4));
+        assert('level 2: build 4\'s too, answered listKept (regression: before build 5, its list was stored)',
+          i4.code === 200 && i4.body.listKept === true && idx4._ts === 2500 && same(idx4.ids, ['j1']), JSON.stringify(i4) + ' ' + JSON.stringify(idx4));
+        const i5 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3000 }, B('5'));
+        const idx5 = await stored('fct_projects_index');
+        assert('level 2: (control) build 5\'s is stored', i5.code === 200 && same(idx5.ids, ['j1', 'j9']) && idx5._ts === 3000, JSON.stringify(idx5));
 
         await fresh();
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
         assert('level 2 in Paving: build 3 refused too', isReload(pv3) && same(await stored('fct_paving_project_p1'), pjob), JSON.stringify(pv3));
         const pv4 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 4'), BP('4'));
-        assert('level 2 in Paving: (control) build 4 saves', pv4.code === 200 && (await stored('fct_paving_project_p1')).notes === 'from build 4', JSON.stringify(pv4));
+        assert('level 2 in Paving: and build 4', isReload(pv4) && same(await stored('fct_paving_project_p1'), pjob), JSON.stringify(pv4));
+        const pv5 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 5'), BP('5'));
+        assert('level 2 in Paving: (control) build 5 saves', pv5.code === 200 && (await stored('fct_paving_project_p1')).notes === 'from build 5', JSON.stringify(pv5));
 
         // A daily entry is never refused for its build: only one to a job
         // that has no record, as for any out-of-date page (404, not 409).
@@ -447,20 +499,33 @@ async function cleanUp() {
         const ROW = { id: CO + '-b4r1', date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', quantity: '10', costFree: true };
         const d3 = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, B('3'));
         assert('level 2: build 3 still adds a daily entry to a job on the list', d3.code === 200, JSON.stringify(d3));
+        const d4 = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: Object.assign({}, ROW, { id: CO + '-b4r0' }) }, B('4'));
+        assert('level 2: so does build 4', d4.code === 200, JSON.stringify(d4));
         const n3 = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'nojob', row: Object.assign({}, ROW, { id: CO + '-b4r2' }) }, B('3'));
         assert('level 2: but none from build 3 to a job that has no record (404, never 409)', told(n3, 404), JSON.stringify(n3));
         const n4 = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'nojob', row: Object.assign({}, ROW, { id: CO + '-b4r3' }) }, B('4'));
-        assert('level 2: (control) build 4 adds it', n4.code === 200, JSON.stringify(n4));
+        assert('level 2: nor from build 4 now (404, never 409; regression: before build 5, added)', told(n4, 404), JSON.stringify(n4));
+        const n5 = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'nojob', row: Object.assign({}, ROW, { id: CO + '-b4r4' }) }, B('5'));
+        assert('level 2: (control) build 5 adds it', n5.code === 200, JSON.stringify(n5));
       });
 
       await as(L3, async () => {
         await fresh();
         const t3 = await putFrom('fct_project_j1', noted(job, 'level 3, build 3'), B('3'));
-        assert('Turf level 3: a job save from build 3 is taken', t3.code === 200 && (await stored('fct_project_j1')).notes === 'level 3, build 3', JSON.stringify(t3));
+        assert('Turf level 3: a job save from build 3 is refused now, 409 Reload (regression: before build 5, taken)',
+          isReload(t3) && same(await stored('fct_project_j1'), job), JSON.stringify(t3));
         const LINE = { id: 'b2-j1', cost_code: 'Turf', sub_code: 'Infill', quantity: '640', unit: 'SF', unit_cost: '2.5', change_orders: [] };
         const l3 = await run(bidHandler, 'PUT', { id: LINE.id, projectId: 'j1', projectKey: 'fct_project_j1' }, { bidItem: LINE, ts: 777 }, B('3'));
+        assert('Turf level 3: and a bid line with its price from build 3 (regression: before build 5, taken)',
+          isReload(l3) && same(await stored('fct_project_j1'), job), JSON.stringify(l3));
+        const t4 = await putFrom('fct_project_j1', noted(job, 'level 3, build 4'), B('4'));
+        assert('Turf level 3: and from build 4', isReload(t4) && same(await stored('fct_project_j1'), job), JSON.stringify(t4));
+        const t5 = await run(dataHandler, 'PUT', { key: 'fct_project_j1' }, { value: noted(job, 'level 3, build 5'), baseVersion: await versionOf('fct_project_j1') }, B('5'));
+        assert('Turf level 3: (control) a job save from build 5 is taken', t5.code === 200 && (await stored('fct_project_j1')).notes === 'level 3, build 5', JSON.stringify(t5));
+        const l5 = await run(bidHandler, 'PUT', { id: LINE.id, projectId: 'j1', projectKey: 'fct_project_j1' },
+          { bidItem: LINE, ts: 777, baseVersion: await versionOf('fct_project_j1') }, B('5'));
         const line = ((await stored('fct_project_j1')).bidItems || []).find(b => b.id === 'b2-j1');
-        assert('Turf level 3: and a bid line with its price', l3.code === 200 && line && Number(line.unit_cost) === 2.5, JSON.stringify(l3) + ' ' + JSON.stringify(line));
+        assert('Turf level 3: (control) and a bid line with its price', l5.code === 200 && line && Number(line.unit_cost) === 2.5, JSON.stringify(l5) + ' ' + JSON.stringify(line));
         const t2 = await putFrom('fct_project_j1', noted(job, 'level 3, build 2'), B('2'));
         assert('Turf level 3: a page of build 2 is still refused', isReload(t2), JSON.stringify(t2));
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
@@ -480,11 +545,108 @@ async function cleanUp() {
       });
       await fresh();
       const h = async (who, key, from) => (await as(who, () => getH(key, from))).headers['x-fct-min-page-rev'];
-      assert('the job index names build 4 to level 2, in Turf and in Paving',
-        (await h(L2, 'fct_projects_index', B('3'))) === '4' && (await h(L2, 'fct_paving_projects_index', BP('4'))) === '4');
-      assert('  build 3 to admin, and to a Turf level 3 in Turf — build 4 in Paving, where that person is level 2',
-        (await h(PAYLOAD, 'fct_paving_projects_index', BP('3'))) === '3' && (await h(L3, 'fct_projects_index', B('3'))) === '3'
-        && (await h(L3, 'fct_paving_projects_index', BP('3'))) === '4');
+      assert('the job index names build 5 to level 2, in Turf and in Paving',
+        (await h(L2, 'fct_projects_index', B('3'))) === '5' && (await h(L2, 'fct_paving_projects_index', BP('4'))) === '5');
+      assert('  and to admin, and to a Turf level 3 in Turf and in Paving, where that person is level 2 (regression: before build 5, build 3)',
+        (await h(PAYLOAD, 'fct_paving_projects_index', BP('3'))) === '5' && (await h(L3, 'fct_projects_index', B('3'))) === '5'
+        && (await h(L3, 'fct_paving_projects_index', BP('3'))) === '5');
+    }
+
+    // T12: one daily entry at a time is taken from any build, as it always
+    // was (no 409 is added: a page drops the row on a 409); a whole job's
+    // entries go only for a current page.
+    console.log('\n[daily entries from builds 2 to 5: one at a time as before; a whole job\'s only from build 5]');
+    {
+      await cleanUp();
+      await seed('fct_project_j1', JOB('j1', 'Job one'));
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const B = rev => ({ referer: SITE + '/tracker.html', 'x-fct-page-rev': rev });
+      const rowsNow = async () => (await db.query(
+        `SELECT row_id FROM daily_tracking WHERE company_code = $1 ORDER BY row_id`, [CO])).rows.map(r => r.row_id.replace(CO + '-', '')).join(' ');
+      const qtyOf = async id => { const r = await db.query(`SELECT quantity FROM daily_tracking WHERE row_id = $1`, [id]); return r.rows.length ? Number(r.rows[0].quantity) : null; };
+      for (const rev of ['2', '3', '4', '5']) {
+        const id = CO + '-t12b' + rev;
+        const ROW = { id, date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', rate: '30', quantity: '10' };
+        const add = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, B(rev));
+        const added = await qtyOf(id);
+        const chg = await run(rowsHandler, 'PUT', { division: 'turf', id }, { projectId: 'j1', row: Object.assign({}, ROW, { quantity: '25' }) }, B(rev));
+        const changed = await qtyOf(id);
+        const del = await run(rowsHandler, 'DELETE', { division: 'turf', id }, null, B(rev));
+        assert(`build ${rev}: one daily entry added, changed and deleted: 200 each, never a 409, stored as sent (guard)`,
+          add.code === 200 && added === 10 && chg.code === 200 && changed === 25 && del.code === 200 && (await qtyOf(id)) === null,
+          `${JSON.stringify(add)} ${JSON.stringify(chg)} ${JSON.stringify(del)} ${added} ${changed}`);
+      }
+      const addRow = (rowId, sub) => db.query(
+        `INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, cost_code, sub_code, labor_hours, rate, quantity)
+         VALUES ($1, 'j1', $2, 'turf', '2026-11-20', 'Dale', 'Turf', $3, 8, 30, 100) ON CONFLICT DO NOTHING`, [rowId, CO, sub]);
+      await addRow(CO + '-w1', 'Install'); await addRow(CO + '-w2', 'Infill');
+      for (const rev of ['3', '4']) {
+        const r = await run(rowsHandler, 'DELETE', { division: 'turf', projectId: 'j1' }, null, B(rev));
+        assert(`build ${rev}: a whole job's daily entries are not deleted (409 Reload; regression: before build 5, build ${rev} was current for admin and they went)`,
+          isReload(r) && (await rowsNow()) === 'w1 w2', JSON.stringify(r) + ' ' + await rowsNow());
+      }
+      const r5 = await run(rowsHandler, 'DELETE', { division: 'turf', projectId: 'j1' }, null, B('5'));
+      assert('(control) build 5 deletes them', r5.code === 200 && (await rowsNow()) === '', JSON.stringify(r5) + ' ' + await rowsNow());
+    }
+
+    // T48: an old page's save of a job's construction schedule is answered
+    // 401, not 409. Every build before 5 shows a refused schedule save as
+    // "kept in this tab" though nothing is saved, and signs out on a 401: so
+    // the tab signs out at its first schedule save, and the sign-in page,
+    // reading the cookie, says why (index.html). A job or bonus save from
+    // the same page is told to reload (409), with no cookie.
+    console.log('\n[an old page\'s schedule save: 401 with the Reload line and the sign-in note\'s cookie]');
+    {
+      const COOKIE = 'fct_signout_note=old-page; Max-Age=900; Path=/; SameSite=Lax; Secure';
+      assert('the cookie: fct_signout_note=old-page, for 15 minutes, on every path, SameSite Lax, Secure', pageRev.SIGNOUT_NOTE_COOKIE === COOKIE,
+        String(pageRev.SIGNOUT_NOTE_COOKIE));
+      const SCHED = { rows: [{ id: 'r1', description: 'Mobilize', start: '2027-03-01', end: '2027-03-03' }, { id: 'r2', description: 'Grade', start: '2027-03-04', end: '2027-03-09' }] };
+      const BONUS = { overhead: 10, target: 20, share: 30 };
+      for (const [div, schedKey, bonusKey, jobKey, page] of [
+        ['Turf', 'fct_conschedule_j1', 'fct_fin_settings', 'fct_project_j1', 'tracker.html'],
+        ['Paving', null, 'fct_paving_fin_settings', 'fct_paving_project_j1', 'paving.html'],
+        ['Kiewit', 'fct_kiewit_conschedule_j1', 'fct_kiewit_fin_settings', 'fct_kiewit_project_j1', 'kiewit-pinetree.html'],
+        ['Mansio', 'fct_mansio_conschedule_j1', 'fct_mansio_fin_settings', 'fct_mansio_project_j1', 'kiewit-mansio.html'],
+      ]) {
+        await cleanUp();
+        const job = JOB('j1', div + ' job');
+        await seed(jobKey, job);
+        if (schedKey) await seed(schedKey, SCHED);
+        await seed(bonusKey, BONUS);
+        const asStored = async () => same(await stored(jobKey), job) && (!schedKey || same(await stored(schedKey), SCHED)) && same(await stored(bonusKey), BONUS);
+        for (const [build, rev] of [['build 2', '2'], ['build 3', '3'], ['build 4', '4'], ['a page naming no build', null]]) {
+          const from = rev === null ? { referer: SITE + '/' + page } : { referer: SITE + '/' + page, 'x-fct-page-rev': rev };
+          if (schedKey) {
+            let r;
+            const lines = await logged(async () => { r = await put(schedKey, { rows: [SCHED.rows[0]] }, from); });
+            assert(`${div}, ${build}: its schedule save: 401 with the Reload line (regression: before, taken)`, told(r, 401), JSON.stringify(r));
+            assert(`${div}, ${build}:   Set-Cookie: ${COOKIE}`, r.headers['set-cookie'] === COOKIE, String(r.headers['set-cookie']));
+            assert(`${div}, ${build}:   one [old-page] line, naming the schedule`, lines.length === 1
+              && lines[0].startsWith(`[old-page] refused a save of ${schedKey} — user tester (TESTOLDPAGE), page build ${rev || 0}`), JSON.stringify(lines));
+            const forced = await run(dataHandler, 'PUT', { key: schedKey, force: '1' }, { value: { rows: [] } }, from);
+            assert(`${div}, ${build}:   the same with force (a template applied): 401`, told(forced, 401) && forced.headers['set-cookie'] === COOKIE, JSON.stringify(forced));
+            const read = await get(schedKey, from);
+            assert(`${div}, ${build}:   it still reads the schedule (guard)`, read.code === 200 && same(read.body.value, SCHED), JSON.stringify(read).slice(0, 200));
+          }
+          const j = await put(jobKey, STALE('j1'), from);
+          const b = await put(bonusKey, { overhead: 0, target: 0, share: 0 }, from);
+          assert(`${div}, ${build}: its job save and its bonus settings: 409 Reload, no cookie${rev === null ? '' : ' (the bonus: regression, before taken)'}`,
+            isReload(j) && isReload(b) && j.headers['set-cookie'] === undefined && b.headers['set-cookie'] === undefined, JSON.stringify(j) + ' ' + JSON.stringify(b));
+          assert(`${div}, ${build}:   nothing stored: the job, its schedule and the bonus settings as they were`, await asStored());
+        }
+        // (control) Build 5, naming the version it read.
+        const cur = { referer: SITE + '/' + page, 'x-fct-page-rev': '5' };
+        if (schedKey) {
+          const s5 = await putV(schedKey, { rows: SCHED.rows.concat([{ id: 'r3', description: 'Sod' }]) }, cur);
+          assert(`${div}: (control) build 5's schedule save lands, no cookie`, s5.code === 200 && s5.headers['set-cookie'] === undefined
+            && (await stored(schedKey)).rows.length === 3, JSON.stringify(s5));
+        }
+        const j5 = await putV(jobKey, Object.assign({}, job, { notes: 'build 5' }), cur);
+        const b5 = await putV(bonusKey, Object.assign({}, BONUS, { target: 25 }), cur);
+        assert(`${div}: (control) build 5's job save and bonus settings land, no cookie`, j5.code === 200 && b5.code === 200
+          && j5.headers['set-cookie'] === undefined && b5.headers['set-cookie'] === undefined
+          && (await stored(jobKey)).notes === 'build 5' && (await stored(bonusKey)).target === 25, JSON.stringify(j5) + ' ' + JSON.stringify(b5));
+      }
     }
 
     console.log('\n[an out-of-date page\'s save of the job index moves the stamp alone]');
@@ -767,6 +929,8 @@ async function cleanUp() {
         ['of its documents', () => run(docsHandler, 'DELETE', { division: 'turf', projectId: 'j1', project: '1' }, null, OLD), 'a delete of the documents of job j1'],
         ['of its Procurement rows', () => run(procHandler, 'DELETE', { division: 'turf', project_id: 'j1' }, null, OLD), 'a delete of the Procurement rows of job j1'],
         ['a partial update of the index', () => patch('fct_projects_index', { ids: [] }, OLD), 'a partial save of fct_projects_index'],
+        ['a save of its construction schedule', () => put('fct_conschedule_j1', { rows: [] }, OLD), 'a save of fct_conschedule_j1'],
+        ['of the bonus settings', () => put('fct_fin_settings', { overhead: 0 }, OLD), 'a save of fct_fin_settings'],
         ['a save of the old single list', () => put('fct_projects', [{ id: 'x' }], OLD), 'a save of the old job list fct_projects'],
         ['of the jobs table (/api/projects)', () => run(jobsHandler, 'PUT', {}, { projects: [] }, OLD), 'a save of the jobs table'],
         ['of one job to it', () => run(jobsHandler, 'PUT', { id: 'j1' }, { id: 'j1' }, OLD), 'a save of job j1 to the jobs table'],
@@ -793,16 +957,18 @@ async function cleanUp() {
       const cur = Object.assign({ 'user-agent': UA }, CURRENT);
       const ROW = { id: CO + '-log1', date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', rate: '30', quantity: '10' };
       for (const [label, act] of [
-        ['a current page\'s save of the job', () => put('fct_project_j1', job, cur)],
-        ['its bid line', () => bid('fct_project_j1', 'j1', Object.assign({}, BID, { quantity: '1000', unit_cost: '5' }), cur)],
+        ['a current page\'s save of the job', () => putV('fct_project_j1', job, cur)],
+        ['its bid line', () => bidV('fct_project_j1', 'j1', Object.assign({}, BID, { quantity: '1000', unit_cost: '5' }), cur)],
+        ['its construction schedule', () => putV('fct_conschedule_j1', { rows: [{ id: 'r1', description: 'Mobilize' }] }, cur)],
         ['an out-of-date page\'s save of the index (its stamp alone)', () => put('fct_projects_index', { ids: [], _ts: 2000 }, OLD)],
         ['its read of the jobs', () => get('_batch', OLD, { keys: 'fct_project_j1' })],
         ['a daily entry it adds', () => run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, OLD)],
         ['and one it deletes', () => run(rowsHandler, 'DELETE', { division: 'turf', id: ROW.id }, null, OLD)],
         ['its save of the pick lists', () => put('fct_lists', { employees: [{ name: 'Dale' }], equipment: [] }, OLD)],
       ]) {
-        const lines = await logged(act);
-        assert(`(control) ${label} logs nothing`, lines.length === 0, JSON.stringify(lines));
+        let r;
+        const lines = await logged(async () => { r = await act(); });
+        assert(`(control) ${label} logs nothing, and is answered 200`, lines.length === 0 && r && r.code === 200, JSON.stringify(lines) + ' ' + JSON.stringify(r));
       }
 
       // The line itself, whatever it is handed.
@@ -833,7 +999,7 @@ async function cleanUp() {
         pageRev.pageRev(rq({ 'x-fct-page-rev': '3, 2' })) === 2 && pageRev.pageRev(rq({ 'x-fct-page-rev': [REV, '0'] })) === 0
         && pageRev.pageRev(rq({ 'x-fct-page-rev': REV + ', x' })) === 0 && pageRev.pageRev(rq({ 'x-fct-page-rev': REV + ',' })) === 0);
       await seed('fct_project_tw', JOB('tw', 'Sent twice'));
-      const twice = await put('fct_project_tw', JOB('tw', 'Sent twice', { status: 'In Progress' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV + ', ' + REV });
+      const twice = await putV('fct_project_tw', JOB('tw', 'Sent twice', { status: 'In Progress' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV + ', ' + REV });
       assert('  so a current page whose header went out twice still saves its job', twice.code === 200 && (await stored('fct_project_tw')).status === 'In Progress', JSON.stringify(twice));
       assert('the job pages are tracker.html (turf), paving.html, kiewit-pinetree.html and kiewit-mansio.html',
         pageRev.oldJobPage(rq({ referer: SITE + '/tracker.html' })) === 'turf' && pageRev.oldJobPage(rq({ referer: SITE + '/paving.html' })) === 'paving'

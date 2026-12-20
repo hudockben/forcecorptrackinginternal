@@ -321,7 +321,9 @@ const server = http.createServer((rq, res) => {
 // Each write is handed to its handler in the order the page sent it, one at
 // a time: what reaches the server first is answered first.
 let chain = Promise.resolve();
-function viaHandler(handler, route, query) {
+// `entry`, given: the request's line in the tab's log, which takes the
+// answer's error name (a job save's Conflict from a Refused).
+function viaHandler(handler, route, query, entry) {
   const rq = route.request();
   let body = {};
   try { body = rq.postData() ? JSON.parse(rq.postData()) : {}; } catch { body = {}; }
@@ -334,6 +336,7 @@ function viaHandler(handler, route, query) {
   const p = rq.method() === 'GET' ? run() : (chain = chain.then(run, run));
   return p.then(({ status, body: out }) => {
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(out) }).catch(() => {});
+    if (entry && out && out.error) entry.error = out.error;
     return status;
   });
 }
@@ -370,8 +373,8 @@ async function openTab(build, who, where = 'trucking', page0 = { file: 'tracker.
     const qy = Object.fromEntries(url.searchParams);
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
     const note = key => { const e = { m, key }; log.push(e); return e; };
-    if (p.startsWith('/api/data/')) { const key = decodeURIComponent(p.slice('/api/data/'.length)); const e = note(key); e.status = await viaHandler(H.data, route, { ...qy, key }); return; }
-    if (p === '/api/bid-items') { const e = note('bid-items'); e.status = await viaHandler(H.bid, route, qy); return; }
+    if (p.startsWith('/api/data/')) { const key = decodeURIComponent(p.slice('/api/data/'.length)); const e = note(key); e.status = await viaHandler(H.data, route, { ...qy, key }, e); return; }
+    if (p === '/api/bid-items') { const e = note('bid-items'); e.status = await viaHandler(H.bid, route, qy, e); return; }
     if (p === '/api/daily-rows') {
       const e = note('daily-rows');
       if (failRowWrites && m !== 'GET') { e.status = 503; return json({ error: 'Unavailable', detail: 'Try again in a moment.' }, 503); }
@@ -890,7 +893,11 @@ const type = async (page, id, field, value) => {
       // bid it works out of its own copy is $0, which the server does not take.
       assert('(control) the tab, sent no price, worked 2026\'s bid out as $0', held === '0', held);
       if (build === 4) {
-        assert('the job\'s save is taken (200)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200), JSON.stringify(jobPuts));
+        // Sent on the version the tab read (build 5): the level 3's price
+        // since then meets it with one Conflict; the tab reads the job, puts
+        // its change on it, and the save lands.
+        assert('the job\'s save is taken (200)', jobPuts.length === 2 && jobPuts[0].status === 409 && jobPuts[0].error === 'Conflict' && jobPuts[1].status === 200,
+          JSON.stringify(jobPuts));
         assert('2026 stored with its $25,000 and the bid worked out from the stored prices ($1,150 × 0.5 = $575)',
           job['contract-years'] && job['contract-years'].rest === '2027' && job['contract-years'].years.length === 1
           && job['contract-years'].years[0].year === '2026' && job['contract-years'].years[0].amount === '25000' && job['contract-years'].years[0].bid === '575',
@@ -920,7 +927,10 @@ const type = async (page, id, field, value) => {
       const linePuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'bid-items');
       const b1 = (((await getKey('fct_project_' + JOB)) || {}).bidItems || [])[0] || {};
       if (build === 4) {
-        assert('the line\'s save is taken (200)', linePuts.length === 1 && linePuts[0].status === 200, JSON.stringify(linePuts));
+        // On the version the tab read (build 5): one Conflict (the level 3's
+        // price since), then the line, put on the job as read, lands.
+        assert('the line\'s save is taken (200)', linePuts.length === 2 && linePuts[0].status === 409 && linePuts[0].error === 'Conflict' && linePuts[1].status === 200,
+          JSON.stringify(linePuts));
         assert('the line stored with its 120 and the level 3\'s price (6)', b1.quantity === 120 && b1.unit_cost === '6', JSON.stringify(b1));
         const tabLines = await tab.page.evaluate(job => getProj(job).bidItems.map(b => ({ id: b.id, unit_cost: b.unit_cost, priced: b.priced, w: b.pctWeight })), JOB);
         assert('the tab was sent no price, and the answer hands it none', tabLines.every(b => b.unit_cost === undefined), JSON.stringify(tabLines));

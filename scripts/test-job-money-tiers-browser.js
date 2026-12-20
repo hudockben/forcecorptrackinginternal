@@ -530,7 +530,11 @@ const pctAt3 = {};
       for (const [minRev, want] of [[rev, false], [rev + 1, true]]) {
         const { ctx, page, errors } = await openPage(pg, 'level2', { width: 1400, height: 900 }, { minRev });
         try {
+          // A page with the job saves' message list (G1b) shows it there, a
+          // line of its own (key page-rev); the others in the save banner.
           const b = await page.evaluate(() => {
+            const line = document.querySelector('#job-notices .job-notice[data-key="page-rev"] .job-notice-msg');
+            if (line) return { shown: true, msg: line.textContent };
             const el = document.getElementById('save-error-banner');
             return { shown: !!el && getComputedStyle(el).display !== 'none', msg: (document.getElementById('save-error-msg') || {}).textContent || '' };
           });

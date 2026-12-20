@@ -143,7 +143,19 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
+// G1b: a save of a stored job record names the version the page read it at
+// (baseVersion, without versions=1, so each answer is as it was). Each save
+// here reads it just before, as a page holds the version of its last read.
+const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
+async function withBase(handler, method, query, body) {
+  if ((method !== 'PUT' && method !== 'PATCH') || !body || typeof body !== 'object' || 'baseVersion' in body) return body;
+  const key = handler === H.bid ? (query || {}).projectKey : (query || {}).key;
+  if (!key || !JV.isVersionedKey(key)) return body;
+  const r = await q(`SELECT ${JV.VERSION_SQL} AS v FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.length ? Object.assign({}, body, { baseVersion: r[0].v }) : body;
+}
 async function call(handler, method, query, body, user, rev = PAGE_REV) {
+  body = await withBase(handler, method, query, body);
   const res = fakeRes();
   const headers = { 'x-fct-page-rev': rev, authorization: 'Bearer ' + user.token };
   try {
@@ -673,12 +685,16 @@ async function testRoundTrip() {
   assert('read again and saved back as read: the record as it was', r.statusCode === 200
     && JSON.stringify((await stored(key)).value) === JSON.stringify(after), show(r));
 
-  // Level 3, on a page of build 3 (its read unredacted): saves as before.
+  // Level 3, on a page of build 3 (its read unredacted): out of date at every
+  // level since build 5 (G1b), told to reload; on the current build it saves.
   const l3 = (await call(H.data, 'GET', { key }, undefined, U.T_L3, '3')).body.value;
   assert('level 3 on a page of build 3: reads the prices', l3.bidItems[0].unit_cost === '50');
   l3.bidItems[0] = Object.assign({}, l3.bidItems[0], { unit_cost: '55' });
   r = await call(H.data, 'PUT', { key }, { value: l3 }, U.T_L3, '3');
-  assert('  and saves a new price: 200, stored', r.statusCode === 200 && (await stored(key)).value.bidItems[0].unit_cost === '55', show(r));
+  assert('  and saves a new price: 409 Reload (build 3 is out of date at level 3 too), nothing stored', r.statusCode === 409 && r.body.error === 'Reload'
+    && JSON.stringify((await stored(key)).value) === JSON.stringify(after), show(r));
+  r = await call(H.data, 'PUT', { key }, { value: l3 }, U.T_L3);
+  assert('  the same from the current build: 200, stored', r.statusCode === 200 && (await stored(key)).value.bidItems[0].unit_cost === '55', show(r));
 }
 
 async function testProjectsTable() {

@@ -389,8 +389,12 @@ async function checkStored(label, prefix) {
       bidItems: [{ id: 'ob1', cost_code: 'Paint', sub_code: 'Lines', unit: 'EA', quantity: '4', change_orders: [] }] });
     await putKey('fct_projects', [OLDJOB()]);
     tab = await openTab(4, 'sales', TURF);
+    // The save banner, or (from build 5, Turf) the job saves' message list,
+    // where a job's refused or kept save is said.
     const banner = pg => pg.evaluate(() => {
       const b = document.getElementById('save-error-banner'), m = document.getElementById('save-error-msg');
+      const lines = [...document.querySelectorAll('#job-notices .job-notice .job-notice-msg')].map(el => el.textContent);
+      if (lines.length) return { shown: true, text: lines.join(' | ') };
       return { shown: Boolean(b && b.style.display !== 'none'), text: m ? m.textContent : '' };
     });
     const oldSaves = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_project_oldjob');
