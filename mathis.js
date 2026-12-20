@@ -3462,7 +3462,9 @@
       nc.appendChild(nb);
       var nn = document.createElement('span');
       nn.className = 'mathis-note';
-      nn.textContent = names.length + (names.length === 1 ? ' file' : ' files') + ' by title or file name';
+      // More named like it than are listed (namesTruncated): said, never hidden.
+      nn.textContent = (d.namesTruncated ? 'The first ' : '') + names.length + (names.length === 1 ? ' file' : ' files') + ' by title or file name'
+        + (d.namesTruncated ? ' \u00b7 more are named like this' : '');
       nc.appendChild(nn);
       el.appendChild(nc);
       var nol = document.createElement('ol');
@@ -3691,7 +3693,7 @@
       li.appendChild(t);
       var w = document.createElement('div');
       w.className = 'mathis-note';
-      w.textContent = p.type === 'division' ? 'Division' : p.type === 'general' ? 'General / Non-Job files'
+      w.textContent = p.type === 'division' ? 'Division' : p.type === 'general' ? 'Files filed under no job'
         : 'Job' + (p.divisionName && !at.division ? ' \u00b7 ' + String(p.divisionName) : '');
       li.appendChild(w);
       ol.appendChild(li);
@@ -3727,11 +3729,15 @@
       ol.appendChild(li);
     });
     if (ol.children.length) el.appendChild(ol);
-    if (tr.places || tr.folders || tr.files) {
+    // A cut list says so, and how to see the rest: a find by name is closest
+    // first; a place's listing goes on with its next ones when asked.
+    var from = !find && Number(d.offset) > 0 ? Number(d.offset) : 0;
+    if (tr.places || tr.folders || tr.files || from) {
       var more = document.createElement('div');
       more.className = 'mathis-note';
       more.textContent = find ? 'Showing the closest matches first. Ask with more of the name to narrow it.'
-        : 'Showing the first ' + Math.max(places.length, folders.length, files.length) + '. Ask about a narrower folder to see the rest.';
+        : [from ? 'These follow the first ' + from + '.' : '',
+          tr.places || tr.folders || tr.files ? 'There are more here than are listed. Ask for the next ones to see them.' : ''].filter(Boolean).join(' ');
       el.appendChild(more);
     }
     var un = listOf(d.unreadable);

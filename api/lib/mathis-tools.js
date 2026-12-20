@@ -502,6 +502,8 @@ function searchDigest(r) {
       return o;
     });
     out.covers = out.covers.concat(['library documents this user may read whose title or file name matches the search, listed apart from the passages']);
+    // More were named like it than are listed: said, never cut silently.
+    if (r.namesTruncated) out.namesTruncated = true;
   }
   return out;
 }
@@ -574,6 +576,9 @@ function libraryForModel(digest, code) {
         facts.found = facts.results.length
           ? 'Passages matched, and the documents in names were found by their title or file name.'
           : 'No passage matched; the documents in names were found by their title or file name alone.';
+        if (d.namesTruncated) {
+          facts.names_more = `More documents are named like this than the ${d.names.length} in names. To list them all, call find_files with the name.`;
+        }
         body += (body ? '\n\n' : '') + 'Found by title or file name:\n' + d.names.map((x, i) =>
           `[${at + i + 1}] "${x.title}"${x.filename && x.filename !== x.title ? ` (file ${x.filename})` : ''} — ${x.path ? x.path.join(' › ') : 'in a folder'}${x.uploadedBy ? ` — uploaded by ${x.uploadedBy}` : ''}`).join('\n');
       }
@@ -682,7 +687,6 @@ function browseForModel(digest, code) {
   if (d.at) head.push(`Where: ${Array.isArray(d.at.path) && d.at.path.length ? d.at.path.join(' › ') : 'a place whose path could not be read'}`);
   if (d.mode === 'find') head.push(`Names like: "${d.query}"`);
   if (d.resolve) head.push(`The job asked for: "${d.asked}"`);
-  if (Array.isArray(d.unreadable) && d.unreadable.length) head.push(`Job lists that could not be read just now: ${d.unreadable.join(', ')}`);
   const counts = {
     places: (d.places || []).length, folders: (d.folders || []).length, files: (d.files || []).length,
   };
@@ -700,6 +704,27 @@ function browseForModel(digest, code) {
     if (d.at.job && idOk(d.at.job.id)) facts.at.job_id = String(d.at.job.id);
     if (d.at.general) facts.at.general = true;
     if (d.at.folder && idOk(d.at.folder.id)) facts.at.folder_id = String(d.at.folder.id);
+  }
+  // A division whose job list could not be read (its name is the server's
+  // own, never a person's): a failed read, said as one among the facts —
+  // never "no such job", never "not on the job list".
+  if (Array.isArray(d.unreadable) && d.unreadable.length) {
+    facts.unreadable = d.unreadable.slice();
+    facts.unreadable_note = `The job list of ${d.unreadable.join(' and ')} could not be read just now, so its jobs are not named here `
+      + '(each is "a job whose name could not be read just now") and a job there cannot be found by its name. Say so when it bears on the answer; never call a job missing because of it.';
+  }
+  // Where a cut listing started, and the call that lists its next ones
+  // (ids, numbers and fixed words only, made by the server).
+  if (d.offset > 0) facts.offset = d.offset;
+  const cut = d.truncated && (d.truncated.places || d.truncated.folders || d.truncated.files);
+  if (cut && d.mode === 'find') {
+    facts.more = 'More are named like this than were listed; the closest names are first. Narrow it only if the user asks: more of the name, or where, division or job.';
+  } else if (cut && d.next && typeof d.next === 'object') {
+    facts.more = 'This place holds more than were listed. When the user asks for the rest, list the next ones with more_with.';
+    const n = d.next;
+    if ((n.job_id == null || idOk(n.job_id)) && (n.folder_id == null || idOk(n.folder_id))) {
+      facts.more_with = `${browse.BROWSE_TOOL} ${JSON.stringify(n)}`;
+    }
   }
   if (d.resolve === 'ambiguous') facts.found = 'Several jobs this user may open match the job asked for. Ask the user which one they mean, naming these; nothing was listed.';
   else if (d.resolve === 'none') facts.found = counts.places

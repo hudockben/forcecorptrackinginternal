@@ -1363,14 +1363,17 @@ async function folderListing(c, authz, which) {
  * The documents directly in one folder (null: in no folder, the top), that
  * this scope may read, newest first: at most `max` rows that passed the read
  * rule (readableFilter, recheck, confirmNow), and whether more were left out
- * (one more row is asked for). The listing's own statement: the drawer's
- * folder listing (folderListing) and Mathis's (browseLibrary) both read here.
+ * (one more row is asked for). `offset` skips that many readable rows first
+ * (Mathis asking for the next ones of a long folder). The listing's own
+ * statement: the drawer's folder listing (folderListing) and Mathis's
+ * (browseLibrary) both read here.
  */
-async function docRowsIn(sql, s, folderId, max) {
+async function docRowsIn(sql, s, folderId, max, offset = 0) {
+  const skip = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
     ORDER BY d.created_at DESC, d.id DESC
-    LIMIT ${max + 1}`)) || [];
+    LIMIT ${max + 1}${skip ? F` OFFSET ${skip}` : F``}`)) || [];
   return { rows: confirmNow(s, recheck(s, rows.slice(0, max))), truncated: rows.length > max };
 }
 
@@ -3230,9 +3233,10 @@ const PLAN_SEARCH_PER_SHEET = 2;
  * With { names: true } (a widget that lists them, see api/lib/mathis-tools.js)
  * the answer also has `names`: up to NAMES_IN_SEARCH documents found by their
  * title or file name alone and not among the passages (namesFor) — a scan or
- * a picture with no text is found that way. The passages are found, ranked
- * and capped exactly as without it; `names` is always another list beside
- * them, never mixed in.
+ * a picture with no text is found that way — and `namesTruncated` when more
+ * are named like it than that. The passages are found, ranked and capped
+ * exactly as without it; `names` is always another list beside them, never
+ * mixed in.
  */
 async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   const q = cleanQuery(query);
@@ -3246,7 +3250,11 @@ async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   const s = await withFolders(sql, s0);
   const passages = await searchPassages(sql, s, q, n);
   if (!names) return { ...out, ...passages };
-  return { ...out, ...passages, names: await namesFor(sql, s, q, passages.results.map(r => r.documentId)) };
+  const named = await namesFor(sql, s, q, passages.results.map(r => r.documentId));
+  const res = { ...out, ...passages, names: named.documents };
+  // More are named like it than NAMES_IN_SEARCH: said, never left out silently.
+  if (named.truncated) res.namesTruncated = true;
+  return res;
 }
 
 /** searchLibrary's passages: { matchedBy, results }, by the rules above. */
@@ -3371,14 +3379,16 @@ async function folderRowsNamed(sql, s, pats, order, max) {
  * other) holds every pattern of `pats`, in `order` (an ORDER BY fragment
  * over the documents, d): at most max + 1 read, through readableFilter,
  * recheck and confirmNow. Any status the listing shows. The drawer's search
- * box, Mathis's find_files and search_library's names all read here.
+ * box, Mathis's find_files and search_library's names all read here; `match`
+ * (a fragment over d) stands in for `pats` where the name match is more
+ * than every word (search_library's names, nameQuery).
  */
-async function docRowsNamed(sql, s, pats, order, max, { notIds } = {}) {
-  if (!pats.length) return [];
+async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
+  if (!match && !pats.length) return [];
   const skip = Array.isArray(notIds) ? notIds.map(Number).filter(Number.isSafeInteger) : [];
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE ${readableFilter(s)}
-      AND (d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])
+      AND ${match || F`(d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])`}
       ${skip.length ? F`AND NOT (d.id = ANY(${skip}::bigint[]))` : F``}
     ORDER BY ${order}
     LIMIT ${max + 1}`)) || [];
@@ -3588,6 +3598,12 @@ const clampRows = (v, dflt, max) => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(max, n) : dflt;
 };
+const OFFSET_MAX = 100000;      // how far into one place a listing may start
+/** Rows to skip before a listing starts: a whole number from 0, at most OFFSET_MAX; anything else is 0. */
+const offsetOf = v => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(OFFSET_MAX, n) : 0;
+};
 
 /**
  * One word's stem for a name match: lower case, a plural or a verb ending
@@ -3627,13 +3643,10 @@ const NAME_SKIP = new Set('a an as at be by in is it of on or to'.split(' '));
 /**
  * A name query's stems: split on anything not a letter or a digit, lower
  * case, the common words left out (STOP_WORDS, NAME_SKIP), a single letter
- * left out unless it is all there is, each stem once, at most FIND_WORDS. With
- * { websearch: true } (search_library's query), a "-word" exclusion and the
- * word "or" are left out first: they say what NOT to match.
+ * left out unless it is all there is, each stem once, at most FIND_WORDS.
  */
-function nameStems(q, { websearch = false } = {}) {
-  let text = String(q == null ? '' : q).normalize('NFC').slice(0, QUERY_MAX);
-  if (websearch) text = text.replace(/(^|\s)-\S+/g, ' ').replace(/(^|\s)or(?=\s|$)/gi, ' ');
+function nameStems(q) {
+  const text = String(q == null ? '' : q).normalize('NFC').slice(0, QUERY_MAX);
   const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const keep = words.filter(w => !STOP_WORDS.has(w) && !NAME_SKIP.has(w));
   const pool = keep.filter(w => w.length > 1 || /\p{N}/u.test(w));
@@ -3644,6 +3657,62 @@ function nameStems(q, { websearch = false } = {}) {
     if (!st || out.includes(st)) continue;
     out.push(st);
     if (out.length >= FIND_WORDS) break;
+  }
+  return out;
+}
+
+const NAME_GROUPS = 4;           // "or"s a search's name match follows
+const reEscape = w => String(w).replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
+
+/**
+ * search_library's query as a name match, by the search's own syntax
+ * (websearch: "exact phrase", -word, or), so the documents it lists by name
+ * are the ones the words asked for: → [{ pos, neg, stems }], one group for
+ * each side of an "or". `pos` are the patterns (PostgreSQL regular
+ * expressions, matched with any case) a title or file name must all hold,
+ * `neg` those it must hold none of, `stems` the group's words (nameStems).
+ * A word is matched by its stem anywhere in the name, as find_files matches
+ * it; a phrase as its words in that order with only spaces or punctuation
+ * between them, each with any ending; a -word or a -"phrase" the same way,
+ * to leave out. A group with nothing it must hold is dropped: an exclusion
+ * alone lists nothing. Every pattern is made here from letters and digits.
+ */
+function nameQuery(q) {
+  const text = String(q == null ? '' : q).normalize('NFC').slice(0, QUERY_MAX);
+  const wordsOf = t => String(t).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const phrase = ws => '\\m' + ws.map((w, i) => reEscape(stemOf(w)) + (i < ws.length - 1 ? '[[:alnum:]]*' : '')).join('[^[:alnum:]]+');
+  const one = ws => (ws.length === 1 ? reEscape(stemOf(ws[0])) : phrase(ws));
+  const groups = [];
+  let cur = { words: [], phrases: [], neg: [] };
+  const close = () => { groups.push(cur); cur = { words: [], phrases: [], neg: [] }; };
+  const re = /(-?)"([^"]*)"?|([^\s"]+)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m[2] !== undefined) {
+      const ws = wordsOf(m[2]);
+      if (!ws.length) continue;
+      if (m[1]) cur.neg.push(one(ws));
+      else if (ws.length === 1) cur.words.push(ws[0]);
+      else cur.phrases.push(phrase(ws));
+      continue;
+    }
+    const t = m[3];
+    if (/^or$/i.test(t)) { close(); continue; }
+    if (t.length > 1 && t[0] === '-') {
+      const ws = wordsOf(t.slice(1));
+      if (ws.length) cur.neg.push(one(ws));
+      continue;
+    }
+    cur.words.push(t);
+  }
+  close();
+  const out = [];
+  for (const g of groups) {
+    const stems = nameStems(g.words.join(' '));
+    const pos = [...new Set(stems.map(reEscape).concat(g.phrases))].slice(0, FIND_WORDS);
+    if (!pos.length) continue;
+    out.push({ pos, neg: [...new Set(g.neg)].slice(0, FIND_WORDS), stems });
+    if (out.length >= NAME_GROUPS) break;
   }
   return out;
 }
@@ -3686,13 +3755,16 @@ function namedFolder(r, s, pathOf) {
  * { id, name, path }, folders, documents, truncated: { folders, documents } }:
  * the folders directly in it, by name, and the documents directly in it,
  * newest first, each group at most `limit` (BROWSE_DEFAULT, at most
- * BROWSE_MAX). A folder it may not read, an id that is no folder, or one of
- * another company throws LibraryError 404 NO_FOLDER — the same error.
+ * BROWSE_MAX), after the first `offset` of each (the next ones of a place
+ * too long for one listing). A folder it may not read, an id that is no
+ * folder, or one of another company throws LibraryError 404 NO_FOLDER — the
+ * same error.
  */
-async function browseLibrary(c, authz, { folder = null, limit } = {}) {
+async function browseLibrary(c, authz, { folder = null, limit, offset } = {}) {
   const sql = sqlOf(c);
   const s = await withFolders(sql, requireScope(authz));
   const max = clampRows(limit, BROWSE_DEFAULT, BROWSE_MAX);
+  const skip = offsetOf(offset);
   const raw = folder == null ? '' : String(folder).trim();
   let folderId = null;
   let here = null;
@@ -3711,8 +3783,8 @@ async function browseLibrary(c, authz, { folder = null, limit } = {}) {
     WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
       AND ${folderId == null ? F`f.parent_id IS NULL` : F`f.parent_id = ${folderId}`}
     ORDER BY lower(f.name), f.id
-    LIMIT ${max + 1}`)) || []).filter(r => folderRowNow(s, r)) : [];
-  const docs = await docRowsIn(sql, s, folderId, max);
+    LIMIT ${max + 1}${skip ? F` OFFSET ${skip}` : F``}`)) || []).filter(r => folderRowNow(s, r)) : [];
+  const docs = await docRowsIn(sql, s, folderId, max, skip);
   const places = new Set(folderId == null ? [] : [folderId]);
   const pathOf = await placePaths(sql, s, places);
   return {
@@ -3761,21 +3833,29 @@ async function findLibraryByName(c, authz, query, { what = 'both', limit } = {})
  * search cannot find — a scan or a picture with no text, a file whose name
  * says what it is and whose text does not — any status, not among the
  * passages already found (`skipIds`), the whole name typed first, then
- * newest. The query's exclusions (-word) and "or" say nothing of a name and
- * are left out (nameStems websearch). The passages themselves are never
- * touched by this.
+ * newest. The name follows the query's own syntax (nameQuery): an "exact
+ * phrase" is matched as one, a -word leaves out the names that hold it, and
+ * "or" is either side. → { documents, truncated }: truncated when more are
+ * named like it than are listed. The passages themselves are never touched
+ * by this.
  */
 async function namesFor(sql, s, q, skipIds) {
-  const stems = nameStems(q, { websearch: true });
-  if (!stems.length) return [];
-  const pats = stems.map(w => '%' + likeEscape(w) + '%');
-  const rows = (await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, NAMES_IN_SEARCH,
-    { notIds: skipIds })).slice(0, NAMES_IN_SEARCH);
-  if (!rows.length) return [];
+  const groups = nameQuery(q);
+  if (!groups.length) return { documents: [], truncated: false };
+  const hay = F`(d.title || ' ' || d.filename)`;
+  let match = null;
+  for (const g of groups) {
+    const one = F`(${hay} ~* ALL(${g.pos}::text[])${g.neg.length ? F` AND NOT (${hay} ~* ANY(${g.neg}::text[]))` : F``})`;
+    match = match ? F`${match} OR ${one}` : one;
+  }
+  const got = await docRowsNamed(sql, s, [], F`${nameRank('d', q, groups[0].stems)}, d.created_at DESC, d.id DESC`, NAMES_IN_SEARCH,
+    { notIds: skipIds, match: F`(${match})` });
+  const rows = got.slice(0, NAMES_IN_SEARCH);
+  if (!rows.length) return { documents: [], truncated: false };
   const places = new Set();
   rows.forEach(r => { const f = placeOfDoc(s, r); if (f != null) places.add(f); });
   const pathOf = await placePaths(sql, s, places);
-  return rows.map(r => namedDoc(r, s, pathOf));
+  return { documents: rows.map(r => namedDoc(r, s, pathOf)), truncated: got.length > NAMES_IN_SEARCH };
 }
 
 /**
@@ -3884,6 +3964,6 @@ module.exports = {
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
-    findWords, stemOf, nameStems,
+    findWords, stemOf, nameStems, nameQuery,
   },
 };

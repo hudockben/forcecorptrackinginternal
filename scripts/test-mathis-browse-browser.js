@@ -275,6 +275,20 @@ async function setUp() {
   V.quotes = await vFolder('nf1', 'Quotes', null, { kind: 'fixed', sort: 2 });
   V.pdf    = await vDoc('nf1', 'Turf spec section 32 18 23.pdf', V.sheets, { size: 2411520, by: 'sam.t' });
   V.txt    = await vDoc('nf1', 'Turf spec notes.txt', V.specs, { ct: 'text/plain', bytes: Buffer.from('Turf spec notes: groom weekly.\n'), by: 'lee.k' });
+
+  // For the review's fixes: a photo folder longer than one listing, a file
+  // named exactly "Spec", the General / Non-Job files, and seven drawings
+  // with no text, all named alike.
+  V.photos = await vFolder('nf1', 'Daily photos', null, { sort: 3 });
+  V.imgs = [];
+  for (let i = 1; i <= 5; i++) V.imgs.push(await vDoc('nf1', `IMG_000${i}.jpg`, V.photos, { ct: 'image/jpeg', size: 812000, by: 'lee.k' }));
+  V.exact  = await vDoc('nf1', 'Spec.pdf', V.quotes, { by: 'lee.k' });
+  V.office = await vFolder(null, 'Office', null, { kind: 'fixed' });
+  LIB.grading = await libFolder('sam.t', 'Grading plans');
+  for (let i = 0; i < 7; i++) {
+    await libDoc('lee.k', { filename: `gradeplan-${i}.pdf`, title: `Gradeplan sheet ${i}`, ct: 'application/pdf', kind: 'pdf',
+      bytes: PDF('gradeplan', 90000), status: 'no_text', pages: 1, folder: LIB.grading });
+  }
 }
 
 // ── The server: the repository's pages, and the handlers in-process ────────
@@ -488,6 +502,11 @@ async function section(name, fn) {
 // The stand-in's choices: the words asked pick the tool.
 function plan(words, offered) {
   const w = words.toLowerCase();
+  if (/next daily photos/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', folder_id: V.photos, limit: 3, offset: 3 } };
+  if (/daily photos/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', folder_id: V.photos, limit: 3 } };
+  if (/turf places/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', division: 'turf' } };
+  if (/gradeplan/.test(w)) return { tool: 'search_library', input: { query: 'gradeplan' } };
+  if (/the spec file/.test(w)) return { tool: 'find_files', input: { name: 'spec', what: 'files', limit: 3 } };
   if (/what.?s in the library/.test(w)) return { tool: 'browse_files', input: { where: 'library' } };
   if (/in the specs folder/.test(w) && /northfield/.test(w)) return { tool: 'browse_files', input: { where: 'job_documents', folder_id: V.specs } };
   if (/in the specs folder/.test(w)) return { tool: 'browse_files', input: { where: 'library', folder_id: String(LIB.specs) } };
@@ -557,7 +576,9 @@ async function consoleBrowse() {
   ok('  the folders named so too', h && h.rows.some(r => r.t === 'Turf specs' && r.note === 'Folder \u00b7 in Library \u203a Specs')
     && h.rows.some(r => r.t === 'Turf spec sheets' && r.note === 'Folder \u00b7 in Turf Management \u203a Northfield Park \u203a Specs'), h && h.rows);
   ok('  a job file opens the Documents tab\'s way: Preview and Open', job && flat(job.buttons) === flat(['Preview', 'Open']), job);
-  ok('  and was uploaded by sam.t', job && /uploaded by sam\.t/.test(job.note), job);
+  // sam.t uploaded it: "you", as on the library's files in the same list.
+  ok('  and was uploaded by "you", as the library\'s own files in the same list say', job && /uploaded by you/.test(job.note) && !/sam\.t/.test(job.note)
+    && lib && /uploaded by you/.test(lib.note), [job, lib]);
   ok('  nothing purple in it', (await purples(page, '#mathis-log .mathis-browse')).length === 0, await purples(page, '#mathis-log .mathis-browse'));
   await shot(page, 'console-find-by-name', page.locator('#mathis-log .mathis-browse').last());
   const o0 = st.calls.length;
@@ -590,6 +611,45 @@ async function consoleBrowse() {
     && lf.rows.some(r => r.t === 'Permit scan' && /no text read from it/.test(r.note) && r.buttons.includes('Download'))
     && !/Nothing in the library that you can open matched/.test(lf.text), lf);
   await noErrors(page, 'console');
+  await ctx.close();
+}
+
+// The review's fixes, as the user sees them.
+async function reviewFixes() {
+  const { ctx, page } = await openConsole('sam.t');
+  model = plan;
+  // A folder longer than one listing: cut, said so, and the next ones listed when asked.
+  await ask(page, "What's in the daily photos folder on Northfield?");
+  const a = await figure(page);
+  ok('a folder cut at 3 of its 5 files: three listed, and "There are more here than are listed. Ask for the next ones to see them."',
+    a && a.rows.length === 3 && flat(a.notes) === flat(['There are more here than are listed. Ask for the next ones to see them.'])
+      && !/narrower folder/.test(a.text), a);
+  await shot(page, 'console-folder-cut', page.locator('#mathis-log .mathis-browse').last());
+  await ask(page, 'Show the next daily photos');
+  const b = await figure(page);
+  ok('  the next ones: the last two, "These follow the first 3."', b && b.rows.length === 2 && flat(b.notes) === flat(['These follow the first 3.'])
+    && flat(a.rows.concat(b.rows).map(r => r.t).sort()) === flat(['IMG_0001.jpg', 'IMG_0002.jpg', 'IMG_0003.jpg', 'IMG_0004.jpg', 'IMG_0005.jpg']), b);
+  // The General / Non-Job files, named as the Documents tab names them.
+  await ask(page, 'Turf places');
+  const c = await figure(page);
+  const gen = c && c.rows[0];
+  ok('the division\'s places: "General / Non-Job" first, as the Documents tab says', gen && gen.t === 'General / Non-Job' && gen.note === 'Files filed under no job'
+    && !/General \(no job\)/.test(c.text) && c.rows.some(r => r.t === 'Northfield Park'), c);
+  await shot(page, 'console-division-places', page.locator('#mathis-log .mathis-browse').last());
+  // A find by name: the closest name first, whichever tree it is in.
+  await ask(page, 'Find the spec file');
+  const d = await figure(page);
+  ok('"spec", three files: the job file named exactly "Spec" first, then the closest in both trees, "closest matches first"',
+    d && d.rows.length === 3 && d.rows[0].t === 'Spec.pdf' && flat(d.notes) === flat(['Showing the closest matches first. Ask with more of the name to narrow it.']), d);
+  await shot(page, 'console-find-closest-first', page.locator('#mathis-log .mathis-browse').last());
+  // A library search whose names list was cut says so.
+  await ask(page, 'Find the gradeplan');
+  const e = await figure(page, '.mathis-src');
+  ok('a library search with seven files named alike: "The first 5 files by title or file name \u00b7 more are named like this"',
+    e && /The first 5 files by title or file name \u00b7 more are named like this/.test(e.text) && e.rows.filter(r => /^Gradeplan sheet/.test(r.t)).length === 5, e);
+  ok('  nothing purple in any of it', (await purples(page, '#mathis-log .mathis-src')).length === 0, await purples(page, '#mathis-log .mathis-src'));
+  await shot(page, 'console-names-more', page.locator('#mathis-log .mathis-src').last());
+  await noErrors(page, 'console (review fixes)');
   await ctx.close();
 }
 
@@ -669,6 +729,7 @@ const flat = o => JSON.stringify(o);
     browser = await chromium.launch({ executablePath: CHROME, args: process.env.CHROME_SINGLE_PROCESS === '1' ? ['--single-process'] : [] });
     await section('The console: a folder, a find by name, files that open', consoleBrowse);
     await section('Who sees what', whoSeesWhat);
+    await section('The review\'s fixes', reviewFixes);
     await section('The floating panel', floatingPanel);
     await section('An older widget', olderWidget);
   } catch (err) {
