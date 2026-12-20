@@ -1,0 +1,197 @@
+# Backup of unfinished work — 2026-12-20 (refreshed about 13:55 UTC)
+
+This branch is a BACKUP. Do not merge it and do not open a pull request from it.
+The real pull request is hudockben/forcecorptrackinginternal#654, branch
+`claude/eager-wright-heoo1x`. At backup time its tip was `b6773748`
+("Paving logins are not sent the intercompany billing list").
+
+The owner asked for this backup because their credits might run out before the
+work finishes. A later session can pick it up from here. Delete this branch once
+everything in it has landed on the PR branch.
+
+## What the commits on this branch are
+
+The branch tip is a merge commit with three parents. The tip's own files are
+parent 1's files plus this `wip-backup/` folder.
+
+1. **PR 4 line** (parent 1), work in progress, not verified:
+   - `2de0e917` money part 2 (pushed)
+   - `af816b86` F5, an OLD copy of the pushed `5387c7c6` ("Sales is not sent a
+     job's contract or invoices")
+   - `f20e4733` intercompany billing, an OLD copy of the pushed `b6773748`.
+     The pushed version also went back to `hasAnyDivisionAccess` (fix IC1) and
+     changed loadProjects on the three job pages (F5-B5).
+   - `58429e68` G1a: "Job saves can carry a version, checked in one statement
+     (opt-in)". G1a was verified. Its PR section is in
+     `pr4-g1a-result.json` (build.pr_section and build.pr_test_line).
+   - `4d110b56` G1b server half (WIP)
+   - `ec9e0bde` G1b Turf page (WIP)
+   - a final "WIP snapshot" commit with whatever was uncommitted in the PR 4
+     worktree at backup time. At that point a stage was porting the Turf
+     page's half to Paving, Kiewit Pinetree and Kiewit Mansio and squashing.
+2. **Sales setting** (parent 2): a WIP snapshot on `b6773748`. It holds the
+   owner's "Count it as no access" decision (below). Its build stage was still
+   running, and it has not been verified or swept.
+3. **G1a original** (parent 3): `a57b9570`, G1a as first built on `2de0e917`,
+   before the rebase. Superseded by `58429e68`; kept only for reference.
+
+`sales-no-access.patch` and `pr4-wip.patch` are the same WIP as plain diffs.
+
+## Refresh at about 13:55 UTC (latest — read this first)
+
+- **Pushed since**: `e19ea764` "A sales setting outside Turf and Paving counts as no access" is on the PR branch,
+  with its PR section, a read-only check under Before merging, and its Tests line.
+- **Mathis browsing**: verified, fixed and swept as `3f820610` on `b6773748` (360 of 363 suites pass, the 3 known
+  failures). Not pushed: the owner then chose (2026-12-20) "Open in the list" (tapping a folder in Mathis's list opens it
+  in place, no model call, same server access rules) and "Only if nothing found" (the files-named-like list under a
+  library text search shows only when no passage matched). Workflow wf_a13632d5-650 adds both, rebases onto
+  `e19ea764`, verifies, fixes and sweeps. Then: push, PR section, screenshots.
+- **PR 4**: G1b fixed after two real-browser reviews as `42d95fe0` on G1a `58429e68` (still on the OLD F5/IC copies);
+  132 job-writing suites pass. The owner chose "Refuse those too": tabs from before the update also get the one-time
+  reload for cost-row, SOE-unit and Procore-import saves (they used to save Complete cost rows while the job save
+  was refused). Workflow wf_bf886361-719 builds that, rebases G1a+G1b onto `e19ea764` (conflicts expected in
+  loadProjects and api/data/[key].js), verifies, fixes and sweeps. Then: push both commits together, PR sections
+  for G1a and G1b, a Before-merging line (one-time reload at every level).
+- Parents of this tip: PR 4 `42d95fe0`, Mathis browsing `3f820610`, the pushed tip `e19ea764`, the previous backup.
+
+## Refresh at about 08:35 UTC
+
+- **Sales setting**: final commit `e19ea764`. The fix stage also routed the safety
+  roster and the vacation tab through accessFromRow (SC-1, SC-2). The full sweep was
+  running (218 of 362 suites done, only known failures so far). Next: finish the
+  sweep, push onto b6773748, PR section, tell the owner.
+- **Mathis browsing**: built as `cbac4c33`. It adds two tools, browse_files and
+  find_files, behind a 'browse' render claim, plus title matches in
+  search_library. New suites: test-mathis-browse-sql (173/0) and
+  test-mathis-browse-browser (38/0). The verifiers found majors (F1 an unreadable
+  job list reads as "no such job"; F2/F3 the found-by-name list under search;
+  folders over 100 items unreachable), which the fix stage was working on. The
+  snapshot holds that work in progress. Notes for later: folder rows in the chat
+  listing cannot be clicked open; the console now uses all 8 render claims.
+- **PR 4**: G1b now `fe394079` (amended). Verification in real browsers is under
+  way.
+
+## Refresh at about 07:05 UTC
+
+The tip is now a merge of four parents. The tip's own files are parent 1's
+files plus this folder.
+
+1. **PR 4**: G1b squashed as `bb8d0681` "Every job save carries its version,
+   and pages re-apply a person's change on a clash" (Turf, Paving, Kiewit
+   Pinetree, Kiewit Mansio pages plus the server). It sits on `58429e68` (G1a),
+   which sits on the OLD F5/IC copies. It is not yet verified: the next steps
+   were to verify it twice in real browsers, fix, run the suites, rebase onto
+   the PR tip and run a full sweep.
+2. **Sales setting**: built as `5cb487f9` "A sales setting outside Turf and
+   Paving counts as no access" on `b6773748`. Its new suite
+   test-sales-outside-divisions-sql passes 264/0 and failed 173 checks on the
+   old code. The snapshot also holds the fix stage's uncommitted work. The
+   verifiers found only minor points:
+   - SC-1: the safety roster still counts such a login;
+   - SC-2: the vacation tab still lists one;
+   - P1: an account whose only grant was such a value can stick on an empty
+     Trucking page;
+   - P2: opening Trucking or Intercompany by URL shows an empty division
+     rather than "no access";
+   - SC-3/P4: Manage Users is the same before and after.
+   Still to do: fix, full sweep, push, PR section, tell the owner with a
+   read-only query.
+3. **Mathis browsing** (new request): "get mathis to browse the folder & file
+   tree, doesnt make sense it can read text but not find the folder or file".
+   This is a WIP snapshot on `b6773748`, with the build stage running. The
+   goal: Mathis lists and finds folders and files by name in the library and
+   in the job Documents tabs (nested folders, General / Non-Job), at exactly
+   each login's page access; search_library also matches titles; the chat
+   shows the listing under the reply; names reach the model only inside
+   OUTSIDE MATERIAL. The design is in mathis-browse-stage-results.json.
+4. The previous backup tip, `2d2064f9`.
+
+## What is left, in the owner's order ("Keep this order")
+
+1. **Sales setting = no access** (task 41). Owner, 2026-12-20: "Count it as
+   no access".
+   - A 'sales' value in a division where sales does not exist counts as no
+     access there. The value can only be set by editing the users row by hand;
+     the screens offer it only in Turf and Paving.
+   - The rule lives in ONE place: api/lib/auth.js accessFromRow, keyed on
+     SALES_DIVISIONS, platform admins skipped.
+   - Scope chosen: all 16 divisions outside Turf/Paving.
+   - The map stage's findings are in `sales-no-access-stage-results.json`.
+     Outside the one-place rule: the safety roster reads raw division_roles;
+     Manage Users still shows the stray badge; three existing suites assert the
+     old behaviour and need updating.
+   - Remaining: finish the build, write the new
+     scripts/test-sales-outside-divisions-sql.js (it must fail on the old
+     code), verify on the server and in a real browser, fix, run the full
+     sweep, push, add the PR section.
+   - Before the owner merges: give them a read-only query to check whether any
+     live account carries such a value.
+2. **PR 4 G1b** (task 34). Owner, 2026-12-19: "Protect all job edits".
+   - Every job save carries a version.
+   - Tabs opened before the deploy get a one-time "out of date, reload" at
+     every level, through MIN_PAGE_REV (floors 5, MIN_READ_REV 3).
+   - On a clash, current pages re-read and re-apply the person's change, so
+     both changes land and the later one wins on the same box.
+   - The spec is `actions4-spec.md` (FINAL; section 11 overrides).
+   - Remaining: port the Turf page's half to Paving, Kiewit Pinetree and
+     Kiewit Mansio (Mansio is generated: `node scripts/build-kiewit-mansio.js`,
+     and `--check` must pass), then squash.
+   - Then verify twice in real browsers (old tabs; clashes), fix, and run the
+     suites.
+   - Then rebase onto the PR tip (expect a loadProjects conflict from F5-B5),
+     re-run the interplay checks, run the full sweep, and push G1a and G1b
+     together. The server rule must never ship ahead of its page half.
+   - Also: the generic 503 banner still ends " Your edits are kept locally.";
+     G1b should fix that wording.
+3. **PR 5** (task 39). Shared lists: pick lists, suppliers, CRM, schedule
+   templates. Spec: `actions5-spec.md` (rev 3). Owner decisions D1 and D4 are
+   recorded in it (2026-12-19, "Use both recommendations").
+4. **PRs 6–8**. Daily rows, job trucking and infill; field operations and the
+   payroll and quarry-sales blobs; composites and files. See
+   `actions-PLAN.md` section 3.
+5. **Conversation sharing**: `actions-PLAN-share.md`.
+6. **Plan review steps 3–4**: `plan-review-PLAN.md`.
+7. Saving and tagging Mathis-made files.
+8. Briefing, page-aware help and cross-checks, plus "Mathis sees your screen"
+   (task 38): always on, with a chip and ×, in the floating panel only.
+9. Small fixes:
+   - phone back-to-job-card tab for levels 1/2;
+   - CO button overflow;
+   - DELETE /api/projects removes daily_tracking by project_id across
+     divisions with only an "L3 in any division" check;
+   - at 1366×768 the open panel covers the right of the tab row;
+   - the iPhone SE bar with Changes is crowded;
+   - a road under "50 POs awaiting" at 375×812 and 393×851;
+   - preview.js delete-card wording;
+   - retire /api/suppliers and /api/cost-rows;
+   - paving.html purple stage colours.
+
+## Rules that still hold
+
+- Each push to the PR branch must be safe on its own; the owner merges quickly.
+- No fix may rely on people reloading a page.
+- Schema changes must be additive and idempotent. Preview deploys run
+  scripts/run-schema.js against the LIVE database.
+- Never commit .md or .txt files to the PR branch. This backup branch is the
+  only exception.
+- Regression tests must fail on the old code.
+- No Anthropic API calls without the owner's OK.
+- Previews say "PREVIEW — STAND-IN DATA, NOT DATAWATCH", with invented names.
+- No dollar amounts for plan reading anywhere in the AI console.
+- The plan sample set may be read locally only. It is never copied or sent
+  anywhere, and nobody's name, email, phone or licence number from it is ever
+  written down.
+
+## Test environment used
+
+- Local Postgres. One fresh database per suite, made with the session's
+  mkdb.sh: schema auth-schema.sql then neon-schema.sql, as a user
+  `fct_test_user`.
+- Run each suite with:
+  `PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> JWT_SECRET=test-secret`,
+  plus a Chromium path for the browser suites, and with ANTHROPIC_API_KEY and
+  DATABASE_URL unset.
+- Known failures on the base:
+  - test-equipment-install-sql 60/1 (date)
+  - test-home-scroll-keep-browser 66/4
+  - test-sched-board-rows 85/1 (weekends)
