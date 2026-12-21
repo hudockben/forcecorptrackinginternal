@@ -1,0 +1,143 @@
+export const meta = {
+  name: 'mathis-paste-drop',
+  description: 'Mathis chat box: paste a screenshot (Ctrl+V / Cmd+V) and drag and drop files to attach them, verified in real browsers and by a test audit, fixed, then a full sweep and the PR section',
+  phases: [
+    { title: 'Build', detail: 'paste and drop on the Mathis chat box, tests that fail on old code, labelled previews' },
+    { title: 'Verify', detail: 'two independent checks: real browsers, and the tests/code audit' },
+    { title: 'Fix', detail: 'fix confirmed findings, amend the one commit' },
+    { title: 'Sweep', detail: 'every suite one at a time; PR section and Tests line' },
+  ],
+}
+
+const S = '/tmp/claude-0/s/890422858378/scratchpad'
+const W = S + '/paste/wt'
+const SHOTS = S + '/paste/shots'
+
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W}, detached at b185ee4d, the PUSHED tip of the PR branch claude/eager-wright-heoo1x (open as PR 657). Another workflow is building a different change (CRM saves) in ${S}/next/wt at the same time: never touch that worktree or its p5g3_ databases.
+- node_modules is a symlink; never delete or commit it. Do the build and fixes ONLY in ${W}. Never push. Never touch other worktrees except one you create yourself under ${S}/paste/ with git worktree add --detach (symlink node_modules into it; remove it when done).
+- If postgres is down: service postgresql start.
+- Make a test database: bash ${S}/plans2/integ/mkdb.sh <db> <worktree>   (name MUST contain "test" and start with "ppd_")
+- Run one suite: cd <worktree> && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""
+- Full sweep runner (one suite at a time, fresh DB each, resets the worktree if a suite dirties it): bash ${S}/r15/integ7/run.sh ${W} <list-file> <summary-file> <logdir> <tag>   (list = basenames of scripts/test-*.js; DBs are r15h_<tag>_<n>_test; it takes 70-110 minutes)
+- The machine has 4 cores and the other workflow runs browser suites too: rerun any browser timing failure alone before believing it. NEVER call the Anthropic API (the Mathis suites use a scripted fake model). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends only); test-auto-report-browser's Payroll section depends on the time of day. Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const RULES = `Rules that hold: each push must be safe on its own (the owner merges quickly); no fix may depend on a reload; no server rule ahead of its page change; schema additive and idempotent only; no new npm packages and never upgrade @anthropic-ai/sdk; kiewit-mansio.html is generated from kiewit-pinetree.html (node scripts/build-kiewit-mansio.js; --check must pass; never edit it by hand); the PO blocks of tracker/paving/kiewit-pinetree (from '/* ── Daily Tracking → Purchase Orders' to 'function _subCodeOpts(po) {') stay word-for-word identical to b185ee4d; FCT_PAGE_REV stays '6' and api/lib/page-rev.js is unchanged (this change needs no build bump); never commit .md/.txt or node_modules; no model names in commits except the trailer. Interface colours: the app's green (#22c55e family; #15803d/#16a34a on white) and slate, never purple. New tests must fail on the code before the change (prove it by running them with the old files put back, then restore). Commit: author and committer Claude <noreply@anthropic.com>; message in plain words (what changes for people first, then the details), a Tests: line, then exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk`
+
+const ASK = `The owner asked (2026-12-21): "Add screenshot paste" and "add drag and drop files too", for the Mathis chat box. Today the only way to send a picture or file with a question is the paperclip (mathis.js: clipBtn / fileIn / uploadAndAttach, ACCEPT = the library's own list .pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif; MAX_ATTACH 3; the paperclip shows only where canAttach() and the library probe says this login has a library, libOffer.state === true; never on the personal pages timesheet, fuel, driver, quarry_sales, safety). An attached file is uploaded to the person's Mathis library, private to them, and goes with the next question as a chip; a picture up to about 3.75 MB reaches the model as the picture itself (api/lib/mathis-tools.js loadAttachments). There is no paste handler and no drop target on the chat box today (the only drop zones are in the full page's library drawer, mathis.html).
+
+What to build, in mathis.js (the panel on every division page and the embedded chat on the full Mathis page):
+1. Paste: with the chat box (or anything inside the open panel) focused, pasting a screenshot (Ctrl+V / Cmd+V; Windows Snipping Tool / Win+Shift+S, macOS Cmd+Ctrl+Shift+4, phone paste) attaches it exactly as the paperclip would: same upload, same chip, same limits, same refusals. A pasted picture with a generic clipboard name (image.png and the like) gets a readable title such as "Screenshot 2026-12-21 14.05.32.png" (local time, the type's own extension), so the library does not fill with image.png. Pasted files that are not pictures (where the browser gives them, e.g. a copied file) attach the same way. Plain text paste is untouched. When the clipboard carries text as well as a picture (copying cells from Excel or a passage from Word puts a picture of them on the clipboard too), the text pastes as today and nothing is attached.
+2. Drag and drop: dragging one or more files over the open panel shows a clear drop area on the chat box (the app's green, a dashed outline, words like "Drop to attach to your question"), and dropping attaches each file as the paperclip would. Several files at once go one after another; only as many as the limit allows (3 per question, counting chips already there) are uploaded, and the person is told in plain words how many were not added. A file type the library does not take gets the library's own plain refusal for that type, and nothing is uploaded. A dropped folder is refused in plain words pointing to the library's Upload folder. A drop that lands on the page outside the panel is not taken by the panel (and the page's own drop zones, such as a job's Documents tab, PO attachments and the full page's library drawer, keep working exactly as before: check every drop and paste listener on the pages that load mathis.js and make sure the panel never takes their events and they never take the panel's; stop the panel's drop from reaching a page-level handler).
+3. Only where the paperclip is offered: on personal pages, for a login without a library, or before the library probe answers, paste and drop do nothing new (text paste as today, and a file dropped on the panel must not make the browser leave the page). While an upload is running, the same rule as the paperclip.
+4. Accessibility and phones: the outcome is said in the attach line as the paperclip's is; nothing on phone widths breaks; no layout shift of the chat box when the drop area shows.
+5. Not in this change: "Mathis sees your screen" (a separate planned feature), any server change (none should be needed: it is the same upload as the paperclip; if one turns out to be needed, stop and say why).`
+
+const BUILD_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+  new_checks: { type: 'string', description: 'new suites/checks and how many fail on the code before' },
+  suites: { type: 'array', items: { type: 'string' } }, deviations: { type: 'array', items: { type: 'string' } },
+  screenshots: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'files', 'new_checks', 'suites', 'deviations', 'screenshots'] }
+const FIND_SCHEMA = { type: 'object', properties: {
+  findings: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+    title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' } }, required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+  checked: { type: 'array', items: { type: 'string' } } }, required: ['findings', 'checked'] }
+const FIX_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+  not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+  suites: { type: 'array', items: { type: 'string' } }, screenshots: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'fixed', 'not_fixed', 'suites', 'screenshots'] }
+const SWEEP_SCHEMA = { type: 'object', properties: {
+  head: { type: 'string' }, total: { type: 'number' }, passed: { type: 'number' },
+  failures: { type: 'array', items: { type: 'object', properties: {
+    suite: { type: 'string' }, result: { type: 'string' }, known: { type: 'boolean' }, rerun: { type: 'string' }, cause: { type: 'string' } }, required: ['suite', 'result', 'known'] } },
+  summary_path: { type: 'string' }, pr_section: { type: 'string' }, test_line: { type: 'string' } },
+  required: ['head', 'total', 'passed', 'failures', 'summary_path', 'pr_section', 'test_line'] }
+
+phase('Build')
+const build = await agent(`Build "paste a screenshot and drag and drop files into the Mathis chat box" as one commit on b185ee4d in ${W}.
+
+${ASK}
+
+${ENV}
+
+${RULES}
+
+Read mathis.js's attach code first (uploadAndAttach, the chips, setUp, probeLibrary, drawClip, the panel markup, the embed mode used by mathis.html) and reuse it; do not build a second upload path. Check how mathis.js is served and cached (vercel.json headers; whether pages reference it with a version) so an open page simply keeps the old panel until it loads the new file, with nothing broken in between.
+
+Tests: a real-browser suite (e.g. scripts/test-mathis-paste-drop-browser.js) on a division page with the floating panel and on the full Mathis page, using synthetic ClipboardEvent/DragEvent with a DataTransfer holding real File objects (and a real upload to the test server's library): paste a PNG with a generic name (renamed, uploaded once, chip shown, sent with the next question as an attachment id); paste text only (unchanged); paste text plus a picture (text pasted, nothing attached); paste or drop a PDF; drop 5 files with one chip already there (2 uploaded, the plain line says 3 were not added, nothing else uploaded); drop a .tif and a .zip (the library's refusal, nothing uploaded); drop a folder (plain refusal); drop outside the panel (not taken; a page drop zone such as the job Documents tab or PO attachment still gets its file); the drop area shows during dragover and goes on dragleave/drop with no layout shift; a personal page (timesheet) and a login whose library probe answers 403 get nothing new and the browser does not leave the page on a drop over the panel; a phone width. Update any existing suite that pins the panel's markup or the paperclip's title. Run every suite that touches mathis.js's panel or the library upload (grep scripts/ for mathis-clip, mathis-attach, uploadAndAttach, mathis.js, mathis-widget, mathis-library, folder-upload, plan-upload) each on a fresh ppd_ database, and prove the new checks fail on b185ee4d.
+
+Take labelled previews (stand-in data only: invented company, job and file names, round figures; a red banner "PREVIEW — STAND-IN DATA, NOT DATAWATCH" across the top; deviceScaleFactor 2) into ${SHOTS}: (a) the drop area showing while a file is dragged over the chat box on a job page; (b) the chat box after pasting a screenshot, with its chip; (c) the line after dropping too many files. Return the commit and full message.`, { label: 'build-paste-drop', phase: 'Build', schema: BUILD_SCHEMA })
+
+log('Build: ' + build.commit)
+const notes = JSON.stringify({ files: build.files, new_checks: build.new_checks, deviations: build.deviations, suites: build.suites })
+
+phase('Verify')
+const verifies = await parallel([
+  () => agent(`Adversarially verify the Mathis chat box paste and drag-and-drop change in REAL browsers (commit ${build.commit} in ${W}, on b185ee4d). Do not change any file in ${W}; if you need the old code, make your own worktree under ${S}/paste/ and remove it after. Use databases named ppd_va_<n>_test. Reproduce every finding before reporting it.
+
+${ASK}
+
+${ENV}
+
+${RULES}
+
+Build notes: ${notes}
+
+Look hardest at: a file uploaded twice or not at all (a paste fired on both the textarea and the panel; a drop fired twice; a quick second drop while the first uploads); the limit of 3 counting chips already there; Excel/Word copies attaching a picture by mistake; a page's own paste or drop handlers (Daily Tracking grids, Documents tab, PO attachments, the library drawer on the full page, folder and plan upload drop zones) taking the panel's file or the panel taking theirs; the browser opening a dropped file and leaving the page; the drop area sticking after a cancelled drag (Escape, dragging out of the window, dragging over child elements); personal pages and logins without a library; the full Mathis page's embedded chat; phone widths; nothing purple; no script errors on every page that loads mathis.js (Turf, Paving, Kiewit Pinetree, Kiewit Mansio, trucking, dust, quarry, intercompany, purchase orders, executive, and the rest); the picture really reaching the question (the request carries the attachment id; the fake model's request holds an image block); wording plain and true (nothing claims attached when it was not). Return findings with severity and a repro each.`, { label: 'verify-browsers', phase: 'Verify', schema: FIND_SCHEMA }),
+  () => agent(`Audit the tests and code of the Mathis chat box paste and drag-and-drop change (commit ${build.commit} in ${W}, on b185ee4d). Do not change any file in ${W}: make your own worktree under ${S}/paste/ (git worktree add --detach ${build.commit}), symlink node_modules, do all mutation runs there, and remove it after. Use databases named ppd_vb_<n>_test. Reproduce every finding before reporting it.
+
+${ASK}
+
+${ENV}
+
+${RULES}
+
+Build notes: ${notes}
+
+Do this:
+1. Read the whole diff (git diff b185ee4d ${build.commit}). List every new branch (paste with files, with text, with both; generic-name rename; drop with files, folder, unsupported type, over the limit, outside the panel; no library; personal page; upload running; dragover/dragleave/drop drawing) and the check that covers each. Mutate each branch that matters (remove or invert it) in your worktree and run the covering suites: a branch whose mutation passes every suite is a gap; report it with the mutation and the test that should catch it.
+2. Prove each new check fails on b185ee4d and passes at ${build.commit}.
+3. Check that nothing else changed: the paperclip path, the chips, the question's attachments, the library drawer and its drop zones, folder and plan upload, the personal pages, every page's own paste/drop handlers; FCT_PAGE_REV and page-rev.js unchanged; PO blocks identical; kiewit-mansio --check; no server file changed.
+Return findings with severity and a repro each.`, { label: 'verify-tests', phase: 'Verify', schema: FIND_SCHEMA }),
+])
+const findings = verifies.filter(Boolean).flatMap((v, i) => v.findings.map(f => Object.assign({}, f, { id: (i === 0 ? 'B-' : 'T-') + f.id })))
+log('Verify: ' + findings.length + ' findings' + (verifies.filter(Boolean).length < 2 ? ' (one verifier returned nothing)' : ''))
+
+phase('Fix')
+const fix = await agent(`Fix the confirmed findings on the Mathis chat box paste and drag-and-drop change (commit ${build.commit} in ${W}, on b185ee4d), then amend that one commit.
+
+${ASK}
+
+${ENV}
+
+${RULES}
+
+Findings (B- from the browser check, T- from the tests/code audit):
+${JSON.stringify(findings)}
+
+For each finding: reproduce it first; fix it if real (with a check that fails before the fix, or for a test gap a check that fails on the finding's mutation); otherwise say why not. If a finding needs an owner decision, do not guess: leave it unfixed and say exactly what the owner must decide. Fold the fixes into the one commit (git commit --amend, keeping author/committer Claude and the exact trailers; update the message and its Tests: line). If the fixes change what the previews show, retake them into ${SHOTS} with the same labels. Re-run every suite the build ran plus the new ones, each on a fresh ppd_ database, and confirm git diff --check b185ee4d HEAD is clean, node scripts/build-kiewit-mansio.js --check passes, the PO blocks are identical to b185ee4d, page-rev.js and FCT_PAGE_REV are unchanged, no server file changed, no .md/.txt or node_modules is committed, and git status is clean. Remove any worktree the verifiers left under ${S}/paste/ (only ones made for this change; git worktree list) and drop leftover ppd_ databases.`, { label: 'fix-paste-drop', phase: 'Fix', schema: FIX_SCHEMA })
+
+log('Fix: ' + fix.commit)
+
+phase('Sweep')
+const sweep = await agent(`Run the full test sweep at the tip of ${W} (the Mathis chat box paste and drag-and-drop change, commit ${fix.commit}, on the pushed b185ee4d), then write the PR section.
+
+${ENV}
+
+${RULES}
+
+Do this:
+1. Confirm git status is clean and HEAD is ${fix.commit}. List every scripts/test-*.js basename into ${S}/paste/suites.txt and run the sweep runner with tag ppds, summary ${S}/paste/sweep-summary.txt, logs ${S}/paste/sweep-logs.
+2. Rerun every failure alone on a fresh ppd_ database. A failure counts as known only if it is in the known list with the same count, or a listed flaky suite that passes alone; anything else, compare against b185ee4d (put back the old files, run, restore) and report the cause. Do not change code in this stage unless a failure is caused by this change; if it is, fix it, amend the commit, rerun that suite and the change's suites, and say so.
+3. Write pr_section for the owner, in the PR's style ("**<title>** (its own commit)." then what changes for people: paste a screenshot straight into the Mathis chat box, drag files onto it; what they see; the limits and refusals in plain words; that it is the same as the paperclip — the file goes to their own library, private to them, and Mathis sees a picture as a picture; where it is not offered), plain words, no code names a reader does not need.
+4. Write test_line as one bullet in the PR's Tests section style ("Paste and drop in the Mathis chat box (one commit): all N test suites were run one at a time at that commit, each database suite on a fresh database. M pass, including the new ... The K that fail are the known ones ...").
+Return the structured result.`, { label: 'sweep-paste-drop', phase: 'Sweep', schema: SWEEP_SCHEMA })
+
+return { build, findings, fix, sweep }
