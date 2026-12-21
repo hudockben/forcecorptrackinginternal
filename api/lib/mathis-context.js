@@ -175,11 +175,16 @@ function canSeePay(authz, division) {
  * `const perm = (() => {` block right after `_levelHere()` in tracker.html,
  * paving.html, kiewit-pinetree.html and kiewit-mansio.html (built from
  * kiewit-pinetree.html). scripts/test-job-page-tabs-sync.js boots each page
- * at each level and fails when the two differ. On top of that set, two
+ * at each level and fails when the two differ. On top of that set, three
  * things those pages open that visibleTabs does not list:
  *   - 'mob-entry', Daily Entry: the phone stylesheet forces it on with
  *     !important for every level but Turf's and Paving's sales login, which
  *     the pages hide with an !important of their own.
+ *   - 'bid', the Bid Items view: a job card's "Bid Items →" button, drawn on
+ *     Turf for perm.canEdit (level 2 up; level 2's view is cost-free) and on
+ *     Paving, Kiewit and Mansio for perm.canDeleteProject (level 3 up). Plan
+ *     / Day and each quantity change order are shown there and nowhere else
+ *     below level 3 (Cost Tracking at level 3 and admin).
  *   - On Paving, Kiewit Pinetree and Kiewit Mansio the Analytics menu: below
  *     level 3 those pages hide Labor Analytics, Scale of Economy, Sub Code
  *     Performance and Financials (and, on Paving, the whole menu from sales),
@@ -190,8 +195,10 @@ function canSeePay(authz, division) {
  * api/lib/auth.js accessFromRow reads one set by hand as no access. Its pages
  * read any level they do not know as level 1, so `kiewit.sales` below, which
  * a sign-in no longer reaches, is level 1's tabs. Kiewit's and Mansio's
- * Construction Schedule stays level 2
- * and up; level 1 gets their Schedule only.
+ * Construction Schedule tab stays level 2
+ * and up; level 1 gets their Schedule tab, and sees the Construction
+ * Schedule's tasks only inside the Job Summary Report on the Project
+ * Dashboard (kiewit-pinetree.html _jsScheduleSectionHtml).
  *
  * Every dataset field and digest figure for these four divisions names the
  * tab(s) whose page shows it, and is given to a level only if one of those
@@ -223,7 +230,7 @@ const JOB_PAGE_TABS = (() => {
   return {
     turf: {
       level1: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
-      level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
+      level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry', 'bid'],
       sales:  ['crm', 'schedule', 'construction', 'po', 'docs', 'trucking'],
     },
     paving: {
@@ -243,7 +250,7 @@ const TAB_LABEL = {
   procurement: 'Procurement', docs: 'Documents', trucking: 'Trucking', inventory: 'Infill Inventory',
   crm: 'CRM', financials: 'Financials', equip: 'Equipment Utilization', labor: 'Labor Analytics',
   scale: 'Scale of Economy', subcode: 'Sub Code Performance', customrpt: 'Custom Reporting',
-  supplier: 'Suppliers (Admin)',
+  supplier: 'Suppliers (Admin)', bid: 'Bid Items',
 };
 
 // The four job divisions by the name their page carries.

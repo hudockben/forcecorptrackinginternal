@@ -493,7 +493,8 @@ console.log('\njob_trucks');
     r.digest && r.digest.excludedDivisions.length === 1 && r.digest.excludedDivisions[0].division === 'Turf Management'
     // Was "needs level 1 or level 2": the words now name the lowest level that
     // opens it, and the level this login holds (match the pages, 2026-12-16).
-    && /total needs level 1 or above in this division; this login holds the sales level/.test(r.digest.excludedDivisions[0].reason), show(r.digest && r.digest.excludedDivisions));
+    // The field by its label, as the tab names it (never its id).
+    && /\bTotal needs level 1 or above in this division; this login holds the sales level/.test(r.digest.excludedDivisions[0].reason), show(r.digest && r.digest.excludedDivisions));
   assert('…and the total is paving\'s alone', r.digest && near(r.digest.totals.sum_total, 550) && show(r.digest.divisions) === '["Paving"]');
   assert('…and turf\'s trucking was never read for it',
     !r.calls.some(c => c.values.includes(`${CODE}:fct_trucking:turf`)), show(r.calls.map(c => c.values[0])));

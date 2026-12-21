@@ -20,11 +20,27 @@
 const report = require('../../executive/report');
 const jobFin = require('../job-financials');
 const ctx = require('../mathis-context');
+// A job's invoices, read with the job pages' own readers (word for word).
+const jobInv = require('../job-invoices');
+const engine = require('./engine');
 
 // Job money is Cost Tracking's and Financials', which no job page opens below
 // level 3 (mathis-context.js JOB_PAGE_TABS, the owner's decision of
 // 2026-12-16): level 1 and 2 get none of it, whatever their level's tier.
 const MONEY_TABS = ctx.JOB_MONEY_TABS;
+// The Bid Items view ('bid', mathis-context.js JOB_PAGE_TABS) and Cost Tracking.
+const BID_VIEW_TABS = ['bid', 'cost'];
+// Where a job's contract, and what it billed against it, are drawn: the
+// Project Dashboard's card at level 1 and up (Contract & Financials), Cost
+// Tracking and Financials at level 3. The sales level opens none of them, and
+// the server sends it none of these keys (money-redact.js
+// SALES_HIDDEN_JOB_KEYS).
+const BILLING_TABS = ['info', 'cost', 'financials'];
+// What each job page's card calls a job's field area (FIN_AREA_LABEL).
+const AREA_UNIT = { turf: 'Sq Ft', paving: 'Sq Yd', kiewit: 'Sq Yd', mansio: 'Sq Yd' };
+// How much of a job's Project Scope / Description or Special Conditions /
+// Notes is read: the card's boxes run longer than a name.
+const LONG_TEXT_CAP = 600;
 
 const JOB_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 const LABEL = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
@@ -52,6 +68,14 @@ const deps = {
   jobDivision: jobFin.jobDivision,
   buildFinancials: report.buildFinancials,
   readCsComplete: report.readCsComplete,
+  // Financials' job-close figures (readCloseFigures below).
+  readFinSettings: (c, d) => readFinSettings(c, d),
+  readOvertime: (c, d) => readOvertime(c, d),
+  readManHours: (c, d, ids) => readManHours(c, d, ids),
+  // Turf's archived jobs (readArchivedJobs below) and their daily entries.
+  readArchived: (c, d) => readArchivedJobs(c, d),
+  readArchivedEntries: (c, d, ids) => readArchivedEntries(c, d, ids),
+  readInfill: c => readInfillEntries(c),
 };
 
 const str = v => (v == null ? '' : String(v)).trim();
@@ -72,6 +96,30 @@ async function readJobLists(c, divisions) {
     }
   }));
   return { lists: out, unreadable };
+}
+
+/**
+ * The job lists, and a way to the archived jobs' names (Turf, and only for a
+ * login whose Jobs tab lists them: level 1 and up), so that a job filter
+ * naming an archived job is answered "that job is archived" (engine.js)
+ * rather than with the nearest listed job. The names are read only when the
+ * engine asks — a job name was asked for and nothing matched — never on a
+ * question the rows answer, so an ordinary job question reads the job blobs
+ * once. A failed read of the archive only loses that note.
+ */
+async function readJobListsAndArchive(c, scope) {
+  const read = await readJobLists(c, scope.divisions);
+  return { ...read, archived: () => archivedNamesFor(c, scope.divisions) };
+}
+async function archivedNamesFor(c, divisions) {
+  const out = [];
+  for (const d of (divisions || []).filter(x => ARCHIVE_DIVISIONS.includes(x))) {
+    const tier = engine.tierIn(c.authz, d);
+    if (!tier || tier === 'sales' || !ctx.tabVisible(c.authz, d, 'info')) continue;
+    try { for (const p of await deps.readArchived(c, d)) out.push(report.projName(p)); }
+    catch (err) { console.error(`[mathis-data] archived jobs ${d} failed:`, err.message); }
+  }
+  return out;
 }
 
 /**
@@ -126,12 +174,130 @@ function withContract(r, contract) {
   });
 }
 
+/**
+ * The three contract boxes on the job's card (Contract & Financials), each as
+ * the card shows it: Original Contract Amount, Revised Contract Amount and the
+ * Contract Value under Project Details. 0 or blank is not on file, null.
+ *
+ * Paving's card fills two of them in: the original is the contract amount, or
+ * the contract value where that is blank (the box's own note says so, as
+ * report's originalContract reads it); the revised amount is the original
+ * plus the contract change orders whenever there are any (the box is locked
+ * to that, as report's revisedContract works it), else as typed. One stray
+ * null among the change orders is skipped, as contractOf skips it.
+ */
+function contractBoxes(division, p) {
+  const n = v => { const x = parseFloat(v); return Number.isFinite(x) && x !== 0 ? x : null; };
+  const value = n(p['contract-value']);
+  if (division !== 'paving') {
+    return { original: n(p['contract-amount']), revised: n(p['revised-amount']), value };
+  }
+  const cos = (Array.isArray(p['contract-cos']) ? p['contract-cos'] : []).filter(x => x && typeof x === 'object');
+  const q = Object.assign({}, p, { 'contract-cos': cos });
+  return {
+    original: n(report.pavingOriginalContract(q)),
+    revised: cos.length ? n(Math.round(report.pavingRevisedContract(q) * 100) / 100) : n(p['revised-amount']),
+    value,
+  };
+}
+
+// ── Financials' job-close figures ──────────────────────────────────────────
+//
+// Analytics ▸ Financials (level 3 and admin) closes each job with Net Profit,
+// Bonus Amount, Man Hours and OT Hours. These are its rules, word for word
+// from tracker.html (paving.html, kiewit-pinetree.html and kiewit-mansio.html
+// keep the same): scripts/test-mathis-job-invoices.js lifts each one from the
+// pages and checks these agree.
+
+// Per division: where the bonus percentages are kept (FIN_SETTINGS_KEY).
+const FIN_SETTINGS_KEYS = {
+  turf: 'fct_fin_settings', paving: 'fct_paving_fin_settings',
+  kiewit: 'fct_kiewit_fin_settings', mansio: 'fct_mansio_fin_settings',
+};
+
+const FIN_BONUS_DEFAULTS = { overhead: 6, target: 15, share: 50 };
+
+// Every figure a percentage from 0 to 100. A missing or unreadable one falls
+// back to its default rather than to zero — a blank overhead would otherwise
+// be paid straight out as bonus.
+function _finCleanBonus(v) {
+  const out = { ...FIN_BONUS_DEFAULTS };
+  if (v && typeof v === 'object') Object.keys(out).forEach(k => {
+    const n = parseFloat(v[k]);
+    if (Number.isFinite(n)) out[k] = Math.min(100, Math.max(0, n));
+  });
+  return out;
+}
+
+const _finCents = v => Math.round(v * 100) / 100 + 0;
+
+// The spreadsheet's "50% Excess Bonus" for one job.
+function _finBonusFor(net, invoiced, s) {
+  return _finCents((s.share / 100) * (net - (s.overhead + s.target) / 100 * invoiced));
+}
+
+const FIN_TRAVEL_RE = /\btravel\b/i;
+function _finIsTravel(r) {
+  return r.field_type === 'Travel'
+    || FIN_TRAVEL_RE.test(String(r.sub_code || ''))
+    || FIN_TRAVEL_RE.test(String(r.cost_code || ''));
+}
+
+/**
+ * The division's bonus percentages as Financials reads them: the server's
+ * copy, the defaults where none is saved yet (the page's "nothing saved yet
+ * is the defaults"). A read that fails throws: the bonus is then unknown,
+ * never worked from figures this division may not use.
+ */
+async function readFinSettings(c, d) {
+  const key = FIN_SETTINGS_KEYS[d];
+  const r = await ctx.readBlob(c, key);
+  if (r.status === 'ok') return _finCleanBonus(r.value);
+  if (r.status === 'empty') return _finCleanBonus(null);
+  throw new Error(`${key} ${r.status}`);
+}
+
+/** Each job's OT hours as the OT Hours column reads them (/api/job-overtime,
+ *  through its own reader): Map of job id → hours. Throws where it fails. */
+async function readOvertime(c, d) {
+  const ot = require('../../job-overtime');
+  const entries = await ot.readOvertimeEntries(c.sql, c.companyCode, d);
+  const jobs = ot.jobOvertime(entries, d);
+  return new Map(Object.entries(jobs).map(([id, j]) => [id, j.otHours]));
+}
+
+/**
+ * Each job's Man Hours as Financials counts them: every daily entry's labor
+ * hours but travel (_finIsTravel). Added up per job, field type and codes in
+ * the database, and each group's travel rule applied here, word for word.
+ * Map of job id → hours; throws where it fails.
+ */
+async function readManHours(c, d, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = await c.sql`
+    SELECT project_id, field_type, cost_code, sub_code,
+           SUM(COALESCE(labor_hours, 0))::float8 AS hours
+      FROM daily_tracking
+     WHERE company_code = ${c.companyCode}
+       AND division = ${d}
+       AND project_id = ANY(${ids})
+     GROUP BY project_id, field_type, cost_code, sub_code
+  `;
+  for (const r of rows) {
+    const id = String(r.project_id);
+    if (!out.has(id)) out.set(id, 0);
+    if (!_finIsTravel(r)) out.set(id, out.get(id) + (Number(r.hours) || 0));
+  }
+  return out;
+}
+
 // ── jobs ───────────────────────────────────────────────────────────────────
 
 const jobs = {
   key: 'jobs',
   label: 'Jobs',
-  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above the contract, as the Project Dashboard shows it; and at level 3 and admin the bid budget, cost to date, projected final cost, how far it is projected over budget, projected profit and margin, GP earned to date and percent complete, exactly as the division pages work them out',
+  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above what the job\'s card on the Project Dashboard shows: the contract (and its original, revised and contract-value boxes), what the job has invoiced to date and how many invoices, its retention %, field area, contract days, address, client contact, site, scope, notes, whether it is hidden from the rollup report or the schedule board, and whether it is pinned; and at level 3 and admin the bid budget, cost to date, projected final cost, how far it is projected over budget, projected profit and margin, GP earned to date, percent complete, what is left to bill against the contract or billed over it, and the Financials tab\'s net profit, bonus amount, man hours, OT hours and the year set by hand on Home, exactly as the division pages work them out',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
@@ -170,9 +336,47 @@ const jobs = {
     // Cost to date over projected final cost: both are money it would give away.
     percent_complete: { type: 'number', need: 'basic', label: '% complete', tabs: MONEY_TABS,
       noSum: 'percent_complete is each job\'s own cost-to-cost share done (cost to date over projected final cost), so percents of different jobs do not add. A group\'s % complete is metric ratio cost_to_date per projected_final_cost (×100); avg is only the plain average of the jobs\' percents.' },
+    // The card's Contract & Financials, where the contract is: level 1 and
+    // up on the Project Dashboard. The owner's call (2026-12-16): level 1
+    // and 2 keep invoices, invoiced to date and retention, as they keep the
+    // contract. The sales level reads none of it (BILLING_TABS).
+    original_contract: { type: 'money', need: 'basic', label: 'Original contract amount', tabs: BILLING_TABS },
+    revised_contract:  { type: 'money', need: 'basic', label: 'Revised contract amount', tabs: BILLING_TABS },
+    contract_value:    { type: 'money', need: 'basic', label: 'Contract value', tabs: BILLING_TABS },
+    invoiced_to_date:  { type: 'money', need: 'basic', label: 'Invoiced to date', tabs: BILLING_TABS },
+    invoice_count:     { type: 'number', need: 'basic', label: 'Invoices', tabs: BILLING_TABS },
+    retention_pct:     { type: 'number', need: 'basic', label: 'Retention %', tabs: BILLING_TABS,
+      noSum: 'retention_pct is the percent held back on each job\'s own billing, so percents of different jobs do not add; avg is only the plain average of the jobs\' percents. No dollar figure of retention is kept.' },
+    // Home's billing, job by job: each contract less what its job has
+    // invoiced to date. Only the money Home and Financials draw it, which no
+    // job page opens below level 3 (Paving's and Kiewit's level 2 Home has
+    // no invoices), so it is on MONEY_TABS.
+    left_to_bill:      { type: 'money', need: 'basic', label: 'Left to bill', tabs: MONEY_TABS },
+    over_contract:     { type: 'money', need: 'basic', label: 'Billed over contract', tabs: MONEY_TABS },
+    // Analytics ▸ Financials' job-close figures and Home's Set years, level 3
+    // and admin (the Financials tab and the money Home).
+    net_profit:        { type: 'money', need: 'basic', label: 'Net profit (invoiced − actual)', tabs: MONEY_TABS },
+    bonus_amount:      { type: 'money', need: 'basic', label: 'Bonus amount', tabs: MONEY_TABS },
+    man_hours:         { type: 'number', need: 'basic', label: 'Man hours', tabs: MONEY_TABS },
+    ot_hours:          { type: 'number', need: 'basic', label: 'OT hours', tabs: MONEY_TABS },
+    home_year:         { type: 'text', need: 'basic', label: 'Home year (set by hand)', tabs: MONEY_TABS },
+    // The card's Project Details, Location and Scope & Notes: level 1 and up.
+    field_area:        { type: 'number', need: 'basic', label: 'Field area', tabs: ['info'] },
+    field_area_unit:   { type: 'text', need: 'basic', label: 'Area unit', tabs: ['info'] },
+    contract_days:     { type: 'number', need: 'basic', label: 'Contract days', tabs: ['info'],
+      noSum: 'contract_days is each job\'s own allowance of days, so the days of different jobs do not add; avg is only the plain average of the jobs\' allowances.' },
+    address:           { type: 'text', need: 'basic', label: 'Project address', tabs: ['info'] },
+    client_contact:    { type: 'text', need: 'basic', label: 'Client contact', tabs: ['info'] },
+    site:              { type: 'text', need: 'basic', label: 'Site', tabs: ['info'] },
+    scope:             { type: 'text', need: 'basic', label: 'Project scope / description', tabs: ['info'], cap: LONG_TEXT_CAP },
+    notes:             { type: 'text', need: 'basic', label: 'Special conditions / notes', tabs: ['info'], cap: LONG_TEXT_CAP },
+    hidden_from_rollup:    { type: 'bool', need: 'basic', label: 'Hidden from rollup', tabs: ['info'] },
+    hidden_from_scheduler: { type: 'bool', need: 'basic', label: 'Hidden from the schedule board', tabs: ['info'] },
+    pinned:            { type: 'bool', need: 'basic', label: 'Pinned to Home', tabs: ['info'] },
   },
   defaultColumns: ['division', 'job', 'job_number', 'status', 'contract', 'cost_to_date', 'projected_final_cost', 'projected_profit', 'percent_complete'],
   limits: [
+    'Archived jobs are off the job list, so they are in none of these rows or totals; Cost Tracking\'s per-code rates still count their entries. archived_jobs lists them.',
     'Projected profit is contract minus PROJECTED FINAL cost, and projected_margin_pct is that over the contract — the pages\' meaning of profit. A job with no contract on file has null profit and margin: unknown, not zero and not a loss.',
     'contract is the job page\'s own contract figure: where a job carries contract change orders, the original contract plus those change orders.',
     'bid_budget is null when the job has no priced bid lines (no line with a quantity and a unit cost). Such a job has no budget, so it can be neither over nor under budget: its variance and projected_overrun are null too — never count it as over budget, and never as on budget.',
@@ -182,10 +386,22 @@ const jobs = {
     'start_date is the date this dataset windows on, so date_from/date_to select jobs by when they START. To total cost booked in a period, query daily_entries for that period instead.',
     'These are today\'s figures. For how a job has moved over time, use get_job_history.',
     'Level 1 and 2 get a job\'s contract (the Project Dashboard shows it) and none of its money beyond that: bid budget, cost to date, projected cost and profit, margin, GP earned and % complete are on Cost Tracking and Financials, which no job page opens below level 3. Where excludedDivisions says so, tell the user their level does not include those figures in that division — never that the job has none, and never estimate one.',
+    'Every job keeps what it billed its owner: invoiced_to_date is the job card\'s Invoiced to Date, its invoices added up to the cent (the job_invoices dataset lists them one by one), and invoice_count how many there are. invoiced_to_date 0 with invoice_count 0 is a job with no invoices yet — known, not a failed read. Never say a job\'s billing is not tracked.',
+    'retention_pct is the card\'s Retention %: a percent only. No dollar figure of retention is kept; never work one out and present it as the record\'s.',
+    'contract is the figure Home and Financials use (the revised amount, else the original, else the contract value; on a page that keeps contract change orders, the original plus them where it has any). original_contract, revised_contract and contract_value are the card\'s three boxes as shown. Where the card\'s header shows a Contract badge, that badge is contract_value.',
+    'left_to_bill is the contract less what the job has invoiced to date, never below 0, and over_contract what it billed past the contract — Home\'s Left to Bill, job by job, whatever the invoices\' dates. A job with no contract on file has both null: unknown, never $0 left to bill.',
+    'net_profit is the Financials tab\'s Net Profit: invoiced to date less cost to date. bonus_amount is its Bonus Amount: the share of the net profit left once the overhead and target percentages come off the invoiced amount (each division sets the three percentages on that tab). Both are null on a job with nothing invoiced yet, as the tab leaves them blank. man_hours is every daily entry\'s labor hours but travel; ot_hours is payroll\'s overtime credited to the job (each employee\'s hours past 40 in a Monday to Sunday week).',
+    'home_year is the year set by hand for the job on Home (Set years), null where none was set: Home then counts the job by its own dates.',
+    'field_area is the card\'s field area in field_area_unit (Sq Ft or Sq Yd, as that division\'s card names it). site is kept on one division\'s cards only; elsewhere it is null because the card has no such box. scope and notes are the card\'s text, cut at 600 characters — a value ending in "…" was cut. The card\'s Working Days Logged is the number of different dates with a daily entry: daily_entries metric count_distinct of date for that job.',
   ],
   async load(c, scope) {
-    const { lists, unreadable } = await readJobLists(c, scope.divisions);
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
     const rows = [];
+    const unreadFigures = [];
+    // The fields this query touches, where the engine says (scope.fields):
+    // Financials' job-close figures each need a read of their own, made only
+    // when one of them is asked for.
+    const asked = f => !Array.isArray(scope.fields) || scope.fields.includes(f);
     for (const d of scope.divisions) {
       const projects = lists.get(d);
       if (!projects) continue;
@@ -211,6 +427,30 @@ const jobs = {
           continue;
         }
       }
+      // Financials' job-close figures, each its own read. One that fails
+      // leaves its figure unknown (null) on every job of the division and is
+      // named in `unreadFigures` — never a bonus worked from the defaults, or
+      // no overtime, in its place. The jobs themselves are all here, so it
+      // is not `unreadable`, which says rows are missing.
+      const close = { settings: null, ot: null, manHours: null };
+      if (money && projects.length) {
+        const ids = projects.map(p => String(p.id));
+        const name = divisionLabel(d);
+        const reads = [];
+        if (asked('bonus_amount')) {
+          reads.push(deps.readFinSettings(c, d).then(v => { close.settings = v; },
+            err => { console.error(`[mathis-data] bonus percentages ${d} failed:`, err.message); unreadFigures.push(`${name}'s bonus percentages`); }));
+        }
+        if (asked('ot_hours')) {
+          reads.push(deps.readOvertime(c, d).then(v => { close.ot = v; },
+            err => { console.error(`[mathis-data] overtime ${d} failed:`, err.message); unreadFigures.push(`${name}'s overtime from payroll`); }));
+        }
+        if (asked('man_hours')) {
+          reads.push(deps.readManHours(c, d, ids).then(v => { close.manHours = v; },
+            err => { console.error(`[mathis-data] man hours ${d} failed:`, err.message); unreadFigures.push(`${name}'s man hours`); }));
+        }
+        await Promise.all(reads);
+      }
       const div = deps.jobDivision(d);
       const fins = fin ? jobFin.rowsFor(div, projects, fin, false) : null;
       projects.forEach((p, i) => {
@@ -225,6 +465,12 @@ const jobs = {
         // total): it is neither over nor under one, so its budget, variance
         // and overrun are unknown rather than a $0 budget it overran.
         const budget = r && Number.isFinite(r.bid) && r.bid !== 0 ? r.bid : null;
+        // What the job billed, as its card adds it up (_invTotal).
+        const invoiced = jobInv._invTotal(p);
+        const boxes = contractBoxes(d, p);
+        const bill = jobInv.billing(pageContract, invoiced);
+        const id = String(p.id);
+        const netProfit = r && invoiced ? jobInv._invCents(invoiced - r.actual) : null;
         rows.push({
           division: d,
           job: report.projName(p),
@@ -242,6 +488,28 @@ const jobs = {
           start_date: str(p['start-date']) || null,
           end_date: str(p['end-date'] || p['target-completion']) || null,
           ...(contractOnly != null ? { contract: contractOnly } : {}),
+          // The card, at level 1 and up. The sales level is given none of it
+          // (its tabs do not reach these fields either way).
+          ...(tier !== 'sales' ? {
+            original_contract: boxes.original,
+            revised_contract: boxes.revised,
+            contract_value: boxes.value,
+            invoiced_to_date: invoiced,
+            invoice_count: jobInv._invLines(p).length,
+            retention_pct: jobInv.retentionOf(p),
+            field_area: (() => { const n = parseFloat(p.sqft); return Number.isFinite(n) && n !== 0 ? n : null; })(),
+            field_area_unit: AREA_UNIT[d] || null,
+            contract_days: (() => { const n = parseFloat(p['contract-days']); return Number.isFinite(n) ? n : null; })(),
+            address: str(p.address) || null,
+            client_contact: str(p['client-contact']) || null,
+            // Only Turf's card has a Site box.
+            site: d === 'turf' ? (str(p.site) || null) : null,
+            scope: str(p.scope) || null,
+            notes: str(p.notes) || null,
+            hidden_from_rollup: Boolean(p['exclude-from-executive']),
+            hidden_from_scheduler: Boolean(p['exclude-from-scheduler']),
+            pinned: Boolean(p.pinned),
+          } : {}),
           ...(r ? {
             // A contract of 0 is a contract not on file, as rowsFor reads it.
             contract: contract || null,
@@ -254,11 +522,189 @@ const jobs = {
             projected_margin_pct: r.profit != null && contract ? Math.round((r.profit / contract) * 1000) / 10 : null,
             gp_earned_to_date: r.gpEarned,
             percent_complete: r.pctDone == null ? null : Math.round(r.pctDone * 1000) / 10,
+            left_to_bill: bill.leftToBill,
+            over_contract: bill.overContract,
+            // Nothing invoiced is nothing to take a profit or a bonus from
+            // yet: both blank, as the Financials tab leaves them.
+            net_profit: netProfit,
+            bonus_amount: netProfit != null && close.settings ? _finBonusFor(netProfit, invoiced, close.settings) : null,
+            man_hours: close.manHours ? (close.manHours.get(id) || 0) : null,
+            ot_hours: close.ot ? (close.ot.get(id) || 0) : null,
+            home_year: str(p['home-year']) || null,
           } : {}),
         });
       });
     }
-    return { rows, unreadable, jobNames: listedNames(lists) };
+    return { rows, unreadable, unreadFigures, jobNames: listedNames(lists), archivedJobs: archived };
+  },
+};
+
+// ── job_invoices ───────────────────────────────────────────────────────────
+//
+// What each job billed its owner, invoice by invoice, as the job card's
+// Invoices list shows them (Contract & Financials, every job page): each
+// line's date (or none), invoice #, amount (a credit is negative), note, and
+// whether it is a share of a combined invoice. A job keyed in before invoice
+// lines existed carries one figure, Invoiced to Date, which the pages read as
+// one line with no date (carried_over). Read with the pages' own readers
+// (api/lib/job-invoices.js), so the lines and their total are the card's.
+
+const jobInvoices = {
+  key: 'job_invoices',
+  label: 'Job invoices',
+  about: 'every invoice on every listed job, one row each, as the job card\'s Invoices list shows them — the date it was billed (or none), invoice #, amount (a credit is negative), note, whether it is one job\'s share of a combined invoice, and whether it is the old Invoiced to Date figure carried over as one undated line. These are what each job billed its owner',
+  divisions: JOB_DIVISIONS,
+  divisionLabel,
+  // Level 1 and up (the owner's call: billing, like the contract). The
+  // sales level is held below the floor, and told so; the server sends it no
+  // invoices (money-redact.js SALES_HIDDEN_JOB_KEYS).
+  minTier: 'basic',
+  tabs: BILLING_TABS,
+  dateField: 'date',
+  fields: {
+    division:       { type: 'text', label: 'Division' },
+    job:            { type: 'text', label: 'Job', jobName: true },
+    job_number:     { type: 'text', label: 'Job #' },
+    date:           { type: 'date', label: 'Date' },
+    invoice_number: { type: 'text', label: 'Invoice #' },
+    amount:         { type: 'money', label: 'Amount' },
+    note:           { type: 'text', label: 'Note' },
+    combined:       { type: 'bool', label: 'Share of a combined invoice' },
+    carried_over:   { type: 'bool', label: 'Carried over from Invoiced to Date' },
+  },
+  defaultColumns: ['job', 'date', 'invoice_number', 'amount', 'note'],
+  // A list of one job's invoices carries their total: its Invoiced to Date.
+  listTotals: ['amount'],
+  limits: [
+    'These rows are what each job billed its OWNER, invoice by invoice — the job card\'s Invoices list. Their total for a job is its Invoiced to Date (jobs.invoiced_to_date). A list with the amount column carries it in `totals.amount`, over every row matched (all the listed jobs together when more than one); grouped, it is metric sum of amount.',
+    'A job with no rows here has no invoices yet, as its card says ("No invoices yet"). Never say a job\'s billing or invoicing is not tracked or not kept.',
+    'A credit is a negative amount and counts as one: a total already nets it off. An amount the card\'s box holds no number for is null (not recorded) and adds nothing, as on the card.',
+    'An invoice with no date is its own group (date null, the card\'s "No date" row): it falls outside any date_from/date_to window and in no year, quarter or month. Mention it only in an answer by year or by period, as the card\'s note does.',
+    'Invoiced by year, as the card\'s table shows it: group_by date:year with metric sum of amount — the null group is No date, and the groups add up to the job\'s invoiced to date. A year whose invoices net to $0 (a bill and its credit) comes back as a 0 group; the card\'s table leaves such a year out unless it has cost, so leave it out of an answer by year too. At level 3 and admin the card sets each year against Cost: daily_entries metric sum of total_cost for the same job, grouped by date:year (cost by each entry\'s own date); Invoiced minus Cost is the one less the other, year by year.',
+    'combined marks one job\'s share of an invoice billed for several jobs: the shares are already split, so each job\'s rows add up to its own part of the bill, and the jobs\' parts add up to the bill. Never add the whole bill to a job.',
+    'carried_over marks the old single Invoiced to Date figure of a job keyed in before invoices were listed one by one: one line, no date, no number.',
+    'Invoice numbers on purchase orders and their deliveries are what SUPPLIERS billed the company — not this. A question about what a job billed, or what was invoiced on a job, is these rows.',
+  ],
+  async load(c, scope) {
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
+    const rows = [];
+    for (const d of scope.divisions) {
+      for (const p of lists.get(d) || []) {
+        const job = report.projName(p);
+        const job_number = report.projJob(p) || null;
+        // Each amount handed on as the number the card counts (or null):
+        // never the stored string, which the engine would read more kindly
+        // than the page ('$12,500' is 0 there).
+        for (const l of jobInv.invoiceRows(p)) rows.push({ division: d, job, job_number, ...l });
+      }
+    }
+    // Every listed job's name: a real job with no invoices gets the empty
+    // answer, never a correction to another job's name.
+    return { rows, unreadable, jobNames: listedNames(lists), archivedJobs: archived };
+  },
+};
+
+// ── contract_years ─────────────────────────────────────────────────────────
+//
+// A job's contract split by year by hand on Turf's card ("Contract by year"):
+// each year before the last its part, the last year the rest. Home's
+// Completed and In Progress cards count each year's part in that year. Kept
+// on the job as p['contract-years'] = { rest: 'YYYY', years: [{ year, amount,
+// bid }] }. The readers below are tracker.html's, word for word
+// (scripts/test-mathis-job-invoices.js lifts and compares them). Only Turf's
+// card has the editor; Paving's and Kiewit's cards draw no such table.
+
+/** The contract and bid budget a split divides, as Home's stages read them:
+ *  the revised amount where there is one; the budget, change orders in. */
+function _cyrWhole(p) {
+  const contract = parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+  const _effBidQty = b => (parseFloat(b.quantity)||0) + (b.change_orders||[]).reduce((s,co)=>s+(parseFloat(co.qty_delta)||0),0);
+  const bid = (p.bidItems||[]).reduce((s,b) => s + _effBidQty(b) * (parseFloat(b.unit_cost)||0), 0);
+  return { contract, bid };
+}
+
+function _homeContractYears(p, contract, bid) {
+  const s = p && p['contract-years'];
+  const c = Math.round((Number(contract) || 0) * 100);
+  if (!s || typeof s !== 'object' || Array.isArray(s) || !c || !Array.isArray(s.years)) return null;
+  const rest = String(s.rest == null ? '' : s.rest).trim();
+  if (!/^\d{4}$/.test(rest)) return null;
+  const b = Math.round((Number(bid) || 0) * 100);
+  const cents = v => { const n = parseFloat(v); return Number.isFinite(n) ? Math.round(n * 100) : null; };
+  const parts = {};
+  let left = c, leftBid = b;
+  for (const y of s.years) {
+    const year = y && typeof y === 'object' ? String(y.year == null ? '' : y.year).trim() : '';
+    if (!/^\d{4}$/.test(year) || year === rest || parts[year]) return null;
+    const a = cents(y.amount) || 0;
+    const kept = cents(y.bid);
+    const yb = kept !== null ? kept : Math.round(b * a / c);
+    parts[year] = { contract: a / 100, bid: yb / 100 };
+    left -= a;
+    leftBid -= yb;
+  }
+  parts[rest] = { contract: left / 100, bid: leftBid / 100 };
+  return { rest, parts, over: c > 0 ? left < 0 : left > 0 };
+}
+
+/** A job's contract by year as its card's table lists it, oldest first, or
+ *  [] where it has no split (or one that cannot be read: Home then counts
+ *  the contract in the job's one year, as the card says). */
+function contractYearsOf(p) {
+  if (!p || !p['contract-years']) return [];
+  let whole, split;
+  try {
+    whole = _cyrWhole(p);
+    split = _homeContractYears(p, whole.contract, whole.bid);
+  } catch { return []; }
+  if (!split) return [];
+  return Object.keys(split.parts).sort().map(y => ({
+    year: y,
+    contract: split.parts[y].contract,
+    share_pct: whole.contract ? Math.round(split.parts[y].contract / whole.contract * 1000) / 10 : null,
+    takes_rest: y === split.rest,
+    bid: split.parts[y].bid,
+  }));
+}
+
+const contractYears = {
+  key: 'contract_years',
+  label: 'Contract by year',
+  about: 'each job\'s contract split by year by hand on its card ("Contract by year"), one row per year: the year, its part of the contract, that part\'s share of the whole, and which year takes the rest — and at level 3 and admin that year\'s part of the bid budget',
+  divisions: ['turf'],
+  divisionLabel,
+  minTier: 'basic',
+  tabs: BILLING_TABS,
+  fields: {
+    division:   { type: 'text', label: 'Division' },
+    job:        { type: 'text', label: 'Job', jobName: true },
+    job_number: { type: 'text', label: 'Job #' },
+    year:       { type: 'text', label: 'Year' },
+    contract:   { type: 'money', label: 'Contract part' },
+    share_pct:  { type: 'number', label: 'Share',
+      noSum: 'share_pct is one year\'s part as a percent of its own job\'s contract, so the shares of different jobs do not add.' },
+    takes_rest: { type: 'bool', label: 'Takes the rest' },
+    // Each year's bid budget: level 3 and admin, as the server sends a
+    // job's split without it below level 3 (money-redact.js redactJob).
+    bid:        { type: 'money', label: 'Bid budget part', tabs: MONEY_TABS },
+  },
+  defaultColumns: ['job', 'year', 'contract', 'share_pct', 'takes_rest'],
+  limits: [
+    'Home\'s Completed and In Progress cards count each year\'s part of the contract in that year; the job itself still counts in its one year. The year that takes the rest gets whatever the other years leave, so a change to the contract lands there.',
+    'A job with no rows here has no split: Home counts its whole contract in the one year it counts the job in — also where the split kept on it cannot be read, as its card then says.',
+    'The parts add up to the contract Home splits (the revised amount, else the contract amount, else the contract value). A year before the rest can be keyed above the contract, leaving the rest year below zero; the card flags that.',
+  ],
+  async load(c, scope) {
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
+    const rows = [];
+    for (const d of scope.divisions) {
+      for (const p of lists.get(d) || []) {
+        const job = report.projName(p);
+        const job_number = report.projJob(p) || null;
+        for (const y of contractYearsOf(p)) rows.push({ division: d, job, job_number, ...y });
+      }
+    }
+    return { rows, unreadable, jobNames: listedNames(lists), archivedJobs: archived };
   },
 };
 
@@ -327,13 +773,14 @@ function bidLinesOf(p) {
 const bidLines = {
   key: 'bid_lines',
   label: 'Bid lines',
-  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, the planned quantity per working day (Plan / Day), status and start and target dates — as the Schedule tab shows them, and at level 1 as the Job Summary Report prints the bid items\' schedule — and at level 3 and admin its unit cost and budget',
+  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, status and start and target dates — as the Schedule tab shows them, and at level 1 as the Job Summary Report prints the bid items\' schedule — the planned quantity per working day (Plan / Day) at a level that opens the Bid Items view, and at level 3 and admin its unit cost and budget',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
   // The Schedule tab (every level of the four job pages; level 1 to look
-  // at) shows each line's codes, quantities, plan, status and dates;
-  // Cost Tracking shows the rest. The Project Dashboard ('info', every
+  // at) shows each line's codes, quantities, status and dates; its Plan /
+  // Day is in the Bid Items view (planned_rate's own tabs), and Cost
+  // Tracking shows the rest. The Project Dashboard ('info', every
   // level) also carries the Job Summary Report, which prints the bid items'
   // schedule — codes, unit, start and target dates, status and progress —
   // for any job with no Construction Schedule (every Paving job). unit_cost
@@ -354,7 +801,9 @@ const bidLines = {
     unit_cost:   { type: 'price', label: 'Unit cost', tabs: MONEY_TABS,
       noSum: 'unit_cost is a price per unit of each line, and prices do not add. A group\'s budget is sum of budget; its average unit cost is metric ratio budget per quantity (within one unit); avg is only the plain average of the lines\' prices.' },
     budget:      { type: 'money', label: 'Budget', tabs: MONEY_TABS },
-    planned_rate: { type: 'number', label: 'Plan / Day',
+    // Shown in the Bid Items view (Turf level 2 up; Paving, Kiewit and Mansio
+    // level 3 up) and Cost Tracking, and nowhere else below level 3.
+    planned_rate: { type: 'number', label: 'Plan / Day', tabs: BID_VIEW_TABS,
       noSum: 'planned_rate is one line\'s planned quantity per working day, in that line\'s own unit, so the plans of different lines do not add. Set it against daily_entries metric per_day of quantity for the same job, cost_code and sub_code.' },
     status:      { type: 'text', label: 'Status' },
     complete:    { type: 'bool', label: 'Complete' },
@@ -367,10 +816,10 @@ const bidLines = {
     'To compare work done against a line, total daily_entries.quantity for the same job, cost_code and sub_code; the unit is the bid line\'s unit.',
     'planned_rate is the bid\'s "Plan / Day": what the line is planned to put down in a working day, in its own unit; null where none was typed (the line is planned from its Start and Target dates instead). Production against it is daily_entries metric per_day of quantity for the same job, cost_code and sub_code — units per day worked. Units per man-hour is a different figure: daily_entries metric ratio quantity per site_hours (hauling hours left out), never quantity per labor_hours. Custom Reporting\'s Planned vs Actual uses a planned_rate only above 0, on a line that has a quantity and is not lump sum (LS).',
     'complete is the Schedule tab\'s own flag on the line. The pages also count a line done when every Construction Schedule task on its sub code is Complete (schedule_tasks), which settles its projected cost in the jobs dataset; a line can be done that way with complete false here.',
-    'unit_cost and budget are level 3 and admin only, on Cost Tracking; level 1 and 2 read a line\'s codes, quantities, plan, status and dates — the schedule, as the Schedule tab and the Job Summary Report show it. Where excludedDivisions says so, say the user\'s level does not include it there — never that the line is unpriced.',
+    'unit_cost and budget are level 3 and admin only, on Cost Tracking; level 1 and 2 read a line\'s codes, quantities, status and dates — the schedule, as the Schedule tab and the Job Summary Report show it. planned_rate (Plan / Day) is in the Bid Items view, which some job pages open from level 2 and others only from level 3. Where it is refused, say their level does not include it, never that the line has no plan. Where excludedDivisions says so, say the user\'s level does not include it there — never that the line is unpriced.',
   ],
   async load(c, scope) {
-    const { lists, unreadable } = await readJobLists(c, scope.divisions);
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
     const rows = [];
     for (const d of scope.divisions) {
       for (const p of lists.get(d) || []) {
@@ -379,7 +828,7 @@ const bidLines = {
         for (const b of bidLinesOf(p)) rows.push({ division: d, job, job_number, ...b });
       }
     }
-    return { rows, unreadable, jobNames: listedNames(lists) };
+    return { rows, unreadable, jobNames: listedNames(lists), archivedJobs: archived };
   },
 };
 
@@ -522,11 +971,14 @@ const changeOrders = {
       noSum: 'seq is a change order\'s place in its own list, and places do not add. To count change orders use metric count.' },
     date:        { type: 'date', label: 'Date' },
     description: { type: 'text', label: 'Description' },
-    cost_code:   { type: 'text', label: 'Cost code' },
-    sub_code:    { type: 'text', label: 'Sub code' },
-    line_description: { type: 'text', label: 'Bid line' },
-    unit:        { type: 'text', label: 'Unit' },
-    qty_change:  { type: 'number', label: 'Qty change' },
+    // A quantity change order's own figures: shown in the Bid Items view and
+    // Cost Tracking only (the Schedule shows a line's net change, which is
+    // bid_lines' change_order_quantity).
+    cost_code:   { type: 'text', label: 'Cost code', tabs: BID_VIEW_TABS },
+    sub_code:    { type: 'text', label: 'Sub code', tabs: BID_VIEW_TABS },
+    line_description: { type: 'text', label: 'Bid line', tabs: BID_VIEW_TABS },
+    unit:        { type: 'text', label: 'Unit', tabs: BID_VIEW_TABS },
+    qty_change:  { type: 'number', label: 'Qty change', tabs: BID_VIEW_TABS },
     amount:      { type: 'money', label: 'Amount', tabs: ['info', 'cost', 'financials'] },
     line_unit_cost: { type: 'price', label: 'Line unit cost', tabs: MONEY_TABS,
       noSum: 'line_unit_cost is the bid line\'s price per unit, and prices do not add. What the changes add to the bid budget is sum of bid_cost_change.' },
@@ -542,18 +994,40 @@ const changeOrders = {
     'A division that keeps no contract change orders has no Contract rows. That does not mean its jobs\' contracts never changed — say the record does not keep them there, never that there were none.',
     'line_unit_cost and bid_cost_change (qty_change × the line\'s unit cost: what the change adds to the bid budget) are level 3 and admin only, as the bid budget is. amount is given wherever the contract is.',
     'date_from/date_to select change orders by the date typed on them; one with no date falls outside any window.',
+    'Quantity change orders, one by one, are shown only in the Bid Items view and Cost Tracking. A login whose level opens neither gets the Contract change orders only, and no Quantity rows: say a line\'s quantity change orders are not shown at their level, never that there are none. A line\'s net change is bid_lines\' change_order_quantity, which the Schedule shows.',
   ],
   async load(c, scope) {
-    const { lists, unreadable } = await readJobLists(c, scope.divisions);
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
     const rows = [];
+    // A row cannot be gated by field: a division whose level opens neither
+    // the Bid Items view nor Cost Tracking gets no Quantity rows at all. They
+    // are handed to the engine as held back, with the reason, so an answer
+    // they could have been in names the division as left out — never reads
+    // as the job having no change orders. Only which job has them is kept on
+    // them (the Schedule shows a line's net change, so that much is open):
+    // never their dates, numbers or notes, which only the Bid Items view
+    // shows.
+    const withheld = [];
+    const withheldReason = {};
     for (const d of scope.divisions) {
+      const quantities = ctx.tabVisible(c.authz, d, BID_VIEW_TABS);
+      if (!quantities) {
+        withheldReason[d] = ctx.tabReason(c.authz, d, 'Quantity change orders, one by one,', BID_VIEW_TABS, true)
+          + ', so none of them is in these rows';
+      }
       for (const p of lists.get(d) || []) {
         const job = report.projName(p);
         const job_number = report.projJob(p) || null;
-        for (const co of changeOrdersOf(d, p)) rows.push({ division: d, job, job_number, ...co });
+        for (const co of changeOrdersOf(d, p)) {
+          if (co.kind === 'Quantity' && !quantities) {
+            withheld.push({ division: d, job, job_number, kind: co.kind });
+            continue;
+          }
+          rows.push({ division: d, job, job_number, ...co });
+        }
       }
     }
-    return { rows, unreadable, jobNames: listedNames(lists) };
+    return { rows, unreadable, withheld, withheldReason, jobNames: listedNames(lists), archivedJobs: archived };
   },
 };
 
@@ -602,6 +1076,7 @@ const dailyEntries = {
   },
   defaultColumns: ['date', 'division', 'job', 'cost_code', 'sub_code', 'quantity', 'labor_hours', 'crew_size', 'equipment', 'equip_hours', 'employee', 'total_cost'],
   limits: [
+    'An archived job\'s entries are not here: it is off the job list. Cost Tracking\'s per-code rates still count them, so a per-code figure there can be more than these rows add up to; archived_jobs has each archived job\'s entries and their cost.',
     'Units per man-hour, as Cost Tracking works it, is total quantity over total site_hours: metric ratio quantity per site_hours — NEVER quantity per labor_hours. site_hours is labor_hours less the hours on hauling rows (field_type "Haul — On Site" or "Haul — To/From Site"): a driver\'s hours were worked and paid, and labor_hours and Labor Hours on the page keep them, but they are not men on the work, so the page leaves them out of the rate. A hauling row has site_hours null, and so does a row with no labor hours. Where a group\'s site_hours total is zero or below the page shows no rate (—), and the ratio comes back null there too. A ratio of quantity per labor_hours (or labor_hours per quantity) is refused.',
     'Units per day is metric per_day of quantity: total quantity over the days with entries. That is the figure a bid line\'s planned_rate (bid_lines, the bid\'s Plan / Day) is set against — compare the two for the same job, cost_code and sub_code, where the line has a planned_rate. Group by job, cost_code and sub_code (Cost Tracking\'s rows are a sub code across all jobs, and each job under it) so different units are never added together — a ton and a square foot do not sum.',
     'quantity is what was put in place on that entry, in the unit of the bid line with the same cost and sub code. Many entries (equipment, material, other crew members) carry no quantity; that is normal, not missing work.',
@@ -610,7 +1085,7 @@ const dailyEntries = {
     'employee, job_class, rate and every cost field are level 3 and admin only: what a daily entry cost is not given below level 3 (the owner\'s decision for level 1 and 2).',
   ],
   async load(c, scope) {
-    const { lists, unreadable } = await readJobLists(c, scope.divisions);
+    const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);
     const names = new Map();
     for (const [, list] of lists) {
       for (const p of list) names.set(String(p.id), { job: report.projName(p), job_number: report.projJob(p) || null });
@@ -618,7 +1093,7 @@ const dailyEntries = {
     const ids = [...names.keys()];
     const divisions = scope.divisions.filter(d => lists.has(d));
     const jobNames = listedNames(lists);
-    if (!ids.length || !divisions.length) return { rows: [], unreadable, jobNames };
+    if (!ids.length || !divisions.length) return { rows: [], unreadable, jobNames, archivedJobs: archived };
 
     const from = scope.from || null;
     const to = scope.to || null;
@@ -690,12 +1165,250 @@ const dailyEntries = {
         total_cost: r.total_cost,
       };
     });
-    return { rows, capped, unreadable, jobNames };
+    return { rows, capped, unreadable, jobNames, archivedJobs: archived };
   },
 };
 
+// ── archived_jobs ──────────────────────────────────────────────────────────
+//
+// Turf's Archive Job takes a job off the job list — Home, Financials, the
+// schedules and every other job read here — and keeps its record, its bid and
+// its daily entries, so its rates still count in Cost Tracking. The Jobs tab
+// lists them under "Archived jobs" (tracker.html _projArchiveHTML): name,
+// job #, status, client, when and by whom it was archived, and its entries
+// (their cost to those who see job cost). The page reads them from the job
+// index's `archived` ids and any listed job whose record is marked archived
+// (loadProjects); so does this. Turf's alone: no other page archives a job.
+
+const ARCHIVE_DIVISIONS = ['turf'];
+
+/** Turf's archived jobs, as the Jobs tab reads them. Throws where it fails. */
+async function readArchivedJobs(c, d) {
+  const keys = report.PROJECT_KEYS[d];
+  if (!keys || !ARCHIVE_DIVISIONS.includes(d)) return [];
+  const idxRow = await c.sql`SELECT value FROM app_data WHERE key = ${`${c.companyCode}:${keys.index}`}`;
+  const idx = idxRow[0] && idxRow[0].value;
+  const listed = Array.isArray(idx) ? idx : (idx && Array.isArray(idx.ids) ? idx.ids : []);
+  const archived = idx && typeof idx === 'object' && !Array.isArray(idx) && Array.isArray(idx.archived) ? idx.archived : [];
+  const ids = [...new Set([...listed, ...archived].filter(Boolean).map(String))];
+  if (!ids.length) return [];
+  // Only the records marked archived come back: a listed job's record is
+  // never fetched twice over just to be put down again.
+  const rows = await c.sql`SELECT key, value FROM app_data WHERE key = ANY(${ids.map(id => `${c.companyCode}:${keys.prefix}${id}`)}) AND value->'archived' = 'true'::jsonb`;
+  return rows.map(r => r.value).filter(v => v && typeof v === 'object' && !Array.isArray(v) && v.archived === true && v.id != null);
+}
+
+/** Each archived job's daily entries: how many, and what they cost (costed as daily_entries does). Throws where it fails. */
+async function readArchivedEntries(c, d, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = await c.sql`
+    SELECT project_id, COUNT(*)::int AS entries,
+           SUM(CASE WHEN total_cost_override > 0 THEN total_cost_override ELSE
+                 COALESCE(labor_hours, 0) * COALESCE(rate, 0)
+                 + COALESCE(NULLIF(equip_total_override, 0),
+                            COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
+                 + COALESCE(material_cost, 0)
+               END)::float8 AS cost
+      FROM daily_tracking
+     WHERE company_code = ${c.companyCode}
+       AND division = ${d}
+       AND project_id = ANY(${ids})
+     GROUP BY project_id
+  `;
+  for (const r of rows) out.set(String(r.project_id), { entries: Number(r.entries) || 0, cost: r.cost == null ? null : Number(r.cost) });
+  return out;
+}
+
+const archivedJobs = {
+  key: 'archived_jobs',
+  label: 'Archived jobs',
+  about: 'the jobs archived off the job list, as the Jobs tab lists them under Archived jobs — name, job #, status, client, the day it was archived and by whom, how many daily entries it keeps, and (level 3 and admin) what those entries cost. An archived job is off the job list, Home and Financials; its bid and daily entries are kept, and still count in Cost Tracking',
+  divisions: ARCHIVE_DIVISIONS,
+  divisionLabel,
+  // The Jobs tab's list, open to level 1 and up; what the entries cost is
+  // shown only to those who see job cost.
+  minTier: 'basic',
+  tabs: ['info'],
+  dateField: 'archived_on',
+  fields: {
+    division:    { type: 'text', label: 'Division' },
+    job:         { type: 'text', label: 'Job', jobName: true },
+    job_number:  { type: 'text', label: 'Job #' },
+    status:      { type: 'text', label: 'Status' },
+    client:      { type: 'text', label: 'Client' },
+    archived_on: { type: 'date', label: 'Archived' },
+    archived_by: { type: 'text', label: 'Archived by' },
+    entries:     { type: 'number', label: 'Daily entries' },
+    cost:        { type: 'money', need: 'full', tabs: MONEY_TABS, label: 'Cost of its entries' },
+  },
+  defaultColumns: ['job', 'job_number', 'status', 'client', 'archived_on', 'archived_by', 'entries'],
+  limits: [
+    'These jobs are OFF the job list: no other job read (jobs, job_invoices, daily_entries and the rest) and no division total includes them. Never add them to those figures. Their bids and daily entries are kept, so Cost Tracking\'s per-code rates still count them.',
+    'entries is every daily entry the job keeps (the tab may say "last 90 days" until it has read them all); cost is what they cost, costed as each entry\'s total is. A job whose entries could not be read is named in unreadable, its entries and cost null — never 0.',
+    'Restoring a job puts it back on the job list; deleting one for good takes its record. Both are done on the Jobs tab, by those who may delete a job.',
+  ],
+  async load(c, scope) {
+    const rows = [];
+    const unreadable = [];
+    const names = [];
+    const wantEntries = !scope.fields || scope.fields.includes('entries') || scope.fields.includes('cost');
+    for (const d of scope.divisions) {
+      let list;
+      try { list = await deps.readArchived(c, d); }
+      catch (err) {
+        console.error(`[mathis-data] archived jobs ${d} failed:`, err.message);
+        unreadable.push(d);
+        continue;
+      }
+      let entries = null;
+      if (wantEntries && list.length) {
+        try { entries = await deps.readArchivedEntries(c, d, list.map(p => String(p.id))); }
+        catch (err) {
+          console.error(`[mathis-data] archived jobs' entries ${d} failed:`, err.message);
+          unreadable.push(`${divisionLabel(d)}'s archived jobs' daily entries`);
+        }
+      }
+      for (const p of list) {
+        const e = entries ? (entries.get(String(p.id)) || { entries: 0, cost: null }) : null;
+        const job = report.projName(p);
+        names.push(job);
+        rows.push({
+          division: d,
+          job,
+          job_number: report.projJob(p) || null,
+          status: str(p.status) || null,
+          client: str(p.client) || null,
+          archived_on: typeof p.archivedAt === 'string' && engine.calendarDay(p.archivedAt) ? engine.calendarDay(p.archivedAt) : null,
+          archived_by: str(p.archivedBy) || null,
+          entries: e ? e.entries : null,
+          cost: e ? (e.entries ? e.cost : 0) : null,
+        });
+      }
+    }
+    return { rows, unreadable, jobNames: names };
+  },
+};
+
+// ── infill_entries ─────────────────────────────────────────────────────────
+//
+// Turf's Infill Inventory tab: every entry, as its table lists it. An entry
+// with a job is bags used on that job; one without is bags produced (and its
+// poundage), as the tab's stock cards count them (tracker.html invByType,
+// report.js buildRubberInventory). Level 3 and admin only: the owner keeps
+// rubber inventory there, and no level 1 or 2 tab list opens it.
+
+/** A figure the tab reads with parseFloat, or null where none was entered. */
+function pfOrNull(v) {
+  if (v == null || v === '') return null;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+async function readInfillEntries(c) {
+  const rows = await c.sql`SELECT value FROM app_data WHERE key = ${`${c.companyCode}:fct_inventory`}`;
+  const v = rows[0] && rows[0].value;
+  return Array.isArray(v) ? v.filter(e => e && typeof e === 'object' && !Array.isArray(e)) : [];
+}
+
+const PRICE_SUM = what => `${what} is a per-unit figure, and those do not add. Use sum of the entries' own totals, or a ratio of two sums.`;
+
+const infillEntries = {
+  key: 'infill_entries',
+  label: 'Infill inventory entries',
+  about: 'every entry on the Infill Inventory tab — inv #, date, the job the bags went to (none for bags produced), rubber type, bags and their poundage, the material bought (supplier, PO #, units and unit cost), who ran it (employee, job class, rate and hours) and the equipment (its hours and unit cost)',
+  divisions: ['turf'],
+  divisionLabel,
+  minTier: 'full',
+  tabs: ['inventory'],
+  dateField: 'date',
+  fields: {
+    division:        { type: 'text', label: 'Division' },
+    inv_number:      { type: 'text', label: 'INV #' },
+    date:            { type: 'date', label: 'Date' },
+    job:             { type: 'text', label: 'Job', jobName: true },
+    job_number:      { type: 'text', label: 'Job #' },
+    on_job:          { type: 'bool', label: 'Used on a job' },
+    rubber_type:     { type: 'text', label: 'Rubber type' },
+    bags:            { type: 'number', label: 'Bags' },
+    poundage:        { type: 'number', label: 'Total poundage' },
+    material:        { type: 'text', label: 'Material' },
+    supplier:        { type: 'text', label: 'Supplier' },
+    po_number:       { type: 'text', label: 'PO #' },
+    units:           { type: 'number', label: 'Units purchased' },
+    unit_cost:       { type: 'price', label: 'Unit cost', noSum: PRICE_SUM('unit_cost') },
+    employee:        { type: 'text', label: 'Employee' },
+    job_class:       { type: 'text', label: 'Job class' },
+    rate:            { type: 'price', label: 'Rate', noSum: PRICE_SUM('rate') },
+    hours:           { type: 'number', label: 'Hours' },
+    equipment:       { type: 'text', label: 'Equipment' },
+    equip_hours:     { type: 'number', label: 'Equipment hours' },
+    equip_unit_cost: { type: 'price', label: 'Equipment unit cost', noSum: PRICE_SUM('equip_unit_cost') },
+  },
+  defaultColumns: ['inv_number', 'date', 'job', 'rubber_type', 'bags', 'poundage', 'employee', 'hours', 'equipment', 'equip_hours'],
+  limits: [
+    'An entry with a job (on_job true) is bags USED on that job; one without is bags PRODUCED, with their poundage. In stock for a rubber type is bags produced less bags used, as the tab\'s cards count it: filter on_job and group by rubber_type.',
+    'A blank figure was not entered; it is not zero. Bags and poundage are the tab\'s own; never add bags across rubber types as one stock.',
+    'An entry on a job also writes a row to that job\'s Daily Tracking, so its cost is already in the job\'s cost: never add these figures to jobs or daily_entries.',
+  ],
+  async load(c, scope) {
+    if (!scope.divisions.includes('turf')) return { rows: [], unreadable: [] };
+    let entries;
+    try { entries = await deps.readInfill(c); }
+    catch (err) {
+      console.error('[mathis-data] infill inventory failed:', err.message);
+      return { rows: [], unreadable: ['turf'] };
+    }
+    // The job each entry went to, by its id, from the job list (an entry on a
+    // job no longer listed keeps its job's id, and no name). A job list that
+    // could not be read leaves every entry's job unknown, and says so: the
+    // entries are all here, but no answer by job can be given from them, and
+    // no job name is checked against a list that was not read.
+    const { lists, unreadable: listUnread } = await readJobLists(c, ['turf']);
+    const listRead = !listUnread.length && lists.has('turf');
+    const byId = new Map((lists.get('turf') || []).map(p => [String(p.id), p]));
+    const rows = [];
+    for (const e of entries) {
+      const pid = e.project_id ? String(e.project_id) : '';
+      const p = pid ? byId.get(pid) : null;
+      const date = typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(e.date) ? e.date.slice(0, 10) : null;
+      if ((scope.from && (!date || date < scope.from)) || (scope.to && (!date || date > scope.to))) continue;
+      rows.push({
+        division: 'turf',
+        inv_number: str(e.inv_number) || null,
+        date,
+        job: p ? report.projName(p) : null,
+        job_number: p ? (report.projJob(p) || null) : null,
+        on_job: Boolean(pid),
+        rubber_type: str(e.rubber_type) || null,
+        bags: pfOrNull(e.bags_produced),
+        poundage: pfOrNull(e.total_poundage),
+        material: str(e.material) || null,
+        supplier: str(e.supplier) || null,
+        po_number: str(e.po_num) || null,
+        units: pfOrNull(e.units_purchased),
+        unit_cost: pfOrNull(e.unit_cost),
+        employee: str(e.employee) || null,
+        job_class: str(e.job_class) || null,
+        rate: pfOrNull(e.rate),
+        hours: pfOrNull(e.hours),
+        equipment: str(e.equipment) || null,
+        equip_hours: pfOrNull(e.equip_hours),
+        equip_unit_cost: pfOrNull(e.equip_unit_cost),
+      });
+    }
+    if (!listRead) {
+      return { rows, unreadable: [], unreadFigures: [`${divisionLabel('turf')}'s job list (which job each entry went to)`] };
+    }
+    return { rows, unreadable: [], jobNames: listedNames(lists) };
+  },
+};
+
+// Level 3 and admin, every field of it.
+for (const f of Object.values(infillEntries.fields)) f.need = 'full';
+
 module.exports = {
-  datasets: [jobs, bidLines, changeOrders, dailyEntries],
+  datasets: [jobs, jobInvoices, contractYears, bidLines, changeOrders, dailyEntries, archivedJobs, infillEntries],
   JOB_DIVISIONS,
   DAILY_ROW_CAP,
   divisionLabel,
@@ -709,5 +1422,15 @@ module.exports = {
   isHaulRow,
   readJobLists,
   listedNames,
+  contractBoxes,
+  contractYearsOf,
+  _cyrWhole,
+  _homeContractYears,
+  _finCleanBonus,
+  _finBonusFor,
+  _finIsTravel,
+  FIN_SETTINGS_KEYS,
+  BILLING_TABS,
+  readArchivedJobs,
   _deps: deps,
 };

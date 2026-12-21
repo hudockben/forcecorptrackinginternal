@@ -294,6 +294,9 @@ function queryDataTool(catalog, opts) {
       + (catalog.some(d => d.key === 'change_orders')
         ? 'A job\'s change orders are change_orders, one row per change order: co_no is its number however it was typed ("CO-010", "#10" and "No. 10" are all co_no 10), so "change order #10 on a job" is job eq that job and co_no eq 10. '
         : '')
+      + (catalog.some(d => d.key === 'job_invoices')
+        ? 'What a job billed its owner is job_invoices, one row per invoice as the job card lists it (date, invoice #, amount, note): "what have we invoiced on a job" is job eq that job, and its total is the job\'s invoiced to date; by year is group_by date:year with metric sum of amount. A job with no rows has no invoices yet — never say its billing is not tracked. Invoice numbers on purchase orders are suppliers\' bills, not a job\'s billing. '
+        : '')
       + (catalog.some(d => d.key === 'documents')
         ? 'A job\'s files are documents: to show files, list them filtered to the job (and folder) asked for'
           + (opens ? ' — the user opens each from its name in the table. '
@@ -981,7 +984,7 @@ function toolsFor(scope, division, authz, opts) {
           job: {
             type: 'string',
             maxLength: 80,
-            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job and you need its financial figures (contract, cost, profit, projection) — it searches every job in the division, while the default read is only the most recent handful. Partial names match; a name that matches none comes back with the closest job names to ask again with. For anything else about a job (its change orders, purchase orders, bid lines, daily entries, files), use query_data filtered to that job instead.',
+            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job and you need its financial figures (contract, invoiced to date, cost, profit, projection) — it searches every job in the division, while the default read is only the most recent handful. Partial names match; a name that matches none comes back with the closest job names to ask again with. For anything else about a job (its invoices, change orders, purchase orders, bid lines, daily entries, files), use query_data filtered to that job instead.',
           },
           limit: {
             type: 'integer',

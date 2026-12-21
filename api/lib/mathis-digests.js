@@ -44,6 +44,8 @@ const fuzzy    = require('./mathis-data/fuzzy');
 // A job's contract as its own page quotes it (contractOf), on every rowsFor
 // row read here — see pageRows.
 const jobsData = require('./mathis-data/jobs');
+// A job's invoices as its own card adds them up (the pages' readers).
+const jobInv   = require('./job-invoices');
 const payrollM = require('./payroll-metrics');
 const schedBoard = require('../scheduler/board');
 const driverSched = require('../driver/schedule');
@@ -84,7 +86,7 @@ function capList(list, cap = LIST_CAP) {
  * turns anything outside it into "I don't have that".
  */
 const COVERS = {
-  jobs: ['per-job contract value, bid budget, actual cost to date, projected final cost, percent complete, projected profit, gross profit earned to date, and variance'],
+  jobs: ['per-job contract value, invoiced to date and retention %, bid budget, actual cost to date, projected final cost, percent complete, projected profit, gross profit earned to date, and variance'],
   job_history: ['how each job\'s contract, cost and projected profit have MOVED over a window of days, from a nightly snapshot — the only history in this system'],
   quarry: ['sales, tons sold and crushed, cost per pit, tons on hand, and per-ton contribution against break-even'],
   dust: ['revenue across the three billing books, gallons, invoice ageing, and the product margin on a sprayed gallon'],
@@ -241,9 +243,9 @@ function pickJobIdentity(r) {
   };
 }
 
-const SALES_JOB_COVERS = ['each job by name, number and status — its contract value, bid budget, cost and profit are NOT here, because this user\'s access level (sales) does not include them'];
+const SALES_JOB_COVERS = ['each job by name, number and status — its contract value, invoices, invoiced to date, retention, bid budget, cost and profit are NOT here, because this user\'s access level (sales) does not include them'];
 const SALES_JOB_LIMITS = [
-  'This user holds the SALES level in this division. Contract values, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost or no contract on file.',
+  'This user holds the SALES level in this division. Contract values, invoices, invoiced to date, retention, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job figures like these and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost, no contract or no invoices on file, or as its billing not being tracked.',
 ];
 
 // What level 1 and level 2 get for each job — the owner's "match the pages"
@@ -259,13 +261,30 @@ function pickJobBasic(r) {
     // Read off the project as the Project Dashboard shows it; none on file is
     // unknown, never a contract of $0.
     contract: r.contract ? money(r.contract) : null,
+    ...billingOf(r),
   };
 }
 
-const BASIC_JOB_COVERS = ['each job by name, number, status and contract value — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
+/**
+ * What a job billed, off its card: Invoiced to Date (its invoices added up,
+ * 0 for a job with none yet — known, not missing) and its Retention %, a
+ * percent only (null where none is typed). Level 1 and up, as the card shows
+ * them (the owner's call of 2026-12-16).
+ */
+function billingOf(r) {
+  return {
+    invoicedToDate: money(r.invoiced || 0),
+    retentionPct: r.retention == null ? null : r.retention,
+  };
+}
+
+const BASIC_JOB_COVERS = ['each job by name, number, status, contract value, invoiced to date and retention % — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
 const BASIC_JOB_LIMITS = [
-  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities, plan and status) at level 1 and 2 alike. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
+  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details, contract value, invoiced to date and retention, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities and status) at level 1 and 2 alike. A bid line\'s Plan / Day and its quantity change orders one by one are in the Bid Items view, which some job pages open from level 2 and others only from level 3: where they are refused, say their level does not include them, never that there is no plan or none. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
 ];
+
+// What a job billed, for every level that is given it (level 1 and up).
+const JOB_BILLING_LIMIT = 'Every job keeps what it billed its owner, invoice by invoice: invoicedToDate is the job card\'s Invoiced to Date (its invoices added up; 0 is a job with no invoices yet, which is known, not missing) and retentionPct its Retention %, a percent only — no dollar figure of retention is kept. Never say a job\'s billing or invoicing is not tracked. For the invoices themselves, one by one or by year, use query_data on job_invoices filtered to the job.';
 
 // Level 1 and 2's division totals: how many jobs, and the contract on the
 // ones In Progress. Not jobFin.summarise: with no financials read it would
@@ -324,7 +343,11 @@ function rollupView(c, division) {
  */
 function pageRows(div, projects, fin) {
   return jobFin.rowsFor(div, projects, fin, false)
-    .map((r, i) => jobsData.withContract(r, jobsData.contractOf(div.key, projects[i])));
+    .map((r, i) => Object.assign({}, jobsData.withContract(r, jobsData.contractOf(div.key, projects[i])), {
+      // What the job billed, as its card adds it up, and its Retention %.
+      invoiced: jobInv._invTotal(projects[i]),
+      retention: jobInv.retentionOf(projects[i]),
+    }));
 }
 
 // A job with no priced bid lines has a bid budget of 0 on its page's total:
@@ -342,6 +365,7 @@ function pickJobRow(r) {
     complete:   !!r.complete,
     inProgress: !!r.inProgress,
     contract:   money(r.contract),
+    ...billingOf(r),
     bid:        budgeted ? money(r.bid) : null,
     actualCost: money(r.actual),
     projectedFinalCost: money(r.projected),
@@ -1096,7 +1120,7 @@ async function jobDigest(c, division, opts = {}) {
   const covers = sales ? SALES_JOB_COVERS : full ? COVERS.jobs : BASIC_JOB_COVERS;
   const jobLimits = narrow ? SEARCHED_JOB_LIMITS : JOB_LIMITS;
   const limits = sales ? SALES_JOB_LIMITS.concat(jobLimits)
-    : full ? jobLimits.concat([SUMMARY_BUDGET_LIMIT]) : BASIC_JOB_LIMITS.concat(jobLimits);
+    : full ? jobLimits.concat([SUMMARY_BUDGET_LIMIT, JOB_BILLING_LIMIT]) : BASIC_JOB_LIMITS.concat(jobLimits, [JOB_BILLING_LIMIT]);
 
   const extraCovers = [];
   if (inventory) extraCovers.push('rubber inventory by type: bags produced, used and in stock');

@@ -81,6 +81,46 @@ function jobOvertime(entries, division) {
   return out;
 }
 
+/**
+ * Every counted day of every employee who has ever booked one to `division`
+ * — in ANY division, because the forty is counted across all of them — as
+ * jobOvertime reads them. The one read of them: the Financials tab's column
+ * (the handler below) and Mathis's OT hours (api/lib/mathis-data/jobs.js)
+ * both come through here. The columns every payroll-metrics reader carries,
+ * for these reasons:
+ */
+async function readOvertimeEntries(sql, companyCode, division) {
+  return sql`
+    SELECT id, username, entry_type, status, division, job_id,
+           -- ::text, or the driver hands DATE back as a JS Date, weekStartOf
+           -- cannot read it, and every day is dropped as undated.
+           work_date::text                AS work_date,
+           -- The tiebreaks weeklyOvertime orders a shared date by, cast so
+           -- both sort the same characters the Payroll page does.
+           created_at::text               AS created_at,
+           computed_hours::float          AS computed_hours,
+           travel_hours::float            AS travel_hours,
+           -- Not read by the overtime total, but by the prevailing/standard
+           -- split of it: every payroll-metrics consumer carries them, so
+           -- none can quietly disagree with the Payroll page.
+           haul_type,
+           haul_hours::float              AS haul_hours,
+           haul_off_site_hours::float     AS haul_off_site_hours,
+           time_off_hours::float          AS time_off_hours
+    FROM timesheet_entries
+    WHERE company_code = ${companyCode}
+      AND entry_type   = 'daily'
+      AND status IN ('submitted', 'approved')
+      AND username IN (
+        SELECT username FROM timesheet_entries
+        WHERE company_code = ${companyCode}
+          AND division     = ${division}
+          AND entry_type   = 'daily'
+          AND status IN ('submitted', 'approved')
+      )
+  `;
+}
+
 async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -100,38 +140,7 @@ async function handler(req, res) {
 
   try {
     const sql = neon(process.env.DATABASE_URL);
-    // Every counted day of every employee who has ever booked one to this
-    // division — in ANY division, because the forty is counted across all of
-    // them. The columns every payroll-metrics reader carries, for these reasons:
-    const entries = await sql`
-      SELECT id, username, entry_type, status, division, job_id,
-             -- ::text, or the driver hands DATE back as a JS Date, weekStartOf
-             -- cannot read it, and every day is dropped as undated.
-             work_date::text                AS work_date,
-             -- The tiebreaks weeklyOvertime orders a shared date by, cast so
-             -- both sort the same characters the Payroll page does.
-             created_at::text               AS created_at,
-             computed_hours::float          AS computed_hours,
-             travel_hours::float            AS travel_hours,
-             -- Not read by the overtime total, but by the prevailing/standard
-             -- split of it: every payroll-metrics consumer carries them, so
-             -- none can quietly disagree with the Payroll page.
-             haul_type,
-             haul_hours::float              AS haul_hours,
-             haul_off_site_hours::float     AS haul_off_site_hours,
-             time_off_hours::float          AS time_off_hours
-      FROM timesheet_entries
-      WHERE company_code = ${payload.companyCode}
-        AND entry_type   = 'daily'
-        AND status IN ('submitted', 'approved')
-        AND username IN (
-          SELECT username FROM timesheet_entries
-          WHERE company_code = ${payload.companyCode}
-            AND division     = ${division}
-            AND entry_type   = 'daily'
-            AND status IN ('submitted', 'approved')
-        )
-    `;
+    const entries = await readOvertimeEntries(sql, payload.companyCode, division);
     return res.json({ division, jobs: jobOvertime(entries, division) });
   } catch (err) {
     console.error('[job-overtime]', err.message);
@@ -141,3 +150,5 @@ async function handler(req, res) {
 
 module.exports = handler;
 module.exports.jobOvertime = jobOvertime;
+module.exports.readOvertimeEntries = readOvertimeEntries;
+module.exports.JOB_DIVISIONS = JOB_DIVISIONS;
