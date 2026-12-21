@@ -153,6 +153,7 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
       for (const k of (q.keys || '').split(',')) { const v = value(k); if (v != null) values[k] = v; }
       return send(200, { values });
     }
+    if (m === 'GET' && /^\/api\/data\/[^/]*_lists$/.test(p)) W.listGets = (W.listGets || 0) + 1;
     if (p.startsWith('/api/data/')) return send(200, m === 'GET' ? { value: value(p.slice('/api/data/'.length)), updated_at: '2026-12-01T00:00:00.000Z' } : { ok: true });
     if (p === '/api/documents') return send(200, { documents: [], folders: [], counts: {} });
     return send(200, {});
@@ -185,8 +186,16 @@ async function pageChecks(browser, file, division) {
   // ── Records messages ──
   const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
   const G3 = ['custom-report', 'report-contact', 'branding'];
-  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3);
+  // 'lists' (build 6): a change to the division's lists recorded is read
+  // again; nothing records one yet (Mathis's list changes come later).
+  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3, ['lists']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
+  const ln = W.listGets || 0;
+  await post(page, { kind: 'lists', division: division === 'turf' ? 'paving' : 'turf', ids: ['suppliers'] });
+  await sleep(700);
+  ok('another division\'s lists message reads nothing', (W.listGets || 0) === ln, (W.listGets || 0) - ln);
+  await post(page, { kind: 'lists', division, ids: ['suppliers'] });
+  ok('a lists message of this division reads its lists again', await until(() => (W.listGets || 0) > ln), (W.listGets || 0) - ln);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
   await sleep(700);

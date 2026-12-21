@@ -52,6 +52,7 @@ const ROOT   = path.resolve(__dirname, '..');
 const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
 // What the server sends of a job's record below level 3.
 const { redactJob } = require(path.join(ROOT, 'api/lib/money-redact.js'));
+const { listServer } = require('./lib/list-stub');
 const PRICE_KEYS = ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'];
 
 let passed = 0, failed = 0;
@@ -145,9 +146,21 @@ async function openPage(page0, level, viewport, opts = {}) {
     const every = window.setInterval;
     window.setInterval = (fn, ms, ...rest) => (ms >= 10000 ? 0 : every(fn, ms, ...rest));
   }, { user, division: page0.division });
+  const listStubs = {};
   await page.route('**/api/**', async route => {
     const rq = route.request(), url = new URL(rq.url()), p = url.pathname, m = rq.method();
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    // The lists record, changed one entry at a time (build 6; Turf seeds its
+    // CRM pick lists once): its endpoint by the server's own rules.
+    const lk = p === '/api/data/' + page0.prefix + 'lists' ? page0.prefix + 'lists' : null;
+    if (lk && (m === 'GET' || m === 'POST')) {
+      const LS = listStubs[lk] || (listStubs[lk] = listServer(lk));
+      if (m === 'GET') return json(LS.read());
+      let body = null; try { body = JSON.parse(rq.postData() || 'null'); } catch {}
+      puts.push({ path: p + url.search, method: m, body });
+      const r = LS.post(body);
+      return json(r.body, r.status);
+    }
     if (m !== 'GET') {
       let body = null; try { body = JSON.parse(rq.postData() || 'null'); } catch {}
       puts.push({ path: p + url.search, method: m, body });

@@ -1165,12 +1165,18 @@ async function run(browser) {
 
 (async () => {
   const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
+  // The company is on file, as every real one is: a list change the page
+  // sends (Turf's first seed of the CRM pick lists) keeps its receipt under it.
+  await pool.query(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Job sync UI', $2) ON CONFLICT (code) DO NOTHING`,
+    [CO, ['turf', 'paving', 'kiewit', 'mansio']]).catch(e => console.log('  (company not put on file: ' + e.message + ')'));
   try { await run(browser); }
   catch (e) { failed++; console.log('  ✗ threw: ' + (e && e.stack || e)); }
   finally {
     await browser.close().catch(() => {});
     await pool.query('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']).catch(() => {});
     await pool.query('DELETE FROM daily_tracking WHERE company_code = $1', [CO]).catch(() => {});
+    await pool.query('DELETE FROM record_tombstones WHERE company_code = $1', [CO]).catch(() => {});
+    await pool.query('DELETE FROM companies WHERE code = $1', [CO]).catch(() => {});
     await pool.end().catch(() => {});
     server.close();
   }
