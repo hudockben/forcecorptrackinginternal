@@ -37,7 +37,46 @@ parent 1's files plus this `wip-backup/` folder.
 
 `sales-no-access.patch` and `pr4-wip.patch` are the same WIP as plain diffs.
 
-## Refresh at about 02:20 UTC on 2026-12-21 (latest — read this first)
+## Owner decisions at about 02:55 UTC on 2026-12-21 (recorded in wip-backup/actions-PLAN.md)
+
+- PR 7, decision 9: intercompany money in Mathis is level 3 and admin only ("I would go with your recommendation for PR7"). Pages unchanged.
+- PR 6, the open item "Daily rows on open pages": yes, open job pages show other writers' daily rows without a reload (poll + 'fct-records' message, the other polls' guards; no 409 on daily-row PUTs). Added to PR 6's contents.
+
+## Refresh at about 11:20 UTC on 2026-12-21 (latest refresh — read this first)
+
+- PR #654 merged 2026-12-20 06:09. The owner ALSO merged this backup branch into the default branch twice
+  (PR 655, 12-20 17:17; PR 656, 12-21 02:46; production deploy 02:50 of 042c9652 = tested 9bd4ce11 code plus
+  this wip-backup/ folder, which the site then served). Never put untested code in a backup tip's tree.
+- claude/eager-wright-heoo1x restarted on 042c9652: 27b4435f "Take the work-in-progress notes off the site"
+  (wip-backup/ removed, .vercelignore lists it) then b185ee4d = G2 (verified 53d2eb46 cherry-picked; same tree
+  plus .vercelignore). Opened as PR #657 at the owner's request ("Open pull request").
+- Next: G3 (CRM records, build 7) on b185ee4d, then G4, G5, G6-G8, each as follow-up PRs once the owner asks.
+- Leftover test gap for G3: the signed-out branch of _procAddSupplierNow's re-add guard is untested.
+
+## Refresh at about 08:20 UTC on 2026-12-21
+
+- PR branch still at `9bd4ce11` (PR 5 G1 pushed).
+- **G2** (parent 2 of this tip) is now a real commit, `9e3d912d` "Lists save one change at a time, so two people
+  editing them keep both", on `9bd4ce11`: built, verified in browsers, verify findings V1-V6 and V8 fixed (V7 is
+  pre-existing and closed by G5's gate), fix-stage sweep clean apart from known failures. The workflow's own final
+  sweep was running at 08:15; then its PR section and Tests line.
+- A review-audit workflow (wf_8c9bdf4c-5f3) checks the 21 edited existing suites lost no check, why the
+  mathis-records-jobpages reorder was needed, and the '200 with no results' rule. To-do list: scratchpad
+  pr5/g2-review-todo.md (copied here as g2-review-todo.md). Push G2 only after that and the standard review.
+- test-auto-report-browser's Payroll section failed 174/9 at about 03:00-04:00 UTC and passed 183/0 at about 07:00
+  on the same code: it depends on the time of day (local date vs UTC), not on G2.
+
+## Refresh at about 03:50 UTC on 2026-12-21
+
+- PR branch still at `9bd4ce11` (PR 5 G1 pushed).
+- **G2** (parent 2 of this tip): a new WIP snapshot of scratchpad/pr5/wt: `679cb00f` plus the build agent's edits to
+  other suites' list stubs (moved to scripts/lib/list-stub.js so their fake servers answer the new one-change list
+  saves). Its own whole sweep had 13 failing suites: 3 known (equipment-install, home-scroll-keep, doc-text flaky) and
+  the stub suites it was re-running (old-page, job-sync, procurement-po-race, job-money-tiers passed on rerun);
+  auto-report-browser (9 failed) still to be looked at. Not yet verified in browsers, fixed or swept by the workflow.
+- Before pushing G2: check that every edited existing suite changed only its list stub and lost no check.
+
+## Refresh at about 02:20 UTC on 2026-12-21
 
 - PR branch still at `9bd4ce11` (PR 5 G1 pushed).
 - **G2** (parent 2 of this tip, `8e85ede1`): a WIP snapshot of scratchpad/pr5/wt mid-build: commit `679cb00f` "Lists save

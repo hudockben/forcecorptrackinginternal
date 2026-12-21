@@ -187,7 +187,9 @@ const PEOPLE = {
   'field.f': { name: 'Field F.', role: 'level1', roles: { timesheet: 'level1', fuel: 'level1' } },
 };
 const IDS = {}, TOKENS = {};
-const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding'];
+// 'lists' (build 6): the page reads its lists again once a change to them is
+// recorded; nothing records one yet (Mathis's list changes come later).
+const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists'];
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);

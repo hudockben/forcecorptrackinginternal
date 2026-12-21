@@ -40,6 +40,7 @@ let chromium;
 try { ({ chromium } = require('playwright')); }
 catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
 const path = require('path');
+const { listServer } = require('./lib/list-stub');
 const http = require('http');
 const fs   = require('fs');
 // The server's cost-code normalising, so the fake Vault below files a line's
@@ -641,7 +642,24 @@ async function openPage(browser, W, role, { viewport = { width: 1474, height: 90
     }
     if (p === '/api/data/fct_projects_index') return send(200, { value: Object.keys(PROJECTS) });
     if (p === '/api/data/fct_lists') {
-      if (m === 'GET') return send(200, { value: W.lists, updated_at: W.listsAt });
+      // The lists record (build 6 changes it one entry at a time): its
+      // endpoint by the server's own rules (scripts/lib/list-stub.js), a
+      // supplier rename's records moved as api/supplier-contacts.js's rename
+      // moves them (the server's composite does the same, list-entries.js).
+      if (!W.listsStub) W.listsStub = listServer('fct_lists', W.lists);
+      const LS = W.listsStub;
+      if (LS.value !== W.lists) { LS.value = W.lists; LS.version++; }
+      if (m === 'GET') return send(200, LS.read());
+      if (m === 'POST') {
+        W.log.push({ api: 'data/fct_lists', method: m, q, body, role });
+        LS.composite = rn => {
+          W.log.push({ api: 'supplier-contacts', method: 'POST', q: { action: 'rename' }, body: { from: rn.from, to: rn.to }, role, via: 'lists' });
+          return contactsApi(W, role, 'POST', { action: 'rename', division: 'turf' }, { from: rn.from, to: rn.to })[1];
+        };
+        const r = LS.post(body);
+        W.lists = LS.value;
+        return send(r.status, r.body);
+      }
       if (m === 'PUT') {
         W.log.push({ api: 'data/fct_lists', method: m, q, body, role });
         if (body.baseUpdatedAt && body.baseUpdatedAt !== W.listsAt) return send(409, { error: 'conflict' });
@@ -859,11 +877,11 @@ async function asAdmin(browser, W) {
 
   // A vendor nobody has used: "+ Add" puts it on the supplier list.
   await cbPick(page, cell(page, drain, 'vendor'), 'Ferguson Waterworks', '+ Add "Ferguson Waterworks" as new supplier');
-  const listPut = await until(() => W.log.find(l => l.api === 'data/fct_lists' && l.method === 'PUT'));
-  ok('"+ Add" saves the supplier list', !!listPut);
-  ok('…with the new supplier on it, and the ones already there', listPut && eq(listPut.body.value.suppliers.map(s => s.name), ['LB Water', 'New Enterprise', 'Ferguson Waterworks']),
-    listPut && listPut.body.value.suppliers);
-  ok('…guarded against a colleague\'s save in between (baseUpdatedAt)', listPut && listPut.body.baseUpdatedAt === '2026-11-01T12:00:00.000Z');
+  const listPost = await until(() => W.log.find(l => l.api === 'data/fct_lists' && l.method === 'POST'));
+  ok('"+ Add" puts the supplier on the list, as one add', listPost && eq(listPost.body.ops.map(o => [o.op, o.list, o.entry && o.entry.name]), [['add', 'suppliers', 'Ferguson Waterworks']]),
+    listPost && listPost.body);
+  ok('…stored beside the ones already there', eq(W.lists.suppliers.map(s => s.name), ['LB Water', 'New Enterprise', 'Ferguson Waterworks']), W.lists.suppliers);
+  ok('…never a save of the whole lists (a colleague\'s change in between cannot be written over)', !W.log.some(l => l.api === 'data/fct_lists' && l.method === 'PUT'));
   ok('the page\'s own list has it too', await page.evaluate(() => lists.suppliers.some(s => s.name === 'Ferguson Waterworks')));
   ok('the row keeps the vendor', await cell(page, drain, 'vendor').inputValue() === 'Ferguson Waterworks');
 
@@ -2009,7 +2027,7 @@ async function fitsWide(browser) {
   const after = W.rows.find(x => x.id === 'Z1');
   ok('…and nothing was saved over the row: vendor, contact and email as they were', after.vendor === before.vendor
     && after.contact === before.contact && after.email === before.email, [after.vendor, after.contact, after.email]);
-  const listPuts = () => W.log.filter(l => l.api === 'data/fct_lists' && l.method === 'PUT').length;
+  const listPuts = () => W.log.filter(l => l.api === 'data/fct_lists' && (l.method === 'PUT' || l.method === 'POST')).length;
   const puts = listPuts();
   const qBox = await page.locator('#procurement-root [data-pr="Z3"][data-pf="quote_number"]').boundingBox();
   await cell(page, 'Z3', 'vendor').click();

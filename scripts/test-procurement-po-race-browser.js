@@ -40,6 +40,7 @@ const http   = require('http');
 const Module = require('module');
 const { Pool } = require('pg');
 const { chromium } = require('playwright');
+const { listServer } = require('./lib/list-stub');
 
 const ROOT = path.resolve(__dirname, '..');
 const CHROME = [process.env.PW_CHROMIUM, '/opt/pw-browsers/chromium', '/opt/pw-browsers/chromium-1194/chrome-linux/chrome']
@@ -214,12 +215,36 @@ async function openPage(browser, W) {
       const keys = (u.searchParams.get('keys') || '').split(',');
       const values = {};
       if (keys.includes('fct_project_p1')) values.fct_project_p1 = PROJECT;
-      if (keys.includes('fct_lists')) values.fct_lists = LISTS;
+      if (keys.includes('fct_lists')) values.fct_lists = W.listsStub ? W.listsStub.read().value : LISTS;
       return send(200, { values });
     }
     if (p === '/api/data/fct_projects_index') return send(200, { value: ['p1'] });
-    if (p === '/api/data/fct_lists' && m === 'GET') return send(200, { value: LISTS, updated_at: '2026-01-01T00:00:00Z' });
-    if (p === '/api/data/fct_lists' && m === 'PUT') { try { Object.assign(LISTS, (body && body.value) || {}); } catch {} return send(200, { ok: true, updated_at: new Date().toISOString() }); }
+    // The lists record (build 6 changes it one entry at a time): its endpoint
+    // by the server's own rules (scripts/lib/list-stub.js). A supplier rename
+    // moves what bears the name as the server's composite does (list-entries.js
+    // runs the move api/supplier-contacts.js's rename runs): here that
+    // handler's rename, on the database, logged as the call it is.
+    if (p === '/api/data/fct_lists') {
+      if (!W.listsStub) W.listsStub = listServer('fct_lists', LISTS);
+      const LS = W.listsStub;
+      if (m === 'GET') return send(200, LS.read());
+      if (m !== 'POST') { W.log.push({ api: 'data/fct_lists', method: m, body, status: 409 }); return send(409, { error: 'not expected' }); }
+      const renames = [];
+      LS.composite = rn => { renames.push(rn); return null; };
+      const r = LS.post(body);
+      W.log.push({ api: 'data/fct_lists', method: m, body, status: r.status, resp: r.body });
+      const moved = ((r.body && r.body.results) || []).filter(x => x && Array.isArray(x.po_ids));
+      for (let i = 0; i < renames.length && !(r.body && r.body.replayed); i++) {
+        const rn = renames[i];
+        const got = await callApi('POST', '/api/supplier-contacts?division=turf&action=rename', { from: rn.from, to: rn.to });
+        W.log.push({ api: 'supplier-contacts', method: 'POST', q: { division: 'turf', action: 'rename' }, body: { from: rn.from, to: rn.to },
+          status: got.statusCode, resp: got.body, via: 'lists' });
+        const b = got.body || {};
+        if (moved[i]) Object.assign(moved[i], { moved: b.moved || 0, merged: b.merged || 0, rows: b.rows || 0, pos: b.pos || 0, po_ids: b.po_ids || [] },
+          b.po_error ? { po_error: b.po_error } : {});
+      }
+      return send(r.status, r.body);
+    }
     if (p === '/api/data/fct_project_p1' && m === 'GET') return send(200, { value: PROJECT });
     if (p.startsWith('/api/data/')) return send(200, { value: null });
     return send(200, {});

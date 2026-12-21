@@ -485,6 +485,7 @@ let chromium;
 try { ({ chromium } = require('playwright')); }
 catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
 const path = require('path');
+const { listServer } = require('./lib/list-stub');
 const http = require('http');
 const fs   = require('fs');
 const ROOT = path.resolve(__dirname, '..');
@@ -2002,12 +2003,21 @@ async function openPage(browser, cfg, o = {}) {
     // Mathis's greeting, seen: no bubble over the page.
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
   }, { t: TOKEN, division: cfg.division });
+  // The lists record, changed one entry at a time (build 6; Turf seeds its
+  // CRM pick lists once): its endpoint by the server's own rules.
+  const listsStub = listServer(cfg.lists, { equipment: [], employees: [], suppliers: [] });
   await page.route('**/api/**', async route => {
     const req = route.request();
     const u   = new URL(req.url());
     const p   = u.pathname;
     const m   = req.method();
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    if (p === '/api/data/' + cfg.lists && (m === 'GET' || m === 'POST')) {
+      if (m === 'GET') return json(listsStub.read());
+      let body = null; try { body = JSON.parse(req.postData() || 'null'); } catch { /* none */ }
+      const r = listsStub.post(body);
+      return json(r.body, r.status);
+    }
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since  = u.searchParams.get('since') || '';
@@ -2057,7 +2067,7 @@ async function openPage(browser, cfg, o = {}) {
         const k = cfg.project + pr.id;
         if (keys.includes(k)) values[k] = JSON.parse(JSON.stringify(saved[k] || pr));
       }
-      if (keys.includes(cfg.lists)) values[cfg.lists] = { equipment: [], employees: [], suppliers: [] };
+      if (keys.includes(cfg.lists)) values[cfg.lists] = listsStub.read().value;
       return json({ values });
     }
     if (p === '/api/data/' + cfg.index) {

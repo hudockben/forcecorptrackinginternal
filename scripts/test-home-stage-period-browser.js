@@ -299,6 +299,7 @@ let chromium;
 try { ({ chromium } = require('playwright')); }
 catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
 const path = require('path');
+const { listServer } = require('./lib/list-stub');
 const http = require('http');
 const fs   = require('fs');
 const ROOT = path.resolve(__dirname, '..');
@@ -827,6 +828,9 @@ async function openPage(ctx, cfg, opts = {}) {
       return fetch0.apply(this, arguments);
     };
   }, { t: TOKEN, division: cfg.division });
+  // The lists record, changed one entry at a time (build 6; Turf seeds its
+  // CRM pick lists once): its endpoint by the server's own rules.
+  const listsStub = listServer(cfg.lists, { equipment: [], employees: [], suppliers: [] });
   await page.route('**/api/**', async route => {
     const req = route.request();
     const u   = new URL(req.url());
@@ -834,6 +838,12 @@ async function openPage(ctx, cfg, opts = {}) {
     const m   = req.method();
     // Not answered once the page has gone (a held read, at the end).
     const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    if (p === '/api/data/' + cfg.lists && (m === 'GET' || m === 'POST')) {
+      if (m === 'GET') return json(listsStub.read());
+      let body = null; try { body = JSON.parse(req.postData() || 'null'); } catch { /* none */ }
+      const r = listsStub.post(body);
+      return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) }).catch(() => {});
+    }
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '';
@@ -863,7 +873,7 @@ async function openPage(ctx, cfg, opts = {}) {
       const keys = (u.searchParams.get('keys') || '').split(',');
       const values = {};
       for (const pr of book.projects) if (keys.includes(cfg.project + pr.id)) values[cfg.project + pr.id] = JSON.parse(JSON.stringify(pr));
-      if (keys.includes(cfg.lists)) values[cfg.lists] = { equipment: [], employees: [], suppliers: [] };
+      if (keys.includes(cfg.lists)) values[cfg.lists] = listsStub.read().value;
       return json({ values });
     }
     if (p === '/api/data/' + cfg.index) return json({ value: idx.ts ? { ids: idx.ids.slice(), _ts: idx.ts } : idx.ids.slice() });

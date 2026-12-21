@@ -1961,6 +1961,7 @@ This may ship as several PRs grouped by endpoint. Each is safe alone for the sam
 - **Daily rows:** a field PATCH with `updated_at`; a delete composite (links, PO delivery, tombstone). Row tombstones (PR 1 writes them for rows carrying a PO #) are written for every daily row delete.
 - **Trucking tickets:** a ticket-plus-cost-row endpoint.
 - **Inventory:** a row endpoint.
+- **Open pages show other writers' daily rows without a reload** (owner, 2026-12-21; see 5.3): the job pages' poll and the 'fct-records' message read daily rows too, under the other polls' guards (no take-over of unsaved edits, wait while a box has the focus or the tab is hidden). Ships in the same commit as the page half it needs.
 
 **Why it is safe alone:** new endpoints that pages move to. Old pages' existing calls are unchanged; tombstones answer old re-sends with the 409 every job page already handles, as in PR 1.
 
@@ -2102,7 +2103,7 @@ These come from memory note project_test_environment:
 6. **Ungated Turf inputs.** Level1 editing job fields, daily rates, Manage Lists, trucking cells and the construction schedule all work through ungated page inputs. *Recommend that Mathis follows the documented tier (level2+ edit, level3+ manage), and that you decide separately whether to tighten the pages.*
 7. **Supplier suggestions for level 1/2.** /api/po-catalog returns vendors to every level today (api/po-catalog.js:163-196, 235). *Recommend that Mathis shows none to level1/2, per your rule, and that the endpoint is fixed separately.*
 8. **Supplier contacts outside Turf at level 2.** The server allows it; no page does it. *Recommend refusing it (PR 2).*
-9. **Intercompany money for level 1/2.** This is undecided, and the page has no level gate. *Recommend level3+ only until you decide (affects PR 7 only).*
+9. **Intercompany money for level 1/2.** This is undecided, and the page has no level gate. *Recommend level3+ only until you decide (affects PR 7 only).* **DECIDED 2026-12-21 by the owner ("I would go with your recommendation for PR7"): level 3 and admin only.** Mathis cards and answers show intercompany money (rates, amounts, totals, invoices) only to level 3 and admin logins; levels 1/2 get the rows without the money, or a plain refusal where the row is only money. The pages do not change: on 2026-12-20 the owner kept the whole IC billing list for Trucking and Dust Control logins below level 3, so here Mathis is stricter than the page (as in decision 6). Opening it to level 1/2 later is a one-line rule change in PR 7's money check.
 10. **Does "schedule open to level 1" include the construction schedule?** *Recommend following each division's tabs as they are today until you say.*
 11. **Recipient groups and new email schedules** wait for the email decision. *Recommend allowing only "turn off" and "delete schedule" now.*
 12. **Change history** keeps the typed request even after the conversation is deleted. *Recommend keeping it, visible to that user, their division's admins and platform admins.*
@@ -2136,7 +2137,7 @@ These come from memory note project_test_environment:
 - **Job-page PO poll and unsaved edits.** Whether a job page's PO poll drops an order absent from the server while that tab has unsaved edits on it. Tested in PR 1.
 - **Pre-protocol tabs.** The job pages send `baseUpdatedAt`, `editedFields`, `editedLineFields` and the deleted ids at the earliest commit this shallow clone holds (fb18daf, 2026-11-19; tracker.html:11166-11168 today). When they started cannot be dated here, nor what a build from before then does with `merged` or with a 409. PR 1's log line finds any that still save.
 - **Receipt photos.** The library OCRs pictures (api/lib/mathis-library.js:1558-1571 at HEAD), but how well it reads receipts and quotes is untested. Checked before PR 1 merges the scan paths.
-- **Daily rows on open pages.** Whether open job pages show a daily row inserted by another writer without reload (affects PR 6).
+- **Daily rows on open pages.** Whether open job pages show a daily row inserted by another writer without reload (affects PR 6). **DECIDED 2026-12-21 by the owner ("PR6 whatever your recommendation is"): yes, without a reload.** Today the job pages' poll (_pollAll: cost rows, POs, trucking, payroll trucking, inventory, CRM, SOE, projects) does not read daily rows. PR 6 adds a daily-row read to that poll and to the 'fct-records' message Mathis posts, under the same guards the other polls keep: nothing is taken over a row the person has changed and not saved, nothing is read while a box of the page has the focus (it waits for the focus to leave), a hidden tab waits until it is shown, and a row another writer deleted leaves the screen unless this tab holds unsaved edits on it (then it says so). Daily-row saves stay as they are: no 409 on daily-row PUTs; the same row changed by both, the later save wins. Fits "fixes cannot rely on reloads".
 - **The company's time zone** for "today" (1.4).
 - **Restore calls** for supplier-contact and report-contact soft deletes.
 - **Deleted recipient groups.** What a scheduled email does with the id of a deleted recipient group (office map unclear).

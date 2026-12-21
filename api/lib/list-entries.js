@@ -322,11 +322,15 @@ const unknownList = (key, list) => ({ status: 400, body: { error: 'Unknown list'
 const PROTO = '__proto__';
 const namesProto = o => isObj(o) && has(o, PROTO);
 
-function validMatch(m) {
-  if (typeof m === 'string') return m.trim() !== '';
+// `blank`: '' may name an entry saved with no name (an older page stored one
+// for a row nobody typed in; { key: '', nth, of } one of several), so it can
+// still be changed or removed. Never for a rename: nothing follows a blank
+// name, and a supplier's rename would carry every record with no supplier.
+function validMatch(m, blank) {
+  if (typeof m === 'string') return blank || m.trim() !== '';
   if (typeof m === 'number') return Number.isFinite(m);
   if (isObj(m)) {
-    return (typeof m.key === 'string' ? m.key.trim() !== '' : typeof m.key === 'number' && Number.isFinite(m.key))
+    return (typeof m.key === 'string' ? blank || m.key.trim() !== '' : typeof m.key === 'number' && Number.isFinite(m.key))
       && Number.isInteger(m.nth) && Number.isInteger(m.of) && m.nth >= 1 && m.of >= 1 && m.nth <= m.of;
   }
   return false;
@@ -429,7 +433,8 @@ function readRequest(key, raw) {
       if (typeof op.recordId !== 'string' || !op.recordId) return invalid(`${at}: restore names the removed entry (recordId).`);
       continue;
     }
-    if (!validMatch(op.match)) return invalid(`${at}: match names an entry (its key, or { key, nth, of }).`);
+    const blankOk = op.op !== 'rename' && (shape.kind === 'strings' || shape.kind === 'named' || shape.kind === 'codes');
+    if (!validMatch(op.match, blankOk)) return invalid(`${at}: match names an entry (its key, or { key, nth, of }).`);
     if (op.op === 'set') {
       if (shape.kind === 'map') {
         // `expect` is the value as read; absent (as null and '') for a key
