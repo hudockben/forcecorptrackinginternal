@@ -349,9 +349,24 @@
     '.mathis-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}',
     '.mathis-chip button{background:none;border:none;color:var(--muted,#8b8b9a);cursor:pointer;font-size:14px;line-height:1;padding:0 4px}',
     '.mathis-chip button:hover{color:var(--red,#ef4444)}',
-    '.mathis-up{flex:1 1 100%;font-size:11px;color:var(--muted,#8b8b9a)}',
+    // One line per file when several were dropped at once.
+    '.mathis-up{flex:1 1 100%;font-size:11px;color:var(--muted,#8b8b9a);white-space:pre-line}',
     '.mathis-up.err{color:var(--red,#ef4444)}',
     '.mathis-attached{font-size:11px;opacity:.75;margin-top:3px}',
+    // Files dragged over the open panel: the chat box says it takes them,
+    // drawn over the box (never beside it), so nothing in the panel moves.
+    // The app's green, #16a34a: 3:1 and more on the dark pages' panel and
+    // on the white Mathis page alike; the words in the panel's own text
+    // colour. Never under the pointer: the box below still gets the events.
+    '.mathis-foot{position:relative}',
+    '.mathis-drop{position:absolute;top:4px;right:4px;bottom:4px;left:4px;z-index:3;display:flex;align-items:center;',
+    'justify-content:center;gap:8px;padding:0 12px;border:2px dashed #16a34a;border-radius:10px;pointer-events:none;',
+    'background:linear-gradient(rgba(22,163,74,.12),rgba(22,163,74,.12)),var(--card,#14141c);color:var(--text,#e0e0e0);',
+    'font:600 13px/1.3 system-ui,-apple-system,sans-serif;text-align:center}',
+    '.mathis-drop[hidden]{display:none}',
+    '.mathis-drop svg{width:18px;height:18px;flex:0 0 auto;color:#16a34a}',
+    '.mathis-embed .mathis-drop{top:8px;right:max(20px,calc((100% - 760px)/2));bottom:22px;left:max(20px,calc((100% - 760px)/2));',
+    'border-radius:14px;font-size:14px}',
     // A library answer's sources: title, page, the passage, a download.
     '.mathis-src{white-space:normal}',
     '.mathis-src-list{list-style:none;margin:7px 0 0;padding:0;display:flex;flex-direction:column;gap:9px}',
@@ -568,12 +583,17 @@
    * upload path and one download path, not two. */
   var LIB_URL = '/api/ai/mathis-library';
   var MAX_ATTACH = 3;                       // mirrors MAX_ATTACHMENTS in api/lib/mathis-tools.js
+  var FULL_WORDS = 'You can attach up to ' + MAX_ATTACH + ' documents to one question.';
   var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
   var ACCEPT = '.pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif';   // the library's own list
   var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
     '5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
-  var attachState = { items: [], uploading: false, line: '', lineErr: false, lineFor: null };
+  /* lineParts: the line's lines that say why a document went as "file
+   * only", each with that document's id (one file's line, or its own line of
+   * a batch's), so Read again making it readable takes its line away.
+   * pasteMissed: something was pasted while a file uploaded (not taken). */
+  var attachState = { items: [], uploading: false, line: '', lineErr: false, lineParts: null, pasteMissed: false };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
   /* What that question is about (focusBody(), both of its tries): read once
@@ -584,6 +604,75 @@
    * the probe) wins; this mirrors MAX_BYTES in api/lib/mathis-library.js for
    * a file chosen before the probe has answered. The server checks again. */
   var LIB_MAX_BYTES = 20 * 1024 * 1024;
+
+  /* Why the library will not take a file, by its name, in the library's own
+   * words ('' when it takes it): mirrors typeFromName, REFUSED and
+   * ALLOWED_WORDS in api/lib/mathis-library.js, sentence for sentence
+   * (scripts/test-mathis-paste-drop-browser.js fails if they drift). Asked
+   * before a file is read or sent, as the endpoint asks it before anything
+   * else, so a .zip dropped on the box is refused at once and nothing goes
+   * up. Which types it takes is ACCEPT and the library's own list from the
+   * probe (limits.types) together, so a type the library starts taking is
+   * never refused here by an older copy of this file. The server checks
+   * again. */
+  var LIB_TYPE_WORDS = 'The library takes PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, TXT, MD, ' +
+    'and JPG, PNG, WEBP or GIF pictures.';
+  var LIB_REFUSED = {
+    doc:  'Old Word .doc files cannot be read. Open it in Word and save it as .docx.',
+    docm: 'Word files with macros cannot be added. Save it as a plain .docx.',
+    dot:  'Word templates cannot be added. Save it as .docx.',
+    dotx: 'Word templates cannot be added. Save it as .docx.',
+    rtf:  'Rich-text files cannot be read. Save it as .docx or PDF.',
+    odt:  'OpenDocument files cannot be read. Save it as .docx.',
+    pages: 'Pages files cannot be read. Export it as .docx or PDF.',
+    xls:  'Old Excel .xls files cannot be read. Open it in Excel and save it as .xlsx.',
+    xlsm: 'Excel files with macros cannot be added. Save it as a plain .xlsx.',
+    xlsb: 'Binary Excel files cannot be read. Save it as .xlsx.',
+    ods:  'OpenDocument spreadsheets cannot be read. Save it as .xlsx.',
+    numbers: 'Numbers files cannot be read. Export it as .xlsx or CSV.',
+    ppt:  'Old PowerPoint .ppt files cannot be read. Open it in PowerPoint and save it as .pptx.',
+    pptm: 'PowerPoint files with macros cannot be added. Save it as a plain .pptx.',
+    odp:  'OpenDocument presentations cannot be read. Save it as .pptx.',
+    key:  'Keynote files cannot be read. Export it as .pptx or PDF.',
+    heic: 'iPhone HEIC photos cannot be read. Save it as JPG (or set the camera to "Most Compatible") and upload that.',
+    heif: 'HEIF photos cannot be read. Save it as JPG and upload that.',
+    tif:  'TIFF images cannot be read. Save it as PDF or JPG.',
+    tiff: 'TIFF images cannot be read. Save it as PDF or JPG.',
+    bmp:  'BMP images cannot be read. Save it as PNG or JPG.',
+    svg:  'SVG drawings cannot be added. Save it as PDF or PNG.',
+    html: 'Web pages cannot be added. Print it to PDF and upload that.',
+    htm:  'Web pages cannot be added. Print it to PDF and upload that.',
+    msg:  'Outlook messages cannot be read. Save the email as PDF.',
+    eml:  'Email files cannot be read. Save the email as PDF.',
+    zip:  'Zip files cannot be added. Upload the files inside it one at a time.',
+    dwg:  'CAD drawings cannot be read. Plot it to PDF and upload that.'
+  };
+  function libTakes(ext) {
+    if (ACCEPT.split(',').indexOf('.' + ext) >= 0) return true;
+    var types = libOffer.limits && libOffer.limits.types;
+    if (!Array.isArray(types)) return false;
+    for (var i = 0; i < types.length; i++) if (types[i] && String(types[i].ext || '').toLowerCase() === ext) return true;
+    return false;
+  }
+  /* A file's name as the library reads it (cleanFilename there): the last
+   * part of a path, control characters and runs of spaces (a no-break space
+   * too) made one space, trimmed. So "plan.pdf " is a PDF here as it is
+   * there, and is never refused for a type it has. */
+  function libName(name) {
+    return String(name == null ? '' : name).split(/[\\/]/).pop()
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function typeRefusal(name) {
+    var clean = libName(name);
+    // No name left at all: the library says so itself.
+    if (!clean) return '';
+    var m = /\.([A-Za-z0-9]{1,10})$/.exec(clean);
+    var ext = m ? m[1].toLowerCase() : '';
+    if (ext && libTakes(ext)) return '';
+    if (Object.prototype.hasOwnProperty.call(LIB_REFUSED, ext)) return LIB_REFUSED[ext];
+    if (!ext) return 'That file\'s name has no type (like .pdf or .docx) at the end. ' + LIB_TYPE_WORDS;
+    return '.' + ext + ' files cannot be added to the library. ' + LIB_TYPE_WORDS;
+  }
 
   /* Whether this login has a library: null until the endpoint has said so
    * (GET ?probe=1), then true, or false on its 403. A login with none — a
@@ -1074,15 +1163,21 @@
   function setUp(text, isErr) {
     attachState.line = text ? String(text) : '';
     attachState.lineErr = Boolean(isErr);
-    attachState.lineFor = null;
+    attachState.lineParts = null;
     drawAttach();
+  }
+  /* The line as lines of their own ({ text, id }): those with a document's
+   * id say why it went as "file only", and go when it is readable. */
+  function sayLines(parts, isErr) {
+    setUp(parts.map(function (p) { return p.text; }).join('\n'), isErr);
+    if (parts.some(function (p) { return p.id; })) attachState.lineParts = parts;
   }
   function addAttachment(doc) {
     var id = Number(doc && doc.id);
     if (!isFinite(id) || id <= 0) return false;
     for (var i = 0; i < attachState.items.length; i++) if (attachState.items[i].id === id) return true;
     if (attachState.items.length >= MAX_ATTACH) {
-      setUp('You can attach up to ' + MAX_ATTACH + ' documents to one question.', true);
+      setUp(FULL_WORDS, true);
       return false;
     }
     attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document'), fileOnly: fileOnly(doc) });
@@ -1117,8 +1212,17 @@
         // "file only" says Mathis cannot read it: so whenever it cannot.
         var fo = !readable(doc);
         if (it.fileOnly !== fo) { it.fileOnly = fo; changed = true; }
-        // The line saying why it went as "file only" goes with it.
-        if (!fo && attachState.lineFor === id) { attachState.line = ''; attachState.lineErr = false; attachState.lineFor = null; changed = true; }
+        // The line saying why it went as "file only" goes with it: the
+        // whole line for one file, its own line of a batch's.
+        if (!fo && attachState.lineParts) {
+          var rest = attachState.lineParts.filter(function (p) { return p.id !== id; });
+          if (rest.length < attachState.lineParts.length) {
+            attachState.line = rest.map(function (p) { return p.text; }).join('\n');
+            if (!rest.length) attachState.lineErr = false;
+            attachState.lineParts = rest.some(function (p) { return p.id; }) ? rest : null;
+            changed = true;
+          }
+        }
       });
     });
     if (changed) drawAttach();
@@ -1132,35 +1236,246 @@
     return doc;
   }
 
-  function uploadAndAttach(file) {
-    if (attachState.uploading) return;
+  /* One file from the paperclip, a paste or a drop: the one way a file goes
+   * on the next question. Resolves with { err }: the refusal it showed, ''
+   * when the file went on as a chip, and { note, id } when it went as "file
+   * only" (inBatch: one of several dropped together, said all together at
+   * the batch's end). */
+  function uploadAndAttach(file, inBatch) {
+    if (attachState.uploading) return Promise.resolve({ err: '' });
     if (attachState.items.length >= MAX_ATTACH) {
-      setUp('You can attach up to ' + MAX_ATTACH + ' documents to one question.', true);
-      return;
+      setUp(FULL_WORDS, true);
+      return Promise.resolve({ err: FULL_WORDS });
+    }
+    // A type the library does not take: its own sentence, and nothing is read or sent.
+    var refused = typeRefusal(file && file.name);
+    if (refused) {
+      setUp(refused, true);
+      return Promise.resolve({ err: refused });
     }
     attachState.uploading = true;
     if (clipBtn) clipBtn.disabled = true;
-    libUpload(file, { visibility: 'private' }, function (t) { setUp(t, false); }).then(function (doc) {
+    return libUpload(file, { visibility: 'private' }, function (t) { setUp(whileUp(t), false); }).then(function (doc) {
       if (attachable(doc)) {
         // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
         setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' Mathis can file it onto an order or into Documents, but cannot read it.', false);
         if (addAttachment(doc)) {
           keepLocal(doc, file);
-          if (!readable(doc)) attachState.lineFor = Number(doc.id);
+          if (!readable(doc)) attachState.lineParts = [{ text: attachState.line, id: Number(doc.id) }];
+          return { err: '', note: readable(doc) ? '' : attachState.line, id: Number(doc.id) };
         }
+        return { err: attachState.lineErr ? attachState.line : '' };
       }
-      else {
-        setUp(String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
-          ' It is kept in your library, but it cannot go with a question.', true);
-      }
+      var kept = String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+        ' It is kept in your library, but it cannot go with a question.';
+      setUp(kept, true);
+      return { err: kept };
     }, function (err) {
-      setUp((err && err.message) || 'The upload did not finish.', true);
-    }).then(function () {
+      var said = (err && err.message) || 'The upload did not finish.';
+      setUp(said, true);
+      return { err: said };
+    }).then(function (r) {
       attachState.uploading = false;
       if (clipBtn) clipBtn.disabled = false;
+      if (!inBatch) sayMissed();
       if (api && typeof api.onLibrary === 'function') { try { api.onLibrary(); } catch (e) {} }
+      return r;
     });
+  }
+
+  /* ── A screenshot pasted, files dropped (the owner, 2026-12-21: "Add
+   * screenshot paste", "add drag and drop files too") ──
+   * Each goes exactly as a file chosen with the paperclip does, through
+   * uploadAndAttach: the same upload to the person's library (private to
+   * them), the same chip, the same limits and refusals. Only where the
+   * paperclip is offered: on a page about the person's own entries, for a
+   * login with no library, and before the probe has answered, a paste is the
+   * browser's own and a file let go over the panel is only kept from
+   * replacing the page. While a file uploads the paperclip is off, and so
+   * are these. */
+  var PASTED_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  // The name a browser gives a picture taken off the clipboard.
+  var PASTED_NAME = /^(?:image|blob|clipboard|untitled|pasted[ _-]?image)(?:[ _-]?\(?\d+\)?)?(?:\.[A-Za-z0-9]{1,5})?$/i;
+  var DROP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 17v3h16v-3"/></svg>';
+  var dropEl = null, dropTimer = 0;
+  /* Something pasted while a file uploads is not taken, as the paperclip is
+   * off then. A paste has no button to grey out, so the line says it: under
+   * the upload's progress, and again once the upload is over. */
+  var PASTE_WAIT = 'Still uploading \u2014 paste it again once the file is attached.';
+  var PASTE_MISSED = 'What you pasted while a file was uploading was not added \u2014 paste it again.';
+  function whileUp(t) { return attachState.pasteMissed ? (t ? t + '\n' : '') + PASTE_WAIT : t; }
+  function sayMissed() {
+    if (!attachState.pasteMissed) return;
+    attachState.pasteMissed = false;
+    var parts = attachState.lineParts || (attachState.line ? [{ text: attachState.line, id: 0 }] : []);
+    sayLines(parts.concat([{ text: PASTE_MISSED, id: 0 }]), true);
+  }
+  function attachOffered() { return Boolean(clipBtn) && canAttach() && libOffer.state === true; }
+  function takesFilesNow() { return attachOffered() && !attachState.uploading; }
+  function carriesFiles(e) {
+    var dt = e && e.dataTransfer;
+    return Boolean(dt) && Array.prototype.indexOf.call(dt.types || [], 'Files') >= 0;
+  }
+  function filesIn(dt) {
+    var out = [], i;
+    if (dt.files && dt.files.length) {
+      for (i = 0; i < dt.files.length; i++) if (dt.files[i]) out.push(dt.files[i]);
+      return out;
+    }
+    for (i = 0; dt.items && i < dt.items.length; i++) {
+      var it = dt.items[i];
+      var f = it && it.kind === 'file' && typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+      if (f) out.push(f);
+    }
+    return out;
+  }
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  /* A pasted picture under the browser's own name (image.png) is filed as
+   * "Screenshot 2026-12-21 14.05.32.png", the time here, so the library does
+   * not fill with image.png. A file with a name of its own keeps it. */
+  function pastedFile(f) {
+    var ext = PASTED_EXT[String((f && f.type) || '').toLowerCase()];
+    var name = String((f && f.name) || '');
+    if (!ext || (name && !PASTED_NAME.test(name))) return f;
+    var d = new Date();
+    var called = 'Screenshot ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' +
+      two(d.getHours()) + '.' + two(d.getMinutes()) + '.' + two(d.getSeconds()) + '.' + ext;
+    try { return new File([f], called, { type: f.type, lastModified: d.getTime() }); } catch (e) { return f; }
+  }
+  /* Text on the clipboard that only names the files on it (a file copied in
+   * Finder or a file manager) is not text to paste. */
+  function onlyNames(text, files) {
+    var names = files.map(function (f) { return String((f && f.name) || '').toLowerCase(); });
+    return String(text).split(/[\r\n]+/).every(function (l) {
+      var base = l.trim().replace(/^file:\/\//i, '').split(/[\\/]/).pop();
+      try { base = decodeURIComponent(base); } catch (e) {}
+      return !base || names.indexOf(base.toLowerCase()) >= 0;
+    });
+  }
+  function onPaste(e) {
+    var cd = e.clipboardData;
+    if (!cd || !attachOffered()) return;
+    var files = filesIn(cd);
+    if (!files.length) return;
+    // Cells copied from Excel or a passage from Word come with a picture of
+    // themselves: the text is what was meant, and pastes as it always has.
+    var text = '';
+    try { text = cd.getData('text/plain') || ''; } catch (err) { text = ''; }
+    if (text.trim() && !onlyNames(text, files)) return;
+    e.preventDefault();
+    if (attachState.uploading) {
+      if (!attachState.pasteMissed) { attachState.pasteMissed = true; setUp(whileUp(attachState.line), attachState.lineErr); }
+      return;
+    }
+    attachFiles(files.map(pastedFile), []);
+  }
+  function showDrop(on) {
+    if (!dropEl) return;
+    clearTimeout(dropTimer);
+    dropEl.hidden = !on;
+    // A drag that ends without a dragleave here (the window left, Escape)
+    // never leaves the box marked: a drag still over it says so again.
+    if (on) dropTimer = setTimeout(function () { dropEl.hidden = true; }, 1000);
+  }
+  /* A file over the panel is the panel's: never opened by the browser in
+   * place of the page, never handed on to a drop zone of the page around it
+   * (a job's Documents tab, the Mathis page's Library drawer), which in turn
+   * keep their own drops, since nothing here listens outside the panel. */
+  function onDragOver(e) {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var take = takesFilesNow();
+    try { e.dataTransfer.dropEffect = take ? effectFor(e.dataTransfer) : 'none'; } catch (err) {}
+    showDrop(take);
+  }
+  /* What a drop here does: a copy whenever the drag allows one (the
+   * browser's own pick, for a drag that allows a copy or a move, is a move),
+   * else what the drag does allow, as the page's own drop zones take it.
+   * Told "copy", a drag that allows only a move or a link is never let go,
+   * and nothing is said. */
+  function effectFor(dt) {
+    var a = String((dt && dt.effectAllowed) || 'all');
+    if (a === 'all' || a === 'uninitialized' || /copy/i.test(a)) return 'copy';
+    if (/move/i.test(a)) return 'move';
+    if (/link/i.test(a)) return 'link';
+    return 'none';
+  }
+  function onDragLeave(e) {
+    if (!dropEl || dropEl.hidden) return;
+    var to = e.relatedTarget;
+    if (to && to.nodeType === 1 && panel.contains(to)) return;
+    showDrop(false);
+  }
+  function onDrop(e) {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    showDrop(false);
+    if (!takesFilesNow()) return;
+    // Copied here, inside the drop event: the browser empties the list as
+    // soon as the event is over.
+    var dt = e.dataTransfer, files = [], folders = [], i;
+    for (i = 0; dt.items && i < dt.items.length; i++) {
+      var it = dt.items[i];
+      if (!it || it.kind !== 'file') continue;
+      var entry = null;
+      try { entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null; } catch (err) { entry = null; }
+      if (entry && entry.isDirectory) { folders.push(String(entry.name || '')); continue; }
+      var f = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+      if (f) files.push(f);
+    }
+    if (!files.length && !folders.length) files = filesIn(dt);
+    attachFiles(files, folders);
+  }
+  function quoted(name) { return '\u201c' + String(name || '') + '\u201d'; }
+  function folderWords(name) {
+    return (name ? quoted(name) + ' is a folder.' : 'That is a folder.') + ' A folder can\u2019t go with a question. To add a ' +
+      'whole folder to your library, ' + (state.embedded ? 'open Library' : 'open the full Mathis page, then Library,') +
+      ' and use \u201cUpload a folder\u2026\u201d.';
+  }
+  /* Files pasted or dropped together: one after another, each through
+   * uploadAndAttach, while the question has room for them (three, the chips
+   * already on it counted). The room is counted again before each file, so
+   * one that failed takes no place and the next is tried. One file is said
+   * exactly as the paperclip says it; several are said together at the end,
+   * one line each: a folder, each type the library does not take, each
+   * upload that failed, each file that went as "file only" and why, and how
+   * many were never tried for want of room. */
+  function attachFiles(files, folders) {
+    if (files.length === 1 && !folders.length) { uploadAndAttach(files[0]); return; }
+    if (!files.length && folders.length === 1) { setUp(folderWords(folders[0]), true); return; }
+    var said = folders.map(function (n) { return { text: folderWords(n), id: 0 }; });
+    var bad = said.length > 0, go = [];
+    files.forEach(function (f) {
+      var why = typeRefusal(f && f.name);
+      if (why) { said.push({ text: quoted(f && f.name) + ': ' + why, id: 0 }); bad = true; }
+      else go.push(f);
+    });
+    var k = 0;
+    function next() {
+      if (k < go.length && attachState.items.length < MAX_ATTACH) {
+        var f = go[k++];
+        uploadAndAttach(f, true).then(function (r) {
+          if (r && r.err) { said.push({ text: quoted(f.name) + ': ' + r.err, id: 0 }); bad = true; }
+          else if (r && r.note) said.push({ text: quoted(f.name) + ': ' + r.note, id: r.id || 0 });
+          next();
+        });
+        return;
+      }
+      var left = go.length - k;
+      if (left) {
+        said.push({ text: (left === 1 ? '1 file was' : left + ' files were') + ' not added \u2014 up to ' + MAX_ATTACH +
+          ' documents can go with one question.', id: 0 });
+        bad = true;
+      }
+      // Only lines saying a file went as "file only" are not a refusal.
+      if (said.length) sayLines(said, bad);
+      sayMissed();
+    }
+    next();
   }
 
   function build() {
@@ -1209,15 +1524,22 @@
       // then with the next question. Not on a page about the person's own
       // entries: field logins have no library. Hidden until the library
       // says this login has one (probeLibrary).
+      // A screenshot pasted into the box, or files dropped on the panel, go
+      // the same way; the drop area is drawn over the box while files are
+      // dragged over the panel.
       (canAttach() ?
         '<button id="mathis-clip" class="mathis-clip" type="button" hidden aria-label="Attach a document" ' +
-        'title="Attach a document (it is added to your library, private to you)">' + CLIP_SVG + '</button>' +
+        'title="Attach a document (it is added to your library, private to you). You can also paste a screenshot ' +
+        'or drop files on the box.">' + CLIP_SVG + '</button>' +
         '<input id="mathis-file" type="file" hidden accept="' + ACCEPT + '">' : '') +
       '<textarea id="mathis-input" rows="1" maxlength="' + MAX_CHARS + '" ' +
       'placeholder="' + (isWholeCompany()
         ? 'Ask anything — jobs, production, crews, equipment…'
         : 'Ask about this division…') + '"></textarea>' +
-      '<button id="mathis-send" type="button">Ask</button></div>';
+      '<button id="mathis-send" type="button">Ask</button>' +
+      (canAttach() ? '<div class="mathis-drop" id="mathis-drop" hidden aria-hidden="true">' + DROP_SVG +
+        '<span>Drop to attach to your question</span></div>' : '') +
+      '</div>';
     (host || document.body).appendChild(panel);
 
     log     = panel.querySelector('#mathis-log');
@@ -1240,6 +1562,15 @@
         if (f) uploadAndAttach(f);
       });
     }
+    // Paste and drop, on the whole panel. Where nothing can be attached a
+    // paste stays the browser's own, and a file let go over the panel still
+    // never replaces the page.
+    dropEl = panel.querySelector('#mathis-drop');
+    panel.addEventListener('paste', onPaste);
+    panel.addEventListener('dragenter', onDragOver);
+    panel.addEventListener('dragover', onDragOver);
+    panel.addEventListener('dragleave', onDragLeave);
+    panel.addEventListener('drop', onDrop);
     panel.querySelector('.mathis-x').onclick = toggle;
     sendBtn.onclick = send;
     input.addEventListener('keydown', function (e) {
