@@ -42,7 +42,16 @@ parent 1's files plus this `wip-backup/` folder.
 - PR 7, decision 9: intercompany money in Mathis is level 3 and admin only ("I would go with your recommendation for PR7"). Pages unchanged.
 - PR 6, the open item "Daily rows on open pages": yes, open job pages show other writers' daily rows without a reload (poll + 'fct-records' message, the other polls' guards; no 409 on daily-row PUTs). Added to PR 6's contents.
 
-## Refresh at about 11:20 UTC on 2026-12-21 (latest refresh — read this first)
+## Refresh at about 13:00 UTC on 2026-12-21 (latest refresh — read this first)
+
+- G3 (CRM records, build 7) workflow wf_e4574086-ebe running in scratchpad/next/wt on b185ee4d (script: workflow-pr5-g3.js.txt).
+- Owner asked 12-21: "Add screenshot paste" + "add drag and drop files too" for the Mathis chat box (mathis.js; same upload as the
+  paperclip, private library, limit 3 per question; text+picture clipboard = text only; not on personal pages; no server change).
+  Workflow wf_06faefb7-989 in scratchpad/paste/wt on b185ee4d (script: workflow-mathis-paste-drop.js.txt). Told the owner it would be
+  its own small step after the CRM step; push whichever is verified first, then stack the other on it and rerun its suites.
+- Then G4, G5, G6-G8 as before.
+
+## Refresh at about 11:20 UTC on 2026-12-21
 
 - PR #654 merged 2026-12-20 06:09. The owner ALSO merged this backup branch into the default branch twice
   (PR 655, 12-20 17:17; PR 656, 12-21 02:46; production deploy 02:50 of 042c9652 = tested 9bd4ce11 code plus
@@ -275,6 +284,15 @@ files plus this folder.
    - preview.js delete-card wording;
    - retire /api/suppliers and /api/cost-rows;
    - paving.html purple stage colours.
+10. **Company knowledge loop** (owner, 2026-12-21: on the list, "do not need built
+    right now"): Mathis learns from conversations through a reviewed loop; four
+    labels (verified company facts, AI observations, unverified assumptions,
+    approved management decisions); AI conclusions never become facts by
+    themselves. Owner's words, a first sketch and the questions for later:
+    `knowledge-loop-PLAN.md`. Added at the end; the owner can move it.
+
+(Also added 2026-12-21 and building now: screenshot paste and drag-and-drop files
+in the Mathis chat box, as its own small step after the CRM step.)
 
 ## Rules that still hold
 
