@@ -302,7 +302,7 @@ function makePage(file, server) {
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
     let archivedProjects = [];
     let activeTab = 'info', bidFilters = {}, bidViewProjId = null;
-    const localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); } };
+    const localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); }, removeItem(k) { delete this.m[k]; } };
     const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidRenamedLines = {};
     ${jobSaves ? '' : 'const _bidSavesOut = {};'}
     // What the job saves block draws again, and the planner it asks (stubs).
@@ -385,6 +385,10 @@ function makePage(file, server) {
       holdRows: on => { rowsHold.on = on; if (!on) rowsHold.waiting.splice(0).forEach(r => r()); },
       rowsHeld: () => rowsHold.waiting.length,
       runTimers: () => { const due = [...timers.values()]; timers.clear(); due.forEach(f => f()); },
+      // The note for the sign-in page (logout() writes it), and what else
+      // the page names in it (the list block's keys signed out, G2's hook).
+      signoutNote: () => { _jobSignoutNote(); return JSON.parse(localStorage.getItem('fct_signout_note') || 'null'); },
+      namesSignedOut: fn => { if (typeof _jobSignedOutNamers === 'undefined') return false; _jobSignedOutNamers.push(fn); return true; },
     };`)(server.fetch);
 }
 
@@ -1197,6 +1201,25 @@ async function nextEdit(t) {
       check('  and once the listing works, the next tick rescues them from their blobs',
         () => t.server.batchReads() === reads + 1 && same(t.page.list().slice().sort(), ['lg', 'wh']),
         () => `reads: ${t.server.batchReads() - reads}, jobs: ${JSON.stringify(t.page.list())}`);
+    }
+
+    // ── The sign-in note names a list change held signed out (G2): the
+    // list block names its keys through _jobSignedOutNamers.
+    if (perJob) {
+      const t = await start(file, prefix, indexKey);
+      check('[nothing held] no note for the sign-in page', () => t.page.signoutNote() === null);
+      let names = ['the Suppliers list'];
+      const hooked = t.page.namesSignedOut(() => names);
+      check('[a list change held signed out] the page takes what else it holds signed out (_jobSignedOutNamers)', () => hooked);
+      const note = t.page.signoutNote();
+      check('  the note for the sign-in page names the list', () => note && same(note.jobs, ['the Suppliers list']), () => JSON.stringify(note));
+      names = [];
+      check('  and goes once nothing is held', () => t.page.signoutNote() === null);
+      let calls = 0;
+      t.page.namesSignedOut(() => { calls++; throw new Error('not loaded'); });
+      names = ['the lists'];
+      const note2 = t.page.signoutNote();
+      check('  one that throws is passed over, the rest still named', () => calls === 1 && note2 && same(note2.jobs, ['the lists']), () => JSON.stringify(note2));
     }
 
     // ── The schedules' completion, read for the jobs the poll brings in.

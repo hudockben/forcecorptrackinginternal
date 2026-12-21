@@ -65,6 +65,7 @@ try { ({ chromium, devices } = require('playwright')); }
 catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
 const fs     = require('fs');
 const path   = require('path');
+const { listServer } = require('./lib/list-stub');
 const http   = require('http');
 const Module = require('module');
 const { Pool } = require('pg');
@@ -249,6 +250,9 @@ async function openPage(browser, cfg, contextOptions) {
     // bottom-right corner for its first 15 seconds, over every list there.
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
   }, { division: cfg.division, user: USER, co: CO });
+  // The lists record, changed one entry at a time (build 6; Turf seeds its
+  // CRM pick lists once): its endpoint by the server's own rules.
+  const listsStub = listServer(cfg.lists, LISTS);
   await page.route('**/api/**', async route => {
     const req = route.request();
     const u = new URL(req.url());
@@ -256,6 +260,7 @@ async function openPage(browser, cfg, contextOptions) {
     let body = null;
     try { body = req.postData() ? JSON.parse(req.postData()) : null; } catch { body = null; }
     const send = (status, b) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    if (p === '/api/data/' + cfg.lists && m === 'POST') { const r = listsStub.post(body); return send(r.status, r.body); }
     if (HANDLERS[p]) {
       const held = m === 'PUT' && p === '/api/purchase-orders' ? putDelayMs : 0;
       if (held) await sleep(held);
@@ -271,11 +276,11 @@ async function openPage(browser, cfg, contextOptions) {
       const keys = (u.searchParams.get('keys') || '').split(',');
       const values = {};
       IDS.forEach(id => { if (keys.includes(cfg.project + id)) values[cfg.project + id] = PROJECTS[id]; });
-      if (keys.includes(cfg.lists)) values[cfg.lists] = LISTS;
+      if (keys.includes(cfg.lists)) values[cfg.lists] = listsStub.read().value;
       return send(200, { values });
     }
     if (p === '/api/data/' + cfg.index) return send(200, { value: IDS });
-    if (p === '/api/data/' + cfg.lists && m === 'GET') return send(200, { value: LISTS });
+    if (p === '/api/data/' + cfg.lists && m === 'GET') return send(200, listsStub.read());
     if (p.startsWith('/api/data/' + cfg.project) && m === 'GET') return send(200, { value: PROJECTS[p.slice(('/api/data/' + cfg.project).length)] || null });
     if (p.startsWith('/api/data/')) return send(200, { value: null });
     return send(200, {});

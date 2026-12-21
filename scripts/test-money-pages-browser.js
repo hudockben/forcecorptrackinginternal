@@ -481,8 +481,9 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       const tab = await openTab(4, X + '2', X);
       const boot = tab.log.slice();
       const read = re => boot.filter(e => e.m === 'GET' && e.kind === 'data' && (re.test(e.key) || String(e.keys).split(',').some(x => re.test(x))));
-      // Build 5 on every page: its job saves carry versions.
-      assert('the page is build 5', await tab.page.evaluate(() => FCT_PAGE_REV) === '5');
+      // Build 6 on every page: its job saves carry versions (build 5), its
+      // lists are changed one entry at a time (build 6).
+      assert('the page is build 6', await tab.page.evaluate(() => FCT_PAGE_REV) === '6');
       assert('no read of the inventory, the Scale of Economy entries or the financial settings',
         read(/inventory$|scale_manual$|fin_settings$/).length === 0, JSON.stringify(read(/inventory$|scale_manual$|fin_settings$/).map(e => e.key)));
       const copy = await tab.page.evaluate(() => JSON.parse(localStorage.getItem(PROJECTS_KEY) || '[]'));

@@ -464,8 +464,11 @@ console.log('\n[documents.js upload sequence]');
       /_docsWaitTicks > 40/.test(src));
     assert(`${page.file}: deleting a job takes its documents with it`,
       /documents\?division=\$\{DOCS_DIVISION\}&projectId=\$\{encodeURIComponent\(id\)\}&project=1/.test(src));
+    // Every read of the lists (the load and the poll alike) is taken
+    // through _listsFromStored, which migrates bare cost codes (PR 5 G2).
     assert(`${page.file}: the lists poll applies the cost-code migration`,
-      /incoming\.cost_codes = \(incoming\.cost_codes \|\| \[\]\)\.map/.test(src));
+      /lists\.cost_codes = lists\.cost_codes\.map\(c => typeof c === 'string'\s*\? \{ value: c, description: '' \}/.test(src)
+      && /take\(copy\) \{\s*const next = _listsFromStored\(copy\);/.test(src));
     assert(`${page.file}: a blank cost code cannot reach the pickers`,
       !/ccSet\.add\(c\.value\|\|c\)/.test(src));
   }
