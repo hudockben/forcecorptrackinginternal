@@ -4295,7 +4295,7 @@ const DIVISION    = 'turf';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '6';
+const FCT_PAGE_REV = '7';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -6268,6 +6268,8 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     if (activeTab === 'trucking')  _trOpenTab();
     if (activeTab === 'inventory') renderInventoryTab();
     if (activeTab === 'mob-entry')  renderMobileEntryForm();
+    // A change the CRM took while another tab was shown is drawn now.
+    if (activeTab === 'crm')       _crmDrawOwed();
   });
 });
 
@@ -13519,14 +13521,14 @@ document.addEventListener('click', () => { if (_crmFilterPop) _crmCloseFilter();
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && _crmFilterPop) _crmCloseFilter(); });
 window.addEventListener('resize', () => { if (_crmFilterPop) _crmDrawFilterPop(); });
 
-async function loadCrmPeople() {
-  const saved = await apiGet('fct_crm_people');
-  crmPeople = Array.isArray(saved) ? saved : [];
-  if (document.getElementById('crm-panel-people')?.classList.contains('active'))     renderCrmPeopleTab();
-  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
-}
+// The CRM's records are saved one change at a time (the list block,
+// _crmRegister): a load is a read the block takes, drawn by the key's own
+// redraw; a failed read leaves the page as it was and saves nothing.
+async function loadCrmPeople() { await _listRead('fct_crm_people'); }
 
-function saveCrmPeople() { apiPut('fct_crm_people', crmPeople); }
+// A change to crmPeople made in place: the block compares it with what it
+// expects stored and sends the difference.
+function saveCrmPeople() { _listEdited('fct_crm_people'); }
 
 function addCrmPerson() {
   const id = uid();
@@ -13745,42 +13747,18 @@ function _crmPanelActive(tab) {
   return !!document.getElementById('crm-panel-' + tab)?.classList.contains('active');
 }
 
-async function loadCrmCompanies() {
-  const saved = await apiGet('fct_crm_companies');
-  crmCompanies = Array.isArray(saved) ? saved : [];
-  if (_crmPanelActive('companies')) renderCrmCompaniesTab();
-  if (_crmPanelActive('schools'))   renderCrmSchoolsTab();
-  if (_crmPanelActive('dashboard')) renderCrmDashboard();
-}
+async function loadCrmCompanies() { await _listRead('fct_crm_companies'); }
 
 /*
- * One save at a time, and always the newest.
- *
  * This list carries every school as well as every company — the best part of
- * a megabyte — and a cell saves it on every keystroke. Sent a request per
- * keystroke, they can land out of order, and an older copy landing last
- * quietly undoes the newest edit. So a save waits for the one in flight, and
- * whatever was typed meanwhile goes out after it as one current copy.
+ * a megabyte — and a cell saves it on every keystroke. The list block sends
+ * only what changed, a moment after the typing stops, one request at a time
+ * (its own queue and leave prompt), never the whole list.
  */
-const _crmCosSave = { busy: false, again: false, sent: 0 };
-
 function saveCrmCompanies() {
   _crmDataVer++;
-  if (_crmCosSave.busy) { _crmCosSave.again = true; return; }
-  _crmCosSave.busy  = true;
-  _crmCosSave.again = false;
-  _crmCosSave.sent++;
-  Promise.resolve(apiPut('fct_crm_companies', crmCompanies)).finally(() => {
-    _crmCosSave.busy = false;
-    if (_crmCosSave.again) saveCrmCompanies();
-  });
+  _listEdited('fct_crm_companies');
 }
-
-// A save queued behind the one in flight has not left yet. Leaving now would
-// drop it, so say so the way the browser lets a page say so.
-window.addEventListener('beforeunload', e => {
-  if (_crmCosSave.busy || _crmCosSave.again) { e.preventDefault(); e.returnValue = ''; }
-});
 
 function addCrmCompany() {
   const id = uid();
@@ -14070,14 +14048,9 @@ function _crmRenderOrgTab(side) {
 ═══════════════════════════════════════════ */
 let crmOpportunities = [];
 
-async function loadCrmOpportunities() {
-  const saved = await apiGet('fct_crm_opportunities');
-  crmOpportunities = Array.isArray(saved) ? saved : [];
-  if (document.getElementById('crm-panel-opportunities')?.classList.contains('active')) renderCrmOpportunitiesTab();
-  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))     renderCrmDashboard();
-}
+async function loadCrmOpportunities() { await _listRead('fct_crm_opportunities'); }
 
-function saveCrmOpportunities() { apiPut('fct_crm_opportunities', crmOpportunities); }
+function saveCrmOpportunities() { _listEdited('fct_crm_opportunities'); }
 
 function addCrmOpportunity() {
   const id = uid();
@@ -14878,14 +14851,9 @@ let _crmCompaniesView = 'companies';   // 'companies' | 'fields' | 'find'
 let _crmSchoolsView   = 'schools';     // 'schools'   | 'fields' | 'find'
 
 
-async function loadCrmFields() {
-  const saved = await apiGet('fct_crm_fields');
-  crmFields = Array.isArray(saved) ? saved : [];
-  _crmRenderOrgTabs();
-  if (_crmPanelActive('dashboard')) renderCrmDashboard();
-}
+async function loadCrmFields() { await _listRead('fct_crm_fields'); }
 
-function saveCrmFields() { _crmDataVer++; apiPut('fct_crm_fields', crmFields); }
+function saveCrmFields() { _crmDataVer++; _listEdited('fct_crm_fields'); }
 
 /**
  * Adds a field, on whichever tab asked: the company's own, when it came from
@@ -15924,13 +15892,11 @@ let _crmStatusDays = 30;
 const _CRM_LOG_MAX  = 3000;
 const _CRM_LOG_DAYS = 400;
 
-async function loadCrmStatusLog() {
-  const saved = await apiGet('fct_crm_status_log');
-  crmStatusLog = Array.isArray(saved) ? saved : [];
-  if (document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
-}
+async function loadCrmStatusLog() { await _listRead('fct_crm_status_log'); }
 
-function saveCrmStatusLog() { apiPut('fct_crm_status_log', crmStatusLog); }
+// Entries are only ever added (the server trims old ones as it writes, by
+// the rule below): two tabs logging a move each keep both.
+function saveCrmStatusLog() { _listEdited('fct_crm_status_log'); }
 
 /**
  * Records one status or stage move.
@@ -15939,10 +15905,16 @@ function saveCrmStatusLog() { apiPut('fct_crm_status_log', crmStatusLog); }
  * assignment — a log written after the row has changed has nothing to say.
  * A no-op move is not logged, so re-picking the same option does not pad the
  * report.
+ *
+ * The move is logged once the opportunity's change stands (_crmLogSettle):
+ * where someone else's later change of the same box stood instead, and the
+ * person was told their value was not saved, the move never happened, and
+ * a report counting the log must not count it.
  */
+let _crmMoves = [];
 function logCrmStatusChange(opp, field, from, to) {
   if (!opp || String(from || '') === String(to || '')) return;
-  crmStatusLog.push({
+  _crmMoves.push({ opp_id: opp.id, field, from: String(from || ''), to: String(to || ''), entry: {
     id:       uid(),
     at:       new Date().toISOString(),
     opp_id:   opp.id,
@@ -15952,15 +15924,52 @@ function logCrmStatusChange(opp, field, from, to) {
     from:     from || '(blank)',
     to:       to   || '(blank)',
     by:       fctUser ? (fctUser.name || fctUser.username || '') : '',
-  });
+  } });
+}
 
+/**
+ * The moves made here whose opportunity change is settled (nothing of that
+ * box waiting or out), against the opportunity as stored: where it holds the
+ * value the moves ended on (and moved from where they began), they are
+ * logged; else (someone else's change stood, the change was refused, the
+ * opportunity deleted) they are dropped. Run each time the page takes the
+ * opportunities.
+ */
+function _crmLogSettle() {
+  const key = _CRM_KEYS.opportunities;
+  if (!_crmMoves.length || !_listLoaded(key)) return;
+  const q = _listQueue(key);
+  // A change not compared yet: settled once it is sent.
+  if (q.diffOwed) return;
+  const shape = _LIST_SHAPES[key];
+  const busy = new Set();
+  _listOpsOf(q).forEach(o => {
+    if (o.op === 'set') Object.keys(o.fields || {}).forEach(f => busy.add(`${_listMatchKey(shape, o.match)}\u0000${f}`));
+    else if (o.op === 'add' && o.entry) ['status', 'stage'].forEach(f => busy.add(`${o.entry.id}\u0000${f}`));
+  });
+  const stored = new Map(((_listBase[key] && _listBase[key].copy[key]) || []).map(o => [String(o && o.id), o]));
+  const groups = new Map();
+  _crmMoves.forEach(m => {
+    const g = `${m.opp_id}\u0000${m.field}`;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  });
+  const log = [];
+  _crmMoves = _crmMoves.filter(m => busy.has(`${m.opp_id}\u0000${m.field}`));
+  groups.forEach((moves, g) => {
+    if (busy.has(g)) return;
+    const o = stored.get(String(moves[0].opp_id));
+    const now = o ? String(o[moves[0].field] || '') : null;
+    if (now !== null && now === moves[moves.length - 1].to && now !== moves[0].from) log.push(...moves.map(m => m.entry));
+  });
+  if (!log.length) return;
+  crmStatusLog.push(...log);
   const cutoff = Date.now() - _CRM_LOG_DAYS * 86400000;
   crmStatusLog = crmStatusLog
     .filter(e => Date.parse(e.at) >= cutoff)
     .slice(-_CRM_LOG_MAX);
-
   saveCrmStatusLog();
-  if (document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
+  if (activeTab === 'crm' && document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
 }
 
 /* ── Outreach this week ─────────────────────────────────────────────────── */
@@ -17114,17 +17123,11 @@ function _crmReindexTouches() {
   _crmTouchLatest = { person, opp, company };
 }
 
-async function loadCrmTouches() {
-  const saved = await apiGet('fct_crm_touches');
-  crmTouches = Array.isArray(saved) ? saved : [];
-  _crmReindexTouches();
-  const panel = document.querySelector('.crm-sub-panel.active')?.id;
-  if (panel === 'crm-panel-people')        renderCrmPeopleTab();
-  if (panel === 'crm-panel-opportunities') renderCrmOpportunitiesTab();
-  if (panel === 'crm-panel-reports')       renderCrmReportsTab();
-}
+async function loadCrmTouches() { await _listRead('fct_crm_touches'); }
 
-function saveCrmTouches() { apiPut('fct_crm_touches', crmTouches); }
+// Touches are only ever added (the server trims old ones as it writes, by
+// the rule above): two tabs logging a call each keep both.
+function saveCrmTouches() { _listEdited('fct_crm_touches'); }
 
 /** Whole days since an ISO timestamp, or null. */
 function _crmDaysSince(iso) {
@@ -18392,7 +18395,9 @@ function _crmShowUploadModal(type, file) {
     }
     // The plan shown is worked out now, for the modal. The one applied is
     // worked out again on Import, against the list as it is then — a poll can
-    // swap in a colleague's edits while this modal sits open.
+    // swap in a colleague's edits while this modal sits open. Not against a
+    // list that has not loaded.
+    if (type === 'schools' && _crmNotLoaded([_CRM_KEYS.companies], 'The schools file was not opened', 'it could not be matched against the schools already there')) return;
     const plan = type === 'schools' ? _crmPlanSchoolImport(rows, crmCompanies) : null;
     _crmUploadPending = rows;
     // Rows typed as schools in a Companies file are merged into Schools
@@ -18548,11 +18553,16 @@ function _crmCommitUpload(type) {
   if (!pending) return;
 
   if (type === 'schools') {
+    if (_crmNotLoaded([_CRM_KEYS.companies], 'The schools were not imported', 'the file could not be matched against the schools already there')) return;
     const plan = _crmPlanSchoolImport(pending, crmCompanies);
     if (!plan.add.length && !plan.fill.length) return;
-    for (const { into, patch } of plan.fill) Object.assign(into, patch);
-    crmCompanies = [...plan.add, ...crmCompanies];
-    saveCrmCompanies();
+    // An import: its schools go in requests of their own (the list block),
+    // a few thousand at most per request.
+    _listImport('fct_crm_companies', () => {
+      for (const { into, patch } of plan.fill) Object.assign(into, patch);
+      crmCompanies = [...plan.add, ...crmCompanies];
+      _crmDataVer++;
+    });
     const flagged = [...plan.add, ...plan.fill.map(x => x.into)]
       .filter(r => _crmIsSchool(r) && String(r.notes || '').trim()).length;
     _crmOrgNote.schools = [
@@ -18569,31 +18579,48 @@ function _crmCommitUpload(type) {
 
   const rows = pending;
   if (!rows.length) return;
-  if (type === 'people') {
-    crmPeople = replace ? rows : [...rows, ...crmPeople];
-    saveCrmPeople();
-    renderCrmPeopleTab();
-  } else if (type === 'companies') {
-    if (replace) {
-      // Replacing Companies must not take the schools with it: they share the
-      // list, and the Replace option only ever counted — and warned about —
-      // the companies. A school the file brings back (an export from before
-      // Schools had its own tab carries them) is merged into the one already
-      // there, so running the same Replace twice gives the same list.
-      const kept = crmCompanies.filter(_crmIsSchool);
-      const plan = _crmPlanSchoolImport(rows.filter(_crmIsSchool), kept);
-      for (const { into, patch } of plan.fill) Object.assign(into, patch);
-      crmCompanies = [...rows.filter(r => !_crmIsSchool(r)), ...plan.add, ...kept];
-    } else {
-      crmCompanies = [...rows, ...crmCompanies];
-    }
-    saveCrmCompanies();
-    renderCrmCompaniesTab();
-  } else if (type === 'opportunities') {
-    crmOpportunities = replace ? rows : [...rows, ...crmOpportunities];
-    saveCrmOpportunities();
-    renderCrmOpportunitiesTab();
-  }
+  const key = _CRM_KEYS[type];
+  if (!key || type === 'fields') return;
+  if (replace) { _crmReplaceAll(type, rows); return; }
+  // Append: the rows go as an import, in requests of their own.
+  _listImport(key, () => {
+    if (type === 'people') crmPeople = [...rows, ...crmPeople];
+    else if (type === 'companies') { crmCompanies = [...rows, ...crmCompanies]; _crmDataVer++; }
+    else crmOpportunities = [...rows, ...crmOpportunities];
+  });
+  if (type === 'people') renderCrmPeopleTab();
+  else if (type === 'companies') renderCrmCompaniesTab();
+  else renderCrmOpportunitiesTab();
+}
+
+/**
+ * A CSV Replace all: one whole save of the key on a read made now, never the
+ * page's copy (_listReplace). The page shows the list once it is saved.
+ * Replacing Companies must not take the schools with it: they share the
+ * list, and the Replace option only ever counted — and warned about — the
+ * companies. The schools kept are the ones stored when it is sent. A school
+ * the file brings back (an export from before Schools had its own tab
+ * carries them) is merged into the one already there, so running the same
+ * Replace twice gives the same list.
+ */
+async function _crmReplaceAll(type, rows) {
+  const key = _CRM_KEYS[type];
+  const plan = stored => {
+    if (type !== 'companies') return _listClone(rows);
+    const kept = stored.filter(_crmIsSchool);
+    const p = _crmPlanSchoolImport(_listClone(rows).filter(_crmIsSchool), kept);
+    for (const { into, patch } of p.fill) Object.assign(into, patch);
+    return [..._listClone(rows).filter(r => !_crmIsSchool(r)), ...p.add, ...kept];
+  };
+  const noun = { people: ['contact', 'contacts'], companies: ['company', 'companies'], opportunities: ['opportunity', 'opportunities'] }[type];
+  const what = `the ${_LIST_SHAPES[key].title} list`;
+  const line = `crm:replace:${key}`;
+  _jobNotice(line, `Replacing ${what} with ${rows.length.toLocaleString()} ${noun[rows.length === 1 ? 0 : 1]} from the file…`, { info: true });
+  const result = await _listReplace(key, plan);
+  _jobNoticeClear(line);
+  const n = `${rows.length.toLocaleString()} ${noun[rows.length === 1 ? 0 : 1]}`;
+  if (result === 'saved') _jobNotice(line, `${what.replace(/^the /, 'The ')} was replaced with the ${n} from the file, and saved.`, { info: true });
+  else if (result === 'appended') _jobNotice(line, `${what.replace(/^the /, 'The ')} had nothing saved yet, so the ${n} from the file were added to it.`, { info: true });
 }
 
 // ── Scale of Economy — manual job entries ────────────────────────────────────
@@ -25541,6 +25568,14 @@ function _projPageOf(id) {
    every minute, the tab shown or not, and the browser asks before the page
    is closed. A refused request is shown once and dropped. Nothing is kept in
    the browser for later.
+   A key of records (the CRM's people, companies and the rest, Lucius's
+   fields) is one list whose entries have ids. The page changes its own copy
+   in place and calls its save function, as it always has; the block then
+   compares that copy with what it expects the server to hold once its
+   changes land (_listEdited), and each difference becomes an operation: an
+   entry added, a field set, an entry removed. An import (a CSV Append, a
+   Lucius scan) goes in requests of its own; a CSV Replace all is one whole
+   save on the version just read (_listReplace).
    This block is the same, word for word, on tracker.html, paving.html and
    kiewit-pinetree.html (kiewit-mansio.html is built from Kiewit's); what
    differs per page is outside it: the key, the page's copy of the lists and
@@ -25570,13 +25605,18 @@ const _LIST_FIELD_WORDS = {
   non_prevailing_rate: 'The non-prevailing rate', unit_cost: 'The cost', state: 'The state',
   address: 'The address', phone: 'The phone', website: 'The website', description: 'The description',
 };
+// A field's words in a message: "The email", "The job class".
+function _listFieldWords(shape, f) {
+  return (shape && shape.words && shape.words[f]) || _LIST_FIELD_WORDS[f] || `The ${String(f).replace(/_/g, ' ')}`;
+}
 const _listIsObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const _listBlank = v => v === undefined || v === null || v === '';
 const _listClone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 // The key an entry is known by: a name or text with its spacing and letter
-// case folded, a cost code's value trimmed.
+// case folded, a cost code's value trimmed, a record's id as it is.
 function _listFold(shape, v) {
   if (_listBlank(v) || typeof v === 'object') return '';
+  if (shape.kind === 'records') return String(v);
   return shape.kind === 'codes' ? String(v).trim() : String(v).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 // An entry as the server reads it: a man, machine or supplier kept as bare
@@ -25590,13 +25630,19 @@ function _listKeyOf(shape, e) {
   const n = _listNorm(shape, e);
   if (shape.kind === 'strings') return _listFold(shape, n);
   if (shape.kind === 'named') return _listIsObj(n) && typeof n.name === 'string' ? _listFold(shape, n.name) : '';
+  if (shape.kind === 'records') return _listIsObj(n) && !_listBlank(n.id) && typeof n.id !== 'object' ? String(n.id) : '';
   return _listIsObj(n) && !_listBlank(n.value) ? String(n.value).trim() : '';
 }
-// The text an entry is shown by.
+// The text an entry is shown by (a record: its name, as its page says).
 function _listNameOf(shape, e) {
   const n = _listNorm(shape, e);
   if (shape.kind === 'strings') return String(n == null ? '' : n);
   if (shape.kind === 'named') return _listIsObj(n) ? String(n.name == null ? '' : n.name) : '';
+  if (shape.kind === 'records') {
+    let s = '';
+    try { s = _listIsObj(n) && typeof shape.nameOf === 'function' ? String(shape.nameOf(n) || '').trim() : ''; } catch { s = ''; }
+    return s || `an unnamed ${shape.noun || 'entry'}`;
+  }
   return _listIsObj(n) ? String(n.value == null ? '' : n.value) : '';
 }
 const _listNumberish = v => (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)));
@@ -25611,6 +25657,11 @@ function _listSame(a, b) {
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].every(k => _listSame(a[k], b[k]));
   }
   return a === b;
+}
+// Two lists of records the same, entry by entry, in order.
+function _listSameList(shape, a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+    && a.every((e, i) => _listKeyOf(shape, e) === _listKeyOf(shape, b[i]) && _listSame(e, b[i]));
 }
 // An entry's canonical text: keys sorted, blanks left out.
 function _listCanon(v) {
@@ -25631,6 +25682,7 @@ function _listFieldValue(shape, k, v) {
 }
 // An added entry as it is stored.
 function _listNewEntry(shape, e) {
+  if (shape.kind === 'records') return _listClone(e);
   if (shape.kind === 'strings') return String(e).trim();
   if (shape.kind === 'named') {
     const o = typeof e === 'string' ? { name: e } : Object.assign({}, e);
@@ -25682,6 +25734,24 @@ function _listMatchOf(el) {
   return d.of ? { key: d.entry, nth: Number(d.nth), of: Number(d.of) } : d.entry;
 }
 
+// Entry `e` put in `a` after the entry keyed `after` (null: first; not
+// given, or not listed: last), as the server puts an add.
+function _listInsert(shape, a, e, after) {
+  if (after === undefined) { a.push(e); return; }
+  if (after === null) { a.unshift(e); return; }
+  const k = _listFold(shape, after);
+  const i = a.findIndex(x => _listKeyOf(shape, x) === k);
+  if (i < 0) a.push(e); else a.splice(i + 1, 0, e);
+}
+// A log the server trims as it writes (the CRM's touches and status log,
+// `keep`: { days, max }): entries older than `days` (by their `at`) go, and
+// past `max` the oldest. The page trims its copy by the same rule.
+function _listTrim(shape, a) {
+  if (!shape || !shape.keep || !Array.isArray(a)) return a;
+  const cutoff = Date.now() - shape.keep.days * 86400000;
+  return a.filter(e => _listIsObj(e) && Date.parse(e.at) >= cutoff).slice(-shape.keep.max);
+}
+
 // The operations applied to a copy of a list record, as the page expects
 // the server to apply them: what it holds once they land. Pure.
 function _listApply(copy, ops) {
@@ -25691,8 +25761,13 @@ function _listApply(copy, ops) {
     if (!mine.has(list)) { out[list] = Array.isArray(out[list]) ? out[list].slice() : []; mine.add(list); }
     return out[list];
   };
+  // Each list's keys, for the adds (an import is thousands): made when an
+  // add first asks, and dropped by any other operation of that list.
+  const keys = {};
+  const keysOf = (list, shape, a) => keys[list] || (keys[list] = new Set(a.map(x => _listKeyOf(shape, x))));
   for (const op of ops || []) {
     if (op.op === 'seed') {
+      Object.keys(keys).forEach(l => { delete keys[l]; });
       const lists = _listIsObj(op.lists) ? op.lists : {};
       Object.keys(lists).forEach(l => {
         if (!out[_LIST_SEEDED] && (!Array.isArray(out[l]) || !out[l].length)) { out[l] = lists[l].slice(); mine.add(l); }
@@ -25707,9 +25782,11 @@ function _listApply(copy, ops) {
     if (op.op === 'add') {
       const e = _listNewEntry(shape, op.entry);
       const k = _listKeyOf(shape, e);
-      if (k && !a.some(x => _listKeyOf(shape, x) === k)) a.push(e);
+      const have = keysOf(op.list, shape, a);
+      if (k && !have.has(k)) { _listInsert(shape, a, e, op.after); have.add(k); }
       continue;
     }
+    delete keys[op.list];
     const f = _listFind(a, shape, op.match);
     if (f.index < 0) continue;
     if (op.op === 'remove') { a.splice(f.index, 1); continue; }
@@ -25728,6 +25805,7 @@ function _listApply(copy, ops) {
       a[f.index] = _listRelabel(shape, cur, to);
     }
   }
+  mine.forEach(l => { if (_LIST_SHAPES[l] && _LIST_SHAPES[l].keep) out[l] = _listTrim(_LIST_SHAPES[l], out[l]); });
   return out;
 }
 
@@ -25756,13 +25834,25 @@ const _LIST_SET_WAIT_MS = 600;
 const _LIST_MAX_OPS = 1000;
 const _LIST_MAX_BYTES = 800 * 1024;
 
-/** A key's page side: { title (the list's name for a message), take(copy), redraw(), renamed(op, result), askMerge(from, to) }. */
-function _listRegister(key, reg) { _listReg[key] = reg; }
+/**
+ * A key's page side: { title (the list's name for a message), take(copy),
+ * redraw(), renamed(op, result), askMerge(from, to) }, and where it draws
+ * boxes, `patch()`: what was taken put into the boxes not in use while a box
+ * in use holds the redraw back. A key that is one
+ * list (a key of records, Lucius's saved spots) also gives its `shape`
+ * ({ kind, title, noun, nameOf(entry), words, addOnly, keep }), and, for
+ * records, `page()`: the page's copy as it is now. Its take(list) is handed
+ * the list itself.
+ */
+function _listRegister(key, reg) {
+  _listReg[key] = reg;
+  if (reg.shape) _LIST_SHAPES[key] = Object.assign({}, reg.shape, { one: true });
+}
 function _listQueue(key) {
   return _listQ[key] || (_listQ[key] = {
     out: null, waiting: [], parts: [], tries: 0, parked: false, signedOut: false,
     finish: [], replace: null, soon: null, cycling: false, keepalive: false, idle: [], shadow: null, showOwed: false, showSoon: null,
-    moved: new Map(),
+    moved: new Map(), diffOwed: false, diffT0: null, patched: false, took: false,
   });
 }
 function _listOpsOf(q) { return [].concat(q.out ? q.out.ops : [], ...q.parts.map(p => p.ops), q.waiting); }
@@ -25827,11 +25917,12 @@ function _listAnswerKind(a) {
   if (a.status === 409 && a.error === 'Reload' && a.wipe) return 'wipe';
   return 'refused';
 }
-// What of an operation goes on the wire.
+// What of an operation goes on the wire: a key that is one list names it ''.
 function _listWire(op) {
   const w = { op: op.op };
-  ['list', 'match', 'entry', 'fields', 'expect', 'to', 'merge', 'lists'].forEach(k => { if (op[k] !== undefined) w[k] = op[k]; });
+  ['list', 'match', 'entry', 'fields', 'expect', 'to', 'merge', 'lists', 'after'].forEach(k => { if (op[k] !== undefined) w[k] = op[k]; });
   if (op.op === 'seed') delete w.list;
+  else if (_LIST_SHAPES[op.list] && _LIST_SHAPES[op.list].one) w.list = '';
   return w;
 }
 
@@ -25991,14 +26082,152 @@ function _listSet(key, list, match, field, value, now) {
   _listTakeOnly(key);
   return true;
 }
-/** Send now what waits a moment (a set being typed): closing a dialog, hiding the tab. */
+/** Send now what waits a moment (a set being typed, a record's change): closing a dialog, hiding the tab. */
 function _listFlush(key, keepalive) {
   const q = _listQ[key];
   if (!q || !q.soon) return;
   clearTimeout(q.soon);
   q.soon = null;
+  _listDiffFirst(key);
   if (keepalive && !q.out) q.keepalive = true;
   _listPump(key);
+}
+
+// ── Keys of records: the page's copy compared with the shadow ───────────
+/**
+ * The operations that make list `was` into list `now` (entries keyed by
+ * their ids): an entry only in `now` an add after the entry before it there
+ * (null: first); a field changed a set of that field alone, its `expect` the
+ * value in `was`; an entry only in `was` a remove, its `expect` the entry.
+ * A list that takes additions only (the CRM's touches and status log) gets
+ * its adds alone: the server refuses any other change to one, so an entry
+ * the page holds differently never holds back the adds. Pure.
+ */
+function _listDiffById(shape, was, now) {
+  const ops = [];
+  const old = new Map();
+  (Array.isArray(was) ? was : []).forEach(e => { const k = _listKeyOf(shape, e); if (k && !old.has(k)) old.set(k, e); });
+  const seen = new Set();
+  let prev = null;
+  (Array.isArray(now) ? now : []).forEach(e => {
+    const k = _listKeyOf(shape, e);
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    const o = old.get(k);
+    if (o === undefined) ops.push({ op: 'add', entry: _listClone(e), after: prev });
+    else if (!shape.addOnly) {
+      [...new Set([...Object.keys(o), ...Object.keys(e)])].forEach(f => {
+        if (f === 'id' || _listSame(o[f], e[f])) return;
+        ops.push({ op: 'set', match: k, fields: { [f]: e[f] === undefined ? null : _listClone(e[f]) }, expect: { [f]: o[f] === undefined ? '' : _listClone(o[f]) }, was: _listClone(o) });
+      });
+    }
+    prev = k;
+  });
+  if (!shape.addOnly) old.forEach((e, k) => { if (!seen.has(k)) ops.push({ op: 'remove', match: k, expect: _listClone(e), was: _listClone(e) }); });
+  return ops;
+}
+// The differences of key `key`'s page copy from its shadow, not queued.
+function _listDiffOps(key) {
+  const reg = _listReg[key], shape = _LIST_SHAPES[key];
+  if (!reg || typeof reg.page !== 'function' || !shape) return [];
+  return _listDiffById(shape, _listShadow(key)[key], reg.page());
+}
+/**
+ * A save of key `key`'s records (the page changed its copy: a box typed in,
+ * a row added or deleted): its differences become operations after a moment
+ * without another save (closing the page or hiding the tab sends them at
+ * once, _listFlush). Each takes the stamp of the first save since the key's
+ * last ones were made.
+ */
+function _listEdited(key) {
+  const q = _listQueue(key);
+  if (!q.diffT0) q.diffT0 = _jobNow();
+  q.diffOwed = true;
+  clearTimeout(q.soon);
+  q.soon = setTimeout(() => { q.soon = null; _listDiffNow(key); _listPump(key); }, _LIST_SET_WAIT_MS);
+}
+// A change made and not compared yet is queued before anything changes the
+// shadow (an answer, a read): compared after, the new shadow's entries the
+// page has not taken yet would read as the person's own changes.
+function _listDiffFirst(key) {
+  const q = _listQ[key];
+  if (q && q.diffOwed) _listDiffNow(key);
+}
+/**
+ * The page's copy compared with the shadow, each difference queued: a set
+ * joined to a waiting set of the same field not sent yet (its first stamp
+ * kept). `batch` (an import): its operations go in requests of their own;
+ * `force` (a batch the person confirmed): the remove rule does not apply.
+ */
+function _listDiffNow(key, opts) {
+  opts = opts || {};
+  const q = _listQueue(key);
+  if (!q.diffOwed && !opts.batch) return 0;
+  q.diffOwed = false;
+  const t0 = q.diffT0 || _jobNow();
+  q.diffT0 = null;
+  const shape = _LIST_SHAPES[key];
+  const ops = _listDiffOps(key);
+  let n = 0;
+  ops.forEach(op => {
+    op.list = key;
+    if (op.op === 'set') {
+      const f = Object.keys(op.fields)[0];
+      const last = opts.batch ? null : q.waiting.find(o => !o.sent && !o.batch && o.op === 'set' && o.list === key
+        && _listMatchKey(shape, o.match) === op.match && Object.keys(o.fields).length === 1 && Object.prototype.hasOwnProperty.call(o.fields, f));
+      if (last) {
+        last.fields[f] = op.fields[f];
+        if (_listSame(last.expect[f], op.fields[f])) q.waiting.splice(q.waiting.indexOf(last), 1);
+        n++;
+        return;
+      }
+      op.since = { [f]: t0 };
+    } else op.since = { '': t0 };
+    if (opts.batch) op.batch = opts.batch;
+    if (opts.force) op.force = true;
+    q.waiting.push(op);
+    n++;
+  });
+  q.shadow = null;
+  if (n) _listUnloadedLine(key);
+  return n;
+}
+let _listBatchNo = 0;
+/**
+ * An import (a CSV Append, the schools import, a Lucius scan) or a batch the
+ * person confirmed (Lucius's stale fields removed, `force`): the person's
+ * changes made before it are queued first, then `change()` changes the
+ * page's copy, and its differences go in requests of their own. The number
+ * of operations queued.
+ */
+function _listImport(key, change, opts) {
+  const q = _listQueue(key);
+  clearTimeout(q.soon);
+  q.soon = null;
+  _listDiffFirst(key);
+  change();
+  const n = _listDiffNow(key, { batch: `batch.${++_listBatchNo}`, force: Boolean(opts && opts.force) });
+  _listShow(key);
+  _listPump(key);
+  return n;
+}
+/**
+ * The page's records made `next`, keeping each record object the page holds
+ * (a dialog open on one keeps changing the one the page has): its fields
+ * become the new entry's. Records not in `next` go.
+ */
+function _listKeep(shape, page, next) {
+  const mine = new Map();
+  (Array.isArray(page) ? page : []).forEach(e => { const k = _listKeyOf(shape, e); if (k && _listIsObj(e) && !mine.has(k)) mine.set(k, e); });
+  return (Array.isArray(next) ? next : []).map(e => {
+    const k = _listKeyOf(shape, e);
+    const o = mine.get(k);
+    if (!o || !_listIsObj(e)) return e;
+    mine.delete(k);
+    Object.keys(o).forEach(f => { if (!Object.prototype.hasOwnProperty.call(e, f)) delete o[f]; });
+    Object.assign(o, e);
+    return o;
+  });
 }
 /** Settles once the key has nothing out or waiting: each change landed, refused or parked. */
 function _listIdle(key) {
@@ -26007,7 +26236,7 @@ function _listIdle(key) {
 function _listCheckIdle(key) {
   const q = _listQueue(key);
   const stuck = q.parked || q.signedOut || !_listLoaded(key) || _fctSessionOver();
-  if (q.cycling || q.soon || (!stuck && (q.out || q.waiting.length || q.parts.length))) return;
+  if (q.cycling || q.soon || (q.replace && q.replace.hold) || (!stuck && (q.out || q.waiting.length || q.parts.length))) return;
   q.idle.splice(0).forEach(r => r());
 }
 
@@ -26023,28 +26252,54 @@ function _listEditing(key) {
   const reg = key !== undefined ? _listReg[key] : null;
   return !(reg && reg.area) || Boolean(el.closest && el.closest(reg.area));
 }
-// The page's copy becomes the shadow at once (the pickers read it); not drawn.
+// The page's copy becomes the shadow at once (the pickers read it); not
+// drawn. A change of records not compared yet is queued first, so it is in
+// the shadow taken. A key that is one list is handed the list. False where
+// a key of records already held what it was handed (the answer to this
+// page's own change, a read that brought nothing new): nothing to draw. The
+// first take is always drawn (an empty list loaded still draws its table).
 function _listTakeOnly(key) {
   const reg = _listReg[key];
-  if (reg && typeof reg.take === 'function') reg.take(_listClone(_listShadow(key)));
+  _listDiffFirst(key);
+  const q = _listQueue(key);
+  const shape = _LIST_SHAPES[key];
+  const sh = _listShadow(key);
+  const next = shape && shape.one ? (Array.isArray(sh[key]) ? sh[key] : []) : sh;
+  const same = q.took && Boolean(shape && shape.kind === 'records' && reg && typeof reg.page === 'function') && _listSameList(shape, reg.page(), next);
+  q.took = true;
+  if (reg && typeof reg.take === 'function') reg.take(_listClone(next));
+  return !same;
 }
 // The page's copy taken now, and drawn once the event that changed it has
 // run its course: a box left by a click or a Tab hands its focus on only
 // after its change event, so a redraw from inside that event (no box in use
 // yet) would take away the box the person had just gone to, and what they
 // typed next would go nowhere. With a box in use, drawn once it is left.
+// A take that changed nothing on the page draws nothing.
 function _listShow(key) {
   const q = _listQueue(key);
   q.shadow = null;
-  _listTakeOnly(key);
+  const changed = _listTakeOnly(key);
+  if (!changed && !q.showOwed) return;
+  if (changed) q.patched = false;
   q.showOwed = true;
   if (!q.showSoon) q.showSoon = setTimeout(() => { q.showSoon = null; _listDraw(key); }, 0);
 }
 function _listDraw(key) {
   const q = _listQueue(key);
-  if (!q.showOwed || _listEditing(key)) return;
-  q.showOwed = false;
+  if (!q.showOwed) return;
   const reg = _listReg[key];
+  if (_listEditing(key)) {
+    // The redraw waits for the box in use; the page's other boxes show what
+    // was taken meanwhile (its `patch`), so nobody types on a value that is
+    // no longer there (a colleague's, brought by this page's own answer).
+    if (!q.patched && reg && typeof reg.patch === 'function') {
+      q.patched = true;
+      try { reg.patch(); } catch (err) { console.warn('[lists] patch failed:', err && err.message); }
+    }
+    return;
+  }
+  q.showOwed = false;
   if (reg && typeof reg.redraw === 'function') { try { reg.redraw(); } catch (err) { console.warn('[lists] redraw failed:', err && err.message); } }
 }
 function _listShowOwed() {
@@ -26093,7 +26348,13 @@ function _listReadSoon(key) {
 function _listTakeRead(key, got, seqAt) {
   const b = _listBase[key];
   if (b && b.loaded && b.seq > seqAt) return false;
-  _listBase[key] = { v: got.version || null, copy: _listIsObj(got.value) ? _listClone(got.value) : {}, seq: ++_listBaseSeq, loaded: true };
+  // Nothing written since the copy this page holds was read or answered:
+  // nothing to take, and nothing drawn (a poll that finds the list as it was).
+  if (b && b.loaded && got.version != null && got.version === b.v) return false;
+  _listDiffFirst(key);
+  const shape = _LIST_SHAPES[key];
+  const copy = shape && shape.one ? { [key]: Array.isArray(got.value) ? _listClone(got.value) : [] } : (_listIsObj(got.value) ? _listClone(got.value) : {});
+  _listBase[key] = { v: got.version || null, copy, seq: ++_listBaseSeq, loaded: true };
   _listShow(key);
   _listPump(key);
   return true;
@@ -26105,7 +26366,7 @@ function _listTakeRead(key, got, seqAt) {
 // a request of their own; and at most two removes of one list, so that a
 // person's deletes made one by one are never read by the server as a list
 // being emptied (its remove rule refuses three or more that leave fewer
-// than half).
+// than half), unless the person confirmed them as one batch (`force`).
 function _listTake(q) {
   const ops = [];
   let bytes = 2;
@@ -26113,7 +26374,7 @@ function _listTake(q) {
   while (q.waiting.length) {
     const op = q.waiting[0];
     if (ops.length && (op.batch || '') !== (ops[0].batch || '')) break;
-    if (op.op === 'remove' && (removes[op.list] || 0) >= 2) break;
+    if (op.op === 'remove' && !op.force && (removes[op.list] || 0) >= 2) break;
     const size = new TextEncoder().encode(JSON.stringify(_listWire(op))).length + 1;
     if (ops.length && (ops.length >= _LIST_MAX_OPS || bytes + size > _LIST_MAX_BYTES)) break;
     q.waiting.shift();
@@ -26122,11 +26383,13 @@ function _listTake(q) {
     ops.push(op);
     bytes += size;
   }
-  return { ops };
+  // A batch the person confirmed (its own requests): the remove rule does not apply.
+  return { ops, force: Boolean(ops.length && ops[0].force) };
 }
 function _listPump(key) {
   const q = _listQueue(key);
-  if (q.out || q.cycling) return;
+  // A Replace all out or being settled: nothing else of the key goes meanwhile.
+  if (q.out || q.cycling || (q.replace && q.replace.hold)) return;
   if (!_listLoaded(key) || q.signedOut || q.parked || q.soon || _fctSessionOver()) { _listCheckIdle(key); return; }
   const part = q.parts.length ? q.parts.shift() : (q.waiting.length ? _listTake(q) : null);
   if (!part || !part.ops.length) { _listLanded(key); return; }
@@ -26164,6 +26427,7 @@ async function _listCycle(key, keepalive) {
     const ans = await apiListOps(key, out.rid, out.ops.map(_listWire), { force: out.force, keepalive });
     keepalive = false;
     if (q.out !== out) return;
+    _listDiffFirst(key);
     const kind = _listAnswerKind(ans);
     if (kind === 'ok') { q.out = null; _listAnswered(key, out, ans); return; }
     if (kind === 'lost' || kind === 'busy') {
@@ -26266,17 +26530,18 @@ function _listGaveUp(key, op, now) {
 
 // ── The answer, operation by operation ──────────────────────────────────
 // The base copy's entry `match` names in `list`: put `entry` there (none:
-// take it off); not listed, `entry` is added.
-function _listBasePut(b, list, match, entry) {
+// take it off); not listed, `entry` is added (after the entry `after` keys).
+function _listBasePut(b, list, match, entry, after) {
   const shape = _LIST_SHAPES[list];
   const arr = Array.isArray(b.copy[list]) ? b.copy[list].slice() : [];
   const f = _listFind(arr, shape, match);
   const i = f.index >= 0 ? f.index : (f.indices.length ? f.indices[0] : -1);
-  if (entry === undefined) { if (i >= 0) arr.splice(i, 1); } else if (i >= 0) arr[i] = _listClone(entry); else arr.push(_listClone(entry));
-  b.copy = Object.assign({}, b.copy, { [list]: arr });
+  if (entry === undefined) { if (i >= 0) arr.splice(i, 1); } else if (i >= 0) arr[i] = _listClone(entry); else _listInsert(shape, arr, _listClone(entry), after);
+  b.copy = Object.assign({}, b.copy, { [list]: _listTrim(shape, arr) });
 }
 function _listAnswered(key, out, ans) {
   const q = _listQueue(key);
+  _listDiffFirst(key);
   const b = _listBase[key];
   const lines = [], again = [];
   const res = Array.isArray(ans.results) ? ans.results : [];
@@ -26304,8 +26569,14 @@ function _listAnswered(key, out, ans) {
       // Followed to an entry renamed meanwhile: the old name is gone.
       if (r.followed !== undefined && _listMatchKey(shape, r.followed) !== _listMatchKey(shape, op.match)) _listBasePut(b, op.list, op.match, undefined);
       if (op.op === 'remove') _listBasePut(b, op.list, at, undefined);
+      else if (op.op === 'add' && entry === undefined && ans.replayed) {
+        // Sent again after its answer was lost, answered from its receipt:
+        // it was added, and is not on the list now. The page shows the list.
+        _listBasePut(b, op.list, _listKeyOf(shape, _listNewEntry(shape, op.entry)), undefined);
+        lines.push(`Your ${words} was added to the ${shape.title} list, then deleted${shape.kind === 'records' ? '' : ' or renamed'} by someone else meanwhile.`);
+      }
       else if (entry === undefined && op.op !== 'rename') b.copy = _listApply(b.copy, [Object.assign({}, op, { match: at })]);
-      else if (op.op === 'add') _listBasePut(b, op.list, _listKeyOf(shape, _listNewEntry(shape, op.entry)), entry);
+      else if (op.op === 'add') _listBasePut(b, op.list, _listKeyOf(shape, _listNewEntry(shape, op.entry)), entry, op.after);
       else if (op.op === 'set') _listBasePut(b, op.list, at, entry);
       else {
         const toKey = _listFold(shape, op.to);
@@ -26357,7 +26628,7 @@ function _listAnswered(key, out, ans) {
         Object.keys(shape.fields).forEach(f => {
           if (_listBlank(mineFields[f]) || _listSame(s[f], mineFields[f])) return;
           if (_listBlank(s[f])) { fill[f] = mineFields[f]; expect[f] = ''; since[f] = op.since[f] || op.since[''] || _jobNow(); }
-          else lines.push(`“${_listNameOf(shape, s)}” was already ${_listOnWords(op)} (added by someone else meanwhile), with ${(_LIST_FIELD_WORDS[f] || 'a field').toLowerCase()} ${_jobShown(s[f])}; your value ${_jobShown(mineFields[f])} was not kept.`);
+          else lines.push(`“${_listNameOf(shape, s)}” was already ${_listOnWords(op)} (added by someone else meanwhile), with ${_listFieldWords(shape, f).toLowerCase()} ${_jobShown(s[f])}; your value ${_jobShown(mineFields[f])} was not kept.`);
         });
         if (Object.keys(fill).length) again.push({ op: 'set', list: op.list, match: k, fields: fill, expect, since, was: _listClone(s) });
       } else if (op.op !== 'add') {
@@ -26380,7 +26651,7 @@ function _listAnswered(key, out, ans) {
           if (_listSame(s[f], op.fields[f])) return;
           if (_listSame(s[f], op.expect[f]) || newer(op.since[f])) {
             fields[f] = op.fields[f]; expect[f] = s[f] === undefined ? '' : s[f]; since[f] = op.since[f];
-          } else lines.push(`${_LIST_FIELD_WORDS[f] || 'A field'} of ${nowName} ${_listOnWords(op)} was changed by someone else meanwhile; your value ${_jobShown(op.fields[f])} was not saved.`);
+          } else lines.push(`${_listFieldWords(shape, f)} of ${nowName} ${_listOnWords(op)} was changed by someone else meanwhile; your value ${_jobShown(op.fields[f])} was not saved.`);
         });
         if (Object.keys(fields).length) requeue(Object.assign({}, op, followed, { fields, expect, since, was: _listClone(s), sent: false }));
       } else if (newer(op.op === 'rename' ? op.since.name : op.since[''])) {
@@ -26457,7 +26728,7 @@ function _listAnswered(key, out, ans) {
 function _listShows(value, op) {
   if (op.op === 'seed') return _listIsObj(value) && value[_LIST_SEEDED] ? 'landed' : 'again';
   const shape = _LIST_SHAPES[op.list];
-  const arr = _listIsObj(value) && Array.isArray(value[op.list]) ? value[op.list] : [];
+  const arr = shape && shape.one ? (Array.isArray(value) ? value : []) : (_listIsObj(value) && Array.isArray(value[op.list]) ? value[op.list] : []);
   if (op.op === 'add') return _listFind(arr, shape, _listKeyOf(shape, _listNewEntry(shape, op.entry))).indices.length ? 'landed' : 'unsure';
   const f = _listFind(arr, shape, op.match);
   if (op.op === 'remove') return f.indices.length ? 'unsure' : 'landed';
@@ -26472,6 +26743,7 @@ async function _listSettle(key) {
   const got = await apiGetChecked(key, { versions: true });
   if (q.out !== out) return;
   if (!got.ok) { _listPark(key); return; }
+  _listDiffFirst(key);
   q.out = null;
   // Not written since the first send: it did not land; it goes as new.
   const quiet = got.age == null || _jobElapsed(out.first, got.at) < Number(got.age);
@@ -26494,11 +26766,120 @@ async function _listSettle(key) {
   q.shadow = null;
 }
 
+// ── CSV Replace all: one whole save on the version just read ────────────
+/**
+ * Key `key`'s list replaced with `plan(list)`, `list` its entries as stored
+ * now: read once the person said yes and the key's own changes are settled,
+ * and sent as one PUT on that read's version (baseVersion, force), so it
+ * lands only on what it was planned on. No operations, no comparison.
+ * - Someone else's write between the read and the PUT answers Conflict: it
+ *   is planned once more on a new read; a second Conflict is not saved.
+ * - A Conflict on the version it was sent on (no write explains it), a
+ *   refusal (Refused, a level, an out-of-date page) or a signed-out answer is
+ *   shown once and never sent again.
+ * - An answer that did not come is settled by a read (each minute until one
+ *   is answered): the list as sent stored is saved; the version it was sent
+ *   on means it did not land, and it is sent once more; anything else may
+ *   have been saved and changed since, and the person is told to check.
+ * - A key with nothing stored yet takes the rows as an import.
+ * From the person's yes until it is settled it is the key's `replace`: the
+ * leave prompt, Sign Out's question and the sign-in note count it, and the
+ * key's other changes wait for it. Resolves to 'saved', 'appended',
+ * 'not saved' or 'unsure'.
+ */
+async function _listReplace(key, plan) {
+  const q = _listQueue(key);
+  const reg = _listReg[key];
+  const what = _listWhat(key, []);
+  if (q.replace) {
+    _listNotice(key, 'replace', `A Replace all of ${what} is still being saved, so this one was not: try again once it is.`);
+    return 'not saved';
+  }
+  const rep = q.replace = { hold: false, wake: null };
+  const line = `list:${key}:replace`;
+  const say = text => { _jobNoticeClear(line); _listNotice(key, 'replace', text); };
+  const notSaved = why => { say(`Your Replace all of ${what} was not saved: ${why}`); return 'not saved'; };
+  const expired = `Your session has expired, so your Replace all of ${what} was not saved. Sign in again, then make the change again.`;
+  // The list as stored now. `settle`: read again each minute until a read is answered.
+  const read = async settle => {
+    for (;;) {
+      const seqAt = _listBaseSeq;
+      const got = await apiGetChecked(key, { versions: true });
+      if (got.ok) { _listTakeRead(key, got, seqAt); return got; }
+      if (!settle || got.status === 401 || _fctSessionOver()) return got;
+      _jobNotice(line, `Your Replace all of ${what} may not have been saved yet: the connection failed. It is checked again every minute. Keep this page open until this message goes.`, { until: 'land' });
+      await new Promise(r => { rep.wake = r; });
+    }
+  };
+  try {
+    _listFlush(key);
+    await _listIdle(key);
+    rep.hold = true;
+    let got = await read(false);
+    if (!got.ok) {
+      if (got.status === 401) { say(expired); return 'not saved'; }
+      return notSaved('the list could not be read from the server. Try again.');
+    }
+    for (let conflicts = 0; ;) {
+      const value = plan(_listClone(Array.isArray(got.value) ? got.value : []));
+      if (!got.version) {
+        // Nothing stored yet: the rows go as an import.
+        rep.hold = false;
+        _listImport(key, () => { if (reg && typeof reg.take === 'function') reg.take(_listClone(value)); });
+        return 'appended';
+      }
+      const send = () => apiPutAnswer(key, value, { baseVersion: got.version, force: true });
+      let ans = await send();
+      for (let resent = false; ans.lost || ans.status >= 500;) {
+        const now = await read(true);
+        if (!now.ok) {
+          say(`Your session has expired, so your Replace all of ${what} may not have been saved: sign in again, check ${what}, and make the change again if it is not there.`);
+          return 'unsure';
+        }
+        if (_listSame(now.value, value)) { ans = { ok: true, version: now.version }; break; }
+        if (now.version === got.version) {
+          if (resent) return notSaved('the connection failed. Try again.');
+          resent = true;
+          ans = await send();
+          continue;
+        }
+        say(`Your Replace all of ${what} may have been saved and then changed by someone else: check ${what}.`);
+        return 'unsure';
+      }
+      if (ans.ok) {
+        _listDiffFirst(key);
+        _listBase[key] = { v: ans.version || null, copy: { [key]: _listClone(value) }, seq: ++_listBaseSeq, loaded: true };
+        q.shadow = null;
+        _listShow(key);
+        return 'saved';
+      }
+      if (ans.status === 401) { say(expired); return 'not saved'; }
+      if (ans.status === 409 && ans.error === 'Conflict') {
+        const again = await read(false);
+        if (!again.ok) return notSaved('someone else saved the list meanwhile, and it could not be read again. Try again.');
+        // Refused, though nobody wrote: never sent again.
+        if (again.version === got.version) return notSaved('the server did not take it, though nobody else changed the list. Reload the page, then make the change again.');
+        if (++conflicts >= 2) return notSaved('someone else kept saving the list meanwhile. Try again.');
+        got = again;
+        continue;
+      }
+      return notSaved(String(ans.detail || ans.error || `the server answered ${ans.status}.`).slice(0, 300));
+    }
+  } finally {
+    q.replace = null;
+    _jobNoticeClear(line);
+    _listPump(key);
+    _listLanded(key);
+  }
+}
+
 // ── Parked keys tried again every minute; leaving with a change ─────────
 function _listRetryTick() {
   if (_fctSessionOver()) return;
   Object.keys(_listQ).forEach(key => {
     const q = _listQ[key];
+    // A Replace all whose answer was lost, its read failed: read again now.
+    if (q.replace && q.replace.wake) { const w = q.replace.wake; q.replace.wake = null; w(); }
     if (q.signedOut || q.cycling) return;
     if (q.parked) {
       q.parked = false;
@@ -26519,11 +26900,12 @@ function _listRetryTick() {
 _jobRetryers.push(_listRetryTick);
 // The lists with a change not saved yet, by name: not one signed out. A
 // name typed in a box not left yet counts, where it differs from the name
-// the entry has.
+// the entry has; so does a change of records not compared yet that differs,
+// and a Replace all from the person's yes until it is settled.
 function _listUnsavedNames() {
   const names = Object.keys(_listQ).filter(key => {
     const q = _listQ[key];
-    return !q.signedOut && (q.out || q.waiting.length || q.parts.length || q.finish.length || q.replace);
+    return q.replace || (!q.signedOut && (q.out || q.waiting.length || q.parts.length || q.finish.length || (q.diffOwed && _listDiffOps(key).length)));
   }).map(key => _listWhat(key, _listOpsOf(_listQ[key]).concat(_listQ[key].finish)));
   const t = _listTypingNow();
   const shape = t && _LIST_SHAPES[t.list];
@@ -26720,6 +27102,134 @@ _listRegister(LISTS_KEY, {
   renamed(op, r) { if (op.list === 'suppliers') _supListRenamed(op, r); },
   askMerge(op, from, to) { return op.list === 'suppliers' && _supMergeAsk(from, to); },
 });
+
+/* ── The CRM's records and Lucius's, saved one change at a time ──
+   Each key is one list of records keyed by their ids (the list block). The
+   page changes crmPeople and the rest in place and calls saveCrmPeople() and
+   the others, as it always has; the block sends what changed. A read (the
+   load, _pollCrm) puts this page's changes still to save on what it read,
+   and the records the page holds stay the same objects, so a row being
+   typed in keeps its changes. */
+const _CRM_KEYS = {
+  people: 'fct_crm_people', companies: 'fct_crm_companies', opportunities: 'fct_crm_opportunities',
+  fields: 'fct_crm_fields', touches: 'fct_crm_touches', status_log: 'fct_crm_status_log',
+};
+const _crmPanelShown = id => Boolean(document.getElementById(id)?.classList.contains('active'));
+// A field's words where its name does not say it plainly ("The email of
+// “Jane Doe” on the CRM People list was changed by someone else meanwhile").
+const _CRM_FIELD_WORDS = {
+  work_email: 'The email', work_phone: 'The phone', work_website: 'The website',
+  email_domain: 'The email domain', win_pct: 'The win %', zip: 'The ZIP code', linkedin: 'The LinkedIn page',
+  contact_type: 'The type', lead_contact: 'The lead contact', field_name: 'The field name',
+};
+// The CRM's tables are drawn while the CRM tab is shown. A change taken
+// while the person is on another tab (the poll's read of a colleague's) is
+// drawn once, when the CRM tab is opened again, never in the background.
+let _crmOwed = false;
+const _crmWhileShown = draw => () => { if (activeTab !== 'crm') { _crmOwed = true; return; } draw(); };
+function _crmDrawOwed() {
+  if (!_crmOwed || activeTab !== 'crm') return;
+  _crmOwed = false;
+  const shown = (document.querySelector('.crm-sub-panel.active')?.id || '').replace(/^crm-panel-/, '');
+  const draw = {
+    dashboard: renderCrmDashboard, people: renderCrmPeopleTab, companies: renderCrmCompaniesTab, schools: renderCrmSchoolsTab,
+    opportunities: renderCrmOpportunitiesTab, reports: renderCrmReportsTab, lucius: () => { if (_luciusInitDone) _luciusRenderAll(); },
+  }[shown];
+  if (draw) { try { draw(); } catch (err) { console.warn('[crm] redraw failed:', err && err.message); } }
+}
+// A table's boxes (`rows` the page's records, in the elements `roots`, each
+// box naming its record and field by `idAttr` and `fieldAttr`): while a box
+// in use holds the redraw back, the others show the values taken meanwhile
+// (a colleague's change that this tab's own answer brought), so nobody types
+// on a value that is no longer there. The box in use is left as it is, and a
+// pick list keeps its own (a pick does not build on the value it replaces).
+function _crmPatchBoxes(rows, roots, idAttr, fieldAttr) {
+  const byId = new Map((Array.isArray(rows) ? rows : []).map(r => [String(r && r.id), r]));
+  roots.forEach(id => {
+    const root = document.getElementById(id);
+    if (!root) return;
+    root.querySelectorAll(`input[${idAttr}][${fieldAttr}], textarea[${idAttr}][${fieldAttr}]`).forEach(el => {
+      if (el === document.activeElement || el.type === 'checkbox' || el.type === 'radio') return;
+      const r = byId.get(el.getAttribute(idAttr));
+      if (!r) return;
+      const want = String(r[el.getAttribute(fieldAttr)] || '');
+      if (el.value === want) return;
+      el.value = want;
+      if (el.hasAttribute('title')) el.title = want;
+    });
+  });
+}
+// A key of records: `get`/`set` the page's array; `draw` what shows it.
+// opts: `area` (a box in use there holds a read and a redraw back until it
+// is left), `boxes` ({ roots, id, field }: the table's boxes, kept current
+// while a redraw waits), `taken()` (run each time the page takes the key).
+function _crmRegister(key, shape, get, set, draw, opts) {
+  opts = opts || {};
+  const boxes = opts.boxes;
+  _listRegister(key, {
+    title: `the ${shape.title} list`,
+    area: opts.area || '#tab-crm, #crm-touch-overlay',
+    shape,
+    page: get,
+    take(list) { set(_listKeep(_LIST_SHAPES[key], get(), list)); if (opts.taken) opts.taken(); },
+    redraw: _crmWhileShown(draw),
+    patch: boxes ? () => _crmPatchBoxes(get(), boxes.roots, boxes.id, boxes.field) : undefined,
+  });
+}
+const _CRM_ROW_BOXES = roots => ({ roots, id: 'data-crm-id', field: 'data-crm-field' });
+// What is matched against the CRM's records as stored (the schools import by
+// NCES id, Lucius by OpenStreetMap id) is not done before they have loaded:
+// on a failed first read the page holds none, and every match would be
+// planned as new and stored a second time. True where it was not done: said
+// in a line (`what`, `why`), and the lists not loaded are read again.
+function _crmNotLoaded(keys, what, why) {
+  const missing = keys.filter(k => !_listLoaded(k));
+  if (!missing.length) return false;
+  const names = _jobJoinNames(missing.map(k => (_LIST_SHAPES[k] || {}).title || k));
+  _jobNotice('crm:notloaded', `${what}: the ${names} ${missing.length > 1 ? 'lists have' : 'list has'} not loaded from the server yet, so ${why}. Try again in a moment.`);
+  missing.forEach(k => { _listRead(k).catch(() => {}); });
+  return true;
+}
+const _crmDay = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? d.toLocaleDateString() : ''; };
+_crmRegister(_CRM_KEYS.people, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM People', noun: 'contact', nameOf: p => p.name || p.work_email },
+  () => crmPeople, v => { crmPeople = v; },
+  () => {
+    if (_crmPanelShown('crm-panel-people'))    renderCrmPeopleTab();
+    if (_crmPanelShown('crm-panel-dashboard')) renderCrmDashboard();
+  }, { boxes: _CRM_ROW_BOXES(['crm-people-root']) });
+_crmRegister(_CRM_KEYS.companies, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM Companies and Schools', noun: 'company', nameOf: c => c.company_name },
+  () => crmCompanies, v => { crmCompanies = v; _crmDataVer++; },
+  () => {
+    _crmRenderOrgTabs();
+    if (_crmPanelActive('dashboard')) renderCrmDashboard();
+  }, { boxes: _CRM_ROW_BOXES(['crm-companies-root', 'crm-schools-root']) });
+_crmRegister(_CRM_KEYS.opportunities, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM Opportunities', noun: 'opportunity', nameOf: o => o.name },
+  () => crmOpportunities, v => { crmOpportunities = v; },
+  () => {
+    if (_crmPanelShown('crm-panel-opportunities')) renderCrmOpportunitiesTab();
+    if (_crmPanelShown('crm-panel-dashboard'))     renderCrmDashboard();
+    if (_crmPanelShown('crm-panel-reports'))       renderCrmReportsTab();
+  }, { boxes: _CRM_ROW_BOXES(['crm-opportunities-root']), taken: () => _crmLogSettle() });
+_crmRegister(_CRM_KEYS.fields, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM Fields', noun: 'field', nameOf: f => f.field_name || f.company_name },
+  () => crmFields, v => { crmFields = v; _crmDataVer++; },
+  () => {
+    _crmRenderOrgTabs();
+    if (_crmPanelActive('dashboard')) renderCrmDashboard();
+  }, { boxes: { roots: ['crm-companies-root', 'crm-schools-root'], id: 'data-crm-field-id', field: 'data-crm-field-col' } });
+// Touches and the status log take additions only; the server trims them as
+// it writes by the page's own rule (`keep`).
+_crmRegister(_CRM_KEYS.touches, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM Touches', noun: 'touch', addOnly: true,
+  keep: { days: _CRM_TOUCH_DAYS, max: _CRM_TOUCH_MAX }, nameOf: t => [t.channel, _crmDay(t.at)].filter(Boolean).join(' on ') },
+  () => crmTouches, v => { crmTouches = v; _crmReindexTouches(); },
+  () => {
+    if (_crmPanelShown('crm-panel-people'))        renderCrmPeopleTab();
+    if (_crmPanelShown('crm-panel-opportunities')) renderCrmOpportunitiesTab();
+    if (_crmPanelShown('crm-panel-reports'))       renderCrmReportsTab();
+  });
+_crmRegister(_CRM_KEYS.status_log, { kind: 'records', words: _CRM_FIELD_WORDS, title: 'CRM Status Log', noun: 'entry', addOnly: true,
+  keep: { days: _CRM_LOG_DAYS, max: _CRM_LOG_MAX }, nameOf: e => [e.opp_name, e.field].filter(Boolean).join(' ') },
+  () => crmStatusLog, v => { crmStatusLog = v; },
+  () => { if (_crmPanelShown('crm-panel-reports')) renderCrmReportsTab(); });
 
 /**
  * Price this division's $0 payroll rows from Manage Lists as it stands now.
@@ -31730,6 +32240,10 @@ function _crmClearFilter(type) {
 /* ── CRM People events ── */
 document.getElementById('crm-people-root').addEventListener('input', e => {
   const el = e.target;
+  // A select fires input just before change. Its value is written by the
+  // change handler alone, which knows "＋ Add…" is a command: written from
+  // here, a cancelled add would store the command as the value.
+  if (el.tagName === 'SELECT') return;
   const id = el.dataset.crmId, field = el.dataset.crmField;
   if (!id || !field) return;
   const person = crmPeople.find(p => p.id === id);
@@ -31906,6 +32420,10 @@ const _CRM_COLOR_MAPS = {
 
 document.getElementById('crm-opportunities-root').addEventListener('input', e => {
   const el = e.target;
+  // A select fires input just before change. Its value is written by the
+  // change handler alone, which reads the old value first: a status or stage
+  // written here would leave that handler nothing to log as moved.
+  if (el.tagName === 'SELECT') return;
   const id = el.dataset.crmId, field = el.dataset.crmField;
   if (!id || !field) return;
   const opp = crmOpportunities.find(o => o.id === id);
@@ -44863,73 +45381,21 @@ const _bootReady = (async () => {
   }
 
   async function _pollCrm() {
-    // Where this tab's company saves stood when the poll asked. A save sent
-    // after the GET was answered, and finished before the slowest of these
-    // six came back, is invisible by the time they return — and the snapshot
-    // it would then replace is older than it.
-    const cosSentAtAsk    = _crmCosSave.sent;
-    const cosPendingAtAsk = _crmCosSave.busy || _crmCosSave.again;
-    const [pRes, cRes, oRes, fRes, nRes, tRes] = await Promise.allSettled([
-      apiGet('fct_crm_people'),
-      apiGet('fct_crm_companies'),
-      apiGet('fct_crm_opportunities'),
-      apiGet('fct_crm_fields'),
+    // The CRM's records through the list block (_crmRegister): each read
+    // puts this page's changes still to save on what it read, so it never
+    // takes over an edit, and waits while a box of the CRM is in use
+    // (_listReadSoon). A failed read changes nothing.
+    const [nRes] = await Promise.allSettled([
       apiGet('fct_crm_news'),
-      apiGet('fct_crm_touches'),
+      ...Object.values(_CRM_KEYS).map(k => _listReadSoon(k)),
     ]);
-    const inPeople = pRes.status === 'fulfilled' && Array.isArray(pRes.value) ? pRes.value : null;
-    const inCos    = cRes.status === 'fulfilled' && Array.isArray(cRes.value) ? cRes.value : null;
-    const inOpps   = oRes.status === 'fulfilled' && Array.isArray(oRes.value) ? oRes.value : null;
-    const inFields = fRes.status === 'fulfilled' && Array.isArray(fRes.value) ? fRes.value : null;
-    const inNews   = nRes.status === 'fulfilled' && nRes.value && Array.isArray(nRes.value.items) ? nRes.value : null;
-    const inTouch  = tRes.status === 'fulfilled' && Array.isArray(tRes.value) ? tRes.value : null;
-    // Skip the cycle if the user is editing — otherwise the next save
-    // would echo this snapshot back, losing CRM edits in progress.
-    if (_isEditing()) return;
-    let peopleChanged = false, cosChanged = false, oppsChanged = false,
-        fieldsChanged = false, newsChanged = false, touchChanged = false;
-    if (inPeople && JSON.stringify(inPeople) !== JSON.stringify(crmPeople))         { crmPeople        = inPeople;  peopleChanged = true; }
-    // A save that overlapped this poll at any point means the snapshot may
-    // predate it. Taking it would put the old rows back on screen, and the
-    // next edit would then save them over the new ones — an import included.
-    // The next poll, with nothing in flight, reads the settled list.
-    const cosSaving = cosPendingAtAsk || _crmCosSave.busy || _crmCosSave.again || _crmCosSave.sent !== cosSentAtAsk;
-    if (inCos && !cosSaving && JSON.stringify(inCos) !== JSON.stringify(crmCompanies)) { crmCompanies = inCos; cosChanged = true; }
-    if (inOpps   && JSON.stringify(inOpps)   !== JSON.stringify(crmOpportunities))  { crmOpportunities = inOpps;    oppsChanged   = true; }
-    if (inFields && JSON.stringify(inFields) !== JSON.stringify(crmFields))         { crmFields        = inFields; fieldsChanged = true; }
+    const inNews = nRes.status === 'fulfilled' && nRes.value && Array.isArray(nRes.value.items) ? nRes.value : null;
     // The news hub is written by the overnight cron, so it arrives this way
-    // rather than from anything the user did.
-    if (inNews   && JSON.stringify(inNews)   !== JSON.stringify(crmNews))           { crmNews = _ncNormalise(inNews); newsChanged = true; }
-    // A colleague logging a call is exactly the kind of thing the rest of the
-    // tab reads, so the index has to be rebuilt, not just the array swapped.
-    if (inTouch  && JSON.stringify(inTouch)  !== JSON.stringify(crmTouches))        { crmTouches = inTouch; _crmReindexTouches(); touchChanged = true; }
-    if (activeTab !== 'crm') return;
-    const activePanel = document.querySelector('.crm-sub-panel.active')?.id;
-    if (peopleChanged) {
-      if (activePanel === 'crm-panel-people')    renderCrmPeopleTab();
-      if (activePanel === 'crm-panel-dashboard') renderCrmDashboard();
-    }
-    if (cosChanged) {
-      if (activePanel === 'crm-panel-companies') renderCrmCompaniesTab();
-      if (activePanel === 'crm-panel-schools')   renderCrmSchoolsTab();
-      if (activePanel === 'crm-panel-dashboard') renderCrmDashboard();
-    }
-    if (oppsChanged) {
-      if (activePanel === 'crm-panel-opportunities') renderCrmOpportunitiesTab();
-      if (activePanel === 'crm-panel-dashboard')     renderCrmDashboard();
-      if (activePanel === 'crm-panel-reports')       renderCrmReportsTab();
-    }
-    if (fieldsChanged) {
-      if (activePanel === 'crm-panel-companies') renderCrmCompaniesTab();
-      if (activePanel === 'crm-panel-schools')   renderCrmSchoolsTab();
-      if (activePanel === 'crm-panel-dashboard') renderCrmDashboard();
-    }
-    if (newsChanged && activePanel === 'crm-panel-news') renderCrmNewsTab();
-    if (touchChanged) {
-      if (activePanel === 'crm-panel-people')        renderCrmPeopleTab();
-      if (activePanel === 'crm-panel-opportunities') renderCrmOpportunitiesTab();
-      if (activePanel === 'crm-panel-reports')       renderCrmReportsTab();
-    }
+    // rather than from anything the user did. Not taken under the cursor.
+    if (_isEditing()) return;
+    if (!inNews || JSON.stringify(inNews) === JSON.stringify(crmNews)) return;
+    crmNews = _ncNormalise(inNews);
+    if (activeTab === 'crm' && document.querySelector('.crm-sub-panel.active')?.id === 'crm-panel-news') renderCrmNewsTab();
   }
 
   async function _pollSoe() {
@@ -45062,11 +45528,14 @@ const _bootReady = (async () => {
   // tab is on the page and no report or contact is open for editing there
   // (custom-reports.js recordsChanged), else when it is next opened.
   //
+  // A CRM record ('crm') reads the CRM's records again, as _pollCrm does:
+  // this page's changes still to save are put on the read, never lost.
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -45079,6 +45548,9 @@ const _bootReady = (async () => {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'lists') {
       _listReadSoon(LISTS_KEY).catch(() => {});
+    } else if (kind === 'crm') {
+      // The CRM's records, read as the poll reads them.
+      _pollCrm().catch(() => {});
     } else if (kind === 'procurement') {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'supplier-contact') {
@@ -48638,16 +49110,12 @@ async function _luciusSaveConfig() {
 }
 
 // ── Saved locations ───────────────────────────────────────────
+// Saved one at a time (the list block): a location added here is added to
+// the stored list, beside any another tab saved meanwhile. A failed read
+// leaves the list as it was.
 async function _luciusLoadLocations() {
-  try {
-    const d = await apiGet(LUCIUS_LOCATIONS_KEY);
-    _luciusSavedLocations = Array.isArray(d) ? d : [];
-  } catch { _luciusSavedLocations = []; }
+  await _listRead(LUCIUS_LOCATIONS_KEY);
   _luciusRenderLocationDropdown();
-}
-
-async function _luciusSaveLocations() {
-  try { await apiPut(LUCIUS_LOCATIONS_KEY, _luciusSavedLocations); } catch {}
 }
 
 function _luciusRenderLocationDropdown() {
@@ -48662,16 +49130,19 @@ function _luciusRenderLocationDropdown() {
 function _luciusSaveLocationPrompt() {
   const name = prompt('Name this location:', `${_luciusConfig.lat.toFixed(3)}, ${_luciusConfig.lng.toFixed(3)}`);
   if (!name || !name.trim()) return;
-  _luciusSavedLocations.push({
-    name: name.trim(),
-    lat: _luciusConfig.lat,
-    lng: _luciusConfig.lng,
-    radiusMiles: _luciusConfig.radiusMiles,
+  const fold = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (_luciusSavedLocations.some(l => fold(l && l.name) === fold(name))) {
+    alert(`"${name.trim()}" is already a saved location.`);
+    return;
+  }
+  _listDo(LUCIUS_LOCATIONS_KEY, {
+    op: 'add', list: LUCIUS_LOCATIONS_KEY,
+    entry: { name: name.trim(), lat: _luciusConfig.lat, lng: _luciusConfig.lng, radiusMiles: _luciusConfig.radiusMiles },
   });
-  _luciusSaveLocations();
   _luciusRenderLocationDropdown();
   const sel = document.getElementById('lucius-saved-loc-sel');
-  if (sel) sel.value = _luciusSavedLocations.length - 1;
+  const at = _luciusSavedLocations.findIndex(l => fold(l && l.name) === fold(name));
+  if (sel && at >= 0) sel.value = at;
 }
 
 async function _luciusSwitchLocation(idx) {
@@ -48720,16 +49191,31 @@ function _luciusIsTurf(surface) {
 }
 
 // ── Cache helpers ─────────────────────────────────────────────
+// The fields found are saved one change at a time (the list block): a
+// status set here is a set of that field's status alone, a scan's findings
+// an import that never touches a status. Read through the block: true once
+// the stored fields are in _luciusAllFields, false where the read failed
+// (nothing is taken as an empty list, and nothing is saved over it).
 async function _luciusLoadCache() {
-  try {
-    const data = await apiGet(LUCIUS_CACHE_KEY);
-    return Array.isArray(data) ? data : [];
-  } catch { return []; }
+  const got = await _listRead(LUCIUS_CACHE_KEY);
+  return Boolean(got && got.ok);
 }
 
-async function _luciusSaveCache(fields) {
-  try { await apiPut(LUCIUS_CACHE_KEY, fields); } catch { /* non-fatal */ }
-}
+// _luciusAllFields changed in place: the block sends the difference.
+function _luciusSaveCache() { _listEdited(LUCIUS_CACHE_KEY); }
+// Lucius's fields (records keyed by their OpenStreetMap ids) and its saved
+// spots (by name), on the CRM tab's Lucius panel.
+_crmRegister(LUCIUS_CACHE_KEY, { kind: 'records', title: 'Lucius Fields', noun: 'field', nameOf: f => f.name,
+  words: { lastSeen: 'The date it was last found', firstSeen: 'The date it was first found', isTurf: 'The turf mark', addr: 'The address' } },
+  () => _luciusAllFields, v => { _luciusAllFields = v; },
+  () => { if (_luciusInitDone) _luciusRenderAll(); }, { area: '#crm-panel-lucius' });
+_listRegister(LUCIUS_LOCATIONS_KEY, {
+  title: 'the Lucius Saved Locations list',
+  area: '#crm-panel-lucius',
+  shape: { kind: 'named', title: 'Lucius Saved Locations', noun: 'location', fields: null },
+  take(list) { _luciusSavedLocations = list; },
+  redraw: () => _luciusRenderLocationDropdown(),
+});
 
 // ── Filter helpers ────────────────────────────────────────────
 function _luciusGetVisibleFields() {
@@ -48800,7 +49286,7 @@ async function _luciusSetFieldStatus(id, status) {
   const f = _luciusAllFields.find(f => f.id === id);
   if (!f) return;
   f.status = status || 'Uncontacted';
-  await _luciusSaveCache(_luciusAllFields);
+  _luciusSaveCache();
   _luciusRenderAll();
 }
 
@@ -48918,9 +49404,11 @@ async function _luciusRemoveStale() {
   const count = _luciusStaleIds.size;
   if (!count) { _luciusSetStatus('No stale fields to remove.'); return; }
   if (!confirm(`Remove ${count} stale field${count !== 1 ? 's' : ''} (cached but not found in last scan)?`)) return;
-  _luciusAllFields = _luciusAllFields.filter(f => !_luciusStaleIds.has(f.id));
+  // One batch the person confirmed: each field removed as this page has it
+  // (one changed by someone else meanwhile is weighed, not removed blind).
+  const stale = _luciusStaleIds;
+  _listImport(LUCIUS_CACHE_KEY, () => { _luciusAllFields = _luciusAllFields.filter(f => !stale.has(f.id)); }, { force: true });
   _luciusStaleIds  = new Set();
-  await _luciusSaveCache(_luciusAllFields);
   const btn = document.getElementById('lucius-remove-stale-btn');
   if (btn) btn.style.display = 'none';
   _luciusRenderAll();
@@ -49033,6 +49521,11 @@ function _luciusAddToCrm(id, opts = {}) {
     alert('The CRM has not loaded yet — open a CRM tab once, then try again.');
     return null;
   }
+  // Matched against the CRM as stored: not before it has loaded.
+  if (_crmNotLoaded([_CRM_KEYS.companies, _CRM_KEYS.fields], 'Nothing was added to the CRM', 'the field could not be matched against the companies and fields already there')) {
+    if (!opts.quiet) _luciusSetStatus('The CRM has not loaded from the server yet, so nothing was added. Try again in a moment.');
+    return null;
+  }
 
   const key  = _luciusOsmKey(f);
   const link = _luciusCrmLink(f);
@@ -49140,6 +49633,11 @@ function _luciusNotInCrm() {
 
 /** Files every visible field the CRM has not got, in one pass. */
 function _luciusAddAllToCrm() {
+  // Matched against the CRM as stored: not before it has loaded.
+  if (_crmNotLoaded([_CRM_KEYS.companies, _CRM_KEYS.fields], 'Nothing was added to the CRM', 'the fields could not be matched against the companies and fields already there')) {
+    _luciusSetStatus('The CRM has not loaded from the server yet, so nothing was added. Try again in a moment.');
+    return;
+  }
   const missing = _luciusNotInCrm();
   if (!missing.length) { _luciusSetStatus('Every field shown is already in the CRM.'); return; }
   if (!confirm(`Add ${missing.length} field${missing.length === 1 ? '' : 's'} to the CRM as companies and fields? Install years are left blank for someone to fill in.`)) return;
@@ -49153,7 +49651,7 @@ function _luciusAddAllToCrm() {
     if (r.madeCompany) companies++;
     if (r.madeField)   fields++;
   }
-  _luciusSaveCache(_luciusAllFields);
+  _luciusSaveCache();
   _luciusSetStatus(`Added ${companies} compan${companies === 1 ? 'y' : 'ies'} and ${fields} field${fields === 1 ? '' : 's'} to the CRM.`);
   _luciusRenderAll();
 }
@@ -49477,7 +49975,12 @@ async function initLuciusTab() {
   if (_luciusInitDone) return;
   _luciusInitDone = true;
 
-  _luciusAllFields = await _luciusLoadCache();
+  // Not read: tried again the next time the panel opens.
+  if (!(await _luciusLoadCache())) {
+    _luciusInitDone = false;
+    _luciusSetStatus('The fields found before could not be read from the server. Open Lucius again to retry.');
+    return;
+  }
   _luciusSetView('map');
   if (_luciusAllFields.length) {
     _luciusRenderAll();
@@ -49495,13 +49998,15 @@ async function runLucius() {
   _luciusSetStatus('Querying Overpass API…');
   _luciusInitMap();
 
-  const cached   = await _luciusLoadCache();
-  const cacheMap = new Map(cached.map(f => [f.id, f]));
-
-  if (cached.length) {
-    _luciusAllFields = cached;
-    _luciusRenderAll();
+  // The fields as stored now, with this page's changes still to save on
+  // them: a scan is never planned on a list that could not be read.
+  if (!(await _luciusLoadCache())) {
+    _luciusSetStatus('The fields found before could not be read from the server, so the scan did not run. Try again.');
+    if (btn) btn.disabled = false;
+    _luciusMarkReady();
+    return;
   }
+  if (_luciusAllFields.length) _luciusRenderAll();
 
   // Try each Overpass mirror in order until one succeeds
   const _OVERPASS_ENDPOINTS = [
@@ -49544,6 +50049,10 @@ async function runLucius() {
     return;
   }
 
+  // Planned on the fields as they are when the answer comes (a read or a
+  // colleague's change may have landed during the query).
+  const cached   = _luciusAllFields.slice();
+  const cacheMap = new Map(cached.map(f => [f.id, f]));
   const now      = new Date().toISOString();
   const freshIds = new Set();
 
@@ -49572,7 +50081,10 @@ async function runLucius() {
 
     freshIds.add(id);
     const existing = cacheMap.get(id);
+    // What the scan finds, put on the field as it is: its status (and
+    // anything else set on it here) stays as it was.
     cacheMap.set(id, {
+      ...(existing || {}),
       id, name, lat, lng, surface, addr, leisure,
       sport:    tags.sport    || (leisure === 'dog_park' ? 'dog park' : ''),
       operator: tags.operator || tags['operator:type'] || tags['brand'] || '',
@@ -49592,10 +50104,10 @@ async function runLucius() {
   const staleCount   = staleIds.size;
   const newCount     = [...freshIds].filter(id => !cached.find(f => f.id === id)).length;
 
-  _luciusAllFields = allFields;
+  // One import: the new fields added, the ones found again set; in requests
+  // of their own, beside the person's other changes.
+  _listImport(LUCIUS_CACHE_KEY, () => { _luciusAllFields = allFields; });
   _luciusStaleIds  = staleIds;
-
-  await _luciusSaveCache(allFields);
   _luciusRenderAll();
 
   const staleBtn = document.getElementById('lucius-remove-stale-btn');

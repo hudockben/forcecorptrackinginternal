@@ -126,6 +126,14 @@ const CRM_RECORDS = Object.freeze({
   touches: record('CRM Touches', 'touches', { addOnly: true }),
   status_log: record('CRM Status Log', 'entries', { addOnly: true }),
 });
+// The CRM's two logs, trimmed as they are written (tracker.html's own rule,
+// _CRM_TOUCH_DAYS and _CRM_TOUCH_MAX, _CRM_LOG_DAYS and _CRM_LOG_MAX): an
+// entry older than `days` (by its `at`) goes, and past `max` the oldest. A
+// page adds its entries and never removes the old ones itself.
+const CRM_LOG_KEEP = Object.freeze({
+  touches: Object.freeze({ days: 730, max: 5000 }),
+  status_log: Object.freeze({ days: 400, max: 3000 }),
+});
 const ONE_LIST_SHAPES = Object.freeze({
   templates: record('Construction Templates', 'templates'),
   scale: record('Scale of Economy', 'entries'),
@@ -523,6 +531,7 @@ const fieldValue = (shape, k, v) => {
  *   ctx.tombstones  Map(tombKey(scope, record_id) → { reason, moved_to, snapshot, parent_id })
  *                   of the entries the operations name
  *   ctx.atomic      a followed tombstone answers Conflict
+ *   ctx.now         the time a log is trimmed by (CRM_LOG_KEEP; default now)
  * Returns { value, changed, results, tombs, lifts, counts, problem? }:
  *   results  one per operation: { status, list, key, nth?, entry?, followed?,
  *            count?, duplicates?, detail?, rename? }. `key` (and `nth`) say
@@ -930,6 +939,16 @@ function applyOps(stored, ops, ctx) {
     if (shape === LIST_SHAPES.suppliers) res.rename = { from, to };
     targets.set(`${list}\u0000${toKey}`, 'ok');
     results.push(res);
+  }
+
+  // A CRM log written: trimmed by its rule (no tombstones: nobody removed
+  // these, they aged out).
+  const keep = info.group === 'crm' ? CRM_LOG_KEEP[info.crm] : null;
+  if (keep && changed && work.has('')) {
+    const st = work.get('');
+    const cutoff = (ctx.now !== undefined ? Number(ctx.now) : Date.now()) - keep.days * 86400000;
+    const kept = st.items.filter(it => isObj(it.norm) && Date.parse(it.norm.at) >= cutoff).slice(-keep.max);
+    if (kept.length !== st.items.length) { st.items = kept; st.touched = true; }
   }
 
   // The value to store: each list changed written back, its changed entries
@@ -1531,6 +1550,6 @@ module.exports = {
   readRequest, applyOps, removeRule, answerResults,
   readListBase, listConflictBody, refuseListOnBase, listMissAnswer,
   handlePost, sweepListRows, MATHIS_RID_RE,
-  BUSY, UNAVAILABLE, UNAVAILABLE_MAYBE, TOO_LARGE, REGISTER_WORDS, SAME_SUPPLIER_WORDS, NO_CRM,
+  BUSY, UNAVAILABLE, UNAVAILABLE_MAYBE, TOO_LARGE, REGISTER_WORDS, SAME_SUPPLIER_WORDS, NO_CRM, CRM_LOG_KEEP,
   hooks,
 };

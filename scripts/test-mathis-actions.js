@@ -2263,10 +2263,13 @@ ok('the pages that list what they read again are the ones G1 to G5 gave a listen
     'scheduler.html', 'timesheet.html', 'tracker.html'].sort()), Object.keys(pageLists).sort());
 // A kind the job pages read again ahead of the change that announces it:
 // 'lists' (their lists, read again from build 6, PR 5 G2), announced by
-// Mathis's list changes from PR 5 G6. Until then the server drops the name
-// from a panel's list (listensFrom), so it narrows nothing. Allowed on the
-// four job pages only: on any other page it is still an unknown kind.
-const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
+// Mathis's list changes from PR 5 G6; 'crm' (the CRM's records, read again
+// from build 7, PR 5 G3, on the two pages with a CRM tab), announced by
+// Mathis's CRM changes from PR 5 G6 to G8. Until then the server drops the
+// name from a panel's list (listensFrom), so it narrows nothing. Allowed on
+// those pages only: on any other page it is still an unknown kind.
+const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                crm: ['tracker.html', 'paving.html'] };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));

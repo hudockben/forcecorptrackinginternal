@@ -154,6 +154,7 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
       return send(200, { values });
     }
     if (m === 'GET' && /^\/api\/data\/[^/]*_lists$/.test(p)) W.listGets = (W.listGets || 0) + 1;
+    if (m === 'GET' && /^\/api\/data\/fct_(?:paving_)?crm_people$/.test(p)) W.crmGets = (W.crmGets || 0) + 1;
     if (p.startsWith('/api/data/')) return send(200, m === 'GET' ? { value: value(p.slice('/api/data/'.length)), updated_at: '2026-12-01T00:00:00.000Z' } : { ok: true });
     if (p === '/api/documents') return send(200, { documents: [], folders: [], counts: {} });
     return send(200, {});
@@ -198,7 +199,10 @@ async function pageChecks(browser, file, division) {
   const G3 = ['custom-report', 'report-contact', 'branding'];
   // 'lists' (build 6): a change to the division's lists recorded is read
   // again; nothing records one yet (Mathis's list changes come later).
-  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3, ['lists']);
+  // 'crm' (build 7): the same for the CRM, on the two pages with a CRM tab.
+  const hasCrm = division === 'turf' || division === 'paving';
+  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours'])
+    .concat(G3, ['lists'], hasCrm ? ['crm'] : []);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
@@ -367,6 +371,15 @@ async function pageChecks(browser, file, division) {
   ok('another division\'s lists message reads nothing', (W.listGets || 0) === ln, (W.listGets || 0) - ln);
   await post(page, { kind: 'lists', division, ids: ['suppliers'] });
   ok('a lists message of this division reads its lists again', await until(() => (W.listGets || 0) > ln), (W.listGets || 0) - ln);
+  // ── Build 7: a change to the CRM recorded (Turf and Paving) ──
+  if (division === 'turf' || division === 'paving') {
+    const cn = W.crmGets || 0;
+    await post(page, { kind: 'crm', division: division === 'turf' ? 'paving' : 'turf', ids: ['p1'] });
+    await sleep(700);
+    ok('another division\'s CRM message reads nothing', (W.crmGets || 0) === cn, (W.crmGets || 0) - cn);
+    await post(page, { kind: 'crm', division, ids: ['p1'] });
+    ok('a CRM message of this division reads its CRM again', await until(() => (W.crmGets || 0) > cn), (W.crmGets || 0) - cn);
+  }
   ok('no page errors', !errors.length, errors);
   await ctx.close();
 }

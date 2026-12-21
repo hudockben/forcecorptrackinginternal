@@ -187,9 +187,10 @@ const PEOPLE = {
   'field.f': { name: 'Field F.', role: 'level1', roles: { timesheet: 'level1', fuel: 'level1' } },
 };
 const IDS = {}, TOKENS = {};
-// 'lists' (build 6): the page reads its lists again once a change to them is
-// recorded; nothing records one yet (Mathis's list changes come later).
-const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists'];
+// 'lists' (build 6) and 'crm' (build 7): the page reads its lists and its
+// CRM again once a change to them is recorded; nothing records one yet
+// (Mathis's list and CRM changes come later).
+const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm'];
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);

@@ -58,7 +58,7 @@ function listServer(key, init, opts) {
       const again = withComposite(rc.results.map(r => Object.assign({}, r)));
       return { status: 200, body: { ok: true, replayed: true, version: vname(), read: rc.read, age: s.age(), results: LE.answerResults(key, again, s.value, s.below3) } };
     }
-    const applied = LE.applyOps(s.value, ops, { key, below3: s.below3, tombstones: s.tombs, atomic: false });
+    const applied = LE.applyOps(s.value, ops, { key, below3: s.below3, tombstones: s.tombs, atomic: false, now: now() });
     if (applied.problem) return { status: 409, body: { error: 'Refused', detail: 'shape' } };
     const readV = vname(), readAge = s.age();
     if (!applied.changed) {

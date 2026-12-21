@@ -324,6 +324,22 @@ async function testEachOp() {
   const r2 = await post(U.T_SALES, 'fct_crm_touches', [{ op: 'set', list: '', match: 't1', fields: { note: 'x' }, expect: { note: 'Called' } }]);
   const r3 = await post(U.T_SALES, 'fct_crm_status_log', [{ op: 'remove', list: '', match: 'x' }]);
   assert('CRM touches and the status log take additions only (400 otherwise)', st(r) === 'ok' && r2.statusCode === 400 && r3.statusCode === 400, show(r2) + show(r3));
+  // Build 7 (PR 5 G3): the server trims the two logs as it writes, by the
+  // pages' own rule (touches 730 days and 5,000; the status log 400 days and
+  // 3,000), so a log a page only adds to never grows without end. Not a
+  // remove anybody made: nothing is tombstoned.
+  {
+    const ago = d => new Date(Date.now() - d * 86400000).toISOString();
+    await seedKey('fct_crm_touches', [{ id: 'old1', at: ago(800), note: 'two years back' }, { id: 'mid1', at: ago(30), note: 'last month' }]);
+    await seedKey('fct_crm_status_log', [{ id: 'old2', at: ago(420) }, { id: 'mid2', at: ago(390) }]);
+    r = await post(U.T_SALES, 'fct_crm_touches', [{ op: 'add', list: '', entry: { id: 'new1', at: ago(0), note: 'Called' } }]);
+    const rl = await post(U.T_SALES, 'fct_crm_status_log', [{ op: 'add', list: '', entry: { id: 'new2', at: ago(0) } }]);
+    assert('a touch and a status move added: entries past 730 and 400 days go as the server writes, the rest stay, nothing tombstoned',
+      st(r) === 'ok' && st(rl) === 'ok'
+      && (await blob('fct_crm_touches')).map(x => x.id).join() === 'mid1,new1' && (await blob('fct_crm_status_log')).map(x => x.id).join() === 'mid2,new2'
+      && (await q(`SELECT 1 FROM record_tombstones WHERE company_code = $1 AND kind = 'list_entry' AND record_id IN ('old1', 'old2')`, [CO])).length === 0,
+      show(r) + show(rl));
+  }
 
   await seedKey('fct_soe_units', { 'Sod||A': 'SY' });
   r = await post(U.T_L3, 'fct_soe_units', [{ op: 'add', list: '', entry: { key: 'Sod||B', value: 'SF' } },
