@@ -1,0 +1,105 @@
+export const meta = {
+  name: 'mathis-browse-owner-choices',
+  description: 'Add the owner\'s two choices to Mathis browsing (tap a folder to open it in the list; name matches only when no text matched), move it onto the pushed tip, verify, fix and sweep',
+  phases: [
+    { title: 'Build', detail: 'tap-to-open in the list, name list only when nothing matched, rebase onto e19ea764' },
+    { title: 'Verify', detail: 'one adversarial pass: access through the new open-in-list path, and real-browser behaviour' },
+    { title: 'Fix', detail: 'fold fixes into the one commit' },
+    { title: 'Sweep', detail: 'every suite, one at a time' },
+  ],
+}
+
+const W = '/tmp/claude-0/s/890422858378/scratchpad/browse/wt'
+const S = '/tmp/claude-0/s/890422858378/scratchpad/browse'
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W}. It is detached at 3f820610 "Mathis can browse and find folders and files" (one commit on b6773748, already verified and swept). The PR branch claude/eager-wright-heoo1x is now at e19ea764 "A sales setting outside Turf and Paving counts as no access" (one commit on b6773748; it touched api/lib/auth.js, api/data/[key].js comments, api/lib/mathis-context.js comments, api/lib/safety.js, api/vacation.js and some tests). node_modules is a symlink; never delete or commit it. Work ONLY in this worktree. Never push. Another workflow is working in scratchpad/pr4/wt2 — never touch it.
+- The container restarted earlier today; if postgres is down: service postgresql start, and drop any leftover brw_*/r15h_brw* databases.
+- Make a test database: bash /tmp/claude-0/s/890422858378/scratchpad/plans2/integ/mkdb.sh <db> ${W}   (name MUST contain "test" and start with "brx_")
+- Run one suite: cd ${W} && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""
+- One suite at a time; rerun a browser timing failure alone before believing it. NEVER call the Anthropic API (the Mathis suites use a scripted fake model). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends). Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const ASK = `Background: the owner asked "get mathis to browse the folder & file tree, doesnt make sense it can read text but not find the folder or file". Commit 3f820610 added browse_files and find_files (library and job Documents tabs, at each login's page access, names only inside OUTSIDE MATERIAL), a found-by-name list under search_library, and the chat listing (render claim 'browse') in the console and floating panel. Read its diff and message first (git show 3f820610).
+
+Shown previews, the owner decided two more things (verbatim choices):
+1. "Open in the list": tapping a folder row in Mathis's listing (a library folder, a job Documents folder, a job, a division's place, General / Non-Job) opens it right there in the list — its subfolders and files appear under it, and tapping again folds it. No new question to Mathis and no model call: the page asks the server directly, and the server answers with exactly the same access rules and the same listing code browse_files uses (reuse it; never a second copy of the read rules), from the login's current access, never trusting anything the page sends beyond the item's id. An id the login may not read answers exactly like one that does not exist. Where a listing is cut (the 'next' / offset from 3f820610), give a "Show more" row that loads the next part in place the same way. Files inside opened folders open exactly as files in the list do now (library preview with Download; Documents-tab files through the vault link and /api/document-download's own check). Works in the console and the floating panel, desk 1366x768 and phone 390x844, keyboard too (rows are buttons with a visible focus), green/slate accents only (#22c55e family; #15803d/#16a34a on white), never purple. A conversation reopened from History redraws the listing as before (opened folders need not be remembered). Rate-limit or cap the new server path sensibly, and log nothing new about file contents.
+2. "Only if nothing found": the found-by-name list under a library TEXT search shows only when no passage matched. When passages matched, it is left out of the widget and out of the model's facts. (find_files still finds anything by name; a question naming a file should lead Mathis to find_files — check the prompt lines say so.)
+
+Rules: no schema change unless unavoidable (additive, idempotent, no ';' inside a statement, no DO $$, no triggers, no CHECK). No new npm packages. Pages send X-FCT-Page-Rev; an old open console/panel must keep working with the new server (it simply has no tap) — no reload-dependent behaviour. kiewit-mansio.html is generated (node scripts/build-kiewit-mansio.js; --check must pass); the PO blocks of tracker/paving/kiewit-pinetree stay word-for-word identical. Commit: fold everything into the ONE commit (amend; author/committer Claude <noreply@anthropic.com>; message updated in plain words to cover the two additions, Tests: line updated; trailers exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk ). Never commit .md/.txt or node_modules. No model names anywhere else.`
+
+const BUILD_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, base: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+  new_checks: { type: 'string', description: 'what was added to which suites, and how many fail on 3f820610' },
+  suites: { type: 'array', items: { type: 'string' } }, rebase_notes: { type: 'string' },
+  screenshots: { type: 'array', items: { type: 'string' } }, deviations: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'base', 'files', 'new_checks', 'suites', 'rebase_notes', 'deviations'] }
+const FIND_SCHEMA = { type: 'object', properties: {
+  findings: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+    title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' } }, required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+  checked: { type: 'array', items: { type: 'string' } } }, required: ['findings', 'checked'] }
+const FIX_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+  not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+  suites: { type: 'array', items: { type: 'string' } }, commit_message: { type: 'string' }, screenshots: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'fixed', 'not_fixed', 'suites', 'commit_message'] }
+const SWEEP_SCHEMA = { type: 'object', properties: {
+  head: { type: 'string' }, total: { type: 'number' }, passed: { type: 'number' },
+  failures: { type: 'array', items: { type: 'object', properties: {
+    suite: { type: 'string' }, result: { type: 'string' }, known: { type: 'boolean' }, rerun: { type: 'string' }, cause: { type: 'string' } }, required: ['suite', 'result', 'known'] } },
+  summary_path: { type: 'string' }, pr_section: { type: 'string' }, test_line: { type: 'string' } },
+  required: ['head', 'total', 'passed', 'failures', 'summary_path', 'pr_section', 'test_line'] }
+
+phase('Build')
+const build = await agent(`${ASK}
+
+${ENV}
+
+Do it in this order:
+1. Rebase first: git rebase --onto e19ea764 b6773748 (the one commit 3f820610 moves onto e19ea764). Resolve any conflict keeping both sides. Then run test-mathis-browse-sql, test-mathis-browse-browser, test-mathis-module, test-mathis-neurons-server, test-mathis-actions-g3-sql, test-sales-outside-divisions-sql and test-mathis-library on fresh brx_ databases to prove the combination works.
+2. Build the two owner choices on top. Add checks to test-mathis-browse-sql (the server path: same access matrix as browse_files — another user's private folder, a division folder below its min level, a readable folder under an unreadable parent, a Documents-tab folder of a division the login does not hold, trashed files, offsets; unreadable ids answer like missing ones; no model call is made) and to test-mathis-browse-browser (tap a folder opens it in place and tap again folds it, Show more, files inside open the existing way, keyboard, console and floating panel, desk and phone, no purple; the name list hidden when passages matched and shown when none did). Show the new checks fail on 3f820610 (rebased) before your change and pass after.
+3. Rerun the suites from step 1 plus test-mathis-library-search-browser, test-mathis-library-search-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis, test-mathis-white-page, test-mathis-neurons-page, test-mathis-panel-action-browser, test-documents-sql, test-documents-frontend, and any suite that greps for 'search_library' or 'browse'.
+4. Screenshots at deviceScaleFactor 2 with invented names only (folders like "Specs", "Quotes", "Change Orders"; files like "Turf spec section 32 18 23.pdf"; people like "Lee K."), each with a red banner reading exactly "PREVIEW — STAND-IN DATA, NOT DATAWATCH" across the top (the existing shots in ${S}/shots show how): a folder opened in place in the console, the same on phone in the floating panel, and a Show more row. Save under ${S}/shots2/.
+5. Amend the one commit. git diff --check e19ea764 HEAD; node scripts/build-kiewit-mansio.js --check; git status clean. Return the sha and base.`, { label: 'build', phase: 'Build', schema: BUILD_SCHEMA })
+
+log('Build: ' + build.commit + ' on ' + build.base)
+
+phase('Verify')
+const verdict = await agent(`${ASK}
+
+${ENV}
+
+The change under test: ${build.commit} on ${build.base} in ${W} (compare with 3f820610 for what the owner's two choices added). Build notes: ${JSON.stringify({ files: build.files, deviations: build.deviations, rebase_notes: build.rebase_notes })}
+
+Be adversarial — find what is wrong. Two halves:
+A. ACCESS through the new open-in-list server path: try ids of another user's private library folder, a folder narrowed after a file inside was shared wider ("follows the folder"), a division folder below min level, a readable folder whose parent is unreadable (what its path shows), Documents-tab folders/jobs of divisions the login does not hold, central purchasing's one-order carve-out, trashed files, archived jobs, ids from one tree sent as the other, offsets past the end and negative, huge folders, a sales login, a level 1 login, a platform admin, a signed-out request, a token for another company, request floods. Compare every answer with what browse_files gives the same login for the same place: they must agree exactly, and an unreadable id must answer exactly like a missing one (body, status and timing-insensitive wording). Write probes in ${S}/probes2 (never in the worktree) against real brx_ databases.
+B. REAL BROWSER (require('playwright'); chromium.launch()), reusing the existing browse browser suite's harness copied into ${S}/probes2: console and floating panel, desk 1366x768 and phone 390x844: tap folders open and fold, nested several levels, Show more, files open the existing way, keyboard focus and Enter/Space, no layout overflow, green/slate only, a conversation reopened from History, and an OLD page (git show b6773748:<page files> served from a probe copy, or swap and restore with git checkout -- <files>, leaving ${W} clean) against the new server: nothing breaks. Also: the name list shows only when no passage matched, in both the widget and the model's facts.
+Only report what you reproduced or can point to with file:line. Severity: blocker = a leak or a broken existing feature; major = wrong results, an old tab breaking, silent truncation; minor = wording/layout; note = for the owner. Screenshots of problems under ${S}/shots-verify2/.`, { label: 'verify', phase: 'Verify', schema: FIND_SCHEMA })
+
+log('Verify: ' + verdict.findings.length + ' findings')
+
+phase('Fix')
+const fix = await agent(`${ASK}
+
+${ENV}
+
+The change: ${build.commit} on ${build.base} in ${W}. The verifier reported:
+${JSON.stringify(verdict.findings, null, 1)}
+
+Confirm each yourself, then fix every confirmed blocker/major/minor that belongs to this change, without widening access or changing the library's or Documents tab's own rules. Pre-existing unrelated problems go under not_fixed with the reason. Add a regression check for each fix (show it fails without the fix). Rerun the browse suites and the suites the build ran, each on a fresh brx_ database. Retake the screenshots in ${S}/shots2/ if the display changed (banner kept). Fold into the ONE commit (amend, trailers kept, message and Tests: line updated). git diff --check ${build.base} HEAD; node scripts/build-kiewit-mansio.js --check; git status clean. Return the sha and full message.`, { label: 'fix', phase: 'Fix', schema: FIX_SCHEMA })
+
+log('Fix: ' + fix.commit)
+
+phase('Sweep')
+const sweep = await agent(`${ENV}
+
+Run EVERY suite at ${fix.commit} in ${W}: ls ${W}/scripts/test-*.js | xargs -n1 basename > ${S}/all-suites2.txt; then run in the background and wait (about 80-100 minutes; poll the summary every few minutes; never a second copy):
+  bash /tmp/claude-0/s/890422858378/scratchpad/r15/integ7/run.sh ${W} ${S}/all-suites2.txt ${S}/sweep2-summary.txt ${S}/sweep2-logs brx
+If the container restarts mid-run: service postgresql start, drop leftover r15h_brx_* databases, run only the suites not yet in the summary with a fresh tag (and say so). When "RUN DONE" appears, rerun once alone every suite that is not a clean pass. A failure is acceptable only if it is a listed known failure with the same count, or a listed flaky suite that passes on rerun. For any other failure, check whether it also fails at ${build.base} (write git show ${build.base}:<file> over the changed files, rerun, restore with git checkout -- .) and give its cause.
+
+Then write, in plain words for a non-programmer owner who works with construction production rates and KPIs (no file names, code names or jargon like "tool", "endpoint", "digest" — say "Mathis", "the library", "a job's Documents tab", "the server"), a PR section starting with the bold line "**Mathis can browse and find folders and files** (its own commit). You asked: \\"get mathis to browse the folder & file tree\\"." that says in 5-8 short sentences what was missing, what Mathis can do now in the library and the job Documents tabs (one example question), that tapping a folder in Mathis's list opens it right there, that files found by name show under a text search only when no text matched (your choice), who sees what (exactly what the pages let each login see; a folder or file someone can't open is never named or counted), and that open tabs need no reload. Then one Tests line in the form "Mathis browsing (one commit): all N test suites … P pass …", naming the new suites with their check counts and the known failures. The final commit message for reference: ${JSON.stringify(fix.commit_message)}`, { label: 'sweep', phase: 'Sweep', schema: SWEEP_SCHEMA })
+
+return { build, findings: verdict.findings, fix, sweep }

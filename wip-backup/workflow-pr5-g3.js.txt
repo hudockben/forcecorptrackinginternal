@@ -1,0 +1,156 @@
+export const meta = {
+  name: 'pr5-g3-crm-records',
+  description: 'Mathis actions PR 5 G3: CRM records (and Lucius fields/spots) save one change at a time (build 7) on Turf and Paving, verified in real browsers and by a test audit, fixed, then a full sweep and the PR section',
+  phases: [
+    { title: 'Build G3', detail: 'CRM keys into the list block, Replace all fixed, build 7, tests that fail on old code' },
+    { title: 'Verify G3', detail: 'two independent checks: real browsers, and the tests/code audit' },
+    { title: 'Fix G3', detail: 'fix confirmed findings, amend the one commit' },
+    { title: 'Sweep', detail: 'every suite one at a time; PR section and Tests line' },
+  ],
+}
+
+const S = '/tmp/claude-0/s/890422858378/scratchpad'
+const W = S + '/next/wt'
+const SPEC = S + '/actions5/spec.md'
+const SPEC4 = S + '/actions4/spec.md'
+const G2AUDIT = S + '/pr5/g2-review-todo.md'
+const SHOTS = S + '/pr5/shots-g3'
+
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W}, detached at b185ee4d, the PUSHED tip of the PR branch claude/eager-wright-heoo1x (open as PR 657): ... -> 9bd4ce11 PR 5 G1 "Lists can be changed one entry at a time (server half)" (POST /api/data/<key> {rid, ops}, receipts, tombstones, supplier rename composite, versions/ages on reads that ask) -> 27b4435f "Take the work-in-progress notes off the site" (.vercelignore) -> b185ee4d PR 5 G2 "Lists save one change at a time, so two people editing them keep both" (the page list block on tracker/paving/kiewit-pinetree, Mansio regenerated, build 6; read its commit message with git show -s b185ee4d). G2's review audit and what it left open: ${G2AUDIT}.
+- node_modules is a symlink; never delete or commit it. Do the build and fixes ONLY in ${W}. Never push. Never touch other worktrees except one you create yourself under ${S}/pr5/ with git worktree add --detach (symlink node_modules into it; remove it when done).
+- If postgres is down: service postgresql start.
+- Make a test database: bash ${S}/plans2/integ/mkdb.sh <db> <worktree>   (name MUST contain "test" and start with "p5g3_")
+- Run one suite: cd <worktree> && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""
+- Full sweep runner (one suite at a time, fresh DB each, resets the worktree if a suite dirties it): bash ${S}/r15/integ7/run.sh ${W} <list-file> <summary-file> <logdir> <tag>   (list = basenames of scripts/test-*.js; DBs are r15h_<tag>_<n>_test; it takes 70-110 minutes)
+- One suite at a time per agent; rerun a browser timing failure alone before believing it. NEVER call the Anthropic API (the Mathis suites use a scripted fake model). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends only); test-auto-report-browser's Payroll section depends on the time of day (174/9 around 03:30 UTC, 183/0 around 07:00 UTC on the same code). Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const RULES = `Rules that hold: each push must be safe on its own (the owner merges quickly); a server rule never ships ahead of the page change it depends on; no fix may depend on a reload except the owner-approved one-time "out of date, reload" for tabs opened before the deploy, and G3 must NOT cause it: G3 raises the pages' FCT_PAGE_REV to '7' but must not change api/lib/page-rev.js (MIN_PAGE_REV 5, MIN_PAGE_REV_PRICING 5, MIN_READ_REV 3) or the build the server announces to pages, so build 5 and build 6 tabs (open right now) see no out-of-date line and keep saving CRM keys whole exactly as today until G5; never add a 409 on daily-row PUTs; schema additive and idempotent only (no ';' inside a statement, no DO $$, no triggers, no CHECK); no new npm packages and never upgrade @anthropic-ai/sdk; kiewit-mansio.html is generated from kiewit-pinetree.html (node scripts/build-kiewit-mansio.js; --check must pass; never edit it by hand); the PO blocks of tracker/paving/kiewit-pinetree (from '/* ── Daily Tracking → Purchase Orders' to 'function _subCodeOpts(po) {') stay word-for-word identical to b185ee4d (awk md5 prefix b0a38714 on all three); G2's shared list block must stay identical on the three pages; never commit .md/.txt or node_modules; no model names in commits except the trailer. Interface colours: the app's green (#22c55e family; #15803d/#16a34a on white) and slate, never purple. Regression tests must fail on the code before the change (prove it by running the new tests with the old source files put back, then restore). Commits: author and committer Claude <noreply@anthropic.com>; each message plain words (what changes for people first, then the details), a Tests: line, then exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk`
+
+const OWNER = `Owner decisions that bind PR 5 (do not reopen them): D1 "Use both recommendations" (2026-12-19): (1) a list save from a page opened before the update is refused with "This page is out of date, so the change was not saved. Reload the page, then make the change again", the same as job saves; that refusal arrives only at G5, not in G3; (2) Mathis's CRM change cards show sales an opportunity's value and weighted value (G7, not G3). D7 is taken: Lucius fields and spots (fct_lucius_fields, fct_lucius_locations) join the version check in G3 at Turf sales, level 3 and admin (status changes as set, a scan's results as add and set of scan fields that never touch status, "Remove stale fields" as a confirmed batch with force, _luciusLoadCache through apiGetChecked), with no Mathis kind. 11.5 Q1 "Save if up to date" (A'') is G4's, not G3's. PR 4's owner calls ("Protect all job edits": both changes land, the later change wins on the same box, the person whose value was not kept is told; "Refuse those too") are built. Levels: CRM records are open to Turf and Paving sales, level 3 and admin; Kiewit and Mansio have no CRM tab (their unreachable CRM code stays, and G5 refuses its whole saves); levels 1/2 never get the CRM; sales sees job identity only on job pages. Not in G3: the decided PR 6 daily-row poll, IC money (PR 7), templates/scale/units (G4), the gate (G5), Mathis kinds (G6-G8).`
+
+const BUILD_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+  new_checks: { type: 'string', description: 'new suites/checks and how many fail on the code before' },
+  suites: { type: 'array', items: { type: 'string' } }, deviations: { type: 'array', items: { type: 'string' } },
+  screenshots: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'files', 'new_checks', 'suites', 'deviations', 'screenshots'] }
+const FIND_SCHEMA = { type: 'object', properties: {
+  findings: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+    title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' } }, required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+  checked: { type: 'array', items: { type: 'string' } } }, required: ['findings', 'checked'] }
+const FIX_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+  not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+  suites: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'fixed', 'not_fixed', 'suites'] }
+const SWEEP_SCHEMA = { type: 'object', properties: {
+  head: { type: 'string' }, total: { type: 'number' }, passed: { type: 'number' },
+  failures: { type: 'array', items: { type: 'object', properties: {
+    suite: { type: 'string' }, result: { type: 'string' }, known: { type: 'boolean' }, rerun: { type: 'string' }, cause: { type: 'string' } }, required: ['suite', 'result', 'known'] } },
+  summary_path: { type: 'string' }, pr_section: { type: 'string' }, test_line: { type: 'string' } },
+  required: ['head', 'total', 'passed', 'failures', 'summary_path', 'pr_section', 'test_line'] }
+
+phase('Build G3')
+const build = await agent(`Build G3 of Mathis actions PR 5: CRM records save one change at a time (build 7), with Lucius fields and spots (D7).
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC}. Read sections 0, 1, 2 (2.5 to 2.13 closely), 3 (G3 in full, G2 for what is already built, G4/G5 so G3 leaves the right hooks), 8, 9 and 10, then section 11 in full; section 11 overrides earlier text where it says so. Line numbers in the spec are ref-m2's; find code by name. PR 4's spec (${SPEC4}, section 11 overrides) explains the job block G2 builds on. Read G2 as built first (git show b185ee4d; the shared list block on the three pages) and reuse it; do not build a second mechanism.
+
+Build G3 as one commit on b185ee4d in ${W}.
+
+RESTART NOTE: a first build agent was stopped partway (an account limit, then the container restarted; postgres had to be started again and any p5g3_ databases are gone). Its UNCOMMITTED, UNTESTED work is still in ${W} (git diff b185ee4d: api/lib/list-entries.js, scripts/lib/list-stub.js, scripts/test-procurement-page.js, tracker.html, paving.html, kiewit-pinetree.html, kiewit-mansio.html; a copy is in ${S}/pr5/g3-partial-1318.patch). Read it critically first: keep what is right and finished, fix or redo what is not, and treat none of it as tested. Then finish G3 as below.
+
+G3 content:
+- On tracker.html and paving.html (and kiewit-pinetree.html where the shared list block or FCT_PAGE_REV changes; then regenerate kiewit-mansio.html): the CRM keys join G2's list block per G3's content: saveCrmPeople, saveCrmCompanies, saveCrmOpportunities, saveCrmFields, saveCrmTouches, saveCrmStatusLog (and Paving's) diff into operations; saveCrmCompanies' own one-at-a-time queue, _crmCosSave, its own beforeunload handler and _pollCrm's skip that reads it are deleted, so the block's handler is the only leave prompt for CRM keys; the CRM loads move to apiGetChecked (only an answered read sets the base; a failed read never becomes []); touches and the status log as adds with the server's trimming; CSV Append and the schools import go through the splitter as import requests; CSV Replace all is its own branch (a fresh read after the person confirms, one whole PUT with base and force through apiPutAnswer, no diff, Refused and a Conflict on an unchanged version shown once and never re-sent, a lost answer settled by a read, counted by the leave prompt, Sign Out and the sign-in note while it waits, is out or is being settled); _pollCrm re-applies instead of replacing (never takes over an unsaved edit); Lucius fields and spots per D7; FCT_PAGE_REV '7' on all four pages (and the pins that check it); FCT_RECORDS_LISTENS gains 'crm' with _pollCrm's read as its owed read. Check what G1's endpoint already allows per key and level (spec 2.12) and add only what G3 needs on the server, never a rule ahead of its page change.
+- What a person sees: the same as G2 for lists (a change keeps on the screen; a change that cannot be saved yet shows in PR 4's message list and is retried every minute; on a clash both changes land, the same field the later change wins, the person whose value was not kept is told in plain words naming the CRM record and field; a delete made before someone else's edit, and the other order, per spec T2). Replace all now works (it was refused by the wipe guard every time).
+- Also close G2's leftover test gap: the signed-out branch of _procAddSupplierNow's re-add guard (tracker.html, near line 31127) is untested; add a check that fails when that branch is removed.
+- Tests: spec G3 T1 to T17, as lifted-function checks over a stub server (extend scripts/test-list-block.js or a new scripts/test-crm-block.js) and a real-browser suite (e.g. scripts/test-crm-sync-browser.js) with two tabs on one company on Turf and on Paving: people, companies, schools, opportunities, fields, a touch, a status change, CSV Append and Replace all, the leave prompt and Sign Out with a change waiting, a failed first read, a dropped connection retried, a build 6 tab (the page as at b185ee4d, served under its own path the way test-r15-old-tabs-browser serves old builds) still saving CRM keys whole as today with no out-of-date line; levels (sales, level 3, admin allowed; level 1/2 refused; Kiewit refused). Take a few labelled screenshots (stand-in data only, invented names and round figures, a red banner "PREVIEW — STAND-IN DATA, NOT DATAWATCH", deviceScaleFactor 2) of a CRM clash message and of Replace all landing into ${SHOTS}.
+- Run every suite that touches the CRM, Lucius, the list block and PR 4's job block (grep scripts/ for crm, lucius, _pollCrm, saveCrm, test-list-*, test-job-sync-*, test-job-save-races, test-old-page-*, test-r15-old-tabs-browser, test-signin-note-browser, test-kiewit-mansio, test-list-entries-sql, test-procurement-*, test-documents-frontend, test-mathis-actions), each on a fresh p5g3_ database. Prove the new checks fail on the code before.
+Return the commit and full message.`, { label: 'build-g3', phase: 'Build G3', schema: BUILD_SCHEMA })
+
+log('Build G3: ' + build.commit)
+
+const notes = JSON.stringify({ files: build.files, new_checks: build.new_checks, deviations: build.deviations, suites: build.suites })
+
+phase('Verify G3')
+const verifies = await parallel([
+  () => agent(`Adversarially verify G3 of Mathis actions PR 5 in REAL browsers (commit ${build.commit} in ${W}, on b185ee4d). Do not change any file in ${W}; if you need the old code, make your own worktree under ${S}/pr5/ (git worktree add --detach) and remove it after. Use databases named p5g3_va_<n>_test. Reproduce every finding before reporting it.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Build notes: ${notes}
+
+Look hardest at:
+1. Safe alone: build 5 tabs (pages at 9bd4ce11) and build 6 tabs (pages at b185ee4d) open beside build 7 tabs on the CRM: do they still save CRM keys whole as before, with no out-of-date line, no sign-out, no lost records beyond what happened before G3? Say whether G3 makes any old-tab case worse.
+2. Lost, doubled or resurrected CRM changes: fast typing in a person's or company's fields, two tabs, offline then back, a 5xx, Busy, a lost answer then retry (receipt replay), reload with a change waiting, sign out with a change waiting, a hidden tab, _pollCrm arriving during an unsaved edit, a delete in one tab and an edit in the other (both orders), touches and status changes from two tabs, Lucius scan and status change at once, "Remove stale fields".
+3. CSV Append (large: thousands of rows, it must land in parts) and Replace all (keeps colleagues' schools, one PUT, refused once never re-sent, lost answer settled); the leave prompt and Sign Out while they run.
+4. Clash wording: plain, names the record and field, tells the person whose value was not kept; nothing says saved when it was not.
+5. Levels: sales, level 3, admin on Turf and Paving; level 1/2 refused and see nothing; Kiewit/Mansio refused.
+6. Every page (Turf, Paving, Kiewit Pinetree, Kiewit Mansio), desk and phone width; nothing purple; no script errors; PO blocks unchanged; kiewit-mansio --check; one leave prompt only.
+Return findings with severity and a repro each.`, { label: 'verify-g3-browsers', phase: 'Verify G3', schema: FIND_SCHEMA }),
+  () => agent(`Audit the tests and code of G3 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on b185ee4d). Do not change any file in ${W}: make your own worktree under ${S}/pr5/ (git worktree add --detach ${build.commit}), symlink node_modules, do all mutation runs there, and remove it after. Use databases named p5g3_vb_<n>_test. Reproduce every finding before reporting it.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Build notes: ${notes}. G2's audit, for the kind of gaps it found last time: ${G2AUDIT}.
+
+Do this:
+1. Read the whole G3 diff (git diff b185ee4d ${build.commit}). List every new or changed branch in the CRM/Lucius save, read, poll, Replace all, leave-prompt and level code, and for each say which check covers it. For each branch you think matters, mutate it (remove or invert it) in your worktree and run the covering suites: a branch whose mutation passes every suite is a gap (report it with the mutation and which test should catch it).
+2. Prove each new regression check fails on b185ee4d's code (put back the old page files in your worktree) and passes at ${build.commit}.
+3. Check that no safety protection was lost: the wipe guards still refuse a whole CRM save that would wipe a list from an old tab; G2's list block is still identical on the three pages; the deleted _crmCosSave handler left no dangling caller; _pollCrm never overwrites an unsaved edit; a failed read never becomes [] and never sends a remove.
+4. Check the server side: every CRM/Lucius key's level rule on G1's endpoint and on whole PUTs matches the spec's 1.2 table; nothing below level 3 or outside Turf/Paving gets CRM data in any answer; no rule ships ahead of its page change; old tabs are unaffected.
+Return findings with severity and a repro each.`, { label: 'verify-g3-tests', phase: 'Verify G3', schema: FIND_SCHEMA }),
+])
+const findings = verifies.filter(Boolean).flatMap((v, i) => v.findings.map(f => Object.assign({}, f, { id: (i === 0 ? 'B-' : 'T-') + f.id })))
+log('Verify G3: ' + findings.length + ' findings' + (verifies.filter(Boolean).length < 2 ? ' (one verifier returned nothing)' : ''))
+
+phase('Fix G3')
+const fix = await agent(`Fix the confirmed findings on G3 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on b185ee4d), then amend that one commit.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Findings (B- from the browser check, T- from the tests/code audit):
+${JSON.stringify(findings)}
+
+For each finding: reproduce it first; fix it if real (with a regression check that fails before the fix, or for a test gap a check that fails on the finding's mutation); otherwise say why not. Do not reopen owner decisions. If a finding needs an owner decision, do not guess: leave it unfixed and say exactly what the owner must decide. Fold the fixes into the one G3 commit (git commit --amend, keeping author/committer Claude and the exact trailers; update the message and its Tests: line). Re-run every suite the build ran plus the new ones, each on a fresh p5g3_ database, and confirm git diff --check b185ee4d HEAD is clean, node scripts/build-kiewit-mansio.js --check passes, the PO blocks are identical to b185ee4d, api/lib/page-rev.js is unchanged, FCT_PAGE_REV is '7' on all four pages, no .md/.txt or node_modules is committed, and git status is clean. Remove any worktree the verifiers left under ${S}/pr5/ (git worktree list; only ones made for G3) and drop leftover p5g3_ databases.`, { label: 'fix-g3', phase: 'Fix G3', schema: FIX_SCHEMA })
+
+log('Fix G3: ' + fix.commit)
+
+phase('Sweep')
+const sweep = await agent(`Run the full test sweep at the tip of ${W} (G3 of Mathis actions PR 5, commit ${fix.commit}, on the pushed b185ee4d), then write the PR section.
+
+${ENV}
+
+${RULES}
+
+Do this:
+1. Confirm git status is clean and HEAD is ${fix.commit}. List every scripts/test-*.js basename into ${S}/pr5/g3-suites.txt and run the sweep runner with tag p5g3s, summary ${S}/pr5/g3-sweep-summary.txt, logs ${S}/pr5/g3-sweep-logs.
+2. Rerun every failure alone on a fresh p5g3_ database. A failure counts as known only if it is in the known list with the same count, or a listed flaky suite that passes alone; anything else, compare against b185ee4d (put back the old source files, run, restore) and report the cause. Do not change code in this stage unless a failure is caused by G3; if it is, fix it, amend the commit, rerun that suite and the G3 suites, and say so.
+3. Write pr_section for the owner, in the PR's style ("**<title>** (its own commit)." then what changes for people on the CRM tab on Turf and Paving when two people edit at once: people, companies, schools, opportunities, fields, touches, status changes, Lucius fields; what a person sees when a change waits or clashes; that CSV Replace all now works (it was refused every time before); what stays the same: templates, scale entries and units come next, tabs already open keep working with no reload, who sees the CRM does not change), plain words, no code names a reader does not need.
+4. Write test_line as one bullet in the PR's Tests section style ("CRM one change at a time (one commit): all N test suites were run one at a time at that commit, each database suite on a fresh database. M pass, including the new ... The K that fail are the known ones ...").
+Return the structured result.`, { label: 'sweep-g3', phase: 'Sweep', schema: SWEEP_SCHEMA })
+
+return { build, findings, fix, sweep }
