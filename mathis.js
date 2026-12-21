@@ -4739,8 +4739,9 @@
     return section('Equipment', eq.count ? eq.count + ' on the roster' : '', html + aboutHtml([note]));
   }
 
-  /* Names and assignments for everyone with the division; pay and hours only
-   * for the levels whose own page shows them. When they are withheld the panel
+  /* Names for everyone with the division, the crew by job from level 1 up
+   * (assignedVisible false at the sales level), pay and labor cost only for
+   * the levels whose own page shows them. When they are withheld the panel
    * says so, because an absence with no explanation reads as "we have no rates
    * on file" — a wrong answer to a question that was really about permission. */
   function renderEmployees(d) {
@@ -4771,8 +4772,15 @@
       ? 'Labor cost is already inside each job\u2019s spent figure above \u2014 this breaks it down by person, ' +
         'it does not add to it. A row keeps the rate it was written with, which on a prevailing-wage job is the PW rate. ' +
         'Assigned is who was put on the job; hours are who actually worked.'
-      : 'Pay rates and worked hours are not available at your access level \u2014 the division page does not show them either. ' +
-        'Names and job assignments only.';
+      : em.assignedVisible === false
+        // The sales level: the roster by name, and no crew by job (the job
+        // card's, level 1 up only).
+        ? 'Pay rates, worked hours and who is assigned to each job are not available at your access level \u2014 ' +
+          'the division page does not show them either. Names on the roster only.'
+        // Level 1 and 2: who worked each day and their hours are the daily
+        // entries', which Mathis reads when asked; never a rate or a cost.
+        : 'Pay rates and labor cost are not available at your access level \u2014 the division page does not show them either. ' +
+          'Who worked each day and their hours are in the daily entries: ask Mathis for them.';
     return section('Employees', em.count ? em.count + ' on the roster' : '', html + aboutHtml([note]));
   }
 

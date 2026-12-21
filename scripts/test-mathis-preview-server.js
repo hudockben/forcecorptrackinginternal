@@ -231,6 +231,12 @@ let oldApi = null, oldTools = null;
       "\n      + (catalog.some(d => d.key === 'documents')"],
     ['financial figures (contract, cost, profit, projection) — it searches', 'financial figures (contract, invoiced to date, cost, profit, projection) — it searches'],
     ['For anything else about a job (its change orders, purchase orders,', 'For anything else about a job (its invoices, change orders, purchase orders,'],
+    // Who is assigned to each job is level 1 up, and who worked is the daily
+    // entries' (the owner's answers of 2026-12-21), for every widget alike.
+    ['its employee roster and job assignments, and a count of the paperwork on file — file names only, never contents. Pay rates and worked hours come back only for callers whose access level includes them; the digest says which.',
+      nowPart(nowToolsSrc, /its employee roster and, from level 1 up[^\n]*?; the digest says which\./, 'api/lib/mathis-tools.js')],
+    ['each with its own purchase orders, machines, crew and files and nothing of the rest of the division.',
+      nowPart(nowToolsSrc, /each with its own purchase orders, machines, crew and files[^\n.]*?the rest of the division\./, 'api/lib/mathis-tools.js')],
   ];
   oldTools = compileAs(edit(toolsSrc, EVERY_WIDGET_TOOLS, 'api/lib/mathis-tools.js'), root('api/lib/mathis-tools.m15.js'));
   oldTools.outsideCode = () => 'f1f2f3f4f5f6f7f8';

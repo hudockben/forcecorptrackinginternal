@@ -36,6 +36,21 @@ const BID_VIEW_TABS = ['bid', 'cost'];
 // the server sends it none of these keys (money-redact.js
 // SALES_HIDDEN_JOB_KEYS).
 const BILLING_TABS = ['info', 'cost', 'financials'];
+// A job's people and terms: the card's Parties (GC, Project Manager,
+// Superintendent, Estimator), its Contract Type and its Prevailing Wage &
+// Workforce section, on the Project Dashboard, which every job page opens at
+// level 1 and up and never to the sales level. The owner's call of
+// 2026-12-21: these are given from level 1 up only. Client, city/state,
+// dates and status stay the sales level's job identity.
+const CARD_TABS = ['info'];
+// Who worked a daily entry and as what: Daily Tracking, opened from each
+// job's card on the Project Dashboard, and Daily Entry's list of the day's
+// entries draw each entry's employee and job class at every level that opens
+// them (level 1 and up); Cost Tracking at level 3. The owner's call of
+// 2026-12-21: level 1 and 2 get who worked, their job class and their hours,
+// as those pages show them; the rate and every cost stay level 3 and admin's
+// (MONEY_TABS), as Daily Tracking leaves them out below level 3.
+const DAILY_PEOPLE_TABS = ['info', 'mob-entry', 'cost'];
 // What each job page's card calls a job's field area (FIN_AREA_LABEL).
 const AREA_UNIT = { turf: 'Sq Ft', paving: 'Sq Yd', kiewit: 'Sq Yd', mansio: 'Sq Yd' };
 // How much of a job's Project Scope / Description or Special Conditions /
@@ -297,11 +312,12 @@ async function readManHours(c, d, ids) {
 const jobs = {
   key: 'jobs',
   label: 'Jobs',
-  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above what the job\'s card on the Project Dashboard shows: the contract (and its original, revised and contract-value boxes), what the job has invoiced to date and how many invoices, its retention %, field area, contract days, address, client contact, site, scope, notes, whether it is hidden from the rollup report or the schedule board, and whether it is pinned; and at level 3 and admin the bid budget, cost to date, projected final cost, how far it is projected over budget, projected profit and margin, GP earned to date, percent complete, what is left to bill against the contract or billed over it, and the Financials tab\'s net profit, bonus amount, man hours, OT hours and the year set by hand on Home, exactly as the division pages work them out',
+  about: 'every job on the job divisions\' job lists — name, number, status, client, city/state and dates; at level 1 and above what the job\'s card on the Project Dashboard shows: its GC, PM, superintendent, estimator, contract type and prevailing-wage setting, the contract (and its original, revised and contract-value boxes), what the job has invoiced to date and how many invoices, its retention %, field area, contract days, address, client contact, site, scope, notes, whether it is hidden from the rollup report or the schedule board, and whether it is pinned; and at level 3 and admin the bid budget, cost to date, projected final cost, how far it is projected over budget, projected profit and margin, GP earned to date, percent complete, what is left to bill against the contract or billed over it, and the Financials tab\'s net profit, bonus amount, man hours, OT hours and the year set by hand on Home, exactly as the division pages work them out',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
-  // Which job it is, and its people and dates, are on every tab of every level.
+  // Which job it is, where and when, are on every tab of every level; its
+  // people and terms are on the card (CARD_TABS).
   tabs: 'any',
   dateField: 'start_date',
   fields: {
@@ -311,13 +327,13 @@ const jobs = {
     status:       { type: 'text', need: 'sales', label: 'Status' },
     complete:     { type: 'bool', need: 'sales', label: 'Complete' },
     client:       { type: 'text', need: 'sales', label: 'Client' },
-    gc:           { type: 'text', need: 'sales', label: 'GC' },
-    pm:           { type: 'text', need: 'sales', label: 'PM' },
-    superintendent: { type: 'text', need: 'sales', label: 'Superintendent' },
-    estimator:    { type: 'text', need: 'sales', label: 'Estimator' },
+    gc:           { type: 'text', need: 'basic', label: 'GC', tabs: CARD_TABS },
+    pm:           { type: 'text', need: 'basic', label: 'PM', tabs: CARD_TABS },
+    superintendent: { type: 'text', need: 'basic', label: 'Superintendent', tabs: CARD_TABS },
+    estimator:    { type: 'text', need: 'basic', label: 'Estimator', tabs: CARD_TABS },
     location:     { type: 'text', need: 'sales', label: 'City/State' },
-    contract_type: { type: 'text', need: 'sales', label: 'Contract type' },
-    prevailing_wage: { type: 'bool', need: 'sales', label: 'Prevailing wage' },
+    contract_type: { type: 'text', need: 'basic', label: 'Contract type', tabs: CARD_TABS },
+    prevailing_wage: { type: 'bool', need: 'basic', label: 'Prevailing wage', tabs: CARD_TABS },
     start_date:   { type: 'date', need: 'sales', label: 'Start' },
     end_date:     { type: 'date', need: 'sales', label: 'End' },
     // The Project Dashboard's Contract Value, which level 1 and 2 open.
@@ -386,6 +402,7 @@ const jobs = {
     'start_date is the date this dataset windows on, so date_from/date_to select jobs by when they START. To total cost booked in a period, query daily_entries for that period instead.',
     'These are today\'s figures. For how a job has moved over time, use get_job_history.',
     'Level 1 and 2 get a job\'s contract (the Project Dashboard shows it) and none of its money beyond that: bid budget, cost to date, projected cost and profit, margin, GP earned and % complete are on Cost Tracking and Financials, which no job page opens below level 3. Where excludedDivisions says so, tell the user their level does not include those figures in that division — never that the job has none, and never estimate one.',
+    'gc, pm, superintendent, estimator, contract_type and prevailing_wage are the job card\'s, given from level 1 up; the sales level is not given them (its job identity is the name, number, status, client, city/state and dates). Where excludedDivisions says so, tell the user their level does not include a job\'s people or terms in that division — never that the job has none, no PM or no superintendent.',
     'Every job keeps what it billed its owner: invoiced_to_date is the job card\'s Invoiced to Date, its invoices added up to the cent (the job_invoices dataset lists them one by one), and invoice_count how many there are. invoiced_to_date 0 with invoice_count 0 is a job with no invoices yet — known, not a failed read. Never say a job\'s billing is not tracked.',
     'retention_pct is the card\'s Retention %: a percent only. No dollar figure of retention is kept; never work one out and present it as the record\'s.',
     'contract is the figure Home and Financials use (the revised amount, else the original, else the contract value; on a page that keeps contract change orders, the original plus them where it has any). original_contract, revised_contract and contract_value are the card\'s three boxes as shown. Where the card\'s header shows a Contract badge, that badge is contract_value.',
@@ -478,19 +495,20 @@ const jobs = {
           status: report.projStatus(p) || null,
           complete: report.projIsComplete(p),
           client: str(p.client) || null,
-          gc: str(p.gc) || null,
-          pm: str(p.pm) || null,
-          superintendent: str(p.super || p.superintendent) || null,
-          estimator: str(p.estimator) || null,
           location: str(p['city-state']) || null,
-          contract_type: str(p['contract-type']) || null,
-          prevailing_wage: p.prevailing_wage === true,
           start_date: str(p['start-date']) || null,
           end_date: str(p['end-date'] || p['target-completion']) || null,
           ...(contractOnly != null ? { contract: contractOnly } : {}),
           // The card, at level 1 and up. The sales level is given none of it
-          // (its tabs do not reach these fields either way).
+          // (its tabs do not reach these fields either way): not its people
+          // and terms, and not what it billed.
           ...(tier !== 'sales' ? {
+            gc: str(p.gc) || null,
+            pm: str(p.pm) || null,
+            superintendent: str(p.super || p.superintendent) || null,
+            estimator: str(p.estimator) || null,
+            contract_type: str(p['contract-type']) || null,
+            prevailing_wage: p.prevailing_wage === true,
             original_contract: boxes.original,
             revised_contract: boxes.revised,
             contract_value: boxes.value,
@@ -1036,7 +1054,7 @@ const changeOrders = {
 const dailyEntries = {
   key: 'daily_entries',
   label: 'Daily entries',
-  about: 'every daily entry booked to a listed job — the date, job, cost code and sub code, the quantity put in place, labor hours and the site hours production rates divide by (labor less hauling), equipment hours, crew size, equipment and material; at level 3 and admin also who worked, their rate, and what each entry cost (labor, equipment, material and total, costed exactly as the job\'s Actual Cost is)',
+  about: 'every daily entry booked to a listed job — the date, job, cost code and sub code, who worked it (employee) and as what (job class), the quantity put in place, labor hours and the site hours production rates divide by (labor less hauling), equipment hours, crew size, equipment and material; who worked a job and how many hours is this dataset, grouped by employee with metric sum of labor_hours. At level 3 and admin also each entry\'s pay rate and what it cost (labor, equipment, material and total, costed exactly as the job\'s Actual Cost is)',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
@@ -1065,8 +1083,10 @@ const dailyEntries = {
     supplier:    { type: 'text', label: 'Supplier' },
     po_number:   { type: 'text', label: 'PO #' },
     units_purchased: { type: 'number', label: 'Units bought' },
-    employee:    { type: 'text', need: 'full', label: 'Employee', tabs: MONEY_TABS },
-    job_class:   { type: 'text', need: 'full', label: 'Job class', tabs: MONEY_TABS },
+    // Who worked, and as what: Daily Tracking and Daily Entry, level 1 and up.
+    employee:    { type: 'text', need: 'basic', label: 'Employee', tabs: DAILY_PEOPLE_TABS },
+    job_class:   { type: 'text', need: 'basic', label: 'Job class', tabs: DAILY_PEOPLE_TABS },
+    // What they were paid and what the entry cost: level 3 and admin.
     rate:        { type: 'price', need: 'full', label: 'Rate', tabs: MONEY_TABS,
       noSum: 'rate is an hourly pay rate, and rates do not add. A rate weighted by hours is metric ratio labor_cost per labor_hours; avg is only the plain average of the entries\' rates.' },
     labor_cost:  { type: 'money', need: 'full', label: 'Labor cost', tabs: MONEY_TABS },
@@ -1082,7 +1102,7 @@ const dailyEntries = {
     'quantity is what was put in place on that entry, in the unit of the bid line with the same cost and sub code. Many entries (equipment, material, other crew members) carry no quantity; that is normal, not missing work.',
     'total_cost is what the entry adds to the job\'s Actual Cost: an imported total where one was keyed in, else labor hours × rate, plus equipment (an imported equipment total, else hours × its rate), plus material. Labor, equipment and material cost add up to total_cost only on entries with no imported total.',
     'Cost booked in a period is the sum of total_cost over entries dated in it. That is NOT projected profit or projected cost — those come from get_division_figures or the jobs dataset, which apply the page\'s projection.',
-    'employee, job_class, rate and every cost field are level 3 and admin only: what a daily entry cost is not given below level 3 (the owner\'s decision for level 1 and 2).',
+    'rate and every cost field (labor_cost, equip_cost, material_cost, total_cost) are level 3 and admin only: a pay rate and what a daily entry cost are not given below level 3 (the owner\'s decision for level 1 and 2). employee and job_class are given from level 1 up, as Daily Tracking shows them: who worked a job and how many hours is group_by employee (and job_class) with metric sum of labor_hours, never with a rate or a cost.',
   ],
   async load(c, scope) {
     const { lists, unreadable, archived } = await readJobListsAndArchive(c, scope);

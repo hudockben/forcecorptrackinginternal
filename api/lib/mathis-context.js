@@ -151,8 +151,10 @@ function resolveDivision(requested, authz) {
  * So a paving foreman cannot see what his crew earns on his own page, and an
  * assistant that answered it for him would be a permissions bypass wearing a
  * chat window — the single easiest way for this feature to do real damage.
- * The roster of NAMES and who is assigned where stays available to everyone
- * with the division, because the project card already shows both.
+ * The roster of NAMES stays available to everyone with the division. Who is
+ * assigned to each job is the project card's, and who worked each daily
+ * entry, as what and for how many hours, is Daily Tracking's: both from
+ * level 1 up, never the sales level (the owner's answers of 2026-12-21).
  */
 function canSeePay(authz, division) {
   const level = levelFor(authz, division);
