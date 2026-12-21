@@ -1195,6 +1195,11 @@ module.exports = {
   boardTierIn,
   directoryAccess,
   laborTierIn,
+  // The job divisions' job names, as the documents dataset names a file's
+  // job: Mathis's browse_files and find_files (api/lib/mathis-browse.js)
+  // name a job's place in the Documents tabs with it.
+  jobNames,
+  DOC_DIVISIONS,
   CAP,
   _deps: deps,
 };

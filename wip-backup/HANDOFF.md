@@ -1,4 +1,4 @@
-# Backup of unfinished work — 2026-12-20 (refreshed about 17:10 UTC)
+# Backup of unfinished work — 2026-12-20 (refreshed about 02:20 UTC on 12-21)
 
 This branch is a BACKUP. Do not merge it and do not open a pull request from it.
 The real pull request is hudockben/forcecorptrackinginternal#654, branch
@@ -37,7 +37,54 @@ parent 1's files plus this `wip-backup/` folder.
 
 `sales-no-access.patch` and `pr4-wip.patch` are the same WIP as plain diffs.
 
-## Refresh at about 17:10 UTC (latest — read this first)
+## Refresh at about 02:20 UTC on 2026-12-21 (latest — read this first)
+
+- PR branch still at `9bd4ce11` (PR 5 G1 pushed).
+- **G2** (parent 2 of this tip, `8e85ede1`): a WIP snapshot of scratchpad/pr5/wt mid-build: commit `679cb00f` "Lists save
+  one change at a time, so two people editing them keep both" on `9bd4ce11`, plus uncommitted test edits. Not yet
+  verified, fixed or swept. The G2 workflow (wf_9af62d15-c23) continues: verify in real browsers, fix, full sweep.
+  Before pushing, check that the existing suites it edited (crm-revamp, documents-frontend, job-money-tiers,
+  mathis-actions, money-pages-browser, procurement-*, manage-lists-browser, lists-wipe-guard, kiewit-mansio-browser)
+  changed only where their subject changed and lost no check.
+- Parents of this tip: the pushed tip `9bd4ce11`, the G2 snapshot `8e85ede1`, the previous backup `94b016dd`.
+
+## Refresh at about 00:30 UTC on 2026-12-21
+
+- **PR 5 G1 is PUSHED**: PR branch tip `9bd4ce11` "Lists can be changed one entry at a time (server half, not used
+  yet)", with its PR section and Tests bullet (full sweep 368/370, only the known failures). The G1 snapshot in the
+  previous refresh (`e7e2425a`) is superseded.
+- **G2 running**: workflow wf_9af62d15-c23 (script `workflow-pr5-g2.js.txt`) in scratchpad/pr5/wt from `9bd4ce11`:
+  the page list block and the lists record (build 6: FCT_PAGE_REV '6', floors unchanged so open tabs need no reload),
+  real-browser verify, fix, full sweep, PR section. Then G3 (CRM, build 7), G4 (templates, scale entries, units with
+  the owner's A'', build 8), G5 (the gate, MIN_LIST_REV 8), G6-G8 (Mathis list, CRM, template/scale kinds), each per
+  spec sections 3 and 11.
+- Parents of this tip: the pushed tip `9bd4ce11` and the previous backup `24cc2a4f`.
+
+## Refresh at about 23:15 UTC
+
+- PR branch still at `9189bb3d` (everything up to PR 4 is pushed).
+- **PR 5:** the spec now has section 11 ("Aligned to PR 4 as built", with challenge notes) in `actions5-spec.md`. The
+  owner answered its one question (11.5 Q1) on 2026-12-20: "Save if up to date" = option (A''), recorded there as
+  DECIDED. G1 "Lists can be changed one entry at a time (server half, not used yet)" is parent 2 of this tip
+  (`e7e2425a`, on `9189bb3d`; one new suite, test-list-entries-sql). Its review found F1-F8 (two quick supplier renames,
+  a replayed rename moving a new same-name supplier, a unit set for a new key, sweep coverage, notes); the fix stage was
+  running. Not swept, not pushed. Next: G2 (page list block + lists record, build 6) onward, per spec sections 3 and 11.
+- Parents of this tip: the pushed tip `9189bb3d`, PR 5 G1 `e7e2425a`, the previous backup `9c406b94`.
+
+## Refresh at about 19:40 UTC
+
+- **Everything built so far is PUSHED.** PR branch tip `9189bb3d`: `edb138d8` Mathis browsing (with the owner's two
+  choices), then PR 4's `cfb55e15` G1a and `9189bb3d` G1b (with "Refuse those too", plus old tabs' Send to
+  Procurement refused). PR sections, the Before-merging line (one reload at every level) and Tests lines are in the
+  PR description. The old patches were removed from this folder; the code is on the PR branch.
+- **PR 5 started** (task #39): workflow wf_635c784e-bcc (script `workflow-pr5-align-g1.js.txt`) in
+  scratchpad/pr5/wt from `9189bb3d`: re-checks the PR 5 spec against PR 4 as built (R1-R21 of its section 7) and
+  appends section 11 to the spec (`actions5-spec.md` here is a copy taken mid-run, so section 11 may be missing or
+  partial), challenges it, then builds G1 (the opt-in list server half), verifies and fixes. If a later session finds
+  no G1 commit anywhere, start again from the spec: section 3 (G1 to G8), section 7 (R checks), section 11 if present.
+- Parents of this tip: the pushed tip `9189bb3d` and the previous backup `b7b56873`.
+
+## Refresh at about 17:10 UTC
 
 - **PR branch** still at `e19ea764`; nothing new pushed.
 - **Mathis browsing** (parent 2): `edb138d8` on `e19ea764`, with both owner choices, verified and fixed (worktree

@@ -1076,3 +1076,369 @@ A reviewer read rev 3 against PR 4 final and the code at ref-m2 and ref-head, an
 **Not held:** none.
 
 **Checked and left as they are** (the reviewer's own list of what holds, re-read here): two copies of one request running at once (the second finds the first's receipt on its next attempt); `Busy` and `Refused` leave no receipt; the receipt life (a 24-hour re-send cap inside 2 days of receipts, the sweep every 15 minutes, vercel.json:144-145); Mathis receipts kept while a card is interrupted, which can be confirmed again with no time limit (head:api/lib/mathis-actions/store.js:217-223); D1 and D4 still describe both branches and stay the owner's.
+
+---
+
+## 11. Aligned to PR 4 as built (2026-12-20)
+
+PR 4 is now built. It is three commits: edb138d8 (the pushed PR branch tip), then G1a (cfb55e15), then G1b (9189bb3d). G1a and G1b are not pushed. The sweep was 364/367, and the 3 failures were the known ones. This section checks R1 to R21 (section 7) against that code and records every other way it differs from what rev 3 assumed. It also answers three questions put to this pass: the Scale of Economy unit settings, what G1 needs from G1b, and the build numbers.
+
+How to read it:
+- "built:" marks a line in the PR 5 worktree at 9189bb3d. The worktree is scratchpad/pr5/wt.
+- Where this section and an earlier one disagree, this section wins. Each item names the earlier text it overrides. The earlier sections are left as written.
+- This pass reopens no owner decision. That covers D1 to D4, D7, D12, D14, PR 4's owner decisions, and "Refuse those too" (2026-12-20).
+
+### 11.1 The re-checks R1 to R21
+
+**R1. Drifted.**
+- **What is built:** built:api/lib/job-version.js exports what section 7 expected (287-293): `VERSION_SQL`, `AGE_SQL`, `STAMP_SQL`, `isVersion`, `wantsVersions`, `readBase`, `readVersioned`, `weigh`, `refuseOnBase`, `missAnswer` and `REFUSED`. G1b added `CREATE_STAMP_SQL` (`'clock_timestamp()'`), `refuseCreate`, `SEND_BASE_VERSION` and `NEEDS_BASE_VERSION`.
+- **Two of them do not fit a list key:**
+  - `readBase` (95-106) answers `{base: null}` for any key that is not a PR 4 versioned key, without looking at `baseVersion`. A list key's `baseVersion` would be dropped silently.
+  - `conflictBody` (185-192) has only schedule, bonus and job wording. So `missAnswer`, `refuseOnBase` and `refuseCreate` would tell a list save "This job was changed by someone else since this page read it…".
+- **Two smaller facts:** `AGE_SQL` is `FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - updated_at)) * 1000)::float8`, in whole milliseconds. `readVersioned` returns `{exists, value, version}` and no age.
+- **Spec change:** list-entries.js imports the SQL constants, `isVersion`, `wantsVersions`, `readVersioned`, `weigh` and `REFUSED`. It never calls `JV.readBase`, `JV.missAnswer`, `JV.refuseOnBase` or `JV.refuseCreate` for a list key. In their place it has its own four helpers:
+  - `readListBase(body, key)`:
+    - no `baseVersion` (absent or null) gives `{base: null}`;
+    - a `baseVersion` that fails `JV.isVersion` gives 400;
+    - `baseVersion` and `baseUpdatedAt` together give 400 ("send one base");
+    - `baseUpdatedAt` alone is left to the existing check (built:api/data/[key].js:829-850) until G5.
+  - `listConflictBody(key)`: `{error: 'Conflict', detail: 'This list was changed by someone else since this page read it, so this save was not written.'}`.
+  - `refuseListOnBase(res, row, {base, key})`: no row, or another version, gives 409 `listConflictBody`.
+  - `listMissAnswer(sql, scopedKey, res, {base, key, missing?, nulled?, notObject?})`: it reads the key again with `JV.readVersioned` and weighs it with `JV.weigh`. A moved version gives 409 `listConflictBody`. A missing row gives `missing(res)` where given, else 409 `listConflictBody`. A version that is still the base gives `notObject(res)` where given and the stored value is not a JSON object, else 409 `JV.REFUSED`. The whole PUT passes none of the three options. The PATCH passes all three as PR 4's PATCH does for its keys (built:api/data/[key].js:1526, 1552-1554, `nothingToMerge`, 404), so a PATCH of a list key with a base answers as one without a base would where there is nothing to merge into (11.3 item 5, challenge C4).
+- job-version.js is not changed.
+- **Overrides:** section 7 R1, and every place in 2.6, G1 (content, T17, T22) and 2.8 that says a list key's miss is answered "by PR 4's `missAnswer`".
+
+**R2. Holds.** The floors are `MIN_PAGE_REV` 5, `MIN_PAGE_REV_PRICING` 5 and `MIN_READ_REV` 3 (built:api/lib/page-rev.js:139-147). `minPageRevFor` is at 180-182, `isCurrentPage` at 189, and the job index header at built:api/data/[key].js:544. G5 sets that header to `Math.max(minPageRevFor(payload, division), mayWriteListsIn(payload, division) ? MIN_LIST_REV : 0)` at 544. G5 never changes `minPageRevFor` itself, because `isCurrentPage` uses it for job saves and for PR 4's cost rows and unit settings gate.
+
+**R3. Holds, with the names as built.** All built:tracker.html:
+- the job block between the markers `/* ══ JOB SAVES: begin` (10961) and `/* ══ JOB SAVES: end` (12197);
+- `_jobNow`, `_jobElapsed` and `_jobNewer(stamp, at, age)` (from 10986);
+- `_jobNotice(key, text, {until, info})` (11476) and `_jobNoticeClear(key)` (11504). `until` is only stored on the line (`dataset.until`). The list block clears its own lines with `_jobNoticeClear`. Nothing removes them by themselves;
+- `apiPutAnswer(key, value, {baseVersion, force, keepalive, costFree})` (11529), which always sends `?versions=1`;
+- the hook arrays `_jobRetryers` and `_jobUnsavedCheckers` (12067-12068), with `_JOB_RETRY_MS` 60000;
+- `_jobRetryTick` (12070), which also runs on `online` and when the tab becomes visible;
+- `_jobUnsavedNames` (12090; the alignment first said 12088), `_jobSignOut` (12112) and `_jobSignoutNote` (12121);
+- `apiGetChecked(key, {versions})` (5491), which returns `{ok, value, version, age, renames, at, status}`, and `apiBatchGetChecked` (5604);
+- `_fctSessionOver` (5459) and `_fctPollsSuspended` (5470);
+- `logout()` (4434-4455), which writes the note through `_jobSignoutNote()` and then latches, and releases the latch after 2 s;
+- `switchDivision` (4457), which acts on `pagehide`.
+`FCT_PAGE_REV` is '5'.
+
+The list block hooks in by pushing into `_jobRetryers` and `_jobUnsavedCheckers`, as the bonus does (built:tracker.html:37905-37906). It adds no timer and no handler of its own.
+
+**Overrides:** the ref-m2 line numbers for these names in 2.8, 2.9 and G2.
+
+**R4. Holds.** The job block's `beforeunload` (built:tracker.html:12101-12106) is the only one with the `_loggingOut` exemption. It counts `_jobUnsavedNames()`, so the list block's checker adds its condition there. Other handlers that prompt are unchanged by PR 4:
+- the WAL handler (4712);
+- the PO handler (12725);
+- `_crmCosSave`'s handler (13776), which has no `_loggingOut` check;
+- the invoice combo handler (24303).
+G3 still deletes `_crmCosSave`'s handler, as section 10 row 10 says.
+
+**R5. Holds.** Templates are unchanged by PR 4, all built:tracker.html:
+- `_csEnsureTemplates` (50139) reads once;
+- `_csPersistTemplates` (50145) sends a whole `apiPut`;
+- `_csApplyTemplate` (50170) sets `_csForce = true`;
+- `_csSaveNow` (49913) sends `apiPutAnswer` with the base and `force`.
+
+**R6. Holds.** `apiGetChecked`'s out-of-date check is at built:tracker.html:5514-5517. `_showPageOutOfDate` (5548) now posts one `_jobNotice('page-rev', …)` line per tab. It does nothing more.
+
+**R7. Holds, with one naming drift.**
+- built:api/lib/lists-keep.js has `supplierName` (41), `supplierKey` (43), `keepSuppliers` (50), `keepLists` (72), `LIST_REFUSALS` (90-107) and `refuseLists` (112). Its exports are at 122-126.
+- built:api/lib/money-redact.js has `LIST_RATE_KEYS` (344), `supplierShown` (347) and `redactLists` (357-366). `LIST_RATE_KEYS` is not exported.
+- **Spec change:** the endpoint redacts its results with the exports that exist: `EMPLOYEE_RATE_KEYS`, `EQUIPMENT_RATE_KEYS` and `supplierShown`, or `redactLists` run on a one-entry record. It adds no export. T7's comparison is against `redactLists`.
+- **Overrides:** R7's line numbers and the name `LIST_RATE_KEYS` in 2.12 and G1.
+
+**R8. Holds, at new lines.** All built:api/data/[key].js:
+
+| Piece | Lines |
+|---|---|
+| The S7 branch | 899-949 (its CAS loop writes `NOW()`) |
+| The empty-array guard | 951-967 |
+| `listsWiped` | 976-979 |
+| `checkWipe` | 985-991 (skipped when `_baseMatched`) |
+| The `baseUpdatedAt` check | 829-850 |
+| The schedule's "version before the wipe check" | 858-868 |
+| The versioned write of the other keys | 1297-1311 |
+| The generic upsert | 1332-1339 (`-- Not a versioned key: every other key, saved whole as it was.`) |
+| PATCH | 1404-1562 |
+| The 405 | 1564 |
+
+PR 4's old-page gates in the PUT come first, at 642-668 (versioned keys) and 673-675 (`savedWithJobs`). G5's list gate goes after them.
+
+**Overrides:** every ref-m2 line of api/data/[key].js cited in 2.3 to 2.6, G1 and G5 (for example 679-727, 1005-1011 and 1198).
+
+**R9. Holds.**
+- built:api/lib/mathis-actions/invoke.js:122 sends `'x-fct-page-rev': String(MIN_PAGE_REV)`. The `'data/[key]'` entry is in its table (around line 69).
+- G6 changes line 122 to `String(Math.max(MIN_PAGE_REV, MIN_LIST_REV))`. G1 does not touch invoke.js.
+- **Overrides:** "invoke.js:113" and "invoke.js:60" in 2.13.
+
+**R10. Holds.**
+- `FCT_RECORDS_LISTENS` is at built:tracker.html:44027. PR 4's later groups add `'job'` and `'conschedule'` to it. G4 adds `cs-template` and `scale`.
+- `_isEditing` (43606) keeps the Mathis panel exemption.
+- `scripts/build-kiewit-mansio.js` and its `--check` exist.
+
+**R11. Holds.** A grep of `api/` finds no new writer of a list key. The writers are:
+- the data handler;
+- `listWriteStatements` (built:api/lib/equipment-rename.js:1657; its writes at 1671 and 1678 use `NOW()`);
+- the restore SQL (built:api/lib/data-backup.js:316-334, `NOW()`).
+
+**R12. Holds.** scripts/test-job-save-races.js exists. PR 4 also added test-job-sync-pure, test-job-sync-browser, test-job-sync-pages-browser and test-signin-note-browser. G2 extends test-job-save-races, lifting functions from the job block, and starts no new harness.
+
+**R13. Holds.** F5 writes no list key.
+
+**R14. Holds.** built:api/lib/mathis-actions/intent.js is unchanged since 62eb4e0 (`git log 62eb4e0..9189bb3d -- api/lib/mathis-actions/intent.js` is empty). `FAMILY_NOUNS` is at 74 and `FAMILY_VERBS` at 231. G6 to G8 check the new families' collisions against this file.
+
+**R15. Holds, with one constraint on G1.**
+- scripts/test-lists-wipe-guard.js mocks the database by matching statement text: `/^SELECT value, updated_at FROM app_data/`, after comments are stripped, which G1b added. So G1 adds no statement to any PUT or PATCH path that lacks `versions=1` and `baseVersion`.
+- scripts/test-supplier-contacts-sql.js drives the rename route. It must pass unchanged after the move to supplier-rename.js.
+- scripts/test-manage-lists-browser.js changes only in G2.
+
+**R16. Holds.**
+
+**R17. Drifted.**
+- **What is built:** the single GET adds `version` and `age` only when `JV.wantsVersions(req) && JV.isVersionedKey(key)` (built:api/data/[key].js:555). `_batch` adds `versions` and `ages` only for `JV.isVersionedKey(k)` (423), and always includes both objects, possibly empty, under `versions=1`. A list key therefore gets no version from either read today.
+- The plain `_batch` answer (`{values}` alone) is pinned at scripts/test-money-reads-refused-sql.js:310, not 304.
+- **Spec change:** G1 adds list keys to both reads, under `versions=1` only. A single GET gets `version` and `age` beside the value. `_batch` gets entries in `versions` and `ages`. The value is still redacted by `listsForCaller` (280), and the version sits beside it.
+- **G1 T11:** the single GET half is now a regression test, not a guard. With `versions=1`, a list key's single GET carries `version` and `age`; before G1 it carries neither.
+- **Overrides:** 2.4 "Single GET" ("PR 4 adds `version` and `age` … for every key … PR 5 adds nothing here"), section 9 row D-F7, section 10 row 4 as it applies to list keys, and the G1 T11 guard on the single GET.
+
+**R18. Holds.** Every reader of `record_tombstones` filters by kind:
+- built:api/lib/daily-rows.js:65, 90, 115;
+- api/lib/po-sync.js:1721;
+- api/lib/mathis-actions/execute.js:1399;
+- api/lib/mathis-actions/preview.js:1048, 1882, 2023, 2057.
+The primary key is `(company_code, kind, scope, record_id)` (neon-schema.sql:2222-2237), with `moved_to` and `via`. No sweep deletes tombstones today. G1's is the first, and it deletes by kind only.
+
+**R19. Holds in behaviour. One exported constant is a trap.**
+- **What is built:** `isScheduleKey` (built:api/lib/job-version.js:50) leaves out `_templates`. Both the old-page gate (built:api/data/[key].js:642-667, which answers `refuseOldSchedule`) and the schedule's read-before-wipe (858) use it.
+- **The trap:** the exported `VERSIONED_KEY_RES` (job-version.js:45) holds `SCHEDULE_RE`, and that does match `fct_(kiewit_|mansio_)?conschedule_templates`. It is used nowhere.
+- scripts/test-job-version-sql.js:1493-1501 pins today's behaviour: a templates PATCH without a version lands, and two whole templates PUTs without a version both land ("not create-only").
+- **Spec change:**
+  - list-entries.js and G5 test keys with `JV.isVersionedKey` / `isScheduleKey` and `isListKey`, never with `VERSIONED_KEY_RES`.
+  - G1 adds a guard: `JV.isVersionedKey('fct_conschedule_templates')` is false and `isListKey` is true, for the T, K and M keys.
+  - G1 leaves the 1493-1501 check passing. G5 changes it, because it makes a templates save without a base create-only; that check's subject is exactly what G5 changes.
+- **Overrides:** section 10 "Not settled here", first bullet. This is now settled as built.
+
+**R20. Holds, and G1b built more than R20 lists.** G1b also built:
+- the `savedWithJobs` gate (built:api/data/[key].js:162, 673-675; and in PATCH at 1435): `fct_*cost_rows` and `fct_*soe_units` PUT and PATCH from a tab below `MIN_PAGE_REV` get 409 `Reload`, at every level;
+- `refuseOldSheet` (built:api/lib/page-rev.js:300-303);
+- the refusal of Procurement `action=send` from old pages, and `stale_bid` for an old page's `bid_qty_at_send` / `bid_unit_at_send`;
+- `CREATE_STAMP_SQL` and `refuseCreate`;
+- create-only for PR 4 versioned keys sent without a base;
+- the 400 for `baseUpdatedAt` on PR 4 versioned keys.
+See 11.2 (a) for what this means for unit settings.
+
+**R21. Holds for index.html. Drifted for the page's note writer.**
+- **index.html:** `signOutNotes()` (built:index.html:1665-1712) shows the names in `{jobs: [...]}` as given. It trims each to 120 characters, shows at most 12, and ignores a note older than 15 minutes. No index.html change is needed.
+- **The page:** `_jobSignoutNote` (built:tracker.html:12121-12135) names only `_jobUnsavedNames()` and `_jobQ`'s signed-out jobs. The checkers behind `_jobUnsavedNames` leave out signed-out work by their own rule (the bonus checker, 37906, returns nothing once `_finBonusSignedOut`). So a list key marked signed out would not be named in the note.
+- **Spec change:** G2 adds one hook inside the job block. `_jobSignedOutNamers` is an array of functions that return names. `_jobSignoutNote` reads it after the `_jobQ` loop. `_jobUnsavedNames` does not read it, so a signed-out key does not hold the leave prompt. The list block pushes a namer that returns its signed-out lists' names.
+- The block changes the same way on tracker.html, paving.html and kiewit-pinetree.html, and Mansio is regenerated. scripts/test-job-sync-pure.js:387-399 compares the block word for word on every page.
+- The note's field stays `jobs`, even for list names.
+- **Overrides:** section 7 R21's "without an index.html change" (it stands), and 2.8 "401" / G2's note line, which must use the new hook.
+
+### 11.2 The three questions this pass was asked
+
+**(a) `fct_*soe_units`: G4 and G5 change. Which way G5 goes is now an owner question (11.5 Q1; challenge C2).**
+- **Challenge note, read first:** the G5 exception below lets a build 5 to 7 tab save a whole unit map after G5. That is a list save from a page opened before the update, which D1(1) (2026-12-19) says is refused. Refusing it, as D1(1) says, gives the half save "Refuse those too" (2026-12-20) ruled out. The two owner decisions conflict for this one key on builds 5 to 7, and choosing which one bends is the owner's, not this pass's. The text below is option A of 11.5 Q1. It stands only if the owner picks A. G1 is not affected either way: G1 changes no whole PUT without a base. G4 and G5 wait for the answer.
+- **What is built:** PR 4's `savedWithJobs` gate refuses a unit settings PUT or PATCH from a tab below `MIN_PAGE_REV`, 5 (built:api/data/[key].js:673-675). This is the owner's "Refuse those too": neither half of a unit change is saved without the other.
+- **How a unit change is sent today:** `_soeSetUnit` (built:tracker.html:35598-35619) does two things without waiting for either:
+  - it calls `saveSoeUnitOverrides()`, which is `apiPut('fct_soe_units', …)` (18632);
+  - it calls `saveProject(p.id)` for every job whose bid has that code.
+- **The problem with rev 3's G5:**
+  - G5 as written refuses every whole PUT of a list key below `MIN_LIST_REV` (8), and makes a PUT without a base create-only. Job saves keep floor 5.
+  - So a build 5, 6 or 7 tab would have its unit setting refused while its jobs' new bid units land. That is the half save the owner ruled out.
+  - Create-only would do the same, because the page sends no base.
+- **Spec change, G5:** the build gate and create-only do not apply to a whole PUT of `fct_*soe_units` without `baseVersion` while `MIN_PAGE_REV < MIN_LIST_REV`.
+  - That PUT stays under PR 4's `savedWithJobs` gate (floor `MIN_PAGE_REV`) and is written as today.
+  - `LIST_LEVELS` still applies (level 3 and admin). Only level 3 and admin reach the Scale tab (`perm.visibleTabs`, built:tracker.html:5406), so this refuses no page.
+  - A PUT with `baseVersion`, a PATCH and the endpoint get the full list rules.
+  - When a later PR raises `MIN_PAGE_REV` to `MIN_LIST_REV` or above, the exception ends by itself.
+- **Spec change, G4:**
+  - At build 8, `_soeSetUnit` first sends the unit's `set` through the endpoint (with `expect`).
+  - Only after the `set` answers `ok` does it rewrite the jobs' bid units and save them.
+  - On `Conflict` that rule 8 does not send again, `Refused`, `Reload` or a failure, it changes no job and shows the not-saved line.
+  - `saveSoeUnitOverrides` is no longer called from `_soeSetUnit`.
+  - **Challenge C3:** "after the `set` answers `ok`" means when the set lands, not only on its first answer. A `set` that is parked (`Busy`, a lost answer, a 5xx, the retry timer) holds the job rewrite with it. The rewrite runs when that set later answers `ok` (a `replayed` answer whose result is `ok` included), and is dropped if it answers anything else. The set's line names the unit as unsaved until then. If the page closes with the set's answer lost but the set landed, the map has the unit and the jobs do not. The leave prompt (the list block's checker, R4) covers this, as it does every unsaved list change. A test: a `set` answered `Busy`, then `ok` from the timer, then saves the jobs once.
+  - The clear (`delete soeUnitOverrides[key]`, built:tracker.html:35603-35606) is a `remove` of that map key with `expect`, under the same rule.
+- **Tests:**
+  - G4 gains one: a unit `set` answered `Conflict` (not newer) saves no job.
+  - G5 gains a guard: lifted build-5 `_soeSetUnit` and `saveSoeUnitOverrides`, after G5, land both halves.
+  - G5 T1 and T3 leave unit settings out of the "refused below 8" cases.
+- **The risk left:** a build 5 to 7 tab at level 3 or admin can still save a whole unit map read before a colleague's change, until it reloads. This was possible before PR 5 too. Those people see the out-of-date line within a minute of G5, through the job index header (D2).
+- **Overrides:**
+  - 2.3's row for `fct_soe_units`;
+  - 2.6 "From G5" step 1 for this key;
+  - 2.7's row "Unit settings, Lucius": unit settings from builds 2-4 get `Reload` since PR 4; builds 5-7 are saved as today; build 8 uses the endpoint. Lucius is unchanged;
+  - 2.8's unit settings bullet;
+  - G4's content bullet for `fct_soe_units`, and G4 T8;
+  - G5's content and T1/T3 as above.
+
+**(b) G1's server half needs nothing from G1b beyond G1a. Holds.**
+- G1 uses only these:
+  - G1a's exports: `VERSION_SQL`, `AGE_SQL`, `STAMP_SQL`, `isVersion`, `wantsVersions`, `readVersioned`, `weigh` and `REFUSED`;
+  - from page-rev.js, which predates PR 4: `pageRev`, `refuseOldPage` and `RELOAD`;
+  - the literal `clock_timestamp()` for an insert. Importing G1b's `CREATE_STAMP_SQL` is allowed, because G1 is built on 9189bb3d.
+- No G1 behaviour relies on a G1b refusal.
+- G1's tests must still expect G1b's behaviour:
+  - T13 and every whole PUT test send build 5 (`MIN_PAGE_REV`), because `fct_*soe_units` below 5 is refused by PR 4;
+  - the endpoint tests send build 6 or above.
+- G1a and G1b land together (neither is pushed yet). So "G1 may land between them" is moot, and section 10 row 5 stands.
+
+**(c) Builds 6, 7 and 8 still follow. Holds.**
+- `FCT_PAGE_REV` is '5' on all four pages: built:tracker.html:4298, paving.html:3708, kiewit-pinetree.html:3534 and kiewit-mansio.html:3535.
+- PR 4's later groups (its G2 to G6) raise no build (actions4/spec.md).
+- So G2 is '6', G3 '7' and G4 '8'. `MIN_LIST_REV` is 8, the endpoint's floor is 6, and G6's invoke sends `max(5, 8)` = 8.
+- **Rule from here on:** if another PR raises `FCT_PAGE_REV` before PR 5's G2 lands, every PR 5 number moves with it. G2 is that build plus 1, the endpoint floor is G2's build, and `MIN_LIST_REV` is G4's build.
+
+### 11.3 Other drift (not named by R1 to R21)
+
+1. **CORS:** built:api/data/[key].js:362 sends `'GET, PUT, PATCH, OPTIONS'`. G1 adds POST. No suite pins this handler's line (scripts/test-bid-items-endpoint.js:222 pins another handler's).
+2. **Where the POST sits:** every method passes the existing checks first, at built:api/data/[key].js:503 (`isAllowedKey`, 400 `Unknown key`), 507 (`isKeyAllowedForUser`, 403), 520 (`NOT_WRITTEN_HERE`, PUT and PATCH only) and 532 (`LEVEL3_ONLY`, GET, PUT and PATCH only). A POST of a key that fails the first two gets those answers, not 404.
+   - The POST branch goes after the `LEVEL3_ONLY` check (532) and before the GET branch (539). It answers 404 `Not a list` only for an allowed key that is not a list key.
+   - For scale entries below level 3, `LIST_LEVELS` refuses the POST, with its own words.
+   - **Overrides:** 2.5 step 1, "Anything else answers 404".
+3. **Read before the wipe check, as PR 4 built it for schedules** (built:api/data/[key].js:858-868):
+   - `JV.readVersioned`, then the refusal, then `_prevValue = row.value; _prevValueLoaded = true`;
+   - a failed read answers `refuseUnchecked`.
+   - `_loadPrev` (787-798) reads only the value and stays as it is.
+   - G1's whole PUT of a list key with a base follows the schedule pattern, using `refuseListOnBase`.
+   - **Overrides:** "`_loadPrev` with `VERSION_SQL`" in 2.6.
+4. **The PUT's write with a base:** a new branch beside built:1297-1311. It is the same statement (`STAMP_SQL`, `updated_at = $base::timestamptz`, returning `VERSION_SQL`), for a list key, and a miss goes to `listMissAnswer`. The generic upsert (1332-1339) still takes every list save without a base.
+5. **PATCH order:**
+   - PR 4's PATCH runs the wipe check on an unversioned read (built:1512-1525), then the versioned `UPDATE` (1526-1546), then `missAnswer` on a miss.
+   - G1's PATCH of a list key with a base keeps that order. The only differences are `readListBase` and `listMissAnswer`.
+   - **Challenge C4:** the versioned `UPDATE` (built:1526-1546) also requires `jsonb_typeof(value) = 'object'`, and PR 4 answers a miss on no row or a stored null as 404 `nothingToMerge` (1526, 1552-1554), as a PATCH without a base is answered (1556). Most list keys are arrays (CRM records, templates, scale entries, Lucius fields), so a PATCH of one with the current base misses with the version unchanged. `listMissAnswer` as first written would answer that 409 `Refused`, which tells the caller to reload for a request that can never land. So the PATCH passes `missing`, `nulled` and `notObject`, each `nothingToMerge` (R1's `listMissAnswer`): no row, a stored null, or a stored non-object at the base answer 404 "holds nothing to merge into", as without a base. A moved version answers `listConflictBody`. Anything else at the base answers `Refused`. T: a PATCH with the current base of a CRM people key (an array) answers 404 `Not found`, nothing written.
+   - No page PATCHes a list key. A stale base is refused either way (by the wipe check or by `Conflict`), and nothing is written.
+   - Below level 3, the existing merge refusal for the lists record (1484) stays.
+   - **Overrides:** 2.6 "From G1" ("PUT or PATCH … version first") for PATCH only.
+6. **`refuseCreate`'s wording** is a job's, a schedule's or the bonus's. G5's create-only for list keys answers `listConflictBody` (list-entries.js), not `JV.refuseCreate`. **Overrides:** 2.6 "From G5" step 3's "PR 4's base rules", in wording only.
+7. **G5's contacts-route refusal:** it uses `refuseOldSheet(res, req, payload, what, 'reload')` (built:api/lib/page-rev.js:300-303). That answers `{ok: false, error: 'reload', message: <RELOAD detail>, detail}` and logs it. procurement.js `api()` shows `data.message` first (built:procurement.js:1508), so old Turf tabs show the reload line. `ERR_TEXT` (1464) needs no entry.
+8. **The supplier rename lib:**
+   - built:api/supplier-contacts.js has `renameStatement` (222-282) and `renamePOs` (284-291). `renamePOs` is now a wrapper around `renamePOsNow` (292-333).
+   - The route is at 389-424. Its re-case branch (396-414) runs only when `from` and `to` differ only in letter case. It matches contacts by `lower(supplier_name) = lower(from)` and vendors by the folded `supKey`.
+   - G1 moves `renameStatement`, `renamePOs` and `renamePOsNow` to `api/lib/supplier-rename.js` unchanged. It moves the branch's statement as `recaseStatement(sql, scope, from, to, who)`.
+   - The route keeps its own case-only condition (T12 guard).
+   - **Challenge C1 (replaces the alignment's rule, which was wrong):** the composite's step 2 chooses the contacts statement by the route's own condition, never by `supplierKey`:
+     - `from.toLowerCase() === to.toLowerCase()` (a case-only change): `recaseStatement`;
+     - anything else, a spacing-only change included: `renameStatement`, retried on a unique violation as the route does (built:api/supplier-contacts.js:415-424).
+     - Step 1 still treats the change as a relabel (no tombstone, never `exists`, never a merge) whenever `supplierKey(from) === supplierKey(to)`. The list entry and the contacts statement use different tests.
+   - **Why `recaseStatement` must not take a spacing-only change** (probed on a test database, p5_chal_test, against the built statements): contacts "Acme  Supply" (two spaces) and "Acme Supply", both with `bob@x.com`. The re-case statement for "Acme  Supply" → "Acme Supply" fails with `duplicate key value violates unique constraint "uq_supplier_contacts_email"` (neon-schema.sql:3146-3149 index `lower(supplier_name)` with the email). The rename would fail as a whole. The built `renameStatement` on the same rows answers `{moved: 1, merged: 1, filled: 0, rows: 0}`: the duplicate is merged and the other contacts move. Its case-only defect (`acme` → `Acme` answers `{moved: 0, merged: 2}` and soft-deletes both) does not arise for a spacing-only change, because `lower(from) <> lower(to)`, so no moving contact matches itself.
+   - Contacts stored under some third spacing of `from` are left as they are, as today.
+   - T (G1, T6): the spacing-only relabel with the same person stored under both spellings answers `list: 'ok'`, merges the duplicate contact (one live, one `deleted_at`), moves the others, and raises no error. The case-only relabel keeps every contact live (T6 as written).
+   - **Overrides:** the line numbers 218-329 and 386-404 in 2.5 and G1.
+9. **The sweep:**
+   - api/cron/mathis-actions-sweep.js calls `execute.sweep(sql)` (built:api/lib/mathis-actions/execute.js:1733). The cron entry is at built:vercel.json:149-150, not 144-145.
+   - G1 adds `sweepListRows(sql)` to list-entries.js. The cron file calls it after `execute.sweep`, each in its own `try`, so one failure does not stop the other.
+   - The Mathis status check uses the card id taken from `rid` `mathis.<id>`.
+   - `claimConfirm` is at built:api/lib/mathis-actions/store.js:216-227 (`interrupted`, or `proposed` and not expired). The `releasing` state (`claimRelease`, 239-252) and `partial` → `executing` (`claimRetry`, an undo) never send the card's forward request again. So "kept while `interrupted` or `executing`" is enough.
+   - **Overrides:** 2.5 "How long a receipt is kept" and section 10.1's line references.
+10. **For G6 (challenge C5 restates the mechanism):** an Undo is its own action row. `undoRow` and `undoMultiRow` make a new row with a fresh 32-hex id (`store.newActionId`, built:api/lib/mathis-actions/store.js:64) and `undo_of` set to the forward card's id. So an Undo's own request is naturally `mathis.<undo id>`, and no forward receipt answers it. The real collision is a second request sent under one card's own id: `claimRetry` (`partial` → `executing`, store.js:261) re-runs `putBackAll` on the same row (`retryUndo`, execute.js around 1098). Rule for G6 to G8: the first forward request of a card is `mathis.<id>`; any other request a card sends under its own id (a put-back, a retry of a put-back) is `mathis.<id>.<purpose>.<n>`, distinct per request and stable across re-sends of that request. The sweep reads the card id with `^mathis\.([0-9a-f]{32})(\.|$)` and checks the card's status in the receipt's own company (`mathis_actions` rows are per company). A rid that does not parse is swept as a page's, at 2 days. **Adds to:** 2.13 "Undo".
+11. **`noStore` (challenge C6 corrects the scope):** built:api/data/[key].js sends `noStore` for the four lists records (`LIST_BLOB_KEYS`: GET 605, `_batch` 399), cost rows, job records and `LEVEL3_ONLY` GETs (530). It does not for CRM keys, templates, unit settings or Lucius. G1 changes nothing here: adding `version` and `age` beside a value changes no caching rule. The endpoint's answers carry entries (rates at level 3), so every endpoint answer calls `noStore(res)`, whatever the key.
+12. **Page anchors** in 2.7, 2.8 and G2 to G4 are ref-m2 lines, now 1,400 to 2,000 lines further down. G2 to G4 find them by name. The built:tracker.html lines are:
+
+| Name | Line |
+|---|---|
+| `_csEnsureTemplates` | 50139 |
+| `_csPersistTemplates` | 50145 |
+| `_csSaveAsTemplate` | 50146 |
+| `_csApplyTemplate` | 50170 |
+| `_csDeleteTemplate` | 50195 |
+| `saveScaleManualEntries` | 18615 |
+| `saveSoeUnitOverrides` | 18632 |
+| `_soeDeleteManual` | 34519 |
+| `_soeSendConfirm` | 34603 |
+| `_soeSetUnit` | 35598 |
+| `_readLists` | 25565 |
+| `saveLists` | 25657 |
+| `_procAddSupplierNow` | 30064 |
+| `addSupplier` | 31284 |
+| `_supRenamed` | 31339 |
+| `_supAfterPORename` | 31424 |
+| `saveCrmPeople` | 13524 |
+| `saveCrmCompanies` | 13762 |
+| `_crmSeedLists` | 17729 |
+| `_crmRewriteListValue` | 17924 |
+| `_crmCommitUpload` | 18537 |
+| `pollLists` | 43551 |
+| `_pollCrm` | 43820 |
+| `_pollSoe` | 43890 |
+| `_pollAll` | 43947 |
+| `_luciusSaveCache` | 47683 |
+
+13. **Moved test pins:**
+    - test-money-reads-refused-sql.js:310 (the plain `_batch` answer).
+    - test-money-reads-refused-sql.js:331 (level 3 scale entries saved whole as sent). G5 changes this one, because a scale entries save without a base becomes create-only. The G1 suites keep `PAGE_REV = MIN_PAGE_REV`.
+    - The 405 checks of other handlers: test-deleted-came-back-sql.js:283, test-data-backup.js:513 and test-procurement-sql.js:269 (was 261).
+    - **Added by the challenge (C13):** scripts/test-old-page-sql.js pins list saves from pages that name no build as landing: 1316-1318 ("the pick lists save from a page that names no build, as before", `fct_lists` from `OLD_TURF`), 1319-1320 (`fct_scale_manual` from `NO_PAGE`, "so does a list of another kind") and 1378 (a `fct_lists` save from `OLD`, which is `OLD_TURF`, logs nothing and is answered 200). G1 leaves them passing (G1 changes no save without a base). G5 changes all three, because those saves are then refused. scripts/test-job-sync-pure.js:401 pins `const FCT_PAGE_REV = '5'` ("and it says build 5"). G2 changes it to '6'.
+14. **Kiewit "sales" (challenge C7):** 2.4 (`mayWriteListsIn`) says a Kiewit "sales" login is read as level 1. Since e19ea764, `accessFromRow` (built:api/lib/auth.js:154) gives a sales setting outside Turf and Paving no access. Such a login is refused at `isKeyAllowedForUser` (403) before any list rule. `mayWriteListsIn` is false for it, which the spec already says. G1 adds a test: a Kiewit and a Mansio sales login are answered 403 by the POST, and no list rule is reached.
+15. **CRM keys outside Turf and Paving (challenge C8):** `LIST_KEY_RES` as 2.3 writes it holds only Turf's six and Paving's three CRM keys. Then 2.12's row "Kiewit and Mansio refused ('This division has no CRM')" can never be reached: a POST of `fct_kiewit_crm_people` answers 404 `Not a list`. kiewit-pinetree.html still holds CRM save code (`saveCrmPeople` and others, built:kiewit-pinetree.html:10096, 10274, 10385) with no CRM tab. So `LIST_KEY_RES` also holds `fct_kiewit_crm_*` and `fct_mansio_crm_*` (people, companies, opportunities), and `LIST_LEVELS` refuses every operation on them at every level with 403 "This division has no CRM". From G5 their whole PUT and PATCH get the build gate and then the same 403. G1 test: a POST to each answers 403 with those words at level 3, admin and platform.
+16. **A stored value of the wrong shape (challenge C9):** the endpoint reads a lists record that is not an object, an array key that is not an array, or a map key that is not an object as 409 `Refused`, with nothing written and no receipt. It never treats it as empty, which would write a fresh list over whatever is stored. A stored JSON `null` and no row both count as empty (the first `add` creates the list). G1 test: a CRM key stored as `{}` refuses an `add`; a lists record stored as `[]` refuses a `set`.
+17. **The remove rule's refusal (challenge C10):** `wipeSpecFor` (api/lib/wipe-guard.js) has no spec for the lists records, the CRM pick lists inside `fct_lists` or `fct_lucius_fields`, and `checkWipe`'s words ("…that this page does not have…") describe a whole copy, not explicit removes. So list-entries.js builds its own refusal in the shape `refuseWipe` takes, `{T, K, A, body: {error: 'Reload', detail, wipe: {stored: T, kept: K, added: A}}}` (wipe-guard.js:283-306, 316), with its own detail: `Not saved: this would remove <R> of the <T> <noun> in <list>, leaving <K>. Reload the page and check the list.` The noun comes from the shape table (an entry, a person, a template). `refuseWipe` logs it as today.
+18. **The whole PUT's answer (challenge C11):** `version` is added only where the PUT carried a list `baseVersion` and asked with `versions=1`. A PUT without a base is answered exactly as today, `{ok: true}`, or S7's `{ok: true, listsKept}` below level 3 (T13 guard).
+19. **`logRefusal` is not exported (challenge C12):** built:api/lib/page-rev.js:227-234 is module-private. Every PR 5 refusal by build (G1's endpoint, G5's gates, the contacts route) goes through `refuseOldPage` (240) or `refuseOldSheet` (300), which log. No G1 or G5 code calls `logRefusal` directly, and none exports it.
+20. **Tombstones and the sweep (challenge C16):**
+    - A `list_entry` tombstone written again for the same key (`ON CONFLICT … DO UPDATE`) sets `deleted_at = NOW()` and `deleted_by`, `via`, `snapshot`, `reason`, `moved_to` afresh, so D12's 30 days count from the latest remove.
+    - The sweep deletes `list_entry` rows older than 30 days and `list_req` rows older than 2 days (11.3 item 10 for Mathis rids), by kind only. It tolerates a missing `mathis_actions` table as the cron already does for `execute.sweep` (a missing table keeps every Mathis receipt and sweeps the rest).
+21. **A login raised since its page read the lists (challenge C17, a note):** a page that read a redacted copy (level 1 or 2) sends `expect` without rates. If the login is raised to level 3 before it sends, the endpoint compares rates too and answers `Conflict`. That errs safe (nothing removed or overwritten) and the page settles it by rule 8 and a read. No change.
+22. **Stale text found by the challenge (C14):** the unit map key is `code||sub` (two bars, built:tracker.html:35601), not `<code>|<sub>` as 1.1's table writes it. kiewit-pinetree.html also has `saveSoeUnitOverrides` (built:kiewit-pinetree.html:11050), which 1.1 and 2.8 leave out. Line numbers in 2.x for page-rev.js (`pageRev` 168, `RELOAD` 217, `refuseOldPage` 240) and auth.js (`hasDivisionAccess` 323, `levelFor` 491) are the built ones; the older numbers in 2.4, 2.5 and 2.12 are ref-m2's.
+23. **Old pages' no-change saves (challenge C15, a note):** PR 4 lets an old page's save of a job that changes nothing through (built:api/data/[key].js:642-668, `sameJobCopy` / `scheduleCleanupOnly`). No old page saves a list key without a person's action, apart from the load's carry-over and CRM seed, which run only at load. So G5 needs no such rule for list keys.
+
+### 11.4 G1 as aligned (replaces G1's content where they differ)
+
+- **Needs:** 9189bb3d (PR 4 G1b), which includes G1a.
+- **New file `api/lib/list-entries.js`:** as G1 lists. It has its own `readListBase`, `listConflictBody`, `refuseListOnBase`, `listMissAnswer` and `sweepListRows` (11.1 R1, 11.3 item 9). It uses job-version.js's constants and `readVersioned` / `weigh` / `REFUSED`. Redaction uses money-redact.js's exports (R7).
+- **New file `api/lib/supplier-rename.js`:** as 11.3 item 8, with the contacts statement chosen by the route's case-only test (C1).
+- **list-entries.js also** (challenge): `LIST_KEY_RES` includes the Kiewit and Mansio CRM keys, refused at every level (11.3 item 15); a stored value of the wrong shape answers `Refused` (item 16); the remove rule builds its own refusal for `refuseWipe` (item 17); a tombstone written again resets `deleted_at` (item 20); `sweepListRows` parses Mathis rids as item 10 says and tolerates a missing `mathis_actions` table (item 20); every endpoint answer calls `noStore` (item 11).
+- **api/data/[key].js:**
+  - the POST branch where 11.3 item 2 says;
+  - `version` and `age` on the single GET, and `versions` and `ages` on `_batch`, for list keys, with `versions=1` only (R17);
+  - the whole PUT with `baseVersion` (11.3 items 3 and 4), with `version` in the answer only when a list base was sent and `versions=1` asked (item 18);
+  - the PATCH with `baseVersion` (11.3 item 5, with C4's 404s);
+  - CORS gains POST.
+  - Nothing else in the handler changes. In particular these stay as they are: S7, `baseUpdatedAt`, the generic upsert, `savedWithJobs` and PR 4's gates.
+- **api/lib/page-rev.js:** `MIN_LIST_REV = 8`, exported and used by nothing yet.
+- **api/cron/mathis-actions-sweep.js:** calls `sweepListRows`.
+- **Unchanged:** invoke.js, job-version.js, lists-keep.js, money-redact.js, the pages and the schema.
+- **Tests:** as G1 T1 to T22, with these changes:
+  - T11's single GET half becomes a regression test (R17);
+  - T13 sends build 5 and expects PR 4's behaviour as built;
+  - T17 and T22 answer with list wording through `listMissAnswer`;
+  - T10 holds as written.
+- **New tests:**
+  - the R19 guard;
+  - `readListBase`'s two 400s;
+  - list wording on a whole PUT `Conflict` (a regression test against `JV.missAnswer`'s job wording);
+  - a PATCH with a stale base answering `Conflict` or the wipe `Reload`, with nothing written;
+  - a POST of an unknown key answering 400 `Unknown key`, and of an allowed non-list key answering 404 `Not a list`.
+  - **Added by the challenge:** the spacing-only supplier relabel with a duplicate contact (C1); a PATCH with the current base of an array-valued list key answering 404 `Not found` (C4); a Kiewit and a Mansio sales login answered 403 by the POST (C7); a POST to a Kiewit or Mansio CRM key answered 403 "This division has no CRM" at level 3, admin and platform (C8); a stored value of the wrong shape answered `Refused`, nothing written (C9); the remove rule's refusal carries its own words and the `wipe` counts, and is logged (C10); a whole PUT without a base answered exactly `{ok: true}` (or S7's body) even with `versions=1` (C11); a tombstone written again carries the later `deleted_at` (C16); the sweep keeps a receipt `mathis.<id>.back.1` (3 days old) while card `<id>` is `executing` in the receipt's company, and sweeps it once the card is done (C5).
+- **Suites G1 must leave passing, beyond those named above** (C13): test-lists-merge-sql (S7), test-lists-wipe-guard, test-wipe-guard-sql, test-app-data-cas, test-app-data-patch-sql, test-crm-schools-server, test-manage-lists-browser, test-old-page-sql, test-supplier-contacts-sql, test-money-reads-refused-sql, test-job-version-sql, test-mathis-actions-sql, test-mathis-actions-release-sql and test-mathis-files-sql (the three that drive the sweep cron; added keys in its answer are fine), and the known failures stay the known ones.
+
+### 11.5 Owner questions
+
+**The alignment said "none". The challenge found one (C2). It does not block G1. It blocked G4's unit settings change and G5 until the owner answered (A'') on 2026-12-20, below.**
+
+**Q1. A unit setting from a page opened before G5 (builds 5, 6 and 7).** D1(1) (2026-12-19) says a list save from such a page is refused with the reload line. "Refuse those too" (2026-12-20) refuses an old page's unit settings so that a unit change is never half saved. After G5 the job floor stays 5 (D2), so a build 5 to 7 tab's job saves land. Its unit change saves the map and the jobs' bid units at once (`_soeSetUnit`). Both rules cannot hold for that tab:
+- **(A) The alignment's exception.** Keep saving a build 5 to 7 tab's whole unit map, as today, until `MIN_PAGE_REV` reaches 8. No half save. But a stale map can silently put back a unit a colleague changed or cleared, with no word to anyone, which D1 and D7 were meant to stop. Only level 3 and admin can do it.
+- **(A'') A narrow exception (recommended).** Take a build 5 to 7 tab's whole unit map only where it differs from the stored map in at most one key (the person's own change on an up-to-date copy). Otherwise answer 409 `Reload`, logged, as D1(1) says. Up-to-date tabs save as today with no half save. A stale tab is refused and told to reload; its jobs' bid units may already have landed, so that one case is a half save, but the person is told the change was not saved and the stored map keeps the colleague's change.
+- **(B) D1(1) as written.** Refuse every build 5 to 7 unit map save. Every unit change from those tabs is half saved (the jobs take the unit, the map does not), each time with the reload line.
+- **(C) Raise the job floor to 8 for level 3 and admin at G5.** No half save and no stale map, but their build 5 to 7 tabs' job saves are refused too, which D2 kept open, and PR 4's refusal rule drops their unsaved job edits.
+
+**Recommendation: (A'').** It keeps D1's protection wherever the page's copy is stale, and keeps "Refuse those too"'s whole save wherever it is not. G1 is built the same under every answer.
+
+**DECIDED 2026-12-20 by the owner: (A'').** The owner was asked "Tabs opened before PR 5: save their Scale of Economy unit changes if that tab's copy is up to date?" (the four options as above) and answered "Save if up to date". G4 and G5 build (A''): a build 5 to 7 tab's whole `fct_*soe_units` map is taken only where it differs from the stored map in at most one key; otherwise 409 `Reload`, logged; the same key changed by both, the later save wins (rule 8 by elapsed times where the page sends them, else the arrival order). 11.2 (a)'s option-A text is superseded by this.
+
+### 11.6 Challenge notes (2026-12-20)
+
+An adversarial pass re-read the code at 9189bb3d for every R check, every drift claim and the hunt list, and probed the supplier rename statements on a test database (p5_chal_test, dropped after). What it changed in this section:
+- **C1 (major, fixed in 11.3 item 8):** the alignment had the composite call `recaseStatement` whenever `supplierKey(from) === supplierKey(to)`. A spacing-only rename then raises a unique violation where the supplier has the same contact under both spellings, and the rename fails. Now: `recaseStatement` only for a case-only change, `renameStatement` with its retry otherwise; the list entry still relabels on `supplierKey`.
+- **C2 (major, owner question 11.5 Q1):** 11.2 (a)'s exception contradicts D1(1). It is now option A of an owner question, recommended A''.
+- **C3 (minor, 11.2 (a) G4):** the job rewrite waits for the unit `set` to land, parked sends included.
+- **C4 (minor, R1 and 11.3 item 5):** `listMissAnswer` takes PR 4's 404 options for a PATCH, so an array-valued list key's PATCH answers "nothing to merge into", not `Refused`.
+- **C5 (note, 11.3 item 10):** an Undo is its own action row; the collision to avoid is a second request under one card's id (Retry undo's put-back).
+- **C6 (note, 11.3 item 11):** `noStore` covers the lists records, cost rows, jobs and `LEVEL3_ONLY` GETs only; the endpoint's answers call it.
+- **C7 to C12 (minor, 11.3 items 14 to 19):** Kiewit sales has no access since e19ea764; Kiewit and Mansio CRM keys must be list keys for "This division has no CRM" to be reachable; a stored value of the wrong shape is refused; the remove rule has its own refusal words; `version` on a whole PUT only with a list base; `logRefusal` is private.
+- **C13 (note, 11.3 item 13 and 11.4):** more test pins G5 and G2 must change, and the suites G1 must leave passing.
+- **C14 to C17 (notes, 11.3 items 20 to 23):** tombstone `deleted_at` reset and a tolerant sweep; stale text (`code||sub`, K's `saveSoeUnitOverrides`, line numbers); no no-change rule needed for old list saves; a login raised mid-session errs safe.
+- **R3:** `_jobUnsavedNames` is at 12090, not 12088.
+- **Checked and held:** R1's and R17's and R21's drift as the alignment states it; R2, R4 to R16, R18 to R20; 11.2 (b) and (c); 11.3 items 1 to 4, 6, 7, 9, 12 and 13. Also checked with no drift found: the Reload body and detail (built:api/lib/page-rev.js:217-220), `missAnswer`, `Busy` and `Unavailable` bodies, below-level-3 hidden fields (`keepLists`, `redactLists`), `_jobNotice`, the retry timer, the signed-out mark, `beforeunload`, PR 4's list-key handling (no list key is a PR 4 versioned key), and the server writers of list keys (R11).

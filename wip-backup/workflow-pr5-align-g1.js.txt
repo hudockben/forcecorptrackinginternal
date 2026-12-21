@@ -1,0 +1,172 @@
+export const meta = {
+  name: 'pr5-align-and-build-g1',
+  description: 'Mathis actions PR 5: re-check the spec against PR 4 as built (R1-R21), challenge that check, then build G1 (opt-in list version check server half, no caller), verify it adversarially and fix',
+  phases: [
+    { title: 'Align', detail: 'R1-R21 of spec section 7 against the built PR 4; write spec section 11' },
+    { title: 'Challenge', detail: 'adversarial review of the alignment' },
+    { title: 'Build G1', detail: 'server half, opt-in, no caller; tests that fail on old code' },
+    { title: 'Verify G1', detail: 'adversarial: access, receipts, tombstones, races, rename composite, redaction' },
+    { title: 'Fix G1', detail: 'fix confirmed findings, amend the one commit' },
+  ],
+}
+
+const W = '/tmp/claude-0/s/890422858378/scratchpad/pr5/wt'
+const SPEC = '/tmp/claude-0/s/890422858378/scratchpad/actions5/spec.md'
+const SPEC4 = '/tmp/claude-0/s/890422858378/scratchpad/actions4/spec.md'
+const PR4OUT = '/tmp/claude-0/-home-user-forcecorptrackinginternal/e616c667-652f-553b-91ee-65b7a7e46f0b/tasks/wpjzbjw93.output'
+
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W}, detached at 9189bb3d. Chain: edb138d8 "Mathis can browse and find folders and files" (PUSHED, the PR branch tip) -> cfb55e15 PR 4 G1a "Job saves can carry a version, checked in one statement (opt-in)" -> 9189bb3d PR 4 G1b "Every job save carries its version, and pages re-apply a person's change on a clash". G1a+G1b are verified, fixed and swept (364/367, only the known 3) but NOT yet pushed: they are being re-tested on top of edb138d8 and will be pushed as they are. Read both commit messages (git log -2 --format=%B) and git show --stat for what PR 4 is AS BUILT; the PR 4 workflow's results (deviations, fixes, the owner's "Refuse those too") are in ${PR4OUT} (JSON after the first '{': result.build, result.fix, result.sweep).
+- node_modules is a symlink; never delete or commit it. Work ONLY in ${W}. Never push. Other worktrees (scratchpad/pr4/wt2, where a test run is going on, scratchpad/browse/wt) must not be touched.
+- If postgres is down: service postgresql start.
+- Make a test database: bash /tmp/claude-0/s/890422858378/scratchpad/plans2/integ/mkdb.sh <db> ${W}   (name MUST contain "test" and start with "p5_"; never use the r15h_ipl_ prefix, which another run uses)
+- Run one suite: cd ${W} && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""
+- One suite at a time; another test run shares the machine, so rerun a browser timing failure alone before believing it. NEVER call the Anthropic API (the Mathis suites use a scripted fake model). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends). Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const RULES = `Rules that hold: each push must be safe on its own (the owner merges quickly); a server rule never ships ahead of the page change it depends on; no fix may depend on a reload except the owner-approved one-time "out of date, reload" for tabs opened before the deploy; never add a 409 on daily-row PUTs; schema additive and idempotent only (no ';' inside a statement, no DO $$, no triggers, no CHECK; vercel.json's build runs scripts/run-schema.js against the LIVE database on preview deploys, so a bad statement breaks every deploy); no new npm packages and never upgrade @anthropic-ai/sdk; kiewit-mansio.html is generated (node scripts/build-kiewit-mansio.js; --check must pass); the PO blocks of tracker/paving/kiewit-pinetree stay word-for-word identical; never commit .md/.txt or node_modules; no model names in commits except the trailer. Regression tests must fail on the code before the change (prove it by running the new tests with the old source files put back, then restore). Commits: author and committer Claude <noreply@anthropic.com>; each message plain words (what changes for people first, then the server details), a Tests: line, then exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk`
+
+const OWNER = `Owner decisions that bind PR 5 (do not reopen them): D1 "Use both recommendations" (2026-12-19): (1) a list save from a page opened before the update is refused with "This page is out of date, so the change was not saved. Reload the page, then make the change again", the same as job saves (this replaced the per-entry merge approved 2026-12-17); (2) Mathis's CRM change cards show sales an opportunity's value and weighted value, as the CRM tab does; the rest of "sales sees job identity only" stands. Earlier binding calls: every Mathis action needs a confirm card; a typed record number for deletes; 24 h undo only while unchanged, never for a division move; tombstones ("deleted stays deleted"); Mathis follows the documented tier even where a page is looser; levels 1/2 lose the supplier list everywhere, and outside Turf also supplier contacts and procurement (in Turf they keep both); rates/pay are level 3/admin only; sales sees job identity only (plus D4 above). On 2026-12-20 the owner chose "Refuse those too" for PR 4: old tabs (below MIN_PAGE_REV) get the job saves' one-time 409 Reload for PUT/PATCH of fct_*cost_rows and fct_*soe_units, and for POST /api/procurement action=send and bid_qty_at_send writes; that is in G1b as built.`
+
+const ALIGN_SCHEMA = { type: 'object', properties: {
+  section11_written: { type: 'boolean' },
+  checks: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, holds: { type: 'string', enum: ['holds', 'drifted', 'not_applicable'] }, evidence: { type: 'string' }, spec_change: { type: 'string' } }, required: ['id', 'holds', 'evidence', 'spec_change'] } },
+  other_drift: { type: 'array', items: { type: 'string' } },
+  owner_questions: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, why: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, recommendation: { type: 'string' }, blocks_g1: { type: 'boolean' } }, required: ['question', 'why', 'options', 'recommendation', 'blocks_g1'] } },
+  g1_brief: { type: 'string', description: 'exactly what G1 must contain as aligned: files, exports, endpoint behaviour, schema statements, tests, what must stay unchanged' } },
+  required: ['section11_written', 'checks', 'other_drift', 'owner_questions', 'g1_brief'] }
+const CHALLENGE_SCHEMA = { type: 'object', properties: {
+  disputes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, claim: { type: 'string' }, finding: { type: 'string' }, evidence: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] } }, required: ['id', 'claim', 'finding', 'evidence', 'severity'] } },
+  owner_questions_review: { type: 'string', description: 'are the alignment\'s owner questions really the owner\'s to decide, is any missing, and does any truly block G1' },
+  owner_questions_added: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, why: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, recommendation: { type: 'string' }, blocks_g1: { type: 'boolean' } }, required: ['question', 'why', 'options', 'recommendation', 'blocks_g1'] } },
+  section11_amended: { type: 'boolean' },
+  g1_brief_final: { type: 'string' } },
+  required: ['disputes', 'owner_questions_review', 'owner_questions_added', 'section11_amended', 'g1_brief_final'] }
+const BUILD_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+  schema_statements: { type: 'array', items: { type: 'string' } },
+  new_checks: { type: 'string', description: 'new suites/checks and how many fail on the code before' },
+  suites: { type: 'array', items: { type: 'string' } }, deviations: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'files', 'schema_statements', 'new_checks', 'suites', 'deviations'] }
+const FIND_SCHEMA = { type: 'object', properties: {
+  findings: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+    title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' } }, required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+  checked: { type: 'array', items: { type: 'string' } } }, required: ['findings', 'checked'] }
+const FIX_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+  not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+  suites: { type: 'array', items: { type: 'string' } }, pr_section: { type: 'string' } },
+  required: ['commit', 'commit_message', 'fixed', 'not_fixed', 'suites', 'pr_section'] }
+
+phase('Align')
+const align = await agent(`You are aligning the build spec for Mathis actions PR 5 to PR 4 AS BUILT, before any code is written.
+
+${OWNER}
+
+${ENV}
+
+The spec: ${SPEC} (rev 3, ready to build; its section 10 aligned it to PR 4's FINAL SPEC ${SPEC4}, section 11 of that file overrides). PR 4 has now been BUILT, with deviations from its spec and the owner's later "Refuse those too". The spec's own section 7 lists R1 to R21, the things to re-check "when PR 4 and money part 2 land as built". Money part 2 landed long ago (2de0e917 is in the chain).
+
+Do this:
+1. Read the spec in full (sections 0, 2, 3, 7, 8, 10) and PR 4 as built in ${W} (git log -2 --format=%B; git show --stat HEAD~1 HEAD; api/lib/job-version.js; api/lib/page-rev.js; api/data/[key].js; api/lib/old-page-saves.js; api/lib/row-links.js; the page block in tracker.html; scripts/test-job-save-races.js and the other suites PR 4 added).
+2. Check each of R1 to R21 against the code, with file:line evidence. Also look for drift the list does not name: anything the spec relies on (names, line refs used as anchors, floors, build numbers, the 'Reload' body, missAnswer's answers and their order Deleted/Archived/Conflict/Refused, VERSIONED_KEY_RES, refuseOldPage/refuseOldSchedule, the savedWithJobs gate on cost rows and SOE units that "Refuse those too" added, procurement action=send refused for old pages, the build number FCT_PAGE_REV the pages now send) that PR 4 as built changed. Pay special attention to: (a) fct_*soe_units: PR 5 G4 puts "unit settings" under the list version check with MIN_LIST_REV 8, while PR 4 already refuses old (below 5) tabs' soe_units saves; say how G4 and G5 must change; (b) whether G1's opt-in server half still needs nothing from G1b beyond G1a; (c) whether the build numbers 6/7/8 for G2/G3/G4 still follow from FCT_PAGE_REV as built.
+3. Append to ${SPEC} a new section "## 11. Aligned to PR 4 as built (2026-12-20)" that records each R check (holds / drifted, evidence, the spec change) and every other drift, and states which earlier text it overrides. Do not rewrite earlier sections; section 11 overrides them where it says so. Keep it plain and specific.
+4. List any question that is genuinely the OWNER's to decide (a product choice with visible effect on people, not an engineering choice you can make by the spec's rules) with options and your recommendation, and say whether it blocks G1. Prefer none: the owner already decided D1 to D4 and the PR 4 questions; engineering choices are yours.
+5. Write g1_brief: exactly what G1 must contain as aligned (spec section 3 "G1: The server half, with no caller (opt-in, as PR 4's G1a)", sections 2.2 to 2.6 and 2.12 to the extent G1 holds them, with section 11's changes): files, exports, the POST /api/data/<key> {rid, ops} endpoint behaviour, receipts and tombstones, the supplier rename composite, the version on reads that ask, the version check on a whole PUT that names a version, schema statements, levels, redaction, the tests (and that every existing suite passes unchanged), and what must NOT change for any current caller.
+
+Do not change any code. Return the structured result.`, { label: 'align', phase: 'Align', schema: ALIGN_SCHEMA })
+
+log('Align: ' + align.checks.filter(c => c.holds === 'drifted').length + ' drifted of ' + align.checks.length + '; owner questions ' + align.owner_questions.length)
+
+phase('Challenge')
+const challenge = await agent(`Adversarially check another engineer's alignment of the Mathis actions PR 5 spec to PR 4 as built. Assume it is wrong until the code shows otherwise.
+
+${OWNER}
+
+${ENV}
+
+The spec: ${SPEC}. The alignment appended its section 11 there. Its structured result:
+${JSON.stringify(align)}
+
+Do this:
+1. For each R check and each drift claim, re-read the cited code yourself and try to refute it: a "holds" that does not hold, a wrong line, a missed caller, a drift misdescribed, a spec change that would break PR 4's behaviour or an owner decision.
+2. Hunt for drift the alignment missed, especially: anything PR 4 as built now refuses or answers that PR 5's endpoint or pages must match (Reload body and detail text, refuseOldPage logging, missAnswer, Busy, keepSalesHidden-style carrying of hidden fields, old-page-saves.js no-change 200s, rule 8 re-stamping, _jobNotice, the retry timer, signed-out mark, beforeunload), the soe_units overlap with "Refuse those too", list keys PR 4 may already version, and server writers of list keys (R11) — grep api/ for _lists, crm_, conschedule_templates, scale_manual, soe_units, lucius writes.
+3. Review the owner questions: are they really the owner's (visible product choice) and not engineering choices; is any missing; does any truly block G1 (G1 is opt-in with no caller, so very few things can).
+4. If section 11 is wrong or incomplete, amend it in place in ${SPEC} (say what you changed in a short "Challenge notes" sub-section at its end).
+5. Return g1_brief_final: the G1 brief corrected by your findings, complete and self-contained (the builder sees only this brief and the spec).
+
+Do not change any code.`, { label: 'challenge', phase: 'Challenge', schema: CHALLENGE_SCHEMA })
+
+const questions = [...align.owner_questions, ...challenge.owner_questions_added]
+const blocking = questions.filter(q => q.blocks_g1)
+log('Challenge: ' + challenge.disputes.length + ' disputes; blocking owner questions ' + blocking.length)
+if (blocking.length) {
+  return { stopped_before_build: true, align, challenge, owner_questions: questions }
+}
+
+phase('Build G1')
+const build = await agent(`Build G1 of Mathis actions PR 5: the server half of the version check for lists, opt-in, with no caller (as PR 4's G1a was for jobs).
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec is ${SPEC}; its section 11 (aligned to PR 4 as built, then challenged) overrides earlier sections where it says so. Your brief, final after the challenge:
+${challenge.g1_brief_final}
+
+Requirements:
+- One commit on 9189bb3d in ${W}. G1 must be safe to ship alone: no page and no Mathis kind calls the new endpoint yet; every request without the new opt-in fields is answered exactly as before; every existing suite passes unchanged (run the suites that touch api/data/[key].js, lists, suppliers, CRM, templates, scale entries, soe units, procurement, job versions and old pages: at least test-list*, test-lists-wipe-guard, test-supplier-contacts-sql, test-manage-lists-browser, test-job-version-sql, test-job-save-races, test-old-page-sql, test-money-reads-refused-sql, test-server-tier-gaps-sql, test-app-data-cas, test-app-data-patch-sql, test-crm*, test-conschedule*, test-soe*, test-scale*, test-procurement*, test-sales-job-identity-sql, test-job-redaction-sql, test-mathis-actions-g3-sql, test-mathis-module; find the exact names with ls scripts/).
+- Schema statements additive and idempotent (CREATE TABLE/INDEX IF NOT EXISTS, ALTER TABLE ... ADD COLUMN IF NOT EXISTS), in the schema file run-schema.js applies; run node scripts/run-schema.js-equivalent against a fresh p5_ test database twice to prove idempotence.
+- New tests (spec section 8 names scripts/test-list-entries-sql.js for G1) covering: each op (add, set, rename, remove, restore, seed) per list kind and division; matching by id and by folded name; expectations on set/remove caught; receipts (a re-sent rid answered from its receipt, never applied twice, including two copies at once); tombstones written in the same statement; the rename composite reported part by part and finishable by re-sending; relabel vs merge on case/spacing; rule 8 by elapsed times and deletes weighed the same; levels per list kind (spec 2.12) and that no answer below level 3 carries a rate or supplier details (endpoint redaction equals redactLists); a division's lists as a closed table; versions/ages only with versions=1; a whole PUT naming a version is checked, one not naming it is answered as before; record_tombstones readers ignore the new kinds. Prove the new checks fail on the code before.
+- Return the commit sha and full message.`, { label: 'build-g1', phase: 'Build G1', schema: BUILD_SCHEMA })
+
+log('Build G1: ' + build.commit)
+
+phase('Verify G1')
+const verdict = await agent(`Adversarially verify G1 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on 9189bb3d). Try to break it; reproduce every finding on a real p5_ test database (or a real browser where a page is involved) before reporting it.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). The brief the builder had:
+${challenge.g1_brief_final}
+Build notes: ${JSON.stringify({ files: build.files, schema: build.schema_statements, new_checks: build.new_checks, deviations: build.deviations })}
+
+Look hardest at:
+1. Safe alone: does ANY current caller (every page build 2 to 5 and the current one, Mathis invoke, scripts, the cron jobs, data-backup restore, equipment-rename's listWriteStatements) see a different answer or write than at 9189bb3d? Diff every changed handler path.
+2. Access: levels per list kind and division (spec 2.12, owner rules above), sales, levels 1/2 and supplier details/rates, other companies, other divisions' lists, platform admin, an account whose access changed since its token (requireAuth reads current access).
+3. Receipts and races: the same rid twice at once, a rid re-used with different ops, receipts past their life, two different writers at once on one list, CAS under concurrency (run real concurrent requests), tombstones and restore.
+4. The rename composite: partial failure, re-send to finish, relabel vs merge, POs and Procurement rows and contacts all moved, nothing double-moved.
+5. Schema: idempotent, additive, no ';' in a statement, applies on a fresh DB and on one that already has it.
+6. Redaction: no rate or supplier detail reaches below level 3 by any answer (including receipts replayed to a different login).
+7. The new tests really fail on the old code and really test what they claim.
+Return findings with severity and a repro each.`, { label: 'verify-g1', phase: 'Verify G1', schema: FIND_SCHEMA })
+
+log('Verify G1: ' + verdict.findings.length + ' findings')
+
+phase('Fix G1')
+const fix = await agent(`Fix the confirmed findings on G1 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on 9189bb3d), then amend that one commit.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Findings:
+${JSON.stringify(verdict.findings)}
+
+For each finding: reproduce it first; fix it if real (with a regression check that fails before the fix); otherwise say why not. Do not reopen owner decisions. Fold the fixes into the one G1 commit (git commit --amend, keeping author/committer Claude and the exact trailers; update the message and its Tests: line). Then re-run every suite the build ran plus the new ones, each on a fresh p5_ database, and confirm git diff --check 9189bb3d HEAD is clean, node scripts/build-kiewit-mansio.js --check passes, no .md/.txt or node_modules is committed, and git status is clean.
+Also write pr_section: a short section for the owner in plain words, in the PR's style ("**<title>** (its own commit)." then what changes for people — here: nothing visible yet, the server is ready for the list pages and Mathis's list cards that come next — and what stays the same), no code names beyond what a reader needs.`, { label: 'fix-g1', phase: 'Fix G1', schema: FIX_SCHEMA })
+
+log('Fix G1: ' + fix.commit)
+return { align, challenge, owner_questions: questions, build, findings: verdict.findings, fix }

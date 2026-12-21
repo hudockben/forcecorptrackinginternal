@@ -1350,17 +1350,52 @@ async function folderListing(c, authz, which) {
     if (!folderId) throw new LibraryError(400, 'folder must be a folder id, or top for the top of the library.');
     if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
   }
-  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
-    WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
-    ORDER BY d.created_at DESC, d.id DESC
-    LIMIT ${LIST_LIMIT + 1}`)) || [];
+  const got = await docRowsIn(sql, s, folderId, LIST_LIMIT);
   const out = {
     folder: folderId,
-    documents: confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))).map(r => metaFor(r, s)),
+    documents: got.rows.map(r => metaFor(r, s)),
   };
-  if (rows.length > LIST_LIMIT) out.truncated = true;
+  if (got.truncated) out.truncated = true;
   return out;
 }
+
+/**
+ * The documents directly in one folder (null: in no folder, the top), that
+ * this scope may read, newest first: at most `max` rows that passed the read
+ * rule (readableFilter, recheck, confirmNow), and whether more were left out
+ * (one more row is asked for). `seek` ([created_at as SEEK_CREATED writes
+ * it, id] of the last row of a part already listed) starts just after that
+ * row in this order:
+ * Mathis listing the next part of a long folder. A file added or removed
+ * meanwhile then moves nothing: nothing is listed twice and nothing live is
+ * passed over, as skipping a count of rows would. `last` is the key of the
+ * last row of this part, where it was cut. The listing's own statement: the
+ * drawer's folder listing (folderListing) and Mathis's (browseLibrary) both
+ * read here.
+ */
+async function docRowsIn(sql, s, folderId, max, seek = null) {
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, ${SEEK_CREATED} AS seek_at FROM mathis_library_docs d
+    WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
+      ${seek ? F`AND (d.created_at, d.id) < (${seek[0]}::timestamptz, ${seek[1]}::bigint)` : F``}
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT ${max + 1}`)) || [];
+  const page = rows.slice(0, max);
+  const end = page[page.length - 1];
+  return {
+    rows: confirmNow(s, recheck(s, page)),
+    truncated: rows.length > max,
+    last: rows.length > max && end ? [String(end.seek_at), Number(end.id)] : null,
+  };
+}
+
+/**
+ * A document's created_at as the text a seek key holds: UTC to the
+ * microsecond, so the next part starts exactly after the row it names (a
+ * JavaScript Date keeps only milliseconds). Read back as `<text>::timestamptz`.
+ */
+const SEEK_CREATED = F`to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+/** A seek key's time, as SEEK_CREATED (and the Documents tabs' own, api/lib/mathis-browse.js) write it. */
+const SEEK_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$/;
 
 /** One document's metadata, or null when it does not exist or is not readable. */
 async function getDocument(c, authz, id) {
@@ -3214,16 +3249,39 @@ const PLAN_SEARCH_PER_SHEET = 2;
  * keeps whole — a bounded match on the query's longest words.
  *
  * → { notice, query, matchedBy: 'text'|'words'|null, results: [...] }
+ *
+ * With { names: true } (a widget that lists them, see api/lib/mathis-tools.js)
+ * and NO passage matched, the answer also has `names`: up to NAMES_IN_SEARCH
+ * documents found by their title or file name alone (namesFor) — a scan or a
+ * picture with no text is found that way — and `namesTruncated` when more
+ * are named like it than that. Where any passage matched there is no `names`
+ * at all (the owner's call, 2026-12-20: "Only if nothing found"), and the
+ * name match is not even read: the answer is then exactly what it is without
+ * { names: true }. A file asked for by its name is find_files' to find
+ * (api/lib/mathis-browse.js), which finds anything by name. The passages are
+ * found, ranked and capped exactly as without it.
  */
-async function searchLibrary(c, authz, query, { limit } = {}) {
+async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   const q = cleanQuery(query);
   const out = { notice: NOTICE, query: q, matchedBy: null, results: [] };
   const s0 = libraryScope(authz);
   if (!s0) return { ...out, available: false };
-  if (!q) return out;
+  if (!q) return names ? { ...out, names: [] } : out;
   const n = Math.min(SEARCH_MAX, Math.max(1, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : SEARCH_DEFAULT));
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
+  const passages = await searchPassages(sql, s, q, n);
+  if (!names || passages.results.length) return { ...out, ...passages };
+  const named = await namesFor(sql, s, q, []);
+  const res = { ...out, ...passages, names: named.documents };
+  // More are named like it than NAMES_IN_SEARCH: said, never left out silently.
+  if (named.truncated) res.namesTruncated = true;
+  return res;
+}
+
+/** searchLibrary's passages: { matchedBy, results }, by the rules above. */
+async function searchPassages(sql, s, q, n) {
+  const out = { matchedBy: null, results: [] };
   // The JavaScript rule again over every passage the filter let through, as
   // the list does — and over its folder chain as the same statement read it
   // (confirmNow): what reaches Mathis has passed all three.
@@ -3319,6 +3377,74 @@ function findWords(q) {
 }
 
 /**
+ * Readable folders whose name holds every pattern of `pats` (ILIKE, already
+ * escaped), in `order` (an ORDER BY fragment over the folders, f): at most
+ * max + 1 read, each read with its chain in the same statement and kept
+ * only where the rule holds now (folderRowNow). The drawer's search box and
+ * Mathis's find_files both read here. [] without a pattern or a folder this
+ * login may read.
+ */
+async function folderRowsNamed(sql, s, pats, order, max) {
+  const fids = [...s.folders.readable];
+  if (!pats.length || !fids.length) return [];
+  const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+    FROM mathis_library_folders f
+    WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
+      AND f.name ILIKE ALL(${pats}::text[])
+    ORDER BY ${order}
+    LIMIT ${max + 1}`)) || [];
+  return rows.filter(r => folderRowNow(s, r));
+}
+
+/**
+ * Readable documents whose title or file name (each pattern in one or the
+ * other) holds every pattern of `pats`, in `order` (an ORDER BY fragment
+ * over the documents, d): at most max + 1 read, through readableFilter,
+ * recheck and confirmNow. Any status the listing shows. The drawer's search
+ * box, Mathis's find_files and search_library's names all read here; `match`
+ * (a fragment over d) stands in for `pats` where the name match is more
+ * than every word (search_library's names, nameQuery).
+ */
+async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
+  if (!match && !pats.length) return [];
+  const skip = Array.isArray(notIds) ? notIds.map(Number).filter(Number.isSafeInteger) : [];
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)}
+      AND ${match || F`(d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])`}
+      ${skip.length ? F`AND NOT (d.id = ANY(${skip}::bigint[]))` : F``}
+    ORDER BY ${order}
+    LIMIT ${max + 1}`)) || [];
+  return confirmNow(s, recheck(s, rows));
+}
+
+/** The readable folder a document row sits in, or null (the top, or a folder this login may not read: never named). */
+const placeOfDoc = (s, r) => (r.folder_id != null && folderReadable(s, r.folder_id) ? Number(r.folder_id) : null);
+
+/**
+ * Paths for a set of readable folders (`places`, ids): every folder on every
+ * chain named in ONE statement, and only folders this login may read
+ * (pathFrom). Each is read with its chain in that statement and named only
+ * where it passes the rule now (folderRowNow), as the listing's folders are:
+ * a folder narrowed, moved or re-filed since the tree was read is not named,
+ * even with a new name given meanwhile; its path is then null ("in a
+ * folder"). → pathOf(id): the names from the top down to that folder ([]
+ * for null, the top).
+ */
+async function placePaths(sql, s, places) {
+  const chainIds = new Set();
+  places.forEach(id => chainOf(s, id).forEach(f => chainIds.add(f.id)));
+  const nameIds = [...chainIds].filter(id => folderReadable(s, id));
+  const names = new Map();
+  if (nameIds.length) {
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${nameIds}::bigint[])`)) || [];
+    rows.filter(r => folderRowNow(s, r)).forEach(r => names.set(Number(r.id), r.name));
+  }
+  return id => (id == null ? [] : pathFrom(s, id, names));
+}
+
+/**
  * Everything this login may read that a query finds, in every folder — not
  * only the folder open in the drawer, and not only the newest LIST_LIMIT
  * documents the listing holds (GET ?q=):
@@ -3362,28 +3488,12 @@ async function findInLibrary(c, authz, query) {
   };
 
   // Folders, by name: only among the ids the tree says this login may read.
-  let folderRows = [];
-  const fids = [...s.folders.readable];
-  if (pats.length && fids.length) {
-    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
-      FROM mathis_library_folders f
-      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
-        AND f.name ILIKE ALL(${pats}::text[])
-      ORDER BY (f.name ILIKE ${prefix}) DESC, lower(f.name), f.id
-      LIMIT ${FIND_FOLDERS + 1}`)) || [];
-    folderRows = keep(rows.filter(r => folderRowNow(s, r)), FIND_FOLDERS, 'folders');
-  }
+  const folderRows = keep(await folderRowsNamed(sql, s, pats, F`(f.name ILIKE ${prefix}) DESC, lower(f.name), f.id`, FIND_FOLDERS),
+    FIND_FOLDERS, 'folders');
 
   // Documents, by title or file name (each word in one or the other).
-  let docRows = [];
-  if (pats.length) {
-    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
-      WHERE ${readableFilter(s)}
-        AND (d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])
-      ORDER BY (d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC
-      LIMIT ${FIND_DOCS + 1}`)) || [];
-    docRows = keep(confirmNow(s, recheck(s, rows)), FIND_DOCS, 'documents');
-  }
+  const docRows = keep(await docRowsNamed(sql, s, pats, F`(d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC`, FIND_DOCS),
+    FIND_DOCS, 'documents');
   const named = docRows.map(r => Number(r.id));
 
   // Documents, by their text: the best passage of each, ranked. A document
@@ -3469,21 +3579,11 @@ async function findInLibrary(c, authz, query) {
   // (folderRowNow), as the listing's folders are: a folder narrowed, moved
   // or re-filed since the tree was read is not named, even with a new name
   // given meanwhile; the path is then null ("in a folder").
-  const folderOf = r => (r.folder_id != null && folderReadable(s, r.folder_id) ? Number(r.folder_id) : null);
+  const folderOf = r => placeOfDoc(s, r);
   const places = new Set();
   folderRows.forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
   docRows.concat(insideRows).forEach(r => { const f = folderOf(r); if (f != null) places.add(f); });
-  const chainIds = new Set();
-  places.forEach(id => chainOf(s, id).forEach(f => chainIds.add(f.id)));
-  const nameIds = [...chainIds].filter(id => folderReadable(s, id));
-  const names = new Map();
-  if (nameIds.length) {
-    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
-      FROM mathis_library_folders f
-      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${nameIds}::bigint[])`)) || [];
-    rows.filter(r => folderRowNow(s, r)).forEach(r => names.set(Number(r.id), r.name));
-  }
-  const pathOf = id => (id == null ? [] : pathFrom(s, id, names));
+  const pathOf = await placePaths(sql, s, places);
 
   out.folders = folderRows.map(r => ({ ...folderMetaFor(r, s), path: pathOf(r.parent_id == null ? null : Number(r.parent_id)) }));
   out.documents = docRows.map(r => ({ ...metaFor(r, s), path: pathOf(folderOf(r)) }));
@@ -3493,6 +3593,321 @@ async function findInLibrary(c, authz, query) {
     match: { snippet: snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
   }));
   return out;
+}
+
+// ── Mathis browses and finds by name (browse_files, find_files) ──────────
+//
+// The owner's words (2026-12-20): "get mathis to browse the folder & file
+// tree, doesnt make sense it can read text but not find the folder or
+// file". Mathis's only library tools searched passages of TEXT, so it could
+// not list a folder, walk the tree, or find a file or folder by its name —
+// and a scan or a picture with no text could not be found at all. These
+// read the tree the way the drawer does, by the same read rule, through the
+// same statements (docRowsIn, folderRowsNamed, docRowsNamed, placePaths):
+// a folder or document this login may not read is never listed, never
+// matched, never named on a path and never counted, and a folder id it may
+// not read answers exactly like one that does not exist (NO_FOLDER).
+
+const BROWSE_DEFAULT = 50;      // rows a group, one place
+const BROWSE_MAX     = 100;
+const NAME_DEFAULT   = 20;      // rows a group, a find by name
+const NAME_MAX       = 50;
+const NAME_MIN_CHARS = 2;
+const NAME_MAX_CHARS = 120;
+const NAMES_IN_SEARCH = 5;      // search_library's documents found by name alone (only when no passage matched)
+
+const clampRows = (v, dflt, max) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 1 ? Math.min(max, n) : dflt;
+};
+/**
+ * Where the next part of a place starts, as browseLibrary takes it: for each
+ * group, undefined (from its start), 0 (that group was listed to its end) or
+ * the seek key of the last row already listed — a folder's [lower(name), id],
+ * a document's [created_at as SEEK_CREATED writes it, id]. → the same, each
+ * group checked, or null for anything else.
+ */
+function seekOf(after) {
+  if (after == null) return {};
+  if (typeof after !== 'object' || Array.isArray(after)) return null;
+  const out = {};
+  for (const [k, ok] of [['f', v => typeof v[0] === 'string' && v[0].length <= 4000],
+    ['d', v => typeof v[0] === 'string' && SEEK_TIME.test(v[0])]]) {
+    const v = after[k];
+    if (v === undefined) continue;
+    if (v === 0) { out[k] = 0; continue; }
+    if (!Array.isArray(v) || v.length !== 2 || !ok(v) || !Number.isSafeInteger(v[1]) || v[1] <= 0) return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * One word's stem for a name match: lower case, a plural or a verb ending
+ * taken off where at least three letters stay, so that the stem is a part of
+ * every form of the word ("contracts" → contract, "supplies" → suppl,
+ * "permitting" → permit, "orders" → order, "company" → compan). Matched as a
+ * part of a name (ILIKE %stem%), a stem also finds a word still being typed
+ * ("contr"). Digits are kept whole.
+ */
+function stemOf(word) {
+  let w = String(word || '').toLowerCase();
+  if (!/\p{L}/u.test(w)) return w;
+  const strip = n => {
+    if (w.length - n < 3) return false;
+    w = w.slice(0, w.length - n);
+    return true;
+  };
+  // A doubled last letter left by -ing or -ed: permitting → permitt → permit.
+  const undouble = () => { if (/([b-df-hj-np-tv-z])\1$/.test(w) && !/(?:ll|ss|zz|ff)$/.test(w)) w = w.slice(0, -1); };
+  // Plurals: supplies → suppl, boxes → box, contracts → contract.
+  if (w.endsWith('ies')) strip(3);
+  else if (/(?:ss|[xz]|ch|sh)es$/.test(w)) strip(2);
+  else if (w.endsWith('s') && !/(?:ss|us|is)$/.test(w)) strip(1);
+  // Verb endings: hauling → haul, scanned → scan.
+  if (w.endsWith('ing')) { if (strip(3)) undouble(); }
+  else if (w.endsWith('ed') && !w.endsWith('eed')) { if (strip(2)) undouble(); }
+  // A last y or e, so the stem is a part of every form: company and
+  // companies → compan, quote and quoting → quot.
+  if (w.length >= 5 && /[^aeiou]y$/.test(w)) w = w.slice(0, -1);
+  else if (w.length >= 4 && /[^aeiou]e$/.test(w)) w = w.slice(0, -1);
+  return w;
+}
+
+// Small words a name is not found by, beside STOP_WORDS ("the bill of lading" is "bill lading").
+const NAME_SKIP = new Set('a an as at be by in is it of on or to'.split(' '));
+
+/**
+ * A name query's stems: split on anything not a letter or a digit, lower
+ * case, the common words left out (STOP_WORDS, NAME_SKIP), a single letter
+ * left out unless it is all there is, each stem once, at most FIND_WORDS.
+ */
+function nameStems(q) {
+  const text = String(q == null ? '' : q).normalize('NFC').slice(0, QUERY_MAX);
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const keep = words.filter(w => !STOP_WORDS.has(w) && !NAME_SKIP.has(w));
+  const pool = keep.filter(w => w.length > 1 || /\p{N}/u.test(w));
+  const use = pool.length ? pool : keep;
+  const out = [];
+  for (const w of use) {
+    const st = stemOf(w);
+    if (!st || out.includes(st)) continue;
+    out.push(st);
+    if (out.length >= FIND_WORDS) break;
+  }
+  return out;
+}
+
+const NAME_GROUPS = 4;           // "or"s a search's name match follows
+const reEscape = w => String(w).replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
+
+/**
+ * search_library's query as a name match, by the search's own syntax
+ * (websearch: "exact phrase", -word, or), so the documents it lists by name
+ * are the ones the words asked for: → [{ pos, neg, stems }], one group for
+ * each side of an "or". `pos` are the patterns (PostgreSQL regular
+ * expressions, matched with any case) a title or file name must all hold,
+ * `neg` those it must hold none of, `stems` the group's words (nameStems).
+ * A word is matched by its stem anywhere in the name, as find_files matches
+ * it; a phrase as its words in that order with only spaces or punctuation
+ * between them, each with any ending; a -word or a -"phrase" the same way,
+ * to leave out. A group with nothing it must hold is dropped: an exclusion
+ * alone lists nothing. Every pattern is made here from letters and digits.
+ */
+function nameQuery(q) {
+  const text = String(q == null ? '' : q).normalize('NFC').slice(0, QUERY_MAX);
+  const wordsOf = t => String(t).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const phrase = ws => '\\m' + ws.map((w, i) => reEscape(stemOf(w)) + (i < ws.length - 1 ? '[[:alnum:]]*' : '')).join('[^[:alnum:]]+');
+  const one = ws => (ws.length === 1 ? reEscape(stemOf(ws[0])) : phrase(ws));
+  const groups = [];
+  let cur = { words: [], phrases: [], neg: [] };
+  const close = () => { groups.push(cur); cur = { words: [], phrases: [], neg: [] }; };
+  const re = /(-?)"([^"]*)"?|([^\s"]+)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m[2] !== undefined) {
+      const ws = wordsOf(m[2]);
+      if (!ws.length) continue;
+      if (m[1]) cur.neg.push(one(ws));
+      else if (ws.length === 1) cur.words.push(ws[0]);
+      else cur.phrases.push(phrase(ws));
+      continue;
+    }
+    const t = m[3];
+    if (/^or$/i.test(t)) { close(); continue; }
+    if (t.length > 1 && t[0] === '-') {
+      const ws = wordsOf(t.slice(1));
+      if (ws.length) cur.neg.push(one(ws));
+      continue;
+    }
+    cur.words.push(t);
+  }
+  close();
+  const out = [];
+  for (const g of groups) {
+    const stems = nameStems(g.words.join(' '));
+    const pos = [...new Set(stems.map(reEscape).concat(g.phrases))].slice(0, FIND_WORDS);
+    if (!pos.length) continue;
+    out.push({ pos, neg: [...new Set(g.neg)].slice(0, FIND_WORDS), stems });
+    if (out.length >= NAME_GROUPS) break;
+  }
+  return out;
+}
+
+/** The order a find by name puts things in: the whole name typed, then a name starting with it, then a word of it starting with the first stem, then by name. */
+function nameRank(col, q, stems) {
+  const whole = String(q == null ? '' : q).normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 200);
+  const prefix = likeEscape(whole) + '%';
+  const word = '\\m' + (stems[0] || '').replace(/[^\p{L}\p{N}]/gu, '');
+  const c = col === 'f' ? F`f.name` : F`d.title`;
+  const exact = col === 'f'
+    ? F`(lower(btrim(f.name)) = ${whole})`
+    : F`(lower(btrim(d.title)) = ${whole} OR lower(d.filename) = ${whole} OR lower(regexp_replace(d.filename, '[.][^.]*$', '')) = ${whole})`;
+  return F`${exact} DESC, (${c} ILIKE ${prefix}) DESC, (${c} ~* ${word}) DESC`;
+}
+
+/** A document as Mathis lists it: the listing's metadata (metaFor) and its place. */
+function namedDoc(r, s, pathOf) {
+  const m = metaFor(r, s);
+  return {
+    id: m.id, title: m.title, filename: m.filename, kind: m.kind, contentType: m.contentType,
+    sizeBytes: m.sizeBytes, pages: m.pages, status: m.status, ocr: m.ocr, downloadable: m.downloadable,
+    ownerName: m.ownerName, mine: m.mine, createdAt: m.createdAt,
+    path: pathOf(placeOfDoc(s, r)),
+  };
+}
+
+/** A folder as Mathis lists it: its id, name and place (the folders above it, from the top). */
+function namedFolder(r, s, pathOf) {
+  return {
+    id: Number(r.id), name: r.name,
+    parentId: r.parent_id == null ? null : Number(r.parent_id),
+    path: pathOf(r.parent_id == null ? null : Number(r.parent_id)),
+  };
+}
+
+/**
+ * One place in the library as this login may read it (browse_files): the
+ * top (`folder` null, '' or 'top'), or a folder by id. → { folder: null |
+ * { id, name, path }, folders, documents, truncated: { folders, documents },
+ * last: { folders, documents } }: the folders directly in it, by name, and
+ * the documents directly in it, newest first, each group at most `limit`
+ * (BROWSE_DEFAULT, at most BROWSE_MAX). `after` (seekOf) lists the next part
+ * of a place too long for one listing: each group from just after the last
+ * row already listed, so a folder or a document added or removed meanwhile
+ * moves nothing; `last` is each group's key to carry on from, where it was
+ * cut (null where it was not). A folder it may not read, an id that is no
+ * folder, or one of another company throws LibraryError 404 NO_FOLDER — the
+ * same error.
+ */
+async function browseLibrary(c, authz, { folder = null, limit, after } = {}) {
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, requireScope(authz));
+  const max = clampRows(limit, BROWSE_DEFAULT, BROWSE_MAX);
+  const seek = seekOf(after);
+  if (!seek) throw new LibraryError(400, 'after must be where a listing of this place was cut.');
+  const raw = folder == null ? '' : String(folder).trim();
+  let folderId = null;
+  let here = null;
+  if (raw !== '' && raw.toLowerCase() !== 'top') {
+    folderId = (typeof folder === 'string' || typeof folder === 'number') ? toId(raw) : null;
+    if (!folderId || !folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ${folderId}`)) || [];
+    here = rows.find(r => folderRowNow(s, r)) || null;
+    if (!here) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+  }
+  const fids = [...s.folders.readable];
+  const fk = Array.isArray(seek.f) ? seek.f : null;
+  // A group already listed to its end (0) is not read again.
+  const rawFolders = fids.length && seek.f !== 0 ? ((await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain,
+      lower(f.name) AS seek_name
+    FROM mathis_library_folders f
+    WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
+      AND ${folderId == null ? F`f.parent_id IS NULL` : F`f.parent_id = ${folderId}`}
+      ${fk ? F`AND (lower(f.name), f.id) > (${fk[0]}::text, ${fk[1]}::bigint)` : F``}
+    ORDER BY lower(f.name), f.id
+    LIMIT ${max + 1}`)) || []) : [];
+  const folderPage = rawFolders.slice(0, max);
+  const folderEnd = folderPage[folderPage.length - 1];
+  const docs = seek.d === 0 ? { rows: [], truncated: false, last: null }
+    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null);
+  const places = new Set(folderId == null ? [] : [folderId]);
+  const pathOf = await placePaths(sql, s, places);
+  return {
+    folder: here ? { id: Number(here.id), name: here.name, path: pathOf(folderId) } : null,
+    folders: folderPage.filter(r => folderRowNow(s, r)).map(r => namedFolder(r, s, pathOf)),
+    documents: docs.rows.map(r => namedDoc(r, s, pathOf)),
+    truncated: { folders: rawFolders.length > max, documents: docs.truncated },
+    last: {
+      folders: rawFolders.length > max && folderEnd ? [String(folderEnd.seek_name), Number(folderEnd.id)] : null,
+      documents: docs.last,
+    },
+  };
+}
+
+/**
+ * Folders and documents this login may read whose name holds every stem of
+ * `query` (nameStems), anywhere in the library (find_files): a folder by its
+ * name, a document by its title or file name, any status — so a scan or a
+ * picture with no text is found by its name. `what`: 'files', 'folders' or
+ * 'both'. → { query, stems, folders, documents, truncated }, each group at
+ * most `limit` (NAME_DEFAULT, at most NAME_MAX), the whole name typed first.
+ */
+async function findLibraryByName(c, authz, query, { what = 'both', limit } = {}) {
+  const s0 = requireScope(authz);
+  const q = cleanQuery(typeof query === 'string' ? query : '').slice(0, NAME_MAX_CHARS);
+  const stems = nameStems(q);
+  const out = { query: q, stems, folders: [], documents: [], truncated: { folders: false, documents: false } };
+  if ([...q].length < NAME_MIN_CHARS || !stems.length) return out;
+  const max = clampRows(limit, NAME_DEFAULT, NAME_MAX);
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const pats = stems.map(w => '%' + likeEscape(w) + '%');
+  const folderRows = what === 'files' ? []
+    : await folderRowsNamed(sql, s, pats, F`${nameRank('f', q, stems)}, lower(f.name), f.id`, max);
+  const docRows = what === 'folders' ? []
+    : await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, max);
+  const places = new Set();
+  folderRows.slice(0, max).forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
+  docRows.slice(0, max).forEach(r => { const f = placeOfDoc(s, r); if (f != null) places.add(f); });
+  const pathOf = await placePaths(sql, s, places);
+  out.folders = folderRows.slice(0, max).map(r => namedFolder(r, s, pathOf));
+  out.documents = docRows.slice(0, max).map(r => namedDoc(r, s, pathOf));
+  out.truncated = { folders: folderRows.length > max, documents: docRows.length > max };
+  return out;
+}
+
+/**
+ * search_library's documents found by their title or file name alone
+ * (NAMES_IN_SEARCH at most), for a widget that lists them, read only when
+ * no passage matched (searchLibrary): what the text search cannot find — a
+ * scan or a picture with no text, a file whose name says what it is and
+ * whose text does not — any status, not among `skipIds`, the whole name
+ * typed first, then newest. The name follows the query's own syntax (nameQuery): an "exact
+ * phrase" is matched as one, a -word leaves out the names that hold it, and
+ * "or" is either side. → { documents, truncated }: truncated when more are
+ * named like it than are listed. The passages themselves are never touched
+ * by this.
+ */
+async function namesFor(sql, s, q, skipIds) {
+  const groups = nameQuery(q);
+  if (!groups.length) return { documents: [], truncated: false };
+  const hay = F`(d.title || ' ' || d.filename)`;
+  let match = null;
+  for (const g of groups) {
+    const one = F`(${hay} ~* ALL(${g.pos}::text[])${g.neg.length ? F` AND NOT (${hay} ~* ANY(${g.neg}::text[]))` : F``})`;
+    match = match ? F`${match} OR ${one}` : one;
+  }
+  const got = await docRowsNamed(sql, s, [], F`${nameRank('d', q, groups[0].stems)}, d.created_at DESC, d.id DESC`, NAMES_IN_SEARCH,
+    { notIds: skipIds, match: F`(${match})` });
+  const rows = got.slice(0, NAMES_IN_SEARCH);
+  if (!rows.length) return { documents: [], truncated: false };
+  const places = new Set();
+  rows.forEach(r => { const f = placeOfDoc(s, r); if (f != null) places.add(f); });
+  const pathOf = await placePaths(sql, s, places);
+  return { documents: rows.map(r => namedDoc(r, s, pathOf)), truncated: got.length > NAMES_IN_SEARCH };
 }
 
 /**
@@ -3574,6 +3989,9 @@ module.exports = {
   documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
   // the drawer's search box
   findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
+  // Mathis browses the tree and finds by name (browse_files, find_files; api/lib/mathis-browse.js)
+  browseLibrary, findLibraryByName, nameStems, likeEscape, NO_FOLDER,
+  BROWSE_DEFAULT, BROWSE_MAX, NAME_DEFAULT, NAME_MAX, NAME_MIN_CHARS, NAME_MAX_CHARS, NAMES_IN_SEARCH,
   // Mathis files what it is given (PR 1F)
   fileSource, findSources, folderSources, headText, HEAD_CHARS,
   // the widget's Text view (a preview of a file's stored text)
@@ -3598,6 +4016,6 @@ module.exports = {
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
-    findWords,
+    findWords, stemOf, nameStems, nameQuery,
   },
 };
