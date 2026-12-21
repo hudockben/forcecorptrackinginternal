@@ -1,0 +1,133 @@
+export const meta = {
+  name: 'pr5-g2-page-list-block',
+  description: 'Mathis actions PR 5 G2: the page list block and the lists record (build 6) on Turf, Paving and Kiewit (Mansio regenerated), verified in real browsers, fixed, then a full sweep and the PR section',
+  phases: [
+    { title: 'Build G2', detail: 'list block, lists record on every page, build 6, tests that fail on old code' },
+    { title: 'Verify G2', detail: 'adversarial, real browsers, two tabs, old tabs, levels' },
+    { title: 'Fix G2', detail: 'fix confirmed findings, amend the one commit' },
+    { title: 'Sweep', detail: 'every suite one at a time; PR section and Tests line' },
+  ],
+}
+
+const W = '/tmp/claude-0/s/890422858378/scratchpad/pr5/wt'
+const SPEC = '/tmp/claude-0/s/890422858378/scratchpad/actions5/spec.md'
+const SPEC4 = '/tmp/claude-0/s/890422858378/scratchpad/actions4/spec.md'
+const G1OUT = '/tmp/claude-0/-home-user-forcecorptrackinginternal/e616c667-652f-553b-91ee-65b7a7e46f0b/tasks/wqtye3o2a.output'
+const SHOTS = '/tmp/claude-0/s/890422858378/scratchpad/pr5/shots-g2'
+
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W}, detached at 9bd4ce11, which is the PUSHED tip of the PR branch: ... -> edb138d8 Mathis browsing -> cfb55e15 PR 4 G1a -> 9189bb3d PR 4 G1b (job saves carry a version; build 5) -> 9bd4ce11 PR 5 G1 "Lists can be changed one entry at a time (server half, not used yet)" (POST /api/data/<key> {rid, ops}, receipts, tombstones, supplier rename composite, versions/ages on reads that ask; swept 368/370). G1's workflow results (alignment, challenge, build, findings F1-F8 and fixes) are in ${G1OUT} (JSON after the first '{': result.align, result.challenge, result.build, result.fix).
+- node_modules is a symlink; never delete or commit it. Work ONLY in ${W}. Never push. Never touch other worktrees.
+- If postgres is down: service postgresql start.
+- Make a test database: bash /tmp/claude-0/s/890422858378/scratchpad/plans2/integ/mkdb.sh <db> ${W}   (name MUST contain "test" and start with "p5g2_")
+- Run one suite: cd ${W} && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""
+- Full sweep runner (one suite at a time, fresh DB each, resets the worktree if a suite dirties it): bash /tmp/claude-0/s/890422858378/scratchpad/r15/integ7/run.sh ${W} <list-file> <summary-file> <logdir> <tag>   (list = basenames of scripts/test-*.js; DBs are r15h_<tag>_<n>_test; it takes 70-100 minutes)
+- One suite at a time; rerun a browser timing failure alone before believing it. NEVER call the Anthropic API (the Mathis suites use a scripted fake model). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends only). Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const RULES = `Rules that hold: each push must be safe on its own (the owner merges quickly); a server rule never ships ahead of the page change it depends on; no fix may depend on a reload except the owner-approved one-time "out of date, reload" for tabs opened before the deploy — and G2 must NOT cause it: G2 raises the pages' FCT_PAGE_REV to '6' but must not raise MIN_PAGE_REV, MIN_PAGE_REV_PRICING or MIN_READ_REV or the build the server announces to pages, so build 5 tabs (open right now after PR 4) see no out-of-date line and keep saving whole lists exactly as today until G5; never add a 409 on daily-row PUTs; schema additive and idempotent only (no ';' inside a statement, no DO $$, no triggers, no CHECK); no new npm packages and never upgrade @anthropic-ai/sdk; kiewit-mansio.html is generated from kiewit-pinetree.html (node scripts/build-kiewit-mansio.js; --check must pass; never edit it by hand); the PO blocks of tracker/paving/kiewit-pinetree (from '/* ── Daily Tracking → Purchase Orders' to 'function _subCodeOpts(po) {') stay word-for-word identical to 9bd4ce11; never commit .md/.txt or node_modules; no model names in commits except the trailer. Interface colours: the app's green (#22c55e family; #15803d/#16a34a on white) and slate, never purple. Regression tests must fail on the code before the change (prove it by running the new tests with the old source files put back, then restore). Commits: author and committer Claude <noreply@anthropic.com>; each message plain words (what changes for people first, then the details), a Tests: line, then exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk`
+
+const OWNER = `Owner decisions that bind PR 5 (do not reopen them): D1 "Use both recommendations" (2026-12-19): (1) a list save from a page opened before the update is refused with "This page is out of date, so the change was not saved. Reload the page, then make the change again", the same as job saves — that refusal arrives only at G5, not in G2; (2) Mathis's CRM change cards show sales an opportunity's value and weighted value (G7). 11.5 Q1 decided 2026-12-20 "Save if up to date" = option (A'') for Scale of Economy units (G4/G5). PR 4's owner calls ("Protect all job edits": both changes land, the later change wins on the same box, the person whose value was not kept is told; "Refuse those too") are built and pushed. Levels: levels 1/2 lose the supplier list everywhere, and outside Turf also supplier contacts and procurement (in Turf they keep both); rates are level 3/admin only; sales sees job identity only.`
+
+const BUILD_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+  new_checks: { type: 'string', description: 'new suites/checks and how many fail on the code before' },
+  suites: { type: 'array', items: { type: 'string' } }, deviations: { type: 'array', items: { type: 'string' } },
+  screenshots: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'files', 'new_checks', 'suites', 'deviations', 'screenshots'] }
+const FIND_SCHEMA = { type: 'object', properties: {
+  findings: { type: 'array', items: { type: 'object', properties: {
+    id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+    title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' } }, required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+  checked: { type: 'array', items: { type: 'string' } } }, required: ['findings', 'checked'] }
+const FIX_SCHEMA = { type: 'object', properties: {
+  commit: { type: 'string' }, commit_message: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+  not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+  suites: { type: 'array', items: { type: 'string' } } },
+  required: ['commit', 'commit_message', 'fixed', 'not_fixed', 'suites'] }
+const SWEEP_SCHEMA = { type: 'object', properties: {
+  head: { type: 'string' }, total: { type: 'number' }, passed: { type: 'number' },
+  failures: { type: 'array', items: { type: 'object', properties: {
+    suite: { type: 'string' }, result: { type: 'string' }, known: { type: 'boolean' }, rerun: { type: 'string' }, cause: { type: 'string' } }, required: ['suite', 'result', 'known'] } },
+  summary_path: { type: 'string' }, pr_section: { type: 'string' }, test_line: { type: 'string' } },
+  required: ['head', 'total', 'passed', 'failures', 'summary_path', 'pr_section', 'test_line'] }
+
+phase('Build G2')
+const build = await agent(`Build G2 of Mathis actions PR 5: the page list block and the lists record (build 6).
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC}. Read sections 0, 1, 2.7 to 2.13, 3 (G2 in full, and G3/G4 so G2 leaves the right hooks), 8, 9 and 10, then section 11 in full (aligned to PR 4 as built, with challenge notes and the owner's 11.5 decision); section 11 overrides earlier text where it says so, and its 11.3 item 12 gives the built page anchors (earlier line numbers are ref-m2's; find code by name). PR 4's spec (${SPEC4}, section 11 overrides) explains the job block G2 builds on.
+
+Build G2 as one commit on 9bd4ce11 in ${W}:
+- On tracker.html, paving.html and kiewit-pinetree.html (then regenerate kiewit-mansio.html): the list block per spec 2.8 and G2's content as aligned — rids, the splitter that turns an edit into ops, the stamps and rule 8 by elapsed times, the 24-hour settle, its keys in PR 4's message list (_jobNotice/_jobNoticeClear), the retry timer through _jobRetryers, the leave prompt through _jobUnsavedCheckers, the Sign Out question and the sign-in note (11.3's R21 change), the identity test; no journal, no Web Lock, no clock offset. Manage Lists, the Suppliers tab and Procurement's add-supplier send per-entry ops to G1's endpoint for the lists record on every page that saves it; supplier rename goes through G1's composite. What stays whole-list: everything G3 and G4 cover (CRM, templates, scale entries, units) — leave those exactly as they are now.
+- FCT_PAGE_REV '6' on all four pages (and the pins that check it, e.g. scripts/test-job-sync-pure.js), nothing else about the floors (see RULES).
+- What a person sees: a change keeps on the screen; if it cannot be saved yet it shows in PR 4's message list and is retried every minute; on a clash the same rules as job saves (both changes land; same entry, later change wins; the person whose value was not kept is told in plain words naming the list and entry; a removal made before someone else's change does not remove it, and the person is told).
+- Levels as today on the pages (no new page refusals beyond what the server answers); levels 1/2 never get rates or supplier details.
+- Tests: scripts/test-list-block.js (lifted functions over a stub server, as spec 8 says), extend scripts/test-job-save-races.js where the spec says, and a real-browser suite (e.g. scripts/test-list-sync-browser.js) with two tabs on one company: both add, both edit different fields, both edit the same field (later wins, the other told), one removes while the other edits, rename a supplier on one tab while the other edits its details, Procurement add-supplier, a dropped connection retried, leave prompt and Sign Out with a change waiting, a build 5 tab (the page as at 9bd4ce11, served under its own path the way test-r15-old-tabs-browser serves old builds) still saving whole lists as today with no out-of-date line; on Turf, Paving and Kiewit Pinetree (Mansio by --check plus at least one run); level 3, admin, level 2 and level 1 where each list is open to them. Take a few labelled screenshots (stand-in data only, invented names and round figures, a red banner "PREVIEW — STAND-IN DATA, NOT DATAWATCH", deviceScaleFactor 2) of a clash message and of a waiting change into ${SHOTS}.
+- Run every suite that touches these pages' list code and PR 4's job block (test-manage-lists-browser, test-procurement-*, test-supplier-contacts-sql, test-lists-*, test-job-sync-*, test-job-save-races, test-old-page-*, test-r15-old-tabs-browser, test-signin-note-browser, test-kiewit-mansio, test-list-entries-sql, and any other suite grep shows touching the changed functions), each on a fresh p5g2_ database. Prove the new checks fail on the code before.
+Return the commit and full message.`, { label: 'build-g2', phase: 'Build G2', schema: BUILD_SCHEMA })
+
+log('Build G2: ' + build.commit)
+
+phase('Verify G2')
+const verdict = await agent(`Adversarially verify G2 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on 9bd4ce11). Try to break it in REAL browsers (playwright, two or more tabs and logins on one test company) and on the server; reproduce every finding before reporting it.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Build notes: ${JSON.stringify({ files: build.files, new_checks: build.new_checks, deviations: build.deviations, suites: build.suites })}
+
+Look hardest at:
+1. Safe alone: a build 5 tab (the pages at 9bd4ce11) open beside build 6 tabs: does it still save whole lists as before, with no out-of-date line, no sign-out, no lost entries beyond what happened before G2? Does a build 6 per-entry change survive a build 5 whole save landing after it, or is it silently undone (that was true before G2 too; say whether G2 makes it worse)? Mathis cards that write lists today (if any) unchanged?
+2. Lost or doubled changes: fast typing (the keystroke-by-keystroke saves Manage Lists made), two tabs, offline then back, a 5xx, Busy, a lost answer then retry (receipt replay), the 24-hour settle, page reload with a change waiting, sign out with a change waiting, a hidden tab.
+3. Clash wording: plain, names the list and entry, tells the person whose value was not kept; nothing claims "saved" when it was not.
+4. Supplier rename from the page: contacts, Procurement rows and POs follow; a second rename at once; a rename while another tab edits details; levels.
+5. Levels and money: levels 1/2 never see rates or supplier details in any answer or on screen; Turf level 1/2 keep supplier contacts and Procurement; outside Turf they do not; sales.
+6. Every page (Turf, Paving, Kiewit Pinetree, Kiewit Mansio), desk and phone width; nothing purple; no script errors; PO blocks unchanged; kiewit-mansio --check.
+7. The new tests really fail on the old code and test what they claim.
+Return findings with severity and a repro each.`, { label: 'verify-g2', phase: 'Verify G2', schema: FIND_SCHEMA })
+
+log('Verify G2: ' + verdict.findings.length + ' findings')
+
+phase('Fix G2')
+const fix = await agent(`Fix the confirmed findings on G2 of Mathis actions PR 5 (commit ${build.commit} in ${W}, on 9bd4ce11), then amend that one commit.
+
+${OWNER}
+
+${ENV}
+
+${RULES}
+
+The spec: ${SPEC} (section 11 overrides). Findings:
+${JSON.stringify(verdict.findings)}
+
+For each finding: reproduce it first; fix it if real (with a regression check that fails before the fix); otherwise say why not. Do not reopen owner decisions. If a finding needs an owner decision, do not guess: leave it unfixed and say exactly what the owner must decide. Fold the fixes into the one G2 commit (git commit --amend, keeping author/committer Claude and the exact trailers; update the message and its Tests: line). Re-run every suite the build ran plus the new ones, each on a fresh p5g2_ database, and confirm git diff --check 9bd4ce11 HEAD is clean, node scripts/build-kiewit-mansio.js --check passes, the PO blocks are identical to 9bd4ce11, no .md/.txt or node_modules is committed, and git status is clean.`, { label: 'fix-g2', phase: 'Fix G2', schema: FIX_SCHEMA })
+
+log('Fix G2: ' + fix.commit)
+
+phase('Sweep')
+const sweep = await agent(`Run the full test sweep at the tip of ${W} (G2 of Mathis actions PR 5, commit ${fix.commit}, on the pushed 9bd4ce11), then write the PR section.
+
+${ENV}
+
+${RULES}
+
+Do this:
+1. Confirm git status is clean and HEAD is ${fix.commit}. List every scripts/test-*.js basename into /tmp/claude-0/s/890422858378/scratchpad/pr5/g2-suites.txt and run the sweep runner with tag p5s, summary /tmp/claude-0/s/890422858378/scratchpad/pr5/g2-sweep-summary.txt, logs /tmp/claude-0/s/890422858378/scratchpad/pr5/g2-sweep-logs.
+2. Rerun every failure alone on a fresh p5g2_ database. A failure counts as known only if it is in the known list with the same count, or a listed flaky suite that passes alone; anything else, compare against 9bd4ce11 (put back the old source files, run, restore) and report the cause. Do not change code in this stage unless a failure is caused by G2; if it is, fix it, amend the commit, rerun that suite and the G2 suites, and say so.
+3. Write pr_section for the owner, in the PR's style ("**<title>** (its own commit)." then what changes for people on Manage Lists, the Suppliers tab and Procurement's add-supplier when two people edit at once, what a person sees when a change waits or clashes, what stays the same — CRM, templates, scale entries and units come next, tabs already open keep working with no reload — and who sees what does not change), plain words, no code names a reader does not need.
+4. Write test_line as one bullet in the PR's Tests section style ("Lists one entry at a time, pages (one commit): all N test suites were run one at a time at that commit, each database suite on a fresh database. M pass, including the new ... The K that fail are the known ones ...").
+Return the structured result.`, { label: 'sweep-g2', phase: 'Sweep', schema: SWEEP_SCHEMA })
+
+return { build, findings: verdict.findings, fix, sweep }
