@@ -260,7 +260,7 @@ function makeTab(opts) {
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, setInterval: timers.setInterval,
     document: doc, window: { addEventListener(type, fn) { (tab.listeners['w:' + type] = tab.listeners['w:' + type] || []).push(fn); } },
     localStorage: storage, sessionStorage: storage,
-    fetch: fetchStub, API_BASE: '/api', fctToken: 'tok', FCT_PAGE_REV: '7', fctUser: { name: 'Pat Tester' },
+    fetch: fetchStub, API_BASE: '/api', fctToken: 'tok', FCT_PAGE_REV: '8', fctUser: { name: 'Pat Tester' },
     logout() { tab.loggedOut = true; }, _showPageOutOfDate() {},
     _fctSessionOver: () => tab.session.over,
     _jobNotice(key, text, o) { tab.notices.set(key, { text, until: (o && o.until) || '', info: Boolean(o && o.info) }); },
@@ -341,10 +341,10 @@ const TURF_KEYS = (init) => Object.assign({ [K.people]: [], [K.companies]: [], [
 
 (async () => {
   // ── Source checks ──
-  section('Build 7 on every page; one leave prompt; no whole saves of a CRM key left');
+  section('Build 8 on every page (G4 raised it from 7); one leave prompt; no whole saves of a CRM key left');
   {
     const pages = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
-    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '7'`, /\nconst FCT_PAGE_REV = '7';\n/.test(read(f)));
+    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '8'`, /\nconst FCT_PAGE_REV = '8';\n/.test(read(f)));
     let check = null;
     try { check = execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-kiewit-mansio.js'), '--check'], { cwd: ROOT, encoding: 'utf8' }); } catch (e) { check = null; }
     ok('kiewit-mansio.html is built from kiewit-pinetree.html (build-kiewit-mansio --check)', check !== null && /up to date/.test(check), check);
@@ -359,7 +359,7 @@ const TURF_KEYS = (init) => Object.assign({ [K.people]: [], [K.companies]: [], [
         /async function loadCrmPeople\(\) \{ await _listRead\('fct_(?:paving_)?crm_people'\); \}/.test(s)
         && !/async function loadCrmCompanies\(\) \{[^}]*apiGet\(/.test(s));
       ok(`${f}: a change from Mathis to a CRM record reads the CRM again ('crm' among the kinds it listens for)`,
-        /const _RECORDS_KINDS = [\s\S]{0,300}'lists', 'crm'\]\);/.test(s) && /kind === 'crm'\) \{\s*\/\/[^\n]*\n\s*_pollCrm\(\)/.test(s));
+        /const _RECORDS_KINDS = [\s\S]{0,300}'lists', 'crm'(?:, '[a-z-]+')*\]\);/.test(s) && /kind === 'crm'\) \{\s*\/\/[^\n]*\n\s*_pollCrm\(\)/.test(s));
     }
     ok('tracker.html: Lucius saves no key whole (its fields and saved spots go through the list block)',
       !/apiPut\(\s*LUCIUS_(?:CACHE|LOCATIONS)_KEY/.test(T) && !/_luciusSaveLocations\b/.test(T));

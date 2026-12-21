@@ -162,7 +162,7 @@ function makeTab(opts) {
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, setInterval: timers.setInterval,
     document: doc, window: { addEventListener(type, fn) { (tab.listeners['w:' + type] = tab.listeners['w:' + type] || []).push(fn); } },
     localStorage: noStorage, sessionStorage: noStorage,
-    fetch: fetchStub, API_BASE: '/api', fctToken: 'tok', FCT_PAGE_REV: '7',
+    fetch: fetchStub, API_BASE: '/api', fctToken: 'tok', FCT_PAGE_REV: '8',
     logout() { tab.loggedOut = true; }, _showPageOutOfDate() {},
     _fctSessionOver: () => tab.session.over,
     _jobNotice(key, text, o) { tab.notices.set(key, { text, until: (o && o.until) || '' }); },

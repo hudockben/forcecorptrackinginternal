@@ -554,9 +554,12 @@ function fixture() {
           JSON.stringify(biBody));
 
         // Scale of Economy (Paving and Kiewit): saved at level 3 and admin only.
+        // From build 8 an entry and a unit are each one change sent through
+        // the list block (POST), once the key has been read: both read here.
         if (page.key !== 'T') {
           calls.length = 0;
-          w.eval(`saveScaleManualEntries(); saveSoeUnitOverrides(); _soeSetUnit('100', '01', 'SY'); _soeDeleteManual('nope')`);
+          w.eval(`[SCALE_MANUAL_KEY, SOE_UNITS_KEY].forEach((k, i) => _listTakeRead(k, { ok: true, value: i ? {} : [], version: 'v-test', age: 60000 }, _listBaseSeq))`);
+          w.eval(`scaleManualEntries.push({ id: 'e-probe', label: 'Probe' }); saveScaleManualEntries(); _listFlush(SCALE_MANUAL_KEY); _soeSetUnit('100', '01', 'SY'); _soeDeleteManual('nope')`);
           const soe = calls.filter(x => /scale_manual|soe_units/.test(x.url));
           if (money) assert('scale of economy: saves (control)', soe.length >= 2, calls.map(x => x.url).join(' '));
           else assert('scale of economy: no save below level 3', soe.length === 0, soe.map(x => x.url).join(' '));
@@ -656,10 +659,11 @@ function fixture() {
           : banner && banner.style.display !== 'none' ? (doc.getElementById('save-error-msg') || {}).textContent || '' : '');
         const idxKey = { T: 'fct_projects_index', P: 'fct_paving_projects_index', K: 'fct_kiewit_projects_index', M: 'fct_mansio_projects_index' }[page.key];
         const rev = Number(w.eval('FCT_PAGE_REV'));
-        // Build 7 on every page: its job saves carry versions (PR 4 G1b),
-        // its lists are changed one entry at a time (PR 5 G2), and the CRM's
-        // records too (PR 5 G3).
-        assert('the page build is 7', rev === 7, rev);
+        // Build 8 on every page: its job saves carry versions (PR 4 G1b),
+        // its lists are changed one entry at a time (PR 5 G2), the CRM's
+        // records too (PR 5 G3), and the templates, Scale of Economy
+        // entries and unit settings (PR 5 G4).
+        assert('the page build is 8', rev === 8, rev);
         const answer = min => (url, init) => Promise.resolve({ ok: true, status: 200,
           headers: { get: h => (/^x-fct-min-page-rev$/i.test(h) && min !== null ? String(min) : null) },
           json: async () => ({ value: { ids: ['jm1'], _ts: 1 } }) });

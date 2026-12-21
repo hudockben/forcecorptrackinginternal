@@ -398,7 +398,7 @@ for (const [file, key] of [['paving.html', 'fct_paving_project_'], ['kiewit-pine
   ok(`  its key line before it: const _JOB_KEY = '${key}';`, before === `const _JOB_KEY = '${key}';`, before);
   const after = page.slice(page.indexOf('/* ══ JOB SAVES: end'));
   ok('  its own _jobFileAs and _jobRedraw after it', /\nfunction _jobFileAs\(/.test(after) && /\nfunction _jobRedraw\(/.test(after));
-  ok('  and it says build 7 (its lists, and from build 7 the CRM\'s records, are changed one entry at a time)', /const FCT_PAGE_REV = '7';/.test(page));
+  ok('  and it says build 8 (its lists, from build 7 the CRM\'s records, and from build 8 the templates, Scale of Economy entries and unit settings, are changed one entry at a time)', /const FCT_PAGE_REV = '8';/.test(page));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

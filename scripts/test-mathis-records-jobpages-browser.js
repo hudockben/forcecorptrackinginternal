@@ -200,9 +200,12 @@ async function pageChecks(browser, file, division) {
   // 'lists' (build 6): a change to the division's lists recorded is read
   // again; nothing records one yet (Mathis's list changes come later).
   // 'crm' (build 7): the same for the CRM, on the two pages with a CRM tab.
+  // 'cs-template' and 'scale' (build 8): the construction templates (the
+  // pages with a construction schedule) and the Scale of Economy.
   const hasCrm = division === 'turf' || division === 'paving';
+  const hasTemplates = division !== 'paving';
   const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours'])
-    .concat(G3, ['lists'], hasCrm ? ['crm'] : []);
+    .concat(G3, ['lists'], hasCrm ? ['crm'] : [], hasTemplates ? ['cs-template'] : [], ['scale']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
