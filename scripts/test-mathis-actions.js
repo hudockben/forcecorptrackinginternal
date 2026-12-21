@@ -2261,8 +2261,16 @@ ok('the pages that list what they read again are the ones G1 to G5 gave a listen
   JSON.stringify(Object.keys(pageLists).sort()) === JSON.stringify(['divisions.html', 'driver.html', 'executive.html', 'fuel-admin.html', 'fuel.html',
     'kiewit-mansio.html', 'kiewit-pinetree.html', 'payroll.html', 'paving.html', 'quarry-sales.html', 'quarry.html', 'safety.html',
     'scheduler.html', 'timesheet.html', 'tracker.html'].sort()), Object.keys(pageLists).sort());
+// A kind the job pages read again ahead of the change that announces it:
+// 'lists' (their lists, read again from build 6, PR 5 G2), announced by
+// Mathis's list changes from PR 5 G6. Until then the server drops the name
+// from a panel's list (listensFrom), so it narrows nothing.
+const AHEAD = ['lists'];
+ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
+  AHEAD.every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), AHEAD.map(k => lf([k, 'po'])));
 for (const [f, names] of Object.entries(pageLists)) {
-  ok(`${f}: every kind it lists is known to the server (${names.join(', ')})`, names.length > 0 && names.every(n => RK.includes(n)), names.filter(n => !RK.includes(n)));
+  ok(`${f}: every kind it lists is known to the server (${names.join(', ')})`, names.length > 0 && names.every(n => RK.includes(n) || AHEAD.includes(n)),
+    names.filter(n => !RK.includes(n) && !AHEAD.includes(n)));
 }
 
 section('The floating panel (G7): a panel\'s turn is offered only what its page reads again');

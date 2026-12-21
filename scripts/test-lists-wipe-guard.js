@@ -19,7 +19,9 @@
  * Three halves, each pinned here:
  *
  *   The page. A failed read saves nothing, not even the months-old local copy
- *   it used to push back; saveLists() refuses until a read has succeeded; a
+ *   it used to push back; a change made before a read has succeeded waits on
+ *   the page, with its line, and is sent as an operation once the lists load
+ *   (build 6: a list is changed one entry at a time, never saved whole); a
  *   retry finishes the load and redraws. An answered read behaves as before.
  *
  *   The server. A PUT of fct_lists, fct_paving_lists or fct_kiewit_lists may
@@ -67,12 +69,19 @@ function extractConst(src, name) {
   throw new Error(`${name} is not closed`);
 }
 
-/** The whole lists section: LISTS_KEY and defaultLists down to saveLists(). */
+/** The whole lists section: LISTS_KEY and defaultLists down to its registration with the list block. */
 function extractListsSection(src, key = 'fct_lists') {
   const start = src.indexOf(`const LISTS_KEY = '${key}';`);
   if (start < 0) throw new Error(`lists section for ${key} not found`);
-  const save = extractFunction(src.slice(src.indexOf('function saveLists(', start)), 'saveLists');
-  return src.slice(start, src.indexOf('function saveLists(', start)) + save;
+  const reg = src.indexOf('_listRegister(LISTS_KEY, {', start);
+  if (reg < 0) throw new Error(`the lists of ${key} are not registered with the list block`);
+  return src.slice(start, src.indexOf('\n});', reg) + 4);
+}
+/** The list block (build 6), between its markers. */
+function extractListBlock(src) {
+  const a = src.indexOf('/* ══ LIST SAVES: begin'), b = src.indexOf('/* ══ LIST SAVES: end');
+  if (a < 0 || b < 0) throw new Error('the list block not found');
+  return src.slice(a, b);
 }
 
 // A company's lists as the server holds them.
@@ -97,34 +106,58 @@ const STORED = {
    ───────────────────────────────────────────────────────────────────────── */
 
 /**
- * A fresh copy of the page's lists code with every outside call stubbed.
- * `respond` answers each GET: a {status, body} object, or 'network' to throw.
+ * A fresh copy of the page's lists code (its section, the list block it
+ * registers with) with every outside call stubbed. `respond` answers each
+ * GET: a {status, body} object, or 'network' to throw. Every write the page
+ * sends is kept: `puts` (a whole save, which build 6 never sends) and
+ * `posts` (the list block's operations, each answered as landed).
  */
 function page({ respond, local = null, focused = null, tab = 'info', src = SRC, key = 'fct_lists', mobileForm = null }) {
-  const puts = [], banners = [], timers = [], draws = [];
+  const puts = [], posts = [], timers = [], draws = [], notices = new Map();
   let logouts = 0;
   let reads = 0;
-  const fetch = async (url) => {
+  let version = 1;
+  const fetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const k = decodeURIComponent(String(url).replace(/^\/api\/data\//, '').replace(/\?.*$/, ''));
+    if (method === 'PUT') { puts.push({ key: k, value: JSON.parse(init.body).value }); return { status: 200, ok: true, json: async () => ({}) }; }
+    if (method === 'POST') {
+      const body = JSON.parse(init.body);
+      posts.push({ key: k, ops: body.ops });
+      const read = 'v' + version;
+      version++;
+      return { status: 200, ok: true, json: async () => ({ ok: true, version: 'v' + version, read, age: 1000, results: body.ops.map(() => ({ status: 'ok' })) }) };
+    }
     reads++;
     const r = await respond(url);
     if (r === 'network') throw new Error('Failed to fetch');
-    return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => r.body };
+    return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => (r.body && 'value' in r.body ? Object.assign({ version: 'v' + version, age: 60000 }, r.body) : r.body) };
   };
+  const el = () => ({ dataset: {}, classList: { contains: () => false } });
   const stubs = {
     fetch,
     API_BASE: '/api',
     fctToken: 'tok',
     logout: () => { logouts++; },
-    localStorage: { getItem: k => (local && k === key ? JSON.stringify(local) : null) },
-    apiPut: (key, value) => { puts.push({ key, value: JSON.parse(JSON.stringify(value)) }); },
-    _showSaveError: (isAuth, msg, kept) => { banners.push({ isAuth, msg, kept }); },
+    localStorage: { getItem: k => (local && k === key ? JSON.stringify(local) : null), setItem() { throw new Error('the lists write nothing to localStorage'); } },
     _fctSessionOver: () => false,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+    performance: { now: () => Date.now() },
+    crypto: require('crypto').webcrypto,
+    TextEncoder,
+    _jobNotice: (k, text, o) => { notices.set(k, { text, until: (o && o.until) || '' }); },
+    _jobNoticeClear: k => { notices.delete(k); },
+    _jobRetryers: [], _jobUnsavedCheckers: [], _jobSignedOutNamers: [], _jobSignoutNote: () => {},
+    _supListRenamed: () => {}, _supMergeAsk: () => false, renderCrmListsModal: () => {},
     document: {
       activeElement: focused ? { tagName: focused } : null,
       querySelector: () => null,
       getElementById: id => (id === 'mob-entry-root' ? mobileForm : null),
+      addEventListener() {},
+      visibilityState: 'visible',
     },
+    window: { addEventListener() {} },
     activeTab: tab,
     renderProjectsTab: () => draws.push('projects'),
     renderSupplierTab: () => draws.push('suppliers'),
@@ -133,27 +166,32 @@ function page({ respond, local = null, focused = null, tab = 'info', src = SRC, 
   };
   const code = [
     extractFunction(src, 'apiGetChecked'),
-    extractFunction(src, 'apiGet'),
-    extractFunction(src, '_unloadedSaveRefused'),
+    ...['_jobNow', '_jobElapsed', '_jobNewer', '_jobShown', '_jobJoinNames', '_keepaliveTake'].map(n => extractFunction(src, n)),
+    extractListBlock(src),
     // Only the turf page seeds the CRM lists.
     ...(key === 'fct_lists' ? [extractConst(src, '_CRM_LISTS'), extractFunction(src, '_crmSeedLists')] : []),
     extractListsSection(src, key),
     `return {
-       loadLists, saveLists, _redrawAfterListsLoad,
+       loadLists, _redrawAfterListsLoad,
+       change: op => _listDo(LISTS_KEY, op),
        get lists() { return lists; },
        get loaded() { return _listsLoaded; },
        get pending() { return _listsRedrawPending; },
        get reads() { return reads(); },
+       unsaved: () => _jobUnsavedCheckers.flatMap(f => f()),
      };`,
   ].join('\n');
   stubs.reads = () => reads;
   const api = new Function(...Object.keys(stubs), code)(...Object.values(stubs));
   // Runs the oldest queued retry, as the timer would.
   api.fireRetry = async () => { const t = timers.shift(); if (t) await t.fn(); return t; };
-  return { api, puts, banners, timers, draws, logouts: () => logouts };
+  return { api, puts, posts, timers, draws, notices, logouts: () => logouts };
 }
 
-const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
+const listsPuts = (P, key = 'fct_lists') => P.puts.filter(p => p.key === key);
+const listsPosts = (P, key = 'fct_lists') => P.posts.filter(p => p.key === key);
+const turns = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
+const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_prevailing_rate: 20, prevailing_rate: 40, job_class: '' } };
 
 (async () => {
   console.log('\n[a failed read saves nothing]');
@@ -164,8 +202,9 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
   ]) {
     const P = page({ respond });
     await P.api.loadLists();
-    assert(`${label}: no PUT of the lists`, listsPuts(P.puts).length === 0,
-      JSON.stringify(P.puts.map(p => ({ key: p.key, employees: (p.value.employees || []).length }))));
+    await turns();
+    assert(`${label}: nothing of the lists written`, listsPuts(P).length === 0 && listsPosts(P).length === 0,
+      JSON.stringify([P.puts, P.posts]));
     assert(`${label}: the page knows it has not loaded`, P.api.loaded === false);
     assert(`${label}: the page still has lists to draw with`,
       Array.isArray(P.api.lists.employees) && Array.isArray(P.api.lists.equipment));
@@ -178,19 +217,34 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
     const old = { employees: ['Somebody Who Left'], equipment: [] };
     const P = page({ respond: () => ({ status: 503, body: {} }), local: old });
     await P.api.loadLists();
-    assert('the local copy is not written over the server', listsPuts(P.puts).length === 0,
-      JSON.stringify(P.puts));
+    await turns();
+    assert('the local copy is not written over the server', listsPuts(P).length === 0 && listsPosts(P).length === 0,
+      JSON.stringify([P.puts, P.posts]));
+    assert('nor shown as the lists', !P.api.lists.employees.some(e => e.name === 'Somebody Who Left'));
   }
 
-  console.log('\n[nothing can be saved until the lists have loaded]');
+  console.log('\n[a change made before the lists have loaded waits for them]');
   {
-    const P = page({ respond: () => ({ status: 503, body: {} }) });
+    let fail = true;
+    const P = page({ respond: () => (fail ? { status: 503, body: {} } : { status: 200, body: { value: STORED } }) });
     await P.api.loadLists();
-    P.api.lists.employees.push({ name: 'New Hire', non_prevailing_rate: 20, prevailing_rate: 40, job_class: '' });
-    P.api.saveLists();
-    assert('saveLists() refuses', listsPuts(P.puts).length === 0);
-    assert('and says so', P.banners.length === 1 && /not loaded/.test(P.banners[0].msg), JSON.stringify(P.banners));
-    assert('without claiming the edit was kept', P.banners[0] && P.banners[0].kept === false);
+    P.api.change(NEW_HIRE);
+    await turns();
+    assert('nothing is sent', listsPuts(P).length === 0 && listsPosts(P).length === 0);
+    const line = [...P.notices.values()].find(n => /has not loaded/.test(n.text));
+    assert('and says so: not saved yet, sent once the list loads, until it is',
+      line && /is not saved yet: the list has not loaded from the server\. It is sent once the list loads\./.test(line.text) && line.until === 'land',
+      JSON.stringify([...P.notices.values()]));
+    assert('the change stays on the page, and leaving asks first', P.api.lists.employees.some(e => e.name === 'New Hire') && P.api.unsaved().length === 1);
+    fail = false;
+    await P.api.fireRetry();
+    await turns();
+    const sent = listsPosts(P);
+    assert('once the lists load it is sent, as one operation, never the whole lists',
+      sent.length === 1 && sent[0].ops.length === 1 && sent[0].ops[0].op === 'add' && sent[0].ops[0].entry.name === 'New Hire' && listsPuts(P).length === 0,
+      JSON.stringify(P.posts));
+    assert('put on what was read: the roster and the new hire', P.api.lists.employees.length === 4);
+    assert('and the line goes', ![...P.notices.values()].some(n => /has not loaded/.test(n.text)));
   }
 
   console.log('\n[a retry that succeeds finishes the load]');
@@ -200,14 +254,16 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
     await P.api.loadLists();
     fail = false;
     await P.api.fireRetry();
+    await turns();
     assert('loaded', P.api.loaded === true);
     assert('the real roster is there', P.api.lists.employees.length === 3 && P.api.lists.equipment.length === 2);
     assert('the open project cards are redrawn', P.draws.includes('projects'), JSON.stringify(P.draws));
-    assert('an already-seeded blob is not re-saved', listsPuts(P.puts).length === 0);
-    P.api.saveLists();
-    const saved = listsPuts(P.puts);
-    assert('and saving works again, with everything in it',
-      saved.length === 1 && saved[0].value.employees.length === 3 && saved[0].value.equipment.length === 2);
+    assert('an already-seeded blob is not written', listsPuts(P).length === 0 && listsPosts(P).length === 0);
+    P.api.change({ op: 'remove', list: 'equipment', match: 'skid steer' });
+    await turns();
+    const sent = listsPosts(P);
+    assert('and a change then goes as its own operation (the rest of the lists untouched)',
+      sent.length === 1 && sent[0].ops.length === 1 && sent[0].ops[0].op === 'remove' && listsPuts(P).length === 0, JSON.stringify(P.posts));
   }
 
   console.log('\n[retries back off, then stop]');
@@ -218,7 +274,7 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
     let t;
     while ((t = await P.api.fireRetry())) waits.push(t.ms);
     assert('2s, 5s, 15s, 30s', JSON.stringify(waits) === JSON.stringify([2000, 5000, 15000, 30000]), JSON.stringify(waits));
-    assert('still nothing saved', listsPuts(P.puts).length === 0);
+    assert('still nothing written', listsPuts(P).length === 0 && listsPosts(P).length === 0);
   }
 
   console.log('\n[a redraw waits for a field to be let go of]');
@@ -258,10 +314,11 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
   {
     const P = page({ respond: () => ({ status: 200, body: { value: STORED } }) });
     await P.api.loadLists();
+    await turns();
     assert('loaded', P.api.loaded === true);
     assert('employees kept, rates and all',
       P.api.lists.employees[0].prevailing_rate === 52.1 && P.api.lists.employees[0].job_class === 'Foreman');
-    assert('no save for a blob already seeded', listsPuts(P.puts).length === 0);
+    assert('nothing written for a blob already seeded', listsPuts(P).length === 0 && listsPosts(P).length === 0);
     assert('no retry queued', P.timers.length === 0);
   }
   {
@@ -269,20 +326,25 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
     delete unseeded._crm_lists_seeded;
     const P = page({ respond: () => ({ status: 200, body: { value: unseeded } }) });
     await P.api.loadLists();
-    const saved = listsPuts(P.puts);
-    assert('an unseeded blob that WAS read is seeded and saved once', saved.length === 1);
-    assert('with the roster and equipment still in it',
-      saved[0] && saved[0].value.employees.length === 3 && saved[0].value.equipment.length === 2);
-    assert('and the CRM lists filled', saved[0] && saved[0].value.crm_sources.length > 0);
+    await turns();
+    const sent = listsPosts(P);
+    assert('an unseeded blob that WAS read is seeded once, as one seed operation', sent.length === 1 && sent[0].ops.length === 1 && sent[0].ops[0].op === 'seed',
+      JSON.stringify(P.posts));
+    assert('which names the CRM lists alone: the roster and equipment are never sent',
+      sent[0] && Object.keys(sent[0].ops[0].lists).every(k => /^crm_/.test(k)) && listsPuts(P).length === 0);
+    assert('and the CRM lists are filled on the page, the roster kept', P.api.lists.crm_sources.length > 0 && P.api.lists.employees.length === 3);
   }
   {
-    // A company whose server has never held lists: the one case the local
-    // copy is still carried over.
+    // A company whose server has never held lists: this browser's own old
+    // copy is no longer carried over (it could be months old); the first
+    // change made creates the record.
     const old = { employees: ['Allen Strick'], equipment: [{ name: 'Skid Steer', unit_cost: 40 }] };
     const P = page({ respond: () => ({ status: 200, body: { value: null } }), local: old });
     await P.api.loadLists();
-    assert('the server answering "none" still carries the local copy over',
-      listsPuts(P.puts).length >= 1 && P.api.lists.employees[0].name === 'Allen Strick');
+    await turns();
+    assert('the server answering "none": loaded, empty, and this browser\'s old copy neither shown nor written',
+      P.api.loaded === true && P.api.lists.employees.length === 0 && listsPuts(P).length === 0
+        && !listsPosts(P).some(p => p.ops.some(o => o.op !== 'seed')), JSON.stringify([P.puts, P.posts]));
   }
   {
     const P = page({ respond: () => ({ status: 200, body: { value: { employees: ['Legacy Name'] } } }) });
@@ -295,22 +357,25 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
   {
     const P = page({ respond: () => ({ status: 401, body: {} }) });
     await P.api.loadLists();
+    await turns();
     assert('signed out', P.logouts() === 1);
-    assert('nothing saved', listsPuts(P.puts).length === 0);
+    assert('nothing written', listsPuts(P).length === 0 && listsPosts(P).length === 0);
   }
 
   console.log('\n[paving and kiewit: the same guard on their own lists]');
   for (const [file, key] of [['paving.html', 'fct_paving_lists'], ['kiewit-pinetree.html', 'fct_kiewit_lists']]) {
     const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    const puts = P => P.puts.filter(x => x.key === key);
+    const written = P => listsPuts(P, key).length + listsPosts(P, key).length;
     {
       const P = page({ src, key, respond: () => ({ status: 503, body: {} }), local: { employees: ['Somebody Who Left'] } });
       await P.api.loadLists();
-      assert(`${file}: a failed read pushes no old copy`, puts(P).length === 0, JSON.stringify(P.puts));
+      await turns();
+      assert(`${file}: a failed read pushes no old copy`, written(P) === 0, JSON.stringify([P.puts, P.posts]));
       assert(`${file}: not loaded, retry queued`, P.api.loaded === false && P.timers.length === 1 && P.timers[0].ms === 2000);
-      P.api.lists.employees.push({ name: 'New Hire' });
-      P.api.saveLists();
-      assert(`${file}: a save before the load is refused`, puts(P).length === 0 && P.banners.length === 1 && P.banners[0].kept === false);
+      P.api.change(NEW_HIRE);
+      await turns();
+      assert(`${file}: a change before the load is not sent, and its line says it waits`, written(P) === 0
+        && [...P.notices.values()].some(n => /has not loaded/.test(n.text) && n.until === 'land'));
     }
     {
       let fail = true;
@@ -318,14 +383,18 @@ const listsPuts = puts => puts.filter(p => p.key === 'fct_lists');
       await P.api.loadLists();
       fail = false;
       await P.api.fireRetry();
+      await turns();
       assert(`${file}: the retry finishes the load and redraws`, P.api.loaded === true && P.api.lists.employees.length === 3 && P.draws.includes('projects'));
-      P.api.saveLists();
-      assert(`${file}: then saving carries every list`, puts(P).length === 1 && puts(P)[0].value.employees.length === 3 && puts(P)[0].value.equipment.length === 2);
+      P.api.change(NEW_HIRE);
+      await turns();
+      assert(`${file}: then a change goes as one operation`, listsPosts(P, key).length === 1 && listsPosts(P, key)[0].ops.length === 1 && listsPuts(P, key).length === 0);
     }
     {
       const P = page({ src, key, respond: () => ({ status: 200, body: { value: null } }), local: { employees: ['Allen Strick'] } });
       await P.api.loadLists();
-      assert(`${file}: a server that has never held lists still takes the local copy`, puts(P).length === 1 && P.api.loaded === true);
+      await turns();
+      assert(`${file}: a server that has never held lists: loaded, the local copy neither shown nor written`,
+        written(P) === 0 && P.api.loaded === true && P.api.lists.employees.length === 0);
     }
   }
 

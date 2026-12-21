@@ -26,6 +26,7 @@ const fs   = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 const { requireFn } = require('./lib/fn-source');
+const { listServer } = require('./lib/list-stub');
 
 const root = (...p) => path.resolve(__dirname, '..', ...p);
 const SRC  = fs.readFileSync(root('tracker.html'), 'utf8');
@@ -291,21 +292,29 @@ console.log('\n[tracker.html — wiring]');
   assert('  and a contacts column', /data-supc-toggle=/.test(sup) && />Contacts<\/th>/.test(sup));
   assert('contact inputs carry their own attributes, so the per-keystroke supplier listener skips them',
     !/data-sup-idx="\$\{i\}" data-supc/.test(SRC) && /data-supc-id="\$\{_cbEsc\(c\.id\)\}" data-supc-field="name"/.test(SRC));
-  assert('a rename carries the contacts to the new name',
-    /if \(el\.dataset\.supField === 'name'\) _supRenamed\(el\);/.test(SRC) && /C\.rename\(from, target\)/.test(requireFn(SRC, '_supRenamed'))
-      // The old name a box had on focus — or, when an earlier visit left it
-      // blank or a redraw took it mid-word, the last real one (still pending).
-      && /addEventListener\('focusin'[\s\S]{0,400}el\.dataset\.supOldName = \(entry && _supPendingFrom\.get\(entry\)\) \|\| el\.value/.test(SRC));
+  // A rename is one operation of the list block, the composite (PR 5 G2): the
+  // server renames the entry and, with it, moves the contacts, Procurement's
+  // rows and the purchase orders naming the old name. The old name is the one
+  // stored for the box's entry (its data-entry), never one kept on focus.
   const renamed = requireFn(SRC, '_supRenamed');
+  const listRenamed = requireFn(SRC, '_supListRenamed');
+  assert('a rename carries the contacts to the new name',
+    /if \(el\.dataset\.supField === 'name'\) _supRenamed\(el\);/.test(SRC)
+      && /_listDo\(LISTS_KEY, \{ op: 'rename', list: 'suppliers', match, to,/.test(renamed)
+      && /const match = _listMatchOf\(el\);/.test(renamed) && !/_supPendingFrom|C\.rename\(/.test(SRC)
+      && /renamed\(op, r\) \{ if \(op\.list === 'suppliers'\) _supListRenamed\(op, r\); \}/.test(SRC)
+      && /_supContactsOpen\.delete\(_procSupKey\(from\)\)/.test(listRenamed) && /_supContactsChanged\(\)/.test(listRenamed));
   assert('a rename onto another supplier\'s name is asked (confirm), never a silent merge',
-    /const other = lists\.suppliers\.findIndex\([\s\S]*confirm\(/.test(renamed) && /lists\.suppliers\.splice\(idx, 1\)/.test(renamed));
+    /const other = [\s\S]*_supMergeAsk\(from, /.test(renamed) && /merge: other !== undefined \? true : undefined/.test(renamed)
+      && /return confirm\(/.test(requireFn(SRC, '_supMergeAsk')));
   assert('  a box a redraw took away renames nothing; one left blank gets its last real name back',
-    /if \(!el\.isConnected\)/.test(renamed) && /if \(!to\) \{[\s\S]{0,120}if \(from\) \{\s*el\.value = from;\s*if \(entry\) \{ entry\.name = from; saveLists\(\);/.test(renamed));
+    /if \(!el\.isConnected\) return;/.test(renamed) && /if \(!to\) \{ putBack\(\); return; \}/.test(renamed) && /el\.value = from;/.test(renamed));
   const afterRename = requireFn(SRC, '_supAfterPORename');
   assert('  and the purchase orders follow, renamed by the server: the page takes the answer on and saves no copy of its list',
-    /C\.rename\(from, target\)\)\.then\(ans => \{\s*_supAfterPORename\(from, target, ans \|\| \{\}\)/.test(renamed)
+    /_supAfterPORename\(from, to, r\);/.test(listRenamed)
       && !/savePurchaseOrders\(\)/.test(renamed) && !/savePurchaseOrders\(\)/.test(afterRename) && !/_supCarryRenameToPOs/.test(SRC)
-      && /ans\.po_ids/.test(afterRename) && /_poRereadWhenSettled\(\);\s*\}$/.test(afterRename) && /if \(ans\.po_error\)[\s\S]*_showSaveError\(/.test(afterRename));
+      && /ans\.po_ids/.test(afterRename) && /_poRereadWhenSettled\(\);\s*\}$/.test(afterRename)
+      && /if \(ans\.po_error === 'no_access'\) \{\s*_jobNotice\(/.test(afterRename));
   {
     // Run: a split order's deliveries are on two jobs, and each job's row takes
     // the new name — the order's other job's row too.
@@ -885,80 +894,78 @@ async function runAdminChecks(b, cfg) {
   }
 
   // ── Suppliers ──
+  // The lists record behind a stand-in of its endpoint (scripts/lib/list-stub.js:
+  // the server's own rules for each operation). Build 6 changes a list one
+  // entry at a time: nothing here is ever a save of the whole lists.
+  const S = listServer('fct_lists', {
+    suppliers: [{ name: 'Acme Supply', state: 'PA', address: '', phone: '', website: '' }],
+    employees: [{ name: 'Jo', non_prevailing_rate: 31 }], cost_codes: [], _crm_lists_seeded: true,
+  });
+  let refuseNext = null;
+  routes.unshift(c => {
+    if (!/\/api\/data\/fct_lists(\?|$)/.test(c.url)) return null;
+    if (c.method === 'GET') return { status: 200, body: S.read() };
+    if (c.method === 'POST') {
+      if (refuseNext) { const r = refuseNext; refuseNext = null; return r; }
+      return S.post(c.body);
+    }
+    return { status: 409, body: { error: 'Refused', detail: 'build 6 sends no whole lists' } };
+  });
+  const wholeSaves = () => calls.filter(c => c.method === 'PUT' && /\/api\/data\/fct_lists/.test(c.url)).length;
+  const sentOps = () => S.posts.flatMap(p => p.ops);
+  await w.eval('_listRead(LISTS_KEY)');
+  await settle(20);
+  // Counted from here: what boot sent before the stand-in answered is not these checks'.
+  const writes0 = calls.filter(c => (c.method === 'PUT' || c.method === 'POST') && /\/api\/data\/fct_lists/.test(c.url)).length;
+  const listWrites = () => calls.filter(c => (c.method === 'PUT' || c.method === 'POST') && /\/api\/data\/fct_lists/.test(c.url)).length - writes0;
+
   console.log('\n[+ Add as new supplier]');
   {
-    let server = {
-      value: { suppliers: [{ name: 'Acme Supply', state: 'PA', address: '', phone: '', website: '' }], employees: [{ name: 'Jo', non_prevailing_rate: 31 }], cost_codes: [] },
-      updated_at: '2026-11-16T10:00:00.000Z',
-    };
-    let puts = [];
-    let conflictOnce = false;
-    routes.unshift(c => {
-      if (!/\/api\/data\/fct_lists$/.test(c.url)) return null;
-      if (c.method === 'GET') return { status: 200, body: server };
-      if (c.method === 'PUT') {
-        puts.push(c.body);
-        if (conflictOnce) {
-          conflictOnce = false;
-          // Someone saved an employee in between: the blob moved on.
-          server = { value: { ...server.value, employees: server.value.employees.concat([{ name: 'Kim', non_prevailing_rate: 29 }]) },
-                     updated_at: '2026-11-16T10:00:05.000Z' };
-          return { status: 409, body: { error: 'Conflict', detail: 'changed' } };
-        }
-        if (c.body.baseUpdatedAt && c.body.baseUpdatedAt !== server.updated_at) return { status: 409, body: { error: 'Conflict' } };
-        server = { value: c.body.value, updated_at: new Date(Date.parse(server.updated_at) + 1000).toISOString() };
-        return { status: 200, body: { ok: true } };
-      }
-      return null;
-    });
-    // The page's copy as the lists poll would leave it.
-    w.eval(`lists.suppliers = [{ name: 'Acme Supply', state: 'PA', address: '', phone: '', website: '' }]`);
-
     let name = await cfg.addSupplier('  acme   supply ');
-    assert('a name already on the list resolves to it, case-insensitively, with no save',
-      name === 'Acme Supply' && puts.length === 0);
+    assert('a name already on the list resolves to it, case-insensitively, with nothing sent',
+      name === 'Acme Supply' && listWrites() === 0);
 
-    server.value.suppliers.push({ name: 'Bolt Bros', state: '', address: '', phone: '', website: '' });
+    S.colleague([{ op: 'add', list: 'suppliers', entry: { name: 'Bolt Bros' } }]);
     name = await cfg.addSupplier('BOLT BROS');
-    assert('one someone else just added is found in the fresh read and not added twice',
-      name === 'Bolt Bros' && puts.length === 0 && w.eval("lists.suppliers.some(s => s.name === 'Bolt Bros')"));
+    assert('one someone else just added (not yet read here) is not added twice: answered "exists", the stored name taken',
+      name === 'Bolt Bros' && S.value.suppliers.filter(x => x.name.toLowerCase() === 'bolt bros').length === 1
+      && w.eval("lists.suppliers.some(s => s.name === 'Bolt Bros')"), JSON.stringify(S.value.suppliers));
 
-    conflictOnce = true;
+    S.colleague([{ op: 'add', list: 'employees', entry: { name: 'Kim', non_prevailing_rate: 29 } }]);
+    const before = S.posts.length;
     name = await cfg.addSupplier('Cobalt Aggregates');
-    assert('a new name is saved and resolves to itself', name === 'Cobalt Aggregates');
-    assert('  each save carries the updated_at it read, as baseUpdatedAt',
-      puts.length === 2 && puts[0].baseUpdatedAt === '2026-11-16T10:00:00.000Z' && puts[1].baseUpdatedAt === '2026-11-16T10:00:05.000Z',
-      JSON.stringify(puts.map(p => p.baseUpdatedAt)));
-    assert('  a 409 re-reads and retries, so the employee saved in between survives',
-      puts[1].value.employees.some(e => e.name === 'Kim') && server.value.employees.some(e => e.name === 'Kim'));
-    assert('  the supplier goes on as a full entry',
-      JSON.stringify(server.value.suppliers.find(s => s.name === 'Cobalt Aggregates')) === JSON.stringify({ name: 'Cobalt Aggregates', state: '', address: '', phone: '', website: '' }));
-    assert('  and the page takes on the saved copy',
-      w.eval("lists.suppliers.some(s => s.name === 'Cobalt Aggregates') && lists.employees.some(e => e.name === 'Kim')"));
+    assert('a new name is sent as one add and resolves to itself', name === 'Cobalt Aggregates'
+      && S.posts.length === before + 1 && JSON.stringify(S.posts[before].ops.map(o => [o.op, o.list, o.entry && o.entry.name])) === '[["add","suppliers","Cobalt Aggregates"]]',
+      JSON.stringify(S.posts.slice(before)));
+    assert('  the employee a colleague saved meanwhile survives (the add touches nothing else)',
+      S.value.employees.some(e => e.name === 'Kim') && wholeSaves() === 0);
+    assert('  the supplier is stored', S.value.suppliers.some(x => x.name === 'Cobalt Aggregates'));
+    assert('  and the page takes on the stored lists', w.eval("lists.suppliers.some(s => s.name === 'Cobalt Aggregates')"));
     assert('  which the vendor picker offers at once', cfg.getSuppliers().includes('Cobalt Aggregates'));
 
-    // Two rows adding one new name at once: queued, so it is added once.
-    puts = [];
+    // Two rows adding one new name at once: one add.
+    const n0 = sentOps().filter(o => o.op === 'add').length;
     const [a, b2] = await Promise.all([cfg.addSupplier('Delta Stone'), cfg.addSupplier('delta stone')]);
-    assert('two adds of one new name at once save it once', a === 'Delta Stone' && b2 === 'Delta Stone' && puts.length === 1,
-      `${a} / ${b2} / ${puts.length} saves`);
+    await settle(20);
+    assert('two adds of one new name at once send it once', a === 'Delta Stone' && b2 === 'Delta Stone'
+      && sentOps().filter(o => o.op === 'add').length === n0 + 1 && S.value.suppliers.filter(x => x.name === 'Delta Stone').length === 1,
+      `${a} / ${b2} / ${sentOps().filter(o => o.op === 'add').length - n0} adds`);
 
-    // Every retry refused: give up, and take it back off the page's copy.
-    routes.unshift(c => (c.method === 'PUT' && /fct_lists$/.test(c.url) ? (puts.push(c.body), { status: 409, body: { error: 'Conflict' } }) : null));
-    puts = [];
+    // Refused (a level): the add fails, and the name leaves the page's copy.
+    refuseNext = { status: 403, body: { error: 'Refused', detail: 'The suppliers are changed by level 3 and admin only, so this was not saved.' } };
     let err = null;
     try { await cfg.addSupplier('Echo Sand'); } catch (e) { err = e; }
-    assert('a save that keeps conflicting gives up after three retries', err && puts.length === 4, `${puts.length} saves`);
+    await settle(20);
+    assert('a refused add fails with the server\'s words', err && /The supplier was not added: The suppliers are changed by level 3/.test(err.message), err && err.message);
     assert('  and the name is not left on the page\'s copy', w.eval("!lists.suppliers.some(s => s.name === 'Echo Sand')"));
-    routes.shift();
 
     // A page whose lists never loaded holds only the empty defaults.
     w.eval('_listsLoaded = false');
-    const getsBefore = calls.filter(c => /fct_lists$/.test(c.url)).length;
+    const writesBefore = listWrites();
     err = null;
     try { await cfg.addSupplier('Foxtrot Fill'); } catch (e) { err = e; }
     assert('refused while the lists have not loaded, without a request',
-      err && calls.filter(c => /fct_lists$/.test(c.url)).length === getsBefore);
+      err && listWrites() === writesBefore);
     w.eval('_listsLoaded = true');
   }
 
@@ -968,12 +975,11 @@ async function runAdminChecks(b, cfg) {
     const contacts = [
       { id: 'c1', supplier_name: 'acme supply', name: 'Dave Ruiz', email: 'dave@acme.test', phone: '412-555-0100', updated_at: null },
     ];
-    const posts = [], renames = [];
-    let renameAnswer = { ok: true, moved: 1 };
+    const posts = [], oldRenames = [];
     routes.unshift(c => {
       if (!/\/api\/supplier-contacts/.test(c.url)) return null;
       if (c.method === 'GET') return { status: 200, body: { ok: true, contacts, canEdit: true } };
-      if (c.method === 'POST' && /action=rename/.test(c.url)) { renames.push(c.body); return { status: 200, body: renameAnswer }; }
+      if (c.method === 'POST' && /action=rename/.test(c.url)) { oldRenames.push(c.body); return { status: 200, body: { ok: true, moved: 1 } }; }
       if (c.method === 'POST') {
         posts.push(c.body);
         const made = { id: 'c' + (contacts.length + 1), ...c.body, updated_at: null };
@@ -982,24 +988,25 @@ async function runAdminChecks(b, cfg) {
       }
       return null;
     });
-    w.eval(`lists.suppliers = [
+    S.value = { ...S.value, suppliers: [
       { name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '', website: '' },
       { name: 'Bolt Bros', state: '', address: '', phone: '724-555-0199', website: '' },
-    ]`);
+    ] };
+    S.version++;
+    await w.eval('_listRead(LISTS_KEY)');
     w.eval("adminSwitchTab('supplier')");
     await settle(100);
     const doc = w.document;
     const rows = () => [...doc.querySelectorAll('#supplier-root tbody tr')].filter(tr => tr.querySelector('[data-sup-field="name"]'));
     assert('both suppliers are listed', rows().length === 2);
-    const listPuts = () => calls.filter(c => c.method === 'PUT' && /fct_lists$/.test(c.url)).length;
-    const putsAtSearch = listPuts();
+    const writesAtSearch = listWrites();
     const box = doc.getElementById('sup-search');
     box.value = 'dave@';
     box.dispatchEvent(new w.Event('input', { bubbles: true }));
     assert('searching a contact\'s email finds its supplier',
       rows().length === 1 && rows()[0].querySelector('[data-sup-field="name"]').value === 'Acme Supply');
     assert('  and the box keeps the focus', doc.activeElement && doc.activeElement.id === 'sup-search');
-    assert('  and the keystroke is not taken for a supplier edit and saved', listPuts() === putsAtSearch);
+    assert('  and the keystroke is not taken for a supplier edit and sent', listWrites() === writesAtSearch);
     const box2 = doc.getElementById('sup-search');
     box2.value = '0199';
     box2.dispatchEvent(new w.Event('input', { bubbles: true }));
@@ -1022,22 +1029,28 @@ async function runAdminChecks(b, cfg) {
     const listed = doc.querySelector('#supplier-root .sup-contacts-row');
     assert('  and it is listed, its name kept as text rather than markup',
       [...listed.querySelectorAll('[data-supc-field="name"]')].some(i => i.value === '<b>Pat</b>') && !listed.querySelector('b'));
-    const putsBefore = calls.filter(c => c.method === 'PUT' && /fct_lists/.test(c.url)).length;
+    const writesBefore = listWrites();
     const cIn = doc.querySelector('[data-supc-id="c1"][data-supc-field="phone"]');
     cIn.value = '412-555-0111';
     cIn.dispatchEvent(new w.Event('input', { bubbles: true }));
-    assert('typing in a contact box is not taken for a supplier edit',
-      calls.filter(c => c.method === 'PUT' && /fct_lists/.test(c.url)).length === putsBefore);
+    await settle(700);
+    assert('typing in a contact box is not taken for a supplier edit', listWrites() === writesBefore);
 
-    // Renaming the supplier carries its contacts.
+    // Renaming the supplier: one operation, the composite, which moves its
+    // contacts, Procurement's rows and the purchase orders at the server.
+    const renames = () => sentOps().filter(o => o.op === 'rename');
+    const r0 = renames().length;
     const supName = doc.querySelector('[data-sup-idx="0"][data-sup-field="name"]');
     supName.dispatchEvent(new w.FocusEvent('focusin', { bubbles: true }));
     supName.value = 'Acme Supply Co';
     supName.dispatchEvent(new w.Event('input', { bubbles: true }));
     supName.dispatchEvent(new w.Event('change', { bubbles: true }));
     await settle(50);
-    assert('renaming a supplier moves its contacts to the new name',
-      renames.length === 1 && renames[0].from === 'Acme Supply' && renames[0].to === 'Acme Supply Co', JSON.stringify(renames));
+    const rn = renames().slice(r0);
+    assert('renaming a supplier sends one rename of the stored entry (its contacts move with it, at the server)',
+      rn.length === 1 && rn[0].match === 'acme supply' && rn[0].to === 'Acme Supply Co' && oldRenames.length === 0 && wholeSaves() === 0,
+      JSON.stringify(rn));
+    assert('  stored under the new name', S.value.suppliers.some(x => x.name === 'Acme Supply Co') && !S.value.suppliers.some(x => x.name === 'Acme Supply'));
 
     // Renamed by first clearing the box, leaving it, and coming back: the
     // rename still goes from the last real name.
@@ -1050,24 +1063,24 @@ async function runAdminChecks(b, cfg) {
       if (leave) el.dispatchEvent(new w.Event('change', { bubbles: true }));
       await settle(50);
     };
-    renames.length = 0;
+    let r1 = renames().length;
     await typeName('');
-    assert('a name box left blank renames nothing yet', renames.length === 0, JSON.stringify(renames));
+    assert('a name box left blank renames nothing yet', renames().length === r1, JSON.stringify(renames().slice(r1)));
     assert('  and gets its last real name back', nameBox().value === 'Acme Supply Co' && w.eval('lists.suppliers[0].name') === 'Acme Supply Co', nameBox().value);
     await typeName('Acme Supply Group');
+    let rr = renames().slice(r1);
     assert('  the name typed next renames from the last real one',
-      renames.length === 1 && renames[0].from === 'Acme Supply Co' && renames[0].to === 'Acme Supply Group', JSON.stringify(renames));
+      rr.length === 1 && rr[0].match === 'acme supply co' && rr[0].to === 'Acme Supply Group', JSON.stringify(rr));
 
     // The rename reaches the purchase orders too, so Procurement still
     // matches its rows to them.
     const poPuts = () => calls.filter(c => c.method === 'PUT' && /\/api\/purchase-orders/.test(c.url));
     w.eval(`purchaseOrders = [{ id: 'po7', po_number: 'PO-0007', supplier: 'acme supply group', project_id: '', cost_code: '', sub_code: '', status: 'pending', lines: [] },
       { id: 'po8', po_number: 'PO-0008', supplier: 'Bolt Bros', project_id: '', cost_code: '', sub_code: '', status: 'pending', lines: [] }]; _poLoadOk = true;`);
-    renames.length = 0;
     const putsAtRename = poPuts().length;
     // The server renames the orders naming it and says which (po_ids); the
     // page then reads the stored list again.
-    renameAnswer = { ok: true, moved: 1, pos: 1, po_ids: ['po7'] };
+    S.composite = { moved: 1, pos: 1, po_ids: ['po7'] };
     const storedPOs = { purchaseOrders: [{ id: 'po7', po_number: 'PO-0007', supplier: 'Acme Group', project_id: '', cost_code: '', sub_code: '', status: 'approved', lines: [] },
       { id: 'po8', po_number: 'PO-0008', supplier: 'Bolt Bros', project_id: '', cost_code: '', sub_code: '', status: 'pending', lines: [] }], updatedAt: '2026-11-16T10:00:00.000Z' };
     routes.unshift(c => (c.method === 'GET' && /\/api\/purchase-orders/.test(c.url) ? { status: 200, body: storedPOs } : null));
@@ -1081,22 +1094,26 @@ async function runAdminChecks(b, cfg) {
     assert('  …and the stored list, read again, is taken on with its version', w.eval("purchaseOrders.find(p => p.id === 'po7').status") === 'approved'
       && w.eval('_poBaseUpdatedAt') === '2026-11-16T10:00:00.000Z', w.eval('JSON.stringify(purchaseOrders)'));
     routes.shift();
-    renameAnswer = { ok: true, moved: 1 };
+    S.composite = null;
 
     // Renamed to another supplier's name: asked first.
-    renames.length = 0;
+    r1 = renames().length;
     w.confirm = () => false;
     await typeName('Bolt Bros');
     assert('renaming onto another supplier asks first, and Cancel puts the name back',
-      renames.length === 0 && nameBox().value === 'Acme Group'
+      renames().length === r1 && nameBox().value === 'Acme Group'
       && w.eval("lists.suppliers.map(s => s.name).join('|')") === 'Acme Group|Bolt Bros', w.eval("lists.suppliers.map(s => s.name).join('|')"));
     w.confirm = () => true;
     await typeName('bolt bros');
-    assert('  and OK merges them: one entry left, its contacts and rows moved',
-      renames.length === 1 && renames[0].from === 'Acme Group' && renames[0].to === 'Bolt Bros'
-      && w.eval("lists.suppliers.map(s => s.name).join('|')") === 'Bolt Bros', w.eval("lists.suppliers.map(s => s.name).join('|')"));
+    rr = renames().slice(r1);
+    assert('  and OK merges them: one entry left (its contacts and rows moved at the server)',
+      rr.length === 1 && rr[0].match === 'acme group' && rr[0].to === 'bolt bros' && rr[0].merge === true
+      && w.eval("lists.suppliers.map(s => s.name).join('|')") === 'Bolt Bros' && S.value.suppliers.map(x => x.name).join('|') === 'Bolt Bros',
+      JSON.stringify([rr, w.eval("lists.suppliers.map(s => s.name).join('|')"), S.value.suppliers]));
+    assert('  and no request of all these carried the whole lists', wholeSaves() === 0);
     routes.shift();
   }
+  routes.shift();
 }
 
 /**
