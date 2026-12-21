@@ -153,6 +153,7 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
       for (const k of (q.keys || '').split(',')) { const v = value(k); if (v != null) values[k] = v; }
       return send(200, { values });
     }
+    if (m === 'GET' && /^\/api\/data\/[^/]*_lists$/.test(p)) W.listGets = (W.listGets || 0) + 1;
     if (p.startsWith('/api/data/')) return send(200, m === 'GET' ? { value: value(p.slice('/api/data/'.length)), updated_at: '2026-12-01T00:00:00.000Z' } : { ok: true });
     if (p === '/api/documents') return send(200, { documents: [], folders: [], counts: {} });
     return send(200, {});
@@ -160,6 +161,16 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
   await page.goto((await BASE) + '/' + file);
   await page.waitForFunction(() => typeof projectsList !== 'undefined' && projectsList.length === 1 && typeof _poLoadOk !== 'undefined' && _poLoadOk,
     null, { timeout: 25000 });
+  // The start-up backfill of the older rows (2 s after the recent ones) and a
+  // redraw of the job figures it put off (a box had the caret) land before
+  // any check: with Home showing, that redraw reads the deadlines again, and
+  // one landing in a check's window was counted as that check's read.
+  // _drBackfillDone is a promise the row loader puts in place as it ends
+  // (_drBackfillGen counts its runs): until then it is the resolved one the
+  // page starts with, so the loader is waited for first.
+  await page.waitForFunction(() => _drBackfillGen > 0, null, { timeout: 25000 });
+  await page.evaluate(() => _drBackfillDone);
+  await page.waitForFunction(() => _jobFiguresTimer === null, null, { timeout: 10000 });
   await sleep(400);
   return { page, ctx, W, errors };
 }
@@ -185,7 +196,9 @@ async function pageChecks(browser, file, division) {
   // ── Records messages ──
   const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
   const G3 = ['custom-report', 'report-contact', 'branding'];
-  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3);
+  // 'lists' (build 6): a change to the division's lists recorded is read
+  // again; nothing records one yet (Mathis's list changes come later).
+  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3, ['lists']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
@@ -345,6 +358,15 @@ async function pageChecks(browser, file, division) {
     ok('  and the banner says "PO-0100 was deleted."', /PO-0100 was deleted\./.test(said3), said3);
     W.postAnswer = null;
   }
+  // ── Build 6: a change to the lists recorded (no box in use: read now) ──
+  await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+  await sleep(300);
+  const ln = W.listGets || 0;
+  await post(page, { kind: 'lists', division: division === 'turf' ? 'paving' : 'turf', ids: ['suppliers'] });
+  await sleep(700);
+  ok('another division\'s lists message reads nothing', (W.listGets || 0) === ln, (W.listGets || 0) - ln);
+  await post(page, { kind: 'lists', division, ids: ['suppliers'] });
+  ok('a lists message of this division reads its lists again', await until(() => (W.listGets || 0) > ln), (W.listGets || 0) - ln);
   ok('no page errors', !errors.length, errors);
   await ctx.close();
 }

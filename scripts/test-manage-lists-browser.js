@@ -22,9 +22,13 @@
  * Run against all three division pages, which carry the same modal.
  *
  * Also: a machine from the equipment register (register: true) is shown, not
- * offered to edit — its name and rate as text, a Register tag, no ✕ — and the
- * list saved after other edits carries it as it was. The Quarry's Manage
- * Lists shows the tag in place of Delete.
+ * offered to edit — its name and rate as text, a Register tag, no ✕ — and it
+ * stays as it was after other edits. The Quarry's Manage Lists shows the tag
+ * in place of Delete.
+ *
+ * From build 6 every change here is one operation on the list as stored
+ * (POST /api/data/<key>), answered by a stand-in that runs the server's own
+ * rules (scripts/lib/list-stub.js); no whole save of the lists is sent.
  *
  * Harness traps (see test-haul-browser.js): served over HTTP, not file://, and
  * fct_division must match the page or it bounces to divisions.html.
@@ -37,6 +41,7 @@ const http = require('http');
 const fs   = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+const { listServer } = require('./lib/list-stub');
 
 const server = http.createServer((req, res) => {
   const f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
@@ -73,14 +78,14 @@ const REGISTER = EQUIPMENT.filter(e => e.register);
 
 async function run(browser, { file, division, listsKey, crm }) {
   console.log(`\n${file}`);
-  const STORE = {
-    [listsKey]: {
-      equipment: EQUIPMENT.map(e => ({ ...e })),
-      employees: [{ name: 'Sam', non_prevailing_rate: 30, prevailing_rate: 50, job_class: '' }],
-      field_types: ['Football', 'Soccer'], job_classes: ['Laborer', 'Operator'],
-      infill_types: [], cost_codes: [], suppliers: [],
-    },
-  };
+  const S = listServer(listsKey, {
+    equipment: EQUIPMENT.map(e => ({ ...e })),
+    employees: [{ name: 'Sam', non_prevailing_rate: 30, prevailing_rate: 50, job_class: '' }],
+    field_types: ['Football', 'Soccer'], job_classes: ['Laborer', 'Operator'],
+    infill_types: [], cost_codes: [], suppliers: [],
+  });
+  const STORE = {};
+  let wholeSaves = 0;
   const page = await browser.newPage({ viewport: { width: 1474, height: 889 } });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -102,6 +107,14 @@ async function run(browser, { file, division, listsKey, crm }) {
     }
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
+      if (key === listsKey) {
+        if (req.method() === 'GET') return json(S.read());
+        if (req.method() === 'POST') {
+          const r = S.post(JSON.parse(req.postData() || '{}'));
+          return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) });
+        }
+        if (req.method() === 'PUT') { wholeSaves++; return route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"Refused"}' }); }
+      }
       if (req.method() === 'GET') return json({ value: key in STORE ? STORE[key] : null });
       if (req.method() === 'PUT') {
         try { STORE[key] = JSON.parse(req.postData() || '{}').value; } catch {}
@@ -117,7 +130,7 @@ async function run(browser, { file, division, listsKey, crm }) {
   await sleep(300);
 
   const onPage   = () => page.evaluate(() => lists.equipment.map(e => e.name));
-  const onServer = () => (STORE[listsKey].equipment || []).map(e => e.name);
+  const onServer = () => (S.value.equipment || []).map(e => e.name);
   const popovers = () => page.locator('.del-confirm').count();
   const xFor = async name => {
     const btn = page.locator(`#items-equipment .remove-item[data-idx="${(await onPage()).indexOf(name)}"]`);
@@ -152,7 +165,8 @@ async function run(browser, { file, division, listsKey, crm }) {
   if (await popovers()) await page.click('.del-confirm .dc-yes');
   await sleep(300);
   ok('Yes removes it from the list on the page', !(await onPage()).includes('Pick'));
-  ok('…and from the list saved to the server', !onServer().includes('Pick'), onServer().join(', '));
+  ok('…and from the list stored on the server, by one remove', !onServer().includes('Pick')
+    && JSON.stringify(S.posts.slice(-1)[0].ops.map(o => [o.op, o.list, o.match])) === '[["remove","equipment","pick"]]', onServer().join(', '));
   ok('…and nothing else', onServer().length === EQUIPMENT.length - 1, `${onServer().length} left`);
   ok('…and the row is gone from the modal',
     !(await page.locator('#items-equipment input[data-field="name"]').evaluateAll(els => els.map(e => e.value))).includes('Pick'));
@@ -185,10 +199,11 @@ async function run(browser, { file, division, listsKey, crm }) {
   await cost.fill('45');
   await cost.blur();
   await sleep(300);
-  const saved = (STORE[listsKey].equipment.find(e => e.name === 'Hydroseed Truck') || {}).unit_cost;
-  ok('a unit cost typed into a row is saved', saved === 45, `server has ${saved}`);
-  const regSaved = STORE[listsKey].equipment.filter(e => e.register);
-  ok('…and the list saved carries the register\'s machines as they were', JSON.stringify(regSaved) === JSON.stringify(REGISTER),
+  const saved = (S.value.equipment.find(e => e.name === 'Hydroseed Truck') || {}).unit_cost;
+  ok('a unit cost typed into a row is saved, as one set of that field', saved === 45
+    && JSON.stringify(S.posts.slice(-1)[0].ops.map(o => [o.op, o.match, Object.keys(o.fields || {})])) === '[["set","hydroseed truck",["unit_cost"]]]', `server has ${saved}`);
+  const regSaved = S.value.equipment.filter(e => e.register);
+  ok('…and the register\'s machines are as they were', JSON.stringify(regSaved) === JSON.stringify(REGISTER),
     JSON.stringify(regSaved));
 
   // Another list on the same modal: Field Types.
@@ -197,22 +212,29 @@ async function run(browser, { file, division, listsKey, crm }) {
   await sleep(100);
   if (await popovers()) await page.click('.del-confirm .dc-yes');
   await sleep(300);
-  ok('✕ works on Field Types too', JSON.stringify(STORE[listsKey].field_types) === '["Football"]',
-    JSON.stringify(STORE[listsKey].field_types));
+  ok('✕ works on Field Types too', JSON.stringify(S.value.field_types) === '["Football"]',
+    JSON.stringify(S.value.field_types));
 
   await page.evaluate(() => closeModal());
 
   // ✕ in CRM Lists runs its own confirm and nothing else.
   if (crm) {
+    ok('Turf\'s CRM pick lists were seeded by one seed operation, the other lists untouched',
+      S.posts.filter(b => b.ops.some(o => o.op === 'seed')).length === 1 && S.value.crm_contact_types.length > 0 && S.value._crm_lists_seeded === true
+      && S.value.employees.length === 1, JSON.stringify(S.posts.map(b => b.ops.map(o => o.op))));
     await page.evaluate(() => openCrmLists('crm_contact_types'));
     await sleep(200);
     const before = await page.evaluate(() => (lists.crm_contact_types || []).length);
     await page.locator('#crm-lists-body .remove-item[title="Remove from the list"]').first().click();
     await sleep(200);
     ok('✕ in CRM Lists raises no stray Manage Lists confirm', await popovers() === 0, `${await popovers()} open`);
-    ok('…and still removes its value', await page.evaluate(() => (lists.crm_contact_types || []).length) === before - 1);
+    await sleep(300);
+    ok('…and still removes its value', await page.evaluate(() => (lists.crm_contact_types || []).length) === before - 1
+      && S.value.crm_contact_types.length === before - 1);
     await page.evaluate(() => closeCrmLists());
   }
+
+  ok('no whole save of the lists was sent (build 6: one operation per change)', wholeSaves === 0, `${wholeSaves} sent`);
 
   ok('no page errors', errors.length === 0, errors.join(' | '));
   await page.close();

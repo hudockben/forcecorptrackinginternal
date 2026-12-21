@@ -104,6 +104,9 @@ const H = {
 // (the code before this), none.
 let PAGE_REV = '1';
 try { PAGE_REV = String(require(path.join(ROOT, 'api/lib/page-rev.js')).MIN_PAGE_REV); } catch { /* before the build was named */ }
+// The build this checkout's pages are: the server's least or later (build 6
+// changes the lists one entry at a time while build 5 is still taken).
+const PAGE_BUILD = (fs.readFileSync(path.join(ROOT, 'tracker.html'), 'utf8').match(/const FCT_PAGE_REV = '(\d+)'/) || [])[1] || PAGE_REV;
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -245,6 +248,11 @@ const banner = page => page.evaluate(() => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
   browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
   try {
+    // The company is on file, as every real one is: a list change the page
+    // sends (Turf's first seed of the CRM pick lists) keeps its receipt
+    // under it.
+    await pool.query(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Old Page UI', $2) ON CONFLICT (code) DO NOTHING`,
+      [CO, ['turf', 'paving', 'kiewit', 'mansio']]);
     // ── A recovery pass saves no job that has a record ───────────────────────
     console.log('\n[a recovery pass saves no job that has a record]');
     await cleanUp();
@@ -357,7 +365,8 @@ const banner = page => page.evaluate(() => {
     const cur = await openPage('office');
     const api = cur.log;
     assert('every request it makes to the data, bid and daily-row endpoints names its build',
-      api.length > 5 && api.every(l => l.named === PAGE_REV), JSON.stringify(api.filter(l => l.named !== PAGE_REV).map(l => [l.m, l.key, l.named]).slice(0, 5)));
+      api.length > 5 && Number(PAGE_BUILD) >= Number(PAGE_REV) && api.every(l => l.named === PAGE_BUILD),
+      JSON.stringify([PAGE_BUILD, PAGE_REV, api.filter(l => l.named !== PAGE_BUILD).map(l => [l.m, l.key, l.named]).slice(0, 5)]));
     assert('  and the browser says which page it is (the Referer)', api.every(l => /\/tracker\.html$/.test(l.referer)), api[0] && api[0].referer);
     assert('it holds the archived job, off the job list', await cur.page.evaluate(() => archivedProjects.map(p => p.id).join(' ') === 'arch' && projectsList.map(p => p.id).join(' ') === 'j1 j2'),
       await cur.page.evaluate(() => JSON.stringify([projectsList.map(p => p.id), archivedProjects.map(p => p.id)])));
@@ -532,6 +541,8 @@ const banner = page => page.evaluate(() => {
     await office3.ctx.close();
   } finally {
     await cleanUp().catch(() => {});
+    await pool.query('DELETE FROM record_tombstones WHERE company_code = $1', [CO]).catch(() => {});
+    await pool.query('DELETE FROM companies WHERE code = $1', [CO]).catch(() => {});
     await browser.close().catch(() => {});
     server.close();
     await pool.end();

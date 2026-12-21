@@ -3532,7 +3532,7 @@ const DIVISION    = 'mansio';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '5';
+const FCT_PAGE_REV = '6';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -9019,6 +9019,9 @@ async function _jobComboCycle(id, c) {
 // own retry here, and their own check for the leave prompt and Sign Out.
 const _jobRetryers = [];
 const _jobUnsavedCheckers = [];
+// What else this page holds signed out (a list's change): named in the note
+// for the sign-in page beside the jobs.
+const _jobSignedOutNamers = [];
 const _JOB_RETRY_MS = 60000;
 function _jobRetryTick() {
   if (_fctSessionOver()) return;
@@ -9064,7 +9067,8 @@ function _jobJoinNames(names) {
 /** Sign Out: with a change not saved yet, asked first in the page. */
 function _jobSignOut() {
   const names = _jobUnsavedNames();
-  if (names.length && !confirm(`${_jobJoinNames(names)} ${names.length > 1 ? 'have' : 'has'} a change that is not saved yet. Sign out anyway and lose it?`)) return;
+  const said = _jobJoinNames(names).replace(/^the /, 'The ');
+  if (names.length && !confirm(`${said} ${names.length > 1 ? 'have' : 'has'} a change that is not saved yet. Sign out anyway and lose it?`)) return;
   logout();
 }
 // What logout() leaves for the sign-in page (index.html shows it once): the
@@ -9074,6 +9078,7 @@ function _jobSignOut() {
 function _jobSignoutNote() {
   const names = _jobUnsavedNames();
   Object.keys(_jobQ).forEach(id => { if (_jobQ[id].signedOut) names.push(_jobNameOf(id)); });
+  _jobSignedOutNamers.forEach(fn => { try { (fn() || []).forEach(n => names.push(n)); } catch { /* none */ } });
   const jobs = [...new Set(names)];
   try {
     if (jobs.length) {
@@ -9733,6 +9738,92 @@ function _poLegacyRowWrites(fields, lines) {
 // for what is MISSING from it (the PO # notice, Create) may run against the
 // empty list a failed read leaves behind.
 let _poLoadOk = false;
+
+/**
+ * Whether the order list in hand holds something the stored one does not yet:
+ * a save out, one that failed and is owed, an answer waiting for focus to
+ * leave a box, or edits and deletes not saved. A read then is older than what
+ * is here, and taking it whole would drop them (the poll's own rule).
+ */
+function _poHoldsUnsaved() {
+  return Boolean(_poSaving || _poSaveFailed || _poDeferredAdopt.length
+    || Object.keys(_poEditedFields).length || Object.keys(_poEditedLines).length
+    || Object.keys(_poDeletedLines).length || _poDeletedOrders.size);
+}
+/**
+ * Read the stored order list again and take it on now, rather than at the
+ * next poll — after a supplier rename the server made. Kept from the PO tab
+ * only while a box there is being typed in (the poll's own rule). Resolves
+ * true when the list in hand is the server's. A failed read changes nothing.
+ */
+let _poRereading = null;
+function _poReread() {
+  if (_poRereading) return _poRereading;
+  _poRereading = (async () => {
+    try {
+      if (_poHoldsUnsaved()) return false;
+      const epoch = _poSaveEpoch;
+      const r = await fetch(`${API_BASE}/purchase-orders?division=mansio`, { headers: { 'Authorization': `Bearer ${fctToken}` } });
+      if (!r.ok) return false;
+      // A save started, or landed, while this read was out: it is older.
+      if (_poSaveEpoch !== epoch || _poHoldsUnsaved()) return false;
+      const data = await r.json();
+      const incoming = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
+      _migratePOs(incoming);
+      if (JSON.stringify(incoming) === JSON.stringify(purchaseOrders)) {
+        // The list in hand IS that version: it is this page's base now.
+        _poBaseUpdatedAt = data.updatedAt || _poBaseUpdatedAt;
+        _poLoadOk = true;
+        return true;
+      }
+      const a = document.activeElement;
+      if (activeTab === 'po' && a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
+      if (_poSaveEpoch !== epoch || _poHoldsUnsaved()) return false;
+      const before = purchaseOrders;
+      purchaseOrders = incoming;
+      _poBaseUpdatedAt = data.updatedAt || _poBaseUpdatedAt;
+      _poLoadOk = true;
+      // The job rows behind what changed follow on screen, as the poll does.
+      incoming.forEach(po => {
+        const was = po && before.find(p => p && p.id === po.id);
+        if (po && (!was || JSON.stringify(was) !== JSON.stringify(po))) _poRowsFollowOrder(po, was);
+      });
+      if (activeTab === 'po') renderPOTab();
+      _bidMatListChanged(before, incoming);
+      return true;
+    } catch (err) {
+      console.warn('[po] could not read the purchase orders again:', err && err.message);
+      return false;
+    } finally {
+      _poRereading = null;
+    }
+  })();
+  return _poRereading;
+}
+// A read of the list owed once nothing unsaved holds it back (_poRereadWhenSettled).
+let _poRereadOwed = false;
+/**
+ * _poReread, now or as soon as nothing unsaved holds a read back — after a
+ * supplier rename the server made. A save of the list out across the rename
+ * answers with its orders as stored BEFORE it, and taking that answer on put
+ * the old supplier back on this page's order, and its next save wrote it
+ * back over the server's rename. _poAfterAdopt calls back once a save's
+ * answer is in.
+ */
+function _poRereadWhenSettled() {
+  _poRereadOwed = false;
+  if (_poHoldsUnsaved()) { _poRereadOwed = true; return; }
+  const epoch = _poSaveEpoch;
+  _poReread().then(done => {
+    if (done) return;
+    if (_poHoldsUnsaved()) _poRereadOwed = true;
+    else if (_poSaveEpoch !== epoch) setTimeout(_poRereadWhenSettled, 0);
+  });
+}
+/** A purchase-order save's answer was taken on: a re-read owed since a supplier rename goes. */
+function _poAfterAdopt(changed) {
+  if (_poRereadOwed) setTimeout(_poRereadWhenSettled, 0);
+}
 
 async function loadPurchaseOrders() {
   try {
@@ -15137,6 +15228,1044 @@ function renderProjectsTab() {
 
 function renderProjectInfoComputed() { renderProjectsTab(); }
 
+/* ══ LIST SAVES: begin ════════════════════════════════════════════════════
+   A list (the employees, machines, suppliers, cost codes and pick lists) is
+   changed one entry at a time: each change the person makes is an operation
+   (add an entry, set a field of one, rename one, remove one) sent to the
+   server (POST /api/data/<key>), which applies it to the list as stored. So
+   two people's changes to different entries both land. A change to an entry
+   someone else changed meanwhile is weighed as the job saves weigh one: the
+   person's value is written only where it was made after the list was last
+   written (how long ago each was, by the page's clocks and the database's
+   own); else the stored value stays and the person is told, naming the list
+   and the entry. An entry someone deleted stays deleted.
+   One request per list key is out at a time; the operations made meanwhile
+   wait and go together in the next. A request whose answer did not come is
+   sent again as it was, under the same id, so the server applies it once;
+   after four tries it is kept on the page with a message and tried again
+   every minute, the tab shown or not, and the browser asks before the page
+   is closed. A refused request is shown once and dropped. Nothing is kept in
+   the browser for later.
+   This block is the same, word for word, on tracker.html, paving.html and
+   kiewit-pinetree.html (kiewit-mansio.html is built from Kiewit's); what
+   differs per page is outside it: the key, the page's copy of the lists and
+   how it is drawn (_listRegister). */
+
+// ── The lists and their entries (as api/lib/list-entries.js has them) ───
+const _listText = title => ({ kind: 'strings', title });
+const _LIST_SHAPES = {
+  field_types: _listText('Field Types'),
+  job_classes: _listText('Job Classes'),
+  infill_types: _listText('Infill Types'),
+  employees: { kind: 'named', title: 'Employees', fields: { job_class: 'text', prevailing_rate: 'rate', non_prevailing_rate: 'rate' } },
+  equipment: { kind: 'named', title: 'Equipment', fields: { unit_cost: 'rate' } },
+  suppliers: { kind: 'named', title: 'Suppliers', fields: { state: 'state', address: 'text', phone: 'text', website: 'text' } },
+  cost_codes: { kind: 'codes', title: 'Cost Codes', fields: { description: 'text' } },
+  crm_contact_types: _listText('CRM Contact Types'),
+  crm_org_types: _listText('CRM Organization Types'),
+  crm_field_types: _listText('CRM Field Types'),
+  crm_turf_products: _listText('CRM Turf Products'),
+  crm_sources: _listText('CRM Sources'),
+  crm_loss_reasons: _listText('CRM Loss Reasons'),
+  crm_lead_contacts: _listText('CRM Lead Contacts'),
+};
+const _LIST_SEEDED = '_crm_lists_seeded';
+const _LIST_FIELD_WORDS = {
+  name: 'The name', job_class: 'The job class', prevailing_rate: 'The prevailing rate',
+  non_prevailing_rate: 'The non-prevailing rate', unit_cost: 'The cost', state: 'The state',
+  address: 'The address', phone: 'The phone', website: 'The website', description: 'The description',
+};
+const _listIsObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const _listBlank = v => v === undefined || v === null || v === '';
+const _listClone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+// The key an entry is known by: a name or text with its spacing and letter
+// case folded, a cost code's value trimmed.
+function _listFold(shape, v) {
+  if (_listBlank(v) || typeof v === 'object') return '';
+  return shape.kind === 'codes' ? String(v).trim() : String(v).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+// An entry as the server reads it: a man, machine or supplier kept as bare
+// text is { name }, a bare cost code { value, description: '' }.
+function _listNorm(shape, raw) {
+  if (shape.kind === 'named' && typeof raw === 'string') return { name: raw };
+  if (shape.kind === 'codes' && (typeof raw === 'string' || typeof raw === 'number')) return { value: raw, description: '' };
+  return raw;
+}
+function _listKeyOf(shape, e) {
+  const n = _listNorm(shape, e);
+  if (shape.kind === 'strings') return _listFold(shape, n);
+  if (shape.kind === 'named') return _listIsObj(n) && typeof n.name === 'string' ? _listFold(shape, n.name) : '';
+  return _listIsObj(n) && !_listBlank(n.value) ? String(n.value).trim() : '';
+}
+// The text an entry is shown by.
+function _listNameOf(shape, e) {
+  const n = _listNorm(shape, e);
+  if (shape.kind === 'strings') return String(n == null ? '' : n);
+  if (shape.kind === 'named') return _listIsObj(n) ? String(n.name == null ? '' : n.name) : '';
+  return _listIsObj(n) ? String(n.value == null ? '' : n.value) : '';
+}
+const _listNumberish = v => (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)));
+// Two values the same as the server compares them: blanks alike, a number
+// and its text alike, objects by their keys, lists in order.
+function _listSame(a, b) {
+  if (_listBlank(a) || _listBlank(b)) return _listBlank(a) && _listBlank(b);
+  if ((typeof a === 'number' || typeof b === 'number') && _listNumberish(a) && _listNumberish(b)) return Number(a) === Number(b);
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => _listSame(x, b[i]));
+  if (_listIsObj(a) || _listIsObj(b)) {
+    if (!_listIsObj(a) || !_listIsObj(b)) return false;
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].every(k => _listSame(a[k], b[k]));
+  }
+  return a === b;
+}
+// An entry's canonical text: keys sorted, blanks left out.
+function _listCanon(v) {
+  const c = x => {
+    if (Array.isArray(x)) return x.map(y => (_listBlank(y) ? '' : c(y)));
+    if (_listIsObj(x)) { const o = {}; Object.keys(x).sort().forEach(k => { if (!_listBlank(x[k])) o[k] = c(x[k]); }); return o; }
+    return x;
+  };
+  const out = c(v);
+  return JSON.stringify(out === undefined ? null : out);
+}
+// A field's value as the server stores it: a state upper-cased, a rate a number.
+function _listFieldValue(shape, k, v) {
+  const kind = shape.fields && shape.fields[k];
+  if (kind === 'state' && typeof v === 'string') return v.toUpperCase();
+  if (kind === 'rate' && _listNumberish(v)) return Number(v);
+  return v;
+}
+// An added entry as it is stored.
+function _listNewEntry(shape, e) {
+  if (shape.kind === 'strings') return String(e).trim();
+  if (shape.kind === 'named') {
+    const o = typeof e === 'string' ? { name: e } : Object.assign({}, e);
+    o.name = String(o.name == null ? '' : o.name).trim();
+    Object.keys(o).forEach(k => { if (k !== 'name') o[k] = _listFieldValue(shape, k, o[k]); });
+    return o;
+  }
+  const o = typeof e === 'string' || typeof e === 'number' ? { value: e, description: '' } : Object.assign({ description: '' }, e);
+  o.value = String(o.value).trim();
+  return o;
+}
+function _listRelabel(shape, n, to) {
+  if (shape.kind === 'strings') return to;
+  if (shape.kind === 'named') return Object.assign({}, n, { name: to });
+  return Object.assign({}, n, { value: to });
+}
+// The entry `match` names in `arr`: { key, index (-1: none), count, indices,
+// recount (the list holds the key another number of times than `of` says) }.
+// An entry saved with no name (an older page stored one for a row nobody
+// typed in) is named '' ({ key: '', nth, of } for one of several), as the
+// server names it, so it can still be changed and removed.
+function _listFind(arr, shape, match) {
+  const key = _listFold(shape, _listIsObj(match) ? match.key : match);
+  const indices = [];
+  (Array.isArray(arr) ? arr : []).forEach((e, i) => { if (_listKeyOf(shape, e) === key) indices.push(i); });
+  if (!indices.length) return { key, index: -1, count: 0, indices };
+  const of = _listIsObj(match) ? match.of : 1, nth = _listIsObj(match) ? match.nth : 1;
+  if (indices.length !== of) return { key, index: -1, recount: true, count: indices.length, indices };
+  return { key, index: indices[nth - 1], count: indices.length, indices };
+}
+/** How an entry is named in an operation: its key, or for one listed more than once, which of them. */
+function _listAddr(arr, shape, i) {
+  const e = (Array.isArray(arr) ? arr : [])[i];
+  const key = _listKeyOf(shape, e);
+  const same = arr.map((x, j) => (_listKeyOf(shape, x) === key ? j : -1)).filter(j => j >= 0);
+  return same.length > 1 ? { key, nth: same.indexOf(i) + 1, of: same.length } : key;
+}
+const _listMatchKey = (shape, m) => _listFold(shape, _listIsObj(m) ? m.key : m);
+/** A drawn box's attributes naming entry `i` of `list` (as this page expects it stored): its handler finds the entry by them, never by its place, which a colleague's change moves. */
+function _listAttrs(key, list, i) {
+  const a = _listAddr(_listShadow(key)[list] || [], _LIST_SHAPES[list], i);
+  const k = String(_listIsObj(a) ? a.key : a).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  return `data-entry="${k}"${_listIsObj(a) ? ` data-nth="${a.nth}" data-of="${a.of}"` : ''}`;
+}
+/** The entry a drawn box names (_listAttrs): its key, or { key, nth, of }; null for none. */
+function _listMatchOf(el) {
+  const d = el && el.dataset;
+  if (!d || d.entry === undefined) return null;
+  return d.of ? { key: d.entry, nth: Number(d.nth), of: Number(d.of) } : d.entry;
+}
+
+// The operations applied to a copy of a list record, as the page expects
+// the server to apply them: what it holds once they land. Pure.
+function _listApply(copy, ops) {
+  const out = _listIsObj(copy) ? Object.assign({}, copy) : {};
+  const mine = new Set();
+  const arr = list => {
+    if (!mine.has(list)) { out[list] = Array.isArray(out[list]) ? out[list].slice() : []; mine.add(list); }
+    return out[list];
+  };
+  for (const op of ops || []) {
+    if (op.op === 'seed') {
+      const lists = _listIsObj(op.lists) ? op.lists : {};
+      Object.keys(lists).forEach(l => {
+        if (!out[_LIST_SEEDED] && (!Array.isArray(out[l]) || !out[l].length)) { out[l] = lists[l].slice(); mine.add(l); }
+        else if (!Array.isArray(out[l])) arr(l);
+      });
+      out[_LIST_SEEDED] = true;
+      continue;
+    }
+    const shape = _LIST_SHAPES[op.list];
+    if (!shape) continue;
+    const a = arr(op.list);
+    if (op.op === 'add') {
+      const e = _listNewEntry(shape, op.entry);
+      const k = _listKeyOf(shape, e);
+      if (k && !a.some(x => _listKeyOf(shape, x) === k)) a.push(e);
+      continue;
+    }
+    const f = _listFind(a, shape, op.match);
+    if (f.index < 0) continue;
+    if (op.op === 'remove') { a.splice(f.index, 1); continue; }
+    const cur = _listNorm(shape, a[f.index]);
+    if (op.op === 'set') {
+      const next = Object.assign({}, _listIsObj(cur) ? cur : {});
+      Object.keys(op.fields || {}).forEach(k => { next[k] = _listFieldValue(shape, k, op.fields[k]); });
+      a[f.index] = next;
+    } else if (op.op === 'rename') {
+      const to = String(op.to).trim();
+      const toKey = _listFold(shape, to);
+      if (toKey !== f.key && a.some(x => _listKeyOf(shape, x) === toKey)) {
+        if (op.merge === true) a.splice(f.index, 1);
+        continue;
+      }
+      a[f.index] = _listRelabel(shape, cur, to);
+    }
+  }
+  return out;
+}
+
+// ── Per key: the copy last read, and what this page has still to save ───
+const _listBase = {};          // key → { v, copy, seq, loaded }
+let _listBaseSeq = 0;
+const _listQ = {};
+const _listReg = {};           // key → the page's own: title, take(copy), redraw(), renamed(), askMerge()
+// This page's own id for its requests (a duplicated tab makes its own): in
+// memory only, never in the browser's storage.
+const _listPageId = (() => {
+  try { if (crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID().replace(/-/g, ''); } catch { /* below */ }
+  try {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  } catch { return (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 32); }
+})();
+let _listRidNo = 0;
+const _listRid = () => `page.${_listPageId}.${++_listRidNo}`;
+let _listNoticeNo = 0;
+// A request is sent again under its id for at most a day; after that the
+// server may have swept its receipt, and it is settled by a read.
+const _LIST_RID_MS = 24 * 60 * 60 * 1000;
+const _LIST_SET_WAIT_MS = 600;
+const _LIST_MAX_OPS = 1000;
+const _LIST_MAX_BYTES = 800 * 1024;
+
+/** A key's page side: { title (the list's name for a message), take(copy), redraw(), renamed(op, result), askMerge(from, to) }. */
+function _listRegister(key, reg) { _listReg[key] = reg; }
+function _listQueue(key) {
+  return _listQ[key] || (_listQ[key] = {
+    out: null, waiting: [], parts: [], tries: 0, parked: false, signedOut: false,
+    finish: [], replace: null, soon: null, cycling: false, keepalive: false, idle: [], shadow: null, showOwed: false, showSoon: null,
+    moved: new Map(),
+  });
+}
+function _listOpsOf(q) { return [].concat(q.out ? q.out.ops : [], ...q.parts.map(p => p.ops), q.waiting); }
+/** What the page expects the server to hold once its changes land. */
+function _listShadow(key) {
+  const q = _listQueue(key);
+  if (!q.shadow) q.shadow = _listApply(_listBase[key] ? _listBase[key].copy : {}, _listOpsOf(q));
+  return q.shadow;
+}
+function _listLoaded(key) { return Boolean(_listBase[key] && _listBase[key].loaded); }
+
+// ── Words ───────────────────────────────────────────────────────────────
+// The lists a set of operations touches: "the Suppliers list", "the
+// Employees and Equipment lists"; none named: the key's own title.
+function _listWhat(key, ops) {
+  const names = [...new Set((ops || []).map(o => (o.op === 'seed' ? 'CRM' : (_LIST_SHAPES[o.list] || {}).title)).filter(Boolean))];
+  if (!names.length) return (_listReg[key] && _listReg[key].title) || 'the lists';
+  return `the ${_jobJoinNames(names)} list${names.length > 1 ? 's' : ''}`;
+}
+function _listEntryWords(op, e) {
+  const shape = _LIST_SHAPES[op.list];
+  const name = e !== undefined && shape ? _listNameOf(shape, e) : String(_listIsObj(op.match) ? op.match.key : (op.match || ''));
+  return `“${name || '(blank)'}”`;
+}
+const _listOnWords = op => `on the ${(_LIST_SHAPES[op.list] || {}).title || 'list'} list`;
+
+// ── The request and its answer ──────────────────────────────────────────
+/**
+ * POST `ops` to list key `key` under request id `rid`: { ok, status,
+ * results, version, read, age, replayed, error, detail, wipe, at }, `at`
+ * the page's clocks when the answer came; or { lost } where no answer came
+ * or a 5xx other than Busy (the request may have landed).
+ */
+async function apiListOps(key, rid, ops, opts) {
+  opts = opts || {};
+  const body = { rid, ops };
+  if (opts.force) body.force = true;
+  const init = { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` }, body: JSON.stringify(body) };
+  const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
+  let r;
+  try { r = await fetch(`${API_BASE}/data/${key}`, init); } catch { return { lost: true, status: 0 }; } finally { if (release) release(); }
+  const at = _jobNow();
+  let j = null;
+  try { j = await r.json(); } catch { /* no body */ }
+  const error = (j && j.error) || '', detail = (j && j.detail) || '';
+  if (r.status === 503 && error === 'Busy') return { ok: false, status: 503, error, detail, at };
+  if (!r.status || r.status >= 500 || (r.ok && !(j && Array.isArray(j.results)))) return { lost: true, status: r.status || 0, error, detail, at };
+  return {
+    ok: r.ok, status: r.status, results: r.ok ? j.results : null,
+    version: j && j.version != null ? j.version : null, read: j && j.read != null ? j.read : null,
+    age: j && j.age != null ? j.age : null, replayed: Boolean(j && j.replayed),
+    error, detail, wipe: (j && j.wipe) || null, at,
+  };
+}
+function _listAnswerKind(a) {
+  if (a.lost) return 'lost';
+  if (a.ok) return 'ok';
+  if (a.status === 503) return 'busy';
+  if (a.status === 401) return 'signedOut';
+  if (a.status === 413) return 'tooLarge';
+  if (a.status === 409 && a.error === 'Reload' && a.wipe) return 'wipe';
+  return 'refused';
+}
+// What of an operation goes on the wire.
+function _listWire(op) {
+  const w = { op: op.op };
+  ['list', 'match', 'entry', 'fields', 'expect', 'to', 'merge', 'lists'].forEach(k => { if (op[k] !== undefined) w[k] = op[k]; });
+  if (op.op === 'seed') delete w.list;
+  return w;
+}
+
+// ── Making operations (the page's handlers call these) ──────────────────
+// A not-loaded key: the change waits for the first answered read.
+function _listUnloadedLine(key) {
+  if (_listLoaded(key)) return;
+  _jobNotice(`list:${key}:unloaded`, `Your change to ${_listWhat(key, _listOpsOf(_listQueue(key)))} is not saved yet: the list has not loaded from the server. `
+    + 'It is sent once the list loads. Keep this page open until this message goes.', { until: 'land' });
+}
+// Drawn boxes (`boxes`) named by `match`: what their handlers change from now.
+function _listReaddress(boxes, match) {
+  (boxes || []).forEach(b => {
+    if (!b || !b.dataset) return;
+    b.dataset.entry = String(_listIsObj(match) ? match.key : match);
+    if (_listIsObj(match)) { b.dataset.nth = String(match.nth); b.dataset.of = String(match.of); } else { delete b.dataset.nth; delete b.dataset.of; }
+  });
+}
+const _listMovedKey = (list, k) => `${list}\u0000${k}`;
+/**
+ * The entry a box names, for an operation. A box names a renamed entry by
+ * its new name as soon as the rename is made; where the rename is still
+ * waiting for its answer and could not be made on what the page last read
+ * (someone else listed that name meanwhile), the entry is still under its
+ * old name, and the colleague's entry of that name is not the one meant. A
+ * box drawn before its entry was renamed (an answer showed the entry under
+ * another name, someone else's rename included) names it as it is now.
+ */
+function _listAim(key, list, match) {
+  const shape = _LIST_SHAPES[list];
+  if (!shape) return match;
+  const q = _listQueue(key);
+  const k = _listMatchKey(shape, match);
+  const sh = _listShadow(key)[list];
+  const rn = _listOpsOf(q).find(o => o.op === 'rename' && o.list === list && o.merge !== true
+    && _listFold(shape, o.to) === k && _listMatchKey(shape, o.match) !== k && _listFind(sh, shape, o.match).index >= 0);
+  if (rn) return rn.match;
+  let at = match;
+  for (let hop = 0; hop < 5 && _listFind(sh, shape, at).index < 0; hop++) {
+    const to = q.moved.get(_listMovedKey(list, _listMatchKey(shape, at)));
+    if (to === undefined) break;
+    at = to;
+  }
+  return _listFind(sh, shape, at).index >= 0 ? at : match;
+}
+/**
+ * Queue one operation on list key `key`: { op: 'add', list, entry } |
+ * { op: 'rename', list, match, to, merge? } | { op: 'remove', list, match } |
+ * { op: 'seed', lists }. `done(result)`, given, is called with its result
+ * once it is answered ({ status, entry }; status 'parked' or 'refused' where
+ * it was not). Stamped now; a remove carries the entry as this page has it.
+ * `boxes` (a rename, or the add that names an entry saved with no name): the
+ * drawn boxes of the entry, which name it by its new name from now, and by
+ * `back` again where the change does not land.
+ */
+function _listDo(key, op) {
+  const q = _listQueue(key);
+  const t = _jobNow();
+  op.since = op.since || {};
+  if (op.op === 'rename') op.since.name = op.since.name || t;
+  else op.since[''] = op.since[''] || t;
+  if (op.op === 'remove' || op.op === 'rename') {
+    const shape = _LIST_SHAPES[op.list];
+    op.match = _listAim(key, op.list, op.match);
+    const sh = _listShadow(key)[op.list];
+    const f = _listFind(sh, shape, op.match);
+    if (f.index < 0) return false;
+    op.was = _listClone(_listNorm(shape, sh[f.index]));
+    if (op.op === 'remove' && op.expect === undefined) op.expect = op.was;
+  }
+  if (op.boxes) {
+    const shape = _LIST_SHAPES[op.list];
+    if (op.back === undefined) op.back = op.match;
+    _listReaddress(op.boxes, op.op === 'add' ? _listKeyOf(shape, _listNewEntry(shape, op.entry)) : _listFold(shape, op.to));
+  }
+  q.waiting.push(op);
+  q.shadow = null;
+  _listUnloadedLine(key);
+  _listShow(key);
+  _listPump(key);
+  return true;
+}
+/**
+ * The entry a box names (`match`, as the page has it) given the name `to`:
+ * one rename (`merge` where the person agreed to merge it into the entry of
+ * that name), its drawn `boxes` naming it by the new name from now. An entry
+ * saved with no name has no name the server could follow, so it is named
+ * by adding it under the name and removing the nameless one. False where
+ * nothing was queued.
+ */
+function _listRename(key, list, match, to, boxes, merge) {
+  const shape = _LIST_SHAPES[list];
+  match = _listAim(key, list, match);
+  const sh = _listShadow(key)[list];
+  const f = _listFind(sh, shape, match);
+  if (!shape || f.index < 0) return false;
+  to = String(to == null ? '' : to).trim();
+  if (f.key !== '') return _listDo(key, { op: 'rename', list, match, to, merge: merge ? true : undefined, boxes });
+  const entry = _listRelabel(shape, _listClone(_listNorm(shape, sh[f.index])), to);
+  if (_listIsObj(entry)) Object.keys(entry).forEach(k => { if (_listBlank(entry[k])) delete entry[k]; });
+  // Both in one request: the nameless entry is never removed without the add.
+  const q = _listQueue(key), cycling = q.cycling;
+  q.cycling = true;
+  let done = false;
+  try { done = _listDo(key, { op: 'add', list, entry, boxes, back: match }) && _listDo(key, { op: 'remove', list, match }); } finally { q.cycling = cycling; }
+  _listPump(key);
+  return done;
+}
+/**
+ * A field of an entry set (a rate, a job class, a supplier's phone): sent
+ * after a moment without typing (`now`: at once). A change to an entry
+ * whose set still waits joins it, keeping the first change's stamp; its
+ * `expect` is the value the page had before.
+ */
+function _listSet(key, list, match, field, value, now) {
+  const q = _listQueue(key);
+  const shape = _LIST_SHAPES[list];
+  match = _listAim(key, list, match);
+  const sh = _listShadow(key)[list];
+  const f = _listFind(sh, shape, match);
+  if (!shape || f.index < 0) return false;
+  const want = _listFieldValue(shape, field, value);
+  // A set is one field (a path, with its own stamp): the server applies a
+  // set whole or not at all, so a colleague's change of one field never
+  // holds back the person's change of another. Joined to the waiting set of
+  // the same field (its first stamp kept), or to the entry of an add not sent.
+  let last = null;
+  for (let i = q.waiting.length - 1; i >= 0; i--) {
+    const o = q.waiting[i];
+    if (o.list !== list) continue;
+    if (o.op === 'add') { if (_listKeyOf(shape, _listNewEntry(shape, o.entry)) === f.key) { last = o; break; } continue; }
+    if (_listMatchKey(shape, o.match) !== f.key) continue;
+    if (o.op === 'set' && !Object.prototype.hasOwnProperty.call(o.fields, field)) continue;
+    last = o;
+    break;
+  }
+  if (last && last.op === 'add' && !last.sent) {
+    last.entry = Object.assign({}, _listIsObj(last.entry) ? last.entry : { name: last.entry }, { [field]: want });
+  } else if (last && last.op === 'set' && !last.sent) {
+    last.fields[field] = want;
+    if (_listSame(last.expect[field], want)) q.waiting.splice(q.waiting.indexOf(last), 1);
+  } else {
+    const cur = _listNorm(shape, sh[f.index]);
+    const had = _listIsObj(cur) ? cur[field] : undefined;
+    if (_listSame(had, want)) return true;
+    q.waiting.push({
+      op: 'set', list, match: _listAddr(sh, shape, f.index), fields: { [field]: want },
+      expect: { [field]: had === undefined ? '' : had }, since: { [field]: _jobNow() }, was: _listClone(cur),
+    });
+  }
+  q.shadow = null;
+  _listUnloadedLine(key);
+  clearTimeout(q.soon);
+  q.soon = null;
+  if (now) _listPump(key);
+  else q.soon = setTimeout(() => { q.soon = null; _listPump(key); }, _LIST_SET_WAIT_MS);
+  _listTakeOnly(key);
+  return true;
+}
+/** Send now what waits a moment (a set being typed): closing a dialog, hiding the tab. */
+function _listFlush(key, keepalive) {
+  const q = _listQ[key];
+  if (!q || !q.soon) return;
+  clearTimeout(q.soon);
+  q.soon = null;
+  if (keepalive && !q.out) q.keepalive = true;
+  _listPump(key);
+}
+/** Settles once the key has nothing out or waiting: each change landed, refused or parked. */
+function _listIdle(key) {
+  return new Promise(resolve => { _listQueue(key).idle.push(resolve); _listCheckIdle(key); });
+}
+function _listCheckIdle(key) {
+  const q = _listQueue(key);
+  const stuck = q.parked || q.signedOut || !_listLoaded(key) || _fctSessionOver();
+  if (q.cycling || q.soon || (!stuck && (q.out || q.waiting.length || q.parts.length))) return;
+  q.idle.splice(0).forEach(r => r());
+}
+
+// ── The page's copy, drawn ──────────────────────────────────────────────
+// A box of key `key`'s lists in use (one inside what the page registered as
+// its `area`; none registered: any box): what is drawn waits for it to be
+// left, so nothing is redrawn under the cursor. A box elsewhere on the page
+// (a daily row, a job's card) does not hold the lists back.
+function _listEditing(key) {
+  const el = document.activeElement;
+  if (!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'))) return false;
+  if ((el.closest && el.closest('#mathis-panel')) || (typeof _homePickerFocused === 'function' && _homePickerFocused(el))) return false;
+  const reg = key !== undefined ? _listReg[key] : null;
+  return !(reg && reg.area) || Boolean(el.closest && el.closest(reg.area));
+}
+// The page's copy becomes the shadow at once (the pickers read it); not drawn.
+function _listTakeOnly(key) {
+  const reg = _listReg[key];
+  if (reg && typeof reg.take === 'function') reg.take(_listClone(_listShadow(key)));
+}
+// The page's copy taken now, and drawn once the event that changed it has
+// run its course: a box left by a click or a Tab hands its focus on only
+// after its change event, so a redraw from inside that event (no box in use
+// yet) would take away the box the person had just gone to, and what they
+// typed next would go nowhere. With a box in use, drawn once it is left.
+function _listShow(key) {
+  const q = _listQueue(key);
+  q.shadow = null;
+  _listTakeOnly(key);
+  q.showOwed = true;
+  if (!q.showSoon) q.showSoon = setTimeout(() => { q.showSoon = null; _listDraw(key); }, 0);
+}
+function _listDraw(key) {
+  const q = _listQueue(key);
+  if (!q.showOwed || _listEditing(key)) return;
+  q.showOwed = false;
+  const reg = _listReg[key];
+  if (reg && typeof reg.redraw === 'function') { try { reg.redraw(); } catch (err) { console.warn('[lists] redraw failed:', err && err.message); } }
+}
+function _listShowOwed() {
+  Object.keys(_listQ).forEach(key => {
+    const q = _listQ[key];
+    if (_listEditing(key)) return;
+    if (q.readOwed) { q.readOwed = false; _listRead(key).catch(() => {}); }
+    _listDraw(key);
+  });
+}
+document.addEventListener('focusout', () => setTimeout(_listShowOwed, 0));
+/**
+ * A name box typed in and not left yet: its rename is made when the box is
+ * left (its change event), which never comes if the page is closed or
+ * reloaded first. So the browser asks before the page is left with one, and
+ * hiding or leaving the page makes the rename then (`leave`, the box's own
+ * change handling). `list` names the list for the leave and Sign Out
+ * questions.
+ */
+let _listTyping = null;
+function _listTyped(key, list, el, leave) { _listTyping = { key, list, el, leave }; }
+function _listTypingNow() {
+  const t = _listTyping;
+  if (t && (!t.el.isConnected || document.activeElement !== t.el)) _listTyping = null;
+  return _listTyping;
+}
+
+// ── Reads ───────────────────────────────────────────────────────────────
+/**
+ * Read key `key` (versions=1) and take it: the base becomes the read, the
+ * page's copy the read with this page's changes still to save put on it.
+ * A read sent before a change of this page's landed is dropped. A read
+ * failed changes nothing. Resolves to the read's answer.
+ */
+async function _listRead(key) {
+  const seqAt = _listBaseSeq;
+  const got = await apiGetChecked(key, { versions: true });
+  if (got.ok) _listTakeRead(key, got, seqAt);
+  return got;
+}
+/** A poll's read: while a box of these lists is in use, read once it is left. */
+function _listReadSoon(key) {
+  if (_listEditing(key)) { _listQueue(key).readOwed = true; return Promise.resolve(null); }
+  return _listRead(key);
+}
+function _listTakeRead(key, got, seqAt) {
+  const b = _listBase[key];
+  if (b && b.loaded && b.seq > seqAt) return false;
+  _listBase[key] = { v: got.version || null, copy: _listIsObj(got.value) ? _listClone(got.value) : {}, seq: ++_listBaseSeq, loaded: true };
+  _listShow(key);
+  _listPump(key);
+  return true;
+}
+
+// ── Sending ─────────────────────────────────────────────────────────────
+// The next request of waiting operations: at most _LIST_MAX_OPS and
+// _LIST_MAX_BYTES, in order; operations of another batch (an import) go in
+// a request of their own; and at most two removes of one list, so that a
+// person's deletes made one by one are never read by the server as a list
+// being emptied (its remove rule refuses three or more that leave fewer
+// than half).
+function _listTake(q) {
+  const ops = [];
+  let bytes = 2;
+  const removes = {};
+  while (q.waiting.length) {
+    const op = q.waiting[0];
+    if (ops.length && (op.batch || '') !== (ops[0].batch || '')) break;
+    if (op.op === 'remove' && (removes[op.list] || 0) >= 2) break;
+    const size = new TextEncoder().encode(JSON.stringify(_listWire(op))).length + 1;
+    if (ops.length && (ops.length >= _LIST_MAX_OPS || bytes + size > _LIST_MAX_BYTES)) break;
+    q.waiting.shift();
+    if (op.op === 'remove') removes[op.list] = (removes[op.list] || 0) + 1;
+    op.sent = true;
+    ops.push(op);
+    bytes += size;
+  }
+  return { ops };
+}
+function _listPump(key) {
+  const q = _listQueue(key);
+  if (q.out || q.cycling) return;
+  if (!_listLoaded(key) || q.signedOut || q.parked || q.soon || _fctSessionOver()) { _listCheckIdle(key); return; }
+  const part = q.parts.length ? q.parts.shift() : (q.waiting.length ? _listTake(q) : null);
+  if (!part || !part.ops.length) { _listLanded(key); return; }
+  q.out = { rid: _listRid(), ops: part.ops, first: null, lost: false, force: Boolean(part.force) };
+  _listRun(key);
+}
+function _listRun(key) {
+  const q = _listQueue(key);
+  const keepalive = q.keepalive;
+  q.keepalive = false;
+  q.cycling = true;
+  _listCycle(key, keepalive)
+    .catch(err => { console.warn(`[lists] save of ${key} failed:`, err && err.message); })
+    .then(() => { q.cycling = false; _listShow(key); _listPump(key); _listCheckIdle(key); });
+}
+// Nothing out or waiting: the key's lines that wait for it go.
+function _listLanded(key) {
+  const q = _listQueue(key);
+  if (!q.out && !q.waiting.length && !q.parts.length && !q.parked) {
+    _jobNoticeClear(`list:${key}:parked`);
+    _jobNoticeClear(`list:${key}:unloaded`);
+    if (_jobSignoutNote.left) setTimeout(() => { if (_jobSignoutNote.left) _jobSignoutNote(); }, 0);
+  }
+  _listCheckIdle(key);
+}
+async function _listCycle(key, keepalive) {
+  const q = _listQueue(key);
+  q.tries = 0;
+  for (;;) {
+    const out = q.out;
+    if (!out || q.signedOut || _fctSessionOver()) return;
+    // A day since its first send: not sent again under its id.
+    if (out.first && _jobElapsed(out.first, _jobNow()) >= _LIST_RID_MS) { await _listSettle(key); return; }
+    if (!out.first) out.first = _jobNow();
+    const ans = await apiListOps(key, out.rid, out.ops.map(_listWire), { force: out.force, keepalive });
+    keepalive = false;
+    if (q.out !== out) return;
+    const kind = _listAnswerKind(ans);
+    if (kind === 'ok') { q.out = null; _listAnswered(key, out, ans); return; }
+    if (kind === 'lost' || kind === 'busy') {
+      if (kind === 'lost') out.lost = true;
+      if (++q.tries >= 4) { _listPark(key); return; }
+      continue;
+    }
+    if (kind === 'signedOut') { _listSignedOut(key); return; }
+    if (kind === 'tooLarge' && !out.lost && out.ops.length > 1) {
+      // Nothing was written: sent as two halves, each its own request.
+      const half = Math.ceil(out.ops.length / 2);
+      q.out = null;
+      q.parts.unshift({ ops: out.ops.slice(0, half), force: out.force }, { ops: out.ops.slice(half), force: out.force });
+      return;
+    }
+    if (kind === 'wipe' && !out.lost) {
+      // The server's remove rule: the removes are refused; the rest, never
+      // applied, go again once the list is read afresh.
+      q.out = null;
+      const rest = out.ops.filter(o => o.op !== 'remove');
+      _listNotice(key, 'refused', `Your delete on ${_listWhat(key, out.ops.filter(o => o.op === 'remove'))} was not saved: ${String(ans.detail || ans.error).slice(0, 300)}`);
+      q.waiting.unshift(...rest);
+      await _listRead(key);
+      return;
+    }
+    q.out = null;
+    _listRefused(key, out, ans);
+    return;
+  }
+}
+function _listNotice(key, event, text, opts) {
+  return _jobNotice(`list:${key}:${event}:${++_listNoticeNo}`, text, opts);
+}
+function _listPark(key) {
+  const q = _listQueue(key);
+  q.parked = true;
+  _jobNotice(`list:${key}:parked`, `Your change to ${_listWhat(key, _listOpsOf(q))} is not saved yet: someone else kept saving the list, or the connection failed. `
+    + 'It is kept on this page and tried again every minute. Keep this page open until this message goes (on a phone, keep it on the screen).', { until: 'land' });
+  _listOpsOf(q).forEach(op => { if (op.done) { const d = op.done; op.done = null; d({ status: 'parked' }); } });
+  _listCheckIdle(key);
+}
+function _listSignedOut(key) {
+  const q = _listQueue(key);
+  q.signedOut = true;
+  q.parked = false;
+  _jobNoticeClear(`list:${key}:parked`);
+  const what = _listWhat(key, _listOpsOf(q));
+  _jobNotice(`list:${key}:signedout`, q.out && q.out.lost
+    ? `Your session has expired, so your change to ${what} may not have been saved: sign in again, check ${what}, and make the change again if it is not there.`
+    : `Your session has expired, so your change to ${what} was not saved. Sign in again, then make the change again.`);
+  _listOpsOf(q).forEach(op => { if (op.done) { const d = op.done; op.done = null; d({ status: 'refused', detail: 'Your session has expired.' }); } });
+  _listCheckIdle(key);
+}
+// The request refused (a level, an out-of-date page, a list unknown): its
+// operations leave the queue, and the page's copy the shadow without them.
+function _listRefused(key, out, ans) {
+  const what = _listWhat(key, out.ops);
+  const why = String(ans.detail || ans.error || `The server answered ${ans.status}.`).slice(0, 300);
+  if (out.lost) {
+    _listNotice(key, 'refused', `Your change to ${what} may have been saved: check ${what}, and make it again if it is not there.`);
+    _listRead(key).catch(() => {});
+  } else {
+    _listNotice(key, 'refused', `Your change to ${what} was not saved: ${why}`);
+  }
+  out.ops.forEach(op => { if (op.done) { const d = op.done; op.done = null; d({ status: out.lost ? 'unsure' : 'refused', detail: why }); } });
+  out.ops.forEach(op => _listGaveUp(key, op));
+  _listQueue(key).shadow = null;
+}
+// Operation `o`, made against the new name a rename `rn` was to give its
+// entry, sent to the entry now that the rename did not land: a field set
+// where the entry is (`now`: its old name, or the name someone else gave it
+// meanwhile); a rename or delete under its old name, so the server weighs it
+// against that colleague's rename as it weighs the person's own.
+function _listRedirect(o, rn, now) {
+  const shape = _LIST_SHAPES[o.list];
+  const name = _listNameOf(shape, rn.was);
+  const x = Object.assign({}, o, { match: o.op === 'set' && now !== undefined ? now : rn.match, sent: false });
+  if (x.was !== undefined) x.was = _listRelabel(shape, _listNorm(shape, x.was), name);
+  if (x.op === 'remove' && x.expect !== undefined) x.expect = _listRelabel(shape, _listNorm(shape, x.expect), name);
+  return x;
+}
+// A change that was to name an entry did not land (a rename refused, not
+// kept, or answered "already listed"; the add naming an entry saved with no
+// name refused): the entry's boxes name it as before, and the changes made
+// since against the new name go to the entry under its old name, never to
+// another entry that has (or comes to have) that name.
+function _listGaveUp(key, op, now) {
+  if (now === undefined) now = op.back;
+  if (op.boxes && now !== undefined) _listReaddress(op.boxes, now);
+  if (op.op !== 'rename') return;
+  const q = _listQueue(key);
+  const shape = _LIST_SHAPES[op.list];
+  const toKey = _listFold(shape, op.to);
+  if (toKey === _listMatchKey(shape, op.match)) return;
+  const fix = o => (o.list === op.list && o.op !== 'add' && o.op !== 'seed' && _listMatchKey(shape, o.match) === toKey ? _listRedirect(o, op, now) : o);
+  q.waiting = q.waiting.map(fix);
+  q.parts.forEach(p => { p.ops = p.ops.map(fix); });
+  q.shadow = null;
+}
+
+// ── The answer, operation by operation ──────────────────────────────────
+// The base copy's entry `match` names in `list`: put `entry` there (none:
+// take it off); not listed, `entry` is added.
+function _listBasePut(b, list, match, entry) {
+  const shape = _LIST_SHAPES[list];
+  const arr = Array.isArray(b.copy[list]) ? b.copy[list].slice() : [];
+  const f = _listFind(arr, shape, match);
+  const i = f.index >= 0 ? f.index : (f.indices.length ? f.indices[0] : -1);
+  if (entry === undefined) { if (i >= 0) arr.splice(i, 1); } else if (i >= 0) arr[i] = _listClone(entry); else arr.push(_listClone(entry));
+  b.copy = Object.assign({}, b.copy, { [list]: arr });
+}
+function _listAnswered(key, out, ans) {
+  const q = _listQueue(key);
+  const b = _listBase[key];
+  const lines = [], again = [];
+  const res = Array.isArray(ans.results) ? ans.results : [];
+  // The version taken only where nobody wrote between this page's base and
+  // the request: else a whole save on it would pass without their entries.
+  if (!ans.replayed && (ans.read || null) === (b.v || null)) b.v = ans.version;
+  const newer = since => _jobNewer(since, ans.at, ans.age);
+  // What became of each rename of this request, by the name it was to give:
+  // 'again' (it is sent again), or the rename itself where it did not land.
+  // A later operation of the request on that name was answered skipped.
+  const fates = new Map(), gaveUp = [];
+  const fateKey = (list, k) => `${list}\u0000${k}`;
+  let requeued = false;
+  const requeue = x => { requeued = true; again.push(x); };
+  const one = (op, i) => {
+    const r = res[i] || { status: 'skipped' };
+    const shape = _LIST_SHAPES[op.list];
+    const done = st => { if (op.done) { const d = op.done; op.done = null; d(Object.assign({}, r, { status: st })); } };
+    if (op.op === 'seed') { b.copy = _listApply(b.copy, [op]); done(r.status); return; }
+    if (!shape) { done(r.status); return; }
+    const at = r.followed !== undefined ? r.followed : op.match;
+    const entry = r.entry;
+    const words = _listEntryWords(op, op.was !== undefined ? op.was : (op.op === 'add' ? op.entry : undefined));
+    if (r.status === 'ok' || r.status === 'alreadyGone') {
+      // Followed to an entry renamed meanwhile: the old name is gone.
+      if (r.followed !== undefined && _listMatchKey(shape, r.followed) !== _listMatchKey(shape, op.match)) _listBasePut(b, op.list, op.match, undefined);
+      if (op.op === 'remove') _listBasePut(b, op.list, at, undefined);
+      else if (entry === undefined && op.op !== 'rename') b.copy = _listApply(b.copy, [Object.assign({}, op, { match: at })]);
+      else if (op.op === 'add') _listBasePut(b, op.list, _listKeyOf(shape, _listNewEntry(shape, op.entry)), entry);
+      else if (op.op === 'set') _listBasePut(b, op.list, at, entry);
+      else {
+        const toKey = _listFold(shape, op.to);
+        if (toKey !== _listMatchKey(shape, at) && _listFind(b.copy[op.list], shape, toKey).indices.length) {
+          _listBasePut(b, op.list, at, undefined);
+          if (entry !== undefined) _listBasePut(b, op.list, toKey, entry);
+        } else _listBasePut(b, op.list, at, entry !== undefined ? entry : _listRelabel(shape, op.was, String(op.to).trim()));
+        if (r.list === 'ok' && _listReg[key] && typeof _listReg[key].renamed === 'function') {
+          try { _listReg[key].renamed(op, r); } catch (err) { console.warn('[lists] after a rename:', err && err.message); }
+        }
+        // The records' half not finished: sent again by the retry timer.
+        const fin = `list:${key}:finish:${toKey}`;
+        if (r.po_error === 'busy' || r.po_error === 'failed' || r.contacts_error) {
+          if (!q.finish.some(o => _listFold(shape, o.to) === toKey)) {
+            q.finish.push({ op: 'rename', list: op.list, match: _listNameOf(shape, op.was), to: String(op.to).trim(), since: {}, was: op.was });
+          }
+          const from = _listNameOf(shape, op.was);
+          _jobNotice(fin, r.po_error && r.po_error !== 'no_access'
+            ? `The purchase orders naming "${from}" still say "${from}"; this is tried again every minute.`
+            : `The contacts and Procurement rows of "${from}" have not all moved to "${String(op.to).trim()}" yet; this is tried again every minute.`, { until: 'land' });
+        } else {
+          q.finish = q.finish.filter(o => _listFold(shape, o.to) !== toKey);
+          _jobNoticeClear(fin);
+        }
+      }
+      if (op.followedFrom) lines.push(`${op.followedFrom} had been renamed to “${_listNameOf(shape, entry !== undefined ? entry : op.was)}”; your change was made to it.`);
+      done(r.status);
+      return;
+    }
+    if (r.status === 'exists' || r.status === 'skipped') {
+      // The entry is on the list already (a colleague's): the stored one
+      // stays; what the person filled that it has blank is set on it.
+      const k = op.op === 'add' ? _listKeyOf(shape, _listNewEntry(shape, op.entry)) : _listFold(shape, op.op === 'rename' ? op.to : _listMatchKey(shape, op.match));
+      if (entry !== undefined) _listBasePut(b, op.list, k, entry);
+      const stored = entry !== undefined ? entry : (b.copy[op.list] || []).find(x => _listKeyOf(shape, x) === k);
+      const mineFields = op.op === 'add' ? _listNewEntry(shape, op.entry) : op.op === 'set' ? op.fields : null;
+      if (op.op === 'rename' && r.status === 'exists') {
+        const reg = _listReg[key];
+        const from = _listNameOf(shape, op.was), to = String(op.to).trim();
+        if (reg && typeof reg.askMerge === 'function' && op.merge !== true && reg.askMerge(op, from, _listNameOf(shape, stored))) {
+          requeue(Object.assign({}, op, { merge: true, sent: false }));
+        } else lines.push(`“${to}” is already ${_listOnWords(op)}, so your rename of “${from}” was not saved.`);
+        done(r.status);
+        return;
+      }
+      if (_listIsObj(mineFields) && _listIsObj(_listNorm(shape, stored)) && shape.fields) {
+        const s = _listNorm(shape, stored);
+        const fill = {}, expect = {}, since = {};
+        Object.keys(shape.fields).forEach(f => {
+          if (_listBlank(mineFields[f]) || _listSame(s[f], mineFields[f])) return;
+          if (_listBlank(s[f])) { fill[f] = mineFields[f]; expect[f] = ''; since[f] = op.since[f] || op.since[''] || _jobNow(); }
+          else lines.push(`“${_listNameOf(shape, s)}” was already ${_listOnWords(op)} (added by someone else meanwhile), with ${(_LIST_FIELD_WORDS[f] || 'a field').toLowerCase()} ${_jobShown(s[f])}; your value ${_jobShown(mineFields[f])} was not kept.`);
+        });
+        if (Object.keys(fill).length) again.push({ op: 'set', list: op.list, match: k, fields: fill, expect, since, was: _listClone(s) });
+      } else if (op.op !== 'add') {
+        lines.push(`Your change to ${words} ${_listOnWords(op)} was not saved: the list changed meanwhile.`);
+      }
+      done(r.status);
+      return;
+    }
+    if (r.status === 'Conflict') {
+      // Changed by someone else since this page's copy (or renamed): weighed
+      // by how long ago each change was made.
+      if (r.followed !== undefined) _listBasePut(b, op.list, op.match, undefined);
+      if (entry !== undefined) _listBasePut(b, op.list, at, entry);
+      const followed = r.followed !== undefined ? { match: r.followed, followedFrom: words } : {};
+      const nowName = `“${_listNameOf(shape, entry)}”`;
+      if (op.op === 'set') {
+        const s = _listIsObj(_listNorm(shape, entry)) ? _listNorm(shape, entry) : {};
+        const fields = {}, expect = {}, since = {};
+        Object.keys(op.fields).forEach(f => {
+          if (_listSame(s[f], op.fields[f])) return;
+          if (_listSame(s[f], op.expect[f]) || newer(op.since[f])) {
+            fields[f] = op.fields[f]; expect[f] = s[f] === undefined ? '' : s[f]; since[f] = op.since[f];
+          } else lines.push(`${_LIST_FIELD_WORDS[f] || 'A field'} of ${nowName} ${_listOnWords(op)} was changed by someone else meanwhile; your value ${_jobShown(op.fields[f])} was not saved.`);
+        });
+        if (Object.keys(fields).length) requeue(Object.assign({}, op, followed, { fields, expect, since, was: _listClone(s), sent: false }));
+      } else if (newer(op.op === 'rename' ? op.since.name : op.since[''])) {
+        requeue(Object.assign({}, op, followed, op.op === 'remove' ? { expect: _listClone(entry) } : {}, { was: _listClone(entry), sent: false }));
+      } else if (r.followed !== undefined) {
+        lines.push(`${words} was renamed to ${nowName} meanwhile; your ${op.op === 'rename' ? `rename to “${String(op.to).trim()}”` : 'delete'} was not saved.`);
+      } else if (op.op === 'remove') {
+        lines.push(`Your delete of ${words} ${_listOnWords(op)} was not saved: someone changed it meanwhile.`);
+      } else lines.push(`Your rename of ${words} ${_listOnWords(op)} was not saved: someone changed it meanwhile.`);
+      done(r.status);
+      return;
+    }
+    if (r.status === 'Recount') {
+      // The key is listed another number of times now: found again by what
+      // the entry holds, once.
+      const dups = Array.isArray(r.duplicates) ? r.duplicates : [];
+      const mine = _listCanon(_listNorm(shape, op.was));
+      const hits = dups.map((d, j) => (_listCanon(_listNorm(shape, d)) === mine ? j : -1)).filter(j => j >= 0);
+      if (hits.length === 1 && !op.recounted) {
+        requeue(Object.assign({}, op, { match: { key: _listMatchKey(shape, op.match), nth: hits[0] + 1, of: dups.length }, recounted: true, sent: false }));
+      } else lines.push(`${words} is ${_listOnWords(op)} more than once and the list changed; your change was not saved.`);
+      done(r.status);
+      return;
+    }
+    if (r.status === 'Deleted') {
+      _listBasePut(b, op.list, op.match, undefined);
+      lines.push(`Your change to ${words} ${_listOnWords(op)} was not kept: someone deleted it meanwhile.`);
+      done(r.status);
+      return;
+    }
+    // refused (a machine from the register, a merge of one supplier into itself)
+    if (entry !== undefined) _listBasePut(b, op.list, at, entry);
+    lines.push(`Your change to ${words} ${_listOnWords(op)} was not saved: ${String(r.detail || 'refused').slice(0, 200)}`);
+    done('refused');
+  };
+  out.ops.forEach((op, i) => {
+    const r = res[i] || { status: 'skipped' };
+    const shape = _LIST_SHAPES[op.list];
+    // Behind a rename of this request that goes again: sent again after it.
+    // Behind one that did not land: sent to the entry under its old name.
+    const fate = r.status === 'skipped' && shape && op.op !== 'add' && op.op !== 'seed' ? fates.get(fateKey(op.list, _listMatchKey(shape, op.match))) : undefined;
+    if (fate === 'again') { again.push(Object.assign({}, op, { sent: false })); return; }
+    if (fate) { again.push(_listRedirect(op, fate.op, fate.now)); return; }
+    requeued = false;
+    one(op, i);
+    if (!shape || op.op === 'add' || op.op === 'seed') return;
+    // Where the entry is now, for boxes drawn under its old name.
+    const from = _listMatchKey(shape, op.match);
+    const now = r.followed !== undefined ? r.followed : op.match;
+    if (_listMatchKey(shape, now) !== from) q.moved.set(_listMovedKey(op.list, from), _listMatchKey(shape, now));
+    if (op.op !== 'rename') return;
+    const toKey = _listFold(shape, op.to);
+    const k = fateKey(op.list, toKey);
+    if (r.status === 'ok' || r.status === 'alreadyGone') {
+      fates.delete(k);
+      if (toKey !== _listMatchKey(shape, now)) q.moved.set(_listMovedKey(op.list, _listMatchKey(shape, now)), toKey);
+    } else if (requeued) fates.set(k, 'again');
+    else {
+      fates.set(k, { op, now });
+      gaveUp.push({ op, now });
+      if (toKey !== _listMatchKey(shape, now)) q.moved.set(_listMovedKey(op.list, toKey), _listMatchKey(shape, now));
+    }
+  });
+  b.seq = ++_listBaseSeq;
+  q.tries = 0;
+  q.parked = false;
+  q.waiting.unshift(...again);
+  gaveUp.forEach(g => _listGaveUp(key, g.op, g.now));
+  q.shadow = null;
+  if (lines.length) _listNotice(key, 'notkept', lines.join(' '));
+}
+
+// ── A day without an answer: settled by a read, part by part ────────────
+function _listShows(value, op) {
+  if (op.op === 'seed') return _listIsObj(value) && value[_LIST_SEEDED] ? 'landed' : 'again';
+  const shape = _LIST_SHAPES[op.list];
+  const arr = _listIsObj(value) && Array.isArray(value[op.list]) ? value[op.list] : [];
+  if (op.op === 'add') return _listFind(arr, shape, _listKeyOf(shape, _listNewEntry(shape, op.entry))).indices.length ? 'landed' : 'unsure';
+  const f = _listFind(arr, shape, op.match);
+  if (op.op === 'remove') return f.indices.length ? 'unsure' : 'landed';
+  if (op.op === 'rename') return _listFind(arr, shape, _listFold(shape, op.to)).indices.length && !f.indices.length ? 'landed' : 'again';
+  const e = f.index >= 0 ? _listNorm(shape, arr[f.index]) : null;
+  return e && Object.keys(op.fields).every(k => _listSame(e[k], _listFieldValue(shape, k, op.fields[k]))) ? 'landed' : 'again';
+}
+async function _listSettle(key) {
+  const q = _listQueue(key);
+  const out = q.out;
+  const seqAt = _listBaseSeq;
+  const got = await apiGetChecked(key, { versions: true });
+  if (q.out !== out) return;
+  if (!got.ok) { _listPark(key); return; }
+  q.out = null;
+  // Not written since the first send: it did not land; it goes as new.
+  const quiet = got.age == null || _jobElapsed(out.first, got.at) < Number(got.age);
+  const again = [], unsure = [];
+  out.ops.forEach(op => {
+    const shows = quiet ? 'again' : _listShows(got.value, op);
+    if (shows === 'again') again.push(Object.assign({}, op, { sent: false }));
+    else if (shows === 'unsure') {
+      const shape = _LIST_SHAPES[op.list];
+      unsure.push(op.op === 'add' ? `adding “${_listNameOf(shape, _listNewEntry(shape, op.entry))}”` : `deleting ${_listEntryWords(op, op.was)}`);
+    }
+  });
+  _listTakeRead(key, got, seqAt);
+  if (unsure.length) {
+    _listNotice(key, 'settled', `Your change to ${_listWhat(key, out.ops)} made at ${new Date(out.first.wall).toLocaleString()} may have been saved `
+      + `and then undone by someone else, so it was not sent again: ${_jobJoinNames(unsure)}.`);
+  }
+  if (again.length) q.parts.unshift({ ops: again, force: out.force });
+  q.parked = false;
+  q.shadow = null;
+}
+
+// ── Parked keys tried again every minute; leaving with a change ─────────
+function _listRetryTick() {
+  if (_fctSessionOver()) return;
+  Object.keys(_listQ).forEach(key => {
+    const q = _listQ[key];
+    if (q.signedOut || q.cycling) return;
+    if (q.parked) {
+      q.parked = false;
+      q.tries = 0;
+      if (q.out) { _listRun(key); return; }
+    }
+    // A supplier rename whose records' half is not finished: sent again, as
+    // a request of its own, once nothing else is out for the key.
+    if (!q.out && !q.waiting.length && !q.parts.length && q.finish.length) {
+      const op = q.finish.shift();
+      op.since = { name: _jobNow() };
+      op.sent = false;
+      q.parts.push({ ops: [op] });
+    }
+    _listPump(key);
+  });
+}
+_jobRetryers.push(_listRetryTick);
+// The lists with a change not saved yet, by name: not one signed out. A
+// name typed in a box not left yet counts, where it differs from the name
+// the entry has.
+function _listUnsavedNames() {
+  const names = Object.keys(_listQ).filter(key => {
+    const q = _listQ[key];
+    return !q.signedOut && (q.out || q.waiting.length || q.parts.length || q.finish.length || q.replace);
+  }).map(key => _listWhat(key, _listOpsOf(_listQ[key]).concat(_listQ[key].finish)));
+  const t = _listTypingNow();
+  const shape = t && _LIST_SHAPES[t.list];
+  const match = t && _listMatchOf(t.el);
+  if (shape && match !== null && !(_listQ[t.key] && _listQ[t.key].signedOut)) {
+    const sh = _listShadow(t.key)[t.list];
+    const f = _listFind(sh, shape, _listAim(t.key, t.list, match));
+    const typed = String(t.el.value || '').trim();
+    if (f.index < 0 || typed !== _listNameOf(shape, sh[f.index])) {
+      const what = _listWhat(t.key, [{ list: t.list }]);
+      if (!names.includes(what)) names.push(what);
+    }
+  }
+  return names;
+}
+_jobUnsavedCheckers.push(_listUnsavedNames);
+// Signed out with a change kept on the page: named in the sign-in note.
+_jobSignedOutNamers.push(() => Object.keys(_listQ).filter(key => _listQ[key].signedOut && _listOpsOf(_listQ[key]).length)
+  .map(key => _listWhat(key, _listOpsOf(_listQ[key]))));
+// Hiding the tab or leaving the page: a name typed in a box not left yet is
+// made (the box's change event never comes), and a set still in its wait
+// goes now.
+function _listFlushAll() {
+  const t = _listTypingNow();
+  if (t) {
+    const q = _listQueue(t.key);
+    if (!q.out) q.keepalive = true;
+    try { t.leave(); } catch (err) { console.warn('[lists] a name typed:', err && err.message); }
+  }
+  Object.keys(_listQ).forEach(key => _listFlush(key, true));
+  // Kept only for the request that went now.
+  Object.keys(_listQ).forEach(key => { _listQ[key].keepalive = false; });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _listFlushAll(); });
+window.addEventListener('pagehide', _listFlushAll);
+/* ══ LIST SAVES: end ══════════════════════════════════════════════════════ */
+
 /* ═══════════════════════════════════════════
    LISTS (dropdown options)
 ═══════════════════════════════════════════ */
@@ -15155,9 +16284,8 @@ const defaultLists = {
 let lists = {};
 
 // True once this page has read the lists from the server. Until then `lists`
-// is only the empty defaults, and saving it would replace every employee,
-// machine and supplier the division has with whatever was just typed.
-// saveLists() refuses until this is set.
+// is only the empty defaults: a change made meanwhile waits on the page, and
+// is sent, put on what was read, once a read is answered (the list block).
 let _listsLoaded = false;
 
 // One read of the lists at a time. The retry timer and the lists poll can
@@ -15171,41 +16299,17 @@ function loadLists() {
 }
 
 async function _readLists() {
-  const got = await apiGetChecked('fct_mansio_lists');
+  const got = await _listRead(LISTS_KEY);
   if (!got.ok) {
-    // Nothing is known about what the server holds. Draw with empty lists (a
-    // copy, so an edit made meanwhile cannot change the defaults), save
-    // nothing, and try again shortly. This used to push the browser's old
-    // local copy over the server's lists instead.
-    if (!_listsLoaded) { lists = JSON.parse(JSON.stringify(defaultLists)); _retryLoadLists(); }
+    // Nothing is known about what the server holds. Draw with empty lists
+    // (and any change made meanwhile, which waits), send nothing, and try
+    // again shortly.
+    if (!_listsLoaded) { _listTakeOnly(LISTS_KEY); _retryLoadLists(); }
     return;
   }
-  let saved = got.value;
-  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
-    // The server answered that it holds no lists: carry over the copy this
-    // browser kept before they moved there. Only on an answered read.
-    try {
-      const local = JSON.parse(localStorage.getItem(LISTS_KEY));
-      if (local && typeof local === 'object') { saved = local; apiPut('fct_mansio_lists', saved); }
-    } catch {}
-  }
-  lists = { ...defaultLists, ...(saved || {}) };
-  // Guard against null/non-array values from corrupted saved data
-  if (!Array.isArray(lists.suppliers))   lists.suppliers   = [];
-  if (!Array.isArray(lists.employees))   lists.employees   = [];
-  if (!Array.isArray(lists.equipment))   lists.equipment   = [];
-  if (!Array.isArray(lists.job_classes)) lists.job_classes = [];
-  if (!Array.isArray(lists.infill_types)) lists.infill_types = [];
-  // Migrate suppliers from string[] to {name,state}[]
-  lists.suppliers = lists.suppliers.map(s => typeof s === 'string' ? { name: s, state: '', address: '', phone: '', website: '' } : { address: '', phone: '', website: '', ...s });
-  // Migrate employees from string[] to {name,non_prevailing_rate,prevailing_rate,job_class}[]
-  lists.employees = lists.employees.map(e => typeof e === 'string'
-    ? { name: e, non_prevailing_rate: 0, prevailing_rate: 0, job_class: '' } : e);
-  // Cost codes are {value, description}. The key stays `value` because the
-  // cost-code pickers read `c.value || c`, so a bare string still works and an
-  // object only adds the description the document folders label themselves with.
-  lists.cost_codes = (lists.cost_codes || []).map(c => typeof c === 'string'
-    ? { value: c, description: '' } : { value: '', description: '', ...c });
+  // Answered: the lists as stored, or none yet (the empty defaults; the
+  // first change made creates the record). This browser's own old copy is
+  // never carried over: it could be months old.
   _listsLoaded = true;
 }
 
@@ -15266,14 +16370,53 @@ function costCodeLabel(code, fallback) {
   const hit = (lists.cost_codes || []).find(c => String(c.value) === String(code));
   return (hit && hit.description) || fallback || '';
 }
-// Settles once every list save sent so far has landed (apiPut never rejects).
-let _listsSaving = Promise.resolve();
-function saveLists() {
-  // The lists on this page are the empty defaults, not the division's.
-  if (!_listsLoaded) { _unloadedSaveRefused('employee, equipment and supplier lists'); return; }
-  const saving = apiPut('fct_mansio_lists', lists);
-  _listsSaving = _listsSaving.then(() => saving);
+/**
+ * The page's copy of the lists as stored (`saved`: as the list block expects
+ * the server to hold them once this page's changes land): the empty
+ * defaults under it, and men, machines, suppliers and cost codes in the
+ * shape the page draws.
+ */
+function _listsFromStored(saved) {
+  const lists = { ...JSON.parse(JSON.stringify(defaultLists)), ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}) };
+  // Guard against null/non-array values from corrupted saved data
+  Object.keys(defaultLists).forEach(k => { if (!Array.isArray(lists[k])) lists[k] = []; });
+  // Migrate suppliers from string[] to {name,state}[]
+  lists.suppliers = lists.suppliers.map(s => typeof s === 'string' ? { name: s, state: '', address: '', phone: '', website: '' } : { address: '', phone: '', website: '', ...s });
+  // Migrate employees from string[] to {name,non_prevailing_rate,prevailing_rate,job_class}[]
+  lists.employees = lists.employees.map(e => typeof e === 'string'
+    ? { name: e, non_prevailing_rate: 0, prevailing_rate: 0, job_class: '' } : e);
+  // Cost codes are {value, description}. The key stays `value` because the
+  // cost-code pickers read `c.value || c`, so a bare string still works and an
+  // object only adds the description the document folders label themselves with.
+  lists.cost_codes = lists.cost_codes.map(c => typeof c === 'string'
+    ? { value: c, description: '' } : { value: '', description: '', ...c });
+  return lists;
 }
+// What shows the lists, drawn again when they change (never under the
+// cursor: the list block waits for a box in use to be left).
+function _listsRedraw() {
+  if (document.querySelector('.list-panel.active')) renderAllListPanels();
+  if (activeTab === 'supplier') { if (typeof _supRedrawWhenIdle === 'function') _supRedrawWhenIdle(); else renderSupplierTab(); }
+  const crm = document.getElementById('crm-lists-overlay');
+  if (crm && crm.classList.contains('open') && typeof renderCrmListsModal === 'function') renderCrmListsModal();
+}
+// The lists are changed one entry at a time (the list block): every change
+// made here is an operation on the list as stored, never a save of this
+// page's whole copy over it.
+_listRegister(LISTS_KEY, {
+  title: 'the lists',
+  // Where the lists are edited: a box in use there holds a read and a
+  // redraw back until it is left; a box anywhere else does not.
+  area: '#modal-overlay, #supplier-root, #crm-lists-overlay',
+  take(copy) {
+    const next = _listsFromStored(copy);
+    Object.keys(lists).forEach(k => { if (!(k in next)) delete lists[k]; });
+    Object.assign(lists, next);
+  },
+  redraw: _listsRedraw,
+  renamed(op, r) { if (op.list === 'suppliers') _supListRenamed(op, r); },
+  askMerge(op, from, to) { return op.list === 'suppliers' && _supMergeAsk(from, to); },
+});
 
 /**
  * Price this division's $0 payroll rows from Manage Lists as it stands now.
@@ -15291,7 +16434,7 @@ function saveLists() {
  */
 async function fillUnpricedPayrollRows() {
   try {
-    await _listsSaving;
+    await _listIdle(LISTS_KEY);
     const r = await fetch(
       `${API_BASE}/timesheet-entries?action=refresh-rates&unpriced=1&division=${DIVISION}`,
       { method: 'POST', headers: { 'Authorization': `Bearer ${fctToken}` } });
@@ -19710,6 +20853,8 @@ function _supChangePage(delta)    { _supPage += delta; renderSupplierTab(); }
 
 function renderSupplierTab() {
   const root = document.getElementById('supplier-root');
+  // New rows named since they were drawn are on the list now.
+  _supNew = _supNew.filter(r => !r.key);
 
   // Build indexed pairs so we always pass the real array index to edit/delete
   const indexed = lists.suppliers.map((s, i) => ({ s, i }));
@@ -19760,37 +20905,37 @@ function renderSupplierTab() {
     : page.map(({ s, i }) => `
       <tr style="border-bottom:1px solid var(--border)">
         <td style="padding:0.4rem 0.6rem">
-          <input type="text" value="${esc(s.name || '')}" data-sup-idx="${i}" data-sup-field="name"
+          <input type="text" value="${esc(s.name || '')}" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="name"
             placeholder="Supplier name"
             style="width:100%;background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0">
         </td>
         <td style="padding:0.4rem 0.6rem">
-          <input type="text" value="${esc(s.address || '')}" data-sup-idx="${i}" data-sup-field="address"
+          <input type="text" value="${esc(s.address || '')}" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="address"
             placeholder="123 Main St, City"
             style="width:100%;background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0">
         </td>
         <td style="padding:0.4rem 0.6rem">
-          <input type="text" value="${esc(s.phone || '')}" data-sup-idx="${i}" data-sup-field="phone"
+          <input type="text" value="${esc(s.phone || '')}" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="phone"
             placeholder="(555) 000-0000"
             style="width:140px;background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0">
         </td>
         <td style="padding:0.4rem 0.6rem">
-          <input type="text" value="${esc(s.state || '')}" data-sup-idx="${i}" data-sup-field="state"
+          <input type="text" value="${esc(s.state || '')}" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="state"
             placeholder="e.g. TX" maxlength="2"
             style="width:50px;background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0;text-transform:uppercase">
         </td>
         <td style="padding:0.4rem 0.6rem">
           ${s.website
             ? `<a href="${esc(/^https?:\/\//i.test(s.website) ? s.website : 'https://' + s.website)}" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-size:0.875rem;white-space:nowrap" title="${esc(s.website)}">Visit ↗</a>
-               <input type="text" value="${esc(s.website)}" data-sup-idx="${i}" data-sup-field="website"
+               <input type="text" value="${esc(s.website)}" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="website"
                  placeholder="https://example.com"
                  style="display:block;width:100%;background:transparent;border:none;color:var(--muted);font-size:0.72rem;outline:none;padding:0.1rem 0">`
-            : `<input type="text" value="" data-sup-idx="${i}" data-sup-field="website"
+            : `<input type="text" value="" data-sup-idx="${i}" ${_listAttrs(LISTS_KEY, 'suppliers', i)} data-sup-field="website"
                  placeholder="https://example.com"
                  style="width:100%;background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0">`}
         </td>
         <td style="text-align:center;padding:0.25rem">
-          ${perm.canEdit ? `<button class="del-btn" onclick="deleteSupplier(${i})">&#10005;</button>` : ''}
+          ${perm.canEdit ? `<button class="del-btn" onclick="deleteSupplier(this)" ${_listAttrs(LISTS_KEY, 'suppliers', i)}>&#10005;</button>` : ''}
         </td>
       </tr>`).join('');
 
@@ -19820,46 +20965,216 @@ function renderSupplierTab() {
             <th style="width:40px"></th>
           </tr>
         </thead>
-        <tbody>${rowsHTML}</tbody>
+        <tbody>${rowsHTML}${_supNewRowsHTML()}</tbody>
       </table>
       ${paginationBar}
     </div>`;
 }
 
+// New supplier rows, on this page only until each has a name: a row left
+// blank is never saved, and one with a phone typed and no name yet is kept
+// through every redraw and read. Its name given, it is added with what was
+// typed, and its details from then on are set on the entry.
+let _supNew = [];
 function addSupplier() {
-  lists.suppliers.push({ name: '', state: '', address: '', phone: '', website: '' });
-  saveLists();
+  _supNew.push({ name: '', state: '', address: '', phone: '', website: '' });
   _supLetter = null; // show All so the blank new row is visible
   _supPage   = 0;
   renderSupplierTab();
   // Focus the new name input
-  const inputs = document.querySelectorAll('#supplier-root [data-sup-field="name"]');
+  const inputs = document.querySelectorAll('#supplier-root [data-sup-new] [data-sup-field="name"], #supplier-root [data-sup-new][data-sup-field="name"]');
   if (inputs.length) inputs[inputs.length - 1].focus();
 }
+function _supNewDrop(n) { _supNew.splice(n, 1); renderSupplierTab(); }
+function _supNewRowsHTML() {
+  if (!perm.canEdit) return '';
+  const box = (n, r, f, ph, w) => `<input type="text" value="${esc(r[f] || '')}" data-sup-new="${n}" data-sup-field="${f}" placeholder="${ph}"${f === 'state' ? ' maxlength="2"' : ''}
+            style="width:${w};background:transparent;border:none;color:var(--text);font-size:0.875rem;outline:none;padding:0.15rem 0${f === 'state' ? ';text-transform:uppercase' : ''}">`;
+  return _supNew.map((r, n) => `
+      <tr class="sup-new-row" style="border-bottom:1px solid var(--border);background:rgba(34,197,94,0.06)">
+        <td style="padding:0.4rem 0.6rem">${box(n, r, 'name', 'New supplier name', '100%')}</td>
+        <td style="padding:0.4rem 0.6rem">${box(n, r, 'address', '123 Main St, City', '100%')}</td>
+        <td style="padding:0.4rem 0.6rem">${box(n, r, 'phone', '(555) 000-0000', '140px')}</td>
+        <td style="padding:0.4rem 0.6rem">${box(n, r, 'state', 'e.g. TX', '50px')}</td>
+        <td style="padding:0.4rem 0.6rem">${box(n, r, 'website', 'https://example.com', '100%')}</td>
+        <td style="text-align:center;padding:0.25rem"><button class="del-btn" title="Not saved: take this row away" onclick="_supNewDrop(${n})">&#10005;</button></td>
+      </tr>`).join('');
+}
+// A box of a new row typed in (`final`: left).
+function _supNewTyped(el, field, value, final) {
+  const row = _supNew[Number(el.dataset.supNew)];
+  if (!row) return;
+  const shape = _LIST_SHAPES.suppliers;
+  const listed = name => (_listShadow(LISTS_KEY).suppliers || []).some(x => _listKeyOf(shape, x) === _listFold(shape, name));
+  const boxes = () => [...(el.closest('tr') || el).querySelectorAll('[data-sup-new]')];
+  // A name typed and the page hidden or left before the box is: added then.
+  if (field === 'name' && !final) _listTyped(LISTS_KEY, 'suppliers', el, () => _supNewTyped(el, 'name', el.value, true));
+  if (row.key) {
+    // Added already: the row's boxes name the entry, its details are set on
+    // it, and a new name renames it.
+    const match = _listMatchOf(el);
+    if (match === null) return;
+    if (field !== 'name') { _listSet(LISTS_KEY, 'suppliers', match, field, value, final); return; }
+    const to = String(value || '').trim();
+    if (!final || !to || _listFold(shape, to) === _listMatchKey(shape, _listAim(LISTS_KEY, 'suppliers', match))) return;
+    if (listed(to)) { _jobNotice(`list:${LISTS_KEY}:exists`, `“${to}” is already on the Suppliers list.`); return; }
+    _listRename(LISTS_KEY, 'suppliers', match, to, boxes());
+    return;
+  }
+  row[field] = value;
+  if (field !== 'name' || !final) return;
+  const name = String(row.name || '').trim();
+  if (!name) return;
+  if (listed(name)) { _jobNotice(`list:${LISTS_KEY}:exists`, `“${name}” is already on the Suppliers list.`); return; }
+  const entry = { name };
+  ['address', 'phone', 'state', 'website'].forEach(k => { if (String(row[k] || '').trim()) entry[k] = row[k]; });
+  row.key = _listFold(shape, name);
+  _listDo(LISTS_KEY, { op: 'add', list: 'suppliers', entry });
+  _listReaddress(boxes(), row.key);
+  projectsList.forEach(p => renderDailyTable(p.id));
+}
+// A new row with something typed in it and no name yet: the browser asks
+// before the page is left (staying keeps it; nothing of it is saved yet).
+_jobUnsavedCheckers.push(() => (_supNew.some(r => !r.key && ['name', 'address', 'phone', 'state', 'website'].some(k => String(r[k] || '').trim()))
+  ? ['a new supplier on the Suppliers tab'] : []));
 
-function deleteSupplier(idx) {
-  const name = lists.suppliers[idx]?.name || 'this supplier';
+function deleteSupplier(at) {
+  // The supplier pressed, by its key: a colleague's change can move it.
+  const shape = _LIST_SHAPES.suppliers;
+  const sh = _listShadow(LISTS_KEY).suppliers || [];
+  const match = at && typeof at === 'object' ? _listMatchOf(at) : _listAddr(sh, shape, at);
+  const i = match === null ? -1 : _listFind(sh, shape, match).index;
+  if (i < 0) return;
+  const name = _listNameOf(shape, sh[i]) || 'this supplier';
   if (!confirm(`Delete "${name}"?`)) return;
-  lists.suppliers.splice(idx, 1);
-  saveLists();
+  _listDo(LISTS_KEY, { op: 'remove', list: 'suppliers', match });
   renderSupplierTab();
   projectsList.forEach(p => renderDailyTable(p.id));
 }
 
 document.getElementById('supplier-root').addEventListener('input', e => {
   const el = e.target;
-  const idx = parseInt(el.dataset.supIdx);
   const field = el.dataset.supField;
-  if (isNaN(idx) || !field || !lists.suppliers[idx]) return;
-  lists.suppliers[idx][field] = field === 'state' ? el.value.toUpperCase() : el.value;
-  saveLists();
+  if (!field) return;
+  const value = field === 'state' ? el.value.toUpperCase() : el.value;
+  if (el.dataset.supNew !== undefined) { _supNewTyped(el, field, value, false); return; }
+  const match = _listMatchOf(el);
+  if (match === null) return;
+  if (field === 'name') {
+    // The page's copy as it is typed: one rename when the box is left (or
+    // when the page is hidden or left first).
+    const at = _listFind(_listShadow(LISTS_KEY).suppliers, _LIST_SHAPES.suppliers, _listAim(LISTS_KEY, 'suppliers', match)).index;
+    if (at >= 0 && lists.suppliers[at]) lists.suppliers[at].name = el.value;
+    _listTyped(LISTS_KEY, 'suppliers', el, () => _supRenamed(el));
+  } else _listSet(LISTS_KEY, 'suppliers', match, field, value, false);
   projectsList.forEach(p => renderDailyTable(p.id));
 });
 
 document.getElementById('supplier-root').addEventListener('change', e => {
   const el = e.target;
-  if (el.dataset.supField === 'website') renderSupplierTab();
+  const f = el.dataset.supField;
+  if (el.dataset.supNew !== undefined) { if (f) _supNewTyped(el, f, f === 'state' ? el.value.toUpperCase() : el.value, true); return; }
+  if (f && f !== 'name' && _listMatchOf(el) !== null) _listSet(LISTS_KEY, 'suppliers', _listMatchOf(el), f, f === 'state' ? el.value.toUpperCase() : el.value, true);
+  // The website's link drawn: once the box the person went to is left, never
+  // from inside this event (the box they clicked or tabbed into would go).
+  if (el.dataset.supField === 'website') _listShow(LISTS_KEY);
+  if (el.dataset.supField === 'name') _supRenamed(el);
 });
+
+/**
+ * A supplier's name box left with a new name: one rename, sent as the one
+ * operation that also moves what bears the name (its contacts and
+ * purchase orders: the server moves them, on the records as stored). Renamed
+ * onto another supplier's name, the two become one, which renaming it back
+ * will not undo: asked first. Left blank, the last real name goes back: a
+ * supplier is not left nameless, its records hang off the name.
+ */
+function _supRenamed(el) {
+  // A box a redraw took away while it was typed in fires its change with the
+  // half-typed name: the box that replaced it renames, when it is left.
+  if (!el.isConnected) return;
+  const shape = _LIST_SHAPES.suppliers;
+  const match = _listMatchOf(el) === null ? null : _listAim(LISTS_KEY, 'suppliers', _listMatchOf(el));
+  const sh = _listShadow(LISTS_KEY).suppliers || [];
+  const at = match === null ? -1 : _listFind(sh, shape, match).index;
+  if (at < 0) return;
+  const from = _listNameOf(shape, sh[at]);
+  const to = String(el.value || '').trim();
+  const putBack = () => {
+    el.value = from;
+    if (lists.suppliers[at]) lists.suppliers[at].name = from;
+    projectsList.forEach(p => renderDailyTable(p.id));
+  };
+  if (!to) { putBack(); return; }
+  if (to === from) return;
+  const toKey = _listFold(shape, to);
+  const other = toKey !== _listKeyOf(shape, sh[at]) ? sh.find(x => _listKeyOf(shape, x) === toKey) : undefined;
+  // A supplier saved with no name is named, never merged: nothing bears it.
+  if (other !== undefined && _listKeyOf(shape, sh[at]) === '') {
+    _jobNotice(`list:${LISTS_KEY}:exists`, `“${to}” is already on the Suppliers list.`);
+    putBack();
+    return;
+  }
+  if (other !== undefined && !_supMergeAsk(from, _listNameOf(shape, other))) { putBack(); return; }
+  // The row's boxes name the supplier by its new name from here (by its old
+  // one again, if the rename does not land).
+  _listRename(LISTS_KEY, 'suppliers', match, to, [...(el.closest('tr') || el).querySelectorAll('[data-entry]')], other !== undefined);
+  projectsList.forEach(p => renderDailyTable(p.id));
+}
+function _supMergeAsk(from, to) {
+  return confirm(`"${to}" is already on the supplier list.\n\nMerge "${from}" into it? `
+    + `Its saved contacts, and the Supplier of every purchase order naming "${from}", move to "${to}", `
+    + `and "${from}" comes off the list. Renaming it back afterwards will not separate them again.\n\n`
+    + `Cancel puts the name back to "${from}".`);
+}
+// A supplier rename landed: what bears the name followed it on the server,
+// and this page takes that on.
+function _supListRenamed(op, r) {
+  const shape = _LIST_SHAPES.suppliers;
+  const from = _listNameOf(shape, op.was);
+  const to = String(r.now || (r.entry && r.entry.name) || op.to).trim();
+  if (typeof _supContactsChanged === 'function') _supContactsChanged();
+  if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+  _supAfterPORename(from, to, r);
+}
+
+/**
+ * What a supplier rename did to the purchase orders (the server renamed
+ * them), brought onto this page: the orders it names take the new Supplier
+ * here too, with the job rows their own deliveries made, and the stored list
+ * is read again. Nothing is saved from here. Orders this login may not
+ * change are said; orders the server could not rename just now are renamed
+ * when the list block sends the rename again (every minute, with its line).
+ */
+function _supAfterPORename(from, to, ans) {
+  if (ans.po_error === 'no_access') {
+    _jobNotice(`list:${LISTS_KEY}:po-access:${_listFold(_LIST_SHAPES.suppliers, to)}`, `The purchase orders naming "${from}" still say "${from}": `
+      + `you do not have permission to change purchase orders. Change their Supplier to "${to}" on the Purchase Orders tab.`);
+  }
+  const ids = new Set((ans.po_ids || []).map(String));
+  if (!ids.size) return;
+  const hit = (Array.isArray(purchaseOrders) ? purchaseOrders : []).filter(po => po && ids.has(String(po.id)));
+  hit.forEach(po => {
+    po.supplier = to;
+    // Each delivery's row is on its own job — the order's, or the split it is
+    // for. Only the order's own job's rows took the new name, so a field's row
+    // on a split order kept the old one here, and its next edit, written whole,
+    // put it back over the server's rename.
+    (po.lines || []).forEach(line => {
+      if (!line || !line.po_row_id || _poLineFromDaily(line)) return;
+      const job = _poLineJob(po, line);
+      const proj = job.project_id ? getProj(job.project_id) : null;
+      const r = proj && (proj.dailyRows || []).find(x => String(x.id) === String(line.po_row_id));
+      if (r) r.supplier = to;
+    });
+  });
+  if (activeTab === 'po') renderPOTab();
+  [...new Set(hit.flatMap(po => _poProjectIds(po)))].forEach(pid => { renderProjectPOs(pid); renderDailyTable(pid); });
+  if (typeof _procRerender === 'function') _procRerender();
+  // The stored list itself, with the version it belongs to — once a save of
+  // the list that is out has answered (its answer predates the rename).
+  _poRereadWhenSettled();
+}
 
 // Build <option> tags for a simple string list
 function buildOptions(arr, selected = '') {
@@ -19901,6 +21216,9 @@ function openModal() {
 }
 function closeModal() {
   document.getElementById('modal-overlay').classList.remove('open');
+  // A rate still in its moment's wait goes now: the payroll rows below are
+  // priced from it once it has landed (fillUnpricedPayrollRows waits).
+  _listFlush(LISTS_KEY);
   // Refresh daily tables for all projects so dropdowns pick up new list values
   projectsList.forEach(p => renderDailyTable(p.id));
   // A rate filled in here reaches the payroll rows that went in without one.
@@ -19931,8 +21249,8 @@ function renderAllListPanels() {
       const div = document.createElement('div');
       div.className = 'list-item';
       div.innerHTML = `
-        <input type="text" value="${esc(val)}" data-key="${key}" data-idx="${idx}" />
-        <button class="remove-item" data-key="${key}" data-idx="${idx}">&#10005;</button>
+        <input type="text" value="${esc(val)}" data-key="${key}" data-idx="${idx}" ${_listAttrs(LISTS_KEY, key, idx)} />
+        <button class="remove-item" data-key="${key}" data-idx="${idx}" ${_listAttrs(LISTS_KEY, key, idx)}>&#10005;</button>
       `;
       container.appendChild(div);
     });
@@ -19948,13 +21266,13 @@ function renderAllListPanels() {
       `<option value="${esc(jc)}" ${jc === (emp.job_class || '') ? 'selected' : ''}>${jc || '— class —'}</option>`
     ).join('');
     div.innerHTML = `
-      <input type="text"   value="${esc(emp.name)}"                 data-key="employees" data-idx="${idx}" data-field="name"              placeholder="Name" style="flex:1 1 120px" />
+      <input type="text"   value="${esc(emp.name)}"                 data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="name"              placeholder="Name" style="flex:1 1 120px" />
       <span class="list-item-label">Non-PW:</span>
-      <input type="number" value="${emp.non_prevailing_rate || ''}"  data-key="employees" data-idx="${idx}" data-field="non_prevailing_rate" class="cost-input" step="any" placeholder="0.00" />
+      <input type="number" value="${emp.non_prevailing_rate || ''}"  data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="non_prevailing_rate" class="cost-input" step="any" placeholder="0.00" />
       <span class="list-item-label">PW:</span>
-      <input type="number" value="${emp.prevailing_rate || ''}"      data-key="employees" data-idx="${idx}" data-field="prevailing_rate"     class="cost-input" step="any" placeholder="0.00" />
-      <select data-key="employees" data-idx="${idx}" data-field="job_class">${jcOpts}</select>
-      <button class="remove-item" data-key="employees" data-idx="${idx}">&#10005;</button>
+      <input type="number" value="${emp.prevailing_rate || ''}"      data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="prevailing_rate"     class="cost-input" step="any" placeholder="0.00" />
+      <select data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="job_class">${jcOpts}</select>
+      <button class="remove-item" data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)}>&#10005;</button>
     `;
     empContainer.appendChild(div);
   });
@@ -19997,10 +21315,10 @@ function renderAllListPanels() {
       return;
     }
     div.innerHTML = `
-      <input type="text"   value="${esc(item.name)}"      data-key="equipment" data-idx="${idx}" data-field="name"      placeholder="Equipment name" />
+      <input type="text"   value="${esc(item.name)}"      data-key="equipment" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'equipment', idx)} data-field="name"      placeholder="Equipment name" />
       <span class="list-item-label">Cost:</span>
-      <input type="number" value="${item.unit_cost || ''}" data-key="equipment" data-idx="${idx}" data-field="unit_cost" class="cost-input" step="any" placeholder="0.00" />
-      <button class="remove-item" data-key="equipment" data-idx="${idx}">&#10005;</button>
+      <input type="number" value="${item.unit_cost || ''}" data-key="equipment" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'equipment', idx)} data-field="unit_cost" class="cost-input" step="any" placeholder="0.00" />
+      <button class="remove-item" data-key="equipment" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'equipment', idx)}>&#10005;</button>
     `;
     eqContainer.appendChild(div);
   });
@@ -20016,48 +21334,61 @@ function renderAllListPanels() {
         const div = document.createElement('div');
         div.className = 'list-item';
         div.innerHTML = `
-          <input type="text" value="${esc(item.value)}"       data-key="cost_codes" data-idx="${idx}" data-field="value"       placeholder="Code" style="max-width:150px" />
-          <input type="text" value="${esc(item.description)}" data-key="cost_codes" data-idx="${idx}" data-field="description" placeholder="Description" />
-          <button class="remove-item" data-key="cost_codes" data-idx="${idx}">&#10005;</button>
+          <input type="text" value="${esc(item.value)}"       data-key="cost_codes" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'cost_codes', idx)} data-field="value"       placeholder="Code" style="max-width:150px" />
+          <input type="text" value="${esc(item.description)}" data-key="cost_codes" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'cost_codes', idx)} data-field="description" placeholder="Description" />
+          <button class="remove-item" data-key="cost_codes" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'cost_codes', idx)}>&#10005;</button>
         `;
         ccContainer.appendChild(div);
       });
   }
 }
 
-// Modal input/change — covers text inputs, number inputs, and selects
-function _modalFieldUpdate(el) {
+// A box of Manage Lists typed in (`final`: left, or a pick made). A name (a
+// man's, a machine's, a cost code, a pick list's text) changes the page's
+// copy as it is typed and is sent as one rename when the box is left; a
+// rate, job class or description is sent a moment after the typing stops,
+// and when the box is left. The entry is the one the box was drawn for (by
+// its key), wherever a colleague's change has moved it since.
+function _modalFieldUpdate(el, final) {
   const key = el.dataset.key;
-  const idx = parseInt(el.dataset.idx);
-  if (!key || isNaN(idx)) return;
-
-  if (key === 'equipment') {
-    const field = el.dataset.field;
-    if (!lists.equipment[idx]) return;
-    if (field === 'name')      lists.equipment[idx].name      = el.value;
-    if (field === 'unit_cost') lists.equipment[idx].unit_cost = parseFloat(el.value) || 0;
-  } else if (key === 'cost_codes') {
-    if (!lists.cost_codes[idx]) return;
-    lists.cost_codes[idx][el.dataset.field] = el.value;
-  } else if (key === 'employees') {
-    const field = el.dataset.field;
-    if (!lists.employees[idx]) return;
-    if (field === 'non_prevailing_rate' || field === 'prevailing_rate') {
-      lists.employees[idx][field] = parseFloat(el.value) || 0;
-    } else {
-      lists.employees[idx][field] = el.value;
+  const shape = _LIST_SHAPES[key];
+  if (!key || !shape || _listMatchOf(el) === null) return;
+  const match = _listAim(LISTS_KEY, key, _listMatchOf(el));
+  const field = el.dataset.field || '';
+  const sh = _listShadow(LISTS_KEY)[key] || [];
+  const at = _listFind(sh, shape, match).index;
+  if (at < 0) return;
+  if (shape.kind === 'strings' || field === 'name' || (shape.kind === 'codes' && field === 'value')) {
+    const from = _listNameOf(shape, sh[at]);
+    const put = v => {
+      if (shape.kind === 'strings') lists[key][at] = v;
+      else if (lists[key][at]) lists[key][at][shape.kind === 'codes' ? 'value' : 'name'] = v;
+    };
+    // Sent when the box is left (or when the page is hidden or left first).
+    if (!final) { put(el.value); _listTyped(LISTS_KEY, key, el, () => _modalFieldUpdate(el, true)); return; }
+    const to = el.value.trim();
+    const back = () => { el.value = from; put(from); };
+    if (!to || to === from) { back(); return; }
+    const toKey = _listFold(shape, to);
+    if (toKey !== _listKeyOf(shape, sh[at]) && sh.some(x => _listKeyOf(shape, x) === toKey)) {
+      _jobNotice(`list:${LISTS_KEY}:exists`, `“${to}” is already on the ${shape.title} list, so “${from}” was not renamed.`);
+      back();
+      return;
     }
-  } else {
-    lists[key][idx] = el.value;
+    // The row's boxes name the entry by its new name from here (by its old
+    // one again, if the rename does not land).
+    _listRename(LISTS_KEY, key, match, to, [...(el.closest('.list-item') || el).querySelectorAll('[data-entry]')]);
+    return;
   }
-  saveLists();
+  if (!shape.fields || !shape.fields[field]) return;
+  _listSet(LISTS_KEY, key, match, field, shape.fields[field] === 'rate' ? (parseFloat(el.value) || 0) : el.value, final);
 }
 // Manage Lists' own body, by its overlay. A bare '.modal-body' is the first one
 // on the page — right here today, but tracker.html grew a modal above its copy
 // and these handlers quietly moved to it, so ✕ and edits stopped working.
 const _manageListsBody = document.querySelector('#modal-overlay .modal-body');
-_manageListsBody.addEventListener('input',  e => _modalFieldUpdate(e.target));
-_manageListsBody.addEventListener('change', e => _modalFieldUpdate(e.target));
+_manageListsBody.addEventListener('input',  e => _modalFieldUpdate(e.target, false));
+_manageListsBody.addEventListener('change', e => _modalFieldUpdate(e.target, true));
 
 // Modal remove item (with delete confirmation popover)
 _manageListsBody.addEventListener('click', e => {
@@ -20072,7 +21403,8 @@ _manageListsBody.addEventListener('click', e => {
   removeDelConfirm();
 
   const key = btn.dataset.key;
-  const idx = parseInt(btn.dataset.idx);
+  // The entry pressed, by its key: a colleague's change can move it before Yes.
+  const match = _listMatchOf(btn);
 
   const popover = document.createElement('div');
   popover.className = 'del-confirm';
@@ -20105,9 +21437,7 @@ _manageListsBody.addEventListener('click', e => {
   popover.querySelector('.dc-yes').addEventListener('click', ev => {
     ev.stopPropagation();
     removeDelConfirm();
-    if (key === 'equipment') lists.equipment.splice(idx, 1);
-    else lists[key].splice(idx, 1);
-    saveLists();
+    if (match !== null) _listDo(LISTS_KEY, { op: 'remove', list: key, match });
     renderAllListPanels();
   });
 });
@@ -20123,15 +21453,22 @@ document.getElementById('new-cost_codes-desc')
   ?.addEventListener('keydown', e => { if (e.key === 'Enter') addListItem('cost_codes'); });
 
 function addListItem(key) {
+  const shape = _LIST_SHAPES[key];
+  const sh = _listShadow(LISTS_KEY)[key] || [];
+  // One entry per name (per code): a name already listed is said, not added
+  // a second time.
+  const listed = name => {
+    if (!sh.some(x => _listKeyOf(shape, x) === _listFold(shape, name))) return false;
+    _jobNotice(`list:${LISTS_KEY}:exists`, `“${name}” is already on the ${shape.title} list.`);
+    return true;
+  };
   if (key === 'employees') {
     const name = document.getElementById('new-employees').value.trim();
-    if (!name) return;
+    if (!name || listed(name)) return;
     const npRate   = parseFloat(document.getElementById('new-emp-np-rate').value)  || 0;
     const pwRate   = parseFloat(document.getElementById('new-emp-pw-rate').value)  || 0;
     const jobClass = document.getElementById('new-emp-job-class').value;
-    if (!lists.employees.find(e => e.name === name)) {
-      lists.employees.push({ name, non_prevailing_rate: npRate, prevailing_rate: pwRate, job_class: jobClass });
-    }
+    _listDo(LISTS_KEY, { op: 'add', list: 'employees', entry: { name, non_prevailing_rate: npRate, prevailing_rate: pwRate, job_class: jobClass } });
     document.getElementById('new-employees').value   = '';
     document.getElementById('new-emp-np-rate').value = '';
     document.getElementById('new-emp-pw-rate').value = '';
@@ -20139,23 +21476,20 @@ function addListItem(key) {
   } else {
     const input = document.getElementById('new-' + key);
     const val = input.value.trim();
-    if (!val) return;
+    if (!val || listed(val)) return;
     if (key === 'equipment') {
       const costInput = document.getElementById('new-equipment-cost');
-      lists.equipment.push({ name: val, unit_cost: parseFloat(costInput.value) || 0 });
+      _listDo(LISTS_KEY, { op: 'add', list: 'equipment', entry: { name: val, unit_cost: parseFloat(costInput.value) || 0 } });
       costInput.value = '';
     } else if (key === 'cost_codes') {
       const descInput = document.getElementById('new-cost_codes-desc');
-      if (!lists.cost_codes.some(c => String(c.value) === val)) {
-        lists.cost_codes.push({ value: val, description: descInput.value.trim() });
-      }
+      _listDo(LISTS_KEY, { op: 'add', list: 'cost_codes', entry: { value: val, description: descInput.value.trim() } });
       descInput.value = '';
     } else {
-      if (!lists[key].includes(val)) lists[key].push(val);
+      _listDo(LISTS_KEY, { op: 'add', list: key, entry: val });
     }
     input.value = '';
   }
-  saveLists();
   renderAllListPanels();
 }
 
@@ -30395,23 +31729,10 @@ const _bootReady = (async () => {
         return;
       }
       if (_listsRedrawPending) _redrawAfterListsLoad();
-      let saved = await apiGet('fct_mansio_lists');
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
-      const incoming = { ...defaultLists, ...saved };
-      incoming.suppliers = (incoming.suppliers || []).map(s =>
-        typeof s === 'string' ? { name: s, state: '', address: '', phone: '', website: '' } : { address: '', phone: '', website: '', ...s });
-      incoming.employees = (incoming.employees || []).map(e =>
-        typeof e === 'string' ? { name: e, non_prevailing_rate: 0, prevailing_rate: 0, job_class: '' } : e);
-      // Same normalization loadLists() does. Without it the poll wrote the raw
-      // stored shape back over the migrated one every 60 seconds, so a bare
-      // string cost code reappeared and the editor rendered blank rows.
-      incoming.cost_codes = (incoming.cost_codes || []).map(c =>
-        typeof c === 'string' ? { value: c, description: '' } : { value: '', description: '', ...c });
-      if (JSON.stringify(incoming) === JSON.stringify(lists)) return;
-      Object.assign(lists, incoming);
-      // Refresh the manage-lists panel if it's currently open
-      const anyPanelActive = document.querySelector('.list-panel.active');
-      if (anyPanelActive) renderAllListPanels();
+      // Read and taken by the list block: a change this page has still to
+      // save is put on what was read, never replaced by it, and nothing is
+      // redrawn under the cursor (a box in use: read once it is left).
+      await _listReadSoon(LISTS_KEY);
     } catch { /* non-fatal */ }
   }
 
@@ -30748,7 +32069,7 @@ const _bootReady = (async () => {
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -30759,6 +32080,8 @@ const _bootReady = (async () => {
       // list as it now stands.
       Promise.resolve(_pollPurchaseOrders()).catch(() => {}).then(() => _poRefreshRetired());
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'lists') {
+      _listReadSoon(LISTS_KEY).catch(() => {});
     } else if (kind === 'procurement') {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'supplier-contact') {

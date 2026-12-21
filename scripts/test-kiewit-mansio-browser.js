@@ -159,7 +159,8 @@ function sig(r, division) {
         const p = projectsList.find(x => x.id === 'j1');
         p.notes = 'Pad poured';
         saveProject('j1');
-        saveLists();
+        // A list is changed one entry at a time (build 6): an operation.
+        _listDo(LISTS_KEY, { op: 'add', list: 'field_types', entry: 'Pad' });
         drPost('j1', { id: 'r-new', date: new Date().toISOString().slice(0, 10), cost_code: '200', sub_code: 'Set Home', quantity: '1', labor_hours: '10' });
         savePurchaseOrders();
       });
@@ -168,7 +169,7 @@ function sig(r, division) {
       const wrote = w => writes.some(w);
       ok('a job saved lands in its own record', wrote(r => r.m === 'PUT' && r.key === cfg.prefix + 'project_j1' && /Pad poured/.test(r.body)),
         writes.map(r => r.m + ' ' + r.p + r.q).join(', '));
-      ok('  the lists in its own lists', wrote(r => r.m === 'PUT' && r.key === cfg.prefix + 'lists'));
+      ok('  a change to the lists in its own lists, as an operation', wrote(r => r.m === 'POST' && r.key === cfg.prefix + 'lists' && /"op":"add"/.test(r.body)));
       ok('  a daily row in its own division', wrote(r => r.m === 'POST' && r.p === '/api/daily-rows' && r.q === `?division=${div}`));
       ok('  the purchase orders in its own division', wrote(r => r.m === 'PUT' && r.p === '/api/purchase-orders' && r.q === `?division=${div}`));
       ok('  every request to the API carries the page\'s build (X-FCT-Page-Rev)', b.reqs.every(r => /^\d+$/.test(r.rev)),

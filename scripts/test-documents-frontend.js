@@ -29,10 +29,13 @@ const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 
 // Every page carrying the Documents tab, and the division it reports as.
 // tracker.html hard-codes 'turf'; the others read their DIVISION constant.
+// kiewit-mansio.html is built from kiewit-pinetree.html
+// (scripts/build-kiewit-mansio.js) and is checked as it is served.
 const PAGES = [
   { file: 'tracker.html',         division: 'turf',   configuredAs: "'turf'" },
   { file: 'paving.html',          division: 'paving', configuredAs: 'DIVISION' },
   { file: 'kiewit-pinetree.html', division: 'kiewit', configuredAs: 'DIVISION' },
+  { file: 'kiewit-mansio.html',   division: 'mansio', configuredAs: 'DIVISION' },
 ];
 
 let failed = 0;
@@ -464,8 +467,22 @@ console.log('\n[documents.js upload sequence]');
       /_docsWaitTicks > 40/.test(src));
     assert(`${page.file}: deleting a job takes its documents with it`,
       /documents\?division=\$\{DOCS_DIVISION\}&projectId=\$\{encodeURIComponent\(id\)\}&project=1/.test(src));
+    // Every read of the lists (the load and the poll alike) is taken
+    // through _listsFromStored, which migrates bare cost codes (PR 5 G2).
     assert(`${page.file}: the lists poll applies the cost-code migration`,
-      /incoming\.cost_codes = \(incoming\.cost_codes \|\| \[\]\)\.map/.test(src));
+      /lists\.cost_codes = lists\.cost_codes\.map\(c => typeof c === 'string'\s*\? \{ value: c, description: '' \}/.test(src)
+      && /take\(copy\) \{\s*const next = _listsFromStored\(copy\);/.test(src));
+    // The minute's poll itself reads through the list block: a raw read there
+    // would skip that migration and put the stored copy over a change this
+    // page has still to send.
+    const pollAt = src.indexOf('async function pollLists() {');
+    let pollBody = '';
+    for (let i = pollAt < 0 ? src.length : src.indexOf('{', pollAt), depth = 0; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}' && --depth === 0) { pollBody = src.slice(pollAt, i + 1); break; }
+    }
+    assert(`${page.file}: the lists poll reads through the list block (_listReadSoon), never apiGet`,
+      pollBody.includes('await _listReadSoon(LISTS_KEY);') && !pollBody.includes('apiGet('), pollBody || 'no async function pollLists()');
     assert(`${page.file}: a blank cost code cannot reach the pickers`,
       !/ccSet\.add\(c\.value\|\|c\)/.test(src));
   }

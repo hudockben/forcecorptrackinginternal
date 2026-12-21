@@ -617,9 +617,17 @@ console.log('\nPick lists');
     if (SRC[j] === '[') depth++;
     else if (SRC[j] === ']' && --depth === 0) { objEnd = j + 1; break; }
   }
+  // The pick lists are changed one entry at a time (PR 5 G2): each change
+  // is an operation of the list block, applied here as the page expects the
+  // server to apply it (the block's own _listApply, held to the server's
+  // applyOps by test-list-block.js).
+  const pure = SRC.slice(SRC.indexOf('// ── The lists and their entries'), SRC.indexOf('// ── Per key: the copy last read'));
   const K = new Function([
     'const esc = s => String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");',
-    'let lists = {}; let saved = 0; function saveLists() { saved++; }',
+    pure,
+    'let lists = {}; const ops = []; const LISTS_KEY = "fct_lists";',
+    'const _listShadow = () => lists;',
+    'const _listDo = (key, op) => { ops.push(JSON.parse(JSON.stringify(op))); lists = _listApply(lists, [op]); };',
     SRC.slice(objStart, objEnd) + ';',
     "const _CRM_EMPLOYEE_LIST = 'employees';",
     extractFunction(SRC, '_crmListDef'),
@@ -629,7 +637,7 @@ console.log('\nPick lists');
     extractFunction(SRC, '_crmListAdd'),
     extractFunction(SRC, '_crmListOptions'),
     'return { _CRM_LISTS, _crmSeedLists, _crmListValues, _crmListAdd, _crmListOptions,',
-    '  reset: v => { lists = v; saved = 0; }, lists: () => lists, saves: () => saved };',
+    '  reset: v => { lists = v; ops.length = 0; }, lists: () => lists, saves: () => ops.length, ops: () => ops };',
   ].join('\n'))();
 
   // Every list a dropdown names has to exist, or the cell renders empty with
@@ -650,6 +658,7 @@ console.log('\nPick lists');
   assert('turf products are left empty on purpose',
     K._crmListValues('crm_turf_products').length === 0);
   assert('the marker is set', K.lists()._crm_lists_seeded === true);
+  assert('sent as one seed operation, never a save of the whole lists', K.ops().length === 1 && K.ops()[0].op === 'seed', JSON.stringify(K.ops()));
 
   // A list someone empties on purpose must stay empty across reloads.
   const after = { ...K.lists(), crm_sources: [] };
@@ -666,9 +675,11 @@ console.log('\nPick lists');
   // Adding.
   K.reset({ crm_turf_products: [], employees: [] });
   assert('a value is added',        K._crmListAdd('crm_turf_products', 'SuperBlade HD') === true);
-  assert('and persisted',           K.saves() === 1);
+  assert('and sent as one add operation', K.saves() === 1 && K.ops()[0].op === 'add' && K.ops()[0].entry === 'SuperBlade HD', JSON.stringify(K.ops()));
   K._crmListAdd('crm_turf_products', 'SuperBlade HD');
-  assert('a duplicate is not added', K._crmListValues('crm_turf_products').length === 1);
+  assert('a duplicate is not added', K._crmListValues('crm_turf_products').length === 1 && K.saves() === 1);
+  K._crmListAdd('crm_turf_products', '  superblade   hd ');
+  assert('nor one differing only in spacing and letter case (as the server keys it)', K._crmListValues('crm_turf_products').length === 1 && K.saves() === 1);
   assert('blank is refused',        K._crmListAdd('crm_turf_products', '   ') === false);
   // The roster is a payroll record with rates and a job class on it. The CRM
   // reads it for names and must never write to it — naming a lead contact
