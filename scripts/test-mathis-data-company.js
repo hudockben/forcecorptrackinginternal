@@ -336,7 +336,8 @@ console.log('\nEquipment register');
 {
   const r = await run(who({ paving: 'level1' }), { dataset: 'equipment_register', columns: ['machine', 'internal_rate'] });
   assert('paving level 1 asking for the internal rate is refused', !!r.error && /level 3 or admin/.test(r.error), r.error);
-  assert('  and the refusal names the field', /internal_rate/.test(r.error || ''));
+  // By its label, as the page names it (never its id).
+  assert('  and the refusal names the field', /Internal rate \(\$\/hr\)/.test(r.error || '') && !/internal_rate/.test(r.error || ''), r.error);
 }
 {
   const r = await run(who({ paving: 'level1', turf: 'level3' }), {
@@ -412,7 +413,7 @@ console.log('\nEquipment utilization');
   assert('  use_state says "used", never covering/short', JSON.stringify(col(r, 'use_state')) === JSON.stringify(['used']), JSON.stringify(col(r, 'use_state')));
   assert('  no cost column in the default list', r.digest && r.digest.columns.every(c => !['charged', 'recovery_pct', 'shortfall', 'recovery_state'].includes(c.key)));
   const r2 = await run(who({ paving: 'level1' }), { dataset: 'equipment_utilization', columns: ['machine', 'recovery_pct'] });
-  assert('  recovery % is refused at level 1', !!r2.error && /recovery_pct/.test(r2.error), r2.error);
+  assert('  recovery % is refused at level 1', !!r2.error && /Recovery %/.test(r2.error), r2.error);
   const r3 = await run(who({ paving: 'level3' }), { dataset: 'equipment_utilization', filters: [{ field: 'year', op: 'eq', value: 2026 }], columns: ['machine', 'recovery_pct', 'shortfall'] });
   assert('  and given at paving level 3', !!r3.digest && typeof rowsOf(r3)[0].recovery_pct === 'number', r3.error);
 }
@@ -462,7 +463,7 @@ console.log('\nEmployees (crew lists)');
   assert('paving level 2 reads its crew list', !!r.digest && JSON.stringify(col(r, 'name')) === JSON.stringify(['Pat Paver']), r.error || JSON.stringify(col(r, 'name')));
   assert('  default columns carry no rate', r.digest && r.digest.columns.every(c => !/rate/.test(c.key)), JSON.stringify(r.digest && r.digest.columns));
   const r2 = await run(who({ paving: 'level2' }), { dataset: 'employees', columns: ['name', 'prevailing_rate'] });
-  assert('  pay rates are refused at level 2', !!r2.error && /prevailing_rate/.test(r2.error) && /level 3 or admin/.test(r2.error), r2.error);
+  assert('  pay rates are refused at level 2', !!r2.error && /Prevailing rate/.test(r2.error) && /level 3 or admin/.test(r2.error), r2.error);
   const r3 = await run(who({ paving: 'level2' }), { dataset: 'employees', group_by: ['division'], metrics: [{ fn: 'avg', field: 'non_prevailing_rate' }] });
   assert('  an average of a rate is refused too (no figure leaks through a metric)', !!r3.error, JSON.stringify(r3.digest && r3.digest.rows));
 }

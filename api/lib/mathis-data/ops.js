@@ -318,6 +318,7 @@ const PO_COMMON_LIMITS = [
   'NEVER add purchase-order money to a job\'s cost (jobs, daily_entries). A delivery on a job order already posts a material row to that job\'s Daily Tracking, so it is counted in the job\'s cost once already.',
   'job is the job\'s name and job_id its id. A job_id with no job name is a job whose name could not be read or that is no longer on the division\'s job list — not an order without a job. With neither, the order books to no job (a general purchase), which is normal.',
   'Only the divisions this user can reach are here. Say which divisions a total covers; never call it company-wide.',
+  'An invoice on a purchase order — a delivery\'s invoice or ticket #, an order marked invoiced — is what a SUPPLIER billed the company for what it delivered. It is never what a job billed its owner: that is job_invoices (the job card\'s Invoices). Never answer a question about a job\'s invoicing or billing from purchase orders.',
 ];
 
 const purchaseOrders = {
@@ -345,6 +346,9 @@ const purchaseOrders = {
     sub_code:     { type: 'text',  need: 'sales', label: 'Sub code' },
     raised_by:    { type: 'text',  need: 'sales', label: 'Raised from' },
     created_by:   { type: 'text',  need: 'sales', label: 'Raised by' },
+    // The stamp under the order's Status on the tab: who last changed it, and when.
+    status_changed_by: { type: 'text', need: 'sales', label: 'Status changed by' },
+    status_changed_on: { type: 'date', need: 'sales', label: 'Status changed on' },
     split:        { type: 'bool',  need: 'sales', label: 'Split between jobs or sub codes' },
     deliveries:   { type: 'number', need: 'sales', label: 'Deliveries' },
     last_delivery: { type: 'date', need: 'sales', label: 'Last delivery' },
@@ -358,6 +362,7 @@ const purchaseOrders = {
     'running_total is the tab\'s Running Total: every delivery or invoice line logged against the order so far, quantity × unit cost plus tax. It grows as deliveries are logged; it is not a budget or a ceiling for the order. An order with deliveries 0 has nothing logged yet — its running_total of 0 means nothing delivered or invoiced, not a free order.',
     'running_qty adds every delivery\'s quantity, as the tab\'s Running Qty does, so it only means something for an order of one material in one unit.',
     'date is the date the order was raised (its Date on the tab), which is what date_from/date_to select on. To total what was delivered in a period, query po_deliveries for that period instead.',
+    'status_changed_by and status_changed_on are the stamp under the order\'s Status on the tab: who last changed its status, and the day. Blank on an order whose status was never changed by hand.',
     'A split order (split true) books to several jobs, or to one job under several sub codes; job, cost_code and sub_code here are the order\'s OWN job and codes only. For money by job or by code, use po_deliveries, where each delivery carries the job and codes it books to.',
   ]),
   async load(c, scope) {
@@ -393,6 +398,8 @@ const purchaseOrders = {
           sub_code: strOrNull(po.sub_code),
           raised_by: po.origin === 'purchasing' ? 'purchasing' : 'division',
           created_by: strOrNull(po.created_by),
+          status_changed_by: strOrNull(po.status_changed_by),
+          status_changed_on: isoDay(po.status_changed_at),
           split: poSync.poSplits(po).some(s => s.project_id),
           deliveries: lines.length,
           last_delivery: last,
@@ -542,6 +549,10 @@ const jobTrucking = {
     loads:      { type: 'number', need: 'sales', label: 'Loads' },
     hours:      { type: 'number', need: 'sales', label: 'Hours' },
     status:     { type: 'text',   need: 'sales', label: 'Status' },
+    // The stamp under the entry's Status, and its Notes box: every level.
+    status_changed_by: { type: 'text', need: 'sales', label: 'Status changed by' },
+    status_changed_on: { type: 'date', need: 'sales', label: 'Status changed on' },
+    notes:      { type: 'text',   need: 'sales', label: 'Notes', cap: 300 },
     // The tab shows these from level 1 up and not to the sales level. They
     // are the hourly cost of the truck to the job — the same figure the
     // linked Daily Tracking row carries as equipment cost — and a sales grant
@@ -558,6 +569,7 @@ const jobTrucking = {
     'total is rate × hours, the tab\'s own Total column. An entry on a job also writes a Daily Tracking row carrying that truck, its hours and its rate, so its cost is ALREADY in the job\'s cost: never add total to the jobs or daily_entries figures.',
     'Haul rows that payroll posted into Daily Tracking from approved timesheets (marked TS on the tab) are not entries here; they are daily_entries rows.',
     'status is the tab\'s own pending / approved / invoiced. A blank loads, hours or rate was not entered; it is not zero.',
+    'status_changed_by and status_changed_on are the stamp under the entry\'s Status: who last changed it, and the day. notes is the entry\'s Notes box, cut at 300 characters.',
   ],
   async load(c, scope) {
     const [names, reads] = await Promise.all([
@@ -593,6 +605,9 @@ const jobTrucking = {
           loads: pf(tr.loads),
           hours,
           status: strOrNull(tr.status),
+          status_changed_by: strOrNull(tr.status_changed_by),
+          status_changed_on: isoDay(tr.status_changed_at),
+          notes: strOrNull(tr.notes),
           rate,
           total: rate != null && hours != null ? rate * hours : null,
         });

@@ -259,8 +259,12 @@ console.log('\n══════════ money and levels ═════�
       !!r.digest && rowsOf(r).length === 3 && rowsOf(r).some(x => x.amount === 15000), r.error || JSON.stringify(rowsOf(r)));
     const plain = await q(who, { dataset: 'change_orders' });
     const cols = plain.digest ? plain.digest.columns.map(c => c.key) : [];
-    assert(`  ${level}'s plain list shows the default columns, never a unit cost or budget change`,
-      cols.join() === 'job,kind,number,date,cost_code,sub_code,description,qty_change,unit,amount', plain.error || cols.join());
+    // A quantity change order's own figures are the Bid Items view's, which
+    // Paving opens at level 3 and up: the plain list is the contract ones.
+    assert(`  ${level}'s plain list shows the default columns it may see, never a unit cost, budget change or quantity change`,
+      cols.join() === 'job,kind,number,date,description,amount', plain.error || cols.join());
+    assert(`  and no Quantity rows at all (the Bid Items view is level 3 on Paving)`,
+      !!plain.digest && rowsOf(plain).length > 0 && rowsOf(plain).every(r => r.kind === 'Contract'), JSON.stringify(rowsOf(plain)));
     const money = await q(who, { dataset: 'change_orders', columns: ['job', 'bid_cost_change'] });
     assert(`  ${level} asking for what a change does to the bid budget is refused by its tabs`,
       !!money.error && /Cost Tracking and Financials/.test(money.error), money.error || JSON.stringify(rowsOf(money)));

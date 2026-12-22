@@ -13,7 +13,8 @@
  * break, the rate refresh, and the coding (payroll). G5 one's own fuel
  * entries (fuel), the fuel office's paths on everyone's with the vehicle list
  * and the statement matches (fuel-admin), a driver's haul report (driver) and
- * one's own Quarry Sales drafts (quarry-sales). Each later group adds its own.
+ * one's own Quarry Sales drafts (quarry-sales). PR 5 G6 Manage Lists' pick
+ * lists and the supplier list (lists). Each later group adds its own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -52,7 +53,8 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./documents'), require('./deadlines'), require('./equipment'),
   require('./people'), require('./reports'), require('./safety'), require('./scheduler'),
   require('./timesheet'), require('./payroll'),
-  require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales')];
+  require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales'),
+  require('./lists')];
 
 const KINDS = {};
 const TOOLS = [];

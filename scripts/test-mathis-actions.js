@@ -365,7 +365,10 @@ const G5_KINDS = ['fuel.create-draft', 'fuel.edit-draft', 'fuel.submit', 'fuel.d
   'qsales.draft.create', 'qsales.draft.edit', 'qsales.delete'];
 // G6: a copy of vacation hours' Undo (several records on one card).
 const G6_KINDS = ['vacation.copy-year.undo'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS);
+// PR 5 G6: Manage Lists' pick lists and the supplier list (kinds/lists.js).
+const PR5_G6_KINDS = ['list.entry.add', 'list.entry.edit', 'list.entry.delete', 'list.entry.restore',
+  'supplier.add', 'supplier.edit', 'supplier.delete', 'supplier.restore', 'supplier.rename'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS, PR5_G6_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -712,7 +715,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1632,6 +1635,8 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     timesheet: /your own timesheet entries/, payroll: /the crew's timesheet entries \(a change to an entry, its lunch, a refresh of the pay rates, a pre-code, or sending entries for approval\)/,
     fuel: /your own fuel entries/, 'fuel-admin': /Fuel Admin's work \(approve or un-approve an entry, mark its balance, change or delete one, its vehicles, and the statement matches\)/,
     driver: /a driver's haul report/, 'quarry-sales': /your own sale drafts/,
+    'pick-list': /a division's Manage Lists \(add, change or delete an employee, machine, cost code, field type, job class or infill type/,
+    supplier: /a division's supplier list \(add, change, rename, merge or delete a supplier\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
@@ -2052,7 +2057,7 @@ let KM = { multiProblem: () => null };
 try { KM = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/multi.js')); } catch (err) { /* before G6 */ }
 const mProblem = (...a) => (typeof rowKinds.multiProblem === 'function' ? rowKinds.multiProblem(...a) : 'multiProblem is missing');
 const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fueladmin.balance', 'safety.document.exclude-rate',
-  'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours'];
+  'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours', 'list.entry.edit'];
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {
@@ -2263,10 +2268,18 @@ ok('the pages that list what they read again are the ones G1 to G5 gave a listen
     'scheduler.html', 'timesheet.html', 'tracker.html'].sort()), Object.keys(pageLists).sort());
 // A kind the job pages read again ahead of the change that announces it:
 // 'lists' (their lists, read again from build 6, PR 5 G2), announced by
-// Mathis's list changes from PR 5 G6. Until then the server drops the name
-// from a panel's list (listensFrom), so it narrows nothing. Allowed on the
-// four job pages only: on any other page it is still an unknown kind.
-const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
+// Mathis's list changes from PR 5 G6; 'crm' (the CRM's records, read again
+// from build 7, PR 5 G3, on the two pages with a CRM tab), announced by
+// Mathis's CRM changes from PR 5 G6 to G8; 'cs-template' (the construction
+// templates, read again from build 8, PR 5 G4, on the pages with them) and
+// 'scale' (the Scale of Economy, read again from build 8), announced by
+// Mathis's template and scale changes from PR 5 G8. Until then the server
+// drops the name from a panel's list (listensFrom), so it narrows nothing.
+// Allowed on those pages only: on any other page it is still an unknown kind.
+const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                crm: ['tracker.html', 'paving.html'],
+                'cs-template': ['tracker.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                scale: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));

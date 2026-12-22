@@ -372,6 +372,8 @@ function heldBelow(ds, authz, reach) {
 // to four decimals, because a PO line at $0.045 a unit or fuel at $3.459 a
 // gallon is not $0.05 or $3.46. Totals of money ('money') round to cents.
 const FIELD_TYPES = new Set(['text', 'number', 'money', 'price', 'date', 'bool']);
+// The longest a text field's own `cap` may let a value run.
+const MAX_TEXT_CAP = 1000;
 const NUMERIC = new Set(['number', 'money', 'price']);
 
 const r4 = v => (v == null ? null : Math.round(v * 10000) / 10000);
@@ -387,7 +389,13 @@ function toDate(v) {
   return calendarDay(v);
 }
 
-function cleanValue(type, v) {
+/**
+ * A value as the field list types it. A text field is capped at the length a
+ * colleague's typing may reach the model (safeText, 120 characters) unless
+ * the field sets its own `cap` (a job's scope or notes, which run longer on
+ * the page): a value cut short there ends in '…'.
+ */
+function cleanValue(type, v, cap) {
   switch (type) {
     case 'money':  { const n = toNumber(v); return n == null ? null : money(n); }
     case 'price':  { const n = toNumber(v); return n == null ? null : r4(n); }
@@ -396,7 +404,7 @@ function cleanValue(type, v) {
     case 'bool':   return v == null ? null : Boolean(v);
     default: {
       if (v == null) return null;
-      const s = safeText(v);
+      const s = cap ? safeText(v, cap) : safeText(v);
       return s === '' ? null : s;
     }
   }
@@ -865,6 +873,67 @@ function jobNameCorrection(ds, plan, rows, listed = []) {
 }
 
 /**
+ * The job names a query asked for that match no job this caller can read and
+ * are close to none of them either: the empty answer stands (never "does not
+ * exist"), but the model is told the name matched no job, so an empty list of
+ * a job's invoices or cost is never read as that job having none.
+ */
+function unmatchedJobNames(ds, plan, listed) {
+  const out = [];
+  for (const f of plan.filters) {
+    const def = ds.fields[f.field];
+    if (!def || def.jobName !== true || def.type !== 'text' || !NAME_OPS.has(f.op)) continue;
+    for (const typed of Array.isArray(f.value) ? f.value : [f.value]) {
+      const one = { field: f.field, op: f.op === 'in' ? 'eq' : f.op, value: typed, type: f.type };
+      if (!listed.some(n => matches({ [f.field]: n }, one))) out.push(safeText(typed, 120));
+    }
+  }
+  return out;
+}
+/**
+ * The archived jobs a query's job filter names, from the archived jobs' names
+ * its loader read with the job lists (`archivedJobs`, only for a login that
+ * may see them): an archived job is off the job list, so its name matches no
+ * listed job, and the answer is that it is archived — never the nearest
+ * listed job, never "no rows".
+ */
+function archivedJobsAsked(ds, plan, listed, archived) {
+  if (!Array.isArray(archived) || !archived.length) return [];
+  const names = archived.map(n => cleanValue('text', n)).filter(Boolean);
+  const out = [];
+  for (const f of plan.filters) {
+    const def = ds.fields[f.field];
+    if (!def || def.jobName !== true || def.type !== 'text' || !NAME_OPS.has(f.op)) continue;
+    for (const typed of Array.isArray(f.value) ? f.value : [f.value]) {
+      const one = { field: f.field, op: f.op === 'in' ? 'eq' : f.op, value: typed, type: f.type };
+      if (listed.some(n => matches({ [f.field]: n }, one))) continue;
+      for (const n of names) if (matches({ [f.field]: n }, one) && !out.includes(n)) out.push(n);
+    }
+  }
+  return out;
+}
+
+/**
+ * Does this query's filter name a job, by a field marked jobName, that no
+ * listed job matches? Only then can the answer be that the job is archived.
+ */
+function unlistedJobNameAsked(ds, plan, listed) {
+  return plan.filters.some(f => {
+    const def = ds.fields[f.field];
+    if (!def || def.jobName !== true || def.type !== 'text' || !NAME_OPS.has(f.op)) return false;
+    return (Array.isArray(f.value) ? f.value : [f.value]).some(typed => {
+      const one = { field: f.field, op: f.op === 'in' ? 'eq' : f.op, value: typed, type: f.type };
+      return !listed.some(n => matches({ [f.field]: n }, one));
+    });
+  });
+}
+
+const ARCHIVED_JOB_LIMIT = '`archivedJobs` names a job asked for that is ARCHIVED: it is off the job list, so none of its figures are in these rows. Say it is archived and that the Jobs tab lists it under Archived jobs — never that it has nothing, and never answer with another job.';
+const UNREAD_FIGURES_LIMIT = '`unreadFigures` names something that could not be read just now on rows that ARE here: every row is in the answer, but the figure it gives is blank (null) on them. Say that figure could not be read — never 0, never "none", and never that the rows are missing. A filter or group on it could not be applied, so an empty answer filtered on it is "could not be read", not none.';
+
+const UNMATCHED_JOB_LIMIT = '`unmatchedJobs` names a job asked for that matches no job this user can read, under any spelling close to it. The empty answer is about that name, not about a job: never say the job has no rows (no invoices, no cost, nothing logged). Ask the user which job they mean — never say the job does not exist.';
+
+/**
  * Run one query for this caller. Returns { digest } or { error } — the error
  * a sentence addressed to the model, never a thrown exception.
  */
@@ -881,6 +950,13 @@ async function runQuery(c, registry, input) {
   // named back with the reason, never left to vanish from the answer.
   const below = heldBelow(ds, c.authz, reach);
   if (!reach.size) {
+    // A dataset kept only for divisions this login holds none of (Turf's
+    // contract by year, to a Paving login): no level of theirs would get
+    // it, so it is never put down to their level.
+    if (Array.isArray(ds.divisions) && ds.divisions.length && c.authz
+      && !ds.divisions.some(d => ctx.resolveDivision(d, c.authz) === d)) {
+      return { error: 'That dataset is not available to this user: it is kept only for divisions they do not work in, so it is not a matter of their access level. Tell them it is not kept for their divisions — do not name divisions they cannot see.' };
+    }
     const why = below.length ? ` (${below.map(b => `${human(b.division)}: ${b.reason}`).join('; ')})` : '';
     return { error: `That dataset is not available at this user's access level${why}. Tell them so — do not name divisions they cannot see.` };
   }
@@ -946,7 +1022,9 @@ async function runQuery(c, registry, input) {
     if (!atLeast(t, need)) {
       excluded.push({
         division: d,
-        reason: `${fieldsNeeding.join(', ') || 'this data'} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
+        // Named by their labels, as the page names them: the reason reaches
+        // the user, who never sees a field's id.
+        reason: `${fieldsNeeding.map(f => fieldLabel(ds, f)).join(', ') || 'this data'} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
           + (ctx.resolveDivision(d, c.authz) === d
             ? `this login holds ${LEVEL_WORDS[auth.levelFor(c.authz, d)] || TIER_WORDS[t]}`
             : `the user holds ${TIER_WORDS[t]}`),
@@ -982,6 +1060,9 @@ async function runQuery(c, registry, input) {
       divisions: ds.divisions ? allowed : null,
       from: plan.dateFrom, to: plan.dateTo,
       tiers: new Map(allowed.map(d => [d, reach.get(d)])),
+      // The fields this query touches: a loader may skip a read that only
+      // fields not asked for would use. Never a reason to give one more.
+      fields: [...plan.touched],
     });
   } catch (err) {
     // A loader that knows its record does not hold what was asked (not a
@@ -1008,6 +1089,12 @@ async function runQuery(c, registry, input) {
   // anything else (a book, a job, a rate) as text — and every one through
   // safeText, since a job name in it is whatever a colleague typed.
   const unreadable = ((loaded && loaded.unreadable) || []).map(u => safeText(human(u)));
+  // A figure that could not be read on rows that ARE here (a division's
+  // bonus percentages, so its jobs' bonus amount): every row is in the
+  // answer with that figure blank. Not `unreadable`, which says rows are
+  // missing, and no reason to stop the job-name checks below — the job list
+  // itself was read.
+  const unreadFigures = (loaded && Array.isArray(loaded.unreadFigures) ? loaded.unreadFigures : []).map(u => safeText(u));
   // What the record does not keep at all (days before today on a board that
   // starts today). Shown, but never counted as a failed read.
   const notCovered = (loaded && Array.isArray(loaded.notCovered) ? loaded.notCovered : []).map(u => safeText(u));
@@ -1021,7 +1108,7 @@ async function runQuery(c, registry, input) {
   const linkOf = new WeakMap();
   const rows = rawRows.map(r => {
     const o = {};
-    for (const [name, f] of Object.entries(ds.fields)) o[name] = cleanValue(f.type, r[name]);
+    for (const [name, f] of Object.entries(ds.fields)) o[name] = cleanValue(f.type, r[name], f.cap);
     if (ds.link) {
       const l = cleanLink(ds, r);
       if (l) linkOf.set(o, l);
@@ -1053,9 +1140,50 @@ async function runQuery(c, registry, input) {
   // out, with its reason — never another division's job of a like name.
   const listedJobs = loaded && Array.isArray(loaded.jobNames)
     ? loaded.jobNames.map(n => cleanValue('text', n)).filter(Boolean) : null;
+  let unmatchedJobs = [];
+  let archivedAsked = [];
   if (!filtered.length && listedJobs && !unreadable.length && !loadCapped && !excluded.length) {
-    const fix = jobNameCorrection(ds, plan, rows, listedJobs);
-    if (fix) return { error: fix.message };
+    // The archived jobs' names are read only here, when nothing matched and
+    // a job name was asked for that no listed job carries (a loader hands a
+    // function for them), never on a question a listed job answers. A read
+    // that fails loses only this note.
+    let archivedNames = loaded && loaded.archivedJobs;
+    if (typeof archivedNames === 'function') {
+      archivedNames = unlistedJobNameAsked(ds, plan, listedJobs) ? await Promise.resolve().then(archivedNames).catch(err => {
+        console.error(`[mathis-data] ${ds.key}: archived job names failed:`, err.message);
+        return [];
+      }) : [];
+    }
+    archivedAsked = archivedJobsAsked(ds, plan, listedJobs, archivedNames);
+    if (!archivedAsked.length) {
+      const fix = jobNameCorrection(ds, plan, rows, listedJobs);
+      if (fix) return { error: fix.message };
+      unmatchedJobs = unmatchedJobNames(ds, plan, listedJobs);
+    }
+  }
+
+  // Rows a loader held back from this login (a bid line's quantity change
+  // orders, below the Bid Items view): where any of them could have answered
+  // this query, its division is named as left out, with the loader's reason
+  // — so the answer never reads as there being none. A held-back row carries
+  // only the fields this login may be told about it; a filter or date window
+  // on any other field is not applied to it (it may have matched), so the
+  // note never turns on what the login may not read. None of it is shown.
+  const withheldReason = loaded && loaded.withheldReason && typeof loaded.withheldReason === 'object' ? loaded.withheldReason : {};
+  if (loaded && Array.isArray(loaded.withheld) && loaded.withheld.length) {
+    const ok = new Set(allowed);
+    const hit = new Set();
+    for (const r0 of loaded.withheld) {
+      if (!r0 || !ok.has(r0.division) || hit.has(r0.division) || typeof withheldReason[r0.division] !== 'string') continue;
+      const o = {};
+      for (const [name, f] of Object.entries(ds.fields)) if (Object.prototype.hasOwnProperty.call(r0, name)) o[name] = cleanValue(f.type, r0[name], f.cap);
+      const kept = f => Object.prototype.hasOwnProperty.call(o, f.field);
+      if ((!dateField || !(dateField in o) || inWindow(o)) && plan.filters.every(f => !kept(f) || matches(o, f))) hit.add(r0.division);
+    }
+    for (const d of hit) {
+      if (!excluded.some(e => e.division === d)) excluded.push({ division: d, reason: safeText(withheldReason[d], 400) });
+    }
+    if (hit.size && ds.divisions) excluded.sort((a, b) => ds.divisions.indexOf(a.division) - ds.divisions.indexOf(b.division));
   }
 
   let columns, outRows, truncated, groupCount = null, totals = null;
@@ -1108,6 +1236,17 @@ async function runQuery(c, registry, input) {
     }
     truncated = list.length > plan.limit;
     columns = plan.columns.map(k => columnInfo(ds, k));
+    // A list whose dataset names a total for it (a job's invoices: the card's
+    // Invoiced to Date) carries that total over every row matched, for the
+    // columns asked for only: a column the query was refused never reaches it.
+    const listTotals = (ds.listTotals || []).filter(k => plan.columns.includes(k));
+    if (listTotals.length) {
+      const acc = newAcc();
+      const fields = { values: listTotals, distinct: [] };
+      for (const r of filtered) accumulate(acc, r, fields, dateField);
+      totals = {};
+      listTotals.forEach(k => { totals[k] = finishMetric(ds, acc, { fn: 'sum', field: k, key: k }); });
+    }
     const shownRows = list.slice(0, plan.limit);
     outRows = shownRows.map(r => {
       const o = {};
@@ -1123,7 +1262,8 @@ async function runQuery(c, registry, input) {
     }
   }
 
-  const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], ds.limits || []);
+  const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], unmatchedJobs.length ? [UNMATCHED_JOB_LIMIT] : [],
+    archivedAsked.length ? [ARCHIVED_JOB_LIMIT] : [], unreadFigures.length ? [UNREAD_FIGURES_LIMIT] : [], ds.limits || []);
   return {
     digest: {
       kind: 'query',
@@ -1141,14 +1281,17 @@ async function runQuery(c, registry, input) {
       ...(ds.divisions ? { divisions: allowed.map(human) } : {}),
       excludedDivisions: excluded.map(e => ({ division: human(e.division), reason: e.reason })),
       unreadable,
+      ...(unreadFigures.length ? { unreadFigures } : {}),
       ...(notCovered.length ? { notCovered } : {}),
+      ...(unmatchedJobs.length ? { unmatchedJobs } : {}),
+      ...(archivedAsked.length ? { archivedJobs: archivedAsked.map(n => safeText(n, 120)) } : {}),
       columns,
       rows: outRows,
       // For the browser only: api/ai/mathis.js strips both from the copy the
       // model reads.
       ...(links ? { links, linkColumn: ds.link.column } : {}),
       matchedRows: filtered.length,
-      ...(plan.grouped ? { groupCount, totals } : {}),
+      ...(plan.grouped ? { groupCount, totals } : (totals ? { totals } : {})),
       shown: outRows.length,
       truncated,
       loadCapped,
@@ -1230,6 +1373,9 @@ function checkDataset(ds) {
       }
     }
     if (f.additive && (f.noSum || f.noAvg)) throw new Error(`${where}: field ${name} cannot be additive and refuse a total`);
+    if (f.cap != null && (f.type !== 'text' || !Number.isInteger(f.cap) || f.cap < 1 || f.cap > MAX_TEXT_CAP)) {
+      throw new Error(`${where}: field ${name}'s cap is a whole number of characters, 1 to ${MAX_TEXT_CAP}, on a text field`);
+    }
     if (f.jobName != null && (f.jobName !== true || f.type !== 'text')) {
       throw new Error(`${where}: field ${name}'s jobName marks a text field that holds a job's name, so it is true on a text field or absent`);
     }
@@ -1238,6 +1384,17 @@ function checkDataset(ds) {
     }
     if (NUMERIC.has(f.type) && NON_ADDITIVE_NAME.test(name) && !f.noSum && !f.additive) {
       throw new Error(`${where}: field ${name} looks like a reading, a price or rate, or a percent — say noSum (and the right method) or additive (and why)`);
+    }
+  }
+  // A list total sums a field that adds up: a number or money field that
+  // refuses no total.
+  if (ds.listTotals != null) {
+    if (!Array.isArray(ds.listTotals) || !ds.listTotals.length) throw new Error(`${where}: listTotals is a list of the fields a plain list totals`);
+    for (const k of ds.listTotals) {
+      const f = ds.fields[k];
+      if (!f || !['money', 'number'].includes(f.type) || f.noSum) {
+        throw new Error(`${where}: listTotals names ${k}, which is not a money or number field that adds up`);
+      }
     }
   }
   // Tabs: 'any', or a list of the job pages' own tab keys.

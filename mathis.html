@@ -1085,7 +1085,7 @@
       { ds: 'purchase_orders', needs: 'sales', q: 'Top vendors by value ordered this year' },
       { ds: 'schedule_tasks',  needs: 'sales', q: 'What is behind schedule right now?' },
       { ds: 'timesheets',      needs: 'basic', q: 'Hours by job this week' },
-      { ds: 'jobs',            needs: 'sales', q: 'Active jobs with their start dates and PMs' },
+      { ds: 'jobs',            needs: 'sales', q: 'Active jobs with their start dates and clients' },
     ];
     const RANK = { sales: 1, basic: 2, full: 3 };
     let catalog = null;

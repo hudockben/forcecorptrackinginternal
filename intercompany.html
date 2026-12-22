@@ -4331,7 +4331,7 @@
           orHid([r], 'triAxleCost', { v: r.triAxleCost, s: JSX.moneyDash }, JSX.text),
           orHid([r], 'total',
             { f: `SUM(F${n}:I${n})`, v: r.laborCost + r.equipCost + r.lowboyCost + r.triAxleCost, s: JSX.moneyTot }, JSX.text),
-          { v: r.hoursWorked, s: JSX.hours },
+          orHid([r], 'hoursWorked', { v: r.hoursWorked, s: JSX.hours }, JSX.text),
           ...(rep.costsHidden ? [{ v: hiddenNames(r), s: JSX.text }] : []),
         ]);
       });
@@ -5093,6 +5093,14 @@
           const eh   = parseFloat(row.equip_hours)          || 0;
           const eto  = parseFloat(row.equip_total_override) || 0;
           const truckingRow = (row.job_class || '').toLowerCase() === 'trucking';
+          // Who worked, their hours and the machine, not sent at this login's
+          // level (the sales level in the row's division, api/daily-rows.js):
+          // the hours and the labor and machine costs are hidden, never 0.
+          if (!('labor_hours' in row)) {
+            entry.hidden.laborCost = true;
+            entry.hidden.hoursWorked = true;
+            hideMachineCost(entry, row.equipment, truckingRow);
+          }
           // Hours always count. Money held back is booked as hidden where the
           // row could carry a cost: labor with hours, a machine named or run.
           if (!rowHides(row, 'rate'))   entry.laborCost += rate * lh;
@@ -5236,7 +5244,7 @@
           return rows.reduce((h, r) => {
             Object.keys(h).forEach(k => { if (r.hidden && r.hidden[k]) h[k] = true; });
             return h;
-          }, { laborCost: false, equipCost: false, lowboyCost: false, triAxleCost: false });
+          }, { laborCost: false, equipCost: false, lowboyCost: false, triAxleCost: false, hoursWorked: false });
         }
 
         // A money cell: `shown` is the cell as drawn when nothing is hidden.
@@ -5245,6 +5253,12 @@
         function moneyCell(v, hidden, shown) {
           if (!hidden) return shown;
           return v > 0 ? fmt$(v) + ' <span class="ic-hidden">+ hidden</span>'
+                       : '<span class="ic-hidden">Hidden at your level</span>';
+        }
+        // The hours the same way: some daily entries' hours not sent.
+        function hoursCell(v, hidden) {
+          if (!hidden) return v.toFixed(1) + ' hrs';
+          return v > 0 ? v.toFixed(1) + ' hrs <span class="ic-hidden">+ hidden</span>'
                        : '<span class="ic-hidden">Hidden at your level</span>';
         }
 
@@ -5305,7 +5319,7 @@
             + '<td class="r">' + moneyCell(r.lowboyCost, r.hidden.lowboyCost, r.lowboyCost    > 0 ? fmt$(r.lowboyCost)    : '—') + '</td>'
             + '<td class="r">' + moneyCell(r.triAxleCost, r.hidden.triAxleCost, r.triAxleCost   > 0 ? fmt$(r.triAxleCost)   : '—') + '</td>'
             + '<td class="r" style="color:var(--accent);font-weight:600">' + moneyCell(r.total, anyHidden(r.hidden), fmt$(r.total)) + '</td>'
-            + '<td class="r">' + r.hoursWorked.toFixed(1) + ' hrs</td>'
+            + '<td class="r">' + hoursCell(r.hoursWorked, r.hidden.hoursWorked) + '</td>'
             + '</tr>';
         }
 
@@ -5329,7 +5343,7 @@
             + '<td class="r">' + moneyCell(s.lowboyCost, s.hidden.lowboyCost, s.lowboyCost  > 0 ? fmt$(s.lowboyCost)  : '—') + '</td>'
             + '<td class="r">' + moneyCell(s.triAxleCost, s.hidden.triAxleCost, s.triAxleCost > 0 ? fmt$(s.triAxleCost) : '—') + '</td>'
             + '<td class="r">' + moneyCell(s.total, anyHidden(s.hidden), fmt$(s.total)) + '</td>'
-            + '<td class="r">' + s.hoursWorked.toFixed(1) + ' hrs</td>'
+            + '<td class="r">' + hoursCell(s.hoursWorked, s.hidden.hoursWorked) + '</td>'
             + '</tr>';
         }
 
@@ -5428,7 +5442,7 @@
           + '<td class="r">' + moneyCell(totLowboy, totHidden.lowboyCost, totLowboy   > 0 ? fmt$(totLowboy)   : '—') + '</td>'
           + '<td class="r">' + moneyCell(totTri, totHidden.triAxleCost, totTri      > 0 ? fmt$(totTri)      : '—') + '</td>'
           + '<td class="r">' + moneyCell(totTotal, anyHidden(totHidden), fmt$(totTotal))    + '</td>'
-          + '<td class="r">' + totHours.toFixed(1) + ' hrs</td>'
+          + '<td class="r">' + hoursCell(totHours, totHidden.hoursWorked) + '</td>'
           + '</tr></tfoot></table></div>';
 
       } catch (err) {

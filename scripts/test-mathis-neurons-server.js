@@ -365,8 +365,11 @@ console.log('\n══════════ the pulse: full level ════
 
   // The same login's level 1 division: counts only, and no job money read.
   const paving = entry(res, 'paving');
+  // Behind the bid's plan sets output against each line's Plan / Day, which
+  // Paving shows in its Bid Items view at level 3 and up only: level 1 is
+  // not given it (the 'bid' view, api/lib/mathis-context.js).
   assert('paving at level 1 has the level 1 figures only',
-    paving.level === 'basic' && keys(paving).join() === 'behindBid,dailiesMissing,activeJobs', keys(paving).join());
+    paving.level === 'basic' && keys(paving).join() === 'dailiesMissing,activeJobs', keys(paving).join());
   const pavingMoney = runs.filter(r => (r.input.filters || []).some(f => f.field === 'division' && f.value === 'paving'))
     .filter(r => [...fieldsOf(r.input)].some(f => MONEY_FIELDS.has(f)));
   assert('  and no read for paving touched a money field, though the same login reads turf\'s',
@@ -394,12 +397,21 @@ for (const [dr, d] of [[{ turf: 'level1' }, 'turf'], [{ paving: 'level2' }, 'pav
     !e.unreadable.some(u => /budget|cost|profit/i.test(u)), e.unreadable.join());
 }
 {
-  const res = await pulse({ turf: 'level1' });
+  // Behind bid sets output against each line's Plan / Day, which Turf shows
+  // in its Bid Items view from level 2 (cost-free): level 2 gets it, level 1
+  // does not (the 'bid' view, api/lib/mathis-context.js).
+  const res = await pulse({ turf: 'level2' });
   const e = entry(res, 'turf');
-  assert('turf level 1: behind bid, dailies missing and active jobs read right',
+  assert('turf level 2: behind bid, dailies missing and active jobs read right',
     fig(e, 'behindBid').value === 1 && fig(e, 'dailiesMissing').value === 1 && fig(e, 'activeJobs').value === 3,
     JSON.stringify(e.figures));
   assert('  with its pace and newest entry (it reads the dailies)', e.activity === 1 && e.last && e.last.on === TODAY);
+  const r1 = await pulse({ turf: 'level1' });
+  const e1 = entry(r1, 'turf');
+  assert('turf level 1: no behind bid (no Plan / Day on its page); dailies missing and active jobs read right',
+    !keys(e1).includes('behindBid') && fig(e1, 'dailiesMissing').value === 1 && fig(e1, 'activeJobs').value === 3,
+    JSON.stringify(e1.figures));
+  assert('  with its pace and newest entry (it reads the dailies)', e1.activity === 1 && e1.last && e1.last.on === TODAY);
 }
 
 // ── 4. Sales: counts, never dollars ───────────────────────────────────────
@@ -535,8 +547,10 @@ try {
     ['Jobs trending over budget', 'Cost to date vs bid budget', 'Dailies missing today'].every(l => ce.unreadable.includes(l))
       && !fig(ce, 'overBudget') && !fig(ce, 'costVsBudget'), JSON.stringify(ce));
 
+  // Level 2, whose behind-bid figure reads from the dailies and the bid lines
+  // alone, so one figure still stands beside the failed ones.
   loadHook = key => (key === 'jobs' ? { rows: [], unreadable: ['turf'] } : undefined);
-  const un = await pulse({ turf: 'level1' });
+  const un = await pulse({ turf: 'level2' });
   const ue = entry(un, 'turf');
   assert('a division that could not be read is named unreadable, not counted as no jobs',
     ue.unreadable.includes('Active jobs') && !fig(ue, 'activeJobs'), JSON.stringify(ue));

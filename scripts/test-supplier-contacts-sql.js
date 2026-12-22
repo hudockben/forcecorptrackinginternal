@@ -97,15 +97,20 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; },
   };
 }
-async function call(method, query, body, user) {
+async function call(method, query, body, user, rev) {
   const res = fakeRes();
   const headers = user ? { authorization: 'Bearer ' + (typeof user === 'string' ? user : user.token) } : {};
+  if (rev) headers['x-fct-page-rev'] = rev;
   await handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res);
   return res;
 }
 const list   = (user, division = 'turf') => call('GET', { division }, null, user);
 const save   = (user, body, division = 'turf') => call('POST', { division }, body, user);
-const rename = (user, from, to, division = 'turf') => call('POST', { division, action: 'rename' }, { from, to }, user);
+// A rename as a page of build 8 would send it. G5 changed this from no
+// build: from G5 the route refuses a page before build 8 (MIN_LIST_REV),
+// whose list half of the rename it refuses too, so nothing splits
+// (scripts/test-g5-gate-sql.js). What the route itself does is checked here.
+const rename = (user, from, to, division = 'turf') => call('POST', { division, action: 'rename' }, { from, to }, user, '8');
 const patch  = (user, id, body, division = 'turf') => call('PATCH', { division, id }, body, user);
 const del    = (user, id, division = 'turf') => call('DELETE', { division, id }, null, user);
 const rowOf  = async id => (await q('SELECT * FROM supplier_contacts WHERE id = $1', [id]))[0];
@@ -224,7 +229,7 @@ function sectionStatements() {
       ['save a paving contact', () => save(L1, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving')],
       ['change one', () => call('PATCH', { division: 'paving', id: 'sc-x' }, { name: 'Y' }, L1)],
       ['delete one', () => call('DELETE', { division: 'paving', id: 'sc-x' }, null, L1)],
-      ['move them on a rename', () => call('POST', { division: 'paving', action: 'rename' }, { from: 'Acme', to: 'Acme 2' }, L1)],
+      ['move them on a rename', () => call('POST', { division: 'paving', action: 'rename' }, { from: 'Acme', to: 'Acme 2' }, L1, '8')],
     ]) {
       r = await p();
       assert(`…the same person, level2 in paving, cannot ${what} (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));

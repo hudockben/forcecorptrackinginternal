@@ -21,7 +21,7 @@
 const { stable } = require('./wipe-guard');
 // The keys of a Cost Tracking row sent below level 3, and those of a job's
 // record the sales level is not sent.
-const { COST_ROW_SHOWN_KEYS, costRowShown, SALES_HIDDEN_JOB_KEYS, SALES_COPY_MARKER } = require('./money-redact');
+const { COST_ROW_SHOWN_KEYS, costRowShown, SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS, SALES_COPY_MARKER } = require('./money-redact');
 
 // A bid line's price, under every name the pages have kept it by: the pages
 // read and write `unit_cost`; Mathis (api/lib/mathis-data/jobs.js) and the
@@ -613,6 +613,18 @@ function keepCostRows(sent, stored) {
 // which the job pages show in the save banner.
 const SALES_KEPT_DETAIL = 'Your level in this division cannot change a job\'s contract or invoices, so they were kept as they were. '
   + 'Your other changes were saved. Reload the page.';
+// The same of the job card's details (money-redact.js SALES_CARD_JOB_KEYS),
+// and of both.
+const SALES_KEPT_CARD_DETAIL = 'Your level in this division cannot change a job\'s card (its people, terms, crew and details), so it was kept as it was. '
+  + 'Your other changes were saved. Reload the page.';
+const SALES_KEPT_BOTH_DETAIL = 'Your level in this division cannot change a job\'s contract, invoices or card, so they were kept as they were. '
+  + 'Your other changes were saved. Reload the page.';
+/** The line for a sales save whose `kept` (salesKeysChanged) it names. */
+function salesKeptDetail(kept) {
+  const card = (kept || []).filter(k => SALES_CARD_JOB_KEYS.includes(k)).length;
+  if (!card) return SALES_KEPT_DETAIL;
+  return card === kept.length ? SALES_KEPT_CARD_DETAIL : SALES_KEPT_BOTH_DETAIL;
+}
 // 'Reload' is what the pages show as not kept (apiPut, _doBidItemPut), so the
 // banner says to make the change again; 'Refused' as kept on the page.
 const REFUSALS = Object.freeze({
@@ -683,5 +695,5 @@ module.exports = {
   contractOf, lineBudget, bidBudgetOf, splitParts, keepYears,
   keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
   keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
-  SALES_KEPT_DETAIL, REFUSALS, refuseMoney,
+  SALES_KEPT_DETAIL, SALES_KEPT_CARD_DETAIL, SALES_KEPT_BOTH_DETAIL, salesKeptDetail, REFUSALS, refuseMoney,
 };

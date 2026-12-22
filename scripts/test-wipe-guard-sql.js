@@ -31,7 +31,7 @@
  *   - on the quarry tabs, only the tab's own rows are weighed: payroll's and
  *     the scale house's rows, written meanwhile, neither make an up-to-date
  *     tab's save look like a wipe nor hide one;
- *   - ?force=1 and a baseUpdatedAt that matches let a deliberate replace
+ *   - ?force=1 and a baseVersion that matches let a deliberate replace
  *     through; a stale base is still answered Conflict;
  *   - a merge (PATCH) that would wipe is refused too;
  *   - the trucking endpoint (/api/trucking) refuses the same save, and still
@@ -72,7 +72,10 @@ let failReadOf = null;
 const neonShim = () => (strings, ...vals) => {
   if (typeof strings === 'string') return db.query(strings, vals[0] || []).then(r => r.rows);
   const text = strings.reduce((q, s, i) => q + s + (i < vals.length ? '$' + (i + 1) : ''), '');
-  if (failReadOf && /^\s*SELECT value FROM app_data WHERE key = \$1\s*$/.test(text) && vals[0] === failReadOf) {
+  // (Also the read with its version, which a list saved on its version is
+  // read with since G5: api/lib/job-version.js readVersioned.)
+  if (failReadOf && (/^\s*SELECT value FROM app_data WHERE key = \$1\s*$/.test(text)
+      || /^\s*SELECT value, to_char\(updated_at[^)]*\) AS version\s+FROM app_data WHERE key = \$1\s*$/.test(text)) && vals[0] === failReadOf) {
     return Promise.reject(new Error('connection lost (test)'));
   }
   return db.query(text, vals).then(r => r.rows);
@@ -103,10 +106,15 @@ const dataHandler = require(path.resolve(__dirname, '../api/data/[key].js'));
 const truckingHandler = require(path.resolve(__dirname, '../api/trucking.js'));
 
 // The pages send their build: a schedule save from no build (an old page) is
-// refused 401 before anything is weighed (api/lib/page-rev.js).
+// refused 401 before anything is weighed (api/lib/page-rev.js). G5 changed
+// it from build 5 to build 8: from G5 a list (the CRM's, the templates, the
+// scale entries and units, Lucius) is saved whole only by a page of build 8
+// (MIN_LIST_REV), on the version it read, as the CSV "Replace all" sends it;
+// put() below names that version for a list key, as such a page does.
 const JV = require(path.resolve(__dirname, '../api/lib/job-version.js'));
+const PAGE_REV = require(path.resolve(__dirname, '../api/lib/page-rev.js'));
 const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0',
-  'x-fct-page-rev': String(require(path.resolve(__dirname, '../api/lib/page-rev.js')).MIN_PAGE_REV) };
+  'x-fct-page-rev': String(Math.max(PAGE_REV.MIN_PAGE_REV, PAGE_REV.MIN_LIST_REV || 0)) };
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   const req = { method, query: query || {}, headers: Object.assign({ authorization: 'Bearer t' }, FROM), body: body || {} };
   const res = {
@@ -116,7 +124,12 @@ const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   };
   Promise.resolve(handler(req, res)).catch(reject);
 });
-const put = (key, value, query, extra) => run(dataHandler, 'PUT', Object.assign({ key }, query || {}), Object.assign({ value }, extra || {}));
+const LE = require(path.resolve(__dirname, '../api/lib/list-entries.js'));
+const put = async (key, value, query, extra) => {
+  const body = Object.assign({ value }, extra || {});
+  if (LE.isListKey(key) && body.baseVersion === undefined && body.baseUpdatedAt === undefined) body.baseVersion = await versionOf(key);
+  return run(dataHandler, 'PUT', Object.assign({ key }, query || {}), body);
+};
 const patch = (key, fields) => run(dataHandler, 'PATCH', { key }, { fields });
 const getData = key => run(dataHandler, 'GET', { key }, null);
 const putTrucking = (division, list, query) => run(truckingHandler, 'PUT', Object.assign({ division }, query || {}), { truckingEntries: list });
@@ -313,12 +326,19 @@ async function cleanUp() {
     console.log('\n[a deliberate replace goes through with ?force=1 or a base that matches]');
     await seed('fct_crm_people', people(12));
     assert('Replace all with ?force=1', ok(await put('fct_crm_people', [person(200), person(201)], { force: '1' })));
+    // G5 changed these from the stamp (baseUpdatedAt), which a list key
+    // answers 400 from build 8, to the version the page read. A version is
+    // not leave to drop entries, as a matching stamp was: the wipe check
+    // weighs a save on its version as it does a schedule's (G1), so the
+    // page's Replace all sends ?force=1 with it.
     await seed('fct_crm_people', people(12));
     const read = await getData('fct_crm_people');
-    assert('the same with the updated_at it read as baseUpdatedAt',
-      ok(await put('fct_crm_people', [person(202)], null, { baseUpdatedAt: read.body.updated_at })));
+    const noForce = await put('fct_crm_people', [person(202)], null, { baseVersion: await versionOf('fct_crm_people') });
+    assert('on the version it read, without ?force=1: still weighed, and refused', read.code === 200 && isWipe(noForce), JSON.stringify(noForce));
+    assert('…with ?force=1 (what Replace all sends): through',
+      ok(await put('fct_crm_people', [person(202)], { force: '1' }, { baseVersion: await versionOf('fct_crm_people') })));
     await seed('fct_crm_people', people(12));
-    const stale = await put('fct_crm_people', [person(203)], null, { baseUpdatedAt: '2020-01-01T00:00:00.000Z' });
+    const stale = await put('fct_crm_people', [person(203)], null, { baseVersion: '2020-01-01T00:00:00.000000Z' });
     assert('a stale base is still answered Conflict', stale.code === 409 && stale.body.error === 'Conflict', JSON.stringify(stale));
 
     console.log('\n[a merge that would wipe is refused]');

@@ -227,6 +227,7 @@ const LISTEN_LABEL = {
   branding: 'the report branding', 'safety-doc': 'Safety Center documents', 'sched-rows': 'the Scheduler board',
   timesheet: 'timesheet entries', fuel: 'fuel entries', 'fuel-vehicle': 'fuel vehicles',
   'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
+  lists: 'Manage Lists and the supplier list',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;
@@ -293,6 +294,9 @@ function queryDataTool(catalog, opts) {
       + 'A job is named exactly as it is on file: a job-name filter (eq, contains, starts_with, in) that matches no job comes back as an error naming the closest job names this user can read — ask again with the one meant, and say in your answer which job you used. '
       + (catalog.some(d => d.key === 'change_orders')
         ? 'A job\'s change orders are change_orders, one row per change order: co_no is its number however it was typed ("CO-010", "#10" and "No. 10" are all co_no 10), so "change order #10 on a job" is job eq that job and co_no eq 10. '
+        : '')
+      + (catalog.some(d => d.key === 'job_invoices')
+        ? 'What a job billed its owner is job_invoices, one row per invoice as the job card lists it (date, invoice #, amount, note): "what have we invoiced on a job" is job eq that job, and its total is the job\'s invoiced to date; by year is group_by date:year with metric sum of amount. A job with no rows has no invoices yet — never say its billing is not tracked. Invoice numbers on purchase orders are suppliers\' bills, not a job\'s billing. '
         : '')
       + (catalog.some(d => d.key === 'documents')
         ? 'A job\'s files are documents: to show files, list them filtered to the job (and folder) asked for'
@@ -758,6 +762,10 @@ const ATTACH_TEXT_CHARS = 24000;
 // A picture goes to the model as itself, base64. 3.75 MB of file is 5 MB of
 // base64, the image size the API takes; anything larger goes as its text.
 const IMAGE_ATTACH_BYTES = 3932160;
+// Nor may it be wider or taller than this, in pixels. Nothing here reads a
+// picture's size: the widget (mathis.js mirrors both figures) makes a pasted
+// screenshot fit them before it is uploaded.
+const IMAGE_MAX_SIDE = 8000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const ATTACH_NOT_READABLE = 'One of the attached documents is not in the library or is not one you can open, so the question was not sent. Ask again without it.';
 
@@ -968,7 +976,7 @@ function toolsFor(scope, division, authz, opts) {
         // Naming turf, paving and kiewit here to explain `limit` would tell a
         // quarry foreman those divisions exist. The sentence is division-free
         // for the same reason the enum is scoped.
-        + '. A division that runs jobs returns per-job financials, its purchase orders, its cost-code catalogue, its equipment roster and hours, its employee roster and job assignments, and a count of the paperwork on file — file names only, never contents. Pay rates and worked hours come back only for callers whose access level includes them; the digest says which. Without `job` it reads the most recent handful, which `limit` sizes; with `job` it searches every job in the division by name and number, and only the jobs it finds come back, each with its own purchase orders, machines, crew and files and nothing of the rest of the division. '
+        + '. A division that runs jobs returns per-job financials, its purchase orders, its cost-code catalogue, its equipment roster and hours, its employee roster and, from level 1 up (never at the sales level), who is assigned to each job, and a count of the paperwork on file — file names only, never contents. Pay rates and labor cost come back only for callers whose access level includes them, and worked hours only beside their labor cost (below that, from level 1 up, who worked and their hours are read from the daily entries); the digest says which. Without `job` it reads the most recent handful, which `limit` sizes; with `job` it searches every job in the division by name and number, and only the jobs it finds come back, each with its own purchase orders, machines, crew and files as far as the caller\'s level includes them, and nothing of the rest of the division. '
         + 'Each result is drawn under your reply unless `show` is "check".',
       input_schema: {
         type: 'object',
@@ -981,7 +989,7 @@ function toolsFor(scope, division, authz, opts) {
           job: {
             type: 'string',
             maxLength: 80,
-            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job and you need its financial figures (contract, cost, profit, projection) — it searches every job in the division, while the default read is only the most recent handful. Partial names match; a name that matches none comes back with the closest job names to ask again with. For anything else about a job (its change orders, purchase orders, bid lines, daily entries, files), use query_data filtered to that job instead.',
+            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job and you need its financial figures (contract, invoiced to date, cost, profit, projection) — it searches every job in the division, while the default read is only the most recent handful. Partial names match; a name that matches none comes back with the closest job names to ask again with. For anything else about a job (its invoices, change orders, purchase orders, bid lines, daily entries, files), use query_data filtered to that job instead.',
           },
           limit: {
             type: 'integer',
@@ -1495,6 +1503,7 @@ module.exports = {
   MAX_ATTACHMENTS,
   ATTACH_TEXT_CHARS,
   IMAGE_ATTACH_BYTES,
+  IMAGE_MAX_SIDE,
   ATTACH_NOT_READABLE,
   AttachmentError,
   offersLibrary,

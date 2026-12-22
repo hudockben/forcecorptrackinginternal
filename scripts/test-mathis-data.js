@@ -200,12 +200,22 @@ console.log('\n══════════ the catalogue ══════�
   const MONEY = ['contract', 'bid_budget', 'cost_to_date', 'projected_final_cost', 'variance',
                  'projected_profit', 'projected_margin_pct', 'gp_earned_to_date', 'percent_complete'];
   assert('  and is not even told the money fields exist',
-    !salesFields.some(f => MONEY.includes(f.split(' ')[0])) && salesFields.includes('contract_type'),
+    !salesFields.some(f => MONEY.includes(f.split(' ')[0])) && salesFields.includes('client') && salesFields.includes('location'),
     salesFields.join(', '));
+  // The owner's call of 2026-12-21: a job's people and terms are the card's,
+  // level 1 up only. Sales keeps the job's identity (client, place, dates).
+  const CARD = ['gc', 'pm', 'superintendent', 'estimator', 'contract_type', 'prevailing_wage'];
+  assert('  nor told a job\'s people and terms exist (GC, PM, superintendent, estimator, contract type, prevailing wage)',
+    !salesFields.some(f => CARD.includes(f.split(' ')[0])), salesFields.join(', '));
 
   const basicDaily = data.catalogFor(BASIC).find(d => d.key === 'daily_entries');
-  assert('a level 2 login is told daily entries exist, without the pay fields',
-    basicDaily && !basicDaily.fields.some(f => /^(employee|job_class|rate|labor_cost|equip_cost|material_cost|total_cost)\b/.test(f)),
+  assert('a level 2 login is told daily entries exist, without the pay rate or any cost field',
+    basicDaily && !basicDaily.fields.some(f => /^(rate|labor_cost|equip_cost|material_cost|total_cost)\b/.test(f)),
+    basicDaily && basicDaily.fields.join(', '));
+  // The owner's call of 2026-12-21: who worked and as what are Daily
+  // Tracking's and Daily Entry's, which level 1 and 2 open.
+  assert('  and is told who worked each entry and as what (employee, job class)',
+    basicDaily && ['employee', 'job_class'].every(k => basicDaily.fields.some(f => f.split(' ')[0] === k)),
     basicDaily && basicDaily.fields.join(', '));
 
   assert('a login with no job division is offered no job dataset',
@@ -222,17 +232,18 @@ console.log('\n══════════ levels, per division ════�
   assert('no role is no level at all', engine.tierIn(MIXED, 'mansio') === null);
   assert('a platform admin is full everywhere', engine.tierIn(ADMIN, 'mansio') === 'full');
 
-  // Grouping by employee touches a level-3 field. Turf qualifies; Paving is
+  // Totalling labor cost touches a level-3 field. Turf qualifies; Paving is
   // read at level 2 and is left out, BY NAME, with the reason. Pinetree is
   // HELD, at the sales level, below the dataset's floor: it is left out too
   // and named with its own reason — the user holds it, so it is theirs to be
   // told about. Mansio, which they do not hold, is never named.
-  const r = await q(MIXED, { dataset: 'daily_entries', group_by: ['employee'], metrics: [{ fn: 'sum', field: 'labor_hours' }] });
+  const r = await q(MIXED, { dataset: 'daily_entries', group_by: ['employee'], metrics: [{ fn: 'sum', field: 'labor_cost' }] });
   const d = r.digest;
   assert('a pay-level grouping runs over the divisions held at pay level', d && d.divisions.join() === 'Turf Management', JSON.stringify(d && d.divisions));
   const exPaving = d && d.excludedDivisions.find(e => e.division === 'Paving');
   assert('  and names the division it left out, with the reason',
-    exPaving && /employee/.test(exPaving.reason) && /level 3/.test(exPaving.reason),
+    // Named by the field's label, as the page names it (never its id).
+    exPaving && /\bLabor cost needs\b/.test(exPaving.reason) && /level 3/.test(exPaving.reason),
     JSON.stringify(d && d.excludedDivisions));
   // REGRESSION (levels-engine-jobs-planning-1). A division held below the
   // dataset's floor once vanished from excludedDivisions, so a total read as
@@ -249,9 +260,25 @@ console.log('\n══════════ levels, per division ════�
     statements.every(s => !/daily_tracking/.test(s.text) || !s.values[1].includes('paving')),
     JSON.stringify(statements.map(s => s.values[1])));
 
+  // Who worked and for how long, grouped by person, is level 1 and 2's as
+  // much as level 3's (the owner's call of 2026-12-21): the same mixed login
+  // now covers Turf AND Paving, and no rate or cost comes with it.
+  const who = await q(MIXED, { dataset: 'daily_entries', group_by: ['employee', 'job_class'], metrics: [{ fn: 'sum', field: 'labor_hours' }] });
+  const wd = who.digest;
+  assert('who worked and their hours, grouped by person, runs over every division held at level 1 and up',
+    wd && wd.divisions.join() === 'Turf Management,Paving', JSON.stringify(wd && wd.divisions) + ' ' + JSON.stringify(wd && wd.excludedDivisions));
+  const ray = wd && wd.rows.find(x => x.employee === 'Ray');
+  assert('  with the level-2 division\'s people and hours in it', ray && ray.sum_labor_hours === 50, JSON.stringify(wd && wd.rows));
+  assert('  and no rate or cost anywhere in it',
+    wd && !/rate|cost|1500|2500/.test(JSON.stringify({ columns: wd.columns, rows: wd.rows, totals: wd.totals })), JSON.stringify(wd && wd.rows));
+
   // The same field in a filter, a sort and a list is the same field.
-  const byFilter = await q(BASIC, { dataset: 'daily_entries', filters: [{ field: 'employee', op: 'eq', value: 'Ray' }] });
-  assert('a level 2 login filtering on who worked is refused, not answered with blanks',
+  const byWho = await q(BASIC, { dataset: 'daily_entries', filters: [{ field: 'employee', op: 'eq', value: 'Ray' }], columns: ['date', 'employee', 'job_class', 'labor_hours'] });
+  assert('a level 2 login filtering on who worked is answered, with names and hours only',
+    byWho.digest && byWho.digest.rows.length === 2 && byWho.digest.rows.every(x => x.employee === 'Ray' && x.labor_hours > 0)
+      && !JSON.stringify(byWho.digest.rows).includes('1500'), JSON.stringify(byWho).slice(0, 300));
+  const byFilter = await q(BASIC, { dataset: 'daily_entries', filters: [{ field: 'rate', op: 'gt', value: 0 }] });
+  assert('a level 2 login filtering on a pay rate is refused, not answered with blanks',
     byFilter.error && /access level/.test(byFilter.error), JSON.stringify(byFilter).slice(0, 200));
   const bySort = await q(BASIC, { dataset: 'daily_entries', columns: ['date', 'quantity'], sort: { by: 'rate', dir: 'desc' } });
   assert('  sorting on a pay rate is refused the same way', bySort.error && /access level/.test(bySort.error));
@@ -269,8 +296,10 @@ console.log('\n══════════ levels, per division ════�
   // see in EVERY division — so leaving columns out never costs a division.
   const plain = await q(MIXED, { dataset: 'daily_entries' });
   const cols = plain.digest.columns.map(c => c.key);
-  assert('a plain list with no columns named leaves out the pay columns for a mixed login',
-    !cols.includes('employee') && !cols.includes('total_cost'), cols.join(', '));
+  assert('a plain list with no columns named leaves out the cost column for a mixed login',
+    !cols.includes('total_cost') && !cols.includes('rate'), cols.join(', '));
+  assert('  and keeps who worked, which both levels see',
+    cols.includes('employee'), cols.join(', '));
   assert('  and so keeps every division they hold at the dataset\'s floor',
     plain.digest.divisions.join() === 'Turf Management,Paving'
       && plain.digest.excludedDivisions.length === 1 && plain.digest.excludedDivisions[0].division === 'Kiewit Pinetree',
@@ -305,6 +334,9 @@ console.log('\n══════════ nothing the model writes reaches S
   for (const plainQ of [
     { dataset: 'daily_entries', group_by: ['cost_code'], metrics: [{ fn: 'sum', field: 'quantity' }] },
     { dataset: 'jobs' }, { dataset: 'bid_lines' },
+    // A job name that matches nothing also reads the archived jobs' names
+    // (to answer "that job is archived"), in statements of its own fixed text.
+    { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Nothing Like Any Job' }] },
   ]) {
     await q(ADMIN, plainQ);
     statements.forEach(s => baseline.add(s.strings.join('\u0000')));
@@ -538,7 +570,7 @@ console.log('\n══════════ the tool ════════�
       && !dsEnum.includes('bid_lines') && !dsEnum.includes('daily_entries'), JSON.stringify(dsEnum));
 
   statements = [];
-  const viaTool = await tools_.runTool(ctx(BASIC), 'query_data', { dataset: 'daily_entries', columns: ['employee'] });
+  const viaTool = await tools_.runTool(ctx(BASIC), 'query_data', { dataset: 'daily_entries', columns: ['rate'] });
   assert('the tool re-checks the level itself — the enum is not the check',
     viaTool.error && /access level/.test(viaTool.error), JSON.stringify(viaTool));
 }
@@ -1036,9 +1068,11 @@ console.log('\n══════════ match the pages: level 1 and 2 get
   // so Paving level 1 — no Construction Schedule — had no schedule at all,
   // though every job's Project Dashboard prints the bid items' schedule in
   // its Job Summary Report, and the owner kept the schedule open to level 1.
+  // Plan / Day is the Bid Items view's (Turf level 2 up; the others level 3
+  // up) and Cost Tracking's: level 1 reads the schedule without it.
   for (const div of ['turf', 'paving', 'kiewit', 'mansio']) {
-    const l1 = await q(authzOf({ [div]: 'level1' }), { dataset: 'bid_lines', columns: ['job', 'cost_code', 'unit', 'quantity', 'planned_rate', 'status', 'start_date', 'target_date'] });
-    assert(`  ${div} level 1 reads its bid lines' schedule: codes, quantities, plan, status and dates`,
+    const l1 = await q(authzOf({ [div]: 'level1' }), { dataset: 'bid_lines', columns: ['job', 'cost_code', 'unit', 'quantity', 'status', 'start_date', 'target_date'] });
+    assert(`  ${div} level 1 reads its bid lines' schedule: codes, quantities, status and dates`,
       // The fixture has bid lines on Turf's and Paving's jobs only: Kiewit and
       // Mansio must answer (no refusal), with whatever lines they have.
       !!l1.digest && (['kiewit', 'mansio'].includes(div) || l1.digest.rows.length > 0), l1.error || JSON.stringify(l1.digest && l1.digest.rows));
@@ -1084,10 +1118,10 @@ console.log('\n══════════ match the pages: level 1 and 2 get
 
   // Sales: as it was — names only, the CRM and the schedule.
   const s = await q(SALES, { dataset: 'jobs', columns: ['job', 'contract'] });
-  assert('sales is refused the contract as before, by level', !!s.error && /contract needs level 1 or above in this division; this login holds the sales level/.test(s.error), s.error);
+  assert('sales is refused the contract as before, by level', !!s.error && /Contract needs level 1 or above in this division; this login holds the sales level/.test(s.error), s.error);
   const sp = await q(SALES, { dataset: 'jobs', columns: ['job', 'projected_profit'] });
   assert('  and told projected profit needs level 3 or admin — not a level 1 or 2 that could not read it either',
-    !!sp.error && /projected_profit needs level 3 or admin in this division/.test(sp.error), sp.error);
+    !!sp.error && /Projected profit needs level 3 or admin in this division/.test(sp.error) && !/projected_profit/.test(sp.error), sp.error);
   const salesCat = data.catalogFor(authzOf({ turf: 'sales' }, { role: 'sales' })).map(e => e.key);
   assert('  and still offered the CRM and the Construction Schedule',
     ['crm_opportunities', 'schedule_tasks', 'jobs', 'purchase_orders'].every(k => salesCat.includes(k)), salesCat.join(', '));
@@ -1253,11 +1287,17 @@ console.log('\n══════════ a mistyped job name ════�
     assert('  not when part of the read failed — the digest names what could not be read instead',
       !!part.digest && part.digest.unreadable.includes('Kiewit Pinetree') && !part.error, part.error);
 
-    // Candidates are the rows already read: the correction reads nothing more.
+    // Candidates are the rows already read: the correction reads nothing more
+    // than the archived jobs' names (a misspelt name may be an archived job's),
+    // and a name that matches a listed job does not read even those.
     await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'Field House' }] });
-    const hit = statements.map(s => s.text).join('\n');
+    const hit = statements.map(s => s.text);
     await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'feild house' }] });
-    assert('  and it makes no read of its own', statements.map(s => s.text).join('\n') === hit);
+    const extra = statements.map(s => s.text);
+    for (const t of hit) { const i = extra.indexOf(t); if (i >= 0) extra.splice(i, 1); }
+    assert('  and it makes no read of its own but the archived jobs\' names',
+      extra.length >= 1 && extra.every(t => /^SELECT (key, )?value FROM app_data WHERE key = /.test(t)) && !hit.some(t => /FROM app_data/.test(t)),
+      JSON.stringify({ extra, hit }));
 
     // It reaches the model as a correction: query_data hands it back as an
     // error (api/ai/mathis.js sends every { error } as an is_error result).

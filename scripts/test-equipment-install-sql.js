@@ -115,14 +115,23 @@ const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   Promise.resolve(handler(req, res)).catch(reject);
 });
 const call = (method, body) => run(renameHandler, method, {}, body);
-const put = (key, value) => run(dataHandler, 'PUT', { key }, { value });
-const patch = (key, fields) => run(dataHandler, 'PATCH', { key }, { fields });
+const put = (key, value, extra) => run(dataHandler, 'PUT', { key }, Object.assign({ value }, extra || {}));
+const patch = (key, fields, extra) => run(dataHandler, 'PATCH', { key }, Object.assign({ fields }, extra || {}));
 
 const q = (text, params) => db.query(text, params || []).then(r => r.rows);
 const val = async key => { const r = await q('SELECT value FROM app_data WHERE key = $1', [`${CO}:${key}`]); return r.length ? r[0].value : undefined; };
 const seed = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW() - interval '1 day')
   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, [`${CO}:${key}`, JSON.stringify(value)]);
 const names = arr => (arr || []).map(el => (typeof el === 'string' ? el : el && el.name));
+// G5 changed the saves of a division's lists below to name the version they
+// were read at: from G5 a whole save or merge of a list naming none is taken
+// only where there is no list yet (create-only), and only from a page of
+// build 8 (MIN_LIST_REV), which saves the lists whole only on a version. The
+// register's rewrite of a stale copy is the same either way.
+const onVersion = async key => {
+  const r = await q(`SELECT ${require(path.resolve(__dirname, '../api/lib/job-version.js')).VERSION_SQL} AS version FROM app_data WHERE key = $1`, [`${CO}:${key}`]);
+  return { baseVersion: r.length ? r[0].version : null };
+};
 const byName = arr => Object.fromEntries((arr || []).filter(el => el && typeof el === 'object').map(el => [el.name, el]));
 const picker = async () => Object.fromEntries((await q(`SELECT name, unit_cost::float8 AS c, active FROM equipment_list WHERE company_code=$1`, [CO])).map(x => [x.name, x]));
 
@@ -246,7 +255,7 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
     && backup.some(b => b.source === 'equipment_list') && backup.some(b => b.source === 'quarry_equipment'), backup);
 
   console.log('\nA tab open since before');
-  r = await put('fct_lists', { ...TURF_LIST, employees: ['Bob', 'Al'] });
+  r = await put('fct_lists', { ...TURF_LIST, employees: ['Bob', 'Al'] }, await onVersion('fct_lists'));
   L = await val('fct_lists');
   E = byName(L.equipment);
   assert('saved, not refused', r.code === 200, r);
@@ -257,11 +266,11 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
   assert('the picker table keeps the old names off', !P.Pickup.active && !P.Lowboy.active && P[N.ford].active, P);
   const cur = (await val('fct_lists')).equipment;
   r = await put('fct_lists', { employees: ['Bob', 'Al'], equipment: [...cur.map(el => (el.name === N.cat315 ? { ...el, unit_cost: 999 } : el)),
-    { name: 'Compactor', unit_cost: 15, register: true }].filter(el => el.name !== N.ford) });
+    { name: 'Compactor', unit_cost: 15, register: true }].filter(el => el.name !== N.ford) }, await onVersion('fct_lists'));
   E = byName((await val('fct_lists')).equipment);
   assert('a register rate typed over is put back; a deleted register machine back on', r.code === 200 && E[N.cat315].unit_cost === 95 && E[N.ford], E);
   assert('a machine added by hand stays, without the register\'s mark', E.Compactor && E.Compactor.unit_cost === 15 && !E.Compactor.register, E);
-  r = await patch('fct_paving_lists', { equipment: [{ name: 'Pickup', unit_cost: 25 }] });
+  r = await patch('fct_paving_lists', { equipment: [{ name: 'Pickup', unit_cost: 25 }] }, await onVersion('fct_paving_lists'));
   const pp = await val('fct_paving_lists');
   assert('a PATCH of the list is kept to it too', r.code === 200 && names(pp.equipment).sort().join('|') === [N.ford, N.hamm].sort().join('|'), pp);
   r = await put('fct_quarry_lists', QUARRY_LIST);
@@ -302,7 +311,7 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
     && names(L.equipment)[0] === 'Cat 315 GC Excavator - 1234', L.equipment);
   assert('... and its 2027 hours went with it', (await q(`SELECT equipment FROM daily_tracking WHERE company_code=$1 AND date='2027-03-01'`, [CO]))[0].equipment === 'Cat 315 GC Excavator - 1234');
   r = await put('fct_lists', { employees: ['Bob', 'Al'], equipment: [{ name: N.cat315, unit_cost: 95, register: true }, { name: 'Pickup', unit_cost: 25 },
-    { name: 'Compactor', unit_cost: 15 }, { name: 'Rental Lift', unit_cost: 40 }] });
+    { name: 'Compactor', unit_cost: 15 }, { name: 'Rental Lift', unit_cost: 40 }] }, await onVersion('fct_lists'));
   E = byName((await val('fct_lists')).equipment);
   assert('an old copy now: the first name and the retired one both handled, the kept ones kept', E['Cat 315 GC Excavator - 1234'] && !E[N.cat315] && !E.Pickup
     && E[N.ford] && E[N.mini] && E.Compactor && E['Rental Lift'], Object.keys(E));
@@ -333,7 +342,7 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
   assert('Quarry: both machines back under their ids', ql.equipment.map(x => `${x.id}:${x.name}`).join('|') === 'q1:Crusher Loader|q2:Old Dozer', ql.equipment);
   qe = await q(`SELECT id, name FROM quarry_equipment WHERE company_code=$1 ORDER BY id`, [CO]);
   assert('... and in the quarry equipment table', qe.map(x => `${x.id}:${x.name}`).join('|') === 'q1:Crusher Loader|q2:Old Dozer', qe);
-  r = await put('fct_lists', { employees: ['Bob'], equipment: [{ name: 'Pickup', unit_cost: 25 }, { name: 'Lowboy', unit_cost: 60 }] });
+  r = await put('fct_lists', { employees: ['Bob'], equipment: [{ name: 'Pickup', unit_cost: 25 }, { name: 'Lowboy', unit_cost: 60 }] }, await onVersion('fct_lists'));
   assert('the lists are free again: a save goes as sent', r.code === 200 && names((await val('fct_lists')).equipment).join('|') === 'Pickup|Lowboy');
 
   await cleanup();

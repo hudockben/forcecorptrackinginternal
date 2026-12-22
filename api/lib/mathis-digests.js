@@ -44,6 +44,8 @@ const fuzzy    = require('./mathis-data/fuzzy');
 // A job's contract as its own page quotes it (contractOf), on every rowsFor
 // row read here — see pageRows.
 const jobsData = require('./mathis-data/jobs');
+// A job's invoices as its own card adds them up (the pages' readers).
+const jobInv   = require('./job-invoices');
 const payrollM = require('./payroll-metrics');
 const schedBoard = require('../scheduler/board');
 const driverSched = require('../driver/schedule');
@@ -84,7 +86,7 @@ function capList(list, cap = LIST_CAP) {
  * turns anything outside it into "I don't have that".
  */
 const COVERS = {
-  jobs: ['per-job contract value, bid budget, actual cost to date, projected final cost, percent complete, projected profit, gross profit earned to date, and variance'],
+  jobs: ['per-job contract value, invoiced to date and retention %, bid budget, actual cost to date, projected final cost, percent complete, projected profit, gross profit earned to date, and variance'],
   job_history: ['how each job\'s contract, cost and projected profit have MOVED over a window of days, from a nightly snapshot — the only history in this system'],
   quarry: ['sales, tons sold and crushed, cost per pit, tons on hand, and per-ton contribution against break-even'],
   dust: ['revenue across the three billing books, gallons, invoice ageing, and the product margin on a sprayed gallon'],
@@ -197,7 +199,7 @@ const JOB_LIMITS = ctx.JOB_LIMITS.concat([
   'Equipment hours cover only the jobs in this digest. A machine showing no hours may well have run on an older job — say the window rather than calling it idle.',
   'Labor cost is the rate stored ON EACH DAILY ROW times its hours — not the roster rate today, because a prevailing-wage job is costed at a different rate and a closed job keeps what it was written with. Like equipment, it is ALREADY part of that job\'s actualCost and must never be added to it.',
   'Employees assigned to a job are a plan, not a record, exactly as with equipment. `byJob.assigned` is who somebody put on the job; `worked` is who actually logged hours.',
-  'When `employees.payVisible` is false there are no pay rates and no worked hours in this digest, because the asking user\'s access level does not include them — the division page hides them too. Say they are not available at this access level. Do NOT estimate a rate, do not derive one from any other figure, and do not describe the absence as "no rates on file".',
+  'When `employees.payVisible` is false there are no pay rates and no labor cost in this digest, because the asking user\'s access level does not include them — the division page hides them too. Say they are not available at this access level. Do NOT estimate a rate, do not derive one from any other figure, and do not describe the absence as "no rates on file". Who worked, as what and for how many hours is not in this digest at that level either, but from level 1 up (not at the sales level) it is not withheld: read it from the daily entries (query_data on daily_entries, grouped by employee and job_class with metric sum of labor_hours), never with a rate or a cost.',
   'The document vault is counted, never read. There is no file content here of any kind: a question about what a contract, permit or change order SAYS cannot be answered from this digest, only how many such files exist and when they were uploaded. Where read_job_document is offered, find the file with query_data on documents (each row carries its document_id) and read it with that; where it is not, say a file\'s contents cannot be read here.',
   'Deleted documents are excluded, including any still inside the 30-day trash window. "No documents" for a job means none on file now.',
   'The document read stops at 500 files. When `documents.truncated` is true the counts are a floor, not a total — say so rather than reporting them as the whole vault.',
@@ -241,9 +243,10 @@ function pickJobIdentity(r) {
   };
 }
 
-const SALES_JOB_COVERS = ['each job by name, number and status — its contract value, bid budget, cost and profit are NOT here, because this user\'s access level (sales) does not include them'];
+const SALES_JOB_COVERS = ['each job by name, number and status — its GC, PM, superintendent, estimator, contract type, prevailing-wage setting, the crew assigned to it, its contract value, invoices, invoiced to date, retention, bid budget, cost and profit are NOT here, because this user\'s access level (sales) does not include them'];
 const SALES_JOB_LIMITS = [
-  'This user holds the SALES level in this division. Contract values, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost or no contract on file.',
+  'This user holds the SALES level in this division. Contract values, invoices, invoiced to date, retention, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job figures like these and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost, no contract or no invoices on file, or as its billing not being tracked.',
+  'A job\'s people and terms — its GC, PM, superintendent, estimator, contract type, prevailing-wage setting, and the crew assigned to it (`employees.assignedVisible` false) — are deliberately absent too: they are on the job\'s card, which the sales level does not open. If asked for any of them, say their access level does not include it and that an administrator can change it. Never say the job has no crew, nobody assigned, no PM or no superintendent, and never name a person for any of them.',
 ];
 
 // What level 1 and level 2 get for each job — the owner's "match the pages"
@@ -259,13 +262,30 @@ function pickJobBasic(r) {
     // Read off the project as the Project Dashboard shows it; none on file is
     // unknown, never a contract of $0.
     contract: r.contract ? money(r.contract) : null,
+    ...billingOf(r),
   };
 }
 
-const BASIC_JOB_COVERS = ['each job by name, number, status and contract value — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
+/**
+ * What a job billed, off its card: Invoiced to Date (its invoices added up,
+ * 0 for a job with none yet — known, not missing) and its Retention %, a
+ * percent only (null where none is typed). Level 1 and up, as the card shows
+ * them (the owner's call of 2026-12-16).
+ */
+function billingOf(r) {
+  return {
+    invoicedToDate: money(r.invoiced || 0),
+    retentionPct: r.retention == null ? null : r.retention,
+  };
+}
+
+const BASIC_JOB_COVERS = ['each job by name, number, status, contract value, invoiced to date and retention % — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
 const BASIC_JOB_LIMITS = [
-  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities, plan and status) at level 1 and 2 alike. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
+  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details, contract value, invoiced to date and retention, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities and status) at level 1 and 2 alike. A bid line\'s Plan / Day and its quantity change orders one by one are in the Bid Items view, which some job pages open from level 2 and others only from level 3: where they are refused, say their level does not include them, never that there is no plan or none. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
 ];
+
+// What a job billed, for every level that is given it (level 1 and up).
+const JOB_BILLING_LIMIT = 'Every job keeps what it billed its owner, invoice by invoice: invoicedToDate is the job card\'s Invoiced to Date (its invoices added up; 0 is a job with no invoices yet, which is known, not missing) and retentionPct its Retention %, a percent only — no dollar figure of retention is kept. Never say a job\'s billing or invoicing is not tracked. For the invoices themselves, one by one or by year, use query_data on job_invoices filtered to the job.';
 
 // Level 1 and 2's division totals: how many jobs, and the contract on the
 // ones In Progress. Not jobFin.summarise: with no financials read it would
@@ -324,7 +344,11 @@ function rollupView(c, division) {
  */
 function pageRows(div, projects, fin) {
   return jobFin.rowsFor(div, projects, fin, false)
-    .map((r, i) => jobsData.withContract(r, jobsData.contractOf(div.key, projects[i])));
+    .map((r, i) => Object.assign({}, jobsData.withContract(r, jobsData.contractOf(div.key, projects[i])), {
+      // What the job billed, as its card adds it up, and its Retention %.
+      invoiced: jobInv._invTotal(projects[i]),
+      retention: jobInv.retentionOf(projects[i]),
+    }));
 }
 
 // A job with no priced bid lines has a bid budget of 0 on its page's total:
@@ -342,6 +366,7 @@ function pickJobRow(r) {
     complete:   !!r.complete,
     inProgress: !!r.inProgress,
     contract:   money(r.contract),
+    ...billingOf(r),
     bid:        budgeted ? money(r.bid) : null,
     actualCost: money(r.actual),
     projectedFinalCost: money(r.projected),
@@ -623,13 +648,18 @@ async function equipment(c, division, projects, unread, see = { cost: true, hour
  * tracker.html shows pay rates only in the Manage Lists modal, and hides that
  * modal, the Daily tab and Labor Analytics below level3. A level2 foreman
  * therefore cannot see what his crew earns on his own page, and answering it
- * in a chat window would make this feature a permissions bypass. Names and
- * assignments stay open to everyone with the division, because the project
- * card already shows both.
+ * in a chat window would make this feature a permissions bypass. The roster
+ * by name stays open to everyone with the division; who is assigned to each
+ * job is the project card's, open from level 1 up and not to the sales level
+ * (the owner's call of 2026-12-21). Who worked each day, as what and for how
+ * many hours, is read from the daily entries (query_data), level 1 and up,
+ * as Daily Tracking shows it; this digest carries it only beside its labor
+ * cost, at level 3 and admin.
  *
  * `payVisible` travels with the digest so the model can say WHY a rate is
  * missing. Without it the absence looks like no data, and "we have no rates on
  * file" is a wrong answer to a question that was really about permission.
+ * `assignedVisible: false` does the same for the crew by job.
  */
 async function employees(c, division, projects, unread, narrow = false) {
   const key = LISTS_KEYS[division];
@@ -642,6 +672,13 @@ async function employees(c, division, projects, unread, narrow = false) {
   }
 
   const payVisible = ctx.canSeePay(c.authz, division);
+  // Who is assigned to each job is the job card's (Assigned Employees, on
+  // the Project Dashboard), which the sales level never opens: the owner's
+  // call of 2026-12-21 is that a job's crew is given from level 1 up only.
+  // For the sales level it is ABSENT, with assignedVisible false, never an
+  // empty list: "nobody is assigned" would be a wrong answer to a question
+  // its level does not reach.
+  const assignedVisible = !auth.isSalesIn(c.authz, division) && ctx.tabVisible(c.authz, division, 'info');
   const lists = r.value && typeof r.value === 'object' ? r.value : {};
 
   const roster = asArray(lists.employees).map(e => {
@@ -660,16 +697,17 @@ async function employees(c, division, projects, unread, narrow = false) {
     };
   }).filter(Boolean);
 
-  // Assignment is a plan and visible to everyone; hours are the record and
-  // are not. Keeping them in separate fields is what stops one being answered
+  // Assignment is a plan, on the job card from level 1 up; hours are the
+  // record. Keeping them in separate fields is what stops one being answered
   // with the other.
   const byJob = [];
-  for (const proj of projects) {
+  for (const proj of assignedVisible ? projects : []) {
     const assigned = asArray(proj && proj.assigned_employees)
       .map(n => safeText(n, 80)).filter(Boolean);
     if (!assigned.length) continue;
     byJob.push({ job: report.projName(proj), assigned: capList(assigned) });
   }
+  const crewByJob = assignedVisible ? { byJob: capList(byJob) } : { assignedVisible: false };
 
   let worked = null;
   if (payVisible) {
@@ -685,8 +723,8 @@ async function employees(c, division, projects, unread, narrow = false) {
 
   // A searched digest (narrow) leaves the division's roster out: it is about
   // the jobs it found, so who is on them and who worked on them.
-  if (narrow) return { payVisible, byJob: capList(byJob), worked };
-  return { count: roster.length, payVisible, roster: capList(roster), byJob: capList(byJob), worked };
+  if (narrow) return { payVisible, ...crewByJob, worked };
+  return { count: roster.length, payVisible, roster: capList(roster), ...crewByJob, worked };
 }
 
 // How far back a history read looks by default, and the ceiling on it.
@@ -1096,7 +1134,7 @@ async function jobDigest(c, division, opts = {}) {
   const covers = sales ? SALES_JOB_COVERS : full ? COVERS.jobs : BASIC_JOB_COVERS;
   const jobLimits = narrow ? SEARCHED_JOB_LIMITS : JOB_LIMITS;
   const limits = sales ? SALES_JOB_LIMITS.concat(jobLimits)
-    : full ? jobLimits.concat([SUMMARY_BUDGET_LIMIT]) : BASIC_JOB_LIMITS.concat(jobLimits);
+    : full ? jobLimits.concat([SUMMARY_BUDGET_LIMIT, JOB_BILLING_LIMIT]) : BASIC_JOB_LIMITS.concat(jobLimits, [JOB_BILLING_LIMIT]);
 
   const extraCovers = [];
   if (inventory) extraCovers.push('rubber inventory by type: bags produced, used and in stock');
@@ -1114,13 +1152,20 @@ async function jobDigest(c, division, opts = {}) {
   if (docs)  extraCovers.push(narrow
     ? 'the files of the jobs found: how many each has, their names, who uploaded them and when — never their contents'
     : 'the document vault: how many files each job has, who uploaded them and when — file names only, never their contents');
+  // Who worked, as what and for how long is the daily entries' from level 1
+  // up (query_data); this digest carries hours only beside their labor cost.
+  const workedElsewhere = ' (who worked each day, their job class and their hours are in the daily entries, without a rate or a cost)';
   if (crew)  extraCovers.push(narrow
     ? (crew.payVisible
       ? 'employees on the jobs found: who is assigned to each, and the hours each person worked on them with the labor cost of those hours'
-      : 'employees on the jobs found: who is assigned to each by NAME — pay rates and worked hours are NOT here, because this user\'s access level does not include them')
+      : crew.assignedVisible === false
+        ? 'employees on the jobs found: who is assigned to each job, pay rates and worked hours are NOT here, because this user\'s access level (sales) does not include them'
+        : 'employees on the jobs found: who is assigned to each by NAME — pay rates and labor cost are NOT here, because this user\'s access level does not include them' + workedElsewhere)
     : crew.payVisible
       ? 'employees: the roster with job classes and pay rates, who is assigned to each job, and the hours each person worked with the labor cost of those hours'
-      : 'employees: the roster by NAME and who is assigned to each job — pay rates and worked hours are NOT here, because this user\'s access level does not include them');
+      : crew.assignedVisible === false
+        ? 'employees: the roster by NAME — who is assigned to each job, pay rates and worked hours are NOT here, because this user\'s access level (sales) does not include them'
+        : 'employees: the roster by NAME and who is assigned to each job — pay rates and labor cost are NOT here, because this user\'s access level does not include them' + workedElsewhere);
   const extras = {
     ...(inventory ? { rubberInventory: inventory } : {}),
     ...(pos   ? { purchaseOrders: pos } : {}),

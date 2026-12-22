@@ -1002,6 +1002,32 @@ async function runAdminChecks(b, cfg) {
       S.value.suppliers.filter(x => /hotel hardscapes/i.test(x.name)).length === 1 && w.eval('!_listQueue(LISTS_KEY).parked'),
       JSON.stringify(S.value.suppliers));
 
+    // The same, the session expired (the add answered 401): the key is
+    // signed out with the add still on the page, not parked. Added again,
+    // it still fails as not saved yet, never resolved as added (the guard's
+    // own branch for a key that is not parked), and nothing more is sent.
+    refuseNext = { status: 401, body: { error: 'Unauthorized' } };
+    err = null;
+    try { await cfg.addSupplier('India Iron'); } catch (e) { err = e; }
+    await settle(20);
+    assert('(the session expired: the first add fails as not saved, and the key is signed out, not parked)',
+      err && /session has expired/i.test(err.message) && w.eval('_listQueue(LISTS_KEY).signedOut && !_listQueue(LISTS_KEY).parked'),
+      err && err.message);
+    const outWrites = listWrites();
+    named = undefined;
+    err = null;
+    try { named = await cfg.addSupplier('india  iron'); } catch (e) { err = e; }
+    await settle(20);
+    assert('the same name added again while the key is signed out: fails as "not saved yet: the message … says why", never resolved as added, nothing more sent',
+      named === undefined && err && err.message === 'it is not saved yet: the message about the Suppliers list says why.' && listWrites() === outWrites
+      && !S.value.suppliers.some(x => /india iron/i.test(x.name)), JSON.stringify([named, err && err.message, listWrites() - outWrites]));
+    // Signed in again (here: the mark lifted, as a fresh page would start):
+    // the next checks start with nothing waiting.
+    w.eval('(() => { const q = _listQueue(LISTS_KEY); q.signedOut = false; if (q.out) _listRun(LISTS_KEY); else _listPump(LISTS_KEY); })()');
+    await settle(20);
+    assert('  (control) once the mark is lifted it is sent and stored once',
+      S.value.suppliers.filter(x => /india iron/i.test(x.name)).length === 1, JSON.stringify(S.value.suppliers));
+
     // A page whose lists never loaded holds only the empty defaults.
     w.eval('_listsLoaded = false');
     const writesBefore = listWrites();

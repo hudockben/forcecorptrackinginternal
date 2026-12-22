@@ -1532,19 +1532,25 @@ console.log('\nTab wiring and columns');
   assert('and scrolls it into view', SRC.includes("scrollIntoView({ block: 'nearest' })"));
 
   // An import lands on top of what was already there too.
+  // Build 7: an Append goes as an import (the list block's _listImport);
+  // a Replace all is its own whole save (_crmReplaceAll).
   for (const list of ['crmPeople', 'crmOpportunities']) {
-    assert(`an import prepends to ${list}`, SRC.includes(`${list} = replace ? rows : [...rows, ...${list}]`));
+    assert(`an import prepends to ${list}`, SRC.includes(`${list} = [...rows, ...${list}]`));
   }
   // Companies and Schools share crmCompanies, so "Replace all" on Companies
   // replaces the companies and keeps the schools — it only ever counted, and
   // warned about, the companies.
   assert('an import prepends to crmCompanies', SRC.includes('crmCompanies = [...rows, ...crmCompanies]'));
   assert('Replace keeps the schools, merging any the file brings back',
-    SRC.includes('crmCompanies = [...rows.filter(r => !_crmIsSchool(r)), ...plan.add, ...kept]'));
+    SRC.includes('const kept = stored.filter(_crmIsSchool);')
+    && SRC.includes('return [..._listClone(rows).filter(r => !_crmIsSchool(r)), ...p.add, ...kept];'));
   assert('a school upload is planned again at Import, against the list as it is then',
     SRC.includes('const plan = _crmPlanSchoolImport(pending, crmCompanies)'));
+  // Build 7: the poll reads each CRM key through the list block, which puts
+  // the page's changes still to save on what it read, so it never swaps a
+  // company save out from under the page.
   assert('a poll overlapping a company save does not swap the list',
-    SRC.includes('_crmCosSave.sent !== cosSentAtAsk') && SRC.indexOf('const cosSentAtAsk') < SRC.indexOf("apiGet('fct_crm_people'),\n      apiGet('fct_crm_companies')"));
+    !SRC.includes('_crmCosSave') && SRC.includes('...Object.values(_CRM_KEYS).map(k => _listReadSoon(k)),'));
   assert('a school upload prepends what is new', SRC.includes('crmCompanies = [...plan.add, ...crmCompanies]'));
 
   // Both tabs edit crmCompanies rows, so both roots are bound; a row drawn on
@@ -1557,10 +1563,12 @@ console.log('\nTab wiring and columns');
     !SRC.includes("document.getElementById('crm-companies-root').addEventListener"));
   assert('Lucius opens a school on the Schools tab', /_luciusOpenCrmCompany[\s\S]{0,300}crmSwitchTab\('schools'\)/.test(SRC));
   assert('the poll redraws Schools too',
-    (SRC.match(/activePanel === 'crm-panel-schools'\)\s+renderCrmSchoolsTab\(\)/g) || []).length === 2);
+    /_crmRegister\(_CRM_KEYS\.companies[\s\S]{0,400}_crmRenderOrgTabs\(\)/.test(SRC)
+    && /function _crmRenderOrgTabs\(\) \{\s+if \(_crmPanelActive\('schools'\)\)\s+renderCrmSchoolsTab\(\)/.test(SRC));
 
-  for (const key of ['fct_crm_fields', 'fct_crm_news', 'fct_crm_status_log', 'fct_crm_touches']) {
-    assert(`${key} is loaded on boot`, SRC.includes(`apiGet('${key}')`));
+  assert('fct_crm_news is loaded on boot', SRC.includes("apiGet('fct_crm_news')"));
+  for (const key of ['fct_crm_fields', 'fct_crm_status_log', 'fct_crm_touches']) {
+    assert(`${key} is loaded on boot`, SRC.includes(`_listRead('${key}')`));
   }
   assert('stage and status moves are logged', SRC.includes('logCrmStatusChange(opp, field, before, el.value)'));
   assert('the paving CRM was left alone',

@@ -25,9 +25,11 @@
  * 2. The pages (skipped with --mathis-only). tracker.html, paving.html,
  *    kiewit-pinetree.html and kiewit-mansio.html, each booted in jsdom as
  *    level 1, level 2, sales, level 3 and admin: perm.visibleTabs, plus the
- *    two things the pages open beside it (Daily Entry, which the phone
- *    stylesheet forces on for all but Turf's and Paving's sales level, and
- *    the Analytics items left showing), against JOB_PAGE_TABS.
+ *    three things the pages open beside it (Daily Entry, which the phone
+ *    stylesheet forces on for all but Turf's and Paving's sales level, the
+ *    Analytics items left showing, and the Bid Items view, whose button a
+ *    job card draws for perm.canEdit on Turf and perm.canDeleteProject on
+ *    the others), against JOB_PAGE_TABS.
  *
  *    Part 2 checks the pages as the job-pages change leaves them: level 1's
  *    Schedule tab comes with the pages' commit C3, and the Analytics items
@@ -87,7 +89,8 @@ const EXPECTED = (() => {
   return {
     turf: {
       level1: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
-      level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
+      // 'bid': the Bid Items view, cost-free at level 2 (its button, below).
+      level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry', 'bid'],
       sales:  ['crm', 'schedule', 'construction', 'po', 'docs', 'trucking'],
     },
     paving: {
@@ -330,8 +333,20 @@ const EXPECTED = (() => {
       if (shownStyle(wrap)) {
         for (const t of ANALYTICS) if (shownStyle(doc.getElementById('analytics-item-' + t))) out.add(t);
       }
+      // The Bid Items view: its button on a job card, behind the gate pinned below.
+      if (w.eval(BID_GATE[w.location.pathname.slice(1)])) out.add('bid');
       return [...out];
     };
+    // A job card draws "Bid Items →" behind this flag, and nothing else opens
+    // the view (openBidView's other caller lands a copied bid back in it).
+    const BID_GATE = { 'tracker.html': 'perm.canEdit', 'paving.html': 'perm.canDeleteProject',
+      'kiewit-pinetree.html': 'perm.canDeleteProject', 'kiewit-mansio.html': 'perm.canDeleteProject' };
+    for (const d of DIVS) {
+      const src = fs.readFileSync(root(PAGE[d]), 'utf8');
+      const buttons = src.split('\n').filter(l => /openBidView\(/.test(l) && /Bid Items &#8594;/.test(l));
+      assert(`${PAGE[d]}: its one Bid Items button is drawn behind ${BID_GATE[PAGE[d]]}`,
+        buttons.length === 1 && buttons[0].trim().startsWith('${' + BID_GATE[PAGE[d]] + ' ?'), buttons.map(l => l.trim().slice(0, 80)).join(' | '));
+    }
 
     for (const d of DIVS) {
       const levels = ['level1', 'level2', 'sales', 'level3', 'admin'];
@@ -356,6 +371,8 @@ const EXPECTED = (() => {
         if (lvl === 'level1' || (lvl === 'sales' && (d === 'kiewit' || d === 'mansio'))) {
           assert(`  ${tag}: the Schedule is on the page`, got.includes('schedule'), J(got));
         }
+        assert(`  ${tag}: the Bid Items view is ${lvl === 'level2' && d === 'turf' ? 'open (cost-free)' : 'shut'}`,
+          got.includes('bid') === (lvl === 'level2' && d === 'turf'), J(got));
         if (d !== 'turf' && (lvl === 'level1' || lvl === 'level2')) {
           const items = got.filter(t => ANALYTICS.includes(t));
           assert(`  ${tag}: Analytics shows Equipment Utilization and Custom Reporting only`, J(sorted(items)) === J(['customrpt', 'equip']), J(items));

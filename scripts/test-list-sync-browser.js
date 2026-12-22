@@ -33,9 +33,12 @@
  *     its line ("not saved yet … tried again every minute"); leaving asks
  *     first, and so does Sign Out (Cancel stays signed in); back online it is
  *     sent again, stored, and the line goes;
- *   - a build-5 tab (the page at 9bd4ce11) still saves the whole lists, as
- *     before, and shows no out-of-date line (the handlers' headers reach the
- *     page, so that line would show if the server named a later build).
+ *   - a build-5 tab (the page at 9bd4ce11): from G5 its whole save of the
+ *     lists is refused "reload" and nothing is stored; the job index names
+ *     build 8 to a login that may change the lists (MIN_LIST_REV), so the
+ *     tab shows its out-of-date line, and the save's banner does not say
+ *     the change was kept. (Before G5 such a tab still saved the whole
+ *     lists and showed no out-of-date line.)
  *
  * And by level: on Turf a level 2 adds a supplier from Procurement (stored
  * by its name alone); level 1 and 2 tabs, on every page, hold no rate and
@@ -461,9 +464,13 @@ async function twoTabs(X, opts = {}) {
 }
 
 // ── A build-5 tab ────────────────────────────────────────────────────────
+// G5 changed these checks: such a tab saved the whole lists and showed no
+// out-of-date line. From G5 a list is saved whole only by a page of build 8
+// (owner, 2026-12-19: "This page is out of date, so the change was not
+// saved"), and the job index tells a login that may change the lists so.
 async function build5(X) {
   const P = PAGES[X];
-  console.log(`\n[${P.name}: a build-5 tab (${BUILD5}) still saves the whole lists]`);
+  console.log(`\n[${P.name}: a build-5 tab (${BUILD5}): its whole save of the lists is refused, and it is told to reload (G5)]`);
   await seed(X);
   const T5 = await openTab(X, 'l3', 5);
   assert('(control) the tab is build 5', await T5.page.evaluate(() => FCT_PAGE_REV) === '5');
@@ -474,13 +481,15 @@ async function build5(X) {
   await quiet(T5);
   const v = await stored(X);
   const puts = listWrites(T5).filter(e => e.m === 'PUT');
-  assert('a field type added: the whole lists saved, as before, and taken', puts.length >= 1 && puts.every(e => e.status === 200)
-    && J(v.field_types) === '["Soccer","Rugby"]' && (v.suppliers || []).length === 2, J([puts.map(e => e.status), v.field_types]));
+  assert('a field type added: the whole lists sent and refused (409), nothing stored', puts.length >= 1 && puts.every(e => e.status === 409)
+    && J(v.field_types) === '["Soccer"]' && (v.suppliers || []).length === 2, J([puts.map(e => e.status), v.field_types]));
   const revs = T5.log.filter(e => e.key === P.prefix + 'projects_index' && e.m === 'GET' && e.headers).map(e => e.headers['x-fct-min-page-rev']);
-  assert('(control) the server\'s answers reach the tab with their headers: the job index names the oldest build taken, 5', revs.length >= 1 && revs.every(r => r === '5'), J(revs));
+  assert('the job index names build 8 to this level 3 (who may change the lists)', revs.length >= 1 && revs.every(r => r === '8'), J(revs));
   const said = await lines(T5);
-  assert('  no out-of-date line, no save banner, no page error', !said.some(t => /out of date|Reload the page/i.test(t)) && (await saveError(T5)) === ''
-    && T5.errors.length === 0, J([said, await saveError(T5), T5.errors]));
+  const banner = await saveError(T5);
+  assert('  the out-of-date line shows, and the save\'s banner says reload, not that the change was kept',
+    said.some(t => /This page is out of date\. Reload the page/.test(t)) && /out of date, so the change was not saved/.test(banner)
+      && !/kept/i.test(banner) && T5.errors.length === 0, J([said, banner, T5.errors]));
   await T5.ctx.close();
 }
 
