@@ -761,6 +761,10 @@ const ATTACH_TEXT_CHARS = 24000;
 // A picture goes to the model as itself, base64. 3.75 MB of file is 5 MB of
 // base64, the image size the API takes; anything larger goes as its text.
 const IMAGE_ATTACH_BYTES = 3932160;
+// Nor may it be wider or taller than this, in pixels. Nothing here reads a
+// picture's size: the widget (mathis.js mirrors both figures) makes a pasted
+// screenshot fit them before it is uploaded.
+const IMAGE_MAX_SIDE = 8000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const ATTACH_NOT_READABLE = 'One of the attached documents is not in the library or is not one you can open, so the question was not sent. Ask again without it.';
 
@@ -1498,6 +1502,7 @@ module.exports = {
   MAX_ATTACHMENTS,
   ATTACH_TEXT_CHARS,
   IMAGE_ATTACH_BYTES,
+  IMAGE_MAX_SIDE,
   ATTACH_NOT_READABLE,
   AttachmentError,
   offersLibrary,

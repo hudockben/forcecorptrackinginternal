@@ -556,7 +556,7 @@
     '.mathis-card-fr+.mathis-card-fr{border-top:1px solid rgba(0,0,0,.06)}',
     '.mathis-card-fr .mathis-card-undo{margin-top:0}',
     '.mathis-card-fr .mathis-card-un{margin-top:3px}',
-    '.mathis-chip-fo{flex:0 0 auto;font-style:normal;font-size:10.5px;opacity:.75}',
+    '.mathis-chip-fo,.mathis-chip-sm{flex:0 0 auto;font-style:normal;font-size:10.5px;opacity:.75}',
     '@media(max-width:600px){.mathis-card{padding:14px}',
     '.mathis-card-row{grid-template-columns:minmax(0,1fr);gap:0}',
     '.mathis-card-meta{margin-left:0;flex-basis:100%}',
@@ -585,6 +585,7 @@
   var MAX_ATTACH = 3;                       // mirrors MAX_ATTACHMENTS in api/lib/mathis-tools.js
   var FULL_WORDS = 'You can attach up to ' + MAX_ATTACH + ' documents to one question.';
   var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
+  var IMAGE_MAX_SIDE = 8000;                // mirrors IMAGE_MAX_SIDE there: and no wider or taller than this, in pixels
   var ACCEPT = '.pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif';   // the library's own list
   var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
@@ -1143,6 +1144,14 @@
         fo.title = 'Mathis can file this but cannot read it';
         chip.appendChild(fo);
       }
+      // A pasted screenshot made smaller so Mathis can look at it (fitPicture).
+      if (it.smaller) {
+        var sm = document.createElement('em');
+        sm.className = 'mathis-chip-sm';
+        sm.textContent = 'made smaller';
+        sm.title = 'Made smaller so Mathis can see it';
+        chip.appendChild(sm);
+      }
       var x = document.createElement('button');
       x.type = 'button';
       x.textContent = '\u00d7';
@@ -1172,7 +1181,7 @@
     setUp(parts.map(function (p) { return p.text; }).join('\n'), isErr);
     if (parts.some(function (p) { return p.id; })) attachState.lineParts = parts;
   }
-  function addAttachment(doc) {
+  function addAttachment(doc, smaller) {
     var id = Number(doc && doc.id);
     if (!isFinite(id) || id <= 0) return false;
     for (var i = 0; i < attachState.items.length; i++) if (attachState.items[i].id === id) return true;
@@ -1180,7 +1189,8 @@
       setUp(FULL_WORDS, true);
       return false;
     }
-    attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document'), fileOnly: fileOnly(doc) });
+    attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document'), fileOnly: fileOnly(doc),
+      smaller: Boolean(smaller) });
     drawAttach();
     return true;
   }
@@ -1240,7 +1250,8 @@
    * on the next question. Resolves with { err }: the refusal it showed, ''
    * when the file went on as a chip, and { note, id } when it went as "file
    * only" (inBatch: one of several dropped together, said all together at
-   * the batch's end). */
+   * the batch's end); with { fit } besides when a pasted screenshot was made
+   * smaller first, or could not be (fitPicture), said on a line of its own. */
   function uploadAndAttach(file, inBatch) {
     if (attachState.uploading) return Promise.resolve({ err: '' });
     if (attachState.items.length >= MAX_ATTACH) {
@@ -1255,26 +1266,46 @@
     }
     attachState.uploading = true;
     if (clipBtn) clipBtn.disabled = true;
-    return libUpload(file, { visibility: 'private' }, function (t) { setUp(whileUp(t), false); }).then(function (doc) {
-      if (attachable(doc)) {
-        // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
-        setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
-          ' Mathis can file it onto an order or into Documents, but cannot read it.', false);
-        if (addAttachment(doc)) {
-          keepLocal(doc, file);
-          if (!readable(doc)) attachState.lineParts = [{ text: attachState.line, id: Number(doc.id) }];
-          return { err: '', note: readable(doc) ? '' : attachState.line, id: Number(doc.id) };
+    // A screenshot pasted off the clipboard is made to fit what Mathis can
+    // look at first; every other file goes exactly as it is.
+    var fitting = isPasted(file)
+      ? fitPicture(file, function () { setUp(whileUp('Making \u201c' + file.name + '\u201d smaller so Mathis can see it\u2026'), false); })
+      : Promise.resolve(null);
+    return fitting.then(function (fit) {
+      var sent = (fit && fit.file) || file;
+      return libUpload(sent, { visibility: 'private' }, function (t) { setUp(whileUp(t), false); }).then(function (doc) {
+        if (attachable(doc)) {
+          // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
+          setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+            ' Mathis can file it onto an order or into Documents, but cannot read it.', false);
+          if (addAttachment(doc, fit && fit.smaller)) {
+            keepLocal(doc, sent);
+            if (!readable(doc)) attachState.lineParts = [{ text: attachState.line, id: Number(doc.id) }];
+            return { err: '', note: readable(doc) ? '' : attachState.line, id: Number(doc.id) };
+          }
+          return { err: attachState.lineErr ? attachState.line : '' };
         }
-        return { err: attachState.lineErr ? attachState.line : '' };
-      }
-      var kept = String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
-        ' It is kept in your library, but it cannot go with a question.';
-      setUp(kept, true);
-      return { err: kept };
-    }, function (err) {
-      var said = (err && err.message) || 'The upload did not finish.';
-      setUp(said, true);
-      return { err: said };
+        var kept = String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+          ' It is kept in your library, but it cannot go with a question.';
+        setUp(kept, true);
+        return { err: kept };
+      }, function (err) {
+        var said = (err && err.message) || 'The upload did not finish.';
+        setUp(said, true);
+        return { err: said };
+      }).then(function (r) {
+        // Whatever came of it, a line of its own saying the screenshot was
+        // made smaller, or could not be (and, when the upload was refused,
+        // never that it went). Never tied to the document's id, so a reload
+        // of the library never takes it away.
+        var fitSaid = fitWords(fit, Boolean(r && r.err));
+        if (fitSaid) {
+          if (inBatch) r.fit = quoted(sent.name) + ': ' + fitSaid;
+          else sayLines((attachState.lineParts || (attachState.line ? [{ text: attachState.line, id: 0 }] : []))
+            .concat([{ text: fitSaid, id: 0 }]), attachState.lineErr);
+        }
+        return r;
+      });
     }).then(function (r) {
       attachState.uploading = false;
       if (clipBtn) clipBtn.disabled = false;
@@ -1342,7 +1373,158 @@
     var d = new Date();
     var called = 'Screenshot ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' +
       two(d.getHours()) + '.' + two(d.getMinutes()) + '.' + two(d.getSeconds()) + '.' + ext;
-    try { return new File([f], called, { type: f.type, lastModified: d.getTime() }); } catch (e) { return f; }
+    var out = f;
+    try { out = new File([f], called, { type: f.type, lastModified: d.getTime() }); } catch (e) { out = f; }
+    // A picture off the clipboard (no file of its own anywhere): one that
+    // may be made smaller so Mathis can look at it (fitPicture). The browser
+    // makes it as the paste is read, so it carries that moment; a file
+    // copied in a file manager under a name like these (image (1).png,
+    // image001.png) carries the time it was saved, and is never changed.
+    if (clipPictures && Math.abs(d.getTime() - Number(f.lastModified)) <= CLIP_FRESH_MS) { try { clipPictures.add(out); } catch (e) {} }
+    return out;
+  }
+
+  /* ── A pasted screenshot too big for Mathis to look at (the owner,
+   * 2026-12-22: "Shrink it") ──
+   * A picture goes to the model as itself only up to IMAGE_ATTACH_BYTES and
+   * IMAGE_MAX_SIDE pixels a side; past either Mathis gets only the text read
+   * from it, or nothing. A picture pasted off the clipboard has no file of
+   * its own anywhere, so here it is made to fit before it is uploaded: drawn
+   * at its full size (as it shows, turned by its EXIF; transparent parts on
+   * white) and saved as a JPEG, first at 0.92 then at 0.85; only if that is
+   * still too big is it made smaller, in steps, until it fits. Its name keeps
+   * the time and takes .jpg. One within both limits goes exactly as it was
+   * pasted, byte for byte. A moving GIF keeps its first frame, and the line
+   * says so. A file dropped, picked, or copied in a file manager and pasted
+   * is never changed: it may be filed onto an order later, so its original
+   * is what is kept.
+   * Resolves { file, smaller, firstFrame } with the picture to upload, or
+   * { file: the original, failed: true } when one too big could not be made
+   * to fit here (one that will not decode, a canvas the browser refuses, or
+   * a minute gone by without an answer, after which nothing more is drawn);
+   * never rejects. Each step lets go of its canvas (phones run out). */
+  var clipPictures = typeof WeakSet === 'function' ? new WeakSet() : null;
+  // How near the paste the time a pasted picture carries is (pastedFile).
+  var CLIP_FRESH_MS = 10000;
+  function isPasted(f) { try { return Boolean(f && clipPictures && clipPictures.has(f)); } catch (e) { return false; } }
+  // Phones refuse a bigger canvas than this (iOS Safari: 4096 x 4096).
+  var FIT_MAX_PIXELS = 16777216;
+  var FIT_QUALITY = [0.92, 0.85];
+  var FIT_STEPS = 8;
+  var FIT_WAIT_MS = 60000;
+  var FIT_SMALLER = 'The screenshot was too big for Mathis to look at, so it was made smaller before it was added.';
+  var FIT_FIRST_FRAME = ' It moved: only its first frame was kept.';
+  var FIT_NOT_SMALLER = 'This screenshot is too big for Mathis to look at, and this browser could not make it smaller';
+  var FIT_FAILED = FIT_NOT_SMALLER + ', so it went as it was.';
+  // What to say of it; refused: its upload was refused, so it never went.
+  function fitWords(fit, refused) {
+    if (!fit) return '';
+    if (fit.failed) return refused ? FIT_NOT_SMALLER + '.' : FIT_FAILED;
+    return fit.smaller && !refused ? FIT_SMALLER + (fit.firstFrame ? FIT_FIRST_FRAME : '') : '';
+  }
+  function loadPicture(blob) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(blob);
+      var img = new Image();
+      img.onload = function () { resolve({ img: img, url: url }); };
+      img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e) {} reject(new Error('undecodable')); };
+      img.src = url;
+    });
+  }
+  function letGo(c) { try { c.width = 0; c.height = 0; } catch (e) {} }
+  // The picture drawn at w x h on white, as a JPEG; null where the browser
+  // will not (a canvas too big for it, no JPEG from it).
+  function drawJpeg(img, w, h, q) {
+    return new Promise(function (resolve) {
+      var c = document.createElement('canvas');
+      var g = null;
+      try { c.width = w; c.height = h; g = c.getContext('2d'); } catch (e) { g = null; }
+      if (!g || c.width !== w || c.height !== h || typeof c.toBlob !== 'function') { letGo(c); resolve(null); return; }
+      try {
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, w, h);
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(img, 0, 0, w, h);
+        c.toBlob(function (b) { letGo(c); resolve(b && b.size > 0 && b.type === 'image/jpeg' ? b : null); }, 'image/jpeg', q);
+      } catch (e) { letGo(c); resolve(null); }
+    });
+  }
+  // How many frames a GIF holds, counted to 2 (0 when it cannot be read).
+  function gifFrames(b) {
+    if (b.length < 13 || b[0] !== 0x47 || b[1] !== 0x49 || b[2] !== 0x46) return 0;
+    var i = 13, n = 0;
+    if (b[10] & 0x80) i += 3 * (1 << ((b[10] & 7) + 1));
+    function blocks() { while (i < b.length) { var len = b[i++]; if (!len) return true; i += len; } return false; }
+    while (i < b.length && n < 2) {
+      var t = b[i++];
+      if (t === 0x21) { i++; if (!blocks()) break; }
+      else if (t === 0x2c) {
+        if (i + 9 > b.length) break;
+        var flags = b[i + 8];
+        i += 9;
+        if (flags & 0x80) i += 3 * (1 << ((flags & 7) + 1));
+        i++;
+        n++;
+        if (!blocks()) break;
+      } else break;
+    }
+    return n;
+  }
+  function fitPicture(file, onShrink) {
+    var big = Number(file.size) > IMAGE_ATTACH_BYTES;
+    var pic = null, over = false;
+    var work = loadPicture(file).then(function (p) {
+      pic = p;
+      // Loaded after the wait was over (the original has gone): let it go.
+      if (over) { try { URL.revokeObjectURL(p.url); } catch (e) {} return { file: file }; }
+      var w0 = p.img.naturalWidth, h0 = p.img.naturalHeight;
+      if (!(w0 > 0 && h0 > 0)) throw new Error('undecodable');
+      if (!big && w0 <= IMAGE_MAX_SIDE && h0 <= IMAGE_MAX_SIDE) return { file: file };
+      var gif = /^image\/gif$/i.test(String(file.type || ''))
+        ? readAs(file, 'readAsArrayBuffer').then(function (buf) { return gifFrames(new Uint8Array(buf)) > 1; }, function () { return false; })
+        : Promise.resolve(false);
+      return gif.then(function (moved) {
+        if (over) return { file: file };
+        if (typeof onShrink === 'function') { try { onShrink(); } catch (e) {} }
+        var s = Math.min(1, IMAGE_MAX_SIDE / w0, IMAGE_MAX_SIDE / h0, Math.sqrt(FIT_MAX_PIXELS / (w0 * h0)));
+        var qi = 0, tries = 0;
+        function attempt() {
+          if (over) return Promise.resolve(null);
+          var w = Math.max(1, Math.floor(w0 * s)), h = Math.max(1, Math.floor(h0 * s));
+          return drawJpeg(p.img, w, h, FIT_QUALITY[qi]).then(function (b) {
+            if (b && b.size <= IMAGE_ATTACH_BYTES) return b;
+            if (++tries >= FIT_STEPS) return null;
+            // Full size at a lower quality first; then smaller, by about as
+            // much as the bytes are over (a canvas refused: a good step down).
+            if (b && qi < FIT_QUALITY.length - 1) qi++;
+            else s *= b ? Math.min(0.9, Math.sqrt(IMAGE_ATTACH_BYTES / b.size) * 0.95) : 0.7;
+            return attempt();
+          });
+        }
+        return attempt().then(function (b) {
+          if (!b) return { file: file, failed: true };
+          var name = String(file.name || 'Screenshot').replace(/\.[A-Za-z0-9]{1,5}$/, '') + '.jpg';
+          var out;
+          try { out = new File([b], name, { type: 'image/jpeg', lastModified: Number(file.lastModified) || Date.now() }); }
+          catch (e) { return { file: file, failed: true }; }
+          return { file: out, smaller: true, firstFrame: moved };
+        });
+      });
+    }).then(null, function () {
+      // One that would not decode: as it was. Said only when it was too big.
+      return big ? { file: file, failed: true } : { file: file };
+    });
+    var timer = null;
+    var cap = new Promise(function (resolve) {
+      timer = setTimeout(function () { resolve(big ? { file: file, failed: true } : { file: file }); }, FIT_WAIT_MS);
+    });
+    return Promise.race([work, cap]).then(function (r) {
+      over = true;
+      clearTimeout(timer);
+      if (pic) { try { URL.revokeObjectURL(pic.url); } catch (e) {} }
+      return r;
+    });
   }
   /* Text on the clipboard that only names the files on it (a file copied in
    * Finder or a file manager) is not text to paste. */
@@ -1461,6 +1643,7 @@
         uploadAndAttach(f, true).then(function (r) {
           if (r && r.err) { said.push({ text: quoted(f.name) + ': ' + r.err, id: 0 }); bad = true; }
           else if (r && r.note) said.push({ text: quoted(f.name) + ': ' + r.note, id: r.id || 0 });
+          if (r && r.fit) said.push({ text: r.fit, id: 0 });
           next();
         });
         return;
@@ -1471,7 +1654,8 @@
           ' documents can go with one question.', id: 0 });
         bad = true;
       }
-      // Only lines saying a file went as "file only" are not a refusal.
+      // Only lines saying a file went as "file only", or that a screenshot
+      // was made smaller, are not a refusal.
       if (said.length) sayLines(said, bad);
       sayMissed();
     }
@@ -6301,7 +6485,9 @@
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
-      note.textContent = 'Attached: ' + atts.map(function (it) { return it.title + (it.fileOnly ? ' (file only)' : ''); }).join(', ');
+      note.textContent = 'Attached: ' + atts.map(function (it) {
+        return it.title + (it.fileOnly ? ' (file only)' : '') + (it.smaller ? ' (made smaller)' : '');
+      }).join(', ');
       mine.appendChild(note);
       attachState.items = [];
     }
