@@ -309,9 +309,9 @@ function deepNear(a, b, at = '') {
     'normalizeDefinition', 'resolveDateRange', 'resolveJobs', 'columnState', 'effectiveColumns', 'hiddenFinancialCount',
     'hasInternal', 'costCodesFor', 'makeContext', 'buildSectionData', 'buildReportHtml', 'buildXlsx', 'xlsxFileName',
     'formatCell', 'escHtml', 'subCodesFor', 'countWorkdays', 'normUnit', 'startersFor', 'aiCatalog', 'definitionVersion',
-    'tracksPrevailingWage', 'printsAnything'];
+    'tracksPrevailingWage', 'tracksFieldType', 'printsAnything'];
   assert('window.FCTReportEngine exposes every member of the contract', API.every(k => k in E), API.filter(k => !(k in E)).join(', '));
-  assert('VERSION is 3 (v3 adds the roll-up sections and the Prevailing Wage column)', E.VERSION === 3);
+  assert('VERSION is 4 (v3 adds the roll-up sections and the Prevailing Wage column, v4 the Field Type column)', E.VERSION === 4);
   assert('loads in a bare vm: no fetch, document, TextEncoder or Blob needed',
     typeof bare.document === 'undefined' && typeof bare.fetch === 'undefined' && typeof bare.TextEncoder === 'undefined');
   assert('engine source never reaches for the DOM or the network',
@@ -1805,7 +1805,7 @@ function deepNear(a, b, at = '') {
     const turfCat = V.aiCatalog('turf'), pavCat = V.aiCatalog('paving');
     const rs = c => c.sections.find(s => s.type === 'rate_summary').columns.map(x => x.key);
     assert('aiCatalog(division): every section type, no other division\'s columns, flags carried',
-      turfCat.version === 3 && turfCat.sections.length === 15 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
+      turfCat.version === 4 && turfCat.sections.length === 15 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
         && rs(pavCat).includes('tons_per_load') && pavCat.sections.find(s => s.type === 'job_info').columns.find(c => c.key === 'contract').financial === true
         && pavCat.sections.find(s => s.type === 'chart').columns.find(c => c.key === 'crew_hours').internal === true);
     assert('…options with their kinds and choices, presets, layouts, starters for the division; plain JSON, the same every call',
@@ -4364,6 +4364,62 @@ function deepNear(a, b, at = '') {
     assert('a v3 definition read by normalizeDefinition keeps its roll-up options',
       N({ v: 3, sections: [{ type: 'employee_hours', options: { groupBy: 'job', totals: false, subCodes: ['Travel'] } }] }).sections[0].options.groupBy === 'job'
         && N({ sections: [{ type: 'employee_hours', options: { groupBy: 'nonsense' } }] }).sections[0].options.groupBy === 'none');
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  section('The job card\'s Field Type on Job Information (v4)');
+  {
+    const N = V.normalizeDefinition;
+    const jobs = [
+      { id: 'f1', 'project-name': 'Franklin Regional', 'job-number': '26049', status: 'In Progress', 'field-type': 'Football', bidItems: [], dailyRows: [] },
+      { id: 'f2', 'project-name': 'Kiski Area', 'job-number': '26050', status: 'In Progress', 'field-type': '  Baseball ', bidItems: [], dailyRows: [] },
+      { id: 'f3', 'project-name': 'No Type Yet', 'job-number': '26051', status: 'Bidding', bidItems: [], dailyRows: [] },
+      { id: 'f4', 'project-name': '<b>Hostile</b>', 'job-number': '26052', status: 'Bidding', 'field-type': '<img src=x onerror=alert(1)>', bidItems: [], dailyRows: [] },
+    ];
+    const def = N({ title: 'Field types', sections: [{ type: 'job_info', columns: ['project-name', 'field-type'] }] });
+    const ctxFor = d => V.makeContext(def, vcfg({ projects: jobs }, { division: d, divisionLabel: DIVS[d][0], areaUnit: DIVS[d][1] }),
+      { pickedIds: ['f1', 'f2', 'f3', 'f4'], today: TODAY, now: NOW });
+
+    assert('the Field Type column is on Job Information, labelled as on the card',
+      !!V.CATALOG.job_info.columns.find(c => c.key === 'field-type' && c.label === 'Field Type'));
+    assert('turf and paving cards have a Field Type; the Kiewit cards do not',
+      V.tracksFieldType('turf') && V.tracksFieldType('paving') && !V.tracksFieldType('kiewit') && !V.tracksFieldType('mansio'));
+    assert('…so the column is offered on turf and paving and does not exist on either Kiewit page',
+      V.columnState('job_info', 'field-type', def, ADMIN, 'turf') === 'available'
+        && V.columnState('job_info', 'field-type', def, ADMIN, 'paving') === 'available'
+        && V.columnState('job_info', 'field-type', def, ADMIN, 'kiewit') === 'hidden'
+        && V.columnState('job_info', 'field-type', def, ADMIN, 'mansio') === 'hidden');
+    const LIMITED = { role: 'level1', canSeeCosts: false, canSeeFinancials: false, canShare: false };
+    assert('…and it is not a cost: a login without costs still gets it',
+      V.columnState('job_info', 'field-type', def, LIMITED, 'turf') === 'available');
+
+    const sd = V.buildSectionData(def.sections[0], def, ctxFor('turf'));
+    assert('each job\'s row carries its own type, trimmed; a job with none is blank, never another job\'s',
+      rowsOf(sd, 0)[0]['field-type'] === 'Football' && rowsOf(sd, 1)[0]['field-type'] === 'Baseball'
+        && rowsOf(sd, 2)[0]['field-type'] == null, JSON.stringify([0, 1, 2].map(i => rowsOf(sd, i)[0])));
+    const html = V.buildReportHtml(def, ctxFor('paving'));
+    assert('printed under its own heading, on paving too', /Field Type/.test(html) && /Football/.test(html) && /Baseball/.test(html));
+    assert('a type is printed as text, never as markup', !/<img src=x/.test(html) && /&lt;img/.test(html));
+    const kHtml = V.buildReportHtml(def, ctxFor('kiewit'));
+    assert('on a Kiewit page a definition that ticks it prints no Field Type column',
+      !/Field Type/.test(kHtml) && !/Football/.test(kHtml));
+
+    assert('a definition with the Field Type column is v4',
+      def.v === 4 && V.definitionVersion(def) === 4);
+    assert('…and so is one that only relabels it (a v3 builder would drop the label)',
+      N({ sections: [{ type: 'job_info', columns: ['project-name'], labels: { 'field-type': 'Sport' } }] }).v === 4);
+    assert('…and v4 wins over the v3 things beside it',
+      N({ sections: [{ type: 'employee_hours' }, { type: 'job_info', columns: ['field-type', 'prevailing_wage'] }] }).v === 4);
+    assert('without it a definition is written as before: v3 with a roll-up, v2 without',
+      N({ sections: [{ type: 'job_info', columns: ['project-name', 'contract-type'] }] }).v === 2
+        && N({ sections: [{ type: 'employee_hours' }] }).v === 3
+        && N({ v: 4, sections: [{ type: 'job_info', columns: ['project-name'] }] }).v === 2);
+    assert('a field-type key on another section makes nothing v4 (the column is Job Information\'s)',
+      N({ sections: [{ type: 'bid_progress', columns: ['field-type'] }] }).v === 2);
+    assert('the AI catalog lists the Field Type on turf and paving, not on Kiewit', (() => {
+      const has = d => V.aiCatalog(d).sections.find(x => x.type === 'job_info').columns.some(x => x.key === 'field-type');
+      return has('turf') && has('paving') && !has('kiewit') && !has('mansio');
+    })());
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

@@ -1339,6 +1339,65 @@ console.log('\n══════════ a mistyped job name ════�
   }
 }
 
+// ── The job card's Field Type ─────────────────────────────────────────────
+// "What was our average contract price for a football field": the job's own
+// Field Type (Project Details, Turf and Paving), read at level 1 and up.
+console.log('\n══════════ the job card\'s field type ══════════');
+{
+  const t1 = PROJECTS.turf.find(p => p.id === 't1');
+  const p1 = PROJECTS.paving.find(p => p.id === 'p1');
+  t1['field-type'] = 'Football';
+  p1['field-type'] = '  Football ';        // stray spaces, as typed long ago
+  try {
+    const basicJobs = data.catalogFor(BASIC).find(d => d.key === 'jobs');
+    assert('a level 2 login is told the jobs carry a field type',
+      basicJobs && basicJobs.fields.some(f => f.split(' ')[0] === 'field_type'), basicJobs && basicJobs.fields.join(', '));
+    const salesJobs = data.catalogFor(SALES).find(d => d.key === 'jobs');
+    assert('  a sales login is not (it opens no job card)',
+      salesJobs && !salesJobs.fields.some(f => f.split(' ')[0] === 'field_type'), salesJobs && salesJobs.fields.join(', '));
+
+    const avg = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'field_type', op: 'eq', value: 'Football' }],
+      metrics: [{ fn: 'avg', field: 'contract' }, { fn: 'count' }] });
+    assert('the average contract of the football jobs is over those jobs alone',
+      avg.digest && near(avg.digest.totals.avg_contract, 175000) && avg.digest.totals.count === 2, JSON.stringify(avg.digest || avg));
+    assert('  across the divisions with a Field Type, the spaces round a stored type trimmed',
+      avg.digest && avg.digest.divisions.includes('Turf Management') && avg.digest.divisions.includes('Paving'),
+      JSON.stringify(avg.digest && avg.digest.divisions));
+
+    const byType = await q(ADMIN, { dataset: 'jobs', group_by: ['field_type'], metrics: [{ fn: 'count' }, { fn: 'avg', field: 'contract' }] });
+    const fb = byType.digest && byType.digest.rows.find(r => r.field_type === 'Football');
+    const none = byType.digest && byType.digest.rows.find(r => r.field_type == null);
+    assert('grouped by field type, football is its own group', fb && fb.count === 2 && near(fb.avg_contract, 175000), JSON.stringify(byType.digest && byType.digest.rows));
+    assert('  and the jobs with none picked are a group of their own, not a type',
+      none && none.count === 3, JSON.stringify(byType.digest && byType.digest.rows));
+
+    const listed = await q(ADMIN, { dataset: 'jobs', columns: ['job', 'field_type'], sort: { by: 'job', dir: 'asc' } });
+    const row = n => listed.digest && listed.digest.rows.find(r => r.job === n);
+    assert('a job\'s row carries its own field type', row('Field House') && row('Field House').field_type === 'Football',
+      JSON.stringify(listed.digest && listed.digest.rows));
+    assert('  and a job with none is null, never an empty string', row('No Contract Yet') && row('No Contract Yet').field_type === null);
+
+    // Level 1 opens the card in both divisions.
+    const lvl1 = authzOf({ turf: 'level1', paving: 'level1' });
+    const l1 = await q(lvl1, { dataset: 'jobs', columns: ['job', 'field_type'], filters: [{ field: 'field_type', op: 'eq', value: 'Football' }] });
+    assert('a level 1 login can list jobs by field type',
+      l1.digest && l1.digest.rows.map(r => r.job).sort().join() === 'Field House,Route 9', JSON.stringify(l1).slice(0, 300));
+
+    // Sales: refused by name, with no type in the refusal.
+    const s1 = await q(SALES, { dataset: 'jobs', columns: ['job', 'field_type'] });
+    assert('a sales login asking for the field type is refused', !!s1.error && /access level/.test(s1.error), JSON.stringify(s1).slice(0, 300));
+    const s2 = await q(SALES, { dataset: 'jobs', filters: [{ field: 'field_type', op: 'eq', value: 'Football' }] });
+    assert('  and so is filtering on it', !!s2.error && /access level/.test(s2.error), JSON.stringify(s2).slice(0, 300));
+    assert('  and the refusal carries no job\'s field type', !JSON.stringify(s1).includes('Football'), JSON.stringify(s1).slice(0, 300));
+    const sList = await q(SALES, { dataset: 'jobs' });
+    assert('  and a sales login\'s plain list carries no field type, even blank',
+      sList.digest && sList.digest.rows.every(r => !('field_type' in r)), JSON.stringify(sList.digest && sList.digest.rows));
+  } finally {
+    delete t1['field-type'];
+    delete p1['field-type'];
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 })().catch(err => { console.error(err); process.exit(1); });

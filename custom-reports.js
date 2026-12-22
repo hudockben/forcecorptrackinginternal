@@ -191,6 +191,11 @@
   // "standard" job there, it is a job nobody was asked about).
   const tracksPW = () => !!(E && typeof E.tracksPrevailingWage === 'function' && E.tracksPrevailingWage(cfg.division));
   const isPW = p => !!p && p.prevailing_wage === true;
+  // Turf's and Paving's job cards carry a Field Type (football, running
+  // track…, picked from Manage Lists' Project Field Types). Elsewhere there
+  // is none, so it is never shown, offered or sent to the AI builder.
+  const tracksFT = () => !!(E && typeof E.tracksFieldType === 'function' && E.tracksFieldType(cfg.division));
+  const fieldTypeOf = p => txt(p && p['field-type']);
   const projectById = id => projects().find(p => sameId(p.id, id)) || null;
   // The server's client key: lower(btrim(client)).
   const clientKey = c => txt(c).toLowerCase();
@@ -1482,6 +1487,9 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     const custom = def.dates.preset === 'custom';
     const clients = [...new Set(projects().map(p => txt(p.client)).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    // The field types the division's jobs carry (none offered where no job has one).
+    const fieldTypes = tracksFT() ? [...new Set(projects().map(fieldTypeOf).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })) : [];
     const askForJobs = !d.saveJobs && !d.picked.length && (d.id || d.starterId);
     return `
       <div class="cr-field">
@@ -1501,6 +1509,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
             <option value="">Client…</option>${clients.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>` : ''}
           ${tracksPW() ? `<select class="cr-input cr-sm" data-bind="jobs-pw" data-fk="jobs-pw" aria-label="Select jobs by the Prevailing Wage setting on their job card (replaces the current selection)">
             <option value="">Prevailing wage…</option>${PW_PICKS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>` : ''}
+          ${fieldTypes.length ? `<select class="cr-input cr-sm" data-bind="jobs-ftype" data-fk="jobs-ftype" aria-label="Select every job of one field type, as set on its job card (replaces the current selection)">
+            <option value="">Field type…</option>${fieldTypes.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="cr-joblist" role="group" aria-labelledby="cr-jobs-label">${jobListHtml()}</div>
       </div>
@@ -1622,7 +1632,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
   }
   function matchJob(p, q) {
     if (!q) return true;
-    return [p['project-name'], p['job-number'], p.client, p.status, tracksPW() && isPW(p) ? 'Prevailing wage' : '']
+    return [p['project-name'], p['job-number'], p.client, p.status, tracksPW() && isPW(p) ? 'Prevailing wage' : '',
+      tracksFT() ? fieldTypeOf(p) : '']
       .some(v => txt(v).toLowerCase().includes(q));
   }
   // The Prevailing wage… picker: [value, label, which jobs, what was
@@ -1650,9 +1661,10 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     if (!shown.length) return `<p class="cr-empty" style="padding:.7rem">No jobs match “${esc(S.jobSearch.trim())}”.</p>`;
     const counts = contactCounts();
     const pw = tracksPW();
+    const ft = tracksFT();
     return shown.map(p => {
       const id = String(p.id), on = picked.has(id);
-      const meta = [txt(p['job-number']) ? '#' + txt(p['job-number']) : '', txt(p.status), txt(p.client)].filter(Boolean).join(' · ');
+      const meta = [txt(p['job-number']) ? '#' + txt(p['job-number']) : '', txt(p.status), ft ? fieldTypeOf(p) : '', txt(p.client)].filter(Boolean).join(' · ');
       const nc = counts(p);
       return `<label class="cr-job${on ? ' on' : ''}">
         <input type="checkbox" data-bind="job" value="${esc(id)}"${on ? ' checked' : ''}>
@@ -4505,11 +4517,15 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       // contract or cost. The codes on a job's bid items let the AI tell what
       // a job carries — and ask, rather than guess, when it lacks the work named.
       // On turf, each job's Prevailing Wage setting from its job card, as
-      // true or false, so "the prevailing wage jobs" can be picked.
+      // true or false, so "the prevailing wage jobs" can be picked. On turf
+      // and paving, its Field Type ('' where none is set), so "our football
+      // fields" can be.
       getJobs: () => {
         const pw = tracksPW();
+        const ft = tracksFT();
         return projects().map(p => Object.assign({ id: String(p.id), name: jobName(p), number: txt(p['job-number']), client: txt(p.client), status: txt(p.status) },
           pw ? { prevailingWage: isPW(p) } : {},
+          ft ? { fieldType: fieldTypeOf(p) } : {},
           { costCodes: E.costCodesFor([p]), subCodes: subCodesFor([p]).map(x => txt(x.code)) }));
       },
       getCodes: () => {
@@ -5105,6 +5121,15 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
         const list = projects().filter(pick[2]);
         if (!list.length) { toast(pick[4], 'error'); break; }
         replaceJobs(list, `Selected ${pick[3](list.length)}.`);
+        break;
+      }
+      case 'jobs-ftype': {
+        const f = el.value;
+        el.value = '';
+        if (!f || !tracksFT()) break;
+        const list = projects().filter(p => fieldTypeOf(p) === f);
+        if (!list.length) { toast(`No jobs have the field type ${f} on their job card.`, 'error'); break; }
+        replaceJobs(list, `Selected ${plural(list.length, 'job')} with the field type ${f}.`);
         break;
       }
       case 'preset': {

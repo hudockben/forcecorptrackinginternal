@@ -324,6 +324,10 @@ const jobs = {
     division:     { type: 'text', need: 'sales', label: 'Division' },
     job:          { type: 'text', need: 'sales', label: 'Job', jobName: true },
     job_number:   { type: 'text', need: 'sales', label: 'Job #' },
+    // The Field Type picked on the job's card (Project Details, Turf and
+    // Paving): what kind of field the job built. The card is the Project
+    // Dashboard's, which the sales level does not open.
+    field_type:   { type: 'text', need: 'basic', label: 'Field type', tabs: ['info'] },
     status:       { type: 'text', need: 'sales', label: 'Status' },
     complete:     { type: 'bool', need: 'sales', label: 'Complete' },
     client:       { type: 'text', need: 'sales', label: 'Client' },
@@ -396,6 +400,7 @@ const jobs = {
     'Projected profit is contract minus PROJECTED FINAL cost, and projected_margin_pct is that over the contract — the pages\' meaning of profit. A job with no contract on file has null profit and margin: unknown, not zero and not a loss.',
     'contract is the job page\'s own contract figure: where a job carries contract change orders, the original contract plus those change orders.',
     'bid_budget is null when the job has no priced bid lines (no line with a quantity and a unit cost). Such a job has no budget, so it can be neither over nor under budget: its variance and projected_overrun are null too — never count it as over budget, and never as on budget.',
+    'field_type is the Field Type picked on the job\'s card, e.g. Football or Baseball; it is null where none is picked, and on every job of a division whose cards have no Field Type. It is the job\'s own, not daily_entries\' field_type (each entry\'s, which also holds Material, Travel and hauls). For "average contract for a football field" filter field_type eq that type (or group_by field_type) with metric avg of contract. A job with no field type set is null: never count it as a type, and say how many jobs had none where that changes the answer. A multi-sport job carries one type (e.g. Multi-Sport), so its contract covers every field it built.',
     '"Projected to finish over budget" is projected_overrun gt 0 (projected_final_cost above bid_budget); projected_overrun is by how much. "Over budget to date" is variance lt 0 (cost to date above bid_budget). Answer such a question with the jobs that match and the columns that show it — filter for them rather than listing every job.',
     'A bid line settles at its actual cost once it is done — the Schedule tab marks it complete, or every Construction Schedule task on its sub code is Complete — exactly as the division pages project it. If a division\'s schedules could not be read, its jobs are in `unreadable` rather than projected without them.',
     'GP earned to date is the profit the work in place has earned so far (the WIP-schedule figure the pages label GP Earned to Date); it is not contract minus cost to date.',
@@ -492,6 +497,8 @@ const jobs = {
           division: d,
           job: report.projName(p),
           job_number: report.projJob(p) || null,
+          // The card's, at level 1 and up (the sales level opens no card).
+          ...(tier !== 'sales' ? { field_type: str(p['field-type']) || null } : {}),
           status: report.projStatus(p) || null,
           complete: report.projIsComplete(p),
           client: str(p.client) || null,

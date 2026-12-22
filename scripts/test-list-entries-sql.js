@@ -627,7 +627,7 @@ async function testLevels() {
   const rec = () => add('', { id: uniq(), name: 'x' });
   const cases = [
     // [who, key, op maker, status]
-    ...['employees', 'equipment', 'cost_codes', 'field_types', 'job_classes', 'infill_types'].flatMap(list => {
+    ...['employees', 'equipment', 'cost_codes', 'field_types', 'project_field_types', 'job_classes', 'infill_types'].flatMap(list => {
       const e = () => add(list, list === 'cost_codes' ? { value: uniq() } : (['employees', 'equipment'].includes(list) ? { name: uniq() } : uniq()));
       return [['T_L1', 'fct_lists', e, 403], ['T_L2', 'fct_lists', e, 403], ['T_SALES', 'fct_lists', e, 403],
         ['T_L3', 'fct_lists', e, 200], ['T_ADMIN', 'fct_lists', e, 200], ['PLAT', 'fct_lists', e, 200]];
@@ -660,6 +660,12 @@ async function testLevels() {
     ['T_L1', 'fct_lucius_fields', rec, 403], ['T_L3', 'fct_lucius_fields', rec, 200],
     ['K_SALES', 'fct_kiewit_lists', () => add('field_types', uniq()), 403], ['M_SALES', 'fct_mansio_lists', () => add('field_types', uniq()), 403],
     ['ROLE_ADMIN', 'fct_lists', () => add('field_types', uniq()), 403], ['ROLE_ADMIN', 'fct_paving_lists', () => add('field_types', uniq()), 403],
+    // The job cards' Field Type list (Turf and Paving): Manage Lists, level 3.
+    ['P_L2', 'fct_paving_lists', () => add('project_field_types', uniq()), 403], ['P_SALES', 'fct_paving_lists', () => add('project_field_types', uniq()), 403],
+    ['P_L3', 'fct_paving_lists', () => add('project_field_types', uniq()), 200],
+    ['P_L2', 'fct_paving_lists', () => ({ op: 'remove', list: 'project_field_types', match: 'lv1' }), 403],
+    // …and the CRM's seed, which level 1 may send, cannot carry it.
+    ['T_L1', 'fct_lists', () => ({ op: 'seed', lists: { project_field_types: ['Football'] } }), 400],
   ];
   const wrong = [];
   for (const [who, key, make, want] of cases) {
