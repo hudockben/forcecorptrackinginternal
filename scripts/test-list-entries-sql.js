@@ -166,7 +166,11 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(method, key, { user, body, query, rev } = {}) {
+// A Mathis card's request is made in-process by the action layer, which
+// marks it (api/lib/mathis-actions/invoke.js); only such a request may use a
+// card's rid ("mathis.<id>"). `mathis` sends one so.
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
+async function call(method, key, { user, body, query, rev, mathis } = {}) {
   const res = fakeRes();
   const headers = {};
   // A whole save or merge is sent as a current page sends it: build 8. G5
@@ -177,7 +181,9 @@ async function call(method, key, { user, body, query, rev } = {}) {
   if (build !== null) headers['x-fct-page-rev'] = String(build);
   if (user) headers.authorization = 'Bearer ' + user.token;
   try {
-    await quiet(() => H({ method, query: Object.assign({ key }, query || {}), body: body === undefined ? {} : body, headers }, res));
+    const req = { method, query: Object.assign({ key }, query || {}), body: body === undefined ? {} : body, headers };
+    if (mathis) req[MATHIS_CALL] = true;
+    await quiet(() => H(req, res));
   } catch (err) {
     res.statusCode = 'threw'; res.body = { error: err.message };
   }
@@ -187,7 +193,7 @@ let ridN = 0;
 const newRid = () => `t${process.pid}.${++ridN}`;
 const post = (user, key, ops, extra = {}, opts = {}) =>
   call('POST', key, { user, body: Object.assign({ rid: newRid(), ops }, extra), rev: opts.rev, query: opts.query });
-const postBody = (user, key, body, opts = {}) => call('POST', key, { user, body, rev: opts.rev });
+const postBody = (user, key, body, opts = {}) => call('POST', key, { user, body, rev: opts.rev, mathis: opts.mathis });
 const put = (user, key, body, opts = {}) => call('PUT', key, { user, body, rev: opts.rev, query: opts.query });
 const patch = (user, key, body, opts = {}) => call('PATCH', key, { user, body, rev: opts.rev, query: opts.query });
 const get = (user, key, query) => call('GET', key, { user, query });
@@ -506,7 +512,7 @@ async function testTombstones() {
   assert('a restore lifts the tombstone, and puts the entry back first where it was first', st(r) === 'ok' && !(await tombOf(scope, 'ann'))
     && (await blob('fct_mansio_lists')).employees[0].name === 'Ann', show(r));
   const card = hex32();
-  r = await postBody(U.T_ADMIN, 'fct_mansio_lists', { rid: `mathis.${card}`, ops: [{ op: 'remove', list: 'employees', match: 'ann' }] });
+  r = await postBody(U.T_ADMIN, 'fct_mansio_lists', { rid: `mathis.${card}`, ops: [{ op: 'remove', list: 'employees', match: 'ann' }] }, { mathis: true });
   assert('a Mathis card\'s request: its tombstone and receipt say via mathis', st(r) === 'ok' && ((await tombOf(scope, 'ann')) || {}).via === 'mathis'
     && ((await receiptOf(`mathis.${card}`)) || {}).via === 'mathis', show(r));
 }
@@ -1205,9 +1211,9 @@ async function testReviewFixes() {
   assert('…the same operations again: replayed', r.body.replayed === true && st(r) === 'ok', show(r));
   const ridM = `mathis.${hex32()}`;
   await post(U.P_L3, 'fct_paving_lists', [{ op: 'add', list: 'field_types', entry: 'Clay' }]);
-  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'Clay' }] });
+  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'Clay' }] }, { mathis: true });
   const ridMOk = st(r) === 'ok';
-  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'CLAY' }] });
+  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'CLAY' }] }, { mathis: true });
   assert('…the same operations read afresh (a Mathis card confirmed again, its remove\'s expect read again): replayed', ridMOk
     && r.body.replayed === true && st(r) === 'ok', show(r));
 

@@ -22,7 +22,12 @@
  * called here streams.
  */
 
-const { MIN_PAGE_REV } = require('../page-rev');
+// The page build Mathis's requests carry: the floor every page handler
+// accepts, raised to the build of the pages that change a list one entry at a
+// time (MIN_LIST_REV, 8), which POST /api/data/<key> asks of every caller.
+const { MIN_PAGE_REV, MIN_LIST_REV } = require('../page-rev');
+const PAGE_REV = String(Math.max(MIN_PAGE_REV, MIN_LIST_REV));
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
 // Required lazily: the handlers pull in the database driver, and a unit test
 // of the action layer swaps it before they load.
@@ -119,11 +124,15 @@ async function invoke(name, { method, query, body, authorization, mathis }) {
     body: body === undefined ? {} : body,
     headers: {
       authorization: String(authorization || ''),
-      'x-fct-page-rev': String(MIN_PAGE_REV),
+      'x-fct-page-rev': PAGE_REV,
       'content-type': 'application/json',
     },
   };
   if (mathis) req.mathis = mathis;   // own property: see mathisKnobs in api/purchase-orders.js
+  // Made by the action layer: the mark that lets a request use a Mathis
+  // card's rid on POST /api/data/<key> (api/lib/list-entries.js). It loosens
+  // nothing: a page's request without it is refused such a rid.
+  req[MATHIS_CALL] = true;
   const res = fakeRes();
   await handler(req, res);
   return { status: res.statusCode, body: res.body };

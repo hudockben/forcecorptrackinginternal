@@ -27,4 +27,5 @@ module.exports = {
   propose:  require('./propose').propose,
   execute:  require('./execute'),
   gateRecords: require('./kinds/reports').gateRecords,
+  supplierHint: require('./kinds/lists').supplierHint,
 };

@@ -227,6 +227,7 @@ const LISTEN_LABEL = {
   branding: 'the report branding', 'safety-doc': 'Safety Center documents', 'sched-rows': 'the Scheduler board',
   timesheet: 'timesheet entries', fuel: 'fuel entries', 'fuel-vehicle': 'fuel vehicles',
   'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
+  lists: 'Manage Lists and the supplier list',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;

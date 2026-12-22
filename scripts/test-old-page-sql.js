@@ -1223,11 +1223,18 @@ async function cleanUp() {
       const { invoke } = require(path.resolve(__dirname, '../api/lib/mathis-actions/invoke.js'));
       // (The units' map differs from the stored one in one unit: G5 takes no
       // more from a caller of build 5 to 7, list-entries.js saveOldUnitMap.)
+      // From G6 the call names build 8 (MIN_LIST_REV), so a whole save of
+      // a list key is a build-8 page's: taken with the version it read, and a
+      // Conflict without one.
       for (const [key, was, sent] of [['fct_kiewit_cost_rows', ROWS(), DONE()], ['fct_paving_soe_units', UNITS(), UNITS_ONE()]]) {
         await seed(key, was);
-        const r = await invoke('data/[key]', { method: 'PUT', query: { key }, body: { value: sent }, authorization: 'Bearer t' });
+        const r = await invoke('data/[key]', { method: 'PUT', query: { key }, body: { value: sent, baseVersion: await versionOf(key) }, authorization: 'Bearer t' });
         assert(`(control) a save of ${key} made on the server's side (Mathis's handler call): taken`, r.status === 200 && same(await stored(key), sent), JSON.stringify(r));
       }
+      await seed('fct_paving_soe_units', UNITS());
+      const noBase = await invoke('data/[key]', { method: 'PUT', query: { key: 'fct_paving_soe_units' }, body: { value: UNITS_ONE() }, authorization: 'Bearer t' });
+      assert('  …the units\' map saved whole from the server\'s side without the version it read: Conflict, the stored map kept',
+        noBase.status === 409 && same(await stored('fct_paving_soe_units'), UNITS()), JSON.stringify(noBase));
 
       // A Procore estimate's import saves the job's record alone (its bid):
       // refused from an old page, as every job save is. The Procurement send

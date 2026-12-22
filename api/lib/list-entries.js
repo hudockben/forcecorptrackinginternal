@@ -1296,6 +1296,11 @@ function opsPrint(ops) {
 // executing (sweepListRows).
 const MATHIS_RID_RE = /^mathis\.([0-9a-f]{32})(\.|$)/;
 const MATHIS_RID_SQL_RE = '^mathis\\.([0-9a-f]{32})(\\.|$)';
+// The mark the action layer puts on each request it makes in-process
+// (api/lib/mathis-actions/invoke.js): set on the request object itself, so no
+// header, body or query field can carry it over HTTP. Only a request with it
+// may use a Mathis card's rid.
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
 // One read per attempt: the value, its version and age, the request's
 // receipt, and the tombstones of the entries the operations name.
@@ -1636,6 +1641,12 @@ async function runOps(sql, req, res, payload, key, scopedKey, { rid, ops, atomic
   const co = payload.companyCode;
   const who = String(payload.username || '') || null;
   const via = MATHIS_RID_RE.test(rid) ? 'mathis' : 'page';
+  // A card's rid is the card's own: from a page it would file the page's
+  // write as the card's, and its receipt would stand in the card's way.
+  if (via === 'mathis' && !(req && req[MATHIS_CALL] === true)) {
+    console.warn(`[list-entries] refused ${key}: a Mathis card's rid sent by a page (user ${payload.username || payload.userId})`);
+    return res.status(400).json(invalid('rid must not begin "mathis.": those are a Mathis card\'s own.').body);
+  }
   const division = divisionForKey(key) || 'turf';
   const below3 = belowLevel3For(key, payload);
   const shapes = shapesFor(key);
@@ -1779,3 +1790,6 @@ module.exports = {
   BUSY, UNAVAILABLE, UNAVAILABLE_MAYBE, TOO_LARGE, REGISTER_WORDS, SAME_SUPPLIER_WORDS, NO_CRM, CRM_LOG_KEEP,
   hooks,
 };
+// The print of a request's operations, as its receipt keeps it: a Mathis
+// card reads its own receipt (api/lib/mathis-actions/kinds/lists.js).
+module.exports.opsPrint = opsPrint;

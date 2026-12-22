@@ -310,6 +310,18 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
     const r = await finish(sql, claimed, authz, { status: 'refused', ok: false, message: 'This card has nothing to change.', event: 'refused' });
     return { status: 409, body: { ok: false, card: clientCard(r, authz) } };
   }
+  // An Undo card is confirmed within the 24 hours of the change it undoes,
+  // as it was offered (undoRow, undoMultiRow): a card made just before they
+  // ran out does not run after. A card confirmed again after an attempt that
+  // may have landed is settled as usual.
+  if (claimed.undo_of && Number(claimed.attempts) <= 1) {
+    const parent = await store.getAction(sql, { id: claimed.undo_of, companyCode: co, userId: authz.userId });
+    if (!parent || !parent.finished_at || Date.now() - Date.parse(parent.finished_at) > store.UNDO_MS) {
+      const words = 'Undo was offered for 24 hours, and that time is up. Nothing was changed.';
+      const r = await finish(sql, claimed, authz, { status: 'refused', ok: false, message: words, item, event: 'refused', detail: { reason: words, stage: 'undo-window' } });
+      return { status: 409, body: { ok: false, error: words, card: clientCard(r, authz) } };
+    }
+  }
   // Dispatch first: a file card never reaches the PO path (landed(),
   // currentOrder()), and its runner gets every item, not the first.
   if (fileCard) return files.run(sql, authz, authorization, claimed, items, { acks });
@@ -479,16 +491,21 @@ async function executeRow(sql, authz, authorization, row, item) {
   const K = rowKinds.spec(row.kind);
   const ctx = { sql, authz, authorization };
   const pol = K.policy(authz, row.division);
-  if (!pol.ok) {
-    const r = await finish(sql, row, authz, { status: 'refused', ok: false, message: pol.reason, item, event: 'refused', detail: { reason: pol.reason, stage: 'policy' } });
-    return { status: 403, body: { ok: false, error: pol.reason, card: clientCard(r, authz) } };
-  }
+  // An earlier attempt that landed is settled as done before the level is
+  // asked, as a card of several records is (executeMulti): a login lowered
+  // since may no longer make the change, but it is made, and nothing more is
+  // written. The card then shows at the login's level now, with no Undo
+  // below its tier.
   if (Number(row.attempts) > 1) {
     const l = await K.landed(sql, row, item).catch(() => ({ landed: false }));
     if (l.landed) {
       const settled = await settleRow(sql, row, authz);
       return { status: 200, body: { ok: true, card: clientCard(settled, authz) } };
     }
+  }
+  if (!pol.ok) {
+    const r = await finish(sql, row, authz, { status: 'refused', ok: false, message: pol.reason, item, event: 'refused', detail: { reason: pol.reason, stage: 'policy' } });
+    return { status: 403, body: { ok: false, error: pol.reason, card: clientCard(r, authz) } };
   }
   let pre;
   try { pre = await K.preflight(ctx, row, item); } catch (err) {
@@ -1881,9 +1898,12 @@ async function divisionLog({ sql, authz }, { division }) {
 
 /**
  * Server-written lines for the model about this thread's cards (PLAN 1.10
- * item 5), from the rows only — never from message text.
+ * item 5), from the rows only — never from message text. A card the reader's
+ * level now sees nothing of (preview.cardHidden: a login lowered since) is
+ * named as the console shows it, "A change card you made in <division>",
+ * with its state and no title, record or result.
  */
-function statusLines(rows) {
+function statusLines(rows, authz) {
   const words = {
     proposed: 'proposed, waiting for the user to confirm on the card (nothing changed yet)',
     needs: 'a question to the user, not answered yet',
@@ -1902,6 +1922,11 @@ function statusLines(rows) {
   const list = (rows || []).filter(r => r.status !== 'answered').slice(-10);
   list.forEach((r, i) => {
     const c = r.card || {};
+    if (authz && preview.cardHidden(c, authz)) {
+      const label = String(c.divisionLabel || policy.divisionLabel(r.division || c.division) || '').slice(0, 60);
+      out.push(`Change card ${i + 1}: a change card the user made in ${label}, which their level no longer shows — ${words[r.status] || r.status}.`);
+      return;
+    }
     const what = c.needs ? `question "${String(c.needs.question || '').slice(0, 160)}"` : String(c.title || r.kind).slice(0, 160);
     const res = r.status === 'done' && r.result && r.result.message ? `: ${String(r.result.message).slice(0, 200)}` : '';
     out.push(`Change card ${i + 1}: ${what} — ${words[r.status] || r.status}${res}.`);
