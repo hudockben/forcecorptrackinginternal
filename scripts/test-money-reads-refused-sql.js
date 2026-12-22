@@ -122,9 +122,9 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(handler, method, query, body, user) {
+async function call(handler, method, query, body, user, rev) {
   const res = fakeRes();
-  const headers = { 'x-fct-page-rev': PAGE_REV, authorization: 'Bearer ' + user.token };
+  const headers = { 'x-fct-page-rev': rev || PAGE_REV, authorization: 'Bearer ' + user.token };
   try {
     await quiet(() => handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
   } catch (err) {
@@ -328,8 +328,13 @@ async function testWrites() {
   assert('a merge into fct_kiewit_fin_settings by Kiewit level 1: 403, stored unchanged', refusedShape(r, true) && J(await read('fct_kiewit_fin_settings')) === J(FIN), show(r));
   r = await dataPatch(U.T_L2, 'fct_inventory', { 0: {} });
   assert('a merge into fct_inventory by level 2: 403', refusedShape(r, true), show(r));
-  r = await dataPut(U.T_L3, 'fct_scale_manual', [...SCALE, { id: 's2', total_cost: '9' }]);
-  assert('level 3: the scale entries saved as sent', r.statusCode === 200 && ((await read('fct_scale_manual')) || []).length === 2, show(r));
+  // G5 changed this save, which a page of build 5 made naming no version:
+  // the scale entries are a list, and from G5 a whole save of a list is
+  // taken only from a page of build 8 (MIN_LIST_REV), on the version it read
+  // (naming none, only where there is no list yet). Level 3 is still the
+  // level that saves them (test-g5-gate-sql.js).
+  r = await call(H.data, 'PUT', { key: 'fct_scale_manual' }, Object.assign({ value: [...SCALE, { id: 's2', total_cost: '9' }] }, await onVersion('fct_scale_manual')), U.T_L3, '8');
+  assert('level 3: the scale entries saved as sent (from build 8, on the version read)', r.statusCode === 200 && ((await read('fct_scale_manual')) || []).length === 2, show(r));
   r = await dataPatch(U.K_L3, 'fct_kiewit_fin_settings', { bonusPct: 9 }, await onVersion('fct_kiewit_fin_settings'));
   assert('Kiewit level 3: merged', r.statusCode === 200 && (await read('fct_kiewit_fin_settings')).bonusPct === 9, show(r));
   r = await dataPut(U.M_ADMIN, 'fct_mansio_fin_settings', { bonusPct: 1 }, await onVersion('fct_mansio_fin_settings'));

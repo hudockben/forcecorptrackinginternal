@@ -35,8 +35,12 @@
  *     Sign Out asks (Cancel stays), back online it is stored;
  *   - a failed first read: the change waits with its line and no remove,
  *     and is sent once the poll's read is answered;
- *   - a build 6 tab (the page at b185ee4d) still saves CRM keys whole, as
- *     before, and shows no out-of-date line;
+ *   - a build 6 tab (the page at b185ee4d): from G5 its whole save of a
+ *     CRM key is refused "reload" and nothing is stored; the job index
+ *     names build 8 to a sales login (who may change the CRM), so the tab
+ *     shows its out-of-date line, and the save's banner does not say the
+ *     change was kept (before G5 such a tab still saved CRM keys whole and
+ *     showed no out-of-date line);
  *   - while a colleague saves: the poll's reads that bring nothing draw
  *     nothing (the table being read stays as it is), one read on another
  *     tab is drawn when the CRM is opened again; A's own change answered
@@ -555,9 +559,13 @@ async function failedRead(X) {
 }
 
 // ── A build-6 tab ────────────────────────────────────────────────────────
+// G5 changed these checks: such a tab saved CRM keys whole and showed no
+// out-of-date line. From G5 a list is saved whole only by a page of build 8
+// (owner, 2026-12-19: "This page is out of date, so the change was not
+// saved"), and the job index tells a login that may change the CRM so.
 async function build6(X) {
   const P = PAGES[X];
-  console.log(`\n[${P.name}: a build-6 tab (${BUILD6}) still saves CRM keys whole]`);
+  console.log(`\n[${P.name}: a build-6 tab (${BUILD6}): its whole save of a CRM key is refused, and it is told to reload (G5)]`);
   await seed(X);
   const T6 = await openTab(X, 'sales', 6);
   assert('(control) the tab is build 6', await T6.page.evaluate(() => FCT_PAGE_REV) === '6');
@@ -566,13 +574,15 @@ async function build6(X) {
   await sleep(800); await quiet(T6);
   const v = await stored(X, 'people');
   const puts = crmWrites(T6).filter(e => e.m === 'PUT');
-  assert('a title changed: the whole key saved, as before, and taken', puts.length >= 1 && puts.every(e => e.status === 200 && e.key === crmKey(X, 'people'))
-    && (byId(v, 'p1') || {}).title === 'Head Coach' && v.length === 2, J([puts.map(e => [e.status, e.key]), v]));
+  assert('a title changed: the whole key sent and refused (409), nothing stored', puts.length >= 1 && puts.every(e => e.status === 409 && e.key === crmKey(X, 'people'))
+    && (byId(v, 'p1') || {}).title === 'Coach' && v.length === 2, J([puts.map(e => [e.status, e.key]), v]));
   const revs = T6.log.filter(e => e.key === P.prefix + 'projects_index' && e.m === 'GET' && e.headers).map(e => e.headers['x-fct-min-page-rev']);
-  assert('(control) the server\'s answers reach the tab with their headers: the job index names the oldest build taken, still 5', revs.length >= 1 && revs.every(r => r === '5'), J(revs));
+  assert('the job index names build 8 to this sales login (who may change the CRM)', revs.length >= 1 && revs.every(r => r === '8'), J(revs));
   const said = await lines(T6);
-  assert('  no out-of-date line, no save banner, no page error', !said.some(t => /out of date|Reload the page/i.test(t)) && (await saveError(T6)) === ''
-    && T6.errors.length === 0, J([said, await saveError(T6), T6.errors]));
+  const banner = await saveError(T6);
+  assert('  the out-of-date line shows, and the save\'s banner says reload, not that the change was kept',
+    said.some(t => /This page is out of date\. Reload the page/.test(t)) && /out of date, so the change was not saved/.test(banner)
+      && !/kept/i.test(banner) && T6.errors.length === 0, J([said, banner, T6.errors]));
   await T6.ctx.close();
 }
 

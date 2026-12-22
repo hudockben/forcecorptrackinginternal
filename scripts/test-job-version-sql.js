@@ -37,9 +37,11 @@
  *       by the database, and answers its version; a record a colleague makes
  *       while the save's statement waits: Conflict
  *   T5  the base: `baseUpdatedAt` on these keys is 400, a base that is no
- *       version is 400; the lists and the purchase-order list keep
- *       `baseUpdatedAt` (guard)
- *   T6  a partial update: stale, archived, missing, landed; none: 400
+ *       version is 400; the purchase-order list keeps `baseUpdatedAt`
+ *       (guard); the lists' (Procurement's old add) is refused from a page
+ *       before build 8, and 400 from build 8 (G5)
+ *   T6  a partial update: stale, archived, missing, landed; none: 400; the
+ *       schedule templates, a list, by G5's rules
  *   T7  a bid line: stale (a colleague's change to the line kept), a line
  *       deleted since (not put back), a new line, the index's stamp; below
  *       level 3, a save landing while the price check reads: Conflict;
@@ -1442,17 +1444,27 @@ async function testBaseRules() {
   }
   assert('…nothing written', (await was()) === before0, await was());
 
-  // Guards: the keys that carry no version keep baseUpdatedAt.
+  // G5 changed this guard, which said a supplier added by Procurement on
+  // the lists' baseUpdatedAt lands (and a stale stamp gets Conflict): the
+  // lists are saved one entry at a time from build 6, and from G5 a whole
+  // save of them is refused from a page before build 8 (MIN_LIST_REV), that
+  // page's Procurement add included (409 Reload, which it shows as "The
+  // supplier was not added"). From build 8, baseUpdatedAt on a list is 400
+  // as on the keys above (test-g5-gate-sql.js).
   await seedKey('fct_lists', { suppliers: [{ name: 'Acme Sod' }], employees: [], equipment: [] });
+  const listsWere = await raw('fct_lists');
   for (const [who, user] of [['level 3', U.T_L3], ['level 2', U.T_L2]]) {
     const got = await get(user, 'fct_lists');
     const next = Object.assign({}, got.body.value, { suppliers: (got.body.value.suppliers || []).concat([{ name: 'Supplier ' + who }]) });
-    let r = await put(user, 'fct_lists', next, { baseUpdatedAt: got.body.updated_at });
-    assert(`a supplier added (${who}) on the lists' baseUpdatedAt: lands, as before (guard)`, r.statusCode === 200
-      && (await blob('fct_lists')).suppliers.some(s => s.name === 'Supplier ' + who), show(r));
-    r = await put(user, 'fct_lists', Object.assign({}, next, { suppliers: next.suppliers.concat([{ name: 'Stale ' + who }]) }), { baseUpdatedAt: got.body.updated_at });
-    assert(`…on the stamp it read before that: 409 Conflict with the stored stamp, as before (guard)`, r.statusCode === 409 && r.body.error === 'Conflict'
-      && typeof r.body.updated_at === 'string' && !(await blob('fct_lists')).suppliers.some(s => s.name === 'Stale ' + who), show(r));
+    const r = await put(user, 'fct_lists', next, { baseUpdatedAt: got.body.updated_at });
+    assert(`a supplier added (${who}) on the lists' baseUpdatedAt from a page of build 5: refused 409 Reload, nothing written (G5)`,
+      r.statusCode === 409 && r.body.error === 'Reload' && (await raw('fct_lists')) === listsWere, show(r));
+  }
+  {
+    const got = await get(U.T_L3, 'fct_lists');
+    const r = await callAt(8, H.data, 'PUT', { key: 'fct_lists' }, { value: got.body.value, baseUpdatedAt: got.body.updated_at }, U.T_L3);
+    assert('…from a page of build 8 (level 3): 400, the line to send baseVersion, nothing written (G5)', told400(r, SEND_BASE)
+      && (await raw('fct_lists')) === listsWere, show(r));
   }
   const po = require(path.join(ROOT, 'api/purchase-orders.js'));
   const poGet = await call(po, 'GET', { division: 'turf' }, undefined, U.T_L3);
@@ -1491,16 +1503,30 @@ async function testNoBase() {
     assert(`${who}: a new bid line naming no version: 400, not appended`, told400(r, NEEDS_BASE), show(r));
   }
   assert('…nothing written: the job, its schedule, the bonus settings, and the index\'s stamp as they were', (await was()) === before0, await was());
-  // Guard: a key that carries no version (the schedule templates) is saved
-  // and merged without one, as before.
+  // G5 changed this guard, which said the schedule templates (a key that
+  // carries no job version) are merged and saved whole without one, twice
+  // over: the templates are a list, changed one entry at a time since build
+  // 7, and from G5 a whole save or merge of a list is taken only from a page
+  // of build 8 (MIN_LIST_REV), on the version it read, or, naming none, only
+  // where there is no list yet. Before, an old tab's whole copy took back a
+  // colleague's templates (test-g5-gate-sql.js).
   await seedKey('fct_conschedule_templates', { a: 1 });
   r = await patch(U.T_L3, 'fct_conschedule_templates', { b: 2 });
-  assert('a partial update of a key that carries no version (the schedule templates) lands without one, as before (guard)',
-    r.statusCode === 200 && same(await blob('fct_conschedule_templates'), { a: 1, b: 2 }), show(r));
-  r = await put(U.T_L3, 'fct_conschedule_templates', [{ id: 't1', name: 'Sod job' }]);
-  const r2 = await put(U.T_L3, 'fct_conschedule_templates', [{ id: 't1', name: 'Sod job' }, { id: 't2', name: 'Seed job' }]);
-  assert('…and saved whole twice without one: both land, the second over the first, as before (guard: not create-only)',
-    r.statusCode === 200 && r2.statusCode === 200 && (await blob('fct_conschedule_templates')).length === 2, `${show(r)} ${show(r2)}`);
+  assert('a partial update of the schedule templates from a page of build 5: 409 Reload, nothing merged (G5)',
+    r.statusCode === 409 && r.body.error === 'Reload' && same(await blob('fct_conschedule_templates'), { a: 1 }), show(r));
+  r = await callAt(8, H.data, 'PATCH', { key: 'fct_conschedule_templates' }, { fields: { b: 2 } }, U.T_L3);
+  assert('…from a page of build 8 naming no version: 409 Conflict, nothing merged (G5)', r.statusCode === 409 && r.body.error === 'Conflict'
+    && same(await blob('fct_conschedule_templates'), { a: 1 }), show(r));
+  r = await callAt(8, H.data, 'PATCH', { key: 'fct_conschedule_templates' }, { fields: { b: 2 }, baseVersion: await dbVersion('fct_conschedule_templates') }, U.T_L3);
+  assert('…on the version it read: merged', r.statusCode === 200 && same(await blob('fct_conschedule_templates'), { a: 1, b: 2 }), show(r));
+  await q(`DELETE FROM app_data WHERE key = $1`, [S('fct_conschedule_templates')]);
+  r = await callAt(8, H.data, 'PUT', { key: 'fct_conschedule_templates' }, { value: [{ id: 't1', name: 'Sod job' }] }, U.T_L3);
+  const r2 = await callAt(8, H.data, 'PUT', { key: 'fct_conschedule_templates' }, { value: [{ id: 't1', name: 'Sod job' }, { id: 't2', name: 'Seed job' }] }, U.T_L3);
+  assert('…saved whole twice from build 8 naming no version: the first made, the second 409 Conflict (create-only, G5)',
+    r.statusCode === 200 && r2.statusCode === 409 && r2.body.error === 'Conflict' && (await blob('fct_conschedule_templates')).length === 1, `${show(r)} ${show(r2)}`);
+  r = await put(U.T_L3, 'fct_conschedule_templates', [{ id: 't9' }]);
+  assert('…and whole from a page of build 5: 409 Reload (G5)', r.statusCode === 409 && r.body.error === 'Reload'
+    && (await blob('fct_conschedule_templates')).length === 1, show(r));
 }
 
 // ── T9: the wipe check, without a base it can take for leave ──────────────

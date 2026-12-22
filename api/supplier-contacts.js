@@ -48,6 +48,9 @@
 const crypto = require('crypto');
 const { neon } = require('@neondatabase/serverless');
 const { requireDivision, levelFor, isSalesIn } = require('./lib/auth');
+// A rename from a page from before the lists were saved one change at a
+// time (api/lib/page-rev.js MIN_LIST_REV).
+const { MIN_LIST_REV, pageRev, refuseOldSheet } = require('./lib/page-rev');
 const { cleanStr, isPlainObject } = require('./lib/custom-report-runs');
 
 const DIVISIONS    = ['turf', 'paving', 'kiewit', 'mansio'];
@@ -235,6 +238,17 @@ module.exports = async (req, res) => {
 
     if (!['POST', 'PATCH', 'DELETE'].includes(req.method)) {
       return fail(res, 405, 'method_not_allowed', 'Method not allowed');
+    }
+    // A supplier's rename from a page before build 8. Its rename of the
+    // supplier on the list, a whole save of the lists, is refused with the
+    // reload line (api/data/[key].js): its contacts, Procurement rows and
+    // purchase orders must not move without it, or the list would name the
+    // supplier one way and its records the other. Refused the same way,
+    // before the level check, logged; the Suppliers tab shows the message
+    // ("… were not moved to …: This page is out of date …"). A current page
+    // renames all of it as one change (api/lib/list-entries.js).
+    if (req.method === 'POST' && action === 'rename' && pageRev(req) < MIN_LIST_REV) {
+      return refuseOldSheet(res, req, payload, `a rename of a supplier's contacts, Procurement rows and purchase orders (${division})`, 'reload');
     }
     if (!canEdit) {
       return fail(res, 403, 'read_only', division === 'turf'

@@ -8,7 +8,7 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
-const { minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
+const { MIN_LIST_REV, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -59,9 +59,9 @@ const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHi
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
 const { CAS_ATTEMPTS } = require('../lib/po-sync');
-// A division's lists saved below level 3: the employee and equipment lists
-// and the stored suppliers kept as stored (api/lib/lists-keep.js).
-const { keepLists, notMergedBelowLevel3, refuseLists } = require('../lib/lists-keep');
+// A merge into a division's lists below level 3: the employee, equipment
+// and supplier lists are not merged in (api/lib/lists-keep.js).
+const { notMergedBelowLevel3, refuseLists } = require('../lib/lists-keep');
 // The version of a job's record, a job's construction schedule and a
 // division's bonus settings (api/lib/job-version.js): a save that sends
 // `baseVersion` is written only over the record it read, in one statement;
@@ -73,8 +73,10 @@ const JV = require('../lib/job-version');
 // templates, the Scale of Economy entries and units, Lucius's fields and
 // spots), changed one entry at a time on the version read (POST), and their
 // version on a read with versions=1 or a whole save that names one
-// (api/lib/list-entries.js). Opt-in: a request that does none of it runs as
-// before.
+// (api/lib/list-entries.js). A whole save of one, or a merge into one, is
+// taken only from a page of build 8 on (MIN_LIST_REV), from a caller who
+// may change every list it holds, and on the version it read (or where
+// there is none yet): the PUT and PATCH handlers below.
 const LE = require('../lib/list-entries');
 
 // The machines renamed in each division a set of job keys belongs to, read
@@ -579,11 +581,19 @@ module.exports = async (req, res) => {
   if (req.method === 'POST') return LE.handlePost(sql, req, res, payload, key, scopedKey);
 
   if (req.method === 'GET') {
-    // The job index says which build of the job pages this server takes job
-    // saves from, from this caller in its division (api/lib/page-rev.js): a
-    // page that finds itself older shows that it is out of date, before a
-    // save of its is refused. Advisory.
-    if (JOB_INDEX_KEYS.has(key)) res.setHeader('X-FCT-Min-Page-Rev', String(minPageRevFor(payload, divisionForKey(key) || 'turf')));
+    // The job index says which build of the job pages this server takes
+    // this caller's saves from in its division (api/lib/page-rev.js): a page
+    // that finds itself older shows that it is out of date, before a save of
+    // its is refused. Advisory. The job floor (minPageRevFor), or the lists'
+    // (MIN_LIST_REV) for a caller who may change some list in the division
+    // (list-entries.js mayWriteListsIn): a person whose page offers no list
+    // edit is not asked to reload for the lists, and their job saves and
+    // daily entries are taken from build 5 on.
+    if (JOB_INDEX_KEYS.has(key)) {
+      const division = divisionForKey(key) || 'turf';
+      res.setHeader('X-FCT-Min-Page-Rev', String(Math.max(minPageRevFor(payload, division),
+        LE.mayWriteListsIn(payload, division) ? MIN_LIST_REV : 0)));
+    }
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore
@@ -715,6 +725,41 @@ module.exports = async (req, res) => {
     // the change is saved without the other.
     if (savedWithJobs(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a save of ${key}`);
+    }
+    // A list (api/lib/list-entries.js: a division's pick lists and suppliers,
+    // the CRM's records, the construction templates, the Scale of Economy
+    // entries and units, Lucius's fields and spots) is saved whole only by a
+    // page of build 8 on (MIN_LIST_REV), which changes a list one entry at a
+    // time and saves one whole only on the version it read (a CSV Replace
+    // all). An older page saves the whole list from the copy it holds, and
+    // took back whatever a colleague had added, changed or removed since:
+    // refused with the reload line, which every build shows as not kept, at
+    // every level and before the level check below (an old page shows a 403
+    // as "kept locally"), logged. Then who may change every list the key
+    // holds (LIST_LEVELS). Then the version: a save on the version it read
+    // is written only over that version (below); one that names none only
+    // makes the list where there is none yet, and over one is told it
+    // changed (Conflict); the stamp Procurement's old supplier add sent
+    // (baseUpdatedAt) is not taken for a list.
+    // A build 5 to 7 tab's map of the Scale of Economy units, sent without a
+    // version, is weighed instead (list-entries.js saveOldUnitMap): such a
+    // tab saves the jobs' bid units beside it, and its job saves are taken.
+    const listKey = LE.isListKey(key);
+    const listBaseNamed = listKey && req.body.baseVersion !== undefined && req.body.baseVersion !== null;
+    let listCreate = false;
+    if (listKey) {
+      const oldUnitMap = SOE_UNITS_RE.test(key) && !listBaseNamed && pageRev(req) < MIN_LIST_REV;
+      if (pageRev(req) < MIN_LIST_REV && !oldUnitMap) return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of the list ${key}`);
+      const words = LE.wholeSaveRefusal(payload, key);
+      if (words) {
+        console.warn(`[data] refused a whole save of ${key}: user ${payload.username || payload.userId}`);
+        return res.status(403).json({ error: 'Refused', detail: words });
+      }
+      if (oldUnitMap) return LE.saveOldUnitMap(sql, req, res, payload, key, scopedKey, value);
+      if (!listBaseNamed && req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
+        return res.status(400).json({ error: JV.SEND_BASE_VERSION });
+      }
+      listCreate = !listBaseNamed;
     }
     // A job is deleted (its record made null) only by whom the job pages let
     // delete one: admin and level 3 in its division (perm.canDeleteProject;
@@ -871,9 +916,6 @@ module.exports = async (req, res) => {
     // A base that matched proves the page read the value as it stands, which
     // the wipe check below takes as leave to drop entries.
     let _baseMatched = false;
-    // The stamp it matched, in milliseconds (a save of the lists below level
-    // 3 writes on that stamp alone: below).
-    let _baseAt = null;
     if (req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
       const base = Date.parse(req.body.baseUpdatedAt);
       if (isNaN(base)) {
@@ -891,7 +933,6 @@ module.exports = async (req, res) => {
         });
       }
       _baseMatched = true;
-      _baseAt = base;
     }
 
     // A job's construction schedule: the version first, then the wipe check
@@ -917,20 +958,20 @@ module.exports = async (req, res) => {
     // A list's whole save on the version it read: the version first too, so
     // the wipe checks below weigh it against the list it would replace. A
     // version that moved, or no list there, is answered Conflict before
-    // them. Below level 3, a division's lists are not saved whole on a
-    // version: such a save keeps the stored rates and suppliers (below),
-    // which is not the list the page read.
-    if (listBase !== null) {
-      if (LIST_BLOB_KEYS.has(key) && belowLevel3For(key, payload)) {
-        return refuseLists(res, 'whole', payload, `a save of ${key} on a version`);
-      }
+    // them. (Below level 3 a division's lists are not saved whole at all:
+    // the level check above.) One that names no version only makes the
+    // list: where there is one, it is answered Conflict here, and the write
+    // below makes it only where there is still none.
+    if (listBase !== null || listCreate) {
       let row;
       try { row = await JV.readVersioned(sql, scopedKey); }
       catch (err) {
         console.error('[data] read prev failed:', err.message);
         return refuseUnchecked(res, key);
       }
-      if (LE.refuseListOnBase(res, row, { base: listBase, key })) return;
+      if (listCreate) {
+        if (row.exists) return res.status(409).json(LE.listConflictBody());
+      } else if (LE.refuseListOnBase(res, row, { base: listBase, key })) return;
       _prevValue = row.value;
       _prevValueLoaded = true;
     }
@@ -950,70 +991,6 @@ module.exports = async (req, res) => {
         if (gone.length) await unlinkInventoryRows(sql, payload.companyCode, division, gone);
       } catch (err) { console.error('[inventory-links] PUT', key, err.message); }
       return res.json({ ok: true, inventoryKept: true });
-    }
-
-    // A division's lists, saved from below level 3 in its division
-    // (LIST_BLOB_KEYS above): the employee and equipment lists as stored,
-    // every stored supplier kept whole and new ones added, the rest as sent
-    // (api/lib/lists-keep.js). Such a page saves the whole record from the
-    // copy it read, minutes or days ago, or from a copy that holds no rates:
-    // it would put back a rate level 3 changed since, or blank them all.
-    // Weighed against the record it writes over, under a compare-and-set
-    // on updated_at (read again, CAS_ATTEMPTS times), whatever ?force says;
-    // the list-wipe check on what would be stored, unless ?force=1. A save
-    // that sent the stamp it read (baseUpdatedAt, Procurement's supplier
-    // add) is written on that stamp alone, or answered 409 as above. Level
-    // 3, admin and a platform admin save as before (below).
-    if (LIST_BLOB_KEYS.has(key) && belowLevel3For(key, payload)) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return refuseLists(res, 'whole', payload, `a save of ${key}`);
-      }
-      const conflict = at => res.status(409).json({
-        error: 'Conflict',
-        detail: `"${key}" changed since it was read. Re-read and retry.`,
-        updated_at: at === null ? null : new Date(at).toISOString(),
-      });
-      let written = false;
-      let kept = null;
-      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
-        let cur;
-        try { cur = await sql`SELECT value, updated_at, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`; }
-        catch (err) { console.error('[lists] read before save failed:', err.message); return refuseUnchecked(res, key); }
-        const curAt = cur.length && cur[0].updated_at ? new Date(cur[0].updated_at).getTime() : null;
-        if (_baseMatched && curAt !== _baseAt) return conflict(curAt);
-        const was = cur.length ? cur[0].value : null;
-        const next = keepLists(value, was);
-        if (req.query.force !== '1') {
-          const wiped = listsWiped(was, next);
-          if (wiped.length) return refuseListsWipe(res, scopedKey, key, wiped);
-        }
-        const wrote = cur.length
-          ? await sql`
-              -- Not a versioned key: a division's lists.
-              UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
-              WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
-              RETURNING 1 AS ok
-            `
-          : await sql`
-              -- Not a versioned key: a division's lists.
-              INSERT INTO app_data (key, value, updated_at)
-              VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
-              ON CONFLICT (key) DO NOTHING
-              RETURNING 1 AS ok
-            `;
-        if (wrote.length) { kept = next; written = true; continue; }
-        // Saved by another in between: read again, unless this save named
-        // the stamp it was read at.
-        if (_baseMatched) {
-          const now = await sql`SELECT updated_at FROM app_data WHERE key = ${scopedKey}`;
-          return conflict(now.length && now[0].updated_at ? new Date(now[0].updated_at).getTime() : null);
-        }
-      }
-      if (!written) return refuseLists(res, 'busy', payload, `a save of ${key}`);
-      // The mirror follows what was stored, not what was sent.
-      try { await syncForKey(sql, payload.companyCode, key, kept); }
-      catch (err) { console.error('[sync-normalized] PUT', key, err.message); }
-      return res.json({ ok: true, listsKept: true });
     }
 
     // Bulk-wipe protection: refuse to overwrite a non-trivial existing
@@ -1410,6 +1387,12 @@ module.exports = async (req, res) => {
       `;
       if (!wrote.length) return LE.listMissAnswer(sql, scopedKey, res, { base: listBase, key });
       writtenVersion = wrote[0].version;
+    } else if (listCreate) {
+      // A list's whole save that names no version: made, where there is none
+      // yet (one there was answered Conflict above; one made since is too).
+      const made = await createOnly(stored);
+      if (!made.length) return LE.listMissAnswer(sql, scopedKey, res, { base: null, key });
+      writtenVersion = made[0].version;
     } else {
       // Not a versioned key (api/lib/job-version.js): as it was.
       await sql`
@@ -1516,6 +1499,22 @@ module.exports = async (req, res) => {
     if ((JV.isVersionedKey(key) || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key) || savedWithJobs(key)) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a partial save of ${key}`);
     }
+    // A list (see the PUT handler): merged into only by a page of build 8
+    // on, then only by a caller who may change every list the key holds,
+    // then only on the version it read (below). No page merges into a list.
+    const listKey = LE.isListKey(key);
+    if (listKey) {
+      if (pageRev(req) < MIN_LIST_REV) return refuseOldPage(res, req, payload, `a partial save of the list ${key}`);
+      const words = LE.wholeSaveRefusal(payload, key);
+      if (words) {
+        console.warn(`[data] refused a merge into ${key}: user ${payload.username || payload.userId}`);
+        return res.status(403).json({ error: 'Refused', detail: words });
+      }
+      if ((req.body.baseVersion === undefined || req.body.baseVersion === null)
+          && req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
+        return res.status(400).json({ error: JV.SEND_BASE_VERSION });
+      }
+    }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }
@@ -1533,6 +1532,19 @@ module.exports = async (req, res) => {
     // One that names none merges as before.
     const { base: listBase, error: listBaseError } = LE.readListBase(req.body, key);
     if (listBaseError) return res.status(400).json({ error: listBaseError });
+    // One that names none merges into no list: where there is one, it is
+    // told the list changed since it was read (Conflict), as a whole save
+    // that names none is; where there is none, nothing to merge into (404).
+    if (listKey && listBase === null) {
+      let row;
+      try { row = await JV.readVersioned(sql, scopedKey); }
+      catch (err) {
+        console.error('[data] read before merge failed:', err.message);
+        return refuseUnchecked(res, key);
+      }
+      if (row.exists && row.value !== null && row.value !== undefined) return res.status(409).json(LE.listConflictBody());
+      return res.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
+    }
     const onBase = baseVersion !== null ? baseVersion : listBase;
     // Nor is a job's bid merged in below level 3 (mayPriceBid): the merge
     // replaces the bid with the caller's, prices and all, and a save below

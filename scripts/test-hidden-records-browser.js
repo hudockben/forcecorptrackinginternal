@@ -21,7 +21,9 @@
  *   (the control);
  *   the pages of build 8 (abb0f50a) and build 7 (c43df079), left open as
  *   level 1 and 2 (Turf, Paving; build 8 Kiewit Pinetree): they still ask,
- *   and are refused: no error banner, no page error, no request asked again
+ *   and are refused: no error banner (but the out-of-date line on build 7
+ *   tabs of logins that may change a list: Turf level 2, Turf and Paving
+ *   sales), no page error, no request asked again
  *   within a poll (no retry storm), no CRM or Lucius write, every CRM and
  *   Lucius record and the job as stored; each tab offered opens;
  *   the same builds and this checkout's, Turf and Paving sales, the job read
@@ -336,6 +338,20 @@ const banner = pg => pg.evaluate(() => {
   if (lines.length) return { shown: true, text: lines.join(' | ') };
   return { shown: Boolean(b && b.style.display !== 'none'), text: m ? m.textContent : '' };
 });
+// The banner such a tab should show. A build 7 tab of a login that may change
+// a list in its division (Turf level 2, Turf and Paving sales) is told it is
+// out of date: the job index asks build 8 of them since the list update
+// (api/data/[key].js, MIN_LIST_REV via list-entries.js mayWriteListsIn). Any
+// other tab here shows no banner.
+const STALE_FOR_LISTS = new Set(['t_l2', 't_sales', 'p_sales']);
+function bannerAsExpected(label, build, who, b, after) {
+  if (build === 7 && STALE_FOR_LISTS.has(who)) {
+    assert(`${label}: ${after ? 'still ' : ''}the out-of-date line, as for any page before the list update (Reload)`,
+      b.shown && /This page is out of date/.test(b.text) && /Reload the page/.test(b.text), J(b));
+  } else {
+    assert(`${label}: ${after ? 'still ' : ''}no error banner${after ? ' after each tab' : ''}`, !b.shown, J(b));
+  }
+}
 async function eachTab(tab) {
   const tabs = await tab.page.evaluate(() => (typeof perm !== 'undefined' && perm && perm.visibleTabs ? [...perm.visibleTabs] : []));
   const out = [];
@@ -399,12 +415,10 @@ async function levelBelow(build, who, page0, { asks }) {
     assert(`${label}: the console's errors no more than one a refused read`, m2.errs.length <= Math.max(1, crmAsked(m2.reqs).length), J(m2.errs));
   }
   assert(`${label}: no CRM or Lucius write`, crmWrites(tab.log).length === 0, J(crmWrites(tab.log)));
-  const b = await banner(tab.page);
-  assert(`${label}: no error banner`, !b.shown, J(b));
+  bannerAsExpected(label, build, who, await banner(tab.page), false);
   checkTabs(label, await eachTab(tab));
   assert(`${label}: no page error`, tab.errors.length === 0, J(tab.errors));
-  const b2 = await banner(tab.page);
-  assert(`${label}: still no error banner after each tab`, !b2.shown, J(b2));
+  bannerAsExpected(label, build, who, await banner(tab.page), true);
   await storedAsSeeded(label, { jobKeys: [page0.prefix + 'project_' + JOB] });
   await tab.ctx.close();
 }
@@ -432,8 +446,7 @@ async function salesTab(build, who, page0) {
     moved.length >= 1 && moved.every(r => !('employee' in r) && !('job_class' in r) && !('labor_hours' in r)), J(moved));
   await minute(tab);
   checkTabs(label, await eachTab(tab));
-  const b = await banner(tab.page);
-  assert(`${label}: no error banner`, !b.shown, J(b));
+  bannerAsExpected(label, build, who, await banner(tab.page), false);
   assert(`${label}: no page error`, tab.errors.length === 0, J(tab.errors));
   await storedAsSeeded(label, { jobKeys: [page0.prefix + 'project_' + JOB], embedded: true });
   await tab.ctx.close();

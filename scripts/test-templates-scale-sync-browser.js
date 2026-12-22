@@ -45,8 +45,13 @@
  *   - a template applied, or saved, on one job while another is opened
  *     before the templates are read: neither job's tasks change, the
  *     person is told, and the template saved holds the first job's tasks;
- *   - a build 7 tab (the page at c43df079) and a build 6 tab (b185ee4d) still
- *     save these keys whole, as before, with no out-of-date line;
+ *   - a build 7 tab (the page at c43df079) and a build 6 tab (b185ee4d):
+ *     from G5 their whole saves of the templates and the Scale of Economy
+ *     entries are refused "reload" and nothing is stored; their unit set,
+ *     one unit off the stored map, is taken, with the job's bid unit (owner
+ *     2026-12-20, (A'')); the job index names build 8 to their level 3, so
+ *     they show the out-of-date line (before G5 they saved all three whole
+ *     with no out-of-date line);
  *   - by level, through the endpoint.
  *
  * The old pages are read from git: a clone without them prints SKIP and
@@ -793,9 +798,15 @@ async function templateJobSwitch(X) {
 }
 
 // ── An old tab (build 7 or 6) ────────────────────────────────────────────
+// G5 changed these checks: such a tab saved the templates, the entries and
+// the units whole, and showed no out-of-date line. From G5 a list is saved
+// whole only by a page of build 8 (owner, 2026-12-19: "This page is out of
+// date, so the change was not saved"); a build 5 to 7 map of the units is
+// taken where it differs from the stored one in one unit at most (owner,
+// 2026-12-20, (A'')); and the job index tells a level 3 so.
 async function oldTab(X, build) {
   const P = PAGES[X];
-  console.log(`\n[${P.name}: a build ${build} tab (${OLD[build]}) still saves these whole, as before]`);
+  console.log(`\n[${P.name}: a build ${build} tab (${OLD[build]}): its whole saves refused but for one unit, and it is told to reload (G5)]`);
   await seed(X);
   const O = await openTab(X, 'l3', build);
   assert(`(control) the tab is build ${build}`, await O.page.evaluate(() => FCT_PAGE_REV) === String(build));
@@ -804,29 +815,31 @@ async function oldTab(X, build) {
     await saveAsTemplate(O, 'Old tab field');
     await sleep(1000); await quiet(O);
     const w = writesOf(O, KEY.tpl(X));
-    assert('a template saved: the whole list put, as before, and taken', w.length >= 1 && w.every(e => e.m === 'PUT' && e.status === 200)
-      && J(names(await getKey(KEY.tpl(X)))) === J(['Base field', 'Old tab field']), J([w.map(e => [e.m, e.status]), await getKey(KEY.tpl(X))]));
+    assert('a template saved: the whole list put and refused (409), nothing stored', w.length >= 1 && w.every(e => e.m === 'PUT' && e.status === 409)
+      && J(names(await getKey(KEY.tpl(X)))) === J(['Base field']), J([w.map(e => [e.m, e.status]), await getKey(KEY.tpl(X))]));
   }
   await openScale(O);
   await sendEntry(O, 'Old tab lot', '100', '01');
   await sleep(1000); await quiet(O);
   const ws = writesOf(O, KEY.scale(X));
-  assert('an entry sent: the whole list put, as before, and taken', ws.length >= 1 && ws.every(e => e.m === 'PUT' && e.status === 200)
-    && J(names(await getKey(KEY.scale(X)))) === J(['Elm lot', 'Oak lot', 'Old tab lot']), J([ws.map(e => [e.m, e.status]), names(await getKey(KEY.scale(X)))]));
+  assert('an entry sent: the whole list put and refused (409), nothing stored', ws.length >= 1 && ws.every(e => e.m === 'PUT' && e.status === 409)
+    && J(names(await getKey(KEY.scale(X)))) === J(['Elm lot', 'Oak lot']), J([ws.map(e => [e.m, e.status]), names(await getKey(KEY.scale(X)))]));
   await setUnit(O, '200', '02', 'FT');
   await sleep(1200); await quiet(O);
   const wu = writesOf(O, KEY.units(X));
-  assert('a unit set: the whole map put, as before, and taken; the job\'s bid unit follows', wu.length >= 1 && wu.every(e => e.m === 'PUT' && e.status === 200)
+  assert('a unit set: the whole map put, one unit off the stored map, so taken; the job\'s bid unit follows', wu.length >= 1 && wu.every(e => e.m === 'PUT' && e.status === 200)
     && J(await getKey(KEY.units(X))) === J({ '100||01': 'SF', '200||02': 'FT' }) && (await storedJobUnits(X))['200||02'] === 'FT',
     J([wu.map(e => [e.m, e.status, e.answer]), await getKey(KEY.units(X)), await storedJobUnits(X)]));
   const revs = O.log.filter(e => e.key === P.prefix + 'projects_index' && e.m === 'GET' && e.headers).map(e => e.headers['x-fct-min-page-rev']);
-  assert('(control) the job index still names build 5 as the oldest taken', revs.length >= 1 && revs.every(r => r === '5'), J(revs));
+  assert('the job index names build 8 to this level 3 (who may change these lists)', revs.length >= 1 && revs.every(r => r === '8'), J(revs));
   const said = await lines(O);
+  const banner = await saveError(O);
   // The old unit cell saved again on the blur of its own redraw, which threw
   // (fixed in build 8): that error alone is the old page's.
   const errs = O.errors.filter(m => !/Perhaps it was moved in a 'blur' event handler/.test(m));
-  assert('  no out-of-date line, no save banner, no page error (but the old unit cell\'s own)', !said.some(t => /out of date|Reload the page/i.test(t)) && (await saveError(O)) === ''
-    && errs.length === 0, J([said, await saveError(O), O.errors]));
+  assert('  the out-of-date line shows, the banner says reload and not kept, no page error (but the old unit cell\'s own)',
+    said.some(t => /This page is out of date\. Reload the page/.test(t)) && /out of date, so the change was not saved/.test(banner) && !/kept/i.test(banner)
+    && errs.length === 0, J([said, banner, O.errors]));
 
   // A build 8 tab beside it: its change of another key stands with the old tab's.
   const N = await openTab(X, 'admin');

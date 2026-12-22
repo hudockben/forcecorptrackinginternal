@@ -106,13 +106,13 @@ async function setUp() {
   TOKEN = jwt.sign({ userId: id, username: 'procpo_admin', name: 'Ada', companyCode: CO, role: 'admin', divisionRoles: roles }, process.env.JWT_SECRET);
 }
 
-async function callApi(method, url, body) {
+async function callApi(method, url, body, headers) {
   const u = new URL(url, 'http://x');
   const handler = HANDLERS[u.pathname];
   const res = { statusCode: 200, body: null, setHeader() {}, status(c) { this.statusCode = c; return this; },
     json(o) { this.body = o; return this; }, end() { return this; } };
   await handler({ method, query: Object.fromEntries(u.searchParams), body: body == null ? {} : body,
-    headers: { authorization: 'Bearer ' + TOKEN } }, res);
+    headers: Object.assign({ authorization: 'Bearer ' + TOKEN }, headers || {}) }, res);
   return res;
 }
 
@@ -236,7 +236,10 @@ async function openPage(browser, W) {
       const moved = ((r.body && r.body.results) || []).filter(x => x && Array.isArray(x.po_ids));
       for (let i = 0; i < renames.length && !(r.body && r.body.replayed); i++) {
         const rn = renames[i];
-        const got = await callApi('POST', '/api/supplier-contacts?division=turf&action=rename', { from: rn.from, to: rn.to });
+        // As from a page of build 8, whose rename this is: G5 changed it from
+        // no build, as from G5 the route refuses a page before build 8
+        // (page-rev.js MIN_LIST_REV), whose list half is refused too.
+        const got = await callApi('POST', '/api/supplier-contacts?division=turf&action=rename', { from: rn.from, to: rn.to }, { 'x-fct-page-rev': '8' });
         W.log.push({ api: 'supplier-contacts', method: 'POST', q: { division: 'turf', action: 'rename' }, body: { from: rn.from, to: rn.to },
           status: got.statusCode, resp: got.body, via: 'lists' });
         const b = got.body || {};

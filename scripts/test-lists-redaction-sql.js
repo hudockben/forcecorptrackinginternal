@@ -39,16 +39,20 @@
  *                                     stamp it read, the suppliers as a page
  *                                     fills them in (blank details): every
  *                                     rate and every supplier's details as
- *                                     stored, the change taken.
+ *                                     stored. Since G5 the save itself is
+ *                                     refused (from a page before build 8,
+ *                                     409 Reload; from build 8, 403): such a
+ *                                     page changes the lists one entry at a
+ *                                     time (test-g5-gate-sql.js).
  *   GET /api/po-catalog               each vendor as its name and the
  *                                     divisions that list it, at every level:
  *                                     no state, phone or address.
  *
  * Every check of a read fails on the code before (it sent the rates and the
  * details below level 3, and the catalogue sent the details to anyone); the
- * round trips' own checks of what they read do too. That their saves keep
- * the stored rates is api/lib/lists-keep.js's, already in the code before:
- * the round trips are kept as a guard.
+ * round trips' own checks of what they read do too. That their saves leave
+ * the stored rates was api/lib/lists-keep.js's (S7), and is G5's refusal
+ * since: the round trips are kept as a guard.
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/fct_test node scripts/test-lists-redaction-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -123,9 +127,9 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(handler, method, query, body, user) {
+async function call(handler, method, query, body, user, rev) {
   const res = fakeRes();
-  const headers = { 'x-fct-page-rev': PAGE_REV, authorization: 'Bearer ' + user.token };
+  const headers = { 'x-fct-page-rev': rev || PAGE_REV, authorization: 'Bearer ' + user.token };
   try {
     await quiet(() => handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
   } catch (err) {
@@ -135,7 +139,14 @@ async function call(handler, method, query, body, user) {
 }
 const getIt = (key, user) => call(H.data, 'GET', { key }, undefined, user);
 const batch = (keys, user) => call(H.data, 'GET', { key: '_batch', keys: keys.join(',') }, undefined, user);
-const put = (key, value, user, body) => call(H.data, 'PUT', { key }, Object.assign({ value }, body || {}), user);
+const put = (key, value, user, body, rev) => call(H.data, 'PUT', { key }, Object.assign({ value }, body || {}), user, rev);
+// The version a page of build 8 reads with the lists, to save them on.
+const onVersion = async key => {
+  const r = await q(`SELECT ${require(path.join(ROOT, 'api/lib/job-version.js')).VERSION_SQL} AS version FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return { baseVersion: r.length ? r[0].version : null };
+};
+const RELOAD_LINE = 'This page is out of date, so the change was not saved. Reload the page, then make the change again.';
+const isReload = r => r.statusCode === 409 && r.body && r.body.error === 'Reload' && r.body.detail === RELOAD_LINE;
 
 // ── People ───────────────────────────────────────────────────────────────
 // roles: a division_roles map, null for a platform admin, or { legacy: role }
@@ -315,6 +326,20 @@ async function testReads() {
 }
 
 async function testRoundTrips() {
+  // G5 changed these round trips. Each was "taken (200)" with every rate
+  // and supplier detail kept as stored (S7). From G5 a whole save of a list
+  // is taken only from a page of build 8 (MIN_LIST_REV), and below level 3
+  // not at all: an old page is refused with the reload line (409), a page of
+  // build 8 with a 403 (it changes the lists one entry at a time, through
+  // the endpoint, which keeps the same rules). Every read check stands, and
+  // every rate and detail is still as stored.
+  const asStored = (key, v) => same(v, STORED());
+  const refusedBoth = async (key, sent, user, body) => {
+    const old = await put(key, sent, user, body);
+    const oldKept = asStored(key, (await stored(key)).value);
+    const cur = await put(key, sent, user, Object.assign({}, body || {}, await onVersion(key)), '8');
+    return { ok: isReload(old) && oldKept && cur.statusCode === 403 && asStored(key, (await stored(key)).value), detail: show(old) + ' ' + show(cur) };
+  };
   console.log('\n[what level 2 and sales read, saved back whole: a CRM value added]');
   for (const who of ['T_L2', 'T_SALES']) {
     await seedKey('fct_lists', STORED());
@@ -322,13 +347,8 @@ async function testRoundTrips() {
     const read = got.body.value;
     assert(`${who}: (the read) no rate or detail in what it holds`, leaks(read).length === 0, leaks(read).join(', '));
     const sent = Object.assign({}, read, { crm_sources: read.crm_sources.concat(['Walk-in']) });
-    const w = await put('fct_lists', sent, U[who]);
-    const v = (await stored('fct_lists')).value;
-    assert(`${who}: taken (200)`, w.statusCode === 200 && w.body && w.body.ok === true, show(w));
-    assert(`${who}: the CRM value stored`, same(v.crm_sources, ['Referral', 'Website', 'Trade Show', 'Walk-in']), J(v.crm_sources));
-    assert(`${who}: every man's rates, every machine's, Turf's oldest list, every supplier's details as stored`,
-      same(v.employees, STORED().employees) && same(v.equipment, STORED().equipment) && same(v.equipmentList, STORED().equipmentList)
-      && same(v.suppliers, STORED().suppliers), J(v));
+    const w = await refusedBoth('fct_lists', sent, U[who]);
+    assert(`${who}: refused (G5: from build 5, 409 Reload; from build 8, 403); every rate and detail as stored`, w.ok, w.detail);
   }
 
   console.log('\n[a page below level 3 fills each supplier in with blank details, then saves (the CRM\'s seed, the lists poll)]');
@@ -342,11 +362,8 @@ async function testRoundTrips() {
       employees: read.employees.map(e => (typeof e === 'string' ? { name: e, non_prevailing_rate: 0, prevailing_rate: 0, job_class: '' } : e)),
       crm_org_types: ['School'],
     });
-    const w = await put('fct_lists', page, U.T_L1);
-    const v = (await stored('fct_lists')).value;
-    assert('taken (200), the new CRM list stored', w.statusCode === 200 && same(v.crm_org_types, ['School']), show(w));
-    assert('every rate and every supplier\'s details as stored', same(v.employees, STORED().employees) && same(v.equipment, STORED().equipment)
-      && same(v.suppliers, STORED().suppliers), J(v));
+    const w = await refusedBoth('fct_lists', page, U.T_L1);
+    assert('refused (G5), every rate and every supplier\'s details as stored', w.ok, w.detail);
   }
 
   console.log('\n[Paving level 2: a field type added to what it read]');
@@ -354,10 +371,8 @@ async function testRoundTrips() {
   {
     const got = await getIt('fct_paving_lists', U.P_L2);
     assert('(the read) without rates or details', same(got.body.value, SHOWN()), J(got.body.value));
-    const w = await put('fct_paving_lists', Object.assign({}, got.body.value, { field_types: ['Turf', 'Track', 'Mill'] }), U.P_L2);
-    const v = (await stored('fct_paving_lists')).value;
-    assert('taken (200): the field type stored, every rate and detail as stored', w.statusCode === 200 && same(v.field_types, ['Turf', 'Track', 'Mill'])
-      && same(v.employees, STORED().employees) && same(v.equipment, STORED().equipment) && same(v.suppliers, STORED().suppliers), show(w) + ' ' + J(v));
+    const w = await refusedBoth('fct_paving_lists', Object.assign({}, got.body.value, { field_types: ['Turf', 'Track', 'Mill'] }), U.P_L2);
+    assert('refused (G5), every rate and detail as stored', w.ok, w.detail);
   }
 
   console.log('\n[Turf level 2: Procurement adds a supplier to what it read, with the stamp it read]');
@@ -368,18 +383,15 @@ async function testRoundTrips() {
     assert('(the read) each supplier its name alone', same(read.suppliers, SHOWN().suppliers), J(read.suppliers));
     const entry = { name: 'Mulch Mart', state: '', address: '', phone: '', website: '' };
     const w = await put('fct_lists', Object.assign({}, read, { suppliers: read.suppliers.concat([entry]) }), U.T_L2, { baseUpdatedAt: got.body.updated_at });
-    const v = (await stored('fct_lists')).value;
-    assert('written (200): the supplier added, every stored one whole beside it, every rate as stored', w.statusCode === 200
-      && same(v.suppliers, STORED().suppliers.concat([entry])) && same(v.employees, STORED().employees) && same(v.equipment, STORED().equipment),
-      show(w) + ' ' + J(v.suppliers));
+    assert('from a page of build 5: refused 409 Reload (G5), every supplier and rate as stored', isReload(w) && asStored('fct_lists', (await stored('fct_lists')).value), show(w));
   }
 
-  console.log('\n[level 3 saves what it read: as sent, as before]');
+  console.log('\n[level 3 saves what it read: as sent, on the version read (G5: from build 8)]');
   await seedKey('fct_lists', STORED());
   {
     const got = await getIt('fct_lists', U.T_L3);
     const sent = Object.assign({}, got.body.value, { employees: got.body.value.employees.map(e => (isObj(e) && e.name === 'Ann' ? Object.assign({}, e, { non_prevailing_rate: 33 }) : e)) });
-    const w = await put('fct_lists', sent, U.T_L3);
+    const w = await put('fct_lists', sent, U.T_L3, await onVersion('fct_lists'), '8');
     const v = (await stored('fct_lists')).value;
     assert('taken (200): Ann at 33, the rest as stored', w.statusCode === 200 && v.employees[0].non_prevailing_rate === 33
       && same(v.employees.slice(1), STORED().employees.slice(1)) && same(v.suppliers, STORED().suppliers), show(w));
