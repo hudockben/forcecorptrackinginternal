@@ -1,0 +1,817 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * A picture dropped or picked into the Mathis chat box that is wider or
+ * taller than 8,000 pixels (and under 3.75 MB, so it would go to the model as
+ * itself) made the whole question fail: the model refuses any image past
+ * 8,000 px a side. The owner, 2026-12-22: send such a picture as its read
+ * text instead, with a plain line saying why; enforce it on the server so
+ * pages opened before the change are covered too; show the line in the chat
+ * box on the Mathis page and on the floating panel of the job pages.
+ *
+ * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/<db with test in its name> \
+ *      PW_CHROMIUM=/opt/pw-browsers/chromium node scripts/test-mathis-big-picture-browser.js
+ *      (schema applied: auth-schema.sql then neon-schema.sql; skips when
+ *       playwright or Chromium is missing). ONLY=<words> runs the sections
+ *      whose names hold them. The widget as it was before this change is
+ *      read with git (see BEFORE): not found is a FAILED check, unless
+ *      ALLOW_NO_OLD_WIDGET=1 (a checkout without that history);
+ *      OLD_WIDGET_REVS=<rev,...> takes it from those commits only.
+ *
+ * What it holds the widget (mathis.js) and the server to, in Chromium,
+ * against the real library, chat and module handlers on a real Postgres,
+ * with the library's REAL scan reader (api/lib/doc-ocr.js, whose own
+ * 8,000 px refusal marks such a picture 'too_big_to_read'):
+ *   - the Mathis page: a 9,000 x 40 PNG DROPPED and a 600 x 9,000
+ *     progressive JPEG PICKED are stored byte for byte under their names,
+ *     never drawn or decoded on the page; each goes on as a "file only" chip
+ *     with the line saying why, in plain words with its size; the question
+ *     is answered (not "could not answer"), the model is handed no picture,
+ *     only the note of its size; under the question "Attached: … (file
+ *     only)"; several dropped together say it on that file's own line;
+ *   - one exactly 8,000 px wide goes as before: a plain chip, no line, the
+ *     model handed it byte for byte;
+ *   - the Mathis page's Library drawer: such a picture attached from the
+ *     library (Mathis.library.attach) is a "file only" chip; one the reader
+ *     refused for its BYTES (3.85 MB, past the reader's 3,750,000 but under
+ *     3,932,160, and 64 x 64) is a plain chip and goes to the model as a
+ *     picture, byte for byte;
+ *   - one that arrives damaged (a part changed on its way): no chip, and
+ *     the line is the library's own words, never that it is too big;
+ *   - a job page's floating panel (tracker.html), which files nothing: the
+ *     same drop and pick are stored byte for byte, put no chip on, and the
+ *     line says why as a refusal; a question after carries nothing;
+ *   - one the library could read text from (a reader that returns text):
+ *     a plain chip, the line says Mathis reads its text instead, and the
+ *     model is handed that text, not the picture; on the panel, and on the
+ *     Mathis page with the Library drawer open (read again after the
+ *     upload, which must not take that line away);
+ *   - pages opened before the change (the widget as it was, served for one
+ *     load): on the Mathis page the question is answered and the model gets
+ *     the note, not the picture; on the panel the question is refused with
+ *     the server's sentence, before the model is asked.
+ *
+ * The stand-in model answers 400, as the API does, for any picture past
+ * 8,000 px a side that it is handed; it knows the pictures by fingerprint
+ * from the list made here, never from the code under test.
+ *
+ * Harness: as scripts/test-mathis-paste-shrink-browser.js. Company BIGPIC;
+ * an invented job, files and people. Every row it stores is deleted at the
+ * end.
+ */
+
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
+const fs     = require('fs');
+const path   = require('path');
+const http   = require('http');
+const zlib   = require('zlib');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const CHROME = [process.env.PW_CHROMIUM, process.env.CHROME_EXECUTABLE_PATH, '/opt/pw-browsers/chromium', '/opt/pw-browsers/chromium-1194/chrome-linux/chrome']
+  .find(p => p && fs.existsSync(p));
+if (!CHROME) { console.log('no Chrome/Chromium on this box — skipping'); process.exit(0); }
+
+const { Pool } = require('pg');
+const URL_ = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+const dbName = (URL_.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) { console.error(`Refusing to run: "${dbName}" does not look like a test database.`); process.exit(1); }
+
+process.env.JWT_SECRET = 'mathis-big-picture-browser-secret';
+process.env.DATABASE_URL = 'postgres://bigpic:test@ep-bigpic-test.us-east-2.aws.neon.tech/neondb';
+// The model is stubbed below; this placeholder only gets the handlers past
+// their "configured?" checks. Nothing here reaches the network.
+process.env.ANTHROPIC_API_KEY = 'sk-ant-test-stub';
+process.env.S3_ENDPOINT = 'https://acct.r2.cloudflarestorage.com';
+process.env.S3_BUCKET = 'fct-test';
+process.env.S3_ACCESS_KEY_ID = 'test';
+process.env.S3_SECRET_ACCESS_KEY = 'test';
+
+const OFF_BOX = [];
+global.fetch = async url => { OFF_BOX.push(String(url)); throw new Error('no network in this test: ' + url); };
+
+let passed = 0, failed = 0;
+const ok = (l, c, d) => {
+  if (c) { passed++; console.log('  ✓ ' + l); }
+  else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + String(typeof d === 'string' ? d : JSON.stringify(d)).slice(0, 1200) : '')); }
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, timeout = 6000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    let v;
+    try { v = await fn(); } catch { v = false; }
+    if (v || Date.now() > end) return v;
+    await sleep(80);
+  }
+}
+
+// What the person is told (the owner's call: a plain line saying why).
+const LIMIT_WORDS = '8,000 pixels wide or tall at most';
+const head = sides => `This picture is ${sides} pixels: too big for Mathis to look at (${LIMIT_WORDS})`;
+const FILE_LINE = sides => `${head(sides)}, and no text could be read from it. Mathis can file it onto an order or into Documents, but cannot read it.`;
+const PANEL_LINE = sides => `${head(sides)}, and no text could be read from it. It is kept in your library, but it cannot go with a question. Attach a smaller copy instead.`;
+const TEXT_LINE = sides => `${head(sides)}, so Mathis reads the text in it instead.`;
+const SERVER_409 = (title, sides) => `"${title}" is ${sides} pixels: too big for Mathis to look at (${LIMIT_WORDS}), and no text could be read from it, so the question was not sent. It is still in your library. Attach a smaller copy instead.`;
+const MODEL_NOTE = sides => `This picture is ${sides} pixels: too big to be shown to you (${LIMIT_WORDS})`;
+const NO_ANSWER = 'Mathis could not answer that just now.';
+// The widget as it was before this change, for "a page opened before it":
+// mathis.js as pushed at 0bdaf401 (the very file this change started from),
+// else, in this checkout's own history, mathis.js just before the commit
+// that brought in its pictureSize, so an amend or a rebase of this change
+// never loses it. OLD_WIDGET_REVS=<rev,...> names the only commits to take
+// it from. Not found: a failed check, unless ALLOW_NO_OLD_WIDGET=1.
+const BEFORE = String(process.env.OLD_WIDGET_REVS || '0bdaf4015b72de894e40e561f7577bf76d1e1e67').split(',').map(x => x.trim()).filter(Boolean);
+function gitOut(args) {
+  try { return execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1048576 }); }
+  catch (e) { return null; }
+}
+function widgetBefore() {
+  const revs = BEFORE.slice();
+  if (!process.env.OLD_WIDGET_REVS) {
+    const brought = String(gitOut(['log', '--format=%H', '-S', 'function pictureSize(', '--', 'mathis.js']) || '').trim().split('\n').filter(Boolean).pop();
+    if (brought) revs.push(brought + '^');
+  }
+  for (const rev of revs) {
+    const src = gitOut(['show', rev + ':mathis.js']);
+    if (src && /Mathis/.test(src) && !/function pictureSize\(/.test(src)) return { rev, src };
+  }
+  return { rev: null, src: null, tried: revs };
+}
+
+// ── Postgres, through the real Neon driver ─────────────────────────────────
+const pool = new Pool({ connectionString: URL_, max: 8 });
+const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
+const realNeon = require('@neondatabase/serverless');
+const RAW = { rowMode: 'array', types: { getTypeParser: () => v => v } };
+realNeon.neonConfig.fetchFunction = async (url, init) => {
+  const batch = JSON.parse(init.body);
+  const shape = r => ({ command: r.command, rowCount: r.rowCount, rowAsArray: true, fields: (r.fields || []).map(f => ({ name: f.name, dataTypeID: f.dataTypeID })), rows: r.rows || [] });
+  if (Array.isArray(batch.queries)) {
+    const tx = await pool.connect();
+    let out, st = 200;
+    try {
+      await tx.query('BEGIN');
+      const results = [];
+      for (const x of batch.queries) results.push(shape(await tx.query({ text: x.query, values: x.params, ...RAW })));
+      await tx.query('COMMIT');
+      out = JSON.stringify({ results });
+    } catch (e) { await tx.query('ROLLBACK').catch(() => {}); st = 400; out = JSON.stringify({ message: e.message, code: e.code }); }
+    finally { tx.release(); }
+    return new Response(out, { status: st, headers: { 'Content-Type': 'application/json' } });
+  }
+  let body, status = 200;
+  try { body = JSON.stringify(shape(await pool.query({ text: batch.query, values: batch.params, ...RAW }))); }
+  catch (e) { status = 400; body = JSON.stringify({ message: e.message, code: e.code }); }
+  return new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
+};
+
+// ── The pictures (invented), and the stand-in model's list of their sizes ──
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+const SIDES = new Map();             // fingerprint -> [width, height], of every picture made here
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    let c = (crc ^ buf[n]) & 0xff;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+// A whole PNG, w x h of one grey (a valid picture, tiny as a file), and a
+// comment that makes each one's bytes its own.
+function png(w, h, salt) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 0;
+  const raw = Buffer.alloc((w + 1) * h, 0xc8);
+  for (let y = 0; y < h; y++) raw[y * (w + 1)] = 0;
+  const b = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr),
+    pngChunk('tEXt', Buffer.from('Comment\0' + salt, 'latin1')), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+  SIDES.set(sha(b), [w, h]);
+  return b;
+}
+// A progressive JPEG's header (SOF2), w x h, and a little scan.
+function jpeg(w, h, salt) {
+  const seg = (m, p) => Buffer.concat([Buffer.from([0xff, m, (p.length + 2) >> 8, (p.length + 2) & 255]), Buffer.from(p)]);
+  const b = Buffer.concat([Buffer.from([0xff, 0xd8]), seg(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]),
+    seg(0xfe, [...Buffer.from(salt, 'latin1')]), seg(0xdb, [0].concat(Array(64).fill(4))),
+    seg(0xc2, [8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0]),
+    seg(0xc4, [0, 0, 1].concat(Array(14).fill(0), [0])), seg(0xda, [1, 1, 0, 0, 0, 0]), Buffer.from([0x2a, 0x55, 0xff, 0x00, 0x12, 0xff, 0xd9])]);
+  SIDES.set(sha(b), [w, h]);
+  return b;
+}
+// A 64 x 64 PNG of `bytes` bytes in all (its comment made long).
+function heavyPng(bytes, salt) {
+  const base = png(64, 64, salt).length;
+  const b = png(64, 64, salt + ' '.repeat(bytes - base));
+  if (b.length !== bytes) throw new Error('heavyPng: ' + b.length);
+  return b;
+}
+const tooBigForModel = b64 => { const s = SIDES.get(sha(Buffer.from(String(b64 || ''), 'base64'))); return Boolean(s) && (s[0] > 8000 || s[1] > 8000); };
+const imagesIn = body => (body.messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(x => x && x.type === 'image');
+
+// ── The stand-in model: Mathis's chat (create) and the library's reader (stream)
+const sdkPath = require.resolve('@anthropic-ai/sdk');
+const sent = [];                     // every chat request
+const read = [];                     // every request of the scan reader
+function* eventsFor(text) {
+  yield { type: 'message_start', message: {} };
+  yield { type: 'content_block_start', index: 0, content_block: { type: 'text' } };
+  yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } };
+  yield { type: 'content_block_stop', index: 0 };
+  yield { type: 'message_delta', delta: { stop_reason: 'end_turn' } };
+  yield { type: 'message_stop' };
+}
+const refused = () => { const e = new Error('400 invalid_request_error: image dimensions exceed max allowed size: 8000 pixels'); e.status = 400; return e; };
+function FakeAnthropic() {
+  this.messages = {
+    create: (body) => {
+      sent.push(body);
+      if (imagesIn(body).some(i => tooBigForModel(i.source && i.source.data))) return Promise.reject(refused());
+      const gen = eventsFor('That is a sample picture.');
+      return Promise.resolve({ [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve(gen.next()) }) });
+    },
+    stream: (body) => {
+      read.push(body);
+      if (imagesIn(body).some(i => tooBigForModel(i.source && i.source.data))) throw refused();
+      return { abort() {}, finalMessage: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Sample picture words zqlpictok.' }] }) };
+    },
+  };
+}
+require.cache[sdkPath] = { id: sdkPath, filename: sdkPath, loaded: true, exports: FakeAnthropic };
+
+const jwt = require('jsonwebtoken');
+const handler = rel => { try { return require(path.join(ROOT, rel)); } catch (e) { console.log('    (no ' + rel + ': ' + e.message + ')'); return null; } };
+const HANDLERS = {
+  '/api/ai/mathis':         handler('api/ai/mathis.js'),
+  '/api/ai/mathis-library': handler('api/ai/mathis-library.js'),
+  '/api/ai/mathis-module':  handler('api/ai/mathis-module.js'),
+};
+// The library reads a picture with its REAL scan reader (the stand-in model
+// above behind it), whose own limits refuse one past 8,000 px a side. With
+// READER.text on, a reader that returns text for any picture: a picture
+// whose text could be read.
+const LIB = require(path.join(ROOT, 'api/lib/mathis-library.js'));
+const OCR = require(path.join(ROOT, 'api/lib/doc-ocr.js'));
+OCR._deps.Anthropic = FakeAnthropic;
+OCR._deps.env = { ANTHROPIC_API_KEY: 'sk-ant-test-stub' };
+const READER = { text: false };
+const TEXT_READER = { ocrDocument: async () => ({ pages: [{ page: 1, text: 'Sample gate ticket zqlbigtok, 18 tons.' }] }) };
+LIB._deps.docOcr = () => (READER.text ? TEXT_READER : OCR);
+
+// ── The company ─────────────────────────────────────────────────────────────
+const CO = 'BIGPIC';
+const PEOPLE = { 'pat.s': { name: 'Pat S.', role: 'admin', roles: { turf: 'admin', paving: 'admin' } } };
+const IDS = {}, TOKENS = {};
+const JOB = { id: 'bp1', 'project-name': 'Sample Field 3', 'job-number': '99-003', status: 'In Progress',
+  bidItems: [{ id: 'b1', cost_code: '02-200', sub_code: '10', description: 'Sample Base', unit: 'TON', quantity: '100' }] };
+
+async function cleanUp() {
+  await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
+  await q('DELETE FROM mathis_messages WHERE thread_id IN (SELECT id FROM mathis_threads WHERE company_code = $1)', [CO]);
+  await q('DELETE FROM mathis_threads WHERE company_code = $1', [CO]);
+  await q('DELETE FROM mathis_usage WHERE company_code = $1', [CO]).catch(() => {});
+  await q('DELETE FROM mathis_gaps WHERE company_code = $1', [CO]).catch(() => {});
+  await q('DELETE FROM mathis_library_docs WHERE company_code = $1', [CO]);
+  await q('DELETE FROM mathis_library_folders WHERE company_code = $1', [CO]).catch(() => {});
+  await q('DELETE FROM users WHERE company_code = $1', [CO]);
+  await q('DELETE FROM companies WHERE code = $1', [CO]);
+}
+async function setUp() {
+  await cleanUp();
+  await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Sample Fields Co', '{turf,paving}')", [CO]);
+  for (const [username, p] of Object.entries(PEOPLE)) {
+    const id = (await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles, is_platform_admin)
+                         VALUES ($1, $2, 'x', $3, $4, false) RETURNING id`, [username, CO, p.role, JSON.stringify(p.roles)]))[0].id;
+    IDS[username] = Number(id);
+    TOKENS[username] = jwt.sign({ userId: Number(id), username, name: p.name, companyCode: CO, role: p.role, divisionRoles: p.roles }, process.env.JWT_SECRET);
+  }
+  const blob = (k, v) => q('INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)', [`${CO}:${k}`, JSON.stringify(v)]);
+  await blob('fct_projects_index', ['bp1']);
+  await blob('fct_project_bp1', JOB);
+  await blob('fct_lists', { suppliers: [{ name: 'Sample Supply', state: '', address: '', phone: '', website: '' }], employees: [{ name: 'Pat S.' }],
+    equipment: [], _crm_lists_seeded: true });
+}
+const docByName = async filename => (await q(`SELECT id, filename, title, status, error, error_code, content_type, size_bytes, sha256
+  FROM mathis_library_docs WHERE company_code = $1 AND filename = $2 ORDER BY id DESC`, [CO, filename]))[0] || null;
+async function storedBytes(id) {
+  const parts = await q('SELECT part_no, bytes FROM mathis_library_parts WHERE doc_id = $1 ORDER BY part_no', [id]);
+  return Buffer.concat(parts.map(p => p.bytes));
+}
+async function stored(filename) {
+  const doc = await docByName(filename);
+  if (!doc) return null;
+  const bytes = await storedBytes(doc.id);
+  return { doc, bytes, sha: sha(bytes) };
+}
+
+// ── The server ──────────────────────────────────────────────────────────────
+const st = { calls: [], oldWidget: null, damage: false };
+const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.mjs': 'text/javascript' };
+function readBody(req) {
+  return new Promise(resolve => {
+    const ch = [];
+    req.on('data', d => ch.push(d));
+    req.on('end', () => resolve(Buffer.concat(ch).toString('utf8')));
+    req.on('error', () => resolve(''));
+  });
+}
+const userOf = req => { try { return jwt.verify(String(req.headers.authorization || '').replace(/^Bearer /, ''), process.env.JWT_SECRET).username; } catch { return null; } };
+async function dataApi(req, u, p, send) {
+  const key = decodeURIComponent(p.slice('/api/data/'.length));
+  const readKey = async k => { const r = await q('SELECT value, updated_at FROM app_data WHERE key = $1', [CO + ':' + k]); return r[0] || null; };
+  if (key === '_batch') {
+    const values = {};
+    for (const k of String(u.searchParams.get('keys') || '').split(',').filter(Boolean)) { const r = await readKey(k); if (r) values[k] = r.value; }
+    return send(200, { values });
+  }
+  if (key === '_keys') { const idx = await readKey('fct_projects_index'); return send(200, { ids: idx && Array.isArray(idx.value) ? idx.value : [] }); }
+  if (req.method === 'GET') { const r = await readKey(key); return send(200, { value: r ? r.value : null, updatedAt: r ? r.updated_at : null }); }
+  return send(200, { ok: true, updatedAt: new Date().toISOString() });
+}
+function stub(p) {
+  if (p === '/api/purchase-orders') return { purchaseOrders: [], updatedAt: '2026-12-01T00:00:00.000Z', retiredNumbers: [] };
+  if (p === '/api/daily-rows') return { rows: [], hasMore: false };
+  if (p === '/api/deadlines') return { deadlines: [] };
+  return {};
+}
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname;
+  if (p.startsWith('/_vercel/')) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end(''); }
+  if (p.startsWith('/api/')) {
+    const raw = req.method !== 'GET' && req.method !== 'HEAD' ? await readBody(req) : '';
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
+    const kept = body && typeof body.data === 'string' ? Object.assign({}, body, { data: '(' + body.data.length + ')' }) : body;
+    const call = { method: req.method, path: p, query: Object.fromEntries(u.searchParams), body: kept, user: userOf(req), at: Date.now(), status: null };
+    st.calls.push(call);
+    const send = (code, o) => { call.status = code; res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    // A part damaged on its way (st.damage, once): one character of it
+    // changed, the same length, so the library finds the fingerprint wrong.
+    if (st.damage && p === '/api/ai/mathis-library' && req.method === 'PUT' && typeof body.data === 'string' && body.data.length > 8) {
+      st.damage = false;
+      body = Object.assign({}, body, { data: (body.data[0] === 'A' ? 'B' : 'A') + body.data.slice(1) });
+    }
+    const h = HANDLERS[p];
+    if (!h && p.startsWith('/api/data/')) return dataApi(req, u, p, send);
+    if (!h) return send(200, stub(p));
+    res.status = c => { res.statusCode = c; return res; };
+    res.json = o => {
+      call.status = res.statusCode;
+      if (!res.headersSent) res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(o));
+      return res;
+    };
+    try { await h({ method: req.method, url: req.url, query: call.query, body, headers: req.headers }, res); }
+    catch (e) {
+      console.log('    (handler threw)', p, e.message);
+      if (!res.headersSent) { res.statusCode = 500; res.end('{"error":"threw"}'); }
+    }
+    if (call.status == null) call.status = res.statusCode;
+    if (!res.writableEnded) res.end();
+    return;
+  }
+  // A page opened before the change: the widget as it was, for this load.
+  if (p === '/mathis.js' && st.oldWidget) {
+    res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' });
+    return res.end(st.oldWidget);
+  }
+  const f = path.join(ROOT, decodeURIComponent(p === '/' ? '/index.html' : p));
+  if (!f.startsWith(ROOT + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('no'); }
+  res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+  res.end(fs.readFileSync(f));
+});
+const BASE = new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
+
+const starts = () => st.calls.filter(c => c.path === '/api/ai/mathis-library' && c.method === 'POST' && c.body && c.body.action === 'start');
+const asks = () => st.calls.filter(c => c.path === '/api/ai/mathis' && c.method === 'POST');
+// Every read of the library's list (the Library drawer's, among them).
+const libLists = () => st.calls.filter(c => c.path === '/api/ai/mathis-library' && c.method === 'GET' && !c.query.id && !c.query.probe);
+
+// ── Browser helpers ─────────────────────────────────────────────────────────
+const ONLY = process.env.ONLY ? String(process.env.ONLY).toLowerCase() : '';
+let browser;
+async function newContext() {
+  return browser.newContext({ viewport: { width: 1440, height: 900 }, timezoneId: 'America/Chicago', locale: 'en-US' });
+}
+function userFor(name) {
+  const p = PEOPLE[name];
+  return { id: IDS[name], username: name, name: p.name, role: p.role, companyCode: CO, divisionRoles: p.roles, allowedDivisions: Object.keys(p.roles) };
+}
+// In every page: files made from bytes handed in, dropped or picked as the
+// browser hands them over, and a count of every attempt to draw or decode a
+// picture (an Image loading a blob, createImageBitmap, a picture drawn on a
+// canvas, a JPEG made of one) while kit.watch is on.
+const PAGE_KIT = () => {
+  const kit = window.__bp = { files: {}, watch: false, decodes: [] };
+  // (The Mathis page's background draws canvases onto canvases all the
+  // while: only a picture drawn, or a JPEG made, counts.)
+  const di = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (img) {
+    if (kit.watch && (img instanceof HTMLImageElement || (typeof ImageBitmap === 'function' && img instanceof ImageBitmap))) kit.decodes.push('drawImage');
+    return di.apply(this, arguments);
+  };
+  const tb = HTMLCanvasElement.prototype.toBlob;
+  HTMLCanvasElement.prototype.toBlob = function (cb, type, qq) {
+    if (kit.watch && /jpeg/.test(String(type))) kit.decodes.push('toBlob ' + type);
+    return tb.call(this, cb, type, qq);
+  };
+  const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+  Object.defineProperty(HTMLImageElement.prototype, 'src', {
+    configurable: true, enumerable: src.enumerable,
+    get() { return src.get.call(this); },
+    set(v) { if (kit.watch && /^blob:/.test(String(v))) kit.decodes.push('image ' + String(v).slice(0, 40)); src.set.call(this, v); },
+  });
+  if (typeof window.createImageBitmap === 'function') {
+    const cib = window.createImageBitmap;
+    window.createImageBitmap = function () { if (kit.watch) kit.decodes.push('createImageBitmap'); return cib.apply(this, arguments); };
+  }
+  kit.make = (key, b64, name, type) => {
+    const b = atob(b64); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    kit.files[key] = new File([u], name, { type });
+    return u.length;
+  };
+  kit.drop = (sel, keys) => {
+    const el = document.querySelector(sel);
+    const dt = new DataTransfer();
+    keys.forEach(k => dt.items.add(kit.files[k]));
+    Object.defineProperty(dt, 'effectAllowed', { configurable: true, get: () => 'all', set() {} });
+    const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, composed: true });
+    el.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented };
+  };
+  // As a browser hands over a picture off the clipboard (made as the paste is read).
+  kit.paste = (sel, keys) => {
+    const el = document.querySelector(sel);
+    const dt = new DataTransfer();
+    keys.forEach(k => { const f = kit.files[k]; dt.items.add(new File([f], f.name, { type: f.type })); });
+    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true, composed: true });
+    el.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented };
+  };
+  kit.pick = key => {
+    const input = document.getElementById('mathis-file');
+    const dt = new DataTransfer();
+    dt.items.add(kit.files[key]);
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+};
+async function newPage(ctx, user, o = {}) {
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(20000);
+  page.errors = [];
+  page.on('pageerror', e => page.errors.push('pageerror: ' + e.message + ' @ ' + String(e.stack || '').split('\n').slice(1, 3).join(' ')));
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.addInitScript(({ token, u, division }) => {
+    localStorage.setItem('fct_token', token);
+    localStorage.setItem('fct_user', JSON.stringify(u));
+    localStorage.setItem('fct_mathis_scope_hint', 'done');
+    ['turf', 'paving'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
+    if (division) localStorage.setItem('fct_division', division);
+  }, { token: TOKENS[user], u: userFor(user), division: o.division || null });
+  await page.addInitScript(PAGE_KIT);
+  return page;
+}
+const widgetErrors = page => page.errors.filter(e => /mathis\.js/.test(e));
+async function openTracker(ctx, user) {
+  const page = await newPage(ctx, user, { division: 'turf' });
+  await page.goto((await BASE) + '/tracker.html');
+  await page.waitForFunction(() => window.Mathis && typeof window.Mathis.ask === 'function' && typeof projectsList !== 'undefined'
+    && projectsList.some(p => p.id === 'bp1'), null, { timeout: 45000 });
+  await sleep(500);
+  await page.evaluate(() => document.getElementById('mathis-launch').click());
+  await page.waitForSelector('#mathis-clip:not([hidden])', { timeout: 10000 });
+  return page;
+}
+async function openConsole(ctx, user) {
+  const page = await newPage(ctx, user);
+  await page.goto((await BASE) + '/mathis.html');
+  await page.waitForFunction(() => window.Mathis && typeof window.Mathis.ask === 'function', null, { timeout: 20000 });
+  await sleep(400);
+  await page.waitForSelector('#mathis-clip:not([hidden])', { timeout: 10000 });
+  return page;
+}
+const chipInfo = page => page.evaluate(() => [...document.querySelectorAll('#mathis-attach .mathis-chip')].map(c => ({
+  title: c.querySelector('span') ? c.querySelector('span').textContent : '',
+  tags: [...c.querySelectorAll('em')].map(e => e.textContent),
+})));
+const line = page => page.evaluate(() => { const l = document.querySelector('#mathis-attach .mathis-up'); return l ? { text: l.textContent, err: l.classList.contains('err') } : null; });
+const settled = page => page.waitForFunction(() => !(window.Mathis && window.Mathis.library && window.Mathis.library.uploading()), null, { timeout: 90000 });
+const clearChips = page => page.evaluate(() => { document.querySelectorAll('#mathis-attach .mathis-chip button').forEach(b => b.click()); });
+async function make(page, key, bytes, name, type) {
+  return page.evaluate(([k, b, n, t]) => window.__bp.make(k, b, n, t), [key, bytes.toString('base64'), name, type]);
+}
+// Drop or pick one file made here; resolves once its upload is over, with
+// what was uploaded, the chips, the line, and every draw or decode meanwhile.
+async function put(page, how, key) {
+  const s = starts().length;
+  await page.evaluate(() => { window.__bp.decodes = []; window.__bp.watch = true; });
+  const r = how === 'drop' ? await page.evaluate(k => window.__bp.drop('#mathis-input', [k]), key)
+    : how === 'paste' ? await page.evaluate(k => window.__bp.paste('#mathis-input', [k]), key)
+      : await page.evaluate(k => { window.__bp.pick(k); return { prevented: true }; }, key);
+  await sleep(150);
+  await until(async () => starts().length > s, 15000);
+  await settled(page);
+  await sleep(200);
+  const decodes = await page.evaluate(() => { window.__bp.watch = false; return window.__bp.decodes.slice(); });
+  return { r, up: starts().slice(s).map(c => c.body), chips: await chipInfo(page), line: await line(page), decodes };
+}
+async function ask(page, text) {
+  const a0 = asks().length, m0 = sent.length;
+  const errs0 = await page.evaluate(() => document.querySelectorAll('#mathis-log .mathis-msg.err').length);
+  const took = await page.evaluate(t => window.Mathis.ask(t), text);
+  if (!took) throw new Error('the widget did not take the question: ' + text);
+  await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 30000 });
+  await sleep(250);
+  const call = asks().slice(a0)[0] || null;
+  const errs = await page.evaluate(n => [...document.querySelectorAll('#mathis-log .mathis-msg.err')].slice(n).map(e => e.textContent), errs0);
+  const note = await page.evaluate(() => { const n = [...document.querySelectorAll('#mathis-log .mathis-attached')].pop(); return n ? n.textContent : null; });
+  const bodies = sent.slice(m0);
+  return { call, status: call && call.status, attachments: call && call.body && call.body.attachments, errs, note, bodies,
+    images: bodies.flatMap(imagesIn), words: JSON.stringify(bodies.map(b => b.messages)) };
+}
+
+// ── Sections ────────────────────────────────────────────────────────────────
+async function sectionConsole() {
+  const ctx = await newContext();
+  const page = await openConsole(ctx, 'pat.s');
+
+  // (control) A screenshot pasted off the clipboard is looked at by the
+  // browser (fitPicture loads it to read its size): the count sees that.
+  await make(page, 'shot', png(120, 80, 'console shot'), 'image.png', 'image/png');
+  const c = await put(page, 'paste', 'shot');
+  ok('(control) a small screenshot pasted is loaded by the browser to be measured, and the count sees it; it goes on with no line',
+    c.r.prevented && c.up.length === 1 && c.decodes.some(x => /^image blob:/.test(x)) && c.chips.length === 1 && c.line === null, [c.decodes, c.chips, c.line]);
+  await clearChips(page);
+
+  // DROPPED: a 9,000 x 40 PNG.
+  const gate = png(9000, 40, 'console gate');
+  await make(page, 'gate', gate, 'Sample gate photo.png', 'image/png');
+  const d = await put(page, 'drop', 'gate');
+  const sd = await stored('Sample gate photo.png');
+  ok('(setup) a 9,000 x 40 PNG under the byte limit is DROPPED on the Mathis page, and uploaded once', d.r.prevented && d.up.length === 1 && gate.length < 3932160, d.up);
+  ok('  stored byte for byte under its own name, never changed; the library\'s reader refused it for its size',
+    sd && sd.sha === sha(gate) && sd.doc.status === 'no_text' && sd.doc.error_code === 'too_big_to_read', sd && sd.doc);
+  ok('  never drawn or decoded on the page (its size is read from its bytes)', d.decodes.length === 0, d.decodes);
+  ok('  it goes on as a "file only" chip', d.chips.length === 1 && d.chips[0].title === 'Sample gate photo' && d.chips[0].tags.join() === 'file only', d.chips);
+  ok('  and the line says why, in plain words with its size (not as a refusal)', d.line && !d.line.err && d.line.text === FILE_LINE('9,000 \u00d7 40'), d.line);
+  const a = await ask(page, 'What does this sample gate photo show?');
+  ok('the question is answered (not "' + NO_ANSWER + '")', a.status === 200 && a.errs.length === 0 && a.attachments && a.attachments.length === 1
+    && Number(a.attachments[0]) === Number(sd && sd.doc.id), [a.status, a.errs, a.attachments]);
+  ok('  the model is handed no picture, only the note of its size and that it is to be filed only', a.bodies.length >= 1 && a.images.length === 0
+    && a.words.includes(MODEL_NOTE('9,000 \u00d7 40')) && a.words.includes('attached to be filed only'), [a.images.length, a.words.slice(0, 300)]);
+  ok('  under the question: "Attached: Sample gate photo (file only)"', a.note === 'Attached: Sample gate photo (file only)', a.note);
+
+  // PICKED with the paperclip: a progressive JPEG, 600 x 9,000.
+  const tall = jpeg(600, 9000, 'console tall');
+  await make(page, 'tall', tall, 'Sample tall photo.jpg', 'image/jpeg');
+  const p = await put(page, 'pick', 'tall');
+  const sp = await stored('Sample tall photo.jpg');
+  ok('a 600 x 9,000 progressive JPEG PICKED with the paperclip: stored byte for byte, never decoded here',
+    p.up.length === 1 && sp && sp.sha === sha(tall) && sp.doc.error_code === 'too_big_to_read' && p.decodes.length === 0, [p.up, sp && sp.doc, p.decodes]);
+  ok('  a "file only" chip, and the line with its size', p.chips.length === 1 && p.chips[0].tags.join() === 'file only'
+    && p.line && !p.line.err && p.line.text === FILE_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
+  const a2 = await ask(page, 'Read this sample photo.');
+  ok('  the question is answered; no picture to the model, the note of its size', a2.status === 200 && a2.errs.length === 0 && a2.images.length === 0
+    && a2.words.includes(MODEL_NOTE('600 \u00d7 9,000')) && a2.note === 'Attached: Sample tall photo (file only)', [a2.status, a2.errs, a2.note]);
+
+  // Exactly 8,000 wide: as before.
+  const edge = png(8000, 1, 'console edge');
+  await make(page, 'edge', edge, 'Sample edge photo.png', 'image/png');
+  const e = await put(page, 'drop', 'edge');
+  const se = await stored('Sample edge photo.png');
+  ok('one exactly 8,000 x 1 (the limit itself): a plain chip and no line', e.chips.length === 1 && e.chips[0].tags.length === 0 && e.line === null
+    && se && se.doc.status === 'ready', [e.chips, e.line, se && se.doc.status]);
+  const a3 = await ask(page, 'What is this sample strip?');
+  ok('  and the model is handed it as a picture, byte for byte the stored file', a3.status === 200 && a3.images.length === 1
+    && a3.images[0].source.data === edge.toString('base64'), [a3.status, a3.images.length]);
+
+  // Several dropped together: said on that file's own line.
+  const batch = png(9000, 40, 'console batch');
+  await make(page, 'batch', batch, 'Sample batch photo.png', 'image/png');
+  await make(page, 'note', Buffer.from('Sample note about the gate.'), 'Sample gate note.txt', 'text/plain');
+  const s0 = starts().length;
+  await page.evaluate(() => window.__bp.drop('#mathis-input', ['batch', 'note']));
+  await until(async () => starts().length >= s0 + 2 && !(await page.evaluate(() => window.Mathis.library.uploading())), 30000);
+  await sleep(400);
+  const bc = await chipInfo(page), bl = await line(page);
+  ok('dropped together with a note: both go on, the picture "file only", and its own line names it and says why',
+    bc.length === 2 && bc.some(c => c.title === 'Sample batch photo' && c.tags.join() === 'file only') && bc.some(c => c.title === 'Sample gate note' && !c.tags.length)
+      && bl && !bl.err && bl.text === '\u201cSample batch photo.png\u201d: ' + FILE_LINE('9,000 \u00d7 40'), [bc, bl]);
+  await clearChips(page);
+
+  // Past the reader's byte limit (3,750,000) but under the one for going as
+  // itself (3,932,160), and 64 x 64: the reader refuses it for its bytes,
+  // and it still goes to Mathis as a picture.
+  const heavy = heavyPng(3850000, 'console heavy');
+  await make(page, 'heavy', heavy, 'Sample heavy photo.png', 'image/png');
+  const hv = await put(page, 'drop', 'heavy');
+  const sh = await stored('Sample heavy photo.png');
+  ok('a 64 x 64 picture of 3.85 MB DROPPED (past the reader\'s 3,750,000 bytes, under 3,932,160): the reader refused it for its bytes; a plain chip, no line',
+    heavy.length > 3750000 && heavy.length < 3932160 && sh && sh.sha === sha(heavy) && sh.doc.error_code === 'too_big_to_read'
+      && hv.chips.length === 1 && hv.chips[0].tags.length === 0 && hv.line === null, [heavy.length, sh && sh.doc, hv.chips, hv.line]);
+  await clearChips(page);
+
+  // Damaged on its way up (a part changed): the library keeps none of it,
+  // and the line is its own words, never that it is too big (though its
+  // size was read here as 9,000 x 40).
+  const dmg = png(9000, 40, 'console damaged');
+  await make(page, 'dmg', dmg, 'Sample damaged photo.png', 'image/png');
+  st.damage = true;
+  const dg = await put(page, 'drop', 'dmg');
+  st.damage = false;
+  const sdg = await docByName('Sample damaged photo.png');
+  ok('a 9,000 x 40 picture that arrives damaged: no chip, and the line is the library\'s own words, not that it is too big',
+    sdg && sdg.status === 'failed' && sdg.error_code === 'damaged' && dg.chips.length === 0 && dg.line && dg.line.err
+      && dg.line.text.indexOf(String(sdg.error)) === 0 && !/too big/.test(dg.line.text), [sdg, dg.chips, dg.line]);
+  await clearChips(page);
+  ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+  await ctx.close();
+
+  // The Library drawer: attached from the library (a page that never saw it uploaded).
+  const ctx2 = await newContext();
+  const page2 = await openConsole(ctx2, 'pat.s');
+  const doc = await page2.evaluate(id => fetch('/api/ai/mathis-library?id=' + id, { headers: { Authorization: 'Bearer ' + localStorage.getItem('fct_token') } })
+    .then(r => r.json()).then(j => j.document), Number(sd && sd.doc.id));
+  const took = await page2.evaluate(dd => window.Mathis.library.attach(dd), doc);
+  const lc = await chipInfo(page2);
+  ok('the Library drawer: a picture the reader refused for its size (under 3.75 MB), attached from the library, is a "file only" chip',
+    doc && doc.errorCode === 'too_big_to_read' && Number(doc.sizeBytes) <= 2097152 && took === true && lc.length === 1 && lc[0].tags.join() === 'file only',
+    [doc && { status: doc.status, errorCode: doc.errorCode, sizeBytes: doc.sizeBytes }, took, lc]);
+  const a4 = await ask(page2, 'And this sample one?');
+  ok('  the question is answered, with no picture to the model', a4.status === 200 && a4.errs.length === 0 && a4.images.length === 0
+    && a4.note === 'Attached: Sample gate photo (file only)', [a4.status, a4.errs, a4.note]);
+  await clearChips(page2);
+
+  // Refused by the reader for its BYTES, not its sides: as itself.
+  const hdoc = await page2.evaluate(id => fetch('/api/ai/mathis-library?id=' + id, { headers: { Authorization: 'Bearer ' + localStorage.getItem('fct_token') } })
+    .then(r => r.json()).then(j => j.document), Number(sh && sh.doc.id));
+  const took2 = await page2.evaluate(dd => window.Mathis.library.attach(dd), hdoc);
+  const hc = await chipInfo(page2);
+  ok('the Library drawer: a picture the reader refused for its BYTES (3.85 MB, 64 x 64), attached from the library, is a plain chip',
+    hdoc && hdoc.errorCode === 'too_big_to_read' && Number(hdoc.sizeBytes) > 3750000 && Number(hdoc.sizeBytes) <= 3932160 && took2 === true
+      && hc.length === 1 && hc[0].tags.length === 0, [hdoc && { status: hdoc.status, errorCode: hdoc.errorCode, sizeBytes: hdoc.sizeBytes }, took2, hc]);
+  const a5 = await ask(page2, 'What is in this sample heavy photo?');
+  ok('  and the model is handed it as a picture, byte for byte the stored file', a5.status === 200 && a5.errs.length === 0
+    && a5.images.length === 1 && a5.images[0].source.data === heavy.toString('base64') && a5.note === 'Attached: Sample heavy photo',
+    [a5.status, a5.errs, a5.images.length, a5.note]);
+  await clearChips(page2);
+
+  // One whose text could be read, dropped with the Library drawer open: the
+  // drawer is read again after the upload, and the line saying Mathis reads
+  // the text instead stays (it is no "file only" line to take away).
+  await page2.click('#openLibrary');
+  await page2.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false');
+  READER.text = true;
+  try {
+    const tk = png(9000, 40, 'console ticket');
+    await make(page2, 'ticket', tk, 'Sample console ticket.png', 'image/png');
+    const l0 = libLists().length;
+    const t = await put(page2, 'drop', 'ticket');
+    const reread = await until(async () => libLists().slice(l0).some(c => c.status === 200)
+      && await page2.evaluate(() => /Sample console ticket/.test(document.getElementById('libList').textContent)), 15000);
+    await sleep(400);
+    const stk = await stored('Sample console ticket.png');
+    const tc = await chipInfo(page2), tl = await line(page2);
+    ok('the Mathis page, its Library drawer open: a 9,000 x 40 picture whose text could be read is a plain chip, and after the drawer is read again the line still says Mathis reads its text instead',
+      t.up.length === 1 && stk && stk.doc.status === 'ready' && reread && tc.length === 1 && tc[0].tags.length === 0
+        && tl && !tl.err && tl.text === TEXT_LINE('9,000 \u00d7 40'), [stk && stk.doc.status, reread, tc, tl]);
+    const at = await ask(page2, 'What does this sample console ticket say?');
+    ok('  the question is answered, and the model is handed the picture\'s text, not the picture',
+      at.status === 200 && at.errs.length === 0 && at.images.length === 0 && at.words.includes('zqlbigtok')
+        && at.words.includes('so the text read from it is here instead') && at.note === 'Attached: Sample console ticket', [at.status, at.errs, at.images.length, at.note]);
+  } finally { READER.text = false; }
+  ok('no error from the widget on the page', widgetErrors(page2).length === 0, widgetErrors(page2));
+  await ctx2.close();
+}
+
+async function sectionPanel() {
+  const ctx = await newContext();
+  const page = await openTracker(ctx, 'pat.s');
+
+  const gate = png(9000, 40, 'panel gate');
+  await make(page, 'gate', gate, 'Sample panel gate.png', 'image/png');
+  const d = await put(page, 'drop', 'gate');
+  const sd = await stored('Sample panel gate.png');
+  ok('a job page\'s floating panel: a 9,000 x 40 PNG DROPPED is stored byte for byte, never decoded here',
+    d.r.prevented && d.up.length === 1 && sd && sd.sha === sha(gate) && d.decodes.length === 0, [d.up, d.decodes]);
+  ok('  no chip (the panel files nothing), and the line says why, as a refusal', d.chips.length === 0 && d.line && d.line.err
+    && d.line.text === PANEL_LINE('9,000 \u00d7 40'), [d.chips, d.line]);
+
+  const tall = jpeg(600, 9000, 'panel tall');
+  await make(page, 'tall', tall, 'Sample panel tall.jpg', 'image/jpeg');
+  const p = await put(page, 'pick', 'tall');
+  const sp = await stored('Sample panel tall.jpg');
+  ok('  a 600 x 9,000 JPEG PICKED: stored byte for byte, no chip, the line with its size', p.up.length === 1 && sp && sp.sha === sha(tall)
+    && p.decodes.length === 0 && p.chips.length === 0 && p.line && p.line.err && p.line.text === PANEL_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
+  const a = await ask(page, 'How many sample jobs are in progress?');
+  ok('  a question asked after carries nothing, and is answered', a.status === 200 && !(Array.isArray(a.attachments) && a.attachments.length)
+    && a.errs.length === 0 && a.images.length === 0, [a.status, a.attachments, a.errs]);
+
+  // One the library could read text from: it goes as its text.
+  READER.text = true;
+  try {
+    const tk = png(9000, 40, 'panel ticket');
+    await make(page, 'ticket', tk, 'Sample gate ticket.png', 'image/png');
+    const t = await put(page, 'drop', 'ticket');
+    const stk = await stored('Sample gate ticket.png');
+    ok('a 9,000 x 40 picture whose text could be read: a plain chip, and the line says Mathis reads its text instead (not a refusal)',
+      stk && stk.doc.status === 'ready' && t.chips.length === 1 && t.chips[0].tags.length === 0 && t.line && !t.line.err
+        && t.line.text === TEXT_LINE('9,000 \u00d7 40'), [stk && stk.doc.status, t.chips, t.line]);
+    const at = await ask(page, 'What does this sample ticket say?');
+    ok('  the question is answered, and the model is handed the picture\'s text, not the picture',
+      at.status === 200 && at.errs.length === 0 && at.images.length === 0 && at.words.includes('zqlbigtok')
+        && at.words.includes('so the text read from it is here instead'), [at.status, at.errs, at.images.length]);
+  } finally { READER.text = false; }
+  ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+  await ctx.close();
+}
+
+async function sectionOldTabs() {
+  const before = widgetBefore();
+  const old = before.src;
+  if (!old && process.env.ALLOW_NO_OLD_WIDGET === '1') {
+    console.log('  (skipped, ALLOW_NO_OLD_WIDGET=1: the widget as it was is not in this checkout; tried ' + before.tried.join(', ') + ')');
+    return;
+  }
+  // Never passed by in silence: these are the only checks of pages opened before the change.
+  ok('(setup) the widget as it was before this change is in this checkout (mathis.js at ' + String(before.rev || 'none').slice(0, 12)
+    + '), and knows nothing of a picture\'s size in pixels', Boolean(old) && !/function pictureSize\(/.test(old),
+    'not found; tried ' + (before.tried || []).join(', ') + ' (ALLOW_NO_OLD_WIDGET=1 to run without it)');
+  if (!old) return;
+  st.oldWidget = old;
+  try {
+    // The Mathis page, opened before the change.
+    const ctx = await newContext();
+    const page = await openConsole(ctx, 'pat.s');
+    const gate = png(9000, 40, 'old console gate');
+    await make(page, 'gate', gate, 'Sample old gate photo.png', 'image/png');
+    const d = await put(page, 'drop', 'gate');
+    ok('a Mathis page opened before the change: the 9,000 x 40 picture goes on as a plain chip, as it always did',
+      d.up.length === 1 && d.chips.length === 1 && d.chips[0].tags.length === 0, [d.up, d.chips]);
+    const a = await ask(page, 'What does this old sample photo show?');
+    ok('  yet the question is answered (the server read its size), and the model gets the note, not the picture',
+      a.status === 200 && a.errs.length === 0 && a.images.length === 0 && a.words.includes(MODEL_NOTE('9,000 \u00d7 40')), [a.status, a.errs, a.images.length]);
+    await ctx.close();
+
+    // A job page's panel, opened before the change.
+    const ctx2 = await newContext();
+    const page2 = await openTracker(ctx2, 'pat.s');
+    const pg = png(9000, 40, 'old panel gate');
+    await make(page2, 'gate', pg, 'Sample old panel photo.png', 'image/png');
+    const d2 = await put(page2, 'drop', 'gate');
+    const s2 = await stored('Sample old panel photo.png');
+    ok('a job page\'s panel opened before the change: a plain chip, as it always did', d2.chips.length === 1 && d2.chips[0].tags.length === 0, d2.chips);
+    const m0 = sent.length;
+    const a2 = await ask(page2, 'What does this old sample photo show?');
+    ok('  the question is refused with the server\'s sentence saying why, and the model is never asked',
+      a2.status === 409 && a2.errs.length === 1 && a2.errs[0] === SERVER_409(s2 ? s2.doc.title : 'Sample old panel photo', '9,000 \u00d7 40') && sent.length === m0,
+      [a2.status, a2.errs, sent.length - m0]);
+    await ctx2.close();
+  } finally { st.oldWidget = null; }
+}
+
+// ── Run ─────────────────────────────────────────────────────────────────────
+(async () => {
+  const have = await q(`SELECT to_regclass('mathis_library_docs') AS d`);
+  if (!have[0].d) throw new Error('the database has no library tables: apply auth-schema.sql and neon-schema.sql first');
+  await setUp();
+  browser = await chromium.launch(Object.assign({ executablePath: CHROME, headless: true },
+    process.env.CHROME_SINGLE_PROCESS === '1' ? { args: ['--single-process'] } : {}));
+  const sections = [
+    ['The Mathis page, and its Library drawer', sectionConsole],
+    ['A job page\'s floating panel', sectionPanel],
+    ['Pages opened before the change', sectionOldTabs],
+  ];
+  for (const [name, fn] of sections) {
+    if (ONLY && !name.toLowerCase().includes(ONLY)) continue;
+    console.log('\n[' + name + ']');
+    try { await fn(); }
+    catch (e) { ok(name + ': ran to the end', false, (e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : String(e))); }
+  }
+  ok('the library\'s reader never handed the model a picture past 8,000 px a side', read.every(b => !imagesIn(b).some(i => tooBigForModel(i.source && i.source.data))), read.length);
+  ok('nothing was sent off this machine', OFF_BOX.length === 0, OFF_BOX);
+  await browser.close();
+  server.close();
+  await cleanUp();
+  await pool.end();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch(async e => {
+  console.log('  ✗ the run  — ' + (e && e.stack || e));
+  try { if (browser) await browser.close(); } catch {}
+  try { await cleanUp(); } catch {}
+  console.log(`\n${passed} passed, ${failed + 1} failed`);
+  process.exit(1);
+});

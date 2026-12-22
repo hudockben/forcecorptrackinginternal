@@ -41,6 +41,8 @@ const vault   = require('./mathis-vault');
 // find_files): the library's by its own read rule, the job Documents tabs'
 // as GET /api/documents lists them. See ./mathis-browse.js.
 const browse  = require('./mathis-browse');
+// A picture's width and height, read from its own header bytes.
+const pictures = require('./picture-size');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -762,10 +764,24 @@ const ATTACH_TEXT_CHARS = 24000;
 // A picture goes to the model as itself, base64. 3.75 MB of file is 5 MB of
 // base64, the image size the API takes; anything larger goes as its text.
 const IMAGE_ATTACH_BYTES = 3932160;
-// Nor may it be wider or taller than this, in pixels. Nothing here reads a
-// picture's size: the widget (mathis.js mirrors both figures) makes a pasted
-// screenshot fit them before it is uploaded.
+// Nor may it be wider or taller than this, in pixels (the model refuses the
+// whole question for one that is). The widget (mathis.js mirrors both
+// figures) makes a pasted screenshot fit them before it is uploaded; a picture
+// dropped or picked goes up as it is, so loadAttachments reads every
+// picture's size from its own stored bytes (./picture-size.js), whatever the
+// page that sent it, and one past this goes as its read text instead.
 const IMAGE_MAX_SIDE = 8000;
+const MAX_SIDE_WORDS = '8,000 pixels wide or tall at most';
+/** "9,000 × 40 pixels" (thousands by hand: the same on any Node build). */
+const thousands = n => String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+function sidesWords(px) {
+  return `${thousands(px.width)} \u00d7 ${thousands(px.height)} pixels`;
+}
+/** Why a picture past IMAGE_MAX_SIDE with no read text cannot go with a question here. */
+function tooBigRefusal(title, px) {
+  return `"${title}" is ${sidesWords(px)}: too big for Mathis to look at (${MAX_SIDE_WORDS}), and no text could be read from it, `
+    + 'so the question was not sent. It is still in your library. Attach a smaller copy instead.';
+}
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const ATTACH_NOT_READABLE = 'One of the attached documents is not in the library or is not one you can open, so the question was not sent. Ask again without it.';
 
@@ -799,7 +815,8 @@ function attachmentIdsFrom(raw) {
  */
 /**
  * A file-only attachment (PR 1F): a FINISHED library document Mathis can file
- * but not read here — a scan with no text, or a picture too big to send. It
+ * but not read here — a scan with no text, or a picture too big to send (past
+ * IMAGE_ATTACH_BYTES, or wider or taller than 8,000 pixels) with no text. It
  * reaches the model as its title and type only; its bytes are read at the
  * confirm, as this login, by the file runner. Made only when the request
  * claims 'files' (opts.files): every older widget gets the 409s it always did.
@@ -845,6 +862,25 @@ async function loadAttachments(c, authz, ids, opts) {
       }
       const buf = Buffer.concat(parts);
       if (buf.length !== meta.sizeBytes) throw new AttachmentError(409, `The picture "${title}" could not be read whole just now. Ask again in a moment.`);
+      // Wider or taller than the model takes (a picture dropped or picked
+      // goes up as it is): its read text when it has some, else a file-only
+      // stub for a console that files, else refused in words. Never sent, so
+      // the question is not lost to the model's refusal. A header that cannot
+      // be read is sent as before.
+      const px = pictures.pictureSize(buf);
+      if (px && (px.width > IMAGE_MAX_SIDE || px.height > IMAGE_MAX_SIDE)) {
+        const tooBig = { width: px.width, height: px.height };
+        const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
+        if (!t) throw new AttachmentError(404, ATTACH_NOT_READABLE);
+        if (String(t.text || '').trim()) {
+          out.push({ ...base, tooBig, text: String(t.text), truncated: Boolean(t.truncated), nextChunk: t.nextChunk == null ? null : Number(t.nextChunk) });
+        } else if (files) {
+          out.push({ ...fileOnlyStub(base, meta), tooBig });
+        } else {
+          throw new AttachmentError(409, tooBigRefusal(title, tooBig));
+        }
+        continue;
+      }
       out.push({ ...base, image: { mediaType: String(meta.contentType).toLowerCase(), data: buf.toString('base64') }, truncated: false, nextChunk: null });
       continue;
     }
@@ -871,10 +907,12 @@ function attachmentContent(atts, code, { canReadOn = false } = {}) {
     const head = `Attached document ${i + 1} of ${atts.length} — document ${a.id}: "${a.title}"`
       + `${a.kind ? ` (${a.kind}${a.pages ? `, ${a.pages} ${pageLabelOf(a.contentType)}${a.pages === 1 ? '' : 's'}` : ''})` : ''}`
       + `${a.ocr ? ', text read from a scan' : ''}`;
+    // A picture wider or taller than the model takes: said, with its size.
+    const big = a.tooBig ? `\nThis picture is ${sidesWords(a.tooBig)}: too big to be shown to you (${MAX_SIDE_WORDS})` : '';
     if (a.fileOnly) {
       // Nothing of the file is sent: it has no text to read here, or it is a
       // picture too big to show. It can still be filed by its position.
-      blocks.push({ type: 'text', text: outsideBlock(code, `${head}\nThis file is attached to be filed only: its contents cannot be read here.`) });
+      blocks.push({ type: 'text', text: outsideBlock(code, `${head}${big ? `${big}, and no text could be read from it.` : ''}\nThis file is attached to be filed only: its contents cannot be read here.`) });
       return;
     }
     if (a.image) {
@@ -888,7 +926,7 @@ function attachmentContent(atts, code, { canReadOn = false } = {}) {
         ? `\nOnly the start of this document is here; read_library_document with id ${a.id} and from_chunk ${a.nextChunk} reads on.`
         : '\nOnly the start of this document is here; say so if the question needs the rest.')
       : '';
-    blocks.push({ type: 'text', text: outsideBlock(code, `${head}${more}\n---\n${a.text}`) });
+    blocks.push({ type: 'text', text: outsideBlock(code, `${head}${big ? `${big}, so the text read from it is here instead.` : ''}${more}\n---\n${a.text}`) });
   });
   return blocks;
 }
@@ -1504,6 +1542,7 @@ module.exports = {
   ATTACH_TEXT_CHARS,
   IMAGE_ATTACH_BYTES,
   IMAGE_MAX_SIDE,
+  MAX_SIDE_WORDS,
   ATTACH_NOT_READABLE,
   AttachmentError,
   offersLibrary,

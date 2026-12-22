@@ -1646,6 +1646,41 @@ async function chatTurn() {
   const r3 = await ask({ message: 'attach the chat file I sent earlier to PO-0122', renders: FILES, threadId: thread });
   ok('"the one I sent earlier" is found from the stored ids', r3.body.proposals && r3.body.proposals[0] && r3.body.proposals[0].status === 'proposed'
     && r3.body.proposals[0].files[0].libraryId === d.id, r3.body.proposals || r3.body);
+
+  // A picture dropped or picked as it is, 9,000 px wide (under the byte
+  // limit, so it would go as itself): the model refuses any image past 8,000
+  // px a side, and the whole question with it (the owner, 2026-12-22). The
+  // stand-in model here does as the API does: a 400 for that picture.
+  const crc = b => { let c = 0xffffffff; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return (c ^ 0xffffffff) >>> 0; };
+  const chunkOf = (type, data) => {
+    const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const realPng = (w, h) => {
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunkOf('IHDR', ihdr), chunkOf('IEND', Buffer.alloc(0))]);
+  };
+  const big = await libDoc('alex.r', { filename: 'Big gate photo.png', title: 'Big gate photo', bytes: realPng(9000, 40), status: 'no_text' });
+  const bigB64 = big.bytes.toString('base64');
+  const handedBig = body => JSON.stringify(body.messages || []).includes(bigB64);
+  script = body => {
+    if (handedBig(body)) { const e = new Error('400 invalid_request_error: image dimensions exceed max allowed size: 8000 pixels'); e.status = 400; throw e; }
+    return { text: 'That picture is too big for me to see.', stop: 'end_turn' };
+  };
+  const noFiles = await ask({ message: 'what is in this picture?', renders: CONSOLE, attachments: [big.id] });
+  ok('a 9,000 x 40 picture with no text, asked without \'files\' (the floating panel): refused 409 with the sentence saying why, before any model call',
+    noFiles.statusCode === 409 && noFiles.body && noFiles.body.error === '"Big gate photo" is 9,000 \u00d7 40 pixels: too big for Mathis to look at (8,000 pixels wide or tall at most), '
+      + 'and no text could be read from it, so the question was not sent. It is still in your library. Attach a smaller copy instead.' && sent.length === 0,
+    [noFiles.statusCode, noFiles.body && noFiles.body.error, sent.length]);
+  const withFiles = await ask({ message: 'what is in this picture?', renders: FILES, attachments: [big.id] });
+  const blocks = (sent[0] && sent[0].messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : []));
+  const words = flat(sent[0] && sent[0].messages);
+  ok('  with \'files\' (the Mathis page): answered (not "could not answer"), the model handed no picture, only the note of its size',
+    withFiles.statusCode === 200 && sent.length >= 1 && !sent.some(handedBig) && !blocks.some(b => b && b.type === 'image')
+      && words.includes('This picture is 9,000 \u00d7 40 pixels: too big to be shown to you (8,000 pixels wide or tall at most), and no text could be read from it.')
+      && /attached to be filed only/.test(words), [withFiles.statusCode, withFiles.body && withFiles.body.error, sent.length]);
   script = null;
 }
 
