@@ -1036,6 +1036,11 @@ const procurement = {
     contact:        { type: 'text', label: 'Contact' },
     email:          { type: 'text', label: 'Email' },
     has_po:         { type: 'bool', label: 'PO tied' },
+    // What the bid line said when it was sent to Procurement (or last
+    // acknowledged), and the line's paperclip count.
+    bid_qty_at_send:  { type: 'number', label: 'Bid qty at send' },
+    bid_unit_at_send: { type: 'text', label: 'Bid unit at send' },
+    attachments:      { type: 'number', label: 'Attachments' },
   },
   defaultColumns: ['division', 'job', 'cost_code', 'sub_code', 'material', 'quantity', 'unit', 'date_needed', 'date_ordered', 'date_delivered', 'vendor'],
   limits: [
@@ -1044,10 +1049,14 @@ const procurement = {
     'Quantities are in each line\'s own unit; never add quantities across different units or materials.',
     'There are no prices here. What was ordered and spent is the purchase orders and the jobs\' cost.',
     'date_from/date_to select lines by date_needed; a line with no date needed falls outside any window.',
+    'bid_qty_at_send and bid_unit_at_send are what the bid line said when it was sent to Procurement (or last acknowledged): blank on a line added by hand. Where they differ from the bid line now, the sheet says "bid changed"; quantity is the takeoff quantity on the sheet, which may have been typed over.',
+    'attachments is how many files are attached to the line (its paperclip\'s count, files in the trash left out).',
   ],
   async load(c, scope) {
     const from = scope.from || null, to = scope.to || null;
     const cap = CAP.procurement + 1;
+    // attachments is the line's paperclip count, as api/documents.js
+    // ?procurementCounts works it: live files linked to the line, on its job.
     const [jn, raw] = await Promise.all([
       jobNames(c, scope.divisions),
       c.sql`
@@ -1056,13 +1065,24 @@ const procurement = {
                date_needed::text AS date_needed, lead_time_days,
                date_ordered::text AS date_ordered, date_delivered::text AS date_delivered,
                vendor, quote_number, contact, email,
-               (po_id IS NOT NULL AND po_id <> '') AS has_po
-          FROM procurement_items
-         WHERE company_code = ${c.companyCode} AND division = ANY(${scope.divisions})
-           AND deleted_at IS NULL
-           AND (${from}::date IS NULL OR date_needed >= ${from}::date)
-           AND (${to}::date IS NULL OR date_needed <= ${to}::date)
-         ORDER BY date_needed ASC NULLS LAST, created_at, id
+               (po_id IS NOT NULL AND po_id <> '') AS has_po,
+               bid_qty_at_send::float8 AS bid_qty_at_send, bid_unit_at_send,
+               (SELECT COUNT(DISTINCT d.id)::int
+                  FROM document_links l
+                  JOIN project_documents d ON d.id = l.document_id
+                 WHERE l.company_code = p.company_code
+                   AND l.link_type    = 'procurement'
+                   AND l.target_id    = p.id
+                   AND d.company_code = p.company_code
+                   AND d.division     = p.division
+                   AND COALESCE(d.project_id, '') = COALESCE(p.project_id, '')
+                   AND d.deleted_at IS NULL) AS attachments
+          FROM procurement_items p
+         WHERE p.company_code = ${c.companyCode} AND p.division = ANY(${scope.divisions})
+           AND p.deleted_at IS NULL
+           AND (${from}::date IS NULL OR p.date_needed >= ${from}::date)
+           AND (${to}::date IS NULL OR p.date_needed <= ${to}::date)
+         ORDER BY p.date_needed ASC NULLS LAST, p.created_at, p.id
          LIMIT ${cap}`,
     ]);
     const skip = new Set(jn.unreadable);
@@ -1091,6 +1111,9 @@ const procurement = {
         contact: str(r.contact) || null,
         email: str(r.email) || null,
         has_po: r.has_po === true,
+        bid_qty_at_send: r.bid_qty_at_send == null ? null : r.bid_qty_at_send,
+        bid_unit_at_send: str(r.bid_unit_at_send) || null,
+        attachments: r.attachments == null ? null : r.attachments,
       });
     }
     return { rows, capped, unreadable: jn.unreadable, jobNames: [...jn.names.values()].map(v => v.job) };

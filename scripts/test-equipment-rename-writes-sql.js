@@ -133,19 +133,24 @@ async function cleanup() {
   await alias('paving', 'Excavator 1', 'Cat 320 Excavator - 5678');
   await alias('quarry', 'Crusher Loader', 'Cat 950 Loader - 3333');
 
+  // A stale copy saved whole on the version it read. G5 changed these saves
+  // from ones naming no version: from G5 a whole save of a list naming none
+  // is taken only where there is no list yet (create-only), and only from a
+  // page of build 8 (MIN_LIST_REV), which saves the lists whole only on a
+  // version. The rename's rewrite is the same either way.
   console.log('\nA stale Manage Lists tab');
-  r = await put('fct_lists', { ...plain, equipment: [{ name: 'Excavator 1', unit_cost: 99 }, 'skid steer', 'Laser', 'Compactor'] });
+  r = await put('fct_lists', { ...plain, equipment: [{ name: 'Excavator 1', unit_cost: 99 }, 'skid steer', 'Laser', 'Compactor'] }, await onVersion('fct_lists'));
   const L = await val('fct_lists');
   assert('saved, not refused', r.code === 200, r);
   assert('old names saved as the new ones; its rate edit and its new machine kept', JSON.stringify(L.equipment)
     === JSON.stringify([{ name: 'Cat 315 Excavator - 1234', unit_cost: 99 }, 'Bobcat S650 Skid Steer - 9999', 'Laser', 'Compactor']), L.equipment);
   assert('employees and suppliers untouched', JSON.stringify(L.employees) === '["Bob","Al"]' && JSON.stringify(L.suppliers) === '["A","B"]', L);
-  r = await put('fct_lists', { ...plain, equipment: ['Excavator 1', 'Cat 315 Excavator - 1234', 'Laser', 'Compactor', 'Skid Steer'] });
+  r = await put('fct_lists', { ...plain, equipment: ['Excavator 1', 'Cat 315 Excavator - 1234', 'Laser', 'Compactor', 'Skid Steer'] }, await onVersion('fct_lists'));
   assert('a list holding a machine by both names keeps it once', JSON.stringify((await val('fct_lists')).equipment)
     === JSON.stringify(['Cat 315 Excavator - 1234', 'Laser', 'Compactor', 'Bobcat S650 Skid Steer - 9999']), (await val('fct_lists')).equipment);
-  r = await put('fct_paving_lists', { equipment: ['Excavator 1', 'Roller 3'] });
+  r = await put('fct_paving_lists', { equipment: ['Excavator 1', 'Roller 3'] }, await onVersion('fct_paving_lists'));
   assert('Paving\'s list by Paving\'s aliases', JSON.stringify((await val('fct_paving_lists')).equipment) === '["Cat 320 Excavator - 5678","Roller 3"]');
-  r = await put('fct_kiewit_lists', { equipment: ['Excavator 1'] });
+  r = await put('fct_kiewit_lists', { equipment: ['Excavator 1'] }, await onVersion('fct_kiewit_lists'));
   assert('Kiewit has no renames: "Excavator 1" saved as sent', JSON.stringify((await val('fct_kiewit_lists')).equipment) === '["Excavator 1"]');
 
   console.log('\nJobs, Inventory, the quarry, the Scheduler');

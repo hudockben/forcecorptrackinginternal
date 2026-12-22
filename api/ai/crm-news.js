@@ -17,7 +17,7 @@
  */
 const Anthropic = require('@anthropic-ai/sdk');
 const { neon }  = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('../lib/auth');
+const { requireAuth, hasDivisionAccess, crmReaderIn } = require('../lib/auth');
 const news = require('../lib/crm-news');
 
 const NEWS_KEY = 'fct_crm_news';
@@ -63,6 +63,11 @@ module.exports = async (req, res) => {
   if (!payload) return;
   if (!hasDivisionAccess(payload, 'turf')) {
     return res.status(403).json({ error: 'No access to the turf division.' });
+  }
+  // The CRM's records are read by sales, level 3 and admin in Turf, whose
+  // page shows the CRM tab (auth.js crmReaderIn); level 1 and 2 have none.
+  if (!crmReaderIn(payload, 'turf')) {
+    return res.status(403).json({ error: 'Refused', detail: 'The CRM is sales, level 3 and admin only.' });
   }
   if (!process.env.ANTHROPIC_API_KEY) {
     return res.status(503).json({ error: 'News Center is not configured — ANTHROPIC_API_KEY is missing.' });

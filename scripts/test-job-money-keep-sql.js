@@ -953,9 +953,12 @@ async function testMathis() {
   assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\', the timesheets\', fuel\'s, the driver\'s and Quarry Sales\' alone',
     JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report or quarry sale one',
-    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales)\./.test(k) || k === 'equipment.hours-per-day'),
-    JSON.stringify(kinds.filter(k => !/^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales)\./.test(k) && k !== 'equipment.hours-per-day')));
+  // Manage Lists' entries and the supplier list (G6: list.entry.*, supplier.*)
+  // are the division's lists key, never a job's (checked below).
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier)\./;
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists or supplier list one',
+    kinds.length > 0 && kinds.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day'),
+    JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
   const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
   // Its code, that is: a comment may name the flag (invoke.js says why it is
   // never sent), so comments are taken out first, as test-job-page-tabs-sync does.
@@ -965,11 +968,18 @@ async function testMathis() {
   const dataUses = src.flatMap(f => (strip(fs.readFileSync(f, 'utf8')).match(/.*['"`]data\/\[key\]['"`].*/g) || [])
     .map(l => path.relative(ROOT, f) + ': ' + l.trim()));
   const schedSrc = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/scheduler.js'), 'utf8');
-  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows) alone, never a job\'s key',
-    dataUses.length === 2
+  // G6's list kinds POST one entry's change to the division's lists key
+  // (DIVISION_LISTS_KEY), every key they send taken from it.
+  const listsSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/lists.js'), 'utf8'));
+  const { DIVISION_LISTS_KEY } = require(path.join(ROOT, 'api/lib/division-lists.js'));
+  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows) and a division\'s lists alone, never a job\'s key',
+    dataUses.length === 3
       && dataUses.some(u => /^api\/lib\/mathis-actions\/invoke\.js: 'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/.test(u))
       && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/scheduler\.js: .*handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/.test(u))
-      && /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(schedSrc),
+      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/lists\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
+      && /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(schedSrc)
+      && /\nconst keyOf = d => DIVISION_LISTS_KEY\[d\];\n/.test(listsSrc) && (listsSrc.match(/\bkey = [^;]+;/g) || []).every(x => x === 'key = keyOf(d);')
+      && Object.values(DIVISION_LISTS_KEY).every(k => /^fct_([a-z]+_)?lists$/.test(k)),
     dataUses.join(' | '));
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));

@@ -156,7 +156,7 @@ const NOTES = [
   'Cost and profit are not included at your access level',
   'Value ordered is quantity',
   'Unit costs and equipment cost are not included',
-  'Pay rates and worked hours are not available',
+  'Pay rates and labor cost are not available',
   'File names and counts only',
 ];
 

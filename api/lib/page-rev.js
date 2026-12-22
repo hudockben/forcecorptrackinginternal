@@ -125,11 +125,35 @@
  * save was refused. Builds 3 and 4 still read archived jobs as archived
  * (MIN_READ_REV).
  *
+ * Build 8 (December 2026): every list (a division's pick lists and
+ * suppliers, the CRM's records, the construction templates, the Scale of
+ * Economy entries and units, Lucius's fields and spots) is saved one change
+ * at a time on the version the page read (api/lib/list-entries.js), and a
+ * whole save of one names that version. A page before build 8 saves a list
+ * whole from the copy it holds, and took back whatever a colleague had
+ * changed since: its whole save of a list, or merge into one, is refused
+ * with the reload line (MIN_LIST_REV), at every level, before any check of
+ * the caller's level, which old pages show as "kept" (a 403). So is its
+ * rename of a supplier's contacts, Procurement rows and purchase orders
+ * (api/supplier-contacts.js), whose list half is refused, and a build 6
+ * page's rename of a CRM pick list's value, whose rewrite of the CRM's
+ * records is refused (list-entries.js CRM_RECORDS_ENDPOINT_REV). Its job
+ * saves and daily entries are taken as before (MIN_PAGE_REV stays 5). One
+ * exception: a build 5 to 7 tab sets a Scale of Economy unit and saves the
+ * jobs' bid units beside it, and those jobs' saves are taken, so its whole
+ * map of the units is taken where it differs from the stored map in one
+ * unit at most and does not set that unit back as it was before its latest
+ * change (the person's own change on an up-to-date copy), and refused
+ * otherwise (list-entries.js saveOldUnitMap).
+ *
  * The job index, read (GET), carries the build this server asks of the
- * caller in the X-FCT-Min-Page-Rev header (minPageRevFor): a page from build
- * 3 on that finds itself older says so in a banner, without waiting for a
- * save to be refused. Advisory: it blocks nothing, and a tab from before
- * build 3 does not read it.
+ * caller in the X-FCT-Min-Page-Rev header: a page from build 3 on that
+ * finds itself older says so in a banner, without waiting for a save to be
+ * refused. Advisory: it blocks nothing, and a tab from before build 3 does
+ * not read it. It is the job floor (minPageRevFor), or MIN_LIST_REV for a
+ * caller who may change some list in the division (list-entries.js
+ * mayWriteListsIn; api/data/[key].js sets it), so a person whose page offers
+ * no list edit is not told to reload for lists.
  */
 
 const { mayPriceBid } = require('./auth');
@@ -147,9 +171,10 @@ const MIN_PAGE_REV_PRICING = 5;
 const MIN_READ_REV = 3;
 // The oldest build the server will take a whole save of a list from (a
 // lists record, the CRM's records, the construction templates, the Scale of
-// Economy entries and units, Lucius's fields and spots): the build whose
-// pages save a list one change at a time on the version they read
-// (api/lib/list-entries.js). Not used yet: no page is at it.
+// Economy entries and units, Lucius's fields and spots), or a merge into
+// one, or a supplier's rename of its contacts: the build whose pages save a
+// list one change at a time on the version they read
+// (api/lib/list-entries.js). Not a floor for job saves (MIN_PAGE_REV).
 const MIN_LIST_REV = 8;
 
 // The job pages, by file name, and the division each keeps the jobs of.

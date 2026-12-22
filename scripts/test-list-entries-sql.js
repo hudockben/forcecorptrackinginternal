@@ -166,14 +166,24 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(method, key, { user, body, query, rev } = {}) {
+// A Mathis card's request is made in-process by the action layer, which
+// marks it (api/lib/mathis-actions/invoke.js); only such a request may use a
+// card's rid ("mathis.<id>"). `mathis` sends one so.
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
+async function call(method, key, { user, body, query, rev, mathis } = {}) {
   const res = fakeRes();
   const headers = {};
-  const build = rev === undefined ? (method === 'POST' ? ENDPOINT_REV : PR.MIN_PAGE_REV) : rev;
+  // A whole save or merge is sent as a current page sends it: build 8. G5
+  // changed this from build 5 (MIN_PAGE_REV): from G5 a list is saved whole
+  // only by a page of build 8 on (MIN_LIST_REV), so a whole save at build 5
+  // is refused; the checks of what G5 refuses name their build (T13).
+  const build = rev === undefined ? (method === 'POST' ? ENDPOINT_REV : (PR.MIN_LIST_REV || 8)) : rev;
   if (build !== null) headers['x-fct-page-rev'] = String(build);
   if (user) headers.authorization = 'Bearer ' + user.token;
   try {
-    await quiet(() => H({ method, query: Object.assign({ key }, query || {}), body: body === undefined ? {} : body, headers }, res));
+    const req = { method, query: Object.assign({ key }, query || {}), body: body === undefined ? {} : body, headers };
+    if (mathis) req[MATHIS_CALL] = true;
+    await quiet(() => H(req, res));
   } catch (err) {
     res.statusCode = 'threw'; res.body = { error: err.message };
   }
@@ -183,7 +193,7 @@ let ridN = 0;
 const newRid = () => `t${process.pid}.${++ridN}`;
 const post = (user, key, ops, extra = {}, opts = {}) =>
   call('POST', key, { user, body: Object.assign({ rid: newRid(), ops }, extra), rev: opts.rev, query: opts.query });
-const postBody = (user, key, body, opts = {}) => call('POST', key, { user, body, rev: opts.rev });
+const postBody = (user, key, body, opts = {}) => call('POST', key, { user, body, rev: opts.rev, mathis: opts.mathis });
 const put = (user, key, body, opts = {}) => call('PUT', key, { user, body, rev: opts.rev, query: opts.query });
 const patch = (user, key, body, opts = {}) => call('PATCH', key, { user, body, rev: opts.rev, query: opts.query });
 const get = (user, key, query) => call('GET', key, { user, query });
@@ -324,6 +334,22 @@ async function testEachOp() {
   const r2 = await post(U.T_SALES, 'fct_crm_touches', [{ op: 'set', list: '', match: 't1', fields: { note: 'x' }, expect: { note: 'Called' } }]);
   const r3 = await post(U.T_SALES, 'fct_crm_status_log', [{ op: 'remove', list: '', match: 'x' }]);
   assert('CRM touches and the status log take additions only (400 otherwise)', st(r) === 'ok' && r2.statusCode === 400 && r3.statusCode === 400, show(r2) + show(r3));
+  // Build 7 (PR 5 G3): the server trims the two logs as it writes, by the
+  // pages' own rule (touches 730 days and 5,000; the status log 400 days and
+  // 3,000), so a log a page only adds to never grows without end. Not a
+  // remove anybody made: nothing is tombstoned.
+  {
+    const ago = d => new Date(Date.now() - d * 86400000).toISOString();
+    await seedKey('fct_crm_touches', [{ id: 'old1', at: ago(800), note: 'two years back' }, { id: 'mid1', at: ago(30), note: 'last month' }]);
+    await seedKey('fct_crm_status_log', [{ id: 'old2', at: ago(420) }, { id: 'mid2', at: ago(390) }]);
+    r = await post(U.T_SALES, 'fct_crm_touches', [{ op: 'add', list: '', entry: { id: 'new1', at: ago(0), note: 'Called' } }]);
+    const rl = await post(U.T_SALES, 'fct_crm_status_log', [{ op: 'add', list: '', entry: { id: 'new2', at: ago(0) } }]);
+    assert('a touch and a status move added: entries past 730 and 400 days go as the server writes, the rest stay, nothing tombstoned',
+      st(r) === 'ok' && st(rl) === 'ok'
+      && (await blob('fct_crm_touches')).map(x => x.id).join() === 'mid1,new1' && (await blob('fct_crm_status_log')).map(x => x.id).join() === 'mid2,new2'
+      && (await q(`SELECT 1 FROM record_tombstones WHERE company_code = $1 AND kind = 'list_entry' AND record_id IN ('old1', 'old2')`, [CO])).length === 0,
+      show(r) + show(rl));
+  }
 
   await seedKey('fct_soe_units', { 'Sod||A': 'SY' });
   r = await post(U.T_L3, 'fct_soe_units', [{ op: 'add', list: '', entry: { key: 'Sod||B', value: 'SF' } },
@@ -486,7 +512,7 @@ async function testTombstones() {
   assert('a restore lifts the tombstone, and puts the entry back first where it was first', st(r) === 'ok' && !(await tombOf(scope, 'ann'))
     && (await blob('fct_mansio_lists')).employees[0].name === 'Ann', show(r));
   const card = hex32();
-  r = await postBody(U.T_ADMIN, 'fct_mansio_lists', { rid: `mathis.${card}`, ops: [{ op: 'remove', list: 'employees', match: 'ann' }] });
+  r = await postBody(U.T_ADMIN, 'fct_mansio_lists', { rid: `mathis.${card}`, ops: [{ op: 'remove', list: 'employees', match: 'ann' }] }, { mathis: true });
   assert('a Mathis card\'s request: its tombstone and receipt say via mathis', st(r) === 'ok' && ((await tombOf(scope, 'ann')) || {}).via === 'mathis'
     && ((await receiptOf(`mathis.${card}`)) || {}).via === 'mathis', show(r));
 }
@@ -582,7 +608,10 @@ async function testComposite() {
     && (await liveContacts('Acme Supply')).length === 2 && (await liveContacts('Acme  Supply')).length === 0, show(r));
 
   await seedKey('fct_lists', Object.assign(await blob('fct_lists'), { crm_sources: ['trade show', 'Web'] }));
-  r = await post(U.T_SALES, 'fct_lists', [{ op: 'rename', list: 'crm_sources', match: 'trade show', to: 'Trade Show' }]);
+  // Sent as build 7: G5 changed this from the endpoint's first build (6),
+  // whose rename of a CRM pick list's value is refused, as that page saves
+  // the CRM's records that use it whole (test-g5-gate-sql.js).
+  r = await post(U.T_SALES, 'fct_lists', [{ op: 'rename', list: 'crm_sources', match: 'trade show', to: 'Trade Show' }], {}, { rev: 7 });
   assert('a CRM list\'s relabel: ok, no records moved', st(r) === 'ok' && R0(r).entry === 'Trade Show' && R0(r).moved === undefined
     && same((await blob('fct_lists')).crm_sources, ['Trade Show', 'Web']), show(r));
 }
@@ -783,7 +812,9 @@ async function testContactsRoute() {
   await contact('Route Co', 'Ray', 'ray@route.example');
   const route = async body => {
     const res = fakeRes();
-    await quiet(() => contactsRoute({ method: 'POST', query: { division: 'turf', action: 'rename' }, body, headers: { authorization: 'Bearer ' + U.T_ADMIN.token } }, res));
+    // From build 8: G5 refuses the route a page before it (MIN_LIST_REV),
+    // whose list half it refuses too (test-g5-gate-sql.js).
+    await quiet(() => contactsRoute({ method: 'POST', query: { division: 'turf', action: 'rename' }, body, headers: { authorization: 'Bearer ' + U.T_ADMIN.token, 'x-fct-page-rev': '8' } }, res));
     return res;
   };
   let r = await route({ from: 'Route Co', to: 'ROUTE CO' });
@@ -807,32 +838,61 @@ const ALL_LIST_KEYS = [
   ['fct_lucius_fields', 'a'], ['fct_lucius_locations', 'a'],
 ];
 async function testWholeSaves() {
-  console.log('\n[T13] whole saves without a base, as before');
+  // G5 changed this check. It was G1's T13 guard, "whole saves without a
+  // base, as before": every list key saved whole by admin at build 5,
+  // stored as sent; level 2's lists kept by S7; baseUpdatedAt taken; no
+  // level held. From G5 a whole save of a list is taken only from a page of
+  // build 8 on (an older page's copy took back a colleague's changes), from
+  // a caller allowed every list the key holds (LIST_LEVELS), and with no
+  // base only where there is no list yet; S7 is gone. The units from a
+  // build 5 to 7 tab are weighed instead (test-g5-gate-sql.js).
+  console.log('\n[T13, as G5 changed it] whole saves without a base');
+  const RELOAD = 'This page is out of date, so the change was not saved. Reload the page, then make the change again.';
+  const reload = r => r.statusCode === 409 && r.body.error === 'Reload' && r.body.detail === RELOAD;
   const wrong = [];
   for (const [key, shape] of ALL_LIST_KEYS) {
     const value = shape === 'o' ? (/lists$/.test(key) ? LISTS({ field_types: ['W1'] }) : { 'A||B': 'SY' }) : [{ id: 'w1', name: 'W' }];
     await dropKey(key);
-    const r = await put(U.T_ADMIN, key, { value });
-    const r2 = await put(U.T_ADMIN, key, { value }, { query: V1 });
-    if (!(r.statusCode === 200 && same(r.body, { ok: true }) && same(r2.body, { ok: true }) && same(await blob(key), value))) wrong.push(`${key}: ${show(r)} ${show(r2)}`);
+    const old = await put(U.T_ADMIN, key, { value }, { rev: PR.MIN_PAGE_REV });
+    const oldStored = await blob(key);
+    if (/_soe_units$/.test(key)) {
+      // A build 5 tab's unit map, one unit from the stored (none): taken.
+      const made = await put(U.T_ADMIN, key, { value });
+      if (!(old.statusCode === 200 && same(old.body, { ok: true }) && same(oldStored, value)
+        && made.statusCode === 409 && made.body.detail === LIST_CONFLICT)) wrong.push(`${key}: ${show(old)} ${show(made)}`);
+      continue;
+    }
+    const made = await put(U.T_ADMIN, key, { value });
+    const madeStored = await blob(key);
+    const again = await put(U.T_ADMIN, key, { value: shape === 'o' ? Object.assign({}, value, { x: 1 }) : [] }, { query: V1 });
+    if (/^fct_(kiewit|mansio)_crm_/.test(key)) {
+      if (!(reload(old) && made.statusCode === 403 && made.body.detail === 'This division has no CRM.' && madeStored === undefined)) wrong.push(`${key}: ${show(old)} ${show(made)}`);
+      continue;
+    }
+    if (!(reload(old) && oldStored === undefined && made.statusCode === 200 && same(made.body, { ok: true }) && same(madeStored, value)
+      && again.statusCode === 409 && same(again.body, { error: 'Conflict', detail: LIST_CONFLICT }) && same(await blob(key), value))) {
+      wrong.push(`${key}: ${show(old)} ${show(made)} ${show(again)}`);
+    }
   }
-  assert(`every list key saved whole by admin at build 5: {ok:true}, stored as sent, no version even with versions=1 (${ALL_LIST_KEYS.length} keys)`,
+  assert(`every list key saved whole by admin: at build 5 refused Reload, nothing stored; at build 8 made where there is none, and over one 409 Conflict, nothing written; a build 5 unit map of one unit taken; Kiewit and Mansio CRM 403 (${ALL_LIST_KEYS.length} keys)`,
     !wrong.length, wrong.join(' | '));
   await seedKey('fct_lists', LISTS({ employees: [{ name: 'E1', prevailing_rate: 9 }, { name: 'E2' }], suppliers: [{ name: 'S1', phone: '1' }] }));
-  let r = await put(U.T_L2, 'fct_lists', { value: LISTS({ employees: [{ name: 'E1' }], suppliers: [{ name: 'S1' }, { name: 'S2' }], field_types: ['F'] }) });
-  const v = await blob('fct_lists');
-  assert('level 2\'s whole save of the lists: {ok, listsKept}, the men and stored suppliers kept as stored', same(r.body, { ok: true, listsKept: true })
-    && v.employees.length === 2 && v.employees[0].prevailing_rate === 9 && same(v.suppliers[0], { name: 'S1', phone: '1' }) && same(v.field_types, ['F']), show(r));
+  const was = await blob('fct_lists');
+  let r = await put(U.T_L2, 'fct_lists', { value: LISTS({ employees: [{ name: 'E1' }], suppliers: [{ name: 'S1' }, { name: 'S2' }], field_types: ['F'] }) }, { rev: 7 });
+  let r2 = await put(U.T_L2, 'fct_lists', { value: LISTS({ field_types: ['F'] }) });
+  assert('level 2\'s whole save of the lists: from build 7 Reload, from build 8 403 in the whole words; nothing written (S7 is gone)', reload(r)
+    && r2.statusCode === 403 && r2.body.detail === 'The lists can be replaced or cleared by level 3 and admin only, so this was not saved.'
+    && same(await blob('fct_lists'), was), show(r) + show(r2));
   const at = (await q(`SELECT updated_at FROM app_data WHERE key = $1`, [S('fct_crm_people')]))[0].updated_at;
-  r = await put(U.T_SALES, 'fct_crm_people', { value: [{ id: 'x' }], baseUpdatedAt: new Date(at).toISOString() });
-  let r2 = await put(U.T_SALES, 'fct_crm_people', { value: [{ id: 'y' }], baseUpdatedAt: new Date(at).toISOString() });
-  assert('baseUpdatedAt as before: matching lands, stale is 409', r.statusCode === 200 && r2.statusCode === 409
-    && /changed since it was read\. Re-read and retry\./.test(r2.body.detail), show(r) + show(r2));
+  r = await put(U.T_SALES, 'fct_crm_people', { value: [{ id: 'x' }], baseUpdatedAt: new Date(at).toISOString() }, { rev: 5 });
+  r2 = await put(U.T_SALES, 'fct_crm_people', { value: [{ id: 'y' }], baseUpdatedAt: new Date(at).toISOString() });
+  assert('baseUpdatedAt: from build 5 Reload; from build 8 400 (send baseVersion)', reload(r) && r2.statusCode === 400
+    && r2.body.error === JV.SEND_BASE_VERSION, show(r) + show(r2));
   await seedKey('fct_crm_people', [{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
-  r = await put(U.T_SALES, 'fct_crm_people', { value: [] });
+  r = await put(U.T_SALES, 'fct_crm_people', { value: [], baseVersion: await dbVersion('fct_crm_people') });
   await seedKey('fct_paving_lists', LISTS({ employees: [{ name: 'a' }, { name: 'b' }] }));
-  r2 = await put(U.T_ADMIN, 'fct_paving_lists', { value: LISTS() });
-  assert('the wipe guards as before: an emptied list refused', r.statusCode === 409 && r.body.error === 'Refusing to wipe data'
+  r2 = await put(U.T_ADMIN, 'fct_paving_lists', { value: LISTS(), baseVersion: await dbVersion('fct_paving_lists') });
+  assert('the wipe guards as before, on a save on its base: an emptied list refused', r.statusCode === 409 && r.body.error === 'Refusing to wipe data'
     && r2.statusCode === 409 && r2.body.error === 'Refusing to wipe lists', show(r) + show(r2));
   r = await put(U.T_ADMIN, 'fct_soe_units', { value: { 'A||B': 'SY' } }, { rev: 4 });
   r2 = await put(U.T_L2, 'fct_scale_manual', { value: [] });
@@ -840,14 +900,19 @@ async function testWholeSaves() {
   assert('the units from below build 5: 409 Reload; scale entries below level 3: 403', r.statusCode === 409 && r.body.error === 'Reload'
     && r3.statusCode === 409 && r2.statusCode === 403, show(r) + show(r2));
   const levels = [];
-  for (const [who, key] of [['T_SALES', 'fct_crm_opportunities'], ['T_L1', 'fct_lucius_locations'], ['T_L2', 'fct_conschedule_templates'],
-    ['P_SALES', 'fct_paving_crm_people'], ['K_L2', 'fct_kiewit_conschedule_templates'], ['T_L1', 'fct_kiewit_crm_people']]) {
+  // (Below sales, level 3 and admin, the CRM's and Lucius's whole saves are
+  // checked in test-g5-gate-sql.js, T8.)
+  for (const [who, key, want] of [['T_SALES', 'fct_crm_opportunities', 200], ['T_SALES', 'fct_lucius_locations', 200], ['T_L2', 'fct_conschedule_templates', 403],
+    ['T_L1', 'fct_conschedule_templates', 403], ['P_SALES', 'fct_paving_crm_people', 200], ['K_L2', 'fct_kiewit_conschedule_templates', 200],
+    ['T_L1', 'fct_kiewit_crm_people', 403]]) {
     await dropKey(key);
+    const old = await put(U[who], key, { value: [{ id: 'lv' }] }, { rev: 7 });
     const r = await put(U[who], key, { value: [{ id: 'lv' }] });
-    const want = who === 'T_L1' && key === 'fct_kiewit_crm_people' ? 403 : 200;
-    if (r.statusCode !== want) levels.push(`${who} ${key}: ${show(r)}`);
+    // A login with no access to the division is refused before any list rule (403 either way).
+    const oldWant = key === 'fct_kiewit_crm_people' ? 403 : 409;
+    if (r.statusCode !== want || old.statusCode !== oldWant) levels.push(`${who} ${key}: ${show(old)} ${show(r)}`);
   }
-  assert('…every level as before (a whole save is not held to the endpoint\'s levels)', !levels.length, levels.join(' | '));
+  assert('…held to the endpoint\'s levels from build 8 (LIST_LEVELS), and every level refused Reload from build 7', !levels.length, levels.join(' | '));
 }
 
 // ── T14, T15 ─────────────────────────────────────────────────────────────
@@ -1146,9 +1211,9 @@ async function testReviewFixes() {
   assert('…the same operations again: replayed', r.body.replayed === true && st(r) === 'ok', show(r));
   const ridM = `mathis.${hex32()}`;
   await post(U.P_L3, 'fct_paving_lists', [{ op: 'add', list: 'field_types', entry: 'Clay' }]);
-  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'Clay' }] });
+  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'Clay' }] }, { mathis: true });
   const ridMOk = st(r) === 'ok';
-  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'CLAY' }] });
+  r = await postBody(U.P_L3, 'fct_paving_lists', { rid: ridM, atomic: true, ops: [{ op: 'remove', list: 'field_types', match: 'clay', expect: 'CLAY' }] }, { mathis: true });
   assert('…the same operations read afresh (a Mathis card confirmed again, its remove\'s expect read again): replayed', ridMOk
     && r.body.replayed === true && st(r) === 'ok', show(r));
 
@@ -1234,8 +1299,10 @@ async function testNew() {
   r = await patch(U.K_L3, 'fct_kiewit_lists', { fields: { job_classes: ['X'] }, baseVersion: v1 }, { query: V1 });
   assert('…on the current base: merged, its version answered with versions=1', r.statusCode === 200 && r.body.version === await dbVersion('fct_kiewit_lists')
     && same((await blob('fct_kiewit_lists')).job_classes, ['X']), show(r));
-  await seedKey('fct_kiewit_crm_people', [{ id: 'k1' }]);
-  r = await patch(U.K_L3, 'fct_kiewit_crm_people', { fields: { a: 1 }, baseVersion: await dbVersion('fct_kiewit_crm_people') });
+  // A Turf CRM key: G5 changed this from Kiewit's, whose merge is now
+  // refused 403 "This division has no CRM" before its base is weighed.
+  await seedKey('fct_crm_touches', [{ id: 'k1' }]);
+  r = await patch(U.T_L3, 'fct_crm_touches', { fields: { a: 1 }, baseVersion: await dbVersion('fct_crm_touches') });
   assert('…into a list that is no object, at its current base: 404 Not found', r.statusCode === 404 && r.body.error === 'Not found', show(r));
   await dropKey('fct_kiewit_soe_units');
   r = await patch(U.K_L3, 'fct_kiewit_soe_units', { fields: { a: 1 }, baseVersion: v1 });

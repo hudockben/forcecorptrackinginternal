@@ -16,7 +16,7 @@ const dailyMoney = require('./lib/daily-money');
 // Below level 3 a row is sent without its money, with its "no price on file"
 // flags; the sales level is sent no payroll haul's money either
 // (api/lib/money-redact.js).
-const { dailyRowWithoutMoney, dailyRowShown, dailyNoPrice, payrollHaulShown, noStore } = require('./lib/money-redact');
+const { dailyRowShown, dailyNoPrice, payrollHaulShown, salesDailyRowShown, salesHaulShown, DAILY_PEOPLE_KEYS, noStore } = require('./lib/money-redact');
 // An Inventory entry lets go of a Daily Tracking row deleted here
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows } = require('./lib/inventory-links');
@@ -501,6 +501,21 @@ const keeperRow = (mayPrice, row, body) =>
   dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
 
 /**
+ * Who worked a row its job's record still carries (ctx.embedded, read by
+ * dailyMoney.readKeeperContext), where the row sent leaves a key of it out
+ * (DAILY_PEOPLE_KEYS): as the record holds it. The sales level is sent such
+ * a row without them (money-redact.js salesJobShown), and its page moves the
+ * row out as read. Nothing for a row the record does not carry, or a key sent.
+ */
+function carriedPeople(row, ctx) {
+  const carried = row && ctx && ctx.embedded ? ctx.embedded.get(row.id == null ? '' : String(row.id)) : null;
+  const out = {};
+  if (!carried || typeof carried !== 'object') return out;
+  for (const k of DAILY_PEOPLE_KEYS) if (row[k] === undefined && carried[k] !== undefined) out[k] = carried[k];
+  return out;
+}
+
+/**
  * New truck's rows `ids` (api/lib/trucking-keep.js isTruckRow, as stored)
  * given the rate of the trucking entry of their job that links each, read in
  * this one statement: from the stored list, else the table. A trucking save
@@ -613,13 +628,18 @@ module.exports = async (req, res) => {
       // not carry is kept). The Trucking tab's payroll hauls keep the truck's
       // price and total for level 1 and 2, who see trucking money; the sales
       // level follows its jobs, not what they cost, and is sent none of it.
+      // Nor who worked on them: a row comes to the sales level without its
+      // employee, job class, hours, machine and crew size (salesDailyRowShown),
+      // and a payroll haul with its driver, truck and hours, as the Trucking
+      // tab lists its own entries, but no job class, labour hours or crew size
+      // (salesHaulShown). A save of a row read so keeps them (PUT, below).
       // What is sent depends on who asks, so the browser keeps no copy.
       noStore(res);
       const belowL3 = !mayPriceBid(payload, division);
       const sales = isSalesIn(payload, division);
       const sendRows = (rows, hasMore, hauls) => {
         if (!belowL3 && !sales) return res.json({ rows, hasMore });
-        const shown = hauls ? (sales ? dailyRowWithoutMoney : payrollHaulShown) : dailyRowShown;
+        const shown = hauls ? (sales ? salesHaulShown : payrollHaulShown) : (sales ? salesDailyRowShown : dailyRowShown);
         return res.json({ rows: rows.map(shown), hasMore, moneyHidden: true });
       };
 
@@ -759,6 +779,9 @@ module.exports = async (req, res) => {
         try {
           ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: String(projectId), rows: keepers, newRows: true });
         } catch (err) { return refusePriceRead(res, err); }
+        // A row moved out of its job's record as the sales level read it:
+        // who worked, from the record (carriedPeople).
+        keepers.forEach(r => Object.assign(r, carriedPeople(r, ctx)));
         const kept = new Set(keepers);
         toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
       }
@@ -810,6 +833,22 @@ module.exports = async (req, res) => {
         SELECT timesheet_entry_id, po_num FROM daily_tracking
         WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
       `;
+      // Who worked and with what (DAILY_PEOPLE_KEYS), where the row sent
+      // leaves a key out: kept as stored, whoever sends it. The sales level is
+      // sent rows without them (GET above), and its Trucking tab saves a row
+      // an entry links whole, as read (tracker.html _syncTRRowField); a write
+      // it could not send goes again from the browser's write-ahead log under
+      // whoever signs in there next. Sent blank, a key is blank: every page
+      // sends each of them with every row it was sent them on.
+      // (The crew size is not written here.)
+      const peopleLeftOut = DAILY_PEOPLE_KEYS.filter(k => k !== 'num_laborers' && row[k] === undefined);
+      if (existingDt && peopleLeftOut.length) {
+        const [was] = await sql`
+          SELECT employee, job_class, labor_hours, equipment, equip_hours FROM daily_tracking
+          WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+        `;
+        if (was) peopleLeftOut.forEach(k => { row[k] = was[k] == null ? '' : String(was[k]); });
+      }
       if (existingDt && existingDt.timesheet_entry_id != null) {
         // Targeted update — only the whitelisted categorization fields are
         // applied. Other fields in the body are silently ignored even if
@@ -895,6 +934,9 @@ module.exports = async (req, res) => {
           }
           const asNew = Object.assign({}, row, { id });
           const ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: job, rows: [asNew], newRows: !existingDt });
+          // A row not stored yet, moved out of its job's record as the sales
+          // level read it: who worked, from the record (carriedPeople).
+          if (!existingDt) { const carried = carriedPeople(asNew, ctx); Object.assign(row, carried); Object.assign(asNew, carried); }
           fresh = dailyMoney.priceNewRow(asNew, ctx);
           cand = dailyMoney.putCandidates(row, ctx);
         } catch (err) { return refusePriceRead(res, err); }

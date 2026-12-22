@@ -1,40 +1,36 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * A division's lists saved below level 3 (R2's first half), against a real
- * Postgres: the real api/data/[key].js, real sign-in tokens, the real
- * requireAuth reading each users row.
+ * A division's lists saved whole, against a real Postgres: the real
+ * api/data/[key].js, real sign-in tokens, the real requireAuth reading each
+ * users row.
  *
  * Each job division keeps one lists record (fct_lists, fct_paving_lists,
- * fct_kiewit_lists, fct_mansio_lists), saved whole: the employee roster with
- * its pay rates, the equipment list with its machine rates, the suppliers with
- * their details, and the plain pick lists. From a caller below level 3 in the
- * key's division (level 1, level 2, sales; each division by its own level,
- * after the caller's access to it):
+ * fct_kiewit_lists, fct_mansio_lists): the employee roster with its pay
+ * rates, the equipment list with its machine rates, the suppliers with their
+ * details, and the plain pick lists.
  *
- *   employees, equipment   as stored, whatever was sent (rates blanked or
- *   (equipmentList)        changed, men and machines added or dropped); none
- *                          taken where none are stored
- *   suppliers              each stored one whole (its state, address, phone
- *                          and website never the caller's); a name not stored
- *                          (spaces trimmed, case aside) added as sent, once;
- *                          a nameless one not added
- *   the other lists        as sent, under the list-wipe check (a CRM list
- *                          emptied is refused 409; one the merge keeps is not)
- *   ?force=1               the same keep (only the wipe check is skipped)
- *   not a record           (null, a list, text) refused 403, also with force
- *   a merge (PATCH)        of employees, equipment or suppliers refused 403;
- *                          of the other lists as before
- *   compare-and-set        a save landing between the read and the write is
- *                          read again and kept; six rounds lost: 503 with the
- *                          page's 'Unavailable' detail; a read that fails:
- *                          503, nothing written
- *   baseUpdatedAt          Procurement's supplier add: written on the stamp
- *                          it read, or 409 (also when a save lands between
- *                          the check and the write)
- *   the mirror             (syncForKey) is handed what was stored
+ * This suite pinned S7 (money part 2): a whole save below level 3 merged
+ * into the stored record, keeping the rates and the stored suppliers, in a
+ * compare-and-set loop. G5 (Mathis actions PR 5) removed that branch: since
+ * build 6 a page changes the lists one entry at a time through the list
+ * endpoint, which keeps the same rules, and an older page's whole copy took
+ * back a colleague's changes. So it now pins what G5 answers instead:
  *
- * Level 3, admin and a platform admin save as before: as sent.
+ *   a page before build 8  every whole save and merge refused 409 Reload
+ *   (MIN_LIST_REV)         (the words an old page shows as not kept), at
+ *                          every level, ?force=1 and Procurement's old
+ *                          supplier add (baseUpdatedAt) included; nothing
+ *                          stored, nothing handed to the mirror; never a 403
+ *   build 8, below level 3 403 in S7's whole words, nothing stored; access
+ *                          to the division first; each division by the
+ *                          caller's own level in it
+ *   build 8, level 3 up    on the version it read: stored as sent; on
+ *                          another: 409 Conflict; naming none over a stored
+ *                          record: 409 Conflict; the list-wipe check as before
+ *   baseUpdatedAt          from build 8: 400, send baseVersion
+ *   keepLists              S7's merge, kept exported should G5 be rolled
+ *                          back, does what it did
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/fct_test node scripts/test-lists-merge-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -84,8 +80,15 @@ Module._load = function (request, parent, isMain) {
 };
 
 const jwt = require('jsonwebtoken');
-let PAGE_REV = '1';
-try { PAGE_REV = String(require(path.join(ROOT, 'api/lib/page-rev.js')).MIN_PAGE_REV); } catch { /* none */ }
+// The build a page names: the job floor (5), which G5 no longer takes a
+// whole list save from, and the list floor (8), which it does.
+let PAGE_REV = '1', LIST_REV = '8';
+try {
+  const PR = require(path.join(ROOT, 'api/lib/page-rev.js'));
+  PAGE_REV = String(PR.MIN_PAGE_REV);
+  if (PR.MIN_LIST_REV) LIST_REV = String(PR.MIN_LIST_REV);
+} catch { /* none */ }
+const { keepLists } = require(path.join(ROOT, 'api/lib/lists-keep.js'));
 const data = require(path.join(ROOT, 'api/data/[key].js'));
 
 let passed = 0, failed = 0;
@@ -113,9 +116,10 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(method, query, body, user) {
+async function call(method, query, body, user, rev) {
   const res = fakeRes();
-  const headers = { 'x-fct-page-rev': PAGE_REV, authorization: 'Bearer ' + user.token };
+  const headers = { authorization: 'Bearer ' + user.token };
+  if (rev !== null) headers['x-fct-page-rev'] = rev || LIST_REV;
   try {
     await quiet(() => data({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
   } catch (err) {
@@ -123,10 +127,11 @@ async function call(method, query, body, user) {
   }
   return res;
 }
+// extra: { query, body, rev } (rev: the build the page names; null for none).
 const put = (key, value, user, extra) => call('PUT', Object.assign({ key }, (extra && extra.query) || {}),
-  Object.assign({ value }, (extra && extra.body) || {}), user);
-const patch = (key, fields, user) => call('PATCH', { key }, { fields }, user);
-const getIt = (key, user) => call('GET', { key }, {}, user);
+  Object.assign({ value }, (extra && extra.body) || {}), user, extra && extra.rev);
+const patch = (key, fields, user, extra) => call('PATCH', { key }, Object.assign({ fields }, (extra && extra.body) || {}), user, extra && extra.rev);
+const getIt = (key, user, rev) => call('GET', { key }, {}, user, rev);
 
 // ── People ───────────────────────────────────────────────────────────────
 // roles: a division_roles map, null for a platform admin, or { legacy: role }
@@ -173,6 +178,8 @@ const seedKey = (key, value) => q(
    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
 const read = async key => { const r = await q(`SELECT value FROM app_data WHERE key = $1`, [CO + ':' + key]); return r.length ? r[0].value : undefined; };
 const stampOf = async key => { const r = await q(`SELECT updated_at::text AS t FROM app_data WHERE key = $1`, [CO + ':' + key]); return r.length ? r[0].t : null; };
+// The version a page of build 8 reads with the record (api/lib/job-version.js).
+const versionOf = async key => { const r = await q(`SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS v FROM app_data WHERE key = $1`, [CO + ':' + key]); return r.length ? r[0].v : null; };
 const dropKey = key => q(`DELETE FROM app_data WHERE key = $1`, [CO + ':' + key]);
 
 // A division's lists as the office keeps them.
@@ -241,213 +248,150 @@ const KEYS = [
   { key: 'fct_kiewit_lists', below: ['K_L1', 'K_L2'],            top: ['K_ADMIN'] },
   { key: 'fct_mansio_lists', below: ['M_L2'],                    top: ['M_L3'] },
 ];
-const OK_KEPT = r => r.statusCode === 200 && r.body && r.body.ok === true;
 const lastMirror = key => [...mirrored].reverse().find(m => m.key === key);
+const RELOAD = 'This page is out of date, so the change was not saved. Reload the page, then make the change again.';
+const WHOLE = 'The lists can be replaced or cleared by level 3 and admin only, so this was not saved.';
+const isReload = r => r.statusCode === 409 && r.body && r.body.error === 'Reload' && r.body.detail === RELOAD;
+const isWhole = r => r.statusCode === 403 && r.body && r.body.error === 'Refused' && r.body.detail === WHOLE;
+const isConflict = r => r.statusCode === 409 && r.body && r.body.error === 'Conflict';
+const onBase = async key => ({ body: { baseVersion: await versionOf(key) } });
 
 (async () => {
   try {
     await setup();
 
-    // ── Each key, each level below 3 ──────────────────────────────────────
+    // ── Each key, each level, from a page before build 8 ──────────────────
     for (const { key, below, top } of KEYS) {
-      for (const who of below) {
-        console.log(`\n[${key}, ${who}: a stale copy saved, rates blanked and changed, men, machines and suppliers added]`);
-        await seedKey(key, STORED());
-        mirrored.length = 0;
-        const r = await put(key, SENT(), U[who]);
-        const v = await read(key);
-        assert('answered ok (200), so an open tab does not retry', OK_KEPT(r), show(r));
-        assert('the employees as stored: every rate, Ann\'s class, Old Hand, no Zed', same(v.employees, STORED().employees), J(v.employees));
-        assert('the equipment as stored: every rate, the register mark, Laser, no Gold Loader', same(v.equipment, STORED().equipment), J(v.equipment));
-        assert('every stored supplier whole (details and all), then New Rock as sent and Gravel Bros, once each; no nameless one',
-          same(v.suppliers, MERGED().suppliers), J(v.suppliers));
-        assert('the other lists as sent: a field type added, a cost code renamed, a CRM value added',
-          same(v.field_types, SENT().field_types) && same(v.cost_codes, SENT().cost_codes) && same(v.crm_sources, SENT().crm_sources)
-          && v._crm_lists_seeded === true, J(v));
-        assert('nothing else: the record is exactly the merge', same(v, MERGED()), J(v));
-        const m = lastMirror(key);
-        assert('the mirror is handed what was stored, not what was sent', m && same(m.value, MERGED()), m && J(m.value));
-      }
-      for (const who of top) {
-        console.log(`\n[${key}, ${who}: the same save]`);
-        await seedKey(key, STORED());
-        const r = await put(key, SENT(), U[who]);
-        const v = await read(key);
-        assert('stored as sent, as before (200)', r.statusCode === 200 && same(v, SENT()), show(r) + ' ' + J(v));
+      for (const who of below.concat(top)) {
+        console.log(`\n[${key}, ${who}: a whole save, and a merge, from pages before build 8]`);
+        let all = true; const seen = [];
+        for (const [from, rev] of [['build 7', '7'], ['build 5', PAGE_REV], ['build 2', '2'], ['no build named', null]]) {
+          await seedKey(key, STORED());
+          mirrored.length = 0;
+          const r = await put(key, SENT(), U[who], { rev });
+          const f = await put(key, SENT(), U[who], { rev, query: { force: '1' } });
+          const m = await patch(key, { crm_sources: ['Walk-in'] }, U[who], { rev });
+          const ok = isReload(r) && isReload(f) && isReload(m) && same(await read(key), STORED()) && !mirrored.length;
+          if (!ok) { all = false; seen.push(`${from}: ${show(r)} ${show(f)} ${show(m)}`); }
+        }
+        assert('refused 409 Reload (never a 403), forced or not, saved or merged; nothing stored, nothing mirrored', all, seen.join(' | '));
       }
     }
 
-    // ── A copy with no rates at all (what a page reads once rates are not sent) ──
-    console.log('\n[fct_lists, level 2: every list as a page below level 3 would read it, with no rates or details]');
-    await seedKey('fct_lists', STORED());
-    const redacted = Object.assign(STORED(), {
-      employees: STORED().employees.map(e => (typeof e === 'string' ? e : { name: e.name, job_class: e.job_class })),
-      equipment: STORED().equipment.map(e => (typeof e === 'string' ? e : { name: e.name })),
-      suppliers: STORED().suppliers.map(s => (typeof s === 'string' ? s : { name: s.name })),
-    });
-    let r = await put('fct_lists', redacted, U.T_L2);
-    assert('answered ok (200)', OK_KEPT(r), show(r));
-    assert('stored exactly as before: no rate, no supplier detail blanked', same(await read('fct_lists'), STORED()), J(await read('fct_lists')));
-
-    // ── force=1 ───────────────────────────────────────────────────────────
-    console.log('\n[fct_lists, sales, ?force=1]');
-    await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', SENT(), U.T_SALES, { query: { force: '1' } });
-    assert('the same keep: employees, equipment and suppliers as above', OK_KEPT(r) && same(await read('fct_lists'), MERGED()), show(r) + ' ' + J(await read('fct_lists')));
-    await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', { field_types: ['Turf'] }, U.T_L1, { query: { force: '1' } });
-    let v = await read('fct_lists');
-    assert('a record with one list, forced: that list as sent, the other plain lists dropped (as before)',
-      OK_KEPT(r) && same(v.field_types, ['Turf']) && v.crm_sources === undefined && v.cost_codes === undefined, show(r) + ' ' + J(v));
-    assert('…and the employees, equipment and suppliers as stored', same(v.employees, STORED().employees)
-      && same(v.equipment, STORED().equipment) && same(v.suppliers, STORED().suppliers), J(v));
-
-    // ── The list-wipe check, on what would be stored ─────────────────────
-    console.log('\n[fct_lists, level 2: the list-wipe check weighs what would be stored]');
-    await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', Object.assign(SENT(), { crm_sources: [] }), U.T_L2);
-    assert('a CRM list emptied is refused (409, says which)', r.statusCode === 409 && r.body.error === 'Refusing to wipe lists'
-      && /crm_sources \(3\)/.test(r.body.detail), show(r));
-    assert('…nothing stored', same(await read('fct_lists'), STORED()));
-    const noRoster = SENT(); delete noRoster.employees; delete noRoster.equipment; noRoster.suppliers = [];
-    r = await put('fct_lists', noRoster, U.T_L2);
-    v = await read('fct_lists');
-    assert('a save with no employees or equipment, and no suppliers, is not taken for a wipe: they are kept (200)',
-      OK_KEPT(r) && same(v.employees, STORED().employees) && same(v.equipment, STORED().equipment) && same(v.suppliers, STORED().suppliers), show(r) + ' ' + J(v));
-    await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', Object.assign(SENT(), { crm_sources: [] }), U.T_L2, { query: { force: '1' } });
-    v = await read('fct_lists');
-    assert('forced, the CRM list is emptied (as before), the employees kept', OK_KEPT(r) && same(v.crm_sources, []) && same(v.employees, STORED().employees), show(r) + ' ' + J(v));
-
-    // ── Not a record ─────────────────────────────────────────────────────
-    console.log('\n[fct_lists, level 2: a whole save that is not a record]');
+    // ── Build 8, below level 3 ────────────────────────────────────────────
+    for (const { key, below } of KEYS) {
+      console.log(`\n[${key}, below level 3, from build 8]`);
+      const seen = [];
+      for (const who of below) {
+        for (const [what, extra] of [['as sent', {}], ['on the version it read', await onBase(key)], ['forced', { query: { force: '1' } }]]) {
+          await seedKey(key, STORED());
+          const base = what === 'on the version it read' ? await onBase(key) : extra;
+          const r = await put(key, SENT(), U[who], base);
+          if (!(isWhole(r) && same(await read(key), STORED()))) seen.push(`${who} ${what}: ${show(r)}`);
+        }
+        await seedKey(key, STORED());
+        const m = await patch(key, { crm_sources: ['Walk-in'] }, U[who], await onBase(key));
+        if (!(m.statusCode === 403 && same(await read(key), STORED()))) seen.push(`${who} merge: ${show(m)}`);
+      }
+      assert(`${below.join(', ')}: a whole save (as sent, on its version, forced) refused 403 in the whole words; a merge 403; nothing stored`, !seen.length, seen.join(' | '));
+    }
+    console.log('\n[fct_lists, level 2, from build 8: a whole save that is not a record]');
     for (const [label, value, force] of [['null', null, false], ['null, forced', null, true], ['a list, forced', [], true], ['text', 'lists', false]]) {
       await seedKey('fct_lists', STORED());
-      r = await put('fct_lists', value, U.T_L2, force ? { query: { force: '1' } } : undefined);
-      assert(`${label}: refused (403, says level 3 and admin), nothing stored`, r.statusCode === 403 && r.body.error === 'Refused'
-        && /level 3 and admin only/.test(r.body.detail) && same(await read('fct_lists'), STORED()), show(r));
+      const r = await put('fct_lists', value, U.T_L2, force ? { query: { force: '1' } } : undefined);
+      assert(`${label}: refused (403, the whole words), nothing stored`, isWhole(r) && same(await read('fct_lists'), STORED()), show(r));
     }
-    await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', null, U.T_L3, { query: { force: '1' } });
-    assert('(control) level 3, forced: null stored, as before', r.statusCode === 200 && (await read('fct_lists')) === null, show(r));
 
-    // ── No lists stored yet ──────────────────────────────────────────────
-    console.log('\n[fct_kiewit_lists, level 1: no lists stored yet]');
-    await dropKey('fct_kiewit_lists');
-    r = await put('fct_kiewit_lists', SENT(), U.K_L1);
-    v = await read('fct_kiewit_lists');
-    assert('answered ok (200)', OK_KEPT(r), show(r));
-    assert('no employees and no equipment taken from the caller', v && v.employees === undefined && v.equipment === undefined, J(v));
-    assert('its suppliers added, each name once, no nameless one', v && same(v.suppliers, [SENT().suppliers[0], SENT().suppliers[1],
-      SENT().suppliers[2], SENT().suppliers[4], 'Gravel Bros']), v && J(v.suppliers));
-    assert('the other lists as sent', v && same(v.field_types, SENT().field_types) && same(v.cost_codes, SENT().cost_codes), J(v));
-
-    // ── Merges ───────────────────────────────────────────────────────────
-    console.log('\n[a merge (PATCH) below level 3]');
-    for (const [k, fields] of [['employees', { employees: [] }], ['equipment', { equipment: [{ name: 'X', unit_cost: 1 }] }],
-      ['suppliers', { suppliers: [{ name: 'Acme Supply' }] }], ['equipmentList', { equipmentList: [] }], ['employees beside a CRM list', { employees: [], crm_sources: ['A'] }]]) {
-      await seedKey('fct_lists', STORED());
-      r = await patch('fct_lists', fields, U.T_L2);
-      assert(`of ${k}: refused (403), nothing stored`, r.statusCode === 403 && r.body.error === 'Refused' && /level 3 and admin only/.test(r.body.detail)
-        && same(await read('fct_lists'), STORED()), show(r));
-    }
-    await seedKey('fct_paving_lists', STORED());
-    r = await patch('fct_paving_lists', { equipment: [] }, U.P_SALES);
-    assert('Paving\'s sales, of equipment: refused (403)', r.statusCode === 403 && same(await read('fct_paving_lists'), STORED()), show(r));
-    await seedKey('fct_lists', STORED());
-    r = await patch('fct_lists', { crm_sources: ['Referral'] }, U.T_SALES);
-    v = await read('fct_lists');
-    assert('of a CRM list: merged, as before (200)', r.statusCode === 200 && same(v.crm_sources, ['Referral']) && same(v.employees, STORED().employees), show(r));
-    await seedKey('fct_lists', STORED());
-    r = await patch('fct_lists', { employees: [{ name: 'Ann', non_prevailing_rate: 40 }] }, U.T_L3);
-    assert('(control) level 3, of employees: merged, as before (200)', r.statusCode === 200
-      && same((await read('fct_lists')).employees, [{ name: 'Ann', non_prevailing_rate: 40 }]), show(r));
-
-    // ── Each division by its own level, access first ─────────────────────
-    console.log('\n[each division by the caller\'s own level in it]');
+    // ── Each division by the caller's own level, access first ─────────────
+    console.log('\n[each division by the caller\'s own level in it, from build 8]');
     await seedKey('fct_lists', STORED()); await seedKey('fct_paving_lists', STORED());
-    r = await put('fct_lists', SENT(), U.MIXED);
-    assert('level 3 in Turf: Turf\'s lists as sent', r.statusCode === 200 && same(await read('fct_lists'), SENT()), show(r));
-    r = await put('fct_paving_lists', SENT(), U.MIXED);
-    assert('…level 2 in Paving: Paving\'s kept', OK_KEPT(r) && same(await read('fct_paving_lists'), MERGED()), show(r));
-    await seedKey('fct_lists', STORED()); await seedKey('fct_paving_lists', STORED());
-    r = await put('fct_lists', SENT(), U.T_L2_ROLE3);
-    assert('level 2 in Turf whose account says level 3: Turf\'s kept (the division\'s role, not the account\'s)', OK_KEPT(r) && same(await read('fct_lists'), MERGED()), show(r));
-    r = await put('fct_paving_lists', SENT(), U.T_L2_ROLE3);
-    assert('…no role in Paving: refused for want of access (403), before any level is read', r.statusCode === 403 && same(await read('fct_paving_lists'), STORED()), show(r));
+    let r = await put('fct_lists', SENT(), U.MIXED, await onBase('fct_lists'));
+    assert('level 3 in Turf: Turf\'s lists as sent, on the version read', r.statusCode === 200 && same(await read('fct_lists'), SENT()), show(r));
+    r = await put('fct_paving_lists', SENT(), U.MIXED, await onBase('fct_paving_lists'));
+    assert('…level 2 in Paving: refused there (403)', isWhole(r) && same(await read('fct_paving_lists'), STORED()), show(r));
     await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', SENT(), U.LEGACY_L2);
-    assert('an account with no role map, level 2: kept', OK_KEPT(r) && same(await read('fct_lists'), MERGED()), show(r));
+    r = await put('fct_lists', SENT(), U.T_L2_ROLE3, await onBase('fct_lists'));
+    assert('level 2 in Turf whose account says level 3: refused (the division\'s role, not the account\'s)', isWhole(r) && same(await read('fct_lists'), STORED()), show(r));
+    r = await put('fct_paving_lists', SENT(), U.T_L2_ROLE3, await onBase('fct_paving_lists'));
+    assert('…no role in Paving: refused for want of access (403), before any level is read', r.statusCode === 403 && r.body.detail !== WHOLE
+      && same(await read('fct_paving_lists'), STORED()), show(r));
+    r = await put('fct_paving_lists', SENT(), U.T_L2_ROLE3, { rev: '7' });
+    assert('…and from build 7, refused for want of access too (a 403 the page has always had)', r.statusCode === 403, show(r));
     await seedKey('fct_lists', STORED());
-    r = await put('fct_lists', SENT(), U.LEGACY_L3);
+    r = await put('fct_lists', SENT(), U.LEGACY_L2, await onBase('fct_lists'));
+    assert('an account with no role map, level 2: refused', isWhole(r) && same(await read('fct_lists'), STORED()), show(r));
+    await seedKey('fct_lists', STORED());
+    r = await put('fct_lists', SENT(), U.LEGACY_L3, await onBase('fct_lists'));
     assert('an account with no role map, level 3: as sent', r.statusCode === 200 && same(await read('fct_lists'), SENT()), show(r));
 
-    // ── Procurement's supplier add (baseUpdatedAt) ───────────────────────
-    console.log('\n[fct_lists, level 2: Procurement adds a supplier, sending the stamp it read]');
-    await seedKey('fct_lists', STORED());
-    let got = await getIt('fct_lists', U.T_L2);
-    const fresh = got.body.value;
-    const added = Object.assign({}, fresh, { suppliers: fresh.suppliers.concat([{ name: 'Mulch Mart', state: '', address: '', phone: '', website: '' }]) });
-    r = await put('fct_lists', added, U.T_L2, { body: { baseUpdatedAt: got.body.updated_at } });
-    v = await read('fct_lists');
-    assert('written (200): the supplier added, the rest as stored', OK_KEPT(r)
-      && same(v, Object.assign(STORED(), { suppliers: STORED().suppliers.concat([{ name: 'Mulch Mart', state: '', address: '', phone: '', website: '' }]) })), show(r) + ' ' + J(v));
-    r = await put('fct_lists', added, U.T_L2, { body: { baseUpdatedAt: got.body.updated_at } });
-    assert('the same stamp again, now stale: 409 Conflict, so it reads again', r.statusCode === 409 && r.body.error === 'Conflict', show(r));
-    // A save landing between the stamp's check and the write.
-    got = await getIt('fct_lists', U.T_L2);
-    let bumped = false;
-    hook = async (text, values) => {
-      if (!bumped && /^SELECT updated_at FROM app_data WHERE key = \$1$/.test(text.trim()) && values[0] === CO + ':fct_lists') {
-        bumped = true;
-        await q(`UPDATE app_data SET value = jsonb_set(value, '{crm_sources}', '["Referral","Website","Trade Show","Fair"]'::jsonb), updated_at = NOW() WHERE key = $1`, [CO + ':fct_lists']);
+    // ── Level 3 and up, from build 8 ──────────────────────────────────────
+    for (const { key, top } of KEYS) {
+      console.log(`\n[${key}, ${top.join(', ')}, from build 8]`);
+      const seen = [];
+      for (const who of top) {
+        await seedKey(key, STORED());
+        mirrored.length = 0;
+        const stale = await versionOf(key);
+        const ok = await put(key, SENT(), U[who], { body: { baseVersion: stale } });
+        const mirror = lastMirror(key);
+        if (!(ok.statusCode === 200 && same(await read(key), SENT()) && mirror && same(mirror.value, SENT()))) seen.push(`${who} on its version: ${show(ok)}`);
+        const again = await put(key, STORED(), U[who], { body: { baseVersion: stale } });
+        if (!(isConflict(again) && same(await read(key), SENT()))) seen.push(`${who} on an older version: ${show(again)}`);
+        const none = await put(key, STORED(), U[who]);
+        if (!(isConflict(none) && same(await read(key), SENT()))) seen.push(`${who} naming none: ${show(none)}`);
       }
-    };
-    r = await put('fct_lists', Object.assign({}, got.body.value, { suppliers: got.body.value.suppliers.concat([{ name: 'Late Supply' }]) }), U.T_L2,
-      { body: { baseUpdatedAt: got.body.updated_at } });
-    hook = null;
-    v = await read('fct_lists');
-    assert('a save landing between the stamp\'s check and the write: 409, the other save kept, nothing of this one',
-      bumped && r.statusCode === 409 && r.body.error === 'Conflict' && same(v.crm_sources, ['Referral', 'Website', 'Trade Show', 'Fair'])
-      && !v.suppliers.some(s => s && s.name === 'Late Supply'), show(r) + ' ' + J(v));
+      assert('on the version read: stored as sent, the mirror handed it; on an older one, or naming none over the record: 409 Conflict, nothing written', !seen.length, seen.join(' | '));
+    }
+    console.log('\n[fct_kiewit_lists, Kiewit admin, from build 8: no lists stored yet]');
+    await dropKey('fct_kiewit_lists');
+    r = await put('fct_kiewit_lists', SENT(), U.K_ADMIN);
+    assert('a save naming no version makes the record, as sent', r.statusCode === 200 && same(await read('fct_kiewit_lists'), SENT()), show(r));
+    await dropKey('fct_kiewit_lists');
+    r = await put('fct_kiewit_lists', SENT(), U.K_L1);
+    assert('…below level 3, refused (403), nothing made', isWhole(r) && (await read('fct_kiewit_lists')) === undefined, show(r));
 
-    // ── Compare-and-set ──────────────────────────────────────────────────
-    console.log('\n[fct_lists, level 2: a level 3 re-prices a man between the read and the write]');
+    // ── The list-wipe check, on a save of build 8 on its version ──────────
+    console.log('\n[fct_lists, level 3, from build 8: the list-wipe check as before]');
     await seedKey('fct_lists', STORED());
-    let rounds = 0;
-    const casRead = (text, values) => /SELECT value, updated_at, updated_at::text AS t FROM app_data WHERE key = \$1/.test(text) && values[0] === CO + ':fct_lists';
-    hook = async (text, values) => {
-      if (casRead(text, values) && rounds++ === 0) {
-        await q(`UPDATE app_data SET value = jsonb_set(value, '{employees,0,non_prevailing_rate}', '44'::jsonb), updated_at = NOW() WHERE key = $1`, [CO + ':fct_lists']);
-      }
-    };
-    r = await put('fct_lists', SENT(), U.T_L2);
-    hook = null;
-    v = await read('fct_lists');
-    assert('read again and written (200, two rounds)', OK_KEPT(r) && rounds === 2, show(r) + ' rounds ' + rounds);
-    assert('Ann\'s new rate (44), as the level 3 set it in between, is kept', v.employees[0].non_prevailing_rate === 44 && same(v.employees.slice(1), STORED().employees.slice(1)), J(v.employees));
-    assert('…and the save\'s own changes taken', same(v.crm_sources, SENT().crm_sources) && same(v.suppliers, MERGED().suppliers), J(v));
+    r = await put('fct_lists', Object.assign(SENT(), { crm_sources: [] }), U.T_L3, await onBase('fct_lists'));
+    assert('a CRM list emptied is refused (409, says which), nothing stored', r.statusCode === 409 && r.body.error === 'Refusing to wipe lists'
+      && /crm_sources \(3\)/.test(r.body.detail) && same(await read('fct_lists'), STORED()), show(r));
+    r = await put('fct_lists', Object.assign(SENT(), { crm_sources: [] }), U.T_L3, Object.assign({ query: { force: '1' } }, await onBase('fct_lists')));
+    assert('forced: emptied', r.statusCode === 200 && same((await read('fct_lists')).crm_sources, []), show(r));
 
-    console.log('\n[fct_lists, level 2: saved by others between every read and write]');
+    // ── A merge from build 8 ──────────────────────────────────────────────
+    console.log('\n[a merge (PATCH) from build 8]');
     await seedKey('fct_lists', STORED());
-    rounds = 0;
-    hook = async (text, values) => {
-      if (casRead(text, values)) { rounds++; await q(`UPDATE app_data SET updated_at = NOW() WHERE key = $1`, [CO + ':fct_lists']); }
-    };
-    r = await put('fct_lists', SENT(), U.T_L2);
-    hook = null;
-    assert('six rounds, then refused 503 with the page\'s \'Unavailable\' and a detail to show', rounds === 6 && r.statusCode === 503
-      && r.body.error === 'Unavailable' && /lists/.test(r.body.detail) && /not saved/.test(r.body.detail), show(r) + ' rounds ' + rounds);
-    assert('…nothing of it stored', same(await read('fct_lists'), STORED()));
+    r = await patch('fct_lists', { employees: [{ name: 'Ann', non_prevailing_rate: 40 }] }, U.T_L3, await onBase('fct_lists'));
+    assert('level 3, on the version read: merged (200)', r.statusCode === 200
+      && same((await read('fct_lists')).employees, [{ name: 'Ann', non_prevailing_rate: 40 }]) && same((await read('fct_lists')).suppliers, STORED().suppliers), show(r));
+    r = await patch('fct_lists', { crm_sources: ['Referral'] }, U.T_L3);
+    assert('…naming no version, over the record: 409 Conflict, nothing merged', isConflict(r) && same((await read('fct_lists')).crm_sources, STORED().crm_sources), show(r));
+    await seedKey('fct_lists', STORED());
+    r = await patch('fct_lists', { crm_sources: ['Referral'] }, U.T_SALES, await onBase('fct_lists'));
+    assert('Turf sales, of a CRM list, on the version read: refused (403; a merge is weighed as the whole record), nothing stored',
+      r.statusCode === 403 && same(await read('fct_lists'), STORED()), show(r));
 
-    console.log('\n[fct_lists, level 2: the stored lists cannot be read]');
-    await seedKey('fct_lists', STORED());
-    const stamp = await stampOf('fct_lists');
-    hook = async (text, values) => { if (casRead(text, values)) throw new Error('read failed'); };
-    r = await put('fct_lists', SENT(), U.T_L2);
-    hook = null;
-    assert('refused 503 (the server could not check the save), nothing written', r.statusCode === 503 && r.body.error === 'Unavailable'
-      && (await stampOf('fct_lists')) === stamp && same(await read('fct_lists'), STORED()), show(r));
+    // ── Procurement's old supplier add (baseUpdatedAt) ────────────────────
+    console.log('\n[fct_lists: Procurement adds a supplier, sending the stamp it read]');
+    for (const who of ['T_L2', 'T_L3']) {
+      await seedKey('fct_lists', STORED());
+      const got = await getIt('fct_lists', U[who], PAGE_REV);
+      const fresh = got.body.value;
+      const added = Object.assign({}, fresh, { suppliers: fresh.suppliers.concat([{ name: 'Mulch Mart', state: '', address: '', phone: '', website: '' }]) });
+      r = await put('fct_lists', added, U[who], { rev: PAGE_REV, body: { baseUpdatedAt: got.body.updated_at } });
+      assert(`${who}, from a page of build 5: refused 409 Reload (the page shows the supplier was not added), nothing stored`,
+        isReload(r) && same(await read('fct_lists'), STORED()), show(r));
+    }
+    const at = (await getIt('fct_lists', U.T_L3)).body.updated_at;
+    r = await put('fct_lists', STORED(), U.T_L3, { body: { baseUpdatedAt: at } });
+    assert('level 3, from build 8: 400, send baseVersion; nothing written', r.statusCode === 400 && /baseVersion/.test(r.body.error)
+      && same(await read('fct_lists'), STORED()), show(r));
+
+    // ── keepLists, kept exported should G5 be rolled back ─────────────────
+    console.log('\n[keepLists (S7\'s merge), still exported]');
+    assert('a level 2 copy merged into the stored lists: rates and stored suppliers kept, new names added once', same(keepLists(SENT(), STORED()), MERGED()),
+      J(keepLists(SENT(), STORED())));
   } catch (err) {
     failed++;
     console.error('  ✗ crashed:', err && err.stack || err);

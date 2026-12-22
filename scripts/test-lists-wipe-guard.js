@@ -25,8 +25,10 @@
  *   retry finishes the load and redraws. An answered read behaves as before.
  *
  *   The server. A PUT of fct_lists, fct_paving_lists or fct_kiewit_lists may
- *   not empty or drop a list holding more than one entry — which also stops
- *   a tab still running the old page. One-at-a-time removal still works.
+ *   not empty or drop a list holding more than one entry. One-at-a-time
+ *   removal still works. Since G5 such a save is taken only from a page of
+ *   build 8 on, on the version it read (or, naming none, where there is no
+ *   list yet): a tab still running an older page is refused before it.
  *
  *   The empty box. The list div is written with nothing inside when the list
  *   is empty, so its :empty placeholder shows instead of a blank strip.
@@ -425,7 +427,11 @@ const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_
      2. The server
      ─────────────────────────────────────────────────────────────────────── */
 
-  const db = { value: null, exists: false };
+  // G5 changed this stand-in: the saves below are sent as a page of build 8
+  // sends them, on the version they read, so it also answers the read with
+  // the version (job-version.js readVersioned) and the write on it.
+  const db = { value: null, exists: false, version: '2026-12-01T00:00:00.000001Z', n: 1 };
+  const nextVersion = () => `2026-12-01T00:00:00.${String(++db.n).padStart(6, '0')}Z`;
   const orig = Module._load;
   Module._load = function (req, parent) {
     if (req === '@neondatabase/serverless') {
@@ -437,6 +443,22 @@ const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_
         }
         if (/^SELECT value FROM app_data/.test(q)) {
           return Promise.resolve(db.exists ? [{ value: db.value }] : []);
+        }
+        if (/^SELECT value, to_char\(updated_at/.test(q)) {
+          return Promise.resolve(db.exists ? [{ value: db.value, version: db.version }] : []);
+        }
+        if (/^UPDATE app_data SET value = , updated_at = GREATEST/.test(q)) {
+          if (!db.exists || vals[2] !== db.version) return Promise.resolve([]);
+          db.value = JSON.parse(vals[0]);
+          db.version = nextVersion();
+          return Promise.resolve([{ version: db.version }]);
+        }
+        if (/^INSERT INTO app_data .* ON CONFLICT \(key\) DO NOTHING/.test(q)) {
+          if (db.exists) return Promise.resolve([]);
+          db.value = JSON.parse(vals[1]);
+          db.exists = true;
+          db.version = nextVersion();
+          return Promise.resolve([{ version: db.version }]);
         }
         if (/^INSERT INTO app_data/.test(q)) {
           db.value = JSON.parse(vals[1]);
@@ -472,8 +494,12 @@ const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_
   const handler = require(path.join(ROOT, 'api', 'data', '[key].js'));
   Module._load = orig;
 
-  const put = (key, value, query = {}) => new Promise(resolve => {
-    const req = { method: 'PUT', query: { key, ...query }, headers: {}, body: { value } };
+  // As a page of build 8 saves a list whole: on the version it read; with
+  // `base: null`, naming none (made only where there is none yet); `rev`
+  // the build the page names.
+  const put = (key, value, query = {}, { base = db.version, rev = '8' } = {}) => new Promise(resolve => {
+    const req = { method: 'PUT', query: { key, ...query }, headers: rev === null ? {} : { 'x-fct-page-rev': rev },
+      body: base === null ? { value } : { value, baseVersion: base } };
     const res = {
       setHeader() {}, status(c) { this._c = c; return this; },
       json(o) { resolve({ code: this._c || 200, body: o }); },
@@ -538,7 +564,7 @@ const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_
   }
   {
     store(null);
-    const r = await put('fct_lists', WIPE);
+    const r = await put('fct_lists', WIPE, {}, { base: null });
     assert('the first save of a new company', r.code === 200, JSON.stringify(r));
   }
   {
@@ -548,8 +574,23 @@ const NEW_HIRE = { op: 'add', list: 'employees', entry: { name: 'New Hire', non_
   }
   {
     store({ people: ['a', 'b'] });
-    const r = await put('fct_presence', { people: [] });
+    const r = await put('fct_presence', { people: [] }, {}, { base: null });
     assert('other object blobs are left alone', r.code === 200, JSON.stringify(r));
+  }
+
+  console.log('\n[G5: a tab still running a page before build 8 is refused before the guard]');
+  {
+    store(STORED);
+    const before = JSON.stringify(db.value);
+    const RELOAD = 'This page is out of date, so the change was not saved. Reload the page, then make the change again.';
+    const wipe = await put('fct_lists', WIPE, {}, { base: null, rev: null });
+    const one = await put('fct_lists', { ...STORED, employees: STORED.employees.slice(0, 2) }, {}, { base: null, rev: '7' });
+    assert('its wipe, and its ordinary save, are refused with the reload line; nothing written',
+      [wipe, one].every(r => r.code === 409 && r.body.error === 'Reload' && r.body.detail === RELOAD) && JSON.stringify(db.value) === before,
+      JSON.stringify([wipe, one]));
+    const made = await put('fct_lists', STORED, {}, { base: null });
+    assert('a save of build 8 that names no version, over a stored list: Conflict, nothing written',
+      made.code === 409 && made.body.error === 'Conflict' && JSON.stringify(db.value) === before, JSON.stringify(made));
   }
 
   /* ───────────────────────────────────────────────────────────────────────

@@ -228,7 +228,12 @@ const stored = async key => {
 
 // What the sales level is not sent, under every name it is stored by.
 const HIDDEN = ['contract-amount', 'contract_amount', 'contract-value', 'contract_value', 'revised-amount', 'revised_amount',
-  'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone'];
+  'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone',
+  // and the job card beyond the job's identity (money-redact.js SALES_CARD_JOB_KEYS)
+  'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact', 'contract-type', 'contract_type',
+  'prevailing_wage', 'contract-days', 'contract_days', 'assigned_employees', 'assigned_equipment',
+  'address', 'scope', 'notes', 'sqft', 'site', 'home-year', 'exclude-from-executive', 'exclude_from_executive',
+  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures'];
 const PRICE_KEYS = ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'];
 // The job's dollar figures: its contract, its contract with the change order,
 // the change order, what is invoiced, a year's part of the contract and of
@@ -259,7 +264,7 @@ const JOB = () => ({
   ],
   dailyRows: [{ id: 'emb1', date: '2026-11-02', employee: 'Ann', labor_hours: '8', rate: '33.5', cost_code: '01', sub_code: '100' }],
 });
-const IDENTITY = ['id', 'project-name', 'job-number', 'status', 'client', 'pm', 'address', 'city-state', 'start-date', 'end-date', 'scope', 'sqft'];
+const IDENTITY = ['id', 'project-name', 'job-number', 'status', 'client', 'city-state', 'start-date', 'end-date'];
 const DIVS = [
   { d: 'turf', p: 'fct_', sales: ['T_SALES', 'TS_PL2', 'T_SALES_ROLE3'], basic: ['T_L1', 'T_L2', 'TL2_PS'], top: ['T_L3', 'T_ADMIN', 'PLAT'] },
   { d: 'paving', p: 'fct_paving_', sales: ['P_SALES', 'TL2_PS'], basic: ['P_L1', 'P_L2', 'TS_PL2'], top: ['P_L3', 'PLAT'] },
@@ -303,8 +308,14 @@ async function testUnits() {
   assert('the record is not changed in place', JSON.stringify(job) === before);
   checkSales('salesJobShown', shown);
   const below = redactJob(job);
-  assert('everything else as below level 3 (redactJob)',
-    J(Object.assign(Object.fromEntries(Object.entries(below).filter(([k]) => !HIDDEN.includes(k))), { contractHidden: true })) === J(shown));
+  // The rows the record still carries without who worked, too
+  // (scripts/test-hidden-records-sql.js).
+  const PEOPLE = ['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers'];
+  const rest = Object.fromEntries(Object.entries(below).filter(([k]) => !HIDDEN.includes(k)));
+  if (Array.isArray(rest.dailyRows)) rest.dailyRows = rest.dailyRows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !PEOPLE.includes(k))));
+  assert('everything else as below level 3 (redactJob), the carried rows without who worked',
+    J(Object.assign(rest, { contractHidden: true })) === J(shown) && Array.isArray(shown.dailyRows) && shown.dailyRows.length === 1
+    && !('employee' in shown.dailyRows[0]) && !('labor_hours' in shown.dailyRows[0]), J(shown.dailyRows));
 
   const s = JOB();
   const kept = keepSalesHidden({ id: JOB_ID, 'project-name': 'Renamed', 'contract-amount': '', invoices: [], 'contract-value': '1', newKey: 'n' }, s);
@@ -377,7 +388,7 @@ async function testProjectsTable() {
   await q(`INSERT INTO projects (id, company_code, name, job_number, contract_amount, revised_amount, retention)
            VALUES ('tp1', $1, 'Table Job', '26-411', 250000, 263000, 7)`, [CO]);
   const projOf = r => (r.body && r.body.projects && r.body.projects[0]) || {};
-  for (const who of ['T_SALES', 'TS_PL2', 'T_SALES_ROLE3', 'P_SALES']) {
+  for (const who of ['T_SALES', 'TS_PL2', 'T_SALES_ROLE3']) {
     const r = await call(H.projects, 'GET', {}, undefined, U[who]);
     const p = projOf(r);
     assert(`${who}: the job's name and number, no contract, revised amount or retention, no-store`, r.statusCode === 200 && NO_STORE(r)
@@ -393,10 +404,10 @@ async function testProjectsTable() {
   }
   // The jobs table is Turf's: a caller with no Turf access sees no Turf job
   // on the pages.
-  const r = await call(H.projects, 'GET', {}, undefined, U.P_L2);
-  const p = projOf(r);
-  assert('P_L2 (no Turf access): the job\'s name, not its contract', r.statusCode === 200 && p['project-name'] === 'Table Job'
-    && !('contract-amount' in p) && !('retention' in p), show(r));
+  for (const who of ['P_L2', 'P_SALES']) {
+    const r = await call(H.projects, 'GET', {}, undefined, U[who]);
+    assert(`${who} (no Turf access): no Turf job at all`, r.statusCode === 200 && Array.isArray(r.body.projects) && r.body.projects.length === 0, show(r));
+  }
 }
 
 async function testSaves() {
@@ -480,10 +491,10 @@ async function testSaves() {
     await put(key, job);
     const copy = (await call(H.data, 'GET', { key }, undefined, U.T_SALES)).body.value;
     await q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify({ turf: who === 'T_L2' ? 'level2' : who === 'T_L3' ? 'level3' : 'admin' }), U.T_SALES.id]);
-    const r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, copy, { dailyRows: [], notes: 'moved up' }) }, U.T_SALES);
+    const r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, copy, { dailyRows: [], 'end-date': '2027-06-01' }) }, U.T_SALES);
     const after = (await stored(key)).value;
-    assert(`a sales copy${bid ? '' : ' of a job with no bid lines'}, saved by its login moved up to ${who.slice(2)}: 200, the contract and invoices as stored, its note taken, no mark stored`,
-      r.statusCode === 200 && HIDDEN.every(k => J(after[k]) === J(job[k])) && after.notes === 'moved up' && !('contractHidden' in after)
+    assert(`a sales copy${bid ? '' : ' of a job with no bid lines'}, saved by its login moved up to ${who.slice(2)}: 200, the contract and invoices as stored, its end date taken, no mark stored`,
+      r.statusCode === 200 && HIDDEN.every(k => J(after[k]) === J(job[k])) && after['end-date'] === '2027-06-01' && !('contractHidden' in after)
       && J(after.bidItems) === J(job.bidItems), `${show(r)} ${JSON.stringify(after)}`);
     await q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify({ turf: 'sales' }), U.T_SALES.id]);
   }
@@ -595,25 +606,25 @@ async function testKeptSaid() {
     const moved = basic[1];
     const roles = (PEOPLE[moved].roles || {});
     await q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify(Object.assign({}, roles, { [d]: 'sales' })), U[moved].id]);
-    let r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { 'contract-amount': '300000', retention: '9', notes: 'moved down', dailyRows: [] }), costFree: true }, U[moved]);
+    let r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { 'contract-amount': '300000', retention: '9', 'end-date': '2027-06-02', dailyRows: [] }), costFree: true }, U[moved]);
     let after = (await stored(key)).value;
-    assert(`${d}: a level 2 tab, its login moved down to sales, changes the contract and retention: 200, both kept as stored, its note taken`,
-      r.statusCode === 200 && after['contract-amount'] === '250000' && after.retention === '7' && after.notes === 'moved down', `${show(r)} ${JSON.stringify(after)}`);
+    assert(`${d}: a level 2 tab, its login moved down to sales, changes the contract and retention: 200, both kept as stored, its end date taken`,
+      r.statusCode === 200 && after['contract-amount'] === '250000' && after.retention === '7' && after['end-date'] === '2027-06-02', `${show(r)} ${JSON.stringify(after)}`);
     assert(`${d}:   the answer names the two kept, with the line the pages show`, r.body && J(r.body.kept) === J(['contract-amount', 'retention'])
       && r.body.detail === SALES_KEPT_DETAIL, show(r));
     // The same tab, nothing of the money changed: no such line.
     await put(key, JOB());
-    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { notes: 'again', dailyRows: [] }), costFree: true }, U[moved]);
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { 'end-date': '2027-06-03', dailyRows: [] }), costFree: true }, U[moved]);
     assert(`${d}:   its save that changes none of them: 200, nothing named kept`, r.statusCode === 200 && !('kept' in r.body) && !('detail' in r.body)
-      && (await stored(key)).value.notes === 'again', show(r));
+      && (await stored(key)).value['end-date'] === '2027-06-03', show(r));
     await q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify(roles), U[moved].id]);
 
     // A sales tab's own copy, read without them: nothing named kept.
     await put(key, JOB());
     const own = (await call(H.data, 'GET', { key }, undefined, U[sales[0]])).body.value;
-    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, own, { notes: 'sales note', dailyRows: [] }), costFree: true }, U[sales[0]]);
-    assert(`${d}: ${sales[0]} saves its own copy: 200, nothing named kept, its note taken`, r.statusCode === 200 && !('kept' in r.body)
-      && (await stored(key)).value.notes === 'sales note', show(r));
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, own, { 'end-date': '2027-06-04', dailyRows: [] }), costFree: true }, U[sales[0]]);
+    assert(`${d}: ${sales[0]} saves its own copy: 200, nothing named kept, its end date taken`, r.statusCode === 200 && !('kept' in r.body)
+      && (await stored(key)).value['end-date'] === '2027-06-04', show(r));
     // Blank where the stored record has none: not a change.
     const plain = JOB();
     delete plain['contract-value'];

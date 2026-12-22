@@ -347,7 +347,8 @@ function filterCard(card, authz) {
  * What a done change touched, for the console's 'fct-records' message. Kept
  * an object for every widget: { kind:'po', divisions, ids } for an order, and
  * for a filed file (PR 1F) { kind:'doc', divisions, ids (the orders it is on),
- * poIds, poLineIds, projectIds, documentIds }.
+ * poIds, poLineIds, projectIds, documentIds }; a row kind's { kind, divisions,
+ * ids, also? }.
  */
 const ROW_RECORDS = [...new Set(Object.values(rowKinds.KINDS).map(k => k.records).filter(k => k && k !== 'po' && k !== 'doc'))];
 function touchedOut(t) {
@@ -361,8 +362,12 @@ function touchedOut(t) {
       projectIds: list(t.projectIds), documentIds: list(t.documentIds), ...(also.length ? { also } : {}) };
   }
   // A row kind's records message (PR 3): the kind open pages listen for.
+  // also (G6): the other records it moved (a supplier rename's contacts,
+  // Procurement rows and purchase orders), each its own message.
   if (t && typeof t.kind === 'string' && ROW_RECORDS.includes(t.kind)) {
-    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids) };
+    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && (ROW_RECORDS.includes(x.kind) || x.kind === 'po'))
+      .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
+    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids), ...(also.length ? { also } : {}) };
   }
   return { kind: 'po', divisions: list(t && t.divisions), ids: list(t && t.ids) };
 }

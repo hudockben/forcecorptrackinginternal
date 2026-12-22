@@ -27,7 +27,10 @@
  *      prompt, same context. Read from git; it fails loudly if the commit is
  *      missing. The system prompt's CHANGES section alone is taken as it
  *      reads today: the change cards that came after m15 rewrite it for every
- *      widget, older ones included, and the preview never touched it.
+ *      widget, older ones included, and the preview never touched it. So are
+ *      the words on a job's invoices (what a job billed its owner) and the
+ *      rule to answer in plain words: told to every widget's model alike,
+ *      put into m15's own text where m15's words stand, each found once.
  *   6. A documents table's links carry the file's size (sizeBytes) for the
  *      widget's "small enough to show without a tap"; the model's copy has no
  *      link at all.
@@ -194,9 +197,51 @@ let oldApi = null, oldTools = null;
     console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s and today\'s api/ai/mathis.js.');
     process.exit(1);
   }
-  oldTools = compileAs(toolsSrc, root('api/lib/mathis-tools.m15.js'));
+  // What every widget's model is told about a job's invoices, and the rule to
+  // answer in plain words, came after m15 for every widget alike (an older
+  // widget draws a job's invoices as it draws any table). Each is put into
+  // m15's own text, today's words read from today's files, where m15's words
+  // stand exactly once; every other byte stays m15's.
+  const fsNow = require('fs');
+  const nowApi = fsNow.readFileSync(root('api/ai/mathis.js'), 'utf8');
+  const nowToolsSrc = fsNow.readFileSync(root('api/lib/mathis-tools.js'), 'utf8');
+  const nowPart = (src, re, file) => {
+    const m = src.match(re);
+    if (!m) { console.error(`\nThe words told to every widget were not found in today's ${file}: ${re}`); process.exit(1); }
+    return m[0];
+  };
+  const edit = (src, pairs, file) => pairs.reduce((out, [from, to]) => {
+    const n = out.split(from).length - 1;
+    if (n !== 1) { console.error(`\nm15's ${file} no longer has «${from.slice(0, 80)}» exactly once (${n}).`); process.exit(1); }
+    return out.replace(from, () => to);
+  }, src);
+  const EVERY_WIDGET_API = [
+    ['\n- "Provide the contract files for <a job>."',
+      nowPart(nowApi, /\n- "What are our invoiced amounts on <a job>\?"[^\n]*/, 'api/ai/mathis.js') + '\n- "Provide the contract files for <a job>."'],
+    ['for anything else about a job — its change orders, purchase orders, bid lines, daily entries, files — use query_data filtered to that job.',
+      'for anything else about a job — its invoices, change orders, purchase orders, bid lines, daily entries, files — use query_data filtered to that job.' +
+      nowPart(nowApi, /\n\nEvery job keeps what it billed its owner[^\n]*/, 'api/ai/mathis.js')],
+    ['8. If a tool returns an error, tell the user what it said.', '8. If a tool returns an error, tell the user what it means, in plain words.'],
+    ['\n\nA caveat only when the answer would be wrong',
+      nowPart(nowApi, /\n\nWrite in plain words, as the pages name things\.[^\n]*/, 'api/ai/mathis.js') + '\n\nA caveat only when the answer would be wrong'],
+  ];
+  const EVERY_WIDGET_TOOLS = [
+    ["\n      + (catalog.some(d => d.key === 'documents')",
+      nowPart(nowToolsSrc, /\n      \+ \(catalog\.some\(d => d\.key === 'job_invoices'\)\n[^\n]*\n[^\n]*/, 'api/lib/mathis-tools.js') +
+      "\n      + (catalog.some(d => d.key === 'documents')"],
+    ['financial figures (contract, cost, profit, projection) — it searches', 'financial figures (contract, invoiced to date, cost, profit, projection) — it searches'],
+    ['For anything else about a job (its change orders, purchase orders,', 'For anything else about a job (its invoices, change orders, purchase orders,'],
+    // Who is assigned to each job is level 1 up, and who worked is the daily
+    // entries' (the owner's answers of 2026-12-21), for every widget alike.
+    ['its employee roster and job assignments, and a count of the paperwork on file — file names only, never contents. Pay rates and worked hours come back only for callers whose access level includes them; the digest says which.',
+      nowPart(nowToolsSrc, /its employee roster and, from level 1 up[^\n]*?; the digest says which\./, 'api/lib/mathis-tools.js')],
+    ['each with its own purchase orders, machines, crew and files and nothing of the rest of the division.',
+      nowPart(nowToolsSrc, /each with its own purchase orders, machines, crew and files[^\n.]*?the rest of the division\./, 'api/lib/mathis-tools.js')],
+  ];
+  oldTools = compileAs(edit(toolsSrc, EVERY_WIDGET_TOOLS, 'api/lib/mathis-tools.js'), root('api/lib/mathis-tools.m15.js'));
   oldTools.outsideCode = () => 'f1f2f3f4f5f6f7f8';
-  oldApi = compileAs(apiSrc.replace(CHANGES_RE, () => nowChanges), root('api/ai/mathis.m15.js'), { '../lib/mathis-tools': oldTools });
+  oldApi = compileAs(edit(apiSrc.replace(CHANGES_RE, () => nowChanges), EVERY_WIDGET_API, 'api/ai/mathis.js'),
+    root('api/ai/mathis.m15.js'), { '../lib/mathis-tools': oldTools });
 }
 
 // ── Calling the endpoint ──────────────────────────────────────────────────

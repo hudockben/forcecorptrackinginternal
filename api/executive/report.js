@@ -1053,6 +1053,10 @@ module.exports.csPrefixFor        = csPrefixFor;
 module.exports.tierJob            = tierJob;
 module.exports.tierContract       = tierContract;
 module.exports.pavingProjectContract = projectContract;
+// The two boxes of Paving's card that projectContract is worked from, for
+// Mathis's reading of the card (api/lib/mathis-data/jobs.js contractBoxes).
+module.exports.pavingOriginalContract = originalContract;
+module.exports.pavingRevisedContract = revisedContract;
 module.exports._bidCsKey          = _bidCsKey;
 module.exports._csCompletionSet   = _csCompletionSet;
 module.exports.SQL_MATERIAL_FIELD_RE = SQL_MATERIAL_FIELD_RE;

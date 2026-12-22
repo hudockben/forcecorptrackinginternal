@@ -1490,7 +1490,12 @@ if (!JSDOM) {
     const s = [...mixed.doc.querySelectorAll('.mathis-sug')].map(b => b.textContent);
     assert('a question needing money in jobs is not offered to a login at sales in jobs, whatever it holds elsewhere',
       !s.includes('Which jobs are projected to finish over budget?'), JSON.stringify(s));
-    assert('  while a jobs question sales can ask is', s.includes('Active jobs with their start dates and PMs'), JSON.stringify(s));
+    assert('  while a jobs question sales can ask is', s.includes('Active jobs with their start dates and clients'), JSON.stringify(s));
+    // REGRESSION (review T-F1, 2026-12-21). A job's PM is the job card's,
+    // level 1 up only (the owner's answer to Q3): a starting question that
+    // asks for PMs would be refused to the sales level, so none is offered.
+    assert('  and none asks for a job\'s PM, superintendent, GC, estimator or crew, which the sales level is not given',
+      !s.some(q => /\b(PMs?|superintendents?|GCs?|estimators?|crews?)\b/i.test(q)), JSON.stringify(s));
     assert('  and a dataset the catalogue gives no level for falls back to the login\'s best',
       s.includes('Top vendors by value ordered this year'), JSON.stringify(s));
   }

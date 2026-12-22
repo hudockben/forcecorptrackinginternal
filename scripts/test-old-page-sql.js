@@ -405,15 +405,20 @@ async function cleanUp() {
         };
         Promise.resolve(dataHandler(req, res)).catch(reject);
       });
+      // G5 changed these from build 5: an admin may change the lists in
+      // every division, and from G5 a page before build 8 (MIN_LIST_REV) is
+      // refused its whole saves of a list, so the index asks that build of
+      // anyone who may change one (test-g5-gate-sql.js; the job floor itself
+      // stays 5, as the job saves above show).
       for (const key of ['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']) {
         const r = await getH(key, CURRENT);
-        assert(`an admin's read of ${key} names build 5 (X-FCT-Min-Page-Rev), and the browser may read it`,
-          r.code === 200 && r.headers['x-fct-min-page-rev'] === '5' && /X-FCT-Min-Page-Rev/.test(r.headers['access-control-expose-headers'] || ''),
+        assert(`an admin's read of ${key} names build 8 (X-FCT-Min-Page-Rev), and the browser may read it`,
+          r.code === 200 && r.headers['x-fct-min-page-rev'] === '8' && /X-FCT-Min-Page-Rev/.test(r.headers['access-control-expose-headers'] || ''),
           JSON.stringify(r.headers));
       }
       const old = await getH('fct_projects_index', OLD_TURF);
       assert('  a page that names no build reads it as before, the header with it', old.code === 200 && old.body && old.body.value
-        && old.headers['x-fct-min-page-rev'] === '5', JSON.stringify(old));
+        && old.headers['x-fct-min-page-rev'] === '8', JSON.stringify(old));
       const other = await getH('fct_project_j1', CURRENT);
       assert('(control) a read of a job record does not name it', other.code === 200 && other.headers['x-fct-min-page-rev'] === undefined,
         JSON.stringify(other.headers));
@@ -575,10 +580,13 @@ async function cleanUp() {
       });
       await fresh();
       const h = async (who, key, from) => (await as(who, () => getH(key, from))).headers['x-fct-min-page-rev'];
-      assert('the job index names build 5 to level 2, in Turf and in Paving',
-        (await h(L2, 'fct_projects_index', B('3'))) === '5' && (await h(L2, 'fct_paving_projects_index', BP('4'))) === '5');
-      assert('  and to admin, and to a Turf level 3 in Turf and in Paving, where that person is level 2 (regression: before build 5, build 3)',
-        (await h(PAYLOAD, 'fct_paving_projects_index', BP('3'))) === '5' && (await h(L3, 'fct_projects_index', B('3'))) === '5'
+      // G5 changed these: the index asks build 8 (MIN_LIST_REV) of a caller
+      // who may change some list in its division (Turf level 2, level 3 and
+      // admin), and the job floor, 5, of one who may not (Paving level 2).
+      assert('the job index names build 8 to a Turf level 2 (who adds suppliers in Procurement), build 5 to a Paving level 2 (who changes no list)',
+        (await h(L2, 'fct_projects_index', B('3'))) === '8' && (await h(L2, 'fct_paving_projects_index', BP('4'))) === '5');
+      assert('  build 8 to admin, and to a Turf level 3 in Turf; build 5 to that person in Paving, where they are level 2 (regression: before build 5, build 3)',
+        (await h(PAYLOAD, 'fct_paving_projects_index', BP('3'))) === '8' && (await h(L3, 'fct_projects_index', B('3'))) === '8'
         && (await h(L3, 'fct_paving_projects_index', BP('3'))) === '5');
     }
 
@@ -1123,10 +1131,14 @@ async function cleanUp() {
       const DONE = () => ROWS().map((r, i) => (i < 2 ? Object.assign(r, { status: 'Complete' }) : r));
       const UNITS = () => ({ 'Turf||Install': 'SF', 'Turf||Infill': 'TON' });
       const UNITS_SET = () => ({ 'Turf||Install': 'SY', 'Turf||Infill': 'TON', 'Base||Stone': 'TON' });
+      // G5: a page of build 5 to 7 sets one unit at a time, and its whole
+      // map is taken only where it differs from the stored map in one unit
+      // at most (list-entries.js saveOldUnitMap); this is such a map.
+      const UNITS_ONE = () => ({ 'Turf||Install': 'SY', 'Turf||Infill': 'TON' });
       for (const [div, p, page] of PAGES) {
         for (const [what, key, was, sent, fields] of [
           ['Cost Tracking\'s rows', p + 'cost_rows', ROWS(), DONE(), { 0: { status: 'Complete' } }],
-          ['the Scale of Economy units', p + 'soe_units', UNITS(), UNITS_SET(), { 'Turf||Install': 'SY' }],
+          ['the Scale of Economy units', p + 'soe_units', UNITS(), UNITS_ONE(), { 'Turf||Install': 'SY' }],
         ]) {
           const kept = async () => same(await stored(key), was);
           for (const [from, hdr] of [
@@ -1147,9 +1159,22 @@ async function cleanUp() {
           await seed(key, was);
           const ok = await put(key, sent, { referer: page, 'x-fct-page-rev': REV });
           assert(`${div}: (control) ${what} saved from a page of the current build, as sent`, ok.code === 200 && !ok.body.error && same(await stored(key), sent), JSON.stringify(ok));
+          // G5 changed this: the units are a list, which a page of build 8
+          // saves whole only on the version it read.
+          const units = /soe_units$/.test(key);
           await seed(key, was);
-          const newer = await put(key, sent, { referer: page, 'x-fct-page-rev': String(pageRev.MIN_PAGE_REV + 3) });
-          assert(`${div}: (control) and from a newer build than the server asks for`, newer.code === 200 && same(await stored(key), sent), JSON.stringify(newer));
+          const hdrNewer = { referer: page, 'x-fct-page-rev': String(pageRev.MIN_PAGE_REV + 3) };
+          const newer = units ? await putV(key, sent, hdrNewer) : await put(key, sent, hdrNewer);
+          assert(`${div}: (control) and from a newer build than the server asks for${units ? ', on the version it read' : ''}`, newer.code === 200 && same(await stored(key), sent), JSON.stringify(newer));
+          if (units) {
+            // G5: a map from a page of the current job build (5) that differs
+            // from the stored one in two units is older than what is stored.
+            await seed(key, was);
+            let two = null;
+            const lines = await logged(async () => { two = await put(key, UNITS_SET(), { referer: page, 'x-fct-page-rev': REV }); });
+            assert(`${div}:   (G5) but a map of build 5 that differs from the stored one in two units: refused (409 Reload), logged, stored as they were`,
+              isReload(two) && await kept() && lines.length === 1 && lines[0].includes(`refused a save of ${key} that differs from the stored map in 2 units`), JSON.stringify(two) + ' ' + JSON.stringify(lines));
+          }
         }
       }
 
@@ -1196,11 +1221,20 @@ async function cleanUp() {
       // A write made on the server's own side: Mathis calls the same handler
       // and names the current build (api/lib/mathis-actions/invoke.js).
       const { invoke } = require(path.resolve(__dirname, '../api/lib/mathis-actions/invoke.js'));
-      for (const [key, was, sent] of [['fct_kiewit_cost_rows', ROWS(), DONE()], ['fct_paving_soe_units', UNITS(), UNITS_SET()]]) {
+      // (The units' map differs from the stored one in one unit: G5 takes no
+      // more from a caller of build 5 to 7, list-entries.js saveOldUnitMap.)
+      // From G6 the call names build 8 (MIN_LIST_REV), so a whole save of
+      // a list key is a build-8 page's: taken with the version it read, and a
+      // Conflict without one.
+      for (const [key, was, sent] of [['fct_kiewit_cost_rows', ROWS(), DONE()], ['fct_paving_soe_units', UNITS(), UNITS_ONE()]]) {
         await seed(key, was);
-        const r = await invoke('data/[key]', { method: 'PUT', query: { key }, body: { value: sent }, authorization: 'Bearer t' });
+        const r = await invoke('data/[key]', { method: 'PUT', query: { key }, body: { value: sent, baseVersion: await versionOf(key) }, authorization: 'Bearer t' });
         assert(`(control) a save of ${key} made on the server's side (Mathis's handler call): taken`, r.status === 200 && same(await stored(key), sent), JSON.stringify(r));
       }
+      await seed('fct_paving_soe_units', UNITS());
+      const noBase = await invoke('data/[key]', { method: 'PUT', query: { key: 'fct_paving_soe_units' }, body: { value: UNITS_ONE() }, authorization: 'Bearer t' });
+      assert('  …the units\' map saved whole from the server\'s side without the version it read: Conflict, the stored map kept',
+        noBase.status === 409 && same(await stored('fct_paving_soe_units'), UNITS()), JSON.stringify(noBase));
 
       // A Procore estimate's import saves the job's record alone (its bid):
       // refused from an old page, as every job save is. The Procurement send
@@ -1311,12 +1345,18 @@ async function cleanUp() {
       assert('(control) and from Mathis (the server\'s own handler call)', viaMathis.status === 200 && (await procRows()).find(r => r.id === 'pr2').at_send === 520, JSON.stringify(viaMathis));
     }
 
-    console.log('\n[nothing else is held back]');
+    // G5 changed these two checks, which said a page that names no build
+    // saves the pick lists, and a list of another kind, as before: from G5
+    // a whole save of a list is taken only from a page of build 8 on
+    // (MIN_LIST_REV), which changes a list one entry at a time; an older
+    // page's copy took back a colleague's changes (test-g5-gate-sql.js).
+    console.log('\n[a list, saved whole from a page before build 8 (G5)]');
     await seed('fct_lists', { employees: [{ name: 'Dale' }, { name: 'Ana' }], equipment: [] });
     const lists = await put('fct_lists', { employees: [{ name: 'Dale' }, { name: 'Ana' }, { name: 'Lee' }], equipment: [] }, OLD_TURF);
-    assert('the pick lists save from a page that names no build, as before', lists.code === 200 && (await stored('fct_lists')).employees.length === 3, JSON.stringify(lists));
+    assert('the pick lists saved from a page that names no build: refused (409 Reload), stored as they were', isReload(lists) && (await stored('fct_lists')).employees.length === 2, JSON.stringify(lists));
+    const scaleWas = await stored('fct_scale_manual');
     const rows = await put('fct_scale_manual', [{ id: 1 }], NO_PAGE);
-    assert('so does a list of another kind (Scale of Economy\'s own entries)', rows.code === 200 && same(await stored('fct_scale_manual'), [{ id: 1 }]), JSON.stringify(rows));
+    assert('so is a list of another kind (Scale of Economy\'s own entries)', isReload(rows) && same(await stored('fct_scale_manual'), scaleWas), JSON.stringify(rows) + JSON.stringify(await stored('fct_scale_manual')));
 
     console.log('\n[every refusal is logged: what was refused, and whose tab it was]');
     {
@@ -1376,7 +1416,10 @@ async function cleanUp() {
         ['its read of the jobs', () => get('_batch', OLD, { keys: 'fct_project_j1' })],
         ['a daily entry it adds', () => run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, OLD)],
         ['and one it deletes', () => run(rowsHandler, 'DELETE', { division: 'turf', id: ROW.id }, null, OLD)],
-        ['its save of the pick lists', () => put('fct_lists', { employees: [{ name: 'Dale' }], equipment: [] }, OLD)],
+        // G5 changed this one from an out-of-date page's save of the pick
+        // lists, which G5 refuses (and logs): a page of build 8's, on the
+        // version it read.
+        ['a page of build 8\'s save of the pick lists', () => putV('fct_lists', { employees: [{ name: 'Dale' }], equipment: [] }, Object.assign({}, cur, { 'x-fct-page-rev': '8' }))],
       ]) {
         let r;
         const lines = await logged(async () => { r = await act(); });

@@ -121,7 +121,39 @@ const FAMILY_NOUNS = {
   'fuel-admin': new RegExp(`${FUEL_NOUN.source}|\\bvehicles?\\b|\\bvehicle\\s+list\\b|\\bvins?\\b|\\bstatements?\\b|\\bsaved\\s+match(?:es)?\\b|\\bmatch(?:es)?\\s+lines?\\b`, 'i'),
   driver: /\bhauls?\b|\bhaul(?:ing)?\s+reports?\b|\bdriver\s+reports?\b|\bmy\s+(?:[\w:]+\s+){0,2}?(?:runs?|assignments?|loads?)\b|\bassignments?\b|\bloads?\b(?=[^.?!]*\btons?\b)|\btons?\b(?=[^.?!]*\bloads?\b)/i,
   'quarry-sales': /\bquarry\s+sales?\b|\bsales?\s+(?:drafts?|entr(?:y|ies)|tickets?)\b|\b(?:my|the|this|that|a|new|today's|yesterday's)\s+(?:[\w#'\/-]+\s+){0,2}?sales?\b(?!\s+(?:reps?|role|level|logins?|team|tax|orders?|tracking|people|person)\b)/i,
+  // PR 5 G6: a division's Manage Lists lists (pick-list) and its supplier
+  // list (supplier). See pickListNamed and supplierNamed.
+  'pick-list': { test: t => pickListNamed(t) },
+  supplier: { test: t => supplierNamed(t) },
 };
+// Manage Lists (G6): a list by its name (field types, job classes, infill
+// types, cost codes, the employee or equipment list, the roster, Manage
+// Lists itself), an employee's prevailing or non-prevailing rate, or a
+// machine's unit cost. Never the Scheduler's crew list, one's own rate on a
+// timesheet, payroll's entries, a bid's or a row's cost code, or an order's
+// unit cost — unless the list itself is named. A machine renamed with no
+// list named opens nothing: it is renamed on the Equipment Rename page.
+const PICK_LIST_NAMED = /\bmanage[\s-]+lists?\b|\bpick[\s-]*lists?\b|\b(?:employees?|equipment|machines?|cost[\s-]+codes?|field[\s-]+types?|job[\s-]+class(?:es)?|infill[\s-]+types?)\s+(?:list|tab)\b|\blist\s+of\s+(?:employees|machines|equipment|cost\s+codes|field\s+types|job\s+classes|infill\s+types)\b/i;
+const PICK_LIST_NOUN = /\bfield[\s-]+types?\b|\bjob[\s-]+class(?:es)?\b|\binfill[\s-]+types?\b|\bcost[\s-]+codes?\b|(?<!\bcrew\s)\broster\b|\b(?:non[\s-]*)?prevailing[\s-]+(?:wage\s+)?rates?\b/i;
+const PICK_LIST_UNIT_COST = /\bunit[\s-]+costs?\b/i;
+const PICK_LIST_MACHINE = /\b(?:equipment|machines?)\b/i;
+const PICK_LIST_NOT = /\bcrew\s+(?:list|roster)\b|\bscheduler\b|\bmy\s+(?:[\w'-]+\s+){0,2}?rates?\b|\btime\s*-?\s*sheets?\b|\btime\s+entr|\bpayroll\b|\bbids?\b|\bdaily\b|\bcrm\b|\bprocurement\b|\brows?\b|\blines?\b|\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\borders?\b|\bdeliver(?:y|ies)\b|\binvoices?\b|\btickets?\b/i;
+function pickListNamed(t) {
+  if (PICK_LIST_NAMED.test(t)) return true;
+  if (PICK_LIST_NOT.test(t) || payrollNamed(t)) return false;
+  return PICK_LIST_NOUN.test(t) || (PICK_LIST_UNIT_COST.test(t) && PICK_LIST_MACHINE.test(t));
+}
+// The supplier list (G6): a supplier or vendor named. Never a supplier's
+// contacts (supplier-contact), a Procurement row's vendor, or an order's
+// supplier — unless the supplier list itself is named.
+const SUPPLIER_LIST_NAMED = /\b(?:suppliers?|vendors?)\s+(?:list|tab)\b|\blist\s+of\s+(?:suppliers|vendors)\b/i;
+const SUPPLIER_NOUN = /\b(?:suppliers?|vendors?)\b/i;
+const SUPPLIER_NOT = /\bcontacts?\b|\bprocurement\b|\bsheet\b|\brows?\b|\blines?\b|\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\borders?\b|\bdeliver(?:y|ies)\b|\binvoices?\b|\btickets?\b/i;
+function supplierNamed(t) {
+  if (!SUPPLIER_NOUN.test(t)) return false;
+  if (/\bcontacts?\b/i.test(t)) return false;
+  return SUPPLIER_LIST_NAMED.test(t) || !SUPPLIER_NOT.test(t);
+}
 // Payroll's own words, and someone's entry named by a possessive: "Alex's
 // Tuesday entry", "jordan.m's hours", never "today's hours", "the company's
 // hours a day" (equipment) or "jordan.m's 2027 vacation hours" (vacation).
@@ -215,6 +247,11 @@ const CLEAR_FIELD = fields => new RegExp(`\\b(?:clear|clears|clearing|blank|blan
 const PEOPLE_CLEAR = CLEAR_FIELD('phone|cell|e-?mail|supervisor');
 const REPORT_CLEAR = CLEAR_FIELD('footer|phone|e-?mail|website|address|description|display\\s+name');
 const CONTACT_CLEAR = CLEAR_FIELD('name|title|organi[sz]ation|e-?mail|phone|role');
+// G6: a supplier's detail, or a Manage Lists entry's field, cleared ("clear
+// the website of Bolt Bros on the supplier list", "blank Sam Reed's
+// prevailing rate"). Each family opens on it only where its own nouns are.
+const SUPPLIER_CLEAR = CLEAR_FIELD('phone|address|website|web\\s+site|url|state');
+const PICK_LIST_CLEAR = CLEAR_FIELD('job\\s+class|(?:non[\\s-]*)?prevailing(?:\\s+wage)?\\s+rates?|rates?|unit\\s+costs?|description');
 // G5: "save" only with the record saved after it ("save it", "save my
 // Tuesday fuel draft", "save a sale draft", "… as a draft"), never "save me
 // a list" or "save fuel by idling less".
@@ -271,6 +308,10 @@ const FAMILY_VERBS = {
   // A sale draft saved, or a field of it cleared.
   'quarry-sales': { test: t => /\b(?:clear|clears|clearing|blank|blanks|blanking)\s+(?:out\s+)?(?:the\s+|my\s+)?(?:[\w-]+\s+){0,2}?(?:payment|price|tons|customer|product|location|pit|employee)\b/i.test(t)
     || SAVED(t, SALE_SAVE_HEADS) },
+  // A supplier merged into another (G6) is its rename; a detail of it cleared.
+  supplier: { test: t => /\bmerg(?:e|es|ing)\b/i.test(t) || SUPPLIER_CLEAR.test(t) },
+  // A Manage Lists entry's field cleared (G6).
+  'pick-list': PICK_LIST_CLEAR,
   payroll: /\bpre-?cod(?:e|es|ing)\b|\bcod(?:e|es|ing)\s+(?:[\w.-]+'s|it|this|that|the)\b|\bsend(?:s|ing)?\b(?!\s+(?:me|us)\b)(?:[^.?!]|\.(?=\S)){0,80}?\b(?:to\s+(?!me\b|us\b)[\w@.'-]|for\s+(?:approval|review|sign[\s-]?off)\b)|\b(?:refresh|refreshes|refreshing|re-?pull(?:s|ing)?|re-?price[sd]?|re-?pricing|re-?run(?:s|ning)?)\b/i,
 };
 // The report family's field clears are changes too ("clear the report footer").
@@ -342,6 +383,10 @@ const RECORD_NOUNS = {
   fuel: new Set(FUEL_ENTRY_WORDS),
   'fuel-admin': new Set(FUEL_ENTRY_WORDS.concat(['vehicle', 'vehicles', 'truck', 'trucks', 'match', 'matches', 'statement', 'statements'])),
   'quarry-sales': new Set(['sale', 'sales', 'draft', 'drafts', 'entry', 'entries', 'ticket', 'tickets']),
+  // G6: an entry of a Manage Lists list ("the Synthetic field type", "cost
+  // code 02-100"), a supplier.
+  'pick-list': new Set(['entry', 'entries', 'type', 'types', 'class', 'classes', 'code', 'codes']),
+  supplier: new Set(['supplier', 'suppliers', 'vendor', 'vendors']),
 };
 // "…from Copperline Supply's contacts", "…from procurement": a list the record is taken off.
 const CONTAINER_RE = {
@@ -353,6 +398,8 @@ const CONTAINER_RE = {
   report: /\b(?:custom|auto|automatic|scheduled)\s+reports\b|\breport\s+schedules\b/,
   'report-contact': /\bcontacts\b/,
   safety: /\bsafety\s+(?:docs|documents)\b|\btoolbox\s+talks\b/,
+  'pick-list': /\bmanage\s+lists?\b|\bpick[\s-]*lists?\b|\b(?:employees?|equipment|machines?|cost\s+codes?)\s+list\b|\bfield\s+types\b|\bjob\s+classes\b|\binfill\s+types\b|\bcost\s+codes\b|\broster\b/,
+  supplier: /\bsuppliers?\s+(?:list|tab)\b|\bvendors?\s+list\b|\blist\s+of\s+(?:suppliers|vendors)\b|\bsuppliers\b|\bvendors\b/,
   // None for one's timesheet (G4): "remove the drive from my timesheet" takes
   // a field off an entry. The entry itself is named (timesheetDeletes).
 };
@@ -518,6 +565,15 @@ function timesheetDeletes(o) {
 // draft", "the VIN from truck 412", "the payment from my sale draft") is a
 // change of it, never its delete.
 const G5_ONE_RECORD = new Set(['entry', 'draft', 'fill-up', 'fillup', 'up', 'submission', 'sale', 'match', 'statement', 'vehicle', 'truck']);
+// G6: a supplier's details and a Manage Lists entry's fields. Taken off with
+// a delete word ("remove the website of Bolt Bros from the supplier list",
+// "remove Sam Reed's prevailing rate") they are cleared: the entry stays.
+const G6_FAMILIES = new Set(['pick-list', 'supplier']);
+const G6_FIELD_HEADS = new Set(['website', 'websites', 'url', 'address', 'addresses', 'phone', 'phones', 'state', 'rate', 'rates',
+  'cost', 'costs', 'description', 'descriptions']);
+// The object ends on such a field ("the web site" too, but not a supplier
+// named "… Site").
+const g6Field = o => G6_FIELD_HEADS.has(o.head) || (o.head === 'site' && o.obj[o.obj.length - 2] === 'web');
 const G5_FAMILIES = new Set(['fuel', 'fuel-admin', 'quarry-sales']);
 const G5_FIELD_HEADS = new Set(['gallons', 'gallon', 'meter', 'meters', 'begin', 'beginning', 'end', 'ending', 'mileage', 'odometer', 'miles',
   'card', 'site', 'city', 'state', 'tank', 'type', 'balance', 'mark', 'flag', 'vin', 'plate', 'make', 'model', 'year', 'ifta', 'account',
@@ -599,7 +655,8 @@ function deleteTargets(text, families) {
       // clear cells. Taken off a list by name, no member may name a field at all
       // ("the dates needed and ordered from the sheet").
       if (o.ext) {
-        const fieldy = x => FIELD_WORDS.has(x) || (G5_FAMILIES.has(f) && G5_FIELD_HEADS.has(x)) || (f === 'timesheet' && TS_FIELD_HEADS.has(x));
+        const fieldy = x => FIELD_WORDS.has(x) || (G5_FAMILIES.has(f) && G5_FIELD_HEADS.has(x)) || (f === 'timesheet' && TS_FIELD_HEADS.has(x))
+          || (G6_FAMILIES.has(f) && G6_FIELD_HEADS.has(x));
         const members = o.members || [];
         if (members.some(m => fieldy(m[m.length - 1]))) continue;
         if (!nouns.has(head)) {
@@ -625,6 +682,7 @@ function deleteTargets(text, families) {
       if (f === 'vacation') { if (vacationObject(o)) add(f, o); continue; }
       if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (f === 'fuel' || f === 'fuel-admin' || f === 'quarry-sales') { if (g5Deletes(f, o)) add(f, o); continue; }
+      if (G6_FAMILIES.has(f) && g6Field(o)) continue;
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
       if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
@@ -656,6 +714,8 @@ const FAMILY_KINDS = {
   'fuel-admin': ['fueladmin.delete', 'fuel.vehicle.delete', 'fuel.match.delete'],
   driver: [],
   'quarry-sales': ['qsales.delete'],
+  'pick-list': ['list.entry.delete'],
+  supplier: ['supplier.delete'],
 };
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 

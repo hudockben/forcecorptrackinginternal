@@ -10,8 +10,12 @@
  * own copy of all of it, and the later save took back whatever the other
  * had added, changed or removed since.
  *
- * This is the server half of the fix. Nothing calls it yet: a request that
- * sends none of the new fields is answered exactly as before.
+ * The pages of build 8 on (page-rev.js MIN_LIST_REV) change a list only
+ * through this, or save it whole on the version they read (a CSV Replace
+ * all). A whole save of a list from an older page, or a merge into one, is
+ * refused with the reload line (api/data/[key].js), but for one map of the
+ * Scale of Economy units that differs from the stored one in a unit at most
+ * (saveOldUnitMap).
  *
  *   POST /api/data/<list key>  { rid, ops: [...], atomic?, force? }
  *       One change per operation, to one entry, applied to the list as
@@ -49,7 +53,7 @@ const crypto = require('crypto');
 const JV = require('./job-version');
 const { isVersion, readVersioned, weigh, REFUSED } = JV;
 const { hasDivisionAccess, levelFor, mayPriceBid, divisionForKey } = require('./auth');
-const { supplierName, supplierKey } = require('./lists-keep');
+const { supplierName, supplierKey, LIST_REFUSALS } = require('./lists-keep');
 const { redactLists, noStore } = require('./money-redact');
 const { refuseWipe } = require('./wipe-guard');
 const { pageRev, refuseOldPage } = require('./page-rev');
@@ -82,6 +86,15 @@ const isListKey = key => LIST_KEY_RES.some(re => re.test(String(key || '')));
 
 /** The build of the pages that first call the endpoint (MIN_LIST_REV, page-rev.js, is the floor G5 sets for whole saves). */
 const LIST_ENDPOINT_REV = 6;
+/**
+ * The build of the pages that first change the CRM's records through the
+ * endpoint too. A Turf page of build 6 renames a CRM pick list's value here,
+ * then saves the CRM's records that used it whole (tracker.html
+ * crmListRenameItem, _crmRewriteListValue): such a save is refused from G5
+ * (MIN_LIST_REV), so its rename is refused as well (handlePost), and the
+ * list and the records never name the value two ways.
+ */
+const CRM_RECORDS_ENDPOINT_REV = 7;
 
 // ── Shapes ───────────────────────────────────────────────────────────────
 // kind:  strings  a list of text, keyed by the text folded
@@ -125,6 +138,14 @@ const CRM_RECORDS = Object.freeze({
   fields: record('CRM Fields', 'fields'),
   touches: record('CRM Touches', 'touches', { addOnly: true }),
   status_log: record('CRM Status Log', 'entries', { addOnly: true }),
+});
+// The CRM's two logs, trimmed as they are written (tracker.html's own rule,
+// _CRM_TOUCH_DAYS and _CRM_TOUCH_MAX, _CRM_LOG_DAYS and _CRM_LOG_MAX): an
+// entry older than `days` (by its `at`) goes, and past `max` the oldest. A
+// page adds its entries and never removes the old ones itself.
+const CRM_LOG_KEEP = Object.freeze({
+  touches: Object.freeze({ days: 730, max: 5000 }),
+  status_log: Object.freeze({ days: 400, max: 3000 }),
 });
 const ONE_LIST_SHAPES = Object.freeze({
   templates: record('Construction Templates', 'templates'),
@@ -523,6 +544,7 @@ const fieldValue = (shape, k, v) => {
  *   ctx.tombstones  Map(tombKey(scope, record_id) → { reason, moved_to, snapshot, parent_id })
  *                   of the entries the operations name
  *   ctx.atomic      a followed tombstone answers Conflict
+ *   ctx.now         the time a log is trimmed by (CRM_LOG_KEEP; default now)
  * Returns { value, changed, results, tombs, lifts, counts, problem? }:
  *   results  one per operation: { status, list, key, nth?, entry?, followed?,
  *            count?, duplicates?, detail?, rename? }. `key` (and `nth`) say
@@ -932,6 +954,16 @@ function applyOps(stored, ops, ctx) {
     results.push(res);
   }
 
+  // A CRM log written: trimmed by its rule (no tombstones: nobody removed
+  // these, they aged out).
+  const keep = info.group === 'crm' ? CRM_LOG_KEEP[info.crm] : null;
+  if (keep && changed && work.has('')) {
+    const st = work.get('');
+    const cutoff = (ctx.now !== undefined ? Number(ctx.now) : Date.now()) - keep.days * 86400000;
+    const kept = st.items.filter(it => isObj(it.norm) && Date.parse(it.norm.at) >= cutoff).slice(-keep.max);
+    if (kept.length !== st.items.length) { st.items = kept; st.touched = true; }
+  }
+
   // The value to store: each list changed written back, its changed entries
   // as records and every other entry exactly as stored.
   let value = stored;
@@ -1029,6 +1061,189 @@ async function listMissAnswer(sql, scopedKey, res, { base, key, missing, nulled,
   return res.status(409).json(REFUSED);
 }
 
+// ── A whole save of a list, or a merge into one (api/data/[key].js) ─────
+/**
+ * What a caller is told who may not save `key` whole, or merge into it:
+ * null where it may. A whole save replaces every list the key holds, so the
+ * caller must be allowed to change each of them (LIST_LEVELS, as the
+ * endpoint holds one change: the API is no looser than it). A lists record
+ * refused for the caller's level is told so in the words a whole save of
+ * one was refused in before (lists-keep.js LIST_REFUSALS.whole).
+ */
+function wholeSaveRefusal(payload, key) {
+  const info = keyInfo(key);
+  if (!info) return null;
+  for (const list of shapesFor(key).keys()) {
+    const words = levelRefusal(payload, key, list, { op: 'set' });
+    if (!words) continue;
+    return info.group === 'lists' && hasDivisionAccess(payload, info.division) ? LIST_REFUSALS.whole.detail : words;
+  }
+  return null;
+}
+
+/**
+ * The units (map keys) whose setting differs between two maps of the Scale
+ * of Economy units, compared as the endpoint compares them (sameValue:
+ * blank and absent alike). A map that is not an object is read as none.
+ */
+function unitKeysChanged(stored, sent) {
+  const a = isObj(stored) ? stored : {};
+  const b = isObj(sent) ? sent : {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter(k => !sameValue(a[k], b[k]));
+}
+
+// ── What a unit was set to before its latest change ────────────────────
+/**
+ * Each change of a Scale of Economy unit is noted beside the stored map:
+ * what the unit was set to before it and after it (record_tombstones, kind
+ * unit_was, one row a unit of a key, replaced by the unit's next change),
+ * in the statement that writes the change. Noted by the endpoint's set,
+ * add, remove or restore of a unit (runOps) and by a build 5 to 7 tab's
+ * map taken below (saveOldUnitMap). Not swept: one row a unit. A whole save
+ * on a version (no page sends one for the units) notes nothing, so a note
+ * whose `became` is not the setting stored now is not of the latest change,
+ * and is not weighed.
+ *   snapshot  { was, became, build }: the settings (null where none), and
+ *             the build of the page that made the change
+ *   via       'page' or 'mathis' (the endpoint), 'old_page' (saveOldUnitMap)
+ */
+const UNIT_WAS = 'unit_was';
+const settingOf = v => (isBlank(v) ? null : v);
+/** The notes of the units whose setting differs between two maps (unitKeysChanged). */
+function unitNotes(before, after, build) {
+  const a = isObj(before) ? before : {};
+  const b = isObj(after) ? after : {};
+  return unitKeysChanged(a, b).map(k => ({
+    record_id: k,
+    snapshot: { was: settingOf(a[k]), became: settingOf(b[k]), build: Number.isFinite(build) ? build : null },
+  }));
+}
+/**
+ * Whether an older tab's map, differing from the stored one in the one
+ * `unit`, would put that unit back as it was before its latest change: the
+ * note of that change (`note`, the unit_was row) is of the setting stored
+ * now, and the map sends the setting from before it. Such a tab read the
+ * map before that change and did not change the unit itself: it sends its
+ * whole copy when the person leaves any unit's box, changed or not, so a
+ * colleague's change (or clear) would be taken back with nobody told. Not
+ * where the latest change was this login's own, from an older page of the
+ * same build (the person setting a unit back on the tab that changed it).
+ */
+function undoesLatestChange(note, stored, sent, unit, who, build) {
+  if (!note || !isObj(note.snapshot)) return false;
+  const s = note.snapshot;
+  if (!sameValue(s.became, isObj(stored) ? stored[unit] : undefined)) return false;
+  if (!sameValue(s.was, sent[unit])) return false;
+  if (note.via === 'old_page' && who !== null && note.deleted_by === who && s.build === build) return false;
+  return true;
+}
+
+/**
+ * A whole map of the Scale of Economy units, saved without a version by a
+ * page of build 5, 6 or 7 (owner's call 2026-12-20, "Save if up to date").
+ * Such a page sets a unit, saves the jobs' bid units of that code beside
+ * it, and its job saves are taken (the job floor stays 5): refused every
+ * map, it would leave the jobs with the unit and the map without. So the
+ * map is taken where it differs from the stored one in one unit at most,
+ * the person's own change on a copy that is up to date: the stored map is
+ * written with that one unit as sent (set, or cleared), on the version
+ * read, and read and weighed again where another save got in between
+ * (CAS_ATTEMPTS). Where it differs in two or more, the page's copy is older
+ * than what is stored and would put back what a colleague changed: refused
+ * with the reload line (409, which every such page shows as not kept),
+ * logged, nothing written. So is a map whose one differing unit it would put
+ * back as it was before that unit's latest change (undoesLatestChange):
+ * that difference is a colleague's change the tab never read, not the
+ * person's own. The same unit set by both: the later save stands (such a
+ * page sends no time of its change, so the one that arrives later).
+ * Answered { ok: true } as before; a failed read or write, 503, nothing
+ * written (or, once the write was sent, maybe written).
+ */
+async function saveOldUnitMap(sql, req, res, payload, key, scopedKey, sent) {
+  const refuse = why => refuseOldPage(res, req, payload, `a save of ${key} that ${why} (a page from before the units were saved one at a time)`);
+  if (!isObj(sent) || namesProto(sent)) return refuse('is not a map of units');
+  const co = payload.companyCode;
+  const who = String(payload.username || '') || null;
+  const build = pageRev(req);
+  const division = divisionForKey(key) || 'turf';
+  let writeSent = false;
+  try {
+    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
+      if (attempt) await waitBeforeAttempt(attempt);
+      const row = await readVersioned(sql, scopedKey);
+      const stored = row.exists ? row.value : null;
+      if (stored !== null && stored !== undefined && (!isObj(stored) || namesProto(stored))) return refuse('is over a stored value that is not a map of units');
+      const changed = unitKeysChanged(stored, sent);
+      if (changed.length > 1) return refuse(`differs from the stored map in ${changed.length} units`);
+      if (!changed.length) return res.json({ ok: true });
+      const unit = changed[0];
+      const [note] = await sql`
+        SELECT snapshot, deleted_by, via FROM record_tombstones
+         WHERE company_code = ${co} AND kind = 'unit_was' AND scope = ${key} AND record_id = ${unit}
+      `;
+      if (undoesLatestChange(note, stored, sent, unit, who, build)) {
+        return refuse(`would set the unit "${unit}" back as it was before its latest change`);
+      }
+      const next = Object.assign(Object.create(null), isObj(stored) ? stored : {});
+      if (isBlank(sent[unit])) delete next[unit];
+      else next[unit] = sent[unit];
+      if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt, read: row.version, key, scopedKey });
+      const value = JSON.stringify(next);
+      const notes = JSON.stringify(unitNotes(stored, next, build));
+      writeSent = true;
+      const wrote = row.exists
+        ? await sql`
+            WITH w AS (
+              UPDATE app_data
+              SET value = ${value}::jsonb,
+                  updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
+              WHERE key = ${scopedKey} AND updated_at = ${row.version}::timestamptz
+              RETURNING 1 AS ok
+            ), u AS (
+              INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+              SELECT ${co}, 'unit_was', ${key}, x.record_id, ${division}, 'changed', x.snapshot, NOW(), ${who}, 'old_page'
+                FROM jsonb_to_recordset(${notes}::jsonb) AS x(record_id text, snapshot jsonb)
+               WHERE EXISTS (SELECT 1 FROM w) AND EXISTS (SELECT 1 FROM companies WHERE code = ${co})
+              ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE
+                SET snapshot = EXCLUDED.snapshot, deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by,
+                    via = EXCLUDED.via, division = EXCLUDED.division, reason = EXCLUDED.reason
+              RETURNING 1
+            )
+            SELECT ok FROM w
+          `
+        : await sql`
+            WITH w AS (
+              INSERT INTO app_data (key, value, updated_at)
+              VALUES (${scopedKey}, ${value}::jsonb, clock_timestamp())
+              ON CONFLICT (key) DO NOTHING
+              RETURNING 1 AS ok
+            ), u AS (
+              INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+              SELECT ${co}, 'unit_was', ${key}, x.record_id, ${division}, 'changed', x.snapshot, NOW(), ${who}, 'old_page'
+                FROM jsonb_to_recordset(${notes}::jsonb) AS x(record_id text, snapshot jsonb)
+               WHERE EXISTS (SELECT 1 FROM w) AND EXISTS (SELECT 1 FROM companies WHERE code = ${co})
+              ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE
+                SET snapshot = EXCLUDED.snapshot, deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by,
+                    via = EXCLUDED.via, division = EXCLUDED.division, reason = EXCLUDED.reason
+              RETURNING 1
+            )
+            SELECT ok FROM w
+          `;
+      writeSent = wrote.length > 0;
+      if (wrote.length) {
+        try { await syncForKey(sql, payload.companyCode, key, JSON.parse(value)); }
+        catch (err) { console.error('[sync-normalized] PUT', key, err.message); }
+        return res.json({ ok: true });
+      }
+    }
+  } catch (err) {
+    console.error('[list-entries] an older page\'s unit map:', key, err.message);
+    return res.status(503).json(writeSent ? UNAVAILABLE_MAYBE : UNAVAILABLE);
+  }
+  return refuse('met another save each time it was tried');
+}
+
 // ── The endpoint (POST /api/data/<list key>) ─────────────────────────────
 // Test hooks: run between an attempt's read and its write; make the
 // tombstones' part of the write fail; the wait before an attempt after a
@@ -1081,6 +1296,11 @@ function opsPrint(ops) {
 // executing (sweepListRows).
 const MATHIS_RID_RE = /^mathis\.([0-9a-f]{32})(\.|$)/;
 const MATHIS_RID_SQL_RE = '^mathis\\.([0-9a-f]{32})(\\.|$)';
+// The mark the action layer puts on each request it makes in-process
+// (api/lib/mathis-actions/invoke.js): set on the request object itself, so no
+// header, body or query field can carry it over HTTP. Only a request with it
+// may use a Mathis card's rid.
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
 // One read per attempt: the value, its version and age, the request's
 // receipt, and the tombstones of the entries the operations name.
@@ -1107,8 +1327,10 @@ function readForOps(sql, p) {
 }
 
 // The write, one statement: the value on the version read (or made where
-// there was none), and only with it the tombstones written and lifted and
-// the request's receipt. Nothing of it lands without the rest.
+// there was none), and only with it the tombstones written and lifted, the
+// request's receipt, and the Scale of Economy units' notes (unit_was: what
+// each unit it changes was set to before; none for any other list). Nothing
+// of it lands without the rest.
 function writeOnVersion(sql, p) {
   return sql`
     WITH w AS (
@@ -1140,6 +1362,15 @@ function writeOnVersion(sql, p) {
       SELECT ${p.co}, 'list_req', ${p.scope}, ${p.rid}, ${p.division}, 'applied', ${p.receipt}::jsonb, NOW(), ${p.who}, ${p.via}
        WHERE EXISTS (SELECT 1 FROM w)
       ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+      RETURNING 1
+    ), u AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${p.co}, 'unit_was', ${p.scope}, x.record_id, ${p.division}, 'changed', x.snapshot, NOW(), ${p.who}, ${p.via}
+        FROM jsonb_to_recordset(${p.unitNotes}::jsonb) AS x(record_id text, snapshot jsonb)
+       WHERE EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE
+        SET snapshot = EXCLUDED.snapshot, deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by,
+            via = EXCLUDED.via, division = EXCLUDED.division, reason = EXCLUDED.reason
       RETURNING 1
     )
     SELECT version FROM w`;
@@ -1174,6 +1405,15 @@ function writeCreate(sql, p) {
       SELECT ${p.co}, 'list_req', ${p.scope}, ${p.rid}, ${p.division}, 'applied', ${p.receipt}::jsonb, NOW(), ${p.who}, ${p.via}
        WHERE EXISTS (SELECT 1 FROM w)
       ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+      RETURNING 1
+    ), u AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${p.co}, 'unit_was', ${p.scope}, x.record_id, ${p.division}, 'changed', x.snapshot, NOW(), ${p.who}, ${p.via}
+        FROM jsonb_to_recordset(${p.unitNotes}::jsonb) AS x(record_id text, snapshot jsonb)
+       WHERE EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE
+        SET snapshot = EXCLUDED.snapshot, deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by,
+            via = EXCLUDED.via, division = EXCLUDED.division, reason = EXCLUDED.reason
       RETURNING 1
     )
     SELECT version FROM w`;
@@ -1370,6 +1610,14 @@ async function handlePost(sql, req, res, payload, key, scopedKey) {
   const read = readRequest(key, req.body);
   if (read.status) return res.status(read.status).json(read.body);
   const { rid, ops, atomic, force } = read.body;
+  // A rename of a CRM pick list's value from a page of build 6, whose
+  // rewrite of the CRM's records that use it is refused (a whole save from a
+  // page before build 8): refused the same way, before the level check, as
+  // an older page's list saves are, so neither half lands.
+  const crmRename = ops.find(op => op.op === 'rename' && has(CRM_LISTS, op.list));
+  if (crmRename && pageRev(req) < CRM_RECORDS_ENDPOINT_REV) {
+    return refuseOldPage(res, req, payload, `a rename in the list ${crmRename.list} of ${key} (a page that saves the CRM's records whole)`);
+  }
   for (const op of ops) {
     const lists = op.op === 'seed' ? Object.keys(op.lists) : [op.list];
     for (const list of lists) {
@@ -1393,6 +1641,12 @@ async function runOps(sql, req, res, payload, key, scopedKey, { rid, ops, atomic
   const co = payload.companyCode;
   const who = String(payload.username || '') || null;
   const via = MATHIS_RID_RE.test(rid) ? 'mathis' : 'page';
+  // A card's rid is the card's own: from a page it would file the page's
+  // write as the card's, and its receipt would stand in the card's way.
+  if (via === 'mathis' && !(req && req[MATHIS_CALL] === true)) {
+    console.warn(`[list-entries] refused ${key}: a Mathis card's rid sent by a page (user ${payload.username || payload.userId})`);
+    return res.status(400).json(invalid('rid must not begin "mathis.": those are a Mathis card\'s own.').body);
+  }
   const division = divisionForKey(key) || 'turf';
   const below3 = belowLevel3For(key, payload);
   const shapes = shapesFor(key);
@@ -1470,6 +1724,7 @@ async function runOps(sql, req, res, payload, key, scopedKey, { rid, ops, atomic
       tombs: JSON.stringify(applied.tombs),
       lifts: JSON.stringify(applied.lifts),
       receipt: JSON.stringify({ results: receiptResults(applied.results), read: readVersion, ops: print }),
+      unitNotes: JSON.stringify(keyInfo(key).group === 'units' ? unitNotes(exists ? cur.value : null, next, pageRev(req)) : []),
       divisor: hooks._breakTombstone ? 0 : 1,
     };
     progress.writeSent = true;
@@ -1525,12 +1780,16 @@ async function sweepListRows(sql) {
 }
 
 module.exports = {
-  LIST_KEY_RES, isListKey, keyInfo, shapesFor, LIST_SHAPES, CRM_LISTS, CRM_SEEDED_MARK, LIST_ENDPOINT_REV,
+  LIST_KEY_RES, isListKey, keyInfo, shapesFor, LIST_SHAPES, CRM_LISTS, CRM_SEEDED_MARK, LIST_ENDPOINT_REV, CRM_RECORDS_ENDPOINT_REV,
   LIST_LEVELS, levelRefusal, mayWriteListsIn, belowLevel3For,
   normEntry, entryKey, foldKey, canonEntry, sameEntry, sameValue, shownEntry, dupRecordId,
   readRequest, applyOps, removeRule, answerResults,
   readListBase, listConflictBody, refuseListOnBase, listMissAnswer,
+  wholeSaveRefusal, unitKeysChanged, unitNotes, undoesLatestChange, saveOldUnitMap, UNIT_WAS,
   handlePost, sweepListRows, MATHIS_RID_RE,
-  BUSY, UNAVAILABLE, UNAVAILABLE_MAYBE, TOO_LARGE, REGISTER_WORDS, SAME_SUPPLIER_WORDS, NO_CRM,
+  BUSY, UNAVAILABLE, UNAVAILABLE_MAYBE, TOO_LARGE, REGISTER_WORDS, SAME_SUPPLIER_WORDS, NO_CRM, CRM_LOG_KEEP,
   hooks,
 };
+// The print of a request's operations, as its receipt keeps it: a Mathis
+// card reads its own receipt (api/lib/mathis-actions/kinds/lists.js).
+module.exports.opsPrint = opsPrint;

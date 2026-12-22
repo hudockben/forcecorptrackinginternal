@@ -94,6 +94,29 @@ const PAYROLL_HAUL_HIDDEN_KEYS = Object.freeze(DAILY_MONEY_KEYS.filter(k => k !=
 /** A payroll haul as sent to level 1 and 2: its truck's price and total, no other money. */
 const payrollHaulShown = without(PAYROLL_HAUL_HIDDEN_KEYS);
 
+// ── Daily Tracking rows read by the sales level ─────────────────────────
+// What a row says of who worked and with what: the employee, the job class,
+// the labour hours, the machine and its hours, and the crew size. The sales
+// level is not sent them, as Mathis gives it no daily entry's people or hours:
+// none of its tabs is Daily Tracking, and the Schedule it has draws a job's
+// pace from the quantities. The keys are left out, not sent blank: a page
+// tells "not sent" from "nobody", and a save of a row read so keeps what is
+// stored under each of them (api/daily-rows.js PUT, peopleLeftOut).
+const DAILY_PEOPLE_KEYS = Object.freeze(['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers']);
+/** A daily row as sent to the sales level: as below level 3 (dailyRowShown), without DAILY_PEOPLE_KEYS. */
+function salesDailyRowShown(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+  const out = dailyRowShown(row);
+  for (const k of DAILY_PEOPLE_KEYS) delete out[k];
+  return out;
+}
+// A payroll haul as the sales level's Trucking tab lists it: the driver, the
+// truck and its hours stay, as on the tab's own entries (api/trucking.js),
+// with no money; the job class, labour hours and crew size go.
+const SALES_HAUL_HIDDEN_KEYS = Object.freeze(['job_class', 'labor_hours', 'num_laborers']);
+/** A payroll haul as sent to the sales level: no money, no job class, labour hours or crew size. */
+const salesHaulShown = row => without(SALES_HAUL_HIDDEN_KEYS)(dailyRowWithoutMoney(row));
+
 // What a caller below level 3 is sent of a Cost Tracking row
 // (fct_*cost_rows): which row it is and its status, nothing it is bid at.
 // Enough for what those levels do with the rows: Paving's and Kiewit's Home
@@ -294,10 +317,31 @@ function redactJob(record) {
 // out, not sent as 0 or blank: a page tells "not sent" from "nothing
 // billed", and a sales save keeps what is stored under each of them
 // (api/lib/job-money-keep.js keepSalesHidden).
+// Nor what the job card holds beyond the job's identity (SALES_CARD_JOB_KEYS):
+// the job's people (GC, PM, superintendent, estimator, client contact), its
+// terms (contract type, prevailing wage, contract days), the crew and
+// machines assigned to it, and the card's address, scope, notes, square
+// footage, site, Home year and report switches; the Projection Planner's
+// planned crews and the bid view's group measures. The card and the planner
+// are level 1 and up (the Info tab, perm.canEdit), and none of the sales
+// level's tabs (CRM, Schedule, Construction Schedule, purchase orders,
+// Documents, Trucking) reads them: they read the name, number, client, dates,
+// status and bid lines. The Construction Schedule fills a blank PM from the
+// job's; a schedule's saved PM stays as saved. Kept on a sales save as the
+// money is.
+const SALES_CARD_JOB_KEYS = Object.freeze([
+  'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact',
+  'contract-type', 'contract_type', 'prevailing_wage', 'contract-days', 'contract_days',
+  'assigned_employees', 'assigned_equipment',
+  'address', 'scope', 'notes', 'sqft', 'site', 'home-year',
+  'exclude-from-executive', 'exclude_from_executive', 'exclude-from-scheduler',
+  'ppSchedule', 'bid-group-measures',
+]);
 const SALES_HIDDEN_JOB_KEYS = Object.freeze([
   'contract-amount', 'contract_amount', 'contract-value', 'contract_value',
   'revised-amount', 'revised_amount', 'contract-cos', 'contract-years',
   'retention', 'invoices', 'invoiced', 'invoiceCombosGone',
+  ...SALES_CARD_JOB_KEYS,
 ]);
 // What such a copy is marked with (`contractHidden: true`), as a bid line read
 // without its price is (job-money-keep.js READ_MARKERS): a page keeps it in
@@ -311,11 +355,23 @@ const SALES_COPY_MARKER = 'contractHidden';
  * (redactJob), without its contract, change orders, invoices and retention
  * (SALES_HIDDEN_JOB_KEYS), and marked so (SALES_COPY_MARKER). Anything that
  * is not a record (a deleted job's null) as it is.
+ * The Daily Tracking rows an old record still carries (from before each row
+ * was stored on its own) go as from /api/daily-rows: without who worked
+ * (DAILY_PEOPLE_KEYS). The page that moves one out sends it as read, and the
+ * row takes those keys from the record (api/daily-rows.js carriedPeople).
  */
 function salesJobShown(record) {
   if (!isObj(record)) return record;
   const out = redactJob(record);
   for (const k of SALES_HIDDEN_JOB_KEYS) delete out[k];
+  if (Array.isArray(out.dailyRows)) {
+    out.dailyRows = out.dailyRows.map(r => {
+      if (!isObj(r)) return r;
+      const row = Object.assign({}, r);
+      for (const k of DAILY_PEOPLE_KEYS) delete row[k];
+      return row;
+    });
+  }
   out[SALES_COPY_MARKER] = true;
   return out;
 }
@@ -378,11 +434,16 @@ module.exports = {
   dailyRowShown,
   PAYROLL_HAUL_HIDDEN_KEYS,
   payrollHaulShown,
+  DAILY_PEOPLE_KEYS,
+  salesDailyRowShown,
+  SALES_HAUL_HIDDEN_KEYS,
+  salesHaulShown,
   truckingEntryWithoutMoney,
   costRowShown,
   bidWeights,
   bidWeightsById,
   redactJob,
+  SALES_CARD_JOB_KEYS,
   SALES_HIDDEN_JOB_KEYS,
   SALES_COPY_MARKER,
   salesJobShown,

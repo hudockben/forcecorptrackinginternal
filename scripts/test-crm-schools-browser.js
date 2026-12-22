@@ -18,18 +18,22 @@
  * change moves a row between two tabs on screen, or whether a thousand rows
  * of inputs can be drawn fast enough to click a filter. This drives the page.
  *
- * The server is an in-memory /api/data store: a PUT lands in it and is kept,
- * so a reload or a poll reads back what the page wrote, and every PUT body is
- * captured in arrival order for the assertions. A PUT of the companies blob
- * is answered after a short delay, the way a megabyte of JSON is in real life
- * — without it the save-coalescing check would measure nothing.
+ * The server is an in-memory /api/data store. Since build 7 the CRM's lists
+ * save one change at a time: a POST of operations to the list's key, answered
+ * by the list endpoint's own rules (scripts/lib/list-stub.js over
+ * api/lib/list-entries.js), and a CSV Replace all is one whole PUT on the
+ * version the page read. What lands is kept, so a reload or a poll reads back
+ * what the page wrote, and every save is captured in arrival order for the
+ * assertions. A save of the companies list is answered after a short delay,
+ * the way a big request is in real life — without it the one-in-flight check
+ * would measure nothing.
  *
  * What it drives, in order, on one page: the empty tab; a seeded CRM (a
  * contractor, a school typed High School, a Lucius "Operator" row named like a
  * school on the list, one field); the upload modal and its merge plan; the
  * saved blob (NCES ids, ZIP+4s, filled blanks, nothing typed overwritten);
  * paging; the Territory filter popover; cell edits, a Type change moving a row
- * between tabs, a cancelled "＋ Add…"; save coalescing; the lazy company
+ * between tabs, a cancelled "＋ Add…"; one change for a typed word; the lazy company
  * picker on a field row; Find Contacts under a filter (its confirm is always
  * dismissed, and the endpoint is mocked regardless); the dashboard cards; a
  * second upload of the same file; "Replace all" on Companies. Then two fresh
@@ -140,17 +144,35 @@ const CSV_PATH = (() => {
 const CSV_ROWS = parseCsv(fs.readFileSync(CSV_PATH, 'utf8'));
 
 // ── The in-memory server ─────────────────────────────────────────────────────
-let STORE = {};              // key → value
-let PUTS  = [];              // { key, value, raw, seq, at }
+const LE = require('../api/lib/list-entries');
+const { listServer } = require('./lib/list-stub');
+// The keys the page saves one change at a time (build 7): the CRM's six and
+// Lucius's two. Every other key is a plain value.
+const LIST_KEYS = ['fct_crm_people', 'fct_crm_companies', 'fct_crm_opportunities', 'fct_crm_fields',
+  'fct_crm_touches', 'fct_crm_status_log', 'fct_lucius_fields', 'fct_lucius_locations'];
+let SERVERS = {};            // list key → its stand-in (list-stub)
+let STORE = {};              // any other key → value
+let SAVES = [];              // { key, how: 'post' | 'put', ops, value, raw, seq, at }: value is the list once it landed
 let FIND_CALLS = 0;
-const inflight = {};         // key → PUTs received but not yet answered
+const inflight = {};         // key → saves received but not yet answered
 const maxInflight = {};      // key → the most ever in flight at once
-let putSeq = 0;
-const PUT_DELAY_MS = { fct_crm_companies: 250 };
+let saveSeq = 0;
+const SAVE_DELAY_MS = { fct_crm_companies: 250 };
 // A GET that reads the store when it arrives and answers late — the server
 // read the row before a write landed, and the response took its time.
 let SLOW_GET = null;         // { key, ms } while a scenario wants one
 let GETS_SEEN = {};          // key → GETs received
+const clone = v => (v === undefined || v === null ? v : JSON.parse(JSON.stringify(v)));
+
+/** A fresh server holding `map` (key → value). */
+function seedStore(map) {
+  SERVERS = {}; STORE = {};
+  for (const k of LIST_KEYS) SERVERS[k] = listServer(k, clone(map[k]));
+  for (const k of Object.keys(map)) if (!SERVERS[k]) STORE[k] = clone(map[k]);
+  SAVES = [];
+}
+/** What the server holds for a key now. */
+const stored = key => (SERVERS[key] ? SERVERS[key].value : STORE[key]);
 
 function mockApi(page) {
   return page.route('**/api/**', async route => {
@@ -162,32 +184,48 @@ function mockApi(page) {
 
     if (p === '/api/data/_batch') {
       const keys = (u.searchParams.get('keys') || '').split(',').filter(Boolean);
-      return json({ values: Object.fromEntries(keys.filter(k => k in STORE).map(k => [k, STORE[k]])) });
+      return json({ values: Object.fromEntries(keys.filter(k => stored(k) != null).map(k => [k, stored(k)])) });
     }
     if (p === '/api/data/_keys') return json({ keys: [] });
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
+      const S = SERVERS[key];
       if (m === 'GET') {
         GETS_SEEN[key] = (GETS_SEEN[key] || 0) + 1;
-        const body = JSON.stringify({ value: key in STORE ? STORE[key] : null });
+        const body = JSON.stringify(S ? S.read() : { value: key in STORE ? STORE[key] : null });
         if (SLOW_GET && SLOW_GET.key === key) await sleep(SLOW_GET.ms);
         return route.fulfill({ status: 200, contentType: 'application/json', body });
       }
-      if (m === 'PUT') {
+      if (m === 'POST' || m === 'PUT') {
         const raw = req.postData() || '{}';
-        let value = null;
-        try { value = JSON.parse(raw).value; } catch {}
-        const rec = { key, value, raw, seq: ++putSeq, at: Date.now() };
-        PUTS.push(rec);
+        let body = {};
+        try { body = JSON.parse(raw); } catch {}
+        const rec = { key, how: m === 'POST' ? 'post' : 'put', ops: body.ops || null, value: undefined, raw, seq: ++saveSeq, at: Date.now() };
+        SAVES.push(rec);
         inflight[key] = (inflight[key] || 0) + 1;
         maxInflight[key] = Math.max(maxInflight[key] || 0, inflight[key]);
-        const delay = PUT_DELAY_MS[key] || 0;
-        if (delay) await new Promise(r => setTimeout(r, delay));
-        STORE[key] = value;
+        const delay = SAVE_DELAY_MS[key] || 0;
+        if (delay) await sleep(delay);
+        let out;
+        if (S && m === 'POST') out = S.post(body);
+        else if (S) {
+          // A whole save of a list key writes only on the version it names
+          // (the endpoint's refuseListOnBase).
+          const v = S.version ? 'v' + S.version : null;
+          if (body.baseVersion !== undefined && body.baseVersion !== v) out = { status: 409, body: LE.listConflictBody() };
+          else {
+            S.value = clone(body.value); S.version++; S.written = Date.now();
+            out = { status: 200, body: { ok: true, version: 'v' + S.version } };
+          }
+        } else {
+          STORE[key] = body.value;
+          out = { status: 200, body: { ok: true } };
+        }
+        rec.value = clone(stored(key));
+        rec.status = out.status;
         inflight[key]--;
-        return json({ ok: true });
+        return json(out.body, out.status);
       }
-      if (m === 'PATCH') return json({ ok: true });
       return json({ ok: true });
     }
     if (p === '/api/ai/crm-find-contacts') { FIND_CALLS++; return json({ people: [], summary: 'mock' }); }
@@ -201,17 +239,20 @@ function mockApi(page) {
   });
 }
 
-const putsFor  = key => PUTS.filter(x => x.key === key);
-const lastPut  = key => { const a = putsFor(key); return a.length ? a[a.length - 1] : null; };
+const savesFor = key => SAVES.filter(x => x.key === key);
+const lastSave = key => { const a = savesFor(key); return a.length ? a[a.length - 1] : null; };
 const sleep    = ms => new Promise(r => setTimeout(r, ms));
 
-/** Waits until nothing is in flight for a key and nothing new arrived for a beat. */
-async function settle(key, quietMs = 400, maxMs = 10000) {
+/**
+ * Waits until nothing is in flight for a key and nothing new arrived for a
+ * beat — longer than the 0.6 s a typed value waits before it is sent.
+ */
+async function settle(key, quietMs = 1000, maxMs = 15000) {
   const t0 = Date.now();
-  let n = putsFor(key).length, since = Date.now();
+  let n = savesFor(key).length, since = Date.now();
   while (Date.now() - t0 < maxMs) {
     await sleep(50);
-    const now = putsFor(key).length;
+    const now = savesFor(key).length;
     if (now !== n) { n = now; since = Date.now(); continue; }
     if (!inflight[key] && Date.now() - since >= quietMs) return;
   }
@@ -291,7 +332,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   // ── 1. An empty CRM ──────────────────────────────────────────────────────
   console.log('\n[1 — the page boots, and Schools is where it should be]');
   {
-    STORE = {}; PUTS = [];
+    seedStore({});
     const { page, errors } = await boot(browser);
     ok('the page boots with no uncaught page error', errors.length === 0, errors.slice(0, 3).join(' | '));
     const order = await page.$$eval('.crm-sub-btn', bs => bs.map(b => b.dataset.crmTab));
@@ -307,11 +348,11 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   }
 
   // ── 2..13 on a seeded CRM ────────────────────────────────────────────────
-  STORE = {
+  seedStore({
     fct_crm_companies: [SEED.acme, SEED.forthill, SEED.lucius],
     fct_crm_fields:    [SEED_FIELD],
-  };
-  PUTS = []; FIND_CALLS = 0;
+  });
+  FIND_CALLS = 0;
   const { page, errors, dialogs } = await boot(browser);
 
   console.log('\n[2 — one list, two tabs]');
@@ -369,7 +410,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok('  the button says what it will do',
       modal.commit === `Import ${fmt(expectAdd)} new · update 2`, modal.commit);
 
-    const before = putsFor('fct_crm_companies').length;
+    const before = savesFor('fct_crm_companies').length;
     await page.locator('#crm-upload-modal button.btn-green').click();
     await page.waitForSelector('#crm-upload-modal', { state: 'detached' });
     await settle('fct_crm_companies');
@@ -381,10 +422,18 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok('  the import note is shown at the head of the tab',
       new RegExp(`Imported ${fmt(expectAdd)} new schools and filled in blanks on 2 already here`).test(st.text), st.text.slice(0, 300));
 
-    const put = lastPut('fct_crm_companies');
-    ok('a PUT of fct_crm_companies went out', !!put && putsFor('fct_crm_companies').length > before);
-    const saved = put ? put.value : [];
-    ok(`  carrying every row (${fmt(expectSchools + 1)} = ${fmt(expectSchools)} schools + Acme)`,
+    // Build 7: an import goes as its own operations — the new schools as
+    // adds, the blanks filled as sets — never as a whole save of the list.
+    const sent = savesFor('fct_crm_companies').slice(before);
+    const sentOps = sent.flatMap(x => x.ops || []);
+    ok('the import went out as saves of its own changes, all landed',
+      sent.length > 0 && sent.every(x => x.how === 'post' && x.status === 200), sent.map(x => `${x.how} ${x.status}`).join(', '));
+    ok(`  ${fmt(expectAdd)} adds and the filled blanks as sets, nothing removed`,
+      sentOps.filter(o => o.op === 'add').length === expectAdd && sentOps.some(o => o.op === 'set')
+      && sentOps.every(o => o.op === 'add' || o.op === 'set'),
+      JSON.stringify(sentOps.reduce((a, o) => ((a[o.op] = (a[o.op] || 0) + 1), a), {})));
+    const saved = stored('fct_crm_companies') || [];
+    ok(`  so the server holds every row (${fmt(expectSchools + 1)} = ${fmt(expectSchools)} schools + Acme)`,
       saved.length === expectSchools + 1, String(saved.length));
     const savedIds = new Set(saved.map(r => r.nces_id).filter(Boolean));
     const fileIds  = CSV_ROWS.map(r => r['NCES ID']);
@@ -476,13 +525,15 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   {
     const ids = await page.$$eval('#crm-schools-root input[data-crm-field="notes"]', els => els.map(e => e.dataset.crmId));
     const noteId = ids[1];
-    const before = putsFor('fct_crm_companies').length;
+    const before = savesFor('fct_crm_companies').length;
     await page.locator(`#crm-schools-root input[data-crm-id="${noteId}"][data-crm-field="notes"]`).fill('Called the AD 9/23');
     await settle('fct_crm_companies');
-    const p = lastPut('fct_crm_companies');
-    const row = p && p.value.find(r => r.id === noteId);
-    ok('typing in a Notes cell sends a PUT carrying the new value',
-      putsFor('fct_crm_companies').length > before && row && row.notes === 'Called the AD 9/23', row ? row.notes : 'no put');
+    const p = lastSave('fct_crm_companies');
+    const row = (stored('fct_crm_companies') || []).find(r => r.id === noteId);
+    ok('typing in a Notes cell sends one change, that cell\'s new value, and the server holds it',
+      savesFor('fct_crm_companies').length === before + 1 && p.ops.length === 1 && p.ops[0].op === 'set'
+      && p.ops[0].match === noteId && p.ops[0].fields.notes === 'Called the AD 9/23'
+      && row && row.notes === 'Called the AD 9/23', p ? JSON.stringify(p.ops) : 'no save');
 
     // The Type select: move a school to Companies.
     movedId = ids[2];
@@ -494,8 +545,8 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     const sc = await orgState(page, 'schools');
     ok('changing Type to Contractor takes the row off Schools',
       !(await page.$(`#crm-schools-root [data-crm-id="${movedId}"]`)) && sc.head.startsWith(`${fmt(schoolsNow)} schools`), sc.head);
-    const stored = (lastPut('fct_crm_companies').value.find(r => r.id === movedId) || {}).contact_type;
-    ok('  the stored type is "Contractor", not the add command', stored === 'Contractor', String(stored));
+    const typeNow = ((stored('fct_crm_companies') || []).find(r => r.id === movedId) || {}).contact_type;
+    ok('  the stored type is "Contractor", not the add command', typeNow === 'Contractor', String(typeNow));
     await openCrm(page, 'companies');
     const co = await orgState(page, 'companies');
     ok('  and the row is on Companies now', co.names.includes(movedName) && co.rowCount === 2, JSON.stringify(co.names));
@@ -506,10 +557,10 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     const typeSel = `#crm-schools-root select[data-crm-id="${addId}"][data-crm-field="contact_type"]`;
     const was = await page.$eval(typeSel, e => e.value);
     const nDialogs = dialogs.length;
-    const putsBefore = putsFor('fct_crm_companies').length;
+    const savesBefore = savesFor('fct_crm_companies').length;
     await page.selectOption(typeSel, '__crm_add__');
     await page.waitForTimeout(300);
-    await settle('fct_crm_companies', 300);
+    await settle('fct_crm_companies');
     const after = await page.evaluate(id => ({
       mem: crmCompanies.find(c => c.id === id).contact_type,
       shown: document.querySelector(`#crm-schools-root select[data-crm-id="${id}"][data-crm-field="contact_type"]`)?.value,
@@ -518,20 +569,21 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
       JSON.stringify(dialogs.slice(nDialogs)));
     ok('  dismissing it leaves the type as it was, in memory and on screen',
       after.mem === was && after.shown === was, JSON.stringify({ was, ...after }));
-    ok('  and saves nothing', putsFor('fct_crm_companies').length === putsBefore,
-      `${putsFor('fct_crm_companies').length - putsBefore} PUT(s)`);
-    ok('no captured PUT, of any key, ever held "__crm_add__"', !PUTS.some(x => x.raw.includes('__crm_add__')));
+    ok('  and saves nothing', savesFor('fct_crm_companies').length === savesBefore,
+      `${savesFor('fct_crm_companies').length - savesBefore} save(s)`);
+    ok('no captured save, of any key, ever held "__crm_add__"', !SAVES.some(x => x.raw.includes('__crm_add__')));
   }
 
-  // ── 7. Save coalescing ────────────────────────────────────────────────
-  console.log('\n[7 — ten quick keystrokes, one blob]');
+  // ── 7. A typed word, one change ───────────────────────────────────────
+  console.log('\n[7 — ten quick keystrokes, one change]');
   {
-    // Two ways in. Real keystrokes, where how many PUTs go out depends on how
-    // fast the browser can take keys: the rule is one in flight and the newest
-    // after it, so the count is bounded by typing time over the server's round
-    // trip — never by the number of keys. Then the same ten characters as one
-    // burst of input events, which pins the count exactly.
-    const RTT = PUT_DELAY_MS.fct_crm_companies;
+    // Build 7: a typed value is sent 0.6 s after the last key
+    // (_LIST_SET_WAIT_MS), as one change of that field, and a list has one
+    // save in flight at a time. So keys typed faster than that send one save,
+    // and only a pause of 0.6 s between two keys can send another. Real
+    // keystrokes first, where the count is bounded by the pauses; then the
+    // same ten characters as one burst of input events, which pins it.
+    const WAIT = 600;
     await settle('fct_crm_companies');
     const ids = await page.$$eval('#crm-schools-root input[data-crm-field="athletics_level"]', els => els.map(e => e.dataset.crmId));
     const id = ids[4];
@@ -543,44 +595,43 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
       document.getElementById('crm-schools-root').addEventListener('input', () => window.__crmKeyTimes.push(performance.now()), true);
     });
     maxInflight.fct_crm_companies = 0;
-    const seqBefore = putSeq;
+    const seqBefore = saveSeq;
     await cell.pressSequentially('NCAA D-III', { delay: 0 });
-    await settle('fct_crm_companies', 600);
+    await settle('fct_crm_companies');
     const keyTimes = await page.evaluate(() => window.__crmKeyTimes);
     const typingMs = keyTimes.length > 1 ? keyTimes[keyTimes.length - 1] - keyTimes[0] : 0;
-    const burst = PUTS.filter(x => x.key === 'fct_crm_companies' && x.seq > seqBefore);
+    const pauses = keyTimes.slice(1).filter((t, i) => t - keyTimes[i] >= WAIT - 50).length;
+    const burst = SAVES.filter(x => x.key === 'fct_crm_companies' && x.seq > seqBefore);
     const last = burst[burst.length - 1];
-    const lastVal = last && (last.value.find(r => r.id === id) || {}).athletics_level;
-    // At most one PUT per round trip, plus the first and the trailing one. Only
-    // when keys come slower than a round trip is there nothing to coalesce.
-    const bound = 2 + Math.floor(typingMs / RTT);
-    ok(`10 real keystrokes send ${burst.length} PUT(s) — no more than typing time allows (≤ ${bound}) and under 10`,
-      keyTimes.length === 10 && burst.length >= 1 && burst.length <= bound
-      && (burst.length < 10 || typingMs / 9 >= RTT),
-      `${burst.length} PUTs over ${typingMs.toFixed(0)} ms of typing`);
+    const setOf = x => x && (x.ops || []).find(o => o.op === 'set' && o.match === id && o.fields && 'athletics_level' in o.fields);
+    const bound = 1 + pauses;
+    ok(`10 real keystrokes send ${burst.length} save(s) — one, plus one for each pause of 0.6 s (≤ ${bound})`,
+      keyTimes.length === 10 && burst.length >= 1 && burst.length <= bound,
+      `${burst.length} saves over ${typingMs.toFixed(0)} ms of typing, ${pauses} pause(s)`);
     ok('  never two in flight at once', maxInflight.fct_crm_companies === 1, String(maxInflight.fct_crm_companies));
-    ok('  the last to arrive carries the whole word', lastVal === 'NCAA D-III', JSON.stringify(lastVal));
+    ok('  the last to arrive carries the whole word', (setOf(last) || { fields: {} }).fields.athletics_level === 'NCAA D-III',
+      JSON.stringify(last && last.ops));
     ok('  which is what the server now holds',
-      (STORE.fct_crm_companies.find(r => r.id === id) || {}).athletics_level === 'NCAA D-III');
-    note(`${keyTimes.length} keys over ${typingMs.toFixed(0)} ms (≈${(typingMs / 9).toFixed(0)} ms a key on this machine) → ${burst.length} PUTs against a ${RTT} ms server`);
+      ((stored('fct_crm_companies') || []).find(r => r.id === id) || {}).athletics_level === 'NCAA D-III');
+    note(`${keyTimes.length} keys over ${typingMs.toFixed(0)} ms (≈${(typingMs / 9).toFixed(0)} ms a key on this machine) → ${burst.length} save(s)`);
 
     // The same ten characters with no frame between them.
     await cell.fill('');
     await settle('fct_crm_companies');
     maxInflight.fct_crm_companies = 0;
-    const seq2 = putSeq;
+    const seq2 = saveSeq;
     await page.evaluate(id => {
       const el = document.querySelector(`#crm-schools-root input[data-crm-id="${id}"][data-crm-field="athletics_level"]`);
       for (const ch of 'NAIA Div I') { el.value += ch; el.dispatchEvent(new Event('input', { bubbles: true })); }
     }, id);
-    await settle('fct_crm_companies', 600);
-    const burst2 = PUTS.filter(x => x.key === 'fct_crm_companies' && x.seq > seq2);
-    const last2 = burst2[burst2.length - 1];
-    ok('10 input events in one burst send exactly 2 PUTs — the first, then the newest',
-      burst2.length === 2, String(burst2.length));
-    ok('  and the second carries all ten characters',
-      last2 && (last2.value.find(r => r.id === id) || {}).athletics_level === 'NAIA Div I',
-      last2 ? JSON.stringify((last2.value.find(r => r.id === id) || {}).athletics_level) : 'none');
+    await settle('fct_crm_companies');
+    const burst2 = SAVES.filter(x => x.key === 'fct_crm_companies' && x.seq > seq2);
+    const one = setOf(burst2[0]);
+    ok('10 input events in one burst send exactly 1 save, of that one field',
+      burst2.length === 1 && burst2[0].ops.length === 1 && !!one, JSON.stringify(burst2.map(x => x.ops)));
+    ok('  carrying all ten characters, and the blank it was sent against',
+      !!one && one.fields.athletics_level === 'NAIA Div I' && one.expect && one.expect.athletics_level === '',
+      JSON.stringify(one));
     await page.locator('#crm-schools-root').click({ position: { x: 5, y: 5 } });
   }
 
@@ -595,7 +646,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
       const nameEl = tr && tr.querySelector('[data-crm-field="company_name"]');
       return nameEl ? { id: nameEl.dataset.crmId, name: nameEl.value } : null;
     });
-    const fieldsBefore = (STORE.fct_crm_fields || []).length;
+    const fieldsBefore = (stored('fct_crm_fields') || []).length;
     await page.evaluate(id => {
       const nameEl = document.querySelector(`#crm-schools-root [data-crm-id="${id}"][data-crm-field="company_name"]`);
       [...nameEl.closest('tr').querySelectorAll('button')].find(x => x.textContent.trim() === '+ field').click();
@@ -625,12 +676,15 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok('  and keeps the school selected', filled.value === target.id, filled.value);
     await page.selectOption(sel, 'co-acme');
     await settle('fct_crm_fields');
-    const fp = lastPut('fct_crm_fields');
-    const saved = fp && fp.value.find(f => f.id === view.newId);
+    const fieldsNow = stored('fct_crm_fields') || [];
+    const saved = fieldsNow.find(f => f.id === view.newId);
     ok('choosing Acme writes company_id and company_name to fct_crm_fields',
       !!saved && saved.company_id === 'co-acme' && saved.company_name === 'Acme Turf',
       JSON.stringify(saved && { id: saved.company_id, name: saved.company_name }));
-    ok('  the field list grew by one', fp && fp.value.length === fieldsBefore + 1, fp ? String(fp.value.length) : 'no put');
+    ok('  the field list grew by one', fieldsNow.length === fieldsBefore + 1, String(fieldsNow.length));
+    ok('  every save of it was a change of its own, never the whole list',
+      savesFor('fct_crm_fields').length > 0 && savesFor('fct_crm_fields').every(x => x.how === 'post' && x.status === 200),
+      savesFor('fct_crm_fields').map(x => `${x.how} ${x.status}`).join(', '));
     // The keyboard way in: focus alone fills a picker too.
     const fhSel = '#crm-schools-root select[data-crm-field-id="fld-forthill"][data-crm-field-col="company_id"]';
     const fh0 = await page.$eval(fhSel, s => s.options.length);
@@ -646,9 +700,9 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   // ── 9. Find Contacts on Schools ─────────────────────────────────────────
   console.log('\n[9 — Find Contacts, narrowed by the territory filter]');
   {
-    const stored = STORE.fct_crm_companies.filter(c => /school|college|universit|academy|\bhs\b/i.test(c.contact_type || ''));
-    const noContact = stored.filter(c => String(c.company_name || '').trim()).length;   // People is empty
-    const insideNow = stored.filter(c => c.territory === 'Inside').length;
+    const schoolsHeld = stored('fct_crm_companies').filter(c => /school|college|universit|academy|\bhs\b/i.test(c.contact_type || ''));
+    const noContact = schoolsHeld.filter(c => String(c.company_name || '').trim()).length;   // People is empty
+    const insideNow = schoolsHeld.filter(c => c.territory === 'Inside').length;
     await page.locator('#crm-schools-root [data-crm-filter-btn="schools:territory"]').click();
     await page.evaluate(() => [...document.querySelectorAll('#crm-filter-pop .cfp-item input')].find(i => i.dataset.v === 'Inside').click());
     await page.keyboard.press('Escape');
@@ -683,7 +737,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
         const [l, v, s] = [...d.children].map(x => x.textContent.trim());
         return [l, { v, s }];
       })));
-    const cos = STORE.fct_crm_companies.filter(c => !/school|college|universit|academy|\bhs\b/i.test(c.contact_type || '')).length;
+    const cos = stored('fct_crm_companies').filter(c => !/school|college|universit|academy|\bhs\b/i.test(c.contact_type || '')).length;
     ok(`a Schools card shows ${fmt(schoolsNow)}`, kpis.Schools && kpis.Schools.v === fmt(schoolsNow), JSON.stringify(kpis.Schools));
     ok('  with the one hot school (Fort Hill) on it', kpis.Schools && kpis.Schools.s === '1 hot', JSON.stringify(kpis.Schools));
     ok(`the Companies card counts ${cos}, schools excluded`, kpis.Companies && kpis.Companies.v === String(cos),
@@ -694,8 +748,8 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   console.log('\n[11 — uploading the same list twice]');
   {
     await openCrm(page, 'schools');
-    const rowsBefore = STORE.fct_crm_companies.length;
-    const snapBefore = new Map(STORE.fct_crm_companies.map(r => [r.id, JSON.stringify(r)]));
+    const rowsBefore = stored('fct_crm_companies').length;
+    const snapBefore = new Map(stored('fct_crm_companies').map(r => [r.id, JSON.stringify(r)]));
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'),
       page.locator('#crm-schools-root button', { hasText: 'Upload CSV' }).click()]);
     await chooser.setFiles(CSV_PATH);
@@ -718,10 +772,10 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok(`  it never offers to "Update ${fmt(N)}" when nothing would change`, !modal.commit.includes('Update'), modal.commit);
     await page.locator('#crm-upload-modal button', { hasText: 'Cancel' }).click();
     await page.waitForTimeout(300);
-    const changed = STORE.fct_crm_companies.filter(r => snapBefore.get(r.id) !== JSON.stringify(r));
-    ok('nothing in the store changed', STORE.fct_crm_companies.length === rowsBefore && changed.length === 0,
-      `${rowsBefore} → ${STORE.fct_crm_companies.length}, ${changed.length} changed`);
-    const moved = STORE.fct_crm_companies.find(r => r.id === movedId);
+    const changed = stored('fct_crm_companies').filter(r => snapBefore.get(r.id) !== JSON.stringify(r));
+    ok('nothing in the store changed', stored('fct_crm_companies').length === rowsBefore && changed.length === 0,
+      `${rowsBefore} → ${stored('fct_crm_companies').length}, ${changed.length} changed`);
+    const moved = stored('fct_crm_companies').find(r => r.id === movedId);
     ok('  and the school a rep retyped Contractor in [6] is still Contractor', moved && moved.contact_type === 'Contractor',
       moved && moved.contact_type);
     schoolsNow = (await page.evaluate(() => _crmOrgRows('schools').length));
@@ -741,11 +795,22 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok(`the Replace option counts only the ${cosBefore} ${cosBefore === 1 ? 'company' : 'companies'}, not the schools`,
       warn.includes(`deletes the ${cosBefore} existing ${cosBefore === 1 ? 'company' : 'companies'}`), warn.slice(0, 400));
     await page.check('#crm-upload-modal input[name="crm-import-mode"][value="replace"]');
+    const before = savesFor('fct_crm_companies').length;
     await page.locator('#crm-upload-modal button.btn-green').click();
     await settle('fct_crm_companies');
+    const sent = savesFor('fct_crm_companies').slice(before);
+    ok('Replace all is one whole save of the list, on the version it read, and lands',
+      sent.length === 1 && sent[0].how === 'put' && sent[0].status === 200 && JSON.parse(sent[0].raw).baseVersion !== undefined,
+      sent.map(x => `${x.how} ${x.status}`).join(', '));
+    // The page says it landed, on a line of its own that stays until closed.
+    const said = page.locator('#job-notices .job-notice[data-key="crm:replace:fct_crm_companies"]');
+    const saidText = (await said.count()) ? (await said.locator('.job-notice-msg').textContent()) : '';
+    ok('  and says so: "…was replaced with the 1 company from the file, and saved."',
+      saidText === 'The CRM Companies and Schools list was replaced with the 1 company from the file, and saved.', saidText);
+    if (await said.count()) await said.locator('.job-notice-close').click();
     const co = await orgState(page, 'companies');
     ok('Companies holds just the new row', co.rowCount === 1 && co.names[0] === 'New Paving Co', JSON.stringify(co.names));
-    const schoolsAfter = STORE.fct_crm_companies.filter(c => /school|college|universit|academy|\bhs\b/i.test(c.contact_type || '')).length;
+    const schoolsAfter = stored('fct_crm_companies').filter(c => /school|college|universit|academy|\bhs\b/i.test(c.contact_type || '')).length;
     ok(`Schools still holds ${fmt(schoolsNow)}`, schoolsAfter === schoolsNow, `${schoolsAfter}`);
     await openCrm(page, 'schools');
     const sc = await orgState(page, 'schools');
@@ -802,16 +867,15 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
   await page.close();
 
   // ── 14, 15: the background poll against an import ─────────────────────
-  // Every 60 s the page re-reads fct_crm_companies and, unless a save is
-  // running at that moment, swaps in what the server holds. The import is the
-  // one big write a user makes with nothing focused (so the "is editing"
+  // Every 60 s the page re-reads fct_crm_companies and puts its own changes
+  // still to save on what it read (the list block, build 7). The import is
+  // the one big write a user makes with nothing focused (so the "is editing"
   // guard does not hold the poll off), which makes these the two ways the
   // poll and an import can meet. The poll is started here the way the page
   // starts one when a tab comes back into view.
   const freshSeed = () => {
-    STORE = { fct_crm_companies: JSON.parse(JSON.stringify([SEED.acme, SEED.forthill, SEED.lucius])),
-              fct_crm_fields: [JSON.parse(JSON.stringify(SEED_FIELD))] };
-    PUTS = []; GETS_SEEN = {}; SLOW_GET = null;
+    seedStore({ fct_crm_companies: [SEED.acme, SEED.forthill, SEED.lucius], fct_crm_fields: [SEED_FIELD] });
+    GETS_SEEN = {}; SLOW_GET = null;
   };
   const openSchoolUpload = async pg => {
     await openCrm(pg, 'schools');
@@ -828,7 +892,8 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     const { page: pg, errors: errs } = await boot(browser);
     await openSchoolUpload(pg);
     // Someone else changes Acme's phone; this page picks it up on its next poll.
-    STORE.fct_crm_companies = STORE.fct_crm_companies.map(c => c.id === 'co-acme' ? { ...c, work_phone: '724-555-0199' } : c);
+    const col = SERVERS.fct_crm_companies.colleague([{ op: 'set', list: '', match: 'co-acme', fields: { work_phone: '724-555-0199' }, expect: { work_phone: '412-555-0100' } }]);
+    ok('(harness) the colleague\'s change landed on the server', col.status === 200, JSON.stringify(col.body).slice(0, 200));
     await pollNow(pg);
     await pg.waitForFunction(() => (crmCompanies.find(c => c.id === 'co-acme') || {}).work_phone === '724-555-0199', null, { timeout: 5000 })
       .catch(() => {});
@@ -836,7 +901,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     ok('(harness) the poll brought the colleague\'s edit in while the modal was open', polled === '724-555-0199', polled);
     await pg.locator('#crm-upload-modal button.btn-green').click();
     await settle('fct_crm_companies');
-    const saved = STORE.fct_crm_companies;
+    const saved = stored('fct_crm_companies');
     const fh = saved.find(r => r.id === 'co-forthill') || {};
     const lu = saved.find(r => r.id === 'co-lucius') || {};
     ok('the colleague\'s edit survives the import', (saved.find(r => r.id === 'co-acme') || {}).work_phone === '724-555-0199');
@@ -862,8 +927,8 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
     while ((GETS_SEEN.fct_crm_companies || 0) === seen) await sleep(20);
     // The user commits while that answer is still on its way.
     await pg.locator('#crm-upload-modal button.btn-green').click();
-    await settle('fct_crm_companies', 300);
-    const savedRows = STORE.fct_crm_companies.length;
+    await settle('fct_crm_companies');
+    const savedRows = stored('fct_crm_companies').length;
     await sleep(1800);                 // the stale answer arrives
     SLOW_GET = null;
     const after = await pg.evaluate(() => ({ all: crmCompanies.length, schools: _crmOrgRows('schools').length }));
@@ -879,7 +944,7 @@ const SEED_FIELD = { id: 'fld-forthill', company_id: 'co-forthill', company_name
       await settle('fct_crm_companies');
     }
     ok('  and the user\'s next edit does not save the import away',
-      STORE.fct_crm_companies.length === expectSchools + 1, `server now holds ${STORE.fct_crm_companies.length} rows`);
+      stored('fct_crm_companies').length === expectSchools + 1, `server now holds ${stored('fct_crm_companies').length} rows`);
     ok('no uncaught page error', errs.length === 0, errs.slice(0, 3).join(' | '));
     await pg.close();
   }
