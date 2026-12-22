@@ -320,7 +320,7 @@ function makeServer(opts) {
         canShare: srv.canShare, me: srv.me });
     }
     if (method === 'POST' && q.action === 'run') {
-      if (!body.definition || ![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
+      if (!body.definition || ![1, 2, 3, 4].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
       const run = srv.addRun(Object.assign({ created_at: stamp(), run_by_username: 'pat' }, body));
       const r = body.report_id != null ? srv.find(body.report_id) : null;
       if (r && visible(r)) { r.run_count++; r.last_run_at = run.created_at; }
@@ -336,7 +336,7 @@ function makeServer(opts) {
     }
     if (method === 'POST') {
       if (!body || !body.name || !String(body.name).trim()) return res(400, { error: 'Give the report a name.' });
-      if (!body.definition || ![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1, 2 or 3)' });
+      if (!body.definition || ![1, 2, 3, 4].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1, 2, 3 or 4)' });
       const vis = body.visibility || 'private';
       if (vis === 'shared' && !srv.canShare) return res(403, { error: 'Only an admin or level 3 user can share a report with the division.' });
       if (clash(body.name, vis, srv.me.userId)) return res(409, { error: 'name_taken' });
@@ -349,7 +349,7 @@ function makeServer(opts) {
       if (!mayEdit(r)) return res(403, { error: 'Only an admin or level 3 user can change a shared template.' });
       if (r.version !== body.version) return res(409, { error: 'version_conflict', report: shape(r) });
       if (body.definition !== undefined) {
-        if (![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
+        if (![1, 2, 3, 4].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
         const have = r.definition && Number.isInteger(r.definition.v) ? r.definition.v : null;
         const sent = builderV(body);
         if (have != null && sent != null && sent < have) return res(409, { error: 'client_outdated' });
@@ -737,8 +737,8 @@ function seed(srv) {
     m.querySelector('[data-m="ok"]').click();
     await tick();
     const post = h.srv.calls('POST', e => !e.q.action).pop();
-    assert('it POSTs the name and a v2 definition (nothing in it is of v3, the engine VERSION)', post && post.body.name === 'Route 30 weekly'
-      && post.body.definition.v === 2 && h.window.FCTReportEngine.VERSION === 3);
+    assert('it POSTs the name and a v2 definition (nothing in it is of v3 or v4, the engine VERSION)', post && post.body.name === 'Route 30 weekly'
+      && post.body.definition.v === 2 && h.window.FCTReportEngine.VERSION === 4);
     assert('…private by default', post.body.visibility === 'private');
     assert('…with every section, in order', post.body.definition.sections.map(s => s.type).join() === h.S().doc.def.sections.map(s => s.type).join());
     assert('…the edits made above', post.body.definition.title === 'Route 30 — Week 44'
@@ -798,8 +798,8 @@ function seed(srv) {
       em.customReport && em.customReport.report_id === h.S().doc.id && JSON.stringify(em.customReport.project_ids) === '["p1","p2"]'
         && em.customReport.date_from === '2026-10-01' && em.customReport.definition.v === 2 && em.customReport.included_internal === false
         && !('recipients' in em.customReport) && !('action' in em.customReport), JSON.stringify(em.customReport && Object.keys(em.customReport)));
-    assert('…and which builder built it (3), so the server can tell an out-of-date tab from a report that is simply v2',
-      em.customReport && em.customReport.builder === 3, em.customReport && em.customReport.builder);
+    assert('…and which builder built it (4), so the server can tell an out-of-date tab from a report that is simply v2',
+      em.customReport && em.customReport.builder === 4, em.customReport && em.customReport.builder);
     assert('…subject "<title> — <jobs>"', em.defaultSubject === 'Route 30 — Week 44 — 2 jobs', em.defaultSubject);
     assert('…and the report HTML on demand, branded', typeof em.getHTML === 'function' && /data-dw-brand/.test(em.getHTML()));
     const runsBefore = h.srv.calls('POST', e => e.q.action === 'run').length;
@@ -3890,10 +3890,11 @@ function seed(srv) {
     // The codes on a job's bid items let the AI tell what work a job has, and
     // ask rather than guess when it lacks the work named. Codes only: no
     // quantity, unit cost or anything else off a bid item.
-    assert('getJobs gives id, name, number, client, status and the codes on its bid items — and nothing else (no contract, quantities or money)', jobs.length === 3
-      && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","costCodes","subCodes"]')
+    // Paving's job card has a Field Type: '' on a job with none set.
+    assert('getJobs gives id, name, number, client, status, the Field Type and the codes on its bid items — and nothing else (no contract, quantities or money)', jobs.length === 3
+      && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","fieldType","costCodes","subCodes"]')
       && JSON.stringify(jobs[0]) === '{"id":"p1","name":"Route 30 Resurfacing","number":"26101","client":"Acme Township","status":"In Progress",'
-        + '"costCodes":["Milling","Paving"],"subCodes":["Base Course","Mill 2in","Surface Course"]}'
+        + '"fieldType":"","costCodes":["Milling","Paving"],"subCodes":["Base Course","Mill 2in","Surface Course"]}'
       && !/250000|80000|contract|85\.57|92\.25|Aggregate base/.test(JSON.stringify(jobs)), JSON.stringify(jobs[0]));
     const codes = a.getCodes();
     assert('getCodes gives the division\'s cost codes and sub codes', codes.costCodes.includes('Paving') && codes.costCodes.includes('Sealcoat')
@@ -4156,7 +4157,7 @@ function seed(srv) {
     h2.click(h2.act('save'));
     await tick(6);
     const put2 = h2.srv.calls('PUT').pop();
-    assert('…and saves as v2 this time, saying it is builder 3', put2 && put2.body.definition.v === 2 && put2.body.builder === 3
+    assert('…and saves as v2 this time, saying it is builder 4', put2 && put2.body.definition.v === 2 && put2.body.builder === 4
       && put2.body.definition.title === 'Edited in a stale tab' && h2.$('.cr-dirty').hidden);
     h.close(); h2.close();
   }
@@ -4205,13 +4206,13 @@ function seed(srv) {
     m.querySelector('[data-m="later"]').click();
 
     // This builder may write the report back down to v2: without the section
-    // nothing in it is of v3 any more, and it says it is builder 3.
+    // nothing in it is of v3 any more, and it says it is builder 4.
     h.click(h.$('#cr-step-2'));
     h.click(h.$(`[data-act="sec-remove"][data-sec="${h.sec('employee_hours').id}"]`));
     h.click(h.act('save'));
     await tick(6);
     put = h.srv.calls('PUT').pop();
-    assert('this builder saves it back down to v2 (builder 3), and the server takes it', put && put.body.definition.v === 2 && put.body.builder === 3
+    assert('this builder saves it back down to v2 (builder 4), and the server takes it', put && put.body.definition.v === 2 && put.body.builder === 4
       && srv.find(40).version === 2 && srv.find(40).definition.v === 2 && !srv.find(40).definition.sections.some(s => s.type === 'employee_hours')
       && h.$('.cr-dirty').hidden, JSON.stringify(put && { v: put.body.definition.v, builder: put.body.builder }));
     h.close();
@@ -4329,7 +4330,7 @@ function seed(srv) {
     h.click(h.act('ai-toggle'));
     const jobs = mounts.length ? mounts[0].getJobs() : [];
     assert('the AI builder is told each job\'s setting, true or false, and nothing more of it',
-      jobs.length === 3 && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","prevailingWage","costCodes","subCodes"]')
+      jobs.length === 3 && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","prevailingWage","fieldType","costCodes","subCodes"]')
         && JSON.stringify(jobs.map(j => j.prevailingWage)) === '[true,false,true]', JSON.stringify(jobs[0]));
     h.close();
 
@@ -4361,6 +4362,71 @@ function seed(srv) {
     const pj = mounts.length ? mounts[0].getJobs() : [{}];
     assert('…and the AI builder is told nothing of it', pj.length === 3 && pj.every(j => !('prevailingWage' in j)), JSON.stringify(pj[0]));
     h2.close();
+  }
+
+  section('v4 · Field Type — the job card\'s type picks jobs, on turf and paving');
+  {
+    const HOSTILE_FT = '<img src=x onerror=alert(1)>';
+    const typed = () => {
+      const d = fixture();
+      d.projects[0]['field-type'] = 'Running Track';   // Route 30, In Progress
+      d.projects[1]['field-type'] = ' Football ';      // Elm Street Lot, as typed long ago
+      d.projects[2]['field-type'] = HOSTILE_FT;        // the markup job, Complete
+      return d;
+    };
+    const mounts = [];
+    const stubAI = w => { w.FCTReportAI = { mount(el, adapter) { mounts.push(adapter); return { destroy() {} }; } }; };
+    const h = boot({ server: makeServer(), data: typed() });
+    stubAI(h.window);
+    await h.render();
+    h.click(h.$('.cr-card[data-starter="customer_progress"]'));
+    await tick();
+    const ft = () => h.$('[data-bind="jobs-ftype"]');
+    assert('paving: a Field type… picker offers the types the jobs carry, trimmed, each once',
+      ft() && JSON.stringify([...ft().options].map(o => o.value)) === JSON.stringify(['', HOSTILE_FT, 'Football', 'Running Track']), ft() && ft().innerHTML);
+    assert('…a type that looks like markup is an option\'s text, never an element',
+      !ft().querySelector('img') && !h.document.querySelector('.cr-joblist img') && [...ft().options].some(o => o.textContent === HOSTILE_FT));
+    assert('…and each job\'s line shows its type', /Running Track/.test(h.$$('.cr-job')[0].textContent) && /Football/.test(h.$$('.cr-job')[1].textContent));
+    h.$$('.cr-job input')[1].click();   // Elm Street, by hand: what Undo goes back to
+    h.change(ft(), 'Running Track');
+    assert('picking a type selects exactly its jobs, says so, with Undo, and the picker resets',
+      JSON.stringify(h.S().doc.picked) === '["p1"]' && /Selected 1 job with the field type Running Track\./.test(h.toast())
+        && !!h.document.querySelector('.cr-toast button') && ft().value === '', h.toast());
+    h.document.querySelector('.cr-toast button').click();
+    assert('…and Undo puts back what it replaced', JSON.stringify(h.S().doc.picked) === '["p2"]');
+    h.change(ft(), 'Football');
+    assert('a type stored with spaces round it is still its type', JSON.stringify(h.S().doc.picked) === '["p2"]' && /field type Football\./.test(h.toast()), h.toast());
+    h.type(h.$('[data-bind="job-search"]'), 'track');
+    assert('searching "track" finds the running track job', JSON.stringify(h.$$('.cr-job input').map(i => i.value)) === '["p1"]');
+    h.type(h.$('[data-bind="job-search"]'), '');
+    h.click(h.act('ai-toggle'));
+    const jobs = mounts.length ? mounts[0].getJobs() : [];
+    assert('the AI builder is told each job\'s type, trimmed',
+      jobs.length === 3 && JSON.stringify(jobs.map(j => j.fieldType)) === JSON.stringify(['Running Track', 'Football', HOSTILE_FT]), JSON.stringify(jobs.map(j => j.fieldType)));
+    h.close();
+
+    const blank = boot({ server: makeServer(), data: fixture() });
+    await blank.render();
+    blank.click(blank.$('.cr-card[data-starter="customer_progress"]'));
+    assert('with no job typed there is no Field type… picker to offer nothing from', !blank.$('[data-bind="jobs-ftype"]'));
+    blank.close();
+
+    // Kiewit's job cards have no Field Type: a stray value is never shown,
+    // offered, searched or sent.
+    mounts.length = 0;
+    const hk = boot({ server: makeServer({ division: 'kiewit' }), data: typed(), cfg: { division: 'kiewit', divisionLabel: 'Kiewit Pinetree' } });
+    stubAI(hk.window);
+    await hk.render();
+    hk.click(hk.$('.cr-card[data-starter="customer_progress"]'));
+    assert('kiewit: no Field type… picker and no type on a job\'s line',
+      !hk.$('[data-bind="jobs-ftype"]') && !hk.$$('.cr-job').some(j => /Running Track|Football/.test(j.textContent)));
+    hk.type(hk.$('[data-bind="job-search"]'), 'track');
+    assert('…"track" matches no job', hk.$$('.cr-job').length === 0);
+    hk.type(hk.$('[data-bind="job-search"]'), '');
+    hk.click(hk.act('ai-toggle'));
+    const kj = mounts.length ? mounts[0].getJobs() : [{}];
+    assert('…and the AI builder is told nothing of it', kj.length === 3 && kj.every(j => !('fieldType' in j)), JSON.stringify(kj[0]));
+    hk.close();
   }
 
   section('v2 · Send History names scheduled and resent emails');

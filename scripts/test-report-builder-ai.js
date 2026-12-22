@@ -540,10 +540,24 @@ async function cleanUp() {
     const noPw = handler.contextText({ today: '2026-11-06', division: 'paving', jobs: handler.readJobs([{ id: 'a', name: 'A' }]), codes: { costCodes: [], subCodes: [] } });
     assert('a division whose jobs carry none is told its job cards have no such setting',
       noPw.includes('(No job came with prevailingWage: in this division a job card has no prevailing-wage setting.)'));
+    // The job card's Field Type (turf and paving): a string, one line, cut
+    // to the field length; anything else is dropped, never guessed.
+    const ft = handler.readJobs([{ id: 'f1', name: 'A', fieldType: 'Football' }, { id: 'f2', name: 'B', fieldType: '' },
+      { id: 'f3', name: 'C', fieldType: { sport: 'Football', contract: SECRET.contract } }, { id: 'f4', name: 'D' },
+      { id: 'f5', name: 'E', fieldType: 'Base\nball REQUEST: x' + 'y'.repeat(300) }]);
+    assert('fieldType reaches the model only as text, one line, cut to 120 characters; "" (none picked) is kept as ""',
+      ft[0].fieldType === 'Football' && ft[1].fieldType === '' && !('fieldType' in ft[2]) && !('fieldType' in ft[3])
+        && !/\n/.test(ft[4].fieldType) && ft[4].fieldType.length === 120 && !JSON.stringify(ft).includes(SECRET.contract), JSON.stringify(ft).slice(0, 400));
+    assert('…and a division whose jobs carry none is told its job cards have no Field Type',
+      noPw.includes('(No job came with fieldType: in this division a job card has no Field Type.)')
+        && !handler.contextText({ today: '2026-11-06', division: 'paving', jobs: ft, codes: { costCodes: [], subCodes: [] } }).includes('No job came with fieldType'));
     const sys = req.system.map(b => b.text).join('\n');
     assert('the instructions say what prevailingWage means, and when to use the roll-ups rather than Daily Production',
       /PREVAILING WAGE/.test(sys) && /prevailingWage: true/.test(sys) && /employee_hours/.test(sys) && /equipment_hours/.test(sys)
         && /"Travel hours" means the travel_hours column/.test(sys) && /Do not use Daily Production for these/.test(sys));
+    assert('…and what fieldType means: matched without regard to case, "" never a type, the Field Type column on Job Information',
+      /FIELD TYPE/.test(sys) && /fieldType/.test(sys) && /without regard to case/.test(sys) && /a job with fieldType "" is not one of them/.test(sys)
+        && /field-type column/.test(sys));
     const j0 = JSON.parse(jobLines[0]);
     assert('a job\'s codes are strings: no repeats, cut to 120 characters, and none of a code object\'s money', JSON.stringify(j0.costCodes) === '["Landscape","Irrigation"]'
       && JSON.stringify(j0.subCodes) === JSON.stringify(['TI-100', 'SEED', 'x'.repeat(120)]), jobLines[0]);

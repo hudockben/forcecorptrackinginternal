@@ -16,9 +16,10 @@
  *                              'declined' when the person said no to its
  *                              "edits since will be lost" question
  *   getJobs()                  [{ id, name, number, client, status, prevailingWage?,
- *                                costCodes: [...], subCodes: [...] }]  (codes optional;
- *                                prevailingWage only where the job card has
- *                                the setting — turf)
+ *                                fieldType?, costCodes: [...], subCodes: [...] }]
+ *                                (codes optional; prevailingWage only where the
+ *                                job card has the setting — turf; fieldType
+ *                                only where it has a Field Type — turf, paving)
  *   getCodes()                 { costCodes: [...], subCodes: [{ code, description, unit }] }
  *   division, divisionLabel, apiBase, getToken(), onAuthError()
  *   requestInternal()          the builder's own "include internal data" confirm
@@ -34,8 +35,9 @@
  *   - apply anything that has not been through the engine's
  *     normalizeDefinition — the same pass a saved report gets.
  *   - send a job's contract, costs or anything else beyond id, name, number,
- *     client, status, its prevailing-wage setting (true / false) and the
- *     codes on its bid items to the server (which whitelists them again).
+ *     client, status, its prevailing-wage setting (true / false), its Field
+ *     Type and the codes on its bid items to the server (which whitelists
+ *     them again).
  *
  * When the AI cannot tell what was meant — a job it cannot find, work a job
  * does not carry — it asks instead of guessing, and offers up to four
@@ -114,6 +116,7 @@
       const job = { id, name: field(j.name, MAX_FIELD), number: field(j.number, MAX_FIELD),
         client: field(j.client, MAX_FIELD), status: field(j.status, MAX_FIELD) };
       if (typeof j.prevailingWage === 'boolean') job.prevailingWage = j.prevailingWage;
+      if (typeof j.fieldType === 'string') job.fieldType = field(j.fieldType, MAX_FIELD);
       job.costCodes = codeStrings(j.costCodes);
       job.subCodes = codeStrings(j.subCodes);
       out.push(job);
