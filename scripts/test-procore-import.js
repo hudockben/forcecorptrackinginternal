@@ -235,7 +235,7 @@ assert('an empty existing list plans everything as new',
 console.log('\n[regression — apostrophes in an imported cost code]');
 // Procore section names carry apostrophes ("Owner's Allowance"). The bid
 // group header passes the cost code into inline onclick handlers, where it
-// lands inside a JS string literal — esc() only escapes " for the attribute
+// lands inside a JS string literal — esc() escapes only for the attribute
 // layer, so an apostrophe used to end the string and break + Sub Code,
 // rename and delete on the whole group.
 const escJsSrc = src.match(/function escJs\(s\) \{[\s\S]+?\n\}/);
@@ -249,9 +249,12 @@ assert('escJs escapes a backslash first',  escJs('a\\b') === 'a\\\\b');
 assert('escJs escapes & before "',         escJs('Erosion & Sediment') === 'Erosion &amp; Sediment');
 assert('escJs escapes a double quote',     escJs('6" Curb') === '6&quot; Curb');
 assert('escJs escapes angle brackets',     escJs('a<b>c') === 'a&lt;b&gt;c');
+// A spreadsheet cell can hold a line break, and the import keeps it: raw, it
+// is a syntax error inside the handler's '…' literal.
+assert('escJs escapes a line break',       escJs('a\nb') === 'a\\nb' && escJs('a\r\nb') === 'a\\r\\nb');
 // Round-trip: HTML-decode the attribute, then read it as a JS string literal.
 const htmlDecode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-for (const raw of ["Owner's Allowance", 'Pitcher\'s Mound', 'Erosion & Sediment', '6" Curb', "a'b\\c"]) {
+for (const raw of ["Owner's Allowance", 'Pitcher\'s Mound', 'Erosion & Sediment', '6" Curb', "a'b\\c", 'Chain Link\n6 ft', 'a\r\nb']) {
   const attr = `addBidSubCode('p1','${escJs(raw)}')`;
   let got = null;
   try { got = vm.runInNewContext(`(function(a,b){return b})${htmlDecode(attr).slice('addBidSubCode'.length)}`); } catch { /* got stays null */ }

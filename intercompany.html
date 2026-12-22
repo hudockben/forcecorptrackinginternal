@@ -971,6 +971,7 @@
       <div class="user-avatar" id="userAvatar"></div>
       <div class="user-info" id="userInfo"></div>
       <button class="btn-ghost" onclick="switchDivision()">Switch Division</button>
+      <button class="btn-ghost" onclick="signOut()">Sign Out</button>
     </div>
   </header>
 
@@ -1251,9 +1252,10 @@
     if (!token || !user) { window.location.replace('index.html'); }
 
     // ── Header ─────────────────────────────────────────────────
+    // A company admin sets a username to whatever they type: escaped.
     document.getElementById('userAvatar').textContent = (user?.username || 'U').slice(0, 2).toUpperCase();
     document.getElementById('userInfo').innerHTML =
-      `<strong>${user?.username || ''}</strong>&nbsp;·&nbsp;${user?.companyName || user?.companyCode || ''}`;
+      `<strong>${esc(user?.username)}</strong>&nbsp;·&nbsp;${esc(user?.companyName || user?.companyCode)}`;
 
     // ── Tab switching ───────────────────────────────────────────
     function switchTab(tab) {
@@ -1274,6 +1276,28 @@
     function switchDivision() {
       localStorage.removeItem('fct_division');
       window.location.replace('divisions.html');
+    }
+
+    // ── Sign out ────────────────────────────────────────────────
+    // This page had no Sign Out. Switch Division sends an account with one
+    // division straight back here, so a user with intercompany alone could not
+    // sign out at all. Takes this user off the "Online:" list on the way out,
+    // as the other division pages do, waiting for that at most two seconds.
+    // `var`: hoisted, so the button still works if something above it threw.
+    var _signingOut = false;
+    function signOut() {
+      if (_signingOut) return;
+      _signingOut = true;
+      const btn = document.querySelector('button[onclick="signOut()"]');
+      if (btn) { btn.disabled = true; btn.textContent = 'Signing out…'; }
+      const go = () => {
+        localStorage.removeItem('fct_token');
+        localStorage.removeItem('fct_user');
+        localStorage.removeItem('fct_division');
+        window.location.replace('index.html');
+      };
+      const removed = window._presenceRemoveSelf ? window._presenceRemoveSelf() : Promise.resolve();
+      Promise.race([removed, new Promise(r => setTimeout(r, 2000))]).finally(go);
     }
 
     // ── Company Info sub-tab state ──────────────────────────────
@@ -1490,8 +1514,28 @@
     const IC_COMPANIES_KEY = 'fct_intercompany_companies';
     let icCompanies = [];
 
-    function esc(s) { return String(s || '').replace(/"/g, '&quot;'); }
+    // Text for HTML, escaped for a text node and a double-quoted attribute alike.
+    // It escaped only the quote before, so markup in a name (a job named
+    // "<img src=x onerror=…>") ran wherever the name was drawn as text.
+    function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function escT(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    // For a value passed as an argument inside an inline onclick= handler. esc()
+    // only covers the HTML attribute layer, but the browser then parses the
+    // attribute as JavaScript, so an apostrophe in the value ends the string
+    // literal and breaks the handler. Escape the JS layer first, then the
+    // attribute layer. A line break is a syntax error inside a '…' literal, so
+    // it goes in as \n or \r.
+    function escJs(s) {
+      return String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
     function uid()  { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
 
     async function loadCompanies() {
@@ -1562,7 +1606,7 @@
       const DIV_LABELS = { trucking: 'Trucking', dust: 'Dust Control', quarry: 'Quarry', turf: 'Turf' };
       body.innerHTML = icCompanies.map(co => {
         const divTags = (co.divisions || []).map(d =>
-          `<span class="div-tag ${d}">${DIV_LABELS[d] || d}</span>`
+          `<span class="div-tag ${esc(d)}">${escT(DIV_LABELS[d] || d)}</span>`
         ).join('');
         const notes = co.notes ? `<div class="co-item-notes">${escT(co.notes)}</div>` : '';
         return `
@@ -1573,8 +1617,8 @@
               ${notes}
             </div>
             <div class="co-item-actions">
-              <button class="btn-co-edit" onclick="editCompany('${esc(co.id)}')">Edit</button>
-              <button class="btn-co-del"  onclick="deleteCompany('${esc(co.id)}')">Remove</button>
+              <button class="btn-co-edit" onclick="editCompany('${escJs(co.id)}')">Edit</button>
+              <button class="btn-co-del"  onclick="deleteCompany('${escJs(co.id)}')">Remove</button>
             </div>
           </div>`;
       }).join('');
@@ -2312,7 +2356,7 @@
         const allLabel = 'All Locations';
         opts = `<option value="all">${allLabel}</option>` +
           [...seen.entries()].map(([id, name]) =>
-            `<option value="${escT(id)}">${escT(name)}</option>`
+            `<option value="${esc(id)}">${escT(name)}</option>`
           ).join('');
       } else if (ciDivFilter === 'kiewit' || ciDivFilter === 'mansio') {
         // Kiewit rows (Pinetree's and Mansio's) have no company field — the
@@ -2326,7 +2370,7 @@
         });
         opts = `<option value="all">All Projects</option>` +
           [...seen.entries()].map(([id, name]) =>
-            `<option value="${escT(id)}">${escT(name)}</option>`
+            `<option value="${esc(id)}">${escT(name)}</option>`
           ).join('');
       } else {
         const seenIds = [...new Set(icBillingEntries.map(e => e.company_id).filter(Boolean))];
@@ -2334,7 +2378,7 @@
           seenIds.map(id => {
             const co = icCompanies.find(c => c.id === id);
             const name = co ? co.name : (icBillingEntries.find(e => e.company_id === id)?.company_name || id);
-            return `<option value="${escT(id)}">${escT(name)}</option>`;
+            return `<option value="${esc(id)}">${escT(name)}</option>`;
           }).join('');
       }
       coSel.innerHTML = opts;
@@ -2447,14 +2491,14 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid = escT(e.id || '');
+            const eid = escJs(e.id || '');
             if (isDust) {
               const hrs = parseFloat(e.total_hours) || 0;
               const gal = parseFloat(e.gallons_ub) || 0;
               const ubR = dustUbRateFor(e.company_name);
               const icAmt = (parseFloat(e.v1_total)||0) + (parseFloat(e.v2_total)||0) + gal * ubR;
               return `<tr>
-                <td>${e.actual_date || '—'}</td>
+                <td>${escT(e.actual_date || '—')}</td>
                 <td>${escT(e.location || '—')}</td>
                 <td>${escT(e.company_man || '—')}</td>
                 <td>${escT(e.vehicle1 || '—')}</td>
@@ -2470,7 +2514,7 @@
               const hrs = parseFloat(e.total_hours) || 0;
               const icAmt = hrs * icTruckRate;
               return `<tr>
-                <td>${e.actual_date || '—'}</td>
+                <td>${escT(e.actual_date || '—')}</td>
                 <td>${escT(e.task_number || '—')}</td>
                 <td>${escT(e.driver || '—')}</td>
                 <td>${escT(e.unit || '—')}</td>
@@ -2575,7 +2619,7 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid = escT(e.id || '');
+            const eid = escJs(e.id || '');
             const qty   = parseFloat(e.gallons_bags) || 0;
             const price = parseFloat(e.price_per_unit) || 0;
             const hrs   = parseFloat(e.trucking_hrs) || 0;
@@ -2585,7 +2629,7 @@
             const tot   = parseFloat(e.total) || (matT + trkT);
             const truckLine = [e.driver, e.truck_number, e.trailer_number].filter(Boolean).join(' / ');
             return `<tr>
-              <td>${e.actual_date || '—'}</td>
+              <td>${escT(e.actual_date || '—')}</td>
               <td>${escT(e.inv_number || '—')}</td>
               <td>${escT(e.material   || '—')}</td>
               <td>${escT(truckLine    || '—')}</td>
@@ -2806,12 +2850,12 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid  = escT(e.id || '');
+            const eid  = escJs(e.id || '');
             const hrs  = parseFloat(e.total_hours) || 0;
             const rate = parseFloat(e.rate)        || 0;
             const tot  = parseFloat(e.total)       || (hrs * rate);
             return `<tr>
-              <td>${e.actual_date || '—'}</td>
+              <td>${escT(e.actual_date || '—')}</td>
               <td>${escT(e.driver     || '—')}</td>
               <td>${escT(e.unit       || '—')}</td>
               <td>${escT(e.customer   || '—')}</td>
@@ -3024,7 +3068,7 @@
               : `<td>${escT(r.equipment_name || '—')}</td>
               <td>${escT(r.task_name      || '—')}</td>`;
             return `<tr>
-              <td>${r.actual_date || '—'}</td>
+              <td>${escT(r.actual_date || '—')}</td>
               <td>${escT(r.employee_name  || '—')}</td>
               ${midCols}
               <td class="r">${fmtH(hrs)}</td>
@@ -3216,7 +3260,7 @@
             const icAmt = hrs * icRate;
             const code  = [r.cost_code, r.sub_code].filter(Boolean).join(' / ');
             return `<tr>
-              <td>${r.actual_date || '—'}</td>
+              <td>${escT(r.actual_date || '—')}</td>
               <td>${escT(r.employee_name || '—')}</td>
               <td>${escT(code || '—')}</td>
               <td>${escT(r.equipment_name || '—')}</td>
@@ -3580,18 +3624,28 @@
       const curMo   = nowDate.getMonth();
       const curYr   = nowDate.getFullYear();
       const moMap   = {};
+      // A row with no real date has no month to go in (its first four
+      // characters were once drawn as the label's year, markup and all, and a
+      // month past 12 read as "undefined"). The Total counts it all the same,
+      // so it goes in a No date row after the months, and the rows add up.
+      let undated = null;
       entries.forEach(e => {
         const yr = (e.actual_date || '').slice(0, 4);
         const mo = parseInt((e.actual_date || '').slice(5, 7), 10) - 1;
-        if (!yr || isNaN(mo) || mo < 0) return;
-        const key = yr + '-' + String(mo).padStart(2, '0');
-        if (!moMap[key]) moMap[key] = { yr: +yr, mo, label: MONTHS[mo] + ' ' + yr, hrs: 0, rev: 0, ic: 0, entries: 0 };
-        moMap[key].hrs += parseFloat(e.total_hours) || 0;
-        moMap[key].rev += parseFloat(e.total) || 0;
-        moMap[key].ic  += icAmt(e);
-        moMap[key].entries++;
+        let m;
+        if (!/^\d{4}$/.test(yr) || isNaN(mo) || mo < 0 || mo > 11) {
+          m = undated || (undated = { label: 'No date', hrs: 0, rev: 0, ic: 0, entries: 0 });
+        } else {
+          const key = yr + '-' + String(mo).padStart(2, '0');
+          m = moMap[key] || (moMap[key] = { yr: +yr, mo, label: MONTHS[mo] + ' ' + yr, hrs: 0, rev: 0, ic: 0, entries: 0 });
+        }
+        m.hrs += parseFloat(e.total_hours) || 0;
+        m.rev += parseFloat(e.total) || 0;
+        m.ic  += icAmt(e);
+        m.entries++;
       });
       const moRows = Object.values(moMap).sort((a, b) => a.yr !== b.yr ? a.yr - b.yr : a.mo - b.mo);
+      if (undated) moRows.push(undated);
       let runIc = 0;
       const trendHtml = '<div class="an-tbl-wrap">'
         + '<table class="an-trend-tbl"><thead><tr>'
@@ -3815,7 +3869,7 @@
         ? topCos.map(([name, ic]) =>
             '<div class="icd-co-row">'
             + '<div class="icd-co-meta">'
-            + '<span class="icd-co-name" title="' + escT(name) + '">' + escT(name) + '</span>'
+            + '<span class="icd-co-name" title="' + esc(name) + '">' + escT(name) + '</span>'
             + '<span class="icd-co-val">' + fmt$(ic) + '</span>'
             + '</div>'
             + '<div class="icd-co-track"><div class="icd-co-fill" style="width:' + ((ic / maxCoVal) * 100).toFixed(1) + '%"></div></div>'
@@ -3828,7 +3882,7 @@
         .map(r => {
           const dotCls = !r.invoice_sent_date ? 's-red' : 's-amber';
           const stLbl  = !r.invoice_sent_date ? 'No Invoice' : 'Awaiting Payment';
-          const rid    = esc(r.id || '');
+          const rid    = escJs(r.id || '');
           const invVal = esc(r.invoice_sent_date || '');
           const payVal = esc(r.payment_received_date || '');
           const amt    = icAmt(r);
@@ -3836,7 +3890,7 @@
           const srcCls = _isDustSrc(r) ? 'dust' : 'trucking';
           return '<tr>'
             + '<td><span class="icd-dot ' + dotCls + '"></span><span style="font-size:0.67rem;color:var(--muted)">' + stLbl + '</span></td>'
-            + '<td>' + (r.actual_date || '—') + '</td>'
+            + '<td>' + escT(r.actual_date || '—') + '</td>'
             + '<td>' + escT(r.company_name || '—') + '</td>'
             + '<td><span class="icd-feed-div ' + srcCls + '">' + src + '</span></td>'
             + '<td class="r" style="color:var(--accent);font-weight:600">' + fmt$(amt) + '</td>'
@@ -3876,9 +3930,9 @@
             const srcCls = _isDustSrc(r) ? 'dust' : 'trucking';
             return '<div class="icd-feed-row">'
               + '<span class="icd-feed-dot"></span>'
-              + '<span class="icd-feed-date">' + (r.actual_date || '—') + '</span>'
+              + '<span class="icd-feed-date">' + escT(r.actual_date || '—') + '</span>'
               + '<span class="icd-feed-div ' + srcCls + '">' + src + '</span>'
-              + '<span class="icd-feed-co" title="' + escT(r.company_name || '') + '">' + escT(r.company_name || '—') + '</span>'
+              + '<span class="icd-feed-co" title="' + esc(r.company_name || '') + '">' + escT(r.company_name || '—') + '</span>'
               + '<span class="icd-feed-ic">' + fmt$(icAmt(r)) + '</span>'
               + '</div>';
           }).join('')
@@ -4591,7 +4645,7 @@
           <span class="ic-fin-chips">
             ${statuses.map(v => {
               const on = !_icFilters.statuses || _icFilters.statuses.has(v);
-              return `<button class="ic-chip${on ? ' on' : ''}" onclick="icToggleStatus('${esc(String(v).replace(/'/g, "\\'"))}')"
+              return `<button class="ic-chip${on ? ' on' : ''}" onclick="icToggleStatus('${escJs(v)}')"
                 title="${on ? 'Showing' : 'Hidden'} — click to toggle">${v === '' ? '(blank)' : esc(v)}</button>`;
             }).join('')}
           </span>
@@ -5232,7 +5286,7 @@
 
         if (!reportRows.length && !infillRow) {
           resultsEl.innerHTML = '<div class="ci-empty"><strong>No Data</strong>'
-            + 'No project entries found between ' + startDate + ' and ' + endDate + '.'
+            + 'No project entries found between ' + escT(startDate) + ' and ' + escT(endDate) + '.'
             + (invHidden ? ' Inventory: hidden at your level.' : '') + '</div>';
           if (infoEl) infoEl.textContent = '';
           jsClearExport();
@@ -5286,7 +5340,7 @@
             : (row.minDate || startDate) + ' – ' + (row.maxDate || endDate);
           return '<tr style="background:rgba(100,200,120,0.06);font-style:italic">'
             + '<td style="font-weight:500;color:var(--accent)"><span class="div-tag turf js-inline">Turf</span>Rubber Infill Production</td>'
-            + '<td style="color:var(--muted);white-space:nowrap">' + dateRange + '</td>'
+            + '<td style="color:var(--muted);white-space:nowrap">' + escT(dateRange) + '</td>'
             + '<td class="r">' + (row.laborCost    > 0 ? fmt$(row.laborCost)    : '—') + '</td>'
             + '<td class="r">' + (row.equipCost    > 0 ? fmt$(row.equipCost)    : '—') + '</td>'
             + '<td class="r">—</td>'
@@ -5306,6 +5360,9 @@
           return '<span class="div-tag turf js-inline">Turf</span>';
         }
 
+        // The dates are the rows' own, as the divisions stored them: one that
+        // still sorts inside the range can hold anything after the day, so
+        // each range is drawn as text.
         function renderProjRow(r) {
           const dateRange = r.minDate === r.maxDate
             ? (r.minDate || startDate)
@@ -5313,7 +5370,7 @@
           return '<tr>'
             + '<td style="font-weight:500">' + divBadge(r.division) + escT(r.name)
               + (r.jobNo ? '<span class="js-jobno">#' + escT(r.jobNo) + '</span>' : '') + '</td>'
-            + '<td style="color:var(--muted);white-space:nowrap">' + dateRange + '</td>'
+            + '<td style="color:var(--muted);white-space:nowrap">' + escT(dateRange) + '</td>'
             + '<td class="r">' + moneyCell(r.laborCost, r.hidden.laborCost, fmt$(r.laborCost)) + '</td>'
             + '<td class="r">' + moneyCell(r.equipCost, r.hidden.equipCost, fmt$(r.equipCost)) + '</td>'
             + '<td class="r">' + moneyCell(r.lowboyCost, r.hidden.lowboyCost, r.lowboyCost    > 0 ? fmt$(r.lowboyCost)    : '—') + '</td>'
@@ -5614,21 +5671,29 @@
       for (let i = 0; i < myName.length; i++) h = (h * 31 + myName.charCodeAt(i)) & 0xffff;
       const myColor = palette[h % palette.length];
 
+      // The stored record, or null when it could not be read. Each write below
+      // replaces the whole record, everyone's entries in it, so none is made
+      // from a read that failed: writing over one dropped every other user off
+      // the list until their own next heartbeat. A value that is not a record
+      // at all reads as an empty one, and the next write replaces it.
       async function _presenceFetch() {
         try {
           const r = await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
             headers: { 'Authorization': `Bearer ${token}` }
           });
-          if (!r.ok) return {};
-          const j = await r.json();
-          return j.value || {};
-        } catch { return {}; }
+          if (!r.ok) return null;
+          const v = (await r.json()).value;
+          return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch { return null; }
       }
 
-      async function _presencePut(data) {
+      // keepalive for the write made on the way out, which the page's going
+      // must not cancel.
+      async function _presencePut(data, keepalive = false) {
         try {
           await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
             method: 'PUT',
+            keepalive,
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ value: data })
           });
@@ -5637,23 +5702,29 @@
 
       window._presenceRemoveSelf = async function () {
         const data = await _presenceFetch();
+        if (!data) return;
         delete data[myId];
-        await _presencePut(data);
+        await _presencePut(data, true);
       };
 
       function renderOnline(data) {
         const el = document.getElementById('online-users');
         if (!el) return;
         const now    = Date.now();
+        // Every signed-in browser writes its own record here, and the server stores
+        // whatever it is sent, so nothing in another user's record is trusted: the
+        // name and initials are escaped, and the colour is used only as a #hex.
+        const h   = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const hex = c => /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : '#555';
         const others = Object.entries(data)
-          .filter(([id, u]) => id !== myId && (now - (u.ts || 0)) < STALE_MS)
-          .sort((a, b) => (a[1].username || '').localeCompare(b[1].username || ''));
+          .filter(([id, u]) => id !== myId && u && typeof u === 'object' && (now - (u.ts || 0)) < STALE_MS)
+          .sort((a, b) => String(a[1].username || '').localeCompare(String(b[1].username || '')));
         if (!others.length) { el.innerHTML = ''; return; }
         el.innerHTML =
           '<span class="online-users-label">Online:</span>' +
           others.map(([, u]) =>
             `<span class="online-avatar-wrap">` +
-              `<span class="user-avatar" style="background:${u.color||'#555'};width:26px;height:26px;font-size:0.62rem;" title="${u.username||''}">${u.initials||'?'}</span>` +
+              `<span class="user-avatar" style="background:${hex(u.color)};width:26px;height:26px;font-size:0.62rem;" title="${h(u.username)}">${h(u.initials || '?')}</span>` +
               `<span class="online-dot"></span>` +
             `</span>`
           ).join('');
@@ -5661,6 +5732,7 @@
 
       async function heartbeat() {
         const data = await _presenceFetch();
+        if (!data) return;
         data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
         await _presencePut(data);
         renderOnline(data);

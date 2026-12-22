@@ -60,9 +60,9 @@ assert('  commits through _bidSubCodeCommit',
 assert('  seeds data-cb-value so an untouched focus/blur is not an edit',
   /\$\{b\.sub_code \? ` data-cb-value="\$\{_cbEsc\(b\.sub_code\)\}"` : ''\}/.test(src));
 // data-cb-value has to decode back to exactly what the input's value decodes
-// to. esc() leaves & alone while _cbEsc escapes it, so mixing them means a
-// name like "Erosion &amp; Sediment" comes back different and a bare
-// focus/blur silently saves the altered version over the real one.
+// to, so it is escaped as cbHtml escapes that value (_cbEsc). Mixed escapes
+// once brought a name like "Erosion &amp; Sediment" back different, and a bare
+// focus/blur silently saved the altered version over the real one.
 assert('  and escapes it the same way as the input value (not esc)',
   !/data-cb-value="\$\{esc\(b\.sub_code\)\}"/.test(src));
 assert('  uses a fixed-position menu (the bid table is a scroll pane)',

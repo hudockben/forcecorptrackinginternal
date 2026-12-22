@@ -4490,9 +4490,11 @@ function switchDivision() {
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) & 0xffff;
   const color = palette[h % palette.length];
   badge.style.cssText = 'display:flex;align-items:center;gap:0.5rem;';
+  // The user's own record, but a company admin sets its name to whatever they
+  // type, so it is escaped like any other stored text.
   badge.innerHTML = `
-    <span class="user-avatar" style="background:${color}" title="${name}">${initials}</span>
-    <span style="font-size:0.7rem;color:#888;letter-spacing:0.05em;">${fctUser.companyName || fctUser.companyCode} &middot; ${fctUser.username}</span>
+    <span class="user-avatar" style="background:${color}" title="${esc(name)}">${esc(initials)}</span>
+    <span style="font-size:0.7rem;color:#888;letter-spacing:0.05em;">${esc(fctUser.companyName || fctUser.companyCode)} &middot; ${esc(fctUser.username)}</span>
   `;
 })();
 
@@ -5267,10 +5269,21 @@ function drDeleteBySubCode(subCode, rowIds) {
     } catch { /* ignore — presence is best-effort */ }
   }
 
+  // The stored record, or null when it could not be read. Each write below
+  // replaces the whole record, everyone's entries in it, so none is made from
+  // a read that failed: writing over one dropped every other user off the list
+  // until their own next heartbeat. A value that is not a record at all reads
+  // as an empty one, and the next write replaces it.
+  async function presenceGet() {
+    const { ok, value } = await apiGetChecked(PRESENCE_KEY);
+    if (!ok) return null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  }
+
   // Read → merge self → write back
   async function heartbeat() {
-    let data = {};
-    try { data = (await apiGet(PRESENCE_KEY)) || {}; } catch { data = {}; }
+    const data = await presenceGet();
+    if (!data) return;
     data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
     await presencePut(data);
     renderOnline(data);
@@ -5279,7 +5292,8 @@ function drDeleteBySubCode(subCode, rowIds) {
   // Remove self and write back (used on logout)
   window._presenceRemoveSelf = async function () {
     try {
-      let data = (await apiGet(PRESENCE_KEY)) || {};
+      const data = await presenceGet();
+      if (!data) return;
       delete data[myId];
       await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
         method: 'PUT',
@@ -5293,27 +5307,35 @@ function drDeleteBySubCode(subCode, rowIds) {
     const el = document.getElementById('online-users');
     if (!el) return;
     const now    = Date.now();
+    // Every signed-in browser writes its own record here, and the server stores
+    // whatever it is sent, so nothing in another user's record is trusted: the
+    // name and initials are escaped, and the colour is used only as a #hex.
+    const h   = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const hex = c => /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : '#555';
     const others = Object.entries(data)
-      .filter(([id, u]) => id !== myId && (now - (u.ts || 0)) < STALE_MS)
-      .sort((a, b) => (a[1].username || '').localeCompare(b[1].username || ''));
+      .filter(([id, u]) => id !== myId && u && typeof u === 'object' && (now - (u.ts || 0)) < STALE_MS)
+      .sort((a, b) => String(a[1].username || '').localeCompare(String(b[1].username || '')));
     if (!others.length) { el.innerHTML = ''; return; }
     el.innerHTML =
       '<span class="online-users-label">Online:</span>' +
       others.map(([, u]) =>
         `<span class="online-avatar-wrap">` +
-          `<span class="user-avatar" style="background:${u.color||'#555'};width:26px;height:26px;font-size:0.62rem;" title="${u.username||''}">${u.initials||'?'}</span>` +
+          `<span class="user-avatar" style="background:${hex(u.color)};width:26px;height:26px;font-size:0.62rem;" title="${h(u.username)}">${h(u.initials || '?')}</span>` +
           `<span class="online-dot"></span>` +
         `</span>`
       ).join('');
   }
 
-  // Kick off immediately then poll. The heartbeat keeps running while the tab
-  // is hidden — a backgrounded window still means the user is signed in, and
-  // stopping it would drop them off everyone else's online list after
+  // Kick off as soon as this script has run, then poll. The first beat waits
+  // for it: API_BASE, which every request is built from, is declared further
+  // down this script, so a read made before then always failed, and the page
+  // wrote a record holding no one else. The heartbeat keeps running while the
+  // tab is hidden — a backgrounded window still means the user is signed in,
+  // and stopping it would drop them off everyone else's online list after
   // STALE_MS. It is one small write a minute; the reads below are what stop.
   // The report robot is nobody online (_AUTO_REPORT): no heartbeat, no list.
   if (_AUTO_REPORT) return;
-  heartbeat();
+  setTimeout(heartbeat, 0);
   setInterval(() => { if (!_fctSessionOver()) heartbeat(); }, HEARTBEAT_MS);
 
   // Also refresh display more frequently so stale users disappear promptly.
@@ -5321,8 +5343,9 @@ function drDeleteBySubCode(subCode, rowIds) {
   setInterval(async () => {
     if (_fctPollsSuspended()) return;
     try {
-      const data = (await apiGet(PRESENCE_KEY)) || {};
-      renderOnline(data);
+      // A read that failed leaves the list as it was drawn.
+      const data = await presenceGet();
+      if (data) renderOnline(data);
     } catch { /* ignore */ }
   }, POLL_MS);
 })();
@@ -6237,17 +6260,24 @@ function statusClass(s) {
   return { Active:'status-active', Complete:'status-complete',
            'On Hold':'status-hold', 'At Risk':'status-risk' }[s] || '';
 }
-function esc(s) { return String(s || '').replace(/"/g, '&quot;'); }
+// Text for HTML, escaped for a text node and a double-quoted attribute alike.
+// It escaped only the quote before, so markup in a name (a job named
+// "<img src=x onerror=…>") ran wherever the name was drawn as text.
+function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function escT(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 // For a value passed as an argument inside an inline onclick= handler. esc()
 // only covers the HTML attribute layer, but the browser then parses the
 // attribute as JavaScript, so an apostrophe in the value ends the string
 // literal and breaks the handler ("Owner's Allowance" as a cost code). Escape
-// the JS layer first, then the attribute layer.
+// the JS layer first, then the attribute layer. A line break (a spreadsheet
+// cell can hold one, and an import keeps it) is a syntax error inside a '…'
+// literal, so it goes in as \n or \r.
 function escJs(s) {
   return String(s == null ? '' : s)
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
@@ -15478,7 +15508,7 @@ function renderCrmNewsTab() {
   const divisions = [...new Set(all.map(i => i.division).filter(Boolean))].sort();
   const chip   = (key, value, label) =>
     `<button class="nc-filter ${_crmFilterSel(f, key).includes(value) ? 'on' : ''}"
-       onclick="_crmNewsSetFilter('${key}','${esc(value)}')">${esc(label)}</button>`;
+       onclick="_crmNewsSetFilter('${key}','${escJs(value)}')">${esc(label)}</button>`;
 
   const progress = _crmNewsProgress.length
     ? `<div class="nc-progress">${_crmNewsProgress.map(p =>
@@ -16638,8 +16668,8 @@ const _crmScopeBtn = (fn, cur, val, label) => `<button onclick="${fn}('${val}')"
    Node module. scripts/test-crm-revamp.js runs both over the same rows and
    asserts the markup matches, so the mail someone sends by hand is the mail
    the cron sends on Monday. Escaping is spelled out here rather than reusing
-   esc(), which only escapes quotes — an email body has to escape angle
-   brackets too or a company name with an "&" in it arrives broken. */
+   esc() so it matches the Node module's character for character: ' is
+   written &#39; there, and esc() leaves it alone. */
 
 function _crmStepsEsc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
@@ -17639,7 +17669,7 @@ function renderCrmFindView(root, side) {
     </div>
 
     ${s.running ? _crmProgressBar('crm-find-progress',
-        `Reading ${esc(s.current || 'the staff pages')}…`, _CRM_FIND_DEADLINE_MS) : ''}
+        `Reading ${s.current || 'the staff pages'}…`, _CRM_FIND_DEADLINE_MS) : ''}
 
     ${total ? `
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.6rem;gap:0.75rem;flex-wrap:wrap">
@@ -18990,6 +19020,10 @@ function deleteProject(id) {
   // but the job stayed listed, and a colleague's next load put it back.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   const projName = (p['project-name'] || '').trim() || 'Unnamed Project';
+  // The name as the dialog shows it, escaped: a name can hold " < > &, and one
+  // use is inside the placeholder attribute. What is typed is checked against
+  // the name itself (projName), as the user sees and types it.
+  const projNameHTML = _cbEsc(projName);
   // Its shares of combined invoices: the other jobs keep theirs, so each such
   // invoice no longer adds up until it is shared again among them. One no
   // other job carries any of — on this job alone, or its last share — goes
@@ -19021,16 +19055,16 @@ function deleteProject(id) {
       </div>
       <div class="modal-body">
         <p style="margin:0 0 0.75rem;color:var(--text);font-size:0.85rem;line-height:1.5">
-          This will permanently delete <strong style="color:#fff">${projName}</strong>
+          This will permanently delete <strong style="color:#fff">${projNameHTML}</strong>
           and all its bid items and daily rows. This action cannot be undone.
         </p>
         <p class="job-arc-text">Its production rates leave Cost Tracking and Past Avg UC with them.
           To keep them, archive the job instead: it comes off the job list, and its bid and daily entries are kept.</p>${comboNote}
         <p style="margin:0 0 0.4rem;color:#aaa;font-size:0.78rem">
-          To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projName}</strong> below:
+          To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projNameHTML}</strong> below:
         </p>
         <input id="dp-input" type="text" autocomplete="off" spellcheck="false"
-          placeholder="${projName}"
+          placeholder="${projNameHTML}"
           style="width:100%;box-sizing:border-box;background:#111;border:1px solid #444;color:#fff;
                  padding:0.45rem 0.6rem;border-radius:4px;font-size:0.85rem;outline:none"/>
         <div class="job-arc-foot">
@@ -19798,11 +19832,11 @@ function selectAllProjectAssignment(projId, field, names, btn) {
   saveProject(projId);
   // update checkboxes in the DOM
   const list = btn.closest('.assign-col-wrap').querySelector('.assign-list');
+  // Each box carries its name in data-name. Matching on the label (cut at a
+  // "(") or on the handler's text (which holds the name JS-escaped) missed a
+  // name such as Pat O'Brien (Jr), whose box then showed the wrong state.
   list.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-    const label = cb.parentElement.textContent.trim().split('(')[0].trim();
-    // match by name stored in onchange attr via names array index
-    const idx = names.findIndex(n => n === label || cb.getAttribute('onchange').includes(`'${n}'`));
-    if (idx !== -1) cb.checked = !allSelected;
+    if (names.includes(cb.dataset.name)) cb.checked = !allSelected;
   });
   const dailyTbody = document.getElementById('daily-tbody-' + projId);
   if (dailyTbody) renderDailyTable(projId);
@@ -22777,11 +22811,11 @@ function renderBidTable(projId, opts = {}) {
            ${calcCellsA}${calcCellsB}`
         : `<td class="bid-del">${_lockLine ? '' : `<button class="del-btn" data-tab="bid-item" onclick="removeBidItem('${projId}','${b.id}')">✕</button>`}</td>
            <td ${_lockLine ? `title="${esc(_BID_PRICED_CODES_TIP)}">${esc(b.sub_code) || '—'}` : `>${cbHtml(`bid_subcodes:${projId}:${b.id}`, b.sub_code, 'Sub code',
-             // _cbEsc, not esc: this attribute has to decode back to exactly
-             // what the input's value decodes to. esc() leaves & alone, so a
-             // name containing entity-looking text ("Erosion &amp; Sediment")
-             // would come back different and a bare focus/blur would save the
-             // altered version over the real one.
+             // _cbEsc, as cbHtml escapes the input's value: this attribute has
+             // to decode back to exactly what the value decodes to, or a name
+             // such as "Erosion &amp; Sediment" could come back different and a
+             // bare focus/blur would save the altered version over the real
+             // one.
              `onchange="_bidSubCodeCommit(this,'${projId}','${b.id}')"${b.sub_code ? ` data-cb-value="${_cbEsc(b.sub_code)}"` : ''}`,
              'data-cb-fixed="1"')}`}${_subTags}</td>
            <td ${_lockLine ? `title="${esc(_BID_PRICED_CODES_TIP)}">${esc(b.unit) || '—'}` : `><select style="font-size:0.75rem;padding:0.15rem 0.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px;width:60px"
@@ -23239,14 +23273,14 @@ function projectCardHTML(p) {
           <div class="assign-col-label" style="display:flex;align-items:center;justify-content:space-between">
             <span>Assigned Employees <span style="font-weight:400;color:var(--muted)">(only these will appear in daily tracking dropdowns)</span></span>
             <button class="btn" style="font-size:0.7rem;padding:0.15rem 0.55rem;margin-left:0.5rem;flex-shrink:0"
-              onclick="selectAllProjectAssignment('${p.id}','assigned_employees',[${lists.employees.map(e=>`'${esc(e.name)}'`).join(',')}],this)">
+              onclick="selectAllProjectAssignment('${p.id}','assigned_employees',[${lists.employees.map(e=>`'${escJs(e.name)}'`).join(',')}],this)">
               ${lists.employees.length && lists.employees.every(e=>(p.assigned_employees||[]).includes(e.name)) ? 'Deselect All' : 'Select All'}
             </button>
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${lists.employees.map(emp => `
               <label class="assign-check">
-                <input type="checkbox" ${(p.assigned_employees||[]).includes(emp.name) ? 'checked' : ''}
-                  onchange="toggleProjectAssignment('${p.id}','assigned_employees','${esc(emp.name)}',this.checked)">
+                <input type="checkbox" data-name="${esc(emp.name)}" ${(p.assigned_employees||[]).includes(emp.name) ? 'checked' : ''}
+                  onchange="toggleProjectAssignment('${p.id}','assigned_employees','${escJs(emp.name)}',this.checked)">
                 ${esc(emp.name)}${emp.job_class ? ` <span style="color:var(--muted);font-size:0.75rem">(${esc(emp.job_class)})</span>` : ''}
               </label>`).join('')}</div>
         </div>
@@ -23254,14 +23288,14 @@ function projectCardHTML(p) {
           <div class="assign-col-label" style="display:flex;align-items:center;justify-content:space-between">
             <span>Assigned Equipment <span style="font-weight:400;color:var(--muted)">(only these will appear in daily tracking dropdowns)</span></span>
             <button class="btn" style="font-size:0.7rem;padding:0.15rem 0.55rem;margin-left:0.5rem;flex-shrink:0"
-              onclick="selectAllProjectAssignment('${p.id}','assigned_equipment',[${lists.equipment.map(e=>`'${esc(e.name)}'`).join(',')}],this)">
+              onclick="selectAllProjectAssignment('${p.id}','assigned_equipment',[${lists.equipment.map(e=>`'${escJs(e.name)}'`).join(',')}],this)">
               ${lists.equipment.length && lists.equipment.every(e=>(p.assigned_equipment||[]).includes(e.name)) ? 'Deselect All' : 'Select All'}
             </button>
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${lists.equipment.map(eq => `
               <label class="assign-check">
-                <input type="checkbox" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
-                  onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${esc(eq.name)}',this.checked)">
+                <input type="checkbox" data-name="${esc(eq.name)}" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
+                  onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${escJs(eq.name)}',this.checked)">
                 ${esc(eq.name)}${perm.canSeeJobCost && eq.unit_cost ? ` <span style="color:var(--muted);font-size:0.75rem">($${fmt(eq.unit_cost)}/hr)</span>` : ''}
               </label>`).join('')}</div>
         </div>
@@ -29381,9 +29415,7 @@ function renderPOTab() {
                   && !options.some(([v]) => v === current))
       ? [...options, [current, current.includes('||') ? current.split('||').filter(Boolean).join(' / ') : current]]
       : options;
-    // The VALUE is an attribute and the LABEL is a text node, and they need
-    // different escapes: esc() covers only the quote that would end an
-    // attribute, so a label reaching the text layer through it is raw HTML.
+    // The VALUE is an attribute (esc) and the LABEL a text node (escT).
     const optHtml = opts.map(([v,l]) => `<option value="${esc(v)}" ${v===current?'selected':''}>${escT(l)}</option>`).join('');
     return `<select ${attr} style="${style}">${optHtml}</select>`;
   };
@@ -32047,7 +32079,7 @@ function renderInventoryTab() {
             style="width:100%;background:transparent;border:none;color:var(--text);font-size:0.8rem;outline:none;padding:0.15rem 0" ${extra}>`;
         // copy-cell button: copies text to clipboard on click
         const ccb = (val) =>
-          `<button onclick="_invCopyCell('${esc(String(val))}')" title="Copy value"
+          `<button onclick="_invCopyCell('${escJs(String(val))}')" title="Copy value"
             style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:0.6rem;padding:0 0.2rem;opacity:0;transition:opacity 0.15s;vertical-align:middle"
             class="inv-cc-btn">&#128203;</button>`;
 
@@ -33498,7 +33530,7 @@ function renderAllListPanels() {
     const jcVals = ['', ...lists.job_classes];
     if (emp.job_class && !jcVals.includes(emp.job_class)) jcVals.push(emp.job_class);
     const jcOpts = jcVals.map(jc =>
-      `<option value="${esc(jc)}" ${jc === (emp.job_class || '') ? 'selected' : ''}>${jc || '— class —'}</option>`
+      `<option value="${esc(jc)}" ${jc === (emp.job_class || '') ? 'selected' : ''}>${jc ? esc(jc) : '— class —'}</option>`
     ).join('');
     div.innerHTML = `
       <input type="text"   value="${esc(emp.name)}"                 data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="name"              placeholder="Name" style="flex:1 1 120px" />
@@ -34449,7 +34481,7 @@ function renderCostTable() {
           onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.7'">✏️</button>
         <button data-sc="${esc(sc)}"
           title="Send to Scale of Economy"
-          onclick="event.stopPropagation();_soeSendFromCT(this,'','${esc(sc)}',${rqty},${rtotal},${a.labor_hours},${a.equip_hours},${bq},${buc})"
+          onclick="event.stopPropagation();_soeSendFromCT(this,'','${escJs(sc)}',${rqty},${rtotal},${a.labor_hours},${a.equip_hours},${bq},${buc})"
           style="margin-left:0.25rem;background:none;border:none;color:#a78bfa;cursor:pointer;font-size:0.78rem;padding:0;line-height:1;vertical-align:middle;opacity:0.7;font-weight:700"
           onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.7'">✦</button>
       </td>
@@ -35516,7 +35548,7 @@ function renderEquipTable() {
 
     return `<tr style="cursor:pointer" data-equip="${esc(name)}" onclick="_equipToggle(this.dataset.equip)">
       <td style="padding:0.35rem 0.5rem;text-align:center;width:32px" onclick="event.stopPropagation()">
-        <input type="checkbox" ${compared?'checked':''} title="Compare" onchange="_equipToggleCompare('${esc(name).replace(/'/g,"\\'")}')">
+        <input type="checkbox" ${compared?'checked':''} title="Compare" onchange="_equipToggleCompare('${escJs(name)}')">
       </td>
       <td style="padding:0.45rem 0.75rem;font-weight:600;color:var(--text)">
         <span style="font-size:0.62rem;color:var(--muted);margin-right:0.35rem">${expanded?'▼':'▶'}</span>${esc(name)}${srcBadge}
@@ -35531,7 +35563,7 @@ function renderEquipTable() {
       <td class="calc">${a.dates.size}</td>
       <td class="calc">${a.lastUsed || '—'}</td>
       <td class="calc">${a.projects.size}</td>
-      <td style="padding:0.45rem 0.75rem;font-size:0.7rem;color:var(--muted);max-width:180px">${[...a.costCodes].sort().join(', ')||'—'}</td>
+      <td style="padding:0.45rem 0.75rem;font-size:0.7rem;color:var(--muted);max-width:180px">${esc([...a.costCodes].sort().join(', '))||'—'}</td>
     </tr>${detailRow}`;
   }).join('');
 
@@ -36131,7 +36163,7 @@ function renderLaborTable() {
         </div></td></tr>`;
     }
 
-    return `<tr style="cursor:pointer" onclick="_laborToggle('${esc(name).replace(/'/g,"\\'")}')">
+    return `<tr style="cursor:pointer" onclick="_laborToggle('${escJs(name)}')">
       <td style="padding:0.45rem 0.75rem;font-weight:600;color:var(--text)">
         <span style="font-size:0.62rem;color:var(--muted);margin-right:0.35rem">${expanded?'▼':'▶'}</span>${esc(name)}
       </td>
@@ -41239,7 +41271,7 @@ function renderSubCodePerf() {
       </td>`;
     }
 
-    const mainRow = `<tr style="background:${bg};border-bottom:1px solid var(--border)" ${hasToggle ? `onclick="_scpToggle('${esc(d.sc)}')" style="cursor:pointer;background:${bg};border-bottom:1px solid var(--border)"` : ''}>
+    const mainRow = `<tr style="background:${bg};border-bottom:1px solid var(--border)" ${hasToggle ? `onclick="_scpToggle('${escJs(d.sc)}')" style="cursor:pointer;background:${bg};border-bottom:1px solid var(--border)"` : ''}>
       <td style="padding:0.35rem 0.75rem;font-size:0.82rem;font-weight:600">
         ${hasToggle ? `<span style="display:inline-block;margin-right:0.35rem;transition:transform 0.15s;transform:rotate(${expanded ? '0' : '-90'}deg);font-size:0.7rem">▼</span>` : ''}
         ${esc(d.sc) || '—'}
@@ -44683,10 +44715,12 @@ function renderProductionRateView(projId) {
           <th style="${TH_H('mu')}" title="Similar-size job avg (${_hBandStr}, n=${histCount})">Past Avg</th>
         </tr>`;
 
-      // Safe string for use inside onclick attribute
-      const safeCc = esc(cc).replace(/'/g,"&#39;");
-      const safeSc = esc(sc).replace(/'/g,"&#39;");
-      const safePn = esc(p['project-name'] || '').replace(/'/g,"&#39;");
+      // For the PDF button's onclick, where each lands in a '…' string: the
+      // JS layer is escaped as well as the attribute. An apostrophe (a sub
+      // code such as 6' Chain Link) used to end the string and break it.
+      const safeCc = escJs(cc);
+      const safeSc = escJs(sc);
+      const safePn = escJs(p['project-name'] || '');
 
       subHtml += `
         <div style="margin:0.4rem 0.75rem 0.4rem 1.5rem;border:1px solid var(--border);border-radius:4px;overflow:hidden;">
@@ -44791,7 +44825,7 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
     const cs     = cell.colspan ? ` colspan="${cell.colspan}"` : '';
     const rs     = cell.rowspan ? ` rowspan="${cell.rowspan}"` : '';
     const style  = `text-align:${align};${color ? 'color:'+color+';font-weight:700;' : ''}`;
-    return `<${tag}${cs}${rs} style="${style}">${cell.text}</${tag}>`;
+    return `<${tag}${cs}${rs} style="${style}">${esc(cell.text)}</${tag}>`;
   }
 
   let tableHtml = '<table><thead>';
@@ -44809,7 +44843,7 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
   dwReportTab({}).fill(`<!DOCTYPE html>
 <html><head>
   <meta charset="UTF-8"/>
-  <title>${projName} — ${cc} / ${sc} Production Report</title>
+  <title>${esc(projName)} — ${esc(cc)} / ${esc(sc)} Production Report</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, sans-serif; font-size: 10px; color: #111; background: #fff; padding: 1rem 1.2rem; }
@@ -44827,8 +44861,8 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
     }
   </style>
 </head><body>
-  <h1>${projName}</h1>
-  <h2>${cc} &mdash; ${sc}</h2>
+  <h1>${esc(projName)}</h1>
+  <h2>${esc(cc)} &mdash; ${esc(sc)}</h2>
   <p class="meta">Production Rate Report &nbsp;&bull;&nbsp; Generated ${dateStr}</p>
   ${tableHtml}
   <script>window.onload = function(){ window.print(); }<\/script>
@@ -49173,7 +49207,7 @@ function _ppRender() {
   const conflictBanner = conflictDays.length
     ? `<div id="pp-conflict-banner" style="background:rgba(239,68,68,0.1);border:1px solid var(--red);border-radius:6px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:var(--red)">
         <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
-          <span>⚠️ <strong>${conflictDays.length} scheduling conflict${conflictDays.length>1?'s':''}</strong> — ${conflictDays.map(([ds,emps]) => `${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${[...emps].join(', ')}`).join(' · ')}</span>
+          <span>⚠️ <strong>${conflictDays.length} scheduling conflict${conflictDays.length>1?'s':''}</strong> — ${conflictDays.map(([ds,emps]) => `${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${esc([...emps].join(', '))}`).join(' · ')}</span>
           <button class="btn btn-ghost" style="font-size:0.7rem;padding:0.2rem 0.55rem;margin-left:auto;white-space:nowrap;color:var(--text)" onclick="_ppAIResolveConflicts()">⚡ AI Resolve</button>
         </div>
         <div id="pp-conflict-suggestions" style="display:none;margin-top:0.55rem;color:var(--text)"></div>
@@ -49320,17 +49354,17 @@ function _ppRenderDayPanel(dateStr, fullEmpList, fullEquipList) {
     ).join('');
     return `<div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.2rem;${opac}">
       <label style="display:flex;align-items:center;gap:0.3rem;flex:1;min-width:0">
-        <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEmployee('${dateStr}','${esc(e)}')" ${dis}>
+        <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEmployee('${dateStr}','${escJs(e)}')" ${dis}>
         <span class="pp-chip" style="font-size:0.75rem">${esc(e)}</span>
       </label>
-      ${checked ? `<select style="font-size:0.7rem;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.1rem 0.25rem;max-width:120px;flex-shrink:0" onchange="_ppSetCrewEquip('${dateStr}','${esc(e)}',this.value)" ${dis}>${eqOpts}</select>` : ''}
+      ${checked ? `<select style="font-size:0.7rem;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.1rem 0.25rem;max-width:120px;flex-shrink:0" onchange="_ppSetCrewEquip('${dateStr}','${escJs(e)}',this.value)" ${dis}>${eqOpts}</select>` : ''}
     </div>`;
   }).join('');
 
   const eqRows = fullEquipList.map(e => {
     const checked = (plan.equipment||[]).includes(e);
     return `<label class="pp-check-row" style="${plan.noWork?'opacity:0.4;pointer-events:none':''}">
-      <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEquipment('${dateStr}','${esc(e)}')" ${plan.noWork?'disabled':''}>
+      <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEquipment('${dateStr}','${escJs(e)}')" ${plan.noWork?'disabled':''}>
       <span class="pp-chip equip" style="font-size:0.75rem">${esc(e)}</span>
     </label>`;
   }).join('');
@@ -49404,7 +49438,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
       else if (hasWork) bg = 'rgba(34,197,94,0.2)';
       const isT = ds===todayStr;
       return `<td style="text-align:center;padding:0.1rem;background:${bg};${isT?'outline:1px solid var(--blue)':''}border-radius:2px;cursor:pointer"
-        onclick="_ppSetBi('${key}');_ppSelectDay('${ds}');_pp.multiCode=false;_ppRender()"
+        onclick="_ppSetBi('${escJs(key)}');_ppSelectDay('${ds}');_pp.multiCode=false;_ppRender()"
         title="${esc((bi.cost_code||'')+(bi.sub_code?' · '+bi.sub_code:''))} · ${ds}">
         <span style="font-size:0.65rem">${hasWork?plan.employees.length:plan.noWork?(NW_ICONS[plan.noWorkReason]||'🚫'):'·'}</span>
       </td>`;
@@ -49412,7 +49446,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
     const pct = bidQ > 0 ? Math.min(((done+monthOut)/bidQ)*100,100) : 0;
     return `<tr>
       <td style="padding:0.25rem 0.5rem;font-size:0.75rem;font-weight:600;white-space:nowrap;cursor:pointer"
-        onclick="_ppSetBi('${key}');_pp.multiCode=false;_ppRender()">
+        onclick="_ppSetBi('${escJs(key)}');_pp.multiCode=false;_ppRender()">
         ${esc((bi.cost_code||'')+(bi.sub_code?' · '+bi.sub_code:''))}
       </td>
       <td style="padding:0.25rem 0.5rem;min-width:90px">
@@ -49428,7 +49462,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
   return `
     ${conflictDays.length ? `<div style="background:rgba(239,68,68,0.1);border:1px solid var(--red);border-radius:6px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:var(--red)">
       ⚠️ <strong>${conflictDays.length} conflict${conflictDays.length>1?'s':''}</strong> —
-      ${conflictDays.map(([ds,emps])=>`${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${[...emps].join(', ')}`).join(' · ')}
+      ${conflictDays.map(([ds,emps])=>`${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${esc([...emps].join(', '))}`).join(' · ')}
     </div>` : ''}
     <div style="overflow-x:auto">
       <table style="border-collapse:collapse;width:100%">
@@ -49736,7 +49770,7 @@ function _luciusRenderTable() {
       <td><span class="lucius-surface-badge" style="background:${surfColor}22;color:${surfColor}">${e(surfLabel)}</span></td>
       <td>
         <select class="lucius-popup-status" style="min-width:110px"
-          onchange="_luciusSetFieldStatus('${esc(f.id)}', this.value)">${statusOpts}</select>
+          onchange="_luciusSetFieldStatus('${escJs(f.id)}', this.value)">${statusOpts}</select>
       </td>
       <td style="color:var(--muted);font-size:0.68rem">${e(f.addr)}</td>
       <td style="color:var(--muted)">${e(f.operator)}</td>
@@ -49744,7 +49778,7 @@ function _luciusRenderTable() {
       <td style="white-space:nowrap">${_luciusCrmCell(f)}</td>
       <td style="white-space:nowrap">
         <button class="lucius-popup-crm-btn" style="font-size:9px;padding:0.12rem 0.3rem"
-          onclick="_luciusSendToCrm('${esc(f.id)}','opportunity')" title="Add to the CRM and raise an opportunity">+Opp</button>
+          onclick="_luciusSendToCrm('${escJs(f.id)}','opportunity')" title="Add to the CRM and raise an opportunity">+Opp</button>
       </td>
     </tr>`;
   }).join('');
@@ -50058,7 +50092,7 @@ function _luciusCrmCell(f) {
   const l = _luciusCrmLink(f);
   if (l.company) {
     const bits = [l.field ? 'field' : ''].filter(Boolean);
-    return `<button onclick="_luciusOpenCrmCompany('${esc(l.company.id)}')"
+    return `<button onclick="_luciusOpenCrmCompany('${escJs(l.company.id)}')"
       title="In the CRM — open the company"
       style="background:#166534;border:1px solid #166534;color:#fff;border-radius:9px;
              padding:0.08rem 0.4rem;font-size:9px;font-weight:700;cursor:pointer;
@@ -50066,7 +50100,7 @@ function _luciusCrmCell(f) {
       ✓ ${escT(l.company.company_name || 'in CRM')}${bits.length ? '' : ' (no field)'}</button>`;
   }
   return `<button class="lucius-popup-crm-btn" style="font-size:9px;padding:0.12rem 0.3rem"
-    onclick="_luciusSendToCrm('${esc(f.id)}','company')" title="Add as a CRM company and field">+ CRM</button>`;
+    onclick="_luciusSendToCrm('${escJs(f.id)}','company')" title="Add as a CRM company and field">+ CRM</button>`;
 }
 
 // ── Overpass query builder ────────────────────────────────────
@@ -50244,13 +50278,13 @@ function _luciusPopupHtml(f, isStale) {
   ).join('');
   rows.push(`<div style="margin-top:6px">
     <label style="font-size:10px;color:#888">Status:</label>
-    <select class="lucius-popup-status" onchange="_luciusSetFieldStatus('${esc(f.id)}', this.value)">${statusOpts}</select>
+    <select class="lucius-popup-status" onchange="_luciusSetFieldStatus('${escJs(f.id)}', this.value)">${statusOpts}</select>
   </div>`);
 
   // CRM buttons
   rows.push(`<div style="margin-top:5px;display:flex;gap:4px">
-    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${esc(f.id)}','company')">→ CRM Company</button>
-    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${esc(f.id)}','opportunity')">→ CRM Opp</button>
+    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${escJs(f.id)}','company')">→ CRM Company</button>
+    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${escJs(f.id)}','opportunity')">→ CRM Opp</button>
   </div>`);
 
   if (isStale) rows.push(

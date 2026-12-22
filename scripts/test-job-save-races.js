@@ -296,6 +296,8 @@ function makePage(file, server) {
   const absent = n => (n === '_keepaliveTake' || n === '_drPoJobOf' || ARCHIVE_FNS.includes(n) || BUILD4_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
     + '\n' + extractConst(src, '_PROJ_RETRY_MS') + '\n' + extractConst(src, 'PO_DAILY_SOURCE')
+    // deleteProject's dialog shows the job's name escaped with it.
+    + '\n' + extractConst(src, '_cbEsc')
     + (jobSaves ? '\n' + extractConst(src, '_JOB_KEY') + '\n' + sliceSource(src, '/* ══ JOB SAVES: begin', '/* ══ JOB SAVES: end', file + "'s job saves block") : '');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
