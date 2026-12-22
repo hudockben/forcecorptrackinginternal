@@ -197,8 +197,12 @@ async function run(browser, { file, division, pre }) {
     const p = getProj('m1');
     p.dailyRows = bid.map((b, i) => ({ id: 'r' + i, project_id: 'm1', date: today, cost_code: b.cost_code,
       sub_code: b.sub_code, quantity: 10 + i, labor_hours: 8, equip_hours: 2, rate: 30, employees: [] }));
-    // The print window, caught: what the report writes into it.
+    // The print window, caught: what the report writes into it. A report
+    // opens through dwReportTab (report-tab.js), which posts the document
+    // to a noopener tab over a BroadcastChannel; with none on the page it
+    // writes into the window open('') hands back, which is caught here.
     window.__printed = [];
+    window.BroadcastChannel = undefined;
     window.open = () => ({ document: { write: (...c) => window.__printed.push(c.join('')), close() {} }, focus() {}, print() {} });
     openProductionRateView('m1');
   }, { bid: BID, today });

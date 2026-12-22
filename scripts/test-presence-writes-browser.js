@@ -66,6 +66,15 @@ const ok = (l, c, d) => {
   else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : '')); }
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A list change goes as a POST of { rid, ops }, answered with one result per
+// operation (api/lib/list-entries.js). Answered any other way, the job pages
+// count the change as unsent and lay their "not saved yet" notice over the
+// header, Sign Out included.
+const listOpsAnswer = req => {
+  let ops = [];
+  try { ops = JSON.parse(req.postData() || '{}').ops || []; } catch { /* none */ }
+  return { ok: true, version: 1, read: 1, age: 0, results: ops.map(() => ({ status: 'ok' })) };
+};
 async function until(cond, ms) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (cond()) return true;
   return cond();
@@ -145,6 +154,7 @@ async function run(browser, { file, division }) {
     }
     if (p === '/api/data/_batch') return json({ values: {} });
     if (p === '/api/data/_keys') return json({ prefix: u.searchParams.get('prefix') || '', ids: [] });
+    if (p.startsWith('/api/data/') && m === 'POST') return json(listOpsAnswer(req));
     if (p.startsWith('/api/data/')) return json(m === 'GET' ? { value: null, updated_at: null } : { ok: true });
     if (p === '/api/daily-rows') return json(m === 'GET' ? { rows: [], hasMore: false } : { ok: true });
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
@@ -271,6 +281,7 @@ async function signedInTab(browser, division, presence, user = ADMIN) {
     }
     if (p === '/api/data/_batch') return json({ values: {} });
     if (p === '/api/data/_keys') return json({ prefix: u.searchParams.get('prefix') || '', ids: [] });
+    if (p.startsWith('/api/data/') && m === 'POST') return json(listOpsAnswer(req));
     if (p.startsWith('/api/data/')) return json(m === 'GET' ? { value: null, updated_at: null } : { ok: true });
     if (p === '/api/daily-rows') return json(m === 'GET' ? { rows: [], hasMore: false } : { ok: true });
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
