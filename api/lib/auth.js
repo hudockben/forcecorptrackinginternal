@@ -600,6 +600,20 @@ function isSalesIn(payload, division) {
   return levelFor(payload, division) === SALES_LEVEL;
 }
 
+/**
+ * Who is sent a division's CRM, and Turf's Lucius: those whose page shows the
+ * CRM tab. That is the sales level (in the divisions that have it), level 3
+ * and admin; level 1 and 2 have no CRM tab (perm.visibleTabs in tracker.html
+ * and paving.html). The division's access is checked first: levelFor falls
+ * back to the account's role. api/data/[key].js holds the records' reads and
+ * whole saves to it, and the CRM's AI tools (api/ai/crm-*.js) their use.
+ */
+function crmReaderIn(payload, division) {
+  if (!hasDivisionAccess(payload, division)) return false;
+  const level = levelFor(payload, division);
+  return level === 'admin' || level === 'level3' || (level === SALES_LEVEL && SALES_DIVISIONS.includes(division));
+}
+
 // ─────────────────────────────────────────────────
 // PAYROLL — the one division whose grant is split in two
 // ─────────────────────────────────────────────────
@@ -666,6 +680,7 @@ module.exports = {
   SALES_LEVEL,
   SALES_DIVISIONS,
   isSalesIn,
+  crmReaderIn,
   canAccessPODivision,
   payrollAccess,
   poCapabilities,

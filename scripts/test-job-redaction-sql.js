@@ -305,7 +305,11 @@ function checkRedacted(label, v, job, sales) {
     years.rest === '2027' && Array.isArray(years.years) && years.years.length === 1 && years.years[0].year === '2026'
     && years.years[0].amount === '60000' && !('bid' in years.years[0]), JSON.stringify(years));
   const rows = (isObj(v) && v.dailyRows) || [];
-  assert(`${label}: its carried Daily Tracking row without money, the rest as stored`,
+  // To the sales level, nor who worked (scripts/test-hidden-records-sql.js).
+  if (sales) assert(`${label}: its carried Daily Tracking row without money or who worked, the rest as stored`,
+    rows.length === 1 && !ROW_MONEY.some(k => k in rows[0]) && !['employee', 'labor_hours', 'equipment', 'equip_hours'].some(k => k in rows[0])
+    && rows[0].cost_code === '01' && rows[0].date === '2026-11-02', JSON.stringify(rows));
+  else assert(`${label}: its carried Daily Tracking row without money, the rest as stored`,
     rows.length === 1 && !ROW_MONEY.some(k => k in rows[0]) && rows[0].employee === 'Ann' && rows[0].labor_hours === '8' && rows[0].equip_hours === '1',
     JSON.stringify(rows));
   if (sales) {
@@ -710,12 +714,18 @@ async function testProjectsTable() {
     const r = await call(H.projects, 'GET', {}, undefined, U[who]);
     assert(`${who}: the line's unit_cost (12.5), no-store`, r.statusCode === 200 && parseFloat(lineOf(r).unit_cost) === 12.5 && NO_STORE(r), show(r));
   }
-  for (const who of ['T_SALES', 'T_L1', 'T_L2', 'LEGACY_L2', 'P_L3', 'P_L3_ROLE3', 'K_L3', 'M_ADMIN']) {
+  for (const who of ['T_SALES', 'T_L1', 'T_L2', 'LEGACY_L2']) {
     const r = await call(H.projects, 'GET', {}, undefined, U[who]);
     const line = lineOf(r);
     assert(`${who}: the line without unit_cost, its codes and quantity as stored, no-store`, r.statusCode === 200 && line.id === 'tb1'
       && !('unit_cost' in line) && parseFloat(line.quantity) === 10 && line.cost_code === '01' && r.body.projects[0]['project-name'] === 'Table Job'
       && noPriceKey(r.body) && NO_STORE(r), show(r));
+  }
+  // The jobs table is Turf's: a caller with no Turf access is sent no job.
+  for (const who of ['P_L3', 'P_L3_ROLE3', 'K_L3', 'M_ADMIN']) {
+    const r = await call(H.projects, 'GET', {}, undefined, U[who]);
+    assert(`${who} (no Turf access): no job, no-store`, r.statusCode === 200 && Array.isArray(r.body.projects) && r.body.projects.length === 0
+      && NO_STORE(r), show(r));
   }
 }
 

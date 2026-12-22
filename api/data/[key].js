@@ -28,11 +28,13 @@ const {
   mayEditBid,
   mayPriceBid,
   isSalesIn,
+  // Who is sent a division's CRM and Turf's Lucius: sales, level 3, admin.
+  crmReaderIn,
 } = require('../lib/auth');
 // Trucking and daily-row money the sales level is not sent, and what is sent
 // below level 3 of Cost Tracking's rows, of a job's record and of a
 // division's lists (api/lib/money-redact.js).
-const { truckingEntryWithoutMoney, costRowShown, redactJob, salesJobShown, SALES_HIDDEN_JOB_KEYS, SALES_COPY_MARKER,
+const { truckingEntryWithoutMoney, costRowShown, redactJob, salesJobShown, SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS, SALES_COPY_MARKER,
   bidWeightsById, redactLists, noStore } = require('../lib/money-redact');
 // Inventory entries' links to the Daily Tracking rows they drew
 // (api/lib/inventory-links.js).
@@ -52,7 +54,7 @@ const { sameJobCopy, scheduleCleanupOnly } = require('../lib/old-page-saves');
 // other than as stored is named in the answer (salesKeysChanged,
 // SALES_KEPT_DETAIL).
 const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
-  SALES_KEPT_DETAIL, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers } = require('../lib/job-money-keep');
+  salesKeptDetail, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
@@ -184,6 +186,21 @@ const LEVEL3_ONLY = Object.freeze([
   { re: /^fct_(?:paving_|kiewit_|mansio_)?fin_settings$/, what: 'The Financials settings are' },
 ]);
 const level3OnlyKey = key => LEVEL3_ONLY.find(k => k.re.test(key)) || null;
+// Each division's CRM records and Turf's Lucius records are read by those
+// whose page shows them (auth.js crmReaderIn): sales, level 3 and admin in
+// the key's division. Level 1 and 2 have no CRM tab, and are not sent them:
+// a read is refused (403), and a batch read leaves them out and names them
+// under `refused`, as for LEVEL3_ONLY. A page that is refused one takes it as
+// a failed read, which changes nothing (tracker.html apiGetChecked), never as
+// an empty list. Their changes are held to the same levels, one at a time
+// (api/lib/list-entries.js LIST_LEVELS) and whole: a save (PUT, PATCH) is
+// refused (403) as a read is.
+const CRM_ONLY = Object.freeze([
+  { re: /^fct_(?:paving_|kiewit_|mansio_)?crm_[a-zA-Z0-9_-]+$/, what: 'The CRM is' },
+  { re: /^fct_lucius_[a-zA-Z0-9_-]+$/, what: 'Lucius is' },
+]);
+const crmOnlyKey = key => CRM_ONLY.find(k => k.re.test(key)) || null;
+const notCrmReaderFor = (key, payload) => !crmReaderIn(payload, divisionForKey(key) || 'turf');
 // Below level 3 in the key's division: mayPriceBid, which checks the
 // caller's access to the division before its level (levelFor falls back to
 // the account's role).
@@ -399,11 +416,12 @@ module.exports = async (req, res) => {
     // key's division does not read (LEVEL3_ONLY). A page that reads only
     // `values` sees what it saw before; nothing is left out unsaid.
     const asked = [...new Set(keysParam.split(',').filter(isAllowedKey))];
-    const refused = asked.filter(k => !isKeyAllowedForUser(k, payload) || (level3OnlyKey(k) && belowLevel3For(k, payload)));
+    const refused = asked.filter(k => !isKeyAllowedForUser(k, payload) || (level3OnlyKey(k) && belowLevel3For(k, payload))
+      || (crmOnlyKey(k) && notCrmReaderFor(k, payload)));
     const keys = asked.filter(k => !refused.includes(k));
     // Who may read these, and what of them, depends on who asks: no copy
     // kept by the browser for whoever signs in next.
-    if (asked.some(k => level3OnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k))) noStore(res);
+    if (asked.some(k => level3OnlyKey(k) || crmOnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k))) noStore(res);
     const answer = values => Object.assign({ values }, refused.length ? { refused } : {});
     // Asked with versions=1 (api/lib/job-version.js): each versioned key's
     // version and age beside the values, read in the same statement (one
@@ -539,6 +557,17 @@ module.exports = async (req, res) => {
   const keepsInventory = req.method === 'PUT' && INVENTORY_RE.test(key) && belowLevel3For(key, payload);
   if (level3Only && !keepsInventory && ['GET', 'PUT', 'PATCH'].includes(req.method) && belowLevel3For(key, payload)) {
     return refuseLevel3(res, level3Only, req.method !== 'GET');
+  }
+  // The CRM and Lucius, read or saved whole below the levels whose page shows
+  // them (CRM_ONLY): refused, in the same shape. No page of those levels
+  // saves them (they have no CRM tab), so a save is never taken in blind,
+  // over records its sender cannot read; their changes one at a time are
+  // held to the same levels (LE.handlePost).
+  const crmOnly = crmOnlyKey(key);
+  if (crmOnly && req.method === 'GET') noStore(res);
+  if (crmOnly && ['GET', 'PUT', 'PATCH'].includes(req.method) && notCrmReaderFor(key, payload)) {
+    const saving = req.method !== 'GET';
+    return res.status(403).json({ error: 'Refused', detail: `${crmOnly.what} sales, level 3 and admin only${saving ? ', so this was not saved.' : '.'}` });
   }
 
   // Namespace the DB key by company so each company's data is isolated
@@ -1444,7 +1473,7 @@ module.exports = async (req, res) => {
     // And where a sales save sent the contract or the invoices other than as
     // stored, which ones (`kept`), with the line the pages show. And, asked
     // with versions=1, the version a save on a version wrote.
-    const keptSaid = salesKept.length ? { kept: salesKept, detail: SALES_KEPT_DETAIL } : {};
+    const keptSaid = salesKept.length ? { kept: salesKept, detail: salesKeptDetail(salesKept) } : {};
     const versionWritten = answerVersion ? { version: writtenVersion } : {};
     if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
       return res.json(Object.assign({ ok: true, weights: bidWeightsById(stored.bidItems) }, keptSaid, versionWritten));
@@ -1556,7 +1585,9 @@ module.exports = async (req, res) => {
     // invoice's share is merged from the invoices, which are not its to see.
     if (isJob && SALES_HIDDEN_JOB_KEYS.some(k => Object.prototype.hasOwnProperty.call(fields, k))
         && belowLevel3For(key, payload) && salesFor(key, payload)) {
-      return res.status(403).json({ error: 'Your level in this division cannot change a job\'s contract or invoices.' });
+      const card = SALES_CARD_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(fields, k)).length;
+      const money = SALES_HIDDEN_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(fields, k)).length - card;
+      return res.status(403).json({ error: `Your level in this division cannot change a job's ${money && card ? 'contract, invoices or card' : card ? 'card' : 'contract or invoices'}.` });
     }
     // Nor, by anyone, the mark a copy read by the sales level carries, which
     // is never stored (see the PUT handler). No page merges it.

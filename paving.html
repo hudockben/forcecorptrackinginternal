@@ -10811,7 +10811,12 @@ function _jobChanged(base, page) {
 // What the sales level is not sent of a job (api/lib/money-redact.js
 // SALES_HIDDEN_JOB_KEYS): a copy read without them is marked contractHidden.
 const _JOB_SALES_HIDDEN = ['contract-amount', 'contract_amount', 'contract-value', 'contract_value',
-  'revised-amount', 'revised_amount', 'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone'];
+  'revised-amount', 'revised_amount', 'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone',
+  // The job card's people, terms, crew and details (SALES_CARD_JOB_KEYS).
+  'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact', 'contract-type', 'contract_type',
+  'prevailing_wage', 'contract-days', 'contract_days', 'assigned_employees', 'assigned_equipment',
+  'address', 'scope', 'notes', 'sqft', 'site', 'home-year', 'exclude-from-executive', 'exclude_from_executive',
+  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures'];
 // The person's change, diff(base, page), put on `fresh`: { res, ops,
 // notKept }. `o`: since (stamps by change), at (when the read's answer came),
 // age (how long before the read the record was last written), renames, soft
@@ -19848,6 +19853,11 @@ _listRegister(LISTS_KEY, {
 const _CRM_KEYS = {
   people: 'fct_paving_crm_people', companies: 'fct_paving_crm_companies', opportunities: 'fct_paving_crm_opportunities',
 };
+// The CRM is read where this page shows its tab: sales, level 3 and admin.
+// Level 1 and 2 have no CRM tab, and the server sends them none of its
+// records (api/data/[key].js CRM_ONLY): the page does not ask for them, at
+// load or in the poll.
+const _crmShownHere = () => !perm.visibleTabs || perm.visibleTabs.has('crm');
 const _crmPanelShown = id => Boolean(document.getElementById(id)?.classList.contains('active'));
 // A field's words where its name does not say it plainly ("The email of
 // “Jane Doe” on the CRM People list was changed by someone else meanwhile").
@@ -35282,7 +35292,7 @@ const _bootReady = (async () => {
     loadPurchaseOrders(),
     loadTruckingEntries(),
     // The CRM is no report's; the robot leaves it out.
-    ...(_AUTO_REPORT ? [] : [loadCrmPeople(), loadCrmCompanies(), loadCrmOpportunities()]),
+    ...(_AUTO_REPORT || !_crmShownHere() ? [] : [loadCrmPeople(), loadCrmCompanies(), loadCrmOpportunities()]),
     loadScaleManualEntries(),
     loadSoeUnitOverrides(),
   ]);
@@ -35627,7 +35637,9 @@ const _bootReady = (async () => {
     // The CRM's records through the list block (_crmRegister): each read
     // puts this page's changes still to save on what it read, so it never
     // takes over an edit, and waits while a box of the CRM is in use
-    // (_listReadSoon). A failed read changes nothing.
+    // (_listReadSoon). A failed read changes nothing. None where this page
+    // shows no CRM tab (_crmShownHere).
+    if (!_crmShownHere()) return;
     await Promise.allSettled(Object.values(_CRM_KEYS).map(k => _listReadSoon(k)));
   }
 
@@ -36535,9 +36547,11 @@ function renderScheduleProjectDetail(proj) {
     const sparkBreakdown = (trend && trend.efficiencyBased)
       ? breakdown.filter(d => d.hours > 0).map(d => ({ date: d.date, qty: d.qty / d.hours, hours: d.hours }))
       : breakdown;
+    // The sales level is sent no hours (api/daily-rows.js): its trend is the
+    // quantity a day, and says so, where level 1 and up read it by the hour.
     const trendEffLabel  = trend && trend.efficiencyBased
       ? `<div style="font-size:0.6rem;color:var(--muted);opacity:0.7;margin-top:1px">efficiency/hr</div>`
-      : '';
+      : trend && perm.isSales ? `<div style="font-size:0.6rem;color:var(--muted);opacity:0.7;margin-top:1px">quantity/day</div>` : '';
     const trendCell  = `<td class="num"><div class="sched-trend-cell">
       ${trend && sparkBreakdown.length >= 2 ? _sparklineSvg(sparkBreakdown, trendColor) : '<span style="color:var(--muted);font-size:0.72rem">—</span>'}
       ${trendArrow ? `<div class="sched-trend-arrow" style="color:${trendColor};font-size:0.75rem;font-weight:700">${trendArrow} <span style="font-size:0.65rem">${trendWord}</span></div>` : ''}
@@ -36545,8 +36559,10 @@ function renderScheduleProjectDetail(proj) {
       ${trendEffLabel}
     </div></td>`;
 
-    const employees  = [...a.employees].slice(0, 3).join(', ') || '—';
-    const equipment  = [...a.equipment].slice(0, 2).join(', ') || '—';
+    // The sales level is sent no daily entry's crew or machine
+    // (api/daily-rows.js): none is drawn, not a dash that reads as nobody.
+    const employees  = perm.isSales ? '' : [...a.employees].slice(0, 3).join(', ') || '—';
+    const equipment  = perm.isSales ? '—' : [...a.equipment].slice(0, 2).join(', ') || '—';
 
     const gapHtml = gap === null ? '<span style="color:var(--muted)">—</span>'
       : gap <= 0
@@ -36638,7 +36654,7 @@ function renderScheduleProjectDetail(proj) {
         <div style="font-weight:600">${esc(bi.cost_code||'—')}${bi.sub_code ? ' · ' + esc(bi.sub_code) : ''}${unit ? `<span style="font-size:0.65rem;color:var(--muted);font-weight:400;margin-left:0.35rem">${unit}</span>` : ''}</div>
         ${startDateFmt ? `<div style="font-size:0.68rem;color:var(--green);margin-top:0.1rem${schedDates.autoStart ? ';opacity:0.6;font-style:italic' : ''}" title="${schedDates.autoStart ? 'No start date entered — this is the first day the crew booked work to this sub code. Enter a date on the bid line to plan it.' : 'Start date entered on the bid line.'}">▶ ${schedDates.autoStart ? 'First worked' : 'Start'}: ${startDateFmt}</div>` : ''}
         ${targetDateFmt ? `<div style="font-size:0.68rem;color:var(--blue);margin-top:0.1rem${schedDates.autoTarget ? ';opacity:0.6;font-style:italic' : ''}" title="${schedDates.autoTarget ? 'No target date entered — this is the latest day the crew booked work to this sub code. Days left, required pace and projected finish are still measured against the project deadline, never against this date.' : 'Target date entered on the bid line — days left and projected finish are measured against it.'}">◼ ${schedDates.autoTarget ? 'Last worked' : 'Target'}: ${targetDateFmt}</div>` : ''}
-        <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">${esc(employees)}</div>
+        ${employees ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">${esc(employees)}</div>` : ''}
         ${equipment !== '—' ? `<div style="font-size:0.7rem;color:var(--muted)">${esc(equipment)}</div>` : ''}
         ${perm.canEdit ? `<button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
           style="margin-top:0.3rem;font-size:0.62rem;padding:0.1rem 0.35rem;border-radius:3px;cursor:pointer;border:1px solid ${forcedComplete?'var(--green)':'var(--border)'};background:${forcedComplete?'rgba(34,197,94,0.12)':'var(--surface2)'};color:${forcedComplete?'var(--green)':'var(--muted)'}"
@@ -36679,7 +36695,10 @@ function renderScheduleProjectDetail(proj) {
       <td class="num">${reqPaceCell}</td>
       <td class="num">${
         status === 'complete' || forcedComplete ? '<span style="color:var(--green);font-size:0.78rem">✓ Done</span>'
-        : notStartedYet || hoursLeft === null ? '<span style="color:var(--muted)">—</span>'
+        : notStartedYet ? '<span style="color:var(--muted)">—</span>'
+        // Not sent to the sales level (api/daily-rows.js): said so, never a dash.
+        : hoursLeft === null && perm.isSales ? '<span style="color:var(--muted);font-size:0.68rem">Not shown at your level</span>'
+        : hoursLeft === null ? '<span style="color:var(--muted)">—</span>'
         : (() => {
             const hrs = Math.round(hoursLeft);
             const hrsColor = hrs <= 8 ? 'var(--green)' : hrs <= 40 ? 'var(--yellow)' : 'var(--text)';
@@ -37057,11 +37076,12 @@ function _buildDailyPMReport(proj, aiResult) {
     const _trendWord  = _trend ? ({ up: 'Improving', flat: 'Stable', down: 'Declining' }[_trend.direction]) : null;
     const _csLabel    = { 'behind': 'behind', 'at-risk': 'at-risk', 'on-track': 'on track', 'complete': 'complete' }[_csStatus] || '';
     const trendBadge  = _trendArrow
-      ? `<div style="font-size:0.7rem;color:${_trendColor};font-weight:600;margin-top:0.3rem">${_trendArrow} ${_trendWord}${_csDays >= 2 ? ` · ${_csDays}d ${_csLabel}` : ''}</div>`
+      ? `<div style="font-size:0.7rem;color:${_trendColor};font-weight:600;margin-top:0.3rem">${_trendArrow} ${_trendWord}${perm.isSales ? ' (quantity/day)' : ''}${_csDays >= 2 ? ` · ${_csDays}d ${_csLabel}` : ''}</div>`
       : '';
 
-    const employees = [...a.employees].join(', ') || '—';
-    const equipment = [...a.equipment].join(', ') || '—';
+    // Not sent to the sales level (api/daily-rows.js): said so, never a dash.
+    const employees = perm.isSales ? 'Not shown at your level' : [...a.employees].join(', ') || '—';
+    const equipment = perm.isSales ? 'Not shown at your level' : [...a.equipment].join(', ') || '—';
     const desc      = bi.description ? esc(bi.description) : '';
     const progColor = progColors[status] || 'var(--muted)';
 
@@ -37122,7 +37142,7 @@ function _buildDailyPMReport(proj, aiResult) {
               <span class="det-lbl">Est. Hrs Remaining</span>
               <span>${
                 status === 'complete' ? '✓ Complete'
-                : hoursLeft === null ? '—'
+                : hoursLeft === null ? (perm.isSales ? 'Not shown at your level' : '—')
                 : (() => {
                     const hrs = Math.round(hoursLeft);
                     return `~${hrs} hr${hrs !== 1 ? 's' : ''}`;
@@ -37208,11 +37228,12 @@ function printDailyPMReport(opts) {
     const _pTrendWord  = _pTrend ? ({ up: 'Improving', flat: 'Stable', down: 'Declining' }[_pTrend.direction]) : null;
     const _pCsLabel    = { 'behind': 'behind', 'at-risk': 'at-risk', 'on-track': 'on track', 'complete': 'complete' }[_pCsStatus] || '';
     const printTrendNote = _pTrendArrow
-      ? `<div style="font-size:9px;color:${_pTrendColor};margin-top:4px;font-weight:600">${_pTrendArrow} ${_pTrendWord}${_pCsDays >= 2 ? ` · ${_pCsDays}d ${_pCsLabel}` : ''}</div>`
+      ? `<div style="font-size:9px;color:${_pTrendColor};margin-top:4px;font-weight:600">${_pTrendArrow} ${_pTrendWord}${perm.isSales ? ' (quantity/day)' : ''}${_pCsDays >= 2 ? ` · ${_pCsDays}d ${_pCsLabel}` : ''}</div>`
       : '';
 
-    const employees = [...a.employees].join(', ') || '—';
-    const equipment = [...a.equipment].join(', ') || '—';
+    // Not sent to the sales level (api/daily-rows.js): said so, never a dash.
+    const employees = perm.isSales ? 'Not shown at your level' : [...a.employees].join(', ') || '—';
+    const equipment = perm.isSales ? 'Not shown at your level' : [...a.equipment].join(', ') || '—';
     const desc      = bi.description ? esc(bi.description) : '';
     const sColor    = statusColors[status] || '#888';
     const sBg       = statusBg[status]     || '#f3f4f6';
@@ -37401,6 +37422,7 @@ async function printSchedulePDF() {
     const trendCell = `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px">
       ${sparkSvg}
       ${tArrow !== '—' ? `<span style="font-size:9px;font-weight:700;color:${tColor}">${tArrow} ${tWord}</span>` : '<span style="color:#aaa;font-size:9px">—</span>'}
+      ${tArrow !== '—' && perm.isSales ? '<span style="font-size:7px;color:#888">quantity/day</span>' : ''}
       ${csDays >= 2 ? `<span style="font-size:8px;color:${csColor}">${csDays}d ${csLbl}</span>` : ''}
     </div>`;
 
@@ -37475,7 +37497,9 @@ async function printSchedulePDF() {
       <td style="text-align:right">${requiredPace !== null ? fmt(requiredPace,2)+pdfULabel+'/d' + (usingPPDays ? `<br><span style="font-size:8px;color:#555">${ppDaysFmt}d PP</span>` : `<br><span style="font-size:7px;color:#aaa">cal. est.</span>`) : '—'}</td>
       <td style="text-align:right">${
         forcedComplete || pct >= 100 ? '<span style="color:#15803d">✓ Done</span>'
-        : notStartedYet || hoursLeft === null ? '—'
+        : notStartedYet ? '—'
+        : hoursLeft === null && perm.isSales ? '<span style="font-size:8px;color:#888">Not shown at your level</span>'
+        : hoursLeft === null ? '—'
         : (() => {
             const pdfHrs = Math.round(hoursLeft);
             const pdfHrsColor = pdfHrs <= 8 ? '#15803d' : pdfHrs <= 40 ? '#b45309' : '#111';

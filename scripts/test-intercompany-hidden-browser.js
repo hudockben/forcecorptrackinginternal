@@ -152,6 +152,8 @@ const RATES = { truck: 150, labor: 95, dust: 0.05, ub: 0.4, quarryLabor: 121, ki
 // entry, when the money is not the reader's to see.
 const ROW_MONEY = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
 const strip = (o, keys) => { const c = clone(o); keys.forEach(k => delete c[k]); return c; };
+// And what it leaves off a row for the sales level: who worked, their hours, the machine.
+const ROW_PEOPLE = ['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers'];
 
 // mode: 'full' (level 3/admin), 'l2' (level 1/2: rows held back, truck
 // rates sent, inventory refused), 'sales' (truck rates held back too; the
@@ -188,12 +190,14 @@ async function openPage(browser, baseUrl, st) {
       let rows = clone((ROWS[div] || []).filter(r => !since || r.date >= since));
       if (st.mode === 'full') return json({ rows, hasMore: false });
       rows = rows.map(r => strip(r, ROW_MONEY));
-      if (st.mode === 'sales' && div === 'paving') return json({ rows, hasMore: false });
+      // A sales reader in Turf and Paving: who worked not sent either (api/daily-rows.js salesDailyRowShown).
+      if (st.mode === 'salesPeople' && (div === 'turf' || div === 'paving')) rows = rows.map(r => strip(r, ROW_PEOPLE));
+      if ((st.mode === 'sales' || st.mode === 'salesPeople') && div === 'paving') return json({ rows, hasMore: false });
       return json({ rows, hasMore: false, moneyHidden: true });
     }
     if (p === '/api/trucking' && m === 'GET') {
       let list = clone(TRUCKING[div] || []);
-      if (st.mode === 'sales') list = list.map(t => strip(t, ['rate', 'rate_was']));
+      if (st.mode === 'sales' || st.mode === 'salesPeople') list = list.map(t => strip(t, ['rate', 'rate_was']));
       return json({ truckingEntries: list });
     }
     if (p === '/api/projects')    return json({ projects: clone(TURF_PROJECTS) });
@@ -501,6 +505,34 @@ function readKiewit(page) {
         const [c] = await readKiewit(page);
         ok('Labor Cost hidden, hours and IC kept',
           c && c.stats['Labor Cost'] === HID && c.stats['Labor Hours'] === '16.00 hrs' && c.stats.Intercompany === '$1,760.00', c && show(c.stats));
+      });
+      ok('no script errors', errors.length === 0, errors.join(' | '));
+      await ctx.close();
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    console.log('\nSales in Turf and Paving: their rows come without who worked, their hours or the machine');
+    {
+      const st = makeState('salesPeople');
+      const { ctx, page, errors } = await openPage(browser, baseUrl, st);
+      await step('Job Summary', async () => {
+        const r = await runJobSummary(page, START, END);
+        ok('the report rendered a table', !r.error, r.error);
+        ok('all four jobs listed', same(Object.keys(r.projects).sort(), ['Paving Lot', 'Pinetree Bridge', 'Turf Field', 'Turf Lot']), show(Object.keys(r.projects)));
+        for (const job of ['Turf Field', 'Turf Lot', 'Paving Lot']) {
+          const c = r.projects[job] || [];
+          ok(`${job}: the hours "${HID}", never 0.0 hrs`, c[6] === HID, show(c));
+          ok(`${job}: the labor and machine cost hidden, never $0.00`, c[1] === HID && c[2] === HID, show(c));
+        }
+        ok('Pinetree Bridge (not sales there): its hours as before', (r.projects['Pinetree Bridge'] || [])[6] === '16.0 hrs', show(r.projects['Pinetree Bridge']));
+        const turfSub = r.subtotals.find(x => /^Turf Subtotal/.test(x.label));
+        ok('the Turf subtotal\'s hours hidden', turfSub && turfSub.cells[5] === HID, show(turfSub));
+        ok('the totals: the hours sent, "+ hidden"', r.totals && r.totals[5] === '16.0 hrs + hidden', show(r.totals));
+        ok('no hours drawn as 0.0', !/(^|[^0-9.])0\.0 hrs/.test(r.text), r.text.slice(0, 400));
+        const x = await exportSheets(page);
+        // Rows: Turf Field 5, Turf Lot 6, Paving Lot 7, Pinetree Bridge 8; hours in K.
+        const k = x && x.s1 ? [5, 6, 7, 8].map(n => x.s1['K' + n]) : null;
+        ok('the Excel export: a hidden hours cell is the text, not a 0; Pinetree\'s as sent', k && same(k, [HID, HID, HID, 16]), show(k));
       });
       ok('no script errors', errors.length === 0, errors.join(' | '));
       await ctx.close();

@@ -281,11 +281,14 @@ async function testDailyRows() {
   }
   let r = await daily(U.T_SALES, 'turf', { projectId: JOB });
   let m = byId(r.body.rows);
-  assert('…each row keeps every other key (hours, codes, machine, material, PO, units, quantity)',
-    Object.values(m).every(row => NOT_MONEY.every(k => k in row)), JSON.stringify(m.lab1));
-  assert('…as stored: Ann 8 h; Excavator 320 4 h; PO-0007 20 units of Stone; 3 laborers on the import',
-    n(m.lab1.labor_hours) === 8 && n(m.eq1.equip_hours) === 4 && m.eq1.equipment === 'Excavator 320'
-    && m.po1.po_num === 'PO-0007' && n(m.po1.units_purchased) === 20 && m.po1.material === 'Stone' && n(m.imp1.num_laborers) === 3, JSON.stringify(m));
+  // Nor who worked: the employee, job class, hours, machine and crew size
+  // (money-redact.js DAILY_PEOPLE_KEYS; scripts/test-hidden-records-sql.js).
+  const PEOPLE = ['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers'];
+  assert('…each row keeps every other key (codes, material, PO, units, quantity), none of who worked',
+    Object.values(m).every(row => NOT_MONEY.filter(k => !PEOPLE.includes(k)).every(k => k in row) && PEOPLE.every(k => !(k in row))), JSON.stringify(m.lab1));
+  assert('…as stored: PO-0007 20 units of Stone; no name, hours, machine or crew size',
+    m.po1.po_num === 'PO-0007' && n(m.po1.units_purchased) === 20 && m.po1.material === 'Stone'
+    && !/Ann|Excavator 320/.test(JSON.stringify(r.body)), JSON.stringify(m));
 
   console.log('\n[GET /api/daily-rows: level 3 and up as before (level 1 and 2: scripts/test-daily-redaction-sql.js)]');
   for (const who of ['T_L3', 'PLAT']) {
@@ -396,11 +399,17 @@ async function testCarriedRows() {
   await put('fct_paving_projects', [{ id: 'oldpave', 'project-name': 'Old Paving Job', dailyRows: [CARRIED('emb4', '43')] }]);
   const rowsOf = (key, v) => (key.endsWith('_projects') ? (Array.isArray(v) ? v.flatMap(j => (j && j.dailyRows) || []) : []) : ((v && v.dailyRows) || []));
   const bare = (key, v) => { const rs = rowsOf(key, v); return rs.length === 1 && !anyKey(rs, MONEY) && rs[0].employee === 'Ann' && rs[0].labor_hours === '8' && rs[0].equipment === 'Excavator 320'; };
+  // To the sales level, nor who worked (money-redact.js salesJobShown;
+  // scripts/test-hidden-records-sql.js): its date and codes as stored.
+  const salesBare = (key, v) => { const rs = rowsOf(key, v); return rs.length === 1 && !anyKey(rs, MONEY)
+    && !anyKey(rs, ['employee', 'labor_hours', 'equipment', 'equip_hours']) && rs[0].cost_code === '01' && rs[0].date === '2026-11-02'; };
+
   const priced = (key, v, rate) => { const rs = rowsOf(key, v); return rs.length === 1 && rs[0].rate === rate && rs[0].equip_unit_cost === '77' && rs[0].total_cost === '250'; };
   const KEYS = { ['fct_project_' + JOB]: '33', ['fct_paving_project_' + PJOB]: '41', fct_projects: '42', fct_paving_projects: '43' };
   // Sales since S5; level 1 and level 2 too since S9 (a job's record is read below
   // level 3 without its money, api/lib/money-redact.js redactJob).
   const TURF = ['fct_project_' + JOB, 'fct_projects'], PAVING = ['fct_paving_project_' + PJOB, 'fct_paving_projects'];
+  const SALES_IN = { T_SALES: TURF, P_SALES: PAVING, MIXED: TURF };
   const BELOW_L3_IN = { T_SALES: TURF, P_SALES: PAVING, MIXED: TURF.concat(PAVING), T_L1: TURF, T_L2: TURF, P_L1: PAVING,
     LEGACY_L2: TURF.concat(PAVING) };
   for (const who of ['T_SALES', 'P_SALES', 'MIXED', 'T_L1', 'T_L2', 'T_L3', 'P_L1', 'LEGACY_L2', 'PLAT']) {
@@ -408,7 +417,9 @@ async function testCarriedRows() {
       const r = await dataGet(U[who], key);
       if (r.statusCode === 403) continue;                       // no role in that division: refused, as before
       const v = r.body && r.body.value;
-      if ((BELOW_L3_IN[who] || []).includes(key)) {
+      if ((SALES_IN[who] || []).includes(key)) {
+        assert(`${who} reads ${key}: its carried row without money or who worked, the rest as stored, no-store`, r.statusCode === 200 && salesBare(key, v) && NO_STORE(r), show(r));
+      } else if ((BELOW_L3_IN[who] || []).includes(key)) {
         assert(`${who} reads ${key}: its carried row without money, the rest as stored, no-store`, r.statusCode === 200 && bare(key, v) && NO_STORE(r), show(r));
       } else {
         assert(`${who} reads ${key}: its carried row with its money (${rate}), no-store`, r.statusCode === 200 && priced(key, v, rate) && NO_STORE(r), show(r));
@@ -417,12 +428,12 @@ async function testCarriedRows() {
   }
   let r = await batch(U.T_SALES, `fct_project_${JOB},fct_projects`);
   let vs = (r.body && r.body.values) || {};
-  assert('T_SALES through _batch: the record\'s and the old list\'s rows without money, no-store',
-    r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB]) && bare('fct_projects', vs.fct_projects) && NO_STORE(r), show(r));
+  assert('T_SALES through _batch: the record\'s and the old list\'s rows without money or who worked, no-store',
+    r.statusCode === 200 && salesBare('fct_project_' + JOB, vs['fct_project_' + JOB]) && salesBare('fct_projects', vs.fct_projects) && NO_STORE(r), show(r));
   r = await batch(U.MIXED, `fct_project_${JOB},fct_paving_project_${PJOB},fct_paving_projects`);
   vs = (r.body && r.body.values) || {};
-  assert('MIXED through _batch: Turf\'s without money; Paving\'s, where it is level 1, without it too',
-    r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB]) && bare('fct_paving_project_' + PJOB, vs['fct_paving_project_' + PJOB])
+  assert('MIXED through _batch: Turf\'s without money or who worked; Paving\'s, where it is level 1, without money',
+    r.statusCode === 200 && salesBare('fct_project_' + JOB, vs['fct_project_' + JOB]) && bare('fct_paving_project_' + PJOB, vs['fct_paving_project_' + PJOB])
     && bare('fct_paving_projects', vs.fct_paving_projects), show(r));
   r = await batch(U.T_L2, `fct_project_${JOB},fct_projects`);
   vs = (r.body && r.body.values) || {};
@@ -438,9 +449,11 @@ async function testCarriedRows() {
   const asRead = rowsOf('fct_project_' + JOB, (await dataGet(U.T_SALES, 'fct_project_' + JOB)).body.value)[0];
   r = await call(H.rows, 'POST', { division: 'turf' }, { projectId: JOB, rows: [asRead] }, U.T_SALES);
   const [m] = await q(`SELECT rate::float8 AS rate, equip_unit_cost::float8 AS p, unit_cost::float8 AS uc, material_cost::float8 AS mc,
-                              total_cost_override::float8 AS tco FROM daily_tracking WHERE company_code = $1 AND row_id = 'emb1'`, [CO]);
+                              total_cost_override::float8 AS tco, employee, labor_hours::float8 AS lh, equipment
+                       FROM daily_tracking WHERE company_code = $1 AND row_id = 'emb1'`, [CO]);
   assert('the row sales read, posted: the record\'s money (33 / 77 / 4 / 40, total 250)', r.statusCode === 200 && m
     && m.rate === 33 && m.p === 77 && m.uc === 4 && m.mc === 40 && m.tco === 250, show(r) + ' ' + JSON.stringify(m));
+  assert('  and who worked, from the record (Ann, 8 h, Excavator 320)', m && m.employee === 'Ann' && m.lh === 8 && m.equipment === 'Excavator 320', JSON.stringify(m));
 }
 
 async function testLinkedRowZero() {

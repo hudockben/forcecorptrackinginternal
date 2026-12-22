@@ -8292,7 +8292,12 @@ function _jobChanged(base, page) {
 // What the sales level is not sent of a job (api/lib/money-redact.js
 // SALES_HIDDEN_JOB_KEYS): a copy read without them is marked contractHidden.
 const _JOB_SALES_HIDDEN = ['contract-amount', 'contract_amount', 'contract-value', 'contract_value',
-  'revised-amount', 'revised_amount', 'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone'];
+  'revised-amount', 'revised_amount', 'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone',
+  // The job card's people, terms, crew and details (SALES_CARD_JOB_KEYS).
+  'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact', 'contract-type', 'contract_type',
+  'prevailing_wage', 'contract-days', 'contract_days', 'assigned_employees', 'assigned_equipment',
+  'address', 'scope', 'notes', 'sqft', 'site', 'home-year', 'exclude-from-executive', 'exclude_from_executive',
+  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures'];
 // The person's change, diff(base, page), put on `fresh`: { res, ops,
 // notKept }. `o`: since (stamps by change), at (when the read's answer came),
 // age (how long before the read the record was last written), renames, soft
@@ -32562,6 +32567,10 @@ const _bootReady = (async () => {
   }
 
   async function _pollCrm() {
+    // This page shows no CRM tab (the division has no CRM), and the server
+    // sends no one below level 3 its CRM records (api/data/[key].js
+    // CRM_ONLY): nothing is asked for.
+    if (!document.getElementById('tab-crm')) return;
     const [pRes, cRes, oRes] = await Promise.allSettled([
       apiGet('fct_kiewit_crm_people'),
       apiGet('fct_kiewit_crm_companies'),

@@ -1015,6 +1015,8 @@ async function testRoundTrip() {
   const SALES_KEEPERS = {
     'out.SALES_HIDDEN_JOB_KEYS': 'keepSalesHidden(',
     'out.SALES_COPY_MARKER': 'withoutSalesMarker(',
+    // Who worked each row the record still carries: the stored rows kept whole.
+    'row.DAILY_PEOPLE_KEYS': 'keepCarriedRows(',
   };
   assert('salesJobShown was found, built on redactJob, and takes something', salesTaken.size > 0 && /redactJob\(record\)/.test(sBody), sBody.slice(0, 200));
   const salesUnpaired = [...salesTaken].filter(k => !SALES_KEEPERS[k] || !keepSrc.includes(SALES_KEEPERS[k]));
@@ -1124,14 +1126,14 @@ async function testSales() {
     const own = r0.body.value;
 
     // On its current version: lands, every one of them as stored.
-    let r = await put(sales, job.key, Object.assign({}, own, { notes: 'sales, on its version' }), Object.assign(on(v0), { costFree: true }), V1);
+    let r = await put(sales, job.key, Object.assign({}, own, { 'end-date': 'sales, on its version' }), Object.assign(on(v0), { costFree: true }), V1);
     let v1 = await dbVersion(job.key);
     let after = await blob(job.key);
     assert(`${d} sales: its own copy saved on its current version: 200 { ok, version, weights }, nothing named kept`,
       r.statusCode === 200 && same(keysOf(r.body), ['ok', 'version', 'weights']) && r.body.version === v1 && v1 !== v0
       && !contractIn(r.body).length, show(r));
-    assert(`${d} sales:   the contract, change orders, split by year, retention and invoices as stored; its note taken; the prices as stored; no mark stored`,
-      hiddenAsStored(after, stored0) && after.notes === 'sales, on its version' && same(after.bidItems, stored0.bidItems)
+    assert(`${d} sales:   the contract, change orders, split by year, retention and invoices as stored; its end date taken; the prices as stored; no mark stored`,
+      hiddenAsStored(after, stored0) && after['end-date'] === 'sales, on its version' && same(after.bidItems, stored0.bidItems)
       && !('contractHidden' in after), JSON.stringify(after));
 
     // Blank or 0 on its version (a page's copy of fresh, re-sent): kept as stored all the same.
@@ -1145,7 +1147,7 @@ async function testSales() {
 
     // On an old version: Conflict, with no record and none of its money; nothing written.
     let before0 = await raw(job.key);
-    r = await put(sales, job.key, Object.assign({}, own, { notes: 'sales, stale' }), Object.assign(on(v0), { costFree: true }), V1);
+    r = await put(sales, job.key, Object.assign({}, own, { 'end-date': 'sales, stale' }), Object.assign(on(v0), { costFree: true }), V1);
     assert(`${d} sales: on an old version: Conflict, with no record, no stamp and no figure in it (regression: before, written)`,
       conflictOnly(r) && !contractIn(r.body).length, show(r));
     assert(`${d} sales:   nothing written`, (await raw(job.key)) === before0, await raw(job.key));
@@ -1158,7 +1160,7 @@ async function testSales() {
     const l2copy = (await get(U[down], job.key, V1)).body.value;
     await moveTo(U[down], { [d]: 'sales' });
     try {
-      const change = Object.assign({}, l2copy, { 'contract-amount': '300000.01', retention: '9', notes: 'moved down', dailyRows: [] });
+      const change = Object.assign({}, l2copy, { 'contract-amount': '300000.01', retention: '9', 'end-date': 'moved down', dailyRows: [] });
       r = await put(U[down], job.key, change, Object.assign(on(v0), { costFree: true }), V1);
       v1 = await dbVersion(job.key);
       after = await blob(job.key);
@@ -1166,21 +1168,21 @@ async function testSales() {
         r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'version', 'weights']) && r.body.version === v1, show(r));
       assert(`${d}:   kept names the two, with the line the pages show`, same(r.body.kept, ['contract-amount', 'retention'])
         && r.body.detail === SALES_KEPT_DETAIL, show(r));
-      assert(`${d}:   both kept as stored, its note taken`, hiddenAsStored(after, was) && after.notes === 'moved down', JSON.stringify(after));
+      assert(`${d}:   both kept as stored, its end date taken`, hiddenAsStored(after, was) && after['end-date'] === 'moved down', JSON.stringify(after));
       // Without versions=1: kept, and no version.
-      r = await put(U[down], job.key, Object.assign({}, change, { notes: 'moved down again' }), Object.assign(on(v1), { costFree: true }));
+      r = await put(U[down], job.key, Object.assign({}, change, { 'end-date': 'moved down again' }), Object.assign(on(v1), { costFree: true }));
       assert(`${d}:   the same on its version without versions=1: 200 { ok, weights, kept, detail }, no version`,
         r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'weights']) && same(r.body.kept, ['contract-amount', 'retention'])
-        && (await blob(job.key)).notes === 'moved down again', show(r));
+        && (await blob(job.key))['end-date'] === 'moved down again', show(r));
       // On an old version: Conflict, nothing named, nothing written.
       before0 = await raw(job.key);
-      r = await put(U[down], job.key, Object.assign({}, change, { notes: 'stale' }), Object.assign(on(v0), { costFree: true }), V1);
+      r = await put(U[down], job.key, Object.assign({}, change, { 'end-date': 'stale' }), Object.assign(on(v0), { costFree: true }), V1);
       assert(`${d}:   on an old version: Conflict alone (no kept, no record), nothing written`,
         conflictOnly(r) && (await raw(job.key)) === before0, show(r));
       // Without a version: a create only, so over the record it makes
       // nothing (T4): Conflict, nothing named, nothing written.
       before0 = await raw(job.key);
-      r = await put(U[down], job.key, Object.assign({}, change, { notes: 'no version' }), { costFree: true });
+      r = await put(U[down], job.key, Object.assign({}, change, { 'end-date': 'no version' }), { costFree: true });
       assert(`${d}:   without a version: Conflict alone (create-only), nothing written`,
         conflictOnly(r) && (await raw(job.key)) === before0, show(r));
     } finally { await moveTo(U[down], PEOPLE[down]); }
@@ -1190,11 +1192,11 @@ async function testSales() {
     job = await seed(d, CONTRACTED());
     const was3 = await blob(job.key);
     const sCopy = (await get(sales, job.key, V1)).body;
-    r = await put(l3, job.key, Object.assign({}, sCopy.value, { notes: 'level 3, a sales copy' }), on(sCopy.version), V1);
+    r = await put(l3, job.key, Object.assign({}, sCopy.value, { 'end-date': 'level 3, a sales copy' }), on(sCopy.version), V1);
     after = await blob(job.key);
     assert(`${d}: a sales copy saved on its version by level 3: 200 and its version, the contract and invoices as stored, no mark stored`,
       r.statusCode === 200 && r.body.version === await dbVersion(job.key) && hiddenAsStored(after, was3) && same(after.bidItems, was3.bidItems)
-      && after.notes === 'level 3, a sales copy' && !('contractHidden' in after), `${show(r)} ${JSON.stringify(after)}`);
+      && after['end-date'] === 'level 3, a sales copy' && !('contractHidden' in after), `${show(r)} ${JSON.stringify(after)}`);
 
     // A partial update of any of them: refused 403 before its version is
     // weighed, on an old version as on the current one; nothing stored.

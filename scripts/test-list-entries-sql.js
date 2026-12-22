@@ -860,10 +860,12 @@ async function testWholeSaves() {
     ['P_SALES', 'fct_paving_crm_people'], ['K_L2', 'fct_kiewit_conschedule_templates'], ['T_L1', 'fct_kiewit_crm_people']]) {
     await dropKey(key);
     const r = await put(U[who], key, { value: [{ id: 'lv' }] });
-    const want = who === 'T_L1' && key === 'fct_kiewit_crm_people' ? 403 : 200;
+    // Level 1 has no Kiewit access, and Lucius (as the CRM) is saved whole
+    // only by the levels that read it: sales, level 3 and admin.
+    const want = who === 'T_L1' ? 403 : 200;
     if (r.statusCode !== want) levels.push(`${who} ${key}: ${show(r)}`);
   }
-  assert('…every level as before (a whole save is not held to the endpoint\'s levels)', !levels.length, levels.join(' | '));
+  assert('…every level as before, but the CRM and Lucius below sales, level 3 and admin (a whole save is not held to the endpoint\'s levels)', !levels.length, levels.join(' | '));
 }
 
 // ── T14, T15 ─────────────────────────────────────────────────────────────

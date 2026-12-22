@@ -261,6 +261,8 @@ function makeTab(opts) {
     document: doc, window: { addEventListener(type, fn) { (tab.listeners['w:' + type] = tab.listeners['w:' + type] || []).push(fn); } },
     localStorage: storage, sessionStorage: storage,
     fetch: fetchStub, API_BASE: '/api', fctToken: 'tok', FCT_PAGE_REV: '8', fctUser: { name: 'Pat Tester' },
+    // A login whose page shows the CRM tab (_crmShownHere): every tab, as level 3.
+    perm: { visibleTabs: null },
     logout() { tab.loggedOut = true; }, _showPageOutOfDate() {},
     _fctSessionOver: () => tab.session.over,
     _jobNotice(key, text, o) { tab.notices.set(key, { text, until: (o && o.until) || '', info: Boolean(o && o.info) }); },
