@@ -327,15 +327,19 @@ function redactJob(record) {
 // level's tabs (CRM, Schedule, Construction Schedule, purchase orders,
 // Documents, Trucking) reads them: they read the name, number, client, dates,
 // status and bid lines. The Construction Schedule fills a blank PM from the
-// job's; a schedule's saved PM stays as saved. Kept on a sales save as the
-// money is.
+// job's; a schedule's saved PM is not sent to the sales level either
+// (scheduleShownToSales below). Nor is the job's Home pin (`pinned`, the
+// star on the Home and Jobs cards, tracker.html togglePin), which no sales
+// tab reads. Kept on a sales save as the money is. Payroll's split window,
+// which offers a job's machines, reads them from the payroll endpoint
+// (api/lib/payroll-machines.js).
 const SALES_CARD_JOB_KEYS = Object.freeze([
   'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact',
   'contract-type', 'contract_type', 'prevailing_wage', 'contract-days', 'contract_days',
   'assigned_employees', 'assigned_equipment',
   'address', 'scope', 'notes', 'sqft', 'site', 'home-year',
   'exclude-from-executive', 'exclude_from_executive', 'exclude-from-scheduler',
-  'ppSchedule', 'bid-group-measures',
+  'ppSchedule', 'bid-group-measures', 'pinned',
 ]);
 const SALES_HIDDEN_JOB_KEYS = Object.freeze([
   'contract-amount', 'contract_amount', 'contract-value', 'contract_value',
@@ -350,11 +354,69 @@ const SALES_HIDDEN_JOB_KEYS = Object.freeze([
 // read it among them, the stored contract and invoices are kept. Never stored.
 const SALES_COPY_MARKER = 'contractHidden';
 
+// ── A bid line's change orders, read by the sales level ─────────────────
+// Each change order says when the bid moved, by how much and why (its date,
+// quantity and note). The sales level sees none of them: only the net
+// quantity its Schedule adds to a line's bid quantity, which every page reads
+// by summing qty_delta (tracker.html _schedCalcRow and _schedStatusHistory,
+// paving.html the same). So a line's change orders go to it as one entry,
+// { id: 'net', qty_delta, net: true }, the sum to six places. A line that
+// has change orders carries the entry even where they come to nothing
+// (qty_delta 0, which no page labels: each shows "CO +n" only where the net
+// is not 0), so that every line read so is known as such a copy; a line with
+// none stored gets none. A save of such a line keeps the stored ones
+// (api/lib/job-money-keep.js keptLine; api/bid-items.js and a partial
+// update refuse a line that carries the entry: hasNetChangeOrder there).
+// (Sent none, a line whose change orders netted to 0 read as one that had
+// none: its own save by its login moved up since stored none, and they were
+// gone.)
+const SALES_NET_CO_ID = 'net';
+/**
+ * A line's change orders as the sales level is sent them: none where none are
+ * stored (no list, or an empty one), else one net entry, 0 where they net to
+ * nothing (or to no number).
+ */
+function salesChangeOrders(cos) {
+  if (cos === undefined || cos === null || (Array.isArray(cos) && !cos.length)) return [];
+  const list = Array.isArray(cos) ? cos : [];
+  const sum = list.reduce((s, co) => s + (isObj(co) ? (parseFloat(co.qty_delta) || 0) : 0), 0);
+  const net = Number.isFinite(sum) ? Math.round(sum * 1e6) / 1e6 : 0;
+  return [{ id: SALES_NET_CO_ID, qty_delta: net === 0 ? 0 : net, net: true }];
+}
+/** A bid line as the sales level is sent it: its change orders as salesChangeOrders gives them (a line with none as it is). */
+function salesBidLineShown(b) {
+  if (!isObj(b) || !Object.prototype.hasOwnProperty.call(b, 'change_orders')) return b;
+  return Object.assign({}, b, { change_orders: salesChangeOrders(b.change_orders) });
+}
+
+// ── A job's construction schedule, read by the sales level ──────────────
+// Its header names the job's project manager (header.pm), as the job card
+// does, which the sales level is not sent (SALES_CARD_JOB_KEYS). So a
+// schedule goes to it without that one field, marked so (`pmHidden: true`,
+// never stored): the page shows "Not shown at your level" there, and a save
+// of the schedule by the sales level, or of a copy so marked by anyone, keeps
+// the stored PM (api/lib/job-money-keep.js keepSchedulePm). The rows, dates
+// and the rest of the header as stored.
+const SCHEDULE_PM_MARKER = 'pmHidden';
+/** A construction schedule as the sales level is sent it (above); anything that is not a record (none stored) as it is. */
+function scheduleShownToSales(value) {
+  if (!isObj(value)) return value;
+  const out = Object.assign({}, value);
+  if (isObj(value.header)) {
+    out.header = Object.assign({}, value.header);
+    delete out.header.pm;
+  }
+  out[SCHEDULE_PM_MARKER] = true;
+  return out;
+}
+
 /**
  * A job's record as the sales level is sent it: as below level 3
  * (redactJob), without its contract, change orders, invoices and retention
- * (SALES_HIDDEN_JOB_KEYS), and marked so (SALES_COPY_MARKER). Anything that
- * is not a record (a deleted job's null) as it is.
+ * (SALES_HIDDEN_JOB_KEYS), and marked so (SALES_COPY_MARKER). Each bid line
+ * with its change orders as one net entry (salesBidLineShown): its weight in
+ * percent complete was worked out from them as stored. Anything that is not
+ * a record (a deleted job's null) as it is.
  * The Daily Tracking rows an old record still carries (from before each row
  * was stored on its own) go as from /api/daily-rows: without who worked
  * (DAILY_PEOPLE_KEYS). The page that moves one out sends it as read, and the
@@ -363,6 +425,7 @@ const SALES_COPY_MARKER = 'contractHidden';
 function salesJobShown(record) {
   if (!isObj(record)) return record;
   const out = redactJob(record);
+  if (Array.isArray(out.bidItems)) out.bidItems = out.bidItems.map(salesBidLineShown);
   for (const k of SALES_HIDDEN_JOB_KEYS) delete out[k];
   if (Array.isArray(out.dailyRows)) {
     out.dailyRows = out.dailyRows.map(r => {
@@ -446,6 +509,11 @@ module.exports = {
   SALES_CARD_JOB_KEYS,
   SALES_HIDDEN_JOB_KEYS,
   SALES_COPY_MARKER,
+  SALES_NET_CO_ID,
+  salesChangeOrders,
+  salesBidLineShown,
+  SCHEDULE_PM_MARKER,
+  scheduleShownToSales,
   salesJobShown,
   EMPLOYEE_RATE_KEYS,
   EQUIPMENT_RATE_KEYS,

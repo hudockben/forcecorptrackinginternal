@@ -141,10 +141,11 @@ const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, 'job-
       s = await stored(key);
       assert('a save with no bid over the null is refused too', back2.code === 409 && s.type === 'null', JSON.stringify({ back2, s }));
 
-      // A value that is not a job at all is not written over it either.
+      // A value that is not a job at all is not written over it either: a
+      // job's record that is not a record is refused before anything (400).
       const back3 = await call('PUT', key, { value: ['x'] });
       s = await stored(key);
-      assert('nor a list', back3.code === 409 && s.type === 'null', JSON.stringify({ back3, s }));
+      assert('nor a list (400: not a record)', back3.code === 400 && s.type === 'null', JSON.stringify({ back3, s }));
 
       const again = await call('PUT', key, { value: null });
       s = await stored(key);

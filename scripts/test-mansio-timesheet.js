@@ -258,26 +258,28 @@ async function payrollPage() {
   assert('the split\'s destination picker offers Mansio, as a daily_tracking destination',
     daily.includes('mansio') && dests.includes('mansio'), JSON.stringify({ daily, dests }));
 
-  // The split modal's per-job machines come off the job's own record.
+  // The split modal's per-job machines come from the payroll endpoint
+  // (machines=1), which sends a payroll login with the job's division the
+  // job's machines and nothing else of it (api/lib/payroll-machines.js).
   const fetched = [];
   const ctx = evalIn(
     requireFn(src, 'splitEquipNamesFor', 'payroll.html') + '\nasync ' + requireFn(src, 'loadEquipmentForSplit', 'payroll.html'),
     {
       splitEquipmentGlobal: ['Excavator'], splitEquipmentByDivision: {}, splitProjEquipment: null,
-      _projEquipCache: {}, authHeaders: () => ({}),
+      _projEquipCache: {}, authHeaders: () => ({}), URLSearchParams,
       fetch: async url => {
         fetched.push(url);
-        return { ok: true, json: async () => ({ value: { assigned_equipment: ['Mansio Loader'] } }) };
+        return { ok: true, json: async () => ({ cost_codes: [], assigned_equipment: ['Mansio Loader'] }) };
       },
     });
   const list = await ctx.loadEquipmentForSplit('mansio', 'M100');
-  assert('a Mansio job\'s assigned machines are read from fct_mansio_project_<id>',
-    same(fetched, ['/api/data/' + encodeURIComponent('fct_mansio_project_M100')]), JSON.stringify(fetched));
+  assert('a Mansio job\'s assigned machines are read from the payroll endpoint, for division mansio and the job',
+    same(fetched, ['/api/timesheet-job-costcodes?division=mansio&jobId=M100&machines=1']), JSON.stringify(fetched));
   assert('and offered in the split', Array.isArray(list) && list.includes('Mansio Loader'), JSON.stringify(list));
   fetched.length = 0;
   await ctx.loadEquipmentForSplit('kiewit', 'K1');
-  assert('Pinetree\'s still come from fct_kiewit_project_<id>',
-    same(fetched, ['/api/data/' + encodeURIComponent('fct_kiewit_project_K1')]), JSON.stringify(fetched));
+  assert('Pinetree\'s from the same endpoint, for division kiewit',
+    same(fetched, ['/api/timesheet-job-costcodes?division=kiewit&jobId=K1&machines=1']), JSON.stringify(fetched));
 }
 
 function timesheetPage() {

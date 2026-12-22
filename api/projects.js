@@ -3,7 +3,8 @@
  * GET    /api/projects           — all projects with nested bidItems (no dailyRows);
  *                                   a line's unit_cost to Turf admin and level 3 only,
  *                                   the contract and retention to Turf level 1 and up;
- *                                   the sales level a job's identity and bid lines; a
+ *                                   the sales level a job's identity and bid lines, each
+ *                                   line's change orders as their net quantity alone; a
  *                                   login without Turf access no job at all
  * PUT    /api/projects[?id=X]    — refused: no page saves the jobs table (below)
  * DELETE /api/projects?id=X      — delete project + cascade (bid_items, daily_tracking)
@@ -14,7 +15,7 @@
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth, levelFor, hasDivisionAccess, mayPriceBid, isSalesIn } = require('./lib/auth');
 // An answer that depends on who asks is not kept by the browser.
-const { noStore, SALES_HIDDEN_JOB_KEYS } = require('./lib/money-redact');
+const { noStore, SALES_HIDDEN_JOB_KEYS, salesBidLineShown } = require('./lib/money-redact');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
@@ -141,13 +142,15 @@ module.exports = async (req, res) => {
       // checked above: levelFor falls back to the account's role). The sales
       // level is sent a job's identity alone, as from the job records
       // (api/lib/money-redact.js salesJobShown, SALES_HIDDEN_JOB_KEYS); and
-      // the keys are left out, not sent blank, as there.
+      // the keys are left out, not sent blank, as there. Its bid lines carry
+      // their change orders as one net entry, as there too
+      // (salesBidLineShown), so the two copies agree.
       const contractShown = !isSalesIn(payload, 'turf');
       const projects = projRows.map(r => {
         const proj = dbToProj(r, (bidsByProj[r.id] || []).map(b => {
-          if (priced) return b;
-          const { unit_cost, ...line } = b;   // eslint-disable-line no-unused-vars
-          return line;
+          let line = b;
+          if (!priced) { const { unit_cost, ...rest } = b; line = rest; }   // eslint-disable-line no-unused-vars
+          return contractShown ? line : salesBidLineShown(line);
         }));
         if (!contractShown) for (const k of SALES_HIDDEN_JOB_KEYS) delete proj[k];
         return proj;

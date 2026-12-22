@@ -25,7 +25,7 @@ const {
   mayPriceBid,
 } = require('./lib/auth');
 // A line's price as stored, kept from a save below level 3.
-const { PRICE_KEYS, PRICED_LINE_KEYS, hasPrice, samePrice, movesPricedLine, hasReadMarker, refuseMoney } = require('./lib/job-money-keep');
+const { PRICE_KEYS, PRICED_LINE_KEYS, hasPrice, samePrice, movesPricedLine, hasReadMarker, hasNetChangeOrder, refuseMoney } = require('./lib/job-money-keep');
 // What each line of the bid weighs in percent complete, as it is read below
 // level 3 (api/lib/money-redact.js).
 const { bidWeightsById } = require('./lib/money-redact');
@@ -153,6 +153,15 @@ module.exports = async (req, res) => {
   }
   if (bidItem.id !== id) {
     return res.status(400).json({ error: 'bidItem.id must match the query id' });
+  }
+  // Nor a line read by the sales level, whose change orders it holds as one
+  // net entry (api/lib/money-redact.js salesBidLineShown): saved, they would
+  // be stored as that entry. No page of a level that edits the bid holds one.
+  if (hasNetChangeOrder(bidItem)) {
+    return res.status(403).json({
+      error: 'Refused',
+      detail: 'This bid line was read without its change orders, so it was not saved. Reload the page, then make the change again.',
+    });
   }
   // The version of the job's record the line was read at: the line goes into
   // the record only at that version, so a line read before a colleague's

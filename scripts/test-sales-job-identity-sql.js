@@ -71,7 +71,8 @@
  *                                             make a job's record.
  *   PATCH /api/data/fct_[paving_]project_<id> the sales level merging any of
  *                                             them: refused (403), nothing
- *                                             stored; its pin still merges. The
+ *                                             stored; its Home pin too (the
+ *                                             owner's call of 2026-12-22). The
  *                                             mark, by anyone: refused (400).
  *   Mathis                                    a sales login's answers about
  *                                             jobs carry none of the job's
@@ -233,7 +234,7 @@ const HIDDEN = ['contract-amount', 'contract_amount', 'contract-value', 'contrac
   'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact', 'contract-type', 'contract_type',
   'prevailing_wage', 'contract-days', 'contract_days', 'assigned_employees', 'assigned_equipment',
   'address', 'scope', 'notes', 'sqft', 'site', 'home-year', 'exclude-from-executive', 'exclude_from_executive',
-  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures'];
+  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures', 'pinned'];
 const PRICE_KEYS = ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'];
 // The job's dollar figures: its contract, its contract with the change order,
 // the change order, what is invoiced, a year's part of the contract and of
@@ -441,8 +442,11 @@ async function testSaves() {
     });
     r = await call(H.data, 'PUT', { key }, { value: blank, costFree: true }, U[who]);
     after = (await stored(key)).value;
-    assert(`${d}: ${who} saves them blank or 0: 200, each as stored, its pin taken`, r.statusCode === 200
-      && HIDDEN.every(k => J(after[k]) === J(JOB()[k])) && after.pinned === true, `${show(r)} ${JSON.stringify(after)}`);
+    // The job's Home pin is the card's, not the sales level's (owner's call,
+    // 2026-12-22): kept as stored (none here), and named kept.
+    assert(`${d}: ${who} saves them blank or 0: 200, each as stored, its pin kept as stored and named kept`, r.statusCode === 200
+      && HIDDEN.every(k => J(after[k]) === J(JOB()[k])) && !('pinned' in after) && (r.body.kept || []).includes('pinned'),
+    `${show(r)} ${JSON.stringify(after)}`);
 
     // A copy from before this rule, as a tab open since then holds it: the
     // contract and invoices it read then, changed since by the office.
@@ -651,8 +655,11 @@ async function testMerges() {
       assert(`${d}: ${sales[0]} merges ${Object.keys(fields).join(', ')}: refused (403), nothing stored`, r.statusCode === 403
         && JSON.stringify((await stored(key)).value) === was, show(r));
     }
+    const unpinned = JSON.stringify((await stored(key)).value);
     let r = await call(H.data, 'PATCH', { key }, { fields: { pinned: true } }, U[sales[0]]);
-    assert(`${d}: ${sales[0]} merges its pin: 200, stored`, r.statusCode === 200 && (await stored(key)).value.pinned === true, show(r));
+    assert(`${d}: ${sales[0]} merges its pin: refused (403, the job's card), nothing stored`, r.statusCode === 403
+      && (r.body && r.body.error) === "Your level in this division cannot change a job's card."
+      && JSON.stringify((await stored(key)).value) === unpinned, show(r));
     r = await call(H.data, 'PATCH', { key }, { fields: { invoiced: '122000' } }, U[basic[1]]);
     assert(`${d}: ${basic[1]} merges what is invoiced: 200, stored (as before)`, r.statusCode === 200 && (await stored(key)).value.invoiced === '122000', show(r));
     const before = JSON.stringify((await stored(key)).value);

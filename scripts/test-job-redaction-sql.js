@@ -297,8 +297,17 @@ function checkRedacted(label, v, job, sales) {
   assert(`${label}: a priced line never weighs less than one with no price`,
     priced.every(a => unpriced.every(b => a.pctWeight >= b.pctWeight)), JSON.stringify(lines.map(b => [b.id, b.priced, b.pctWeight])));
   assert(`${label}: no line carries the quantity it is weighed at`, lines.every(b => !('pctBasis' in b)), JSON.stringify(lines));
-  const plain = (b, j) => { const o = Object.assign({}, b); delete o.priced; delete o.pctWeight; const s = Object.assign({}, j); PRICE_KEYS.forEach(k => delete s[k]); return J(o) === J(s); };
-  assert(`${label}: the rest of each line as stored (codes, quantity, change orders, plan)`,
+  // To the sales level each line's change orders as one net entry, not each
+  // one (money-redact.js salesBidLineShown: the owner's call of 2026-12-22).
+  // One whose change orders come to nothing carries the entry at 0.
+  const salesCos = cos => { const n = Math.round(cos.reduce((t, c) => t + (parseFloat(c.qty_delta) || 0), 0) * 1e6) / 1e6; return cos.length ? [{ id: 'net', qty_delta: n === 0 ? 0 : n, net: true }] : []; };
+  const plain = (b, j) => {
+    const o = Object.assign({}, b); delete o.priced; delete o.pctWeight;
+    const s = Object.assign({}, j); PRICE_KEYS.forEach(k => delete s[k]);
+    if (sales && Array.isArray(s.change_orders)) s.change_orders = salesCos(s.change_orders);
+    return J(o) === J(s);
+  };
+  assert(`${label}: the rest of each line as stored (codes, quantity, ${sales ? 'the net of its change orders' : 'change orders'}, plan)`,
     job.bidItems.every(j => byId[j.id] && plain(byId[j.id], j)), JSON.stringify(lines));
   const years = isObj(v) && isObj(v['contract-years']) ? v['contract-years'] : {};
   if (!sales) assert(`${label}: the split by year without a year's bid budget, its amounts and rest as stored`,

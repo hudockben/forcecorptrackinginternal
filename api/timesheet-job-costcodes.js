@@ -10,6 +10,15 @@
  *         ]
  *       }
  *
+ *   GET ...&machines=1
+ *     → the same, and `assigned_equipment`: the machines the office assigned
+ *       to the job, as stored (text only), for a caller with payroll access
+ *       who also has the job's division (api/lib/payroll-machines.js). The
+ *       split modal offers them, and fills a haul's truck from them. A caller
+ *       who is not sent them gets `cost_codes` alone, as without it. Nothing
+ *       else of the job is sent either way. Not kept by the browser: who is
+ *       sent them depends on who asks.
+ *
  * Used by the payroll-approval split modal in payroll.html. Strictly
  * read-only. Reads the project blob's bidItems array — the same source
  * api/timesheet-jobs.js reads to list the jobs, so every division's jobs
@@ -23,6 +32,10 @@
 
 const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+// Who is sent a job's assigned machines with its codes, and which they are
+// (kept in a file of its own: its gate reads the payroll grant).
+const { readsJobMachines, assignedMachines } = require('./lib/payroll-machines');
+const { noStore } = require('./lib/money-redact');
 
 const SUPPORTED_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
@@ -60,6 +73,10 @@ module.exports = async (req, res) => {
   }
   const jobId = String(req.query.jobId || '').trim();
   if (!jobId) return res.status(400).json({ error: 'jobId is required' });
+  // The job's machines too, where asked for and the caller may read them.
+  const wantsMachines = String(req.query.machines || '') === '1';
+  if (wantsMachines) noStore(res);
+  const sendsMachines = wantsMachines && readsJobMachines(payload, division);
 
   const sql = neon(process.env.DATABASE_URL);
 
@@ -94,7 +111,9 @@ module.exports = async (req, res) => {
       }))
       .sort((a, b) => a.cost_code.localeCompare(b.cost_code));
 
-    return res.json({ cost_codes });
+    if (!sendsMachines) return res.json({ cost_codes });
+    // Only from a job's own record: an id that is not one names none.
+    return res.json({ cost_codes, assigned_equipment: /^[a-zA-Z0-9_-]+$/.test(jobId) ? assignedMachines(blob) : [] });
   } catch (err) {
     console.error('[timesheet-job-costcodes]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });

@@ -491,6 +491,72 @@ for (const [p, d, want] of cases) {
 ok('every division whose bid a page edits has its price levels: admin and level 3', ['turf', 'paving', 'kiewit', 'mansio']
   .every(d => J(auth.BID_PRICE_LEVELS[d]) === J(['admin', 'level3'])));
 
+console.log('\nThe sales level\'s change orders: one net entry (money-redact.js salesChangeOrders)');
+{
+  const MR = require(path.join(ROOT, 'api/lib/money-redact.js'));
+  ok('the net of the change orders, as one entry', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([{ id: 'a', date: '2026-10-01', qty_delta: '300', note: 'Extra' }, { id: 'b', qty_delta: -100 }]))
+      === J([{ id: 'net', qty_delta: 200, net: true }]));
+  ok('summed to six places (0.1 + 0.2 is 0.3)', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([{ qty_delta: 0.1 }, { qty_delta: '0.2' }])) === J([{ id: 'net', qty_delta: 0.3, net: true }]));
+  ok('none where there are none (no list, or an empty one)', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([])) === '[]' && J(MR.salesChangeOrders(undefined)) === '[]' && J(MR.salesChangeOrders(null)) === '[]');
+  // Sent as [] before, a line whose change orders net to nothing was not
+  // known as a sales copy: its own save by the login moved up since stored
+  // none, and the change orders were gone.
+  ok('* where they come to nothing: the entry at 0 all the same, so the line is known as read so', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([{ qty_delta: 5 }, { qty_delta: -5 }])) === J([{ id: 'net', qty_delta: 0, net: true }])
+    && J(MR.salesChangeOrders([{ qty_delta: 'junk', note: 'Price only' }])) === J([{ id: 'net', qty_delta: 0, net: true }])
+    && K.hasNetChangeOrder({ change_orders: MR.salesChangeOrders([{ qty_delta: 5 }, { qty_delta: -5 }]) }));
+  ok('a sum that is no number (1e400): the entry at 0', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([{ qty_delta: '1e400' }])) === J([{ id: 'net', qty_delta: 0, net: true }]));
+  ok('what is not a change order adds nothing', typeof MR.salesChangeOrders === 'function'
+    && J(MR.salesChangeOrders([null, 'x', 7, { qty_delta: 'junk' }, { qty_delta: 2 }])) === J([{ id: 'net', qty_delta: 2, net: true }]));
+  ok('a line with no change orders as it is; one with them, the net entry and the rest of the line', typeof MR.salesBidLineShown === 'function'
+    && J(MR.salesBidLineShown({ id: 'x', quantity: '5' })) === J({ id: 'x', quantity: '5' })
+    && J(MR.salesBidLineShown({ id: 'x', quantity: '5', change_orders: [{ id: 'c', qty_delta: 3, note: 'n' }] }))
+      === J({ id: 'x', quantity: '5', change_orders: [{ id: 'net', qty_delta: 3, net: true }] }));
+  ok('hasNetChangeOrder: a line carrying the entry, not one with real change orders', typeof K.hasNetChangeOrder === 'function'
+    && K.hasNetChangeOrder({ change_orders: [{ id: 'net', qty_delta: 3, net: true }] })
+    && K.hasNetChangeOrder({ change_orders: [{ id: 'c1', qty_delta: 3 }, { qty_delta: 1, net: true }] })
+    && !K.hasNetChangeOrder({ change_orders: [{ id: 'c1', qty_delta: 3 }] }) && !K.hasNetChangeOrder({}) && !K.hasNetChangeOrder(null));
+  ok('a copy read by the sales level: the job\'s change orders as one entry per line, no pin', typeof MR.salesJobShown === 'function'
+    && (() => {
+      const shown = MR.salesJobShown({ pinned: true, bidItems: [
+        line('a', 2, { quantity: '10', change_orders: [{ id: 'c1', date: '2026-10-01', qty_delta: 4, note: 'Extra' }] }),
+        line('b', 0, { quantity: '1', change_orders: [{ id: 'c2', qty_delta: 1 }, { id: 'c3', qty_delta: -1 }] })] });
+      return !('pinned' in shown) && J(shown.bidItems[0].change_orders) === J([{ id: 'net', qty_delta: 4, net: true }])
+        && J(shown.bidItems[1].change_orders) === J([{ id: 'net', qty_delta: 0, net: true }]);
+    })());
+}
+
+console.log('\nA construction schedule\'s PM, saved by the sales level (keepSchedulePm)');
+{
+  const stored = { header: { projectTitle: 'North Field', pm: 'Pat Example', company: 'X' }, rows: [] };
+  const sent = { header: { projectTitle: 'North Field', pm: '', company: 'X' }, rows: [{ id: 'r1' }], pmHidden: true };
+  const k = typeof K.keepSchedulePm === 'function' ? K.keepSchedulePm(sent, stored) : null;
+  ok('the PM as stored, the rest as sent, no marker', k && k.header.pm === 'Pat Example' && k.header.projectTitle === 'North Field'
+    && J(k.rows) === J([{ id: 'r1' }]) && !('pmHidden' in k), J(k));
+  const sentOther = { header: { pm: 'Someone Else' }, rows: [] };
+  const k2 = typeof K.keepSchedulePm === 'function' ? K.keepSchedulePm(sentOther, stored) : null;
+  ok('a PM sent other than as stored: the stored one', k2 && k2.header.pm === 'Pat Example', J(k2));
+  const k3 = typeof K.keepSchedulePm === 'function' ? K.keepSchedulePm({ header: { pm: 'Typed', date: '1/2/27' } }, { header: { date: '1/1/27' } }) : null;
+  ok('none stored: none kept (the sent one goes)', k3 && !('pm' in k3.header) && k3.header.date === '1/2/27', J(k3));
+  const k4 = typeof K.keepSchedulePm === 'function' ? K.keepSchedulePm({ header: { pm: 'Typed' }, pmHidden: true }, null) : null;
+  ok('no schedule stored: no PM, no marker', k4 && !('pm' in k4.header) && !('pmHidden' in k4), J(k4));
+  const k5 = typeof K.keepSchedulePm === 'function' ? K.keepSchedulePm({ rows: [] }, stored) : null;
+  ok('a copy sent with no header: the stored PM in one', k5 && k5.header && k5.header.pm === 'Pat Example', J(k5));
+  ok('readsPmHidden: the marker alone', typeof K.readsPmHidden === 'function' && K.readsPmHidden({ pmHidden: true })
+    && !K.readsPmHidden({ pmHidden: 'true' }) && !K.readsPmHidden({}) && !K.readsPmHidden(null));
+  ok('withoutPmMarker: taken off, the same value where there is none', typeof K.withoutPmMarker === 'function'
+    && J(K.withoutPmMarker({ a: 1, pmHidden: true })) === J({ a: 1 }) && K.withoutPmMarker(stored) === stored);
+  const MR = require(path.join(ROOT, 'api/lib/money-redact.js'));
+  const shown = typeof MR.scheduleShownToSales === 'function' ? MR.scheduleShownToSales(stored) : null;
+  ok('scheduleShownToSales: the header without its PM, marked, the stored one untouched', shown && !('pm' in shown.header)
+    && shown.pmHidden === true && shown.header.projectTitle === 'North Field' && stored.header.pm === 'Pat Example'
+    && MR.scheduleShownToSales(null) === null, J(shown));
+}
+
 console.log('\nTime');
 const big = n => job(Array.from({ length: n }, (_, i) => line('L' + i, (i % 7) + 0.25, { description: 'Line ' + i, change_orders: [{ id: 'c' + i, qty_delta: 1 }] })));
 const sentBig = big(400), storedBig = big(400);

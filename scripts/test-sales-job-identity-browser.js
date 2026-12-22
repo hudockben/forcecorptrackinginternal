@@ -48,6 +48,15 @@
  *   the job card: the save lands, the stored contract is kept as it was, and
  *   the save banner says so.
  *
+ * And this checkout's Turf page, sales (the owner's call of 2026-12-22): the
+ * Construction Schedule tab shows "Not shown at your level" where the PM
+ * goes, on screen, in the emailed report and in the PDF, never the name, and
+ * offers no PM to type; its save keeps the stored PM. The Schedule tab shows
+ * a line's change orders as their net ("CO +200"); the tab holds one net
+ * change order a line and no pin, and its job save keeps every change order
+ * and the pin as stored. Level 1 (the control) holds the PM and every change
+ * order.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (SALESBR) is written, and it is taken off.
@@ -487,6 +496,86 @@ async function checkStored(label, prefix) {
       && /Reload the page/.test(b.text) && !/kept locally/.test(b.text), J(b));
     assert('moved down: no page error', tab.errors.length === 0, J(tab.errors));
     await q('UPDATE users SET division_roles = $1::jsonb WHERE company_code = $2 AND username = $3', [JSON.stringify(PEOPLE.l2), CO, 'salesbr_l2']);
+    await tab.ctx.close();
+
+    // The owner's call of 2026-12-22: the sales level is not sent a
+    // construction schedule's PM, each bid line's change orders (one net
+    // entry in their place) or the job's Home pin, and its saves keep them.
+    console.log('\n[build 4, Turf sales: the construction schedule without its PM, the bid lines\' change orders as their net]');
+    await seed('fct_');
+    const COS = [{ id: 'co1', date: day(20), qty_delta: '300', note: 'Extra field' }, { id: 'co2', date: day(10), qty_delta: '-100', note: 'Less sod' }];
+    const WITH_COS = () => Object.assign(RECORD(), { pinned: true, dailyRows: [],
+      bidItems: [{ id: 'b1', cost_code: 'Sod', sub_code: 'Install', unit: 'SY', quantity: '1000', unit_cost: '50', change_orders: COS }] });
+    await putKey('fct_project_' + JOB, WITH_COS());
+    const CS_KEY = 'fct_conschedule_' + JOB;
+    const SCHED = { header: { heading: 'Northfield Schools', projectTitle: 'Northfield Fields', pm: 'Pat Example', company: CO, date: '12/1/26', notes: 'Gate on Elm' },
+      rows: [{ id: 'r1', kind: 'task', code: 'MB', description: 'Mobilize', start: day(-10), end: day(-12) },
+             { id: 'r2', kind: 'task', code: 'GR', description: 'Grade', start: day(-13), end: day(-18) }],
+      projectId: JOB };
+    await putKey(CS_KEY, SCHED);
+    tab = await openTab(4, 'sales', TURF);
+    await tab.page.evaluate(() => { const el = document.getElementById('schedules-item-construction') || document.querySelector('.tab-btn[data-tab="construction"]'); if (el) el.click(); });
+    await tab.page.evaluate(job => _csLoadJob(job), JOB);
+    await until(() => tab.page.evaluate(() => typeof _csData !== 'undefined' && !!_csData && Array.isArray(_csData.rows)));
+    await quiet(tab.log);
+    let cs = await tab.page.evaluate(() => {
+      const panel = document.getElementById('tab-construction');
+      let pdf = '';
+      const was = window.dwReportTab;
+      window.dwReportTab = () => ({ fill: h => { pdf = h; } });
+      try { _csExportPdf(); } finally { window.dwReportTab = was; }
+      const gantt = document.getElementById('cs-gantt-header');
+      return { text: panel ? panel.innerText : '', html: panel ? panel.innerHTML : '', hidden: _csData.pmHidden === true,
+        pm: (_csData.header || {}).pm, email: _csBuildEmailReportHtml(), pdf,
+        gantt: gantt ? gantt.innerText : null, ganttHtml: gantt ? gantt.innerHTML : '' };
+    });
+    assert('* schedule, Turf sales: the PM\'s name nowhere on the tab; "Not shown at your level" where it goes', !cs.text.includes('Pat Example')
+      && cs.text.includes('Not shown at your level') && /data-cs-pm-hidden="1"/.test(cs.html), cs.text.slice(0, 600));
+    // The header repeated above the Gantt chart (screen, print and email
+    // draw it) says so too, not a dash.
+    assert('* schedule, Turf sales: the header above the Gantt chart says "Not shown at your level" where the PM goes, no name',
+      cs.gantt !== null && cs.gantt.includes('Not shown at your level') && !cs.gantt.includes('Pat Example') && /data-cs-pm-hidden="1"/.test(cs.ganttHtml),
+      String(cs.gantt).slice(0, 400));
+    assert('* schedule, Turf sales: the tab holds the copy read without the PM (pmHidden), and offers no PM to type', cs.hidden && !cs.pm
+      && !/_csHeaderEdit\('pm'/.test(cs.html), JSON.stringify({ hidden: cs.hidden, pm: cs.pm }));
+    assert('* schedule, Turf sales: the emailed report and the PDF name no PM, each saying "Not shown at your level"',
+      !cs.email.includes('Pat Example') && cs.email.includes('Not shown at your level') && !cs.pdf.includes('Pat Example') && cs.pdf.includes('Not shown at your level'),
+      JSON.stringify({ email: (cs.email.match(/.{0,80}Project Manager.{0,200}/) || [''])[0], pdf: (cs.pdf.match(/.{0,40}Project Manager.{0,160}/) || [''])[0] }));
+    let before2 = tab.log.length;
+    await tab.page.evaluate(() => { _csHeaderEdit('pm', 'Someone Else'); _csHeaderEdit('notes', 'Gate on Oak'); _csSaveNow(); });
+    await sleep(400);
+    await quiet(tab.log);
+    const csSaves = tab.log.slice(before2).filter(e => e.m === 'PUT' && e.key === CS_KEY);
+    let csAfter = await getKey(CS_KEY);
+    assert('* schedule, Turf sales: its save taken (200), the PM as stored, its change taken, no mark stored', csSaves.length >= 1
+      && csSaves.every(e => e.status === 200) && csAfter && csAfter.header.pm === 'Pat Example' && csAfter.header.notes === 'Gate on Oak'
+      && !('pmHidden' in csAfter), JSON.stringify({ csSaves, csAfter }));
+    // The Schedule tab: the line's change orders as their net, the page's
+    // copy of the job without them or the pin.
+    const sched = await tab.page.evaluate(job => {
+      const p = projectsList.find(x => x.id === job);
+      return { html: renderScheduleProjectDetail(p), cos: p.bidItems[0].change_orders, pinned: 'pinned' in p };
+    }, JOB);
+    assert('Schedule tab, Turf sales: the line shows its change orders as their net (CO +200)', /CO \+200/.test(sched.html.replace(/<[^>]+>/g, ' ')),
+      (sched.html.replace(/<[^>]+>/g, ' ').match(/.{0,60}CO .{0,40}/) || [''])[0]);
+    assert('* Turf sales: the tab holds one net change order for the line, no date or note of one, and no pin',
+      J(sched.cos) === J([{ id: 'net', net: true, qty_delta: 200 }]) && !sched.pinned, JSON.stringify(sched.cos));
+    before2 = tab.log.length;
+    await tab.page.evaluate(job => updateProjectField(job, 'end-date', '2027-07-01'), JOB);
+    await sleep(900);
+    await quiet(tab.log);
+    const jobSaves = tab.log.slice(before2).filter(e => e.m === 'PUT' && e.key === 'fct_project_' + JOB);
+    v = await getKey('fct_project_' + JOB);
+    assert('Turf sales: its job save taken (200), every change order and the pin as stored, its date taken', jobSaves.length === 1 && jobSaves[0].status === 200
+      && J(v.bidItems[0].change_orders) === J(COS) && v.pinned === true && v['end-date'] === '2027-07-01', JSON.stringify({ jobSaves, v: v && { bid: v.bidItems, pinned: v.pinned } }));
+    assert('schedule and Schedule tab, Turf sales: no page error', tab.errors.length === 0, J(tab.errors));
+    await tab.ctx.close();
+    await putKey(CS_KEY, SCHED);
+    tab = await openTab(4, 'l1', TURF);
+    await tab.page.evaluate(job => _csLoadJob(job), JOB);
+    await until(() => tab.page.evaluate(() => typeof _csData !== 'undefined' && !!_csData && Array.isArray(_csData.rows)));
+    cs = await tab.page.evaluate(() => ({ pm: (_csData.header || {}).pm, hidden: _csData.pmHidden === true, cos: projectsList.find(x => x.id === 'salesbrjob').bidItems[0].change_orders }));
+    assert('schedule, Turf level 1 (the control): the PM as stored, every change order', cs.pm === 'Pat Example' && !cs.hidden && J(cs.cos) === J(COS), JSON.stringify(cs));
     await tab.ctx.close();
 
     console.log('\n[build 4, Turf level 1 (the control): the contract and invoices still sent]');

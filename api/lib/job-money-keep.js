@@ -21,7 +21,8 @@
 const { stable } = require('./wipe-guard');
 // The keys of a Cost Tracking row sent below level 3, and those of a job's
 // record the sales level is not sent.
-const { COST_ROW_SHOWN_KEYS, costRowShown, SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS, SALES_COPY_MARKER } = require('./money-redact');
+const { COST_ROW_SHOWN_KEYS, costRowShown, SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS, SALES_COPY_MARKER,
+  SALES_NET_CO_ID, SCHEDULE_PM_MARKER } = require('./money-redact');
 
 // A bid line's price, under every name the pages have kept it by: the pages
 // read and write `unit_cost`; Mathis (api/lib/mathis-data/jobs.js) and the
@@ -525,6 +526,50 @@ function salesKeysChanged(sent, stored) {
   return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(stored[k])));
 }
 
+// ── A bid line read by the sales level ──────────────────────────────────
+// Its change orders come to the sales level as one net entry
+// (money-redact.js salesChangeOrders): a line carrying it is a copy read so,
+// whose change orders are not to be stored. A whole save keeps the stored
+// ones (keptLine, api/data/[key].js); a line's own save, and a partial update
+// of the bid, are refused.
+/** Whether a bid line carries the sales level's net change-order entry. */
+const hasNetChangeOrder = line => isObj(line) && Array.isArray(line.change_orders)
+  && line.change_orders.some(co => isObj(co) && (co.net === true || co.id === SALES_NET_CO_ID));
+
+// ── A construction schedule's PM, saved by the sales level ──────────────
+// The sales level is sent a job's construction schedule without its
+// header's PM, marked pmHidden (money-redact.js scheduleShownToSales). Its
+// save, and a save of a copy so marked by anyone (a tab opened as sales, its
+// login moved up since), keeps the PM as stored: there where it is stored,
+// absent where it is not, whatever the save sends. The marker is never
+// stored.
+/** Whether a schedule is a copy read by the sales level. */
+const readsPmHidden = v => isObj(v) && v[SCHEDULE_PM_MARKER] === true;
+/**
+ * The schedule `sent` with its header's PM as `stored` holds it (null: none
+ * stored, so no PM), and without the marker. Anything that is not a record
+ * as it is.
+ */
+function keepSchedulePm(sent, stored) {
+  if (!isObj(sent)) return sent;
+  const out = Object.assign({}, sent);
+  delete out[SCHEDULE_PM_MARKER];
+  const sh = isObj(stored) && isObj(stored.header) ? stored.header : null;
+  if (sh && has(sh, 'pm')) out.header = Object.assign({}, isObj(sent.header) ? sent.header : {}, { pm: sh.pm });
+  else if (isObj(sent.header)) {
+    out.header = Object.assign({}, sent.header);
+    delete out.header.pm;
+  }
+  return out;
+}
+/** The schedule without the sales level's read marker: the same value where it has none. */
+function withoutPmMarker(v) {
+  if (!isObj(v) || !has(v, SCHEDULE_PM_MARKER)) return v;
+  const out = Object.assign({}, v);
+  delete out[SCHEDULE_PM_MARKER];
+  return out;
+}
+
 // ── Cost Tracking's rows (fct_*cost_rows) ───────────────────────────────
 // Below level 3 a save of them changes only a row's `status` (a job set
 // Complete completes its rows): every other field, every row the save leaves
@@ -695,5 +740,6 @@ module.exports = {
   contractOf, lineBudget, bidBudgetOf, splitParts, keepYears,
   keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
   keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
+  hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker,
   SALES_KEPT_DETAIL, SALES_KEPT_CARD_DETAIL, SALES_KEPT_BOTH_DETAIL, salesKeptDetail, REFUSALS, refuseMoney,
 };

@@ -33,9 +33,10 @@
  *   invoices as stored, with no banner; the row, read without who worked,
  *   moves out with its employee, job class and hours; the CRM still read;
  *   Turf sales, this checkout's and build 8's Construction Schedule: a job
- *   whose schedule names its PM loads, a task edited saves ("Saved"), and the
- *   saved PM stays; a job with no schedule yet loads and saves the same, its
- *   PM left blank, with no error;
+ *   whose schedule names its PM loads without it (the sales level is not
+ *   sent it: the owner's call of 2026-12-22), a task edited saves ("Saved"),
+ *   and the saved PM stays; a job with no schedule yet loads and saves the
+ *   same, no PM stored, with no error;
  *   this checkout's pages, Turf and Paving sales, a job worked eight days by
  *   a crew with hours: the Schedule tab, the Daily PM report (on screen and
  *   printed) and the schedule PDF say the hours left are "Not shown at your
@@ -464,15 +465,15 @@ async function constructionSchedule(build) {
     await tab.page.evaluate(job => _csLoadJob(job), job);
     const loaded = await until(() => tab.page.evaluate(() => Boolean(typeof _csData !== 'undefined' && _csData && _csData.rows)), 15000);
     const h = await tab.page.evaluate(() => (_csData && _csData.header) || null);
-    assert(`${label}: ${job === JOB ? 'a job whose schedule names its PM' : 'a job with no schedule yet'} loads, the PM ${pm ? 'as saved' : 'left blank'}`,
-      loaded && h && h.pm === pm, J(h));
+    assert(`${label}: ${job === JOB ? 'a job whose schedule names its PM' : 'a job with no schedule yet'} loads, no PM held`,
+      loaded && h && !h.pm, J(h));
     const rowId = await tab.page.evaluate(() => (_csData.rows.find(r => r.kind === 'task') || {}).id);
     await tab.page.evaluate(id => _csEdit(id, 'description', 'Mobilize crew'), rowId);
     await tab.page.evaluate(() => _csSaveNow());
     const saved = await until(async () => /Saved/.test(await ind()), 15000);
     const v = await getKey('fct_conschedule_' + job);
-    assert(`${label}: ${job}: a task edited saves ("Saved"), the change stored, the PM ${pm ? 'as saved' : 'blank'}`,
-      saved && v && v.header && v.header.pm === pm && (v.rows || []).some(r => r.description === 'Mobilize crew'), `${await ind()} ${J(v && v.header)}`);
+    assert(`${label}: ${job}: a task edited saves ("Saved"), the change stored, the PM ${pm ? 'as saved' : 'none'}`,
+      saved && v && v.header && (v.header.pm || '') === pm && (v.rows || []).some(r => r.description === 'Mobilize crew'), `${await ind()} ${J(v && v.header)}`);
     assert(`${label}: ${job}: no "Not saved"`, !/Not saved|⚠/.test(await ind()), await ind());
   }
   const b = await banner(tab.page);
