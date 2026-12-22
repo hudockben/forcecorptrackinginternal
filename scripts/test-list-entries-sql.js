@@ -374,19 +374,25 @@ async function testEachOp() {
     { op: 'set', list: '', match: 'sm1', fields: { run_qty: 120 }, expect: { run_qty: 100 } }]);
   assert('scale entries: added and set', st(r) === 'ok,ok' && same(await blob('fct_scale_manual'), [{ id: 'sm1', label: 'Sod', run_qty: 120 }]), show(r));
 
-  // The CRM's pick lists, filled the first time.
+  // The CRM's pick lists, filled the first time: by a login the CRM is sent
+  // to (sales here). A login that is not sent them (level 1 and 2) seeds
+  // nothing: answered ok, nothing written.
   await seedKey('fct_lists', LISTS({ crm_sources: [] }));
-  r = await post(U.T_L1, 'fct_lists', [{ op: 'seed', lists: { crm_sources: ['Web', 'Referral'], crm_loss_reasons: ['Price'] } }]);
+  const ver0 = await dbVersion('fct_lists');
+  r = await post(U.T_L1, 'fct_lists', [{ op: 'seed', lists: { crm_sources: ['Injected'] } }]);
+  assert('seed by level 1 (not sent the CRM\'s lists): answered ok, nothing written, no marker', st(r) === 'ok'
+    && await dbVersion('fct_lists') === ver0 && same((await blob('fct_lists')).crm_sources, []) && !(await blob('fct_lists'))._crm_lists_seeded, show(r));
+  r = await post(U.T_SALES, 'fct_lists', [{ op: 'seed', lists: { crm_sources: ['Web', 'Referral'], crm_loss_reasons: ['Price'] } }]);
   let v = await blob('fct_lists');
   assert('seed: each named list that is missing or empty filled, the others made empty, the marker set', st(r) === 'ok'
     && same(v.crm_sources, ['Web', 'Referral']) && same(v.crm_loss_reasons, ['Price']) && same(v.crm_org_types, []) && same(v.crm_lead_contacts, [])
     && v._crm_lists_seeded === true, JSON.stringify(v));
   const ver = await dbVersion('fct_lists');
-  r = await post(U.T_L1, 'fct_lists', [{ op: 'seed', lists: { crm_sources: ['Other'] } }]);
+  r = await post(U.T_SALES, 'fct_lists', [{ op: 'seed', lists: { crm_sources: ['Other'] } }]);
   assert('…once: seeded again, nothing changes and nothing is written', st(r) === 'ok' && await dbVersion('fct_lists') === ver
     && same((await blob('fct_lists')).crm_sources, ['Web', 'Referral']), show(r));
   await q(`UPDATE app_data SET value = value - 'crm_org_types' WHERE key = $1`, [S('fct_lists')]);
-  r = await post(U.T_L1, 'fct_lists', [{ op: 'seed', lists: { crm_org_types: ['School'] } }]);
+  r = await post(U.T_SALES, 'fct_lists', [{ op: 'seed', lists: { crm_org_types: ['School'] } }]);
   assert('…after the marker, a missing list is made empty, never filled', st(r) === 'ok' && same((await blob('fct_lists')).crm_org_types, []), show(r));
   r = await post(U.T_ADMIN, 'fct_paving_lists', [{ op: 'seed', lists: { crm_sources: ['Web'] } }]);
   assert('…Turf only (Paving: 400 Unknown list)', r.statusCode === 400 && r.body.error === 'Unknown list', show(r));

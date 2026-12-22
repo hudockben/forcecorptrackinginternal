@@ -11506,6 +11506,11 @@
     // Just the equipment the office assigned to THIS job, kept apart from the
     // merged picker list so a haul row can default to it. The company list is
     // every machine the company owns and says nothing about this job.
+    // Read from the payroll endpoint (/api/timesheet-job-costcodes with
+    // machines=1), which sends them to a payroll login that has the job's
+    // division, a Turf or Paving sales login too, and nothing else of the
+    // job; not from the job's record, which the sales level is sent without
+    // them (api/lib/payroll-machines.js).
     let splitProjEquipment   = [];
     // The hauling answer the approver is CONSIDERING, held apart from the entry.
     //
@@ -11586,17 +11591,13 @@
         if (_projEquipCache[cacheKey]) {
           projEquip = _projEquipCache[cacheKey];
         } else {
-          const prefix = division === 'paving' ? 'fct_paving_project_'
-                       : division === 'kiewit' ? 'fct_kiewit_project_'
-                       : division === 'mansio' ? 'fct_mansio_project_'
-                       : 'fct_project_';
           try {
-            const res = await fetch('/api/data/' + encodeURIComponent(prefix + jobId), { headers: authHeaders() });
+            const params = new URLSearchParams({ division, jobId, machines: '1' });
+            const res = await fetch('/api/timesheet-job-costcodes?' + params.toString(), { headers: authHeaders() });
             if (res.ok) {
               const j = await res.json();
-              const blob = j.value;
-              if (blob && Array.isArray(blob.assigned_equipment)) {
-                projEquip = blob.assigned_equipment.filter(Boolean);
+              if (j && Array.isArray(j.assigned_equipment)) {
+                projEquip = j.assigned_equipment.filter(Boolean);
               }
             }
           } catch { /* ignore */ }

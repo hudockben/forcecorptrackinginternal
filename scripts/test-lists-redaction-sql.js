@@ -246,6 +246,14 @@ const SHOWN = () => Object.assign(STORED(), {
   equipmentList: [{ name: 'Old Loader' }, 'Old Saw'],
   suppliers: [{ name: 'Acme Supply' }, 'Stone Co', { name: 'Turf World' }, {}],
 });
+// What is read below level 3 by a login the CRM is not sent to (level 1 and
+// 2: auth.js crmReaderIn): the CRM's pick lists left out too (owner's call,
+// 2026-12-22), the mark that they were filled kept.
+const CRM_LIST_NAMES = ['crm_contact_types', 'crm_org_types', 'crm_field_types', 'crm_turf_products', 'crm_sources', 'crm_loss_reasons', 'crm_lead_contacts'];
+const SHOWN_NO_CRM = () => { const v = SHOWN(); for (const k of CRM_LIST_NAMES) delete v[k]; return v; };
+// Who of those below level 3 the CRM is sent to: sales, in Turf and Paving.
+const CRM_BELOW = new Set(['T_SALES', 'P_SALES']);
+const shownTo = who => (CRM_BELOW.has(who) ? SHOWN() : SHOWN_NO_CRM());
 // Each figure and detail that is not sent below level 3, as it would be
 // written in the answer.
 const HIDDEN_TEXT = ['52.5', '61.25', '28.75', '58.5', '33.25', '41.5', '66.25', '"unit_cost"', '"unitCost"', '"rate"', '"pw_rate"',
@@ -284,12 +292,12 @@ async function testReads() {
       const v = r.body && r.body.value;
       assert(`${who} reads it: 200, no-store, updated_at as stored`, r.statusCode === 200 && NO_STORE(r)
         && new Date(r.body.updated_at).getTime() === new Date(s.updated_at).getTime(), show(r));
-      assert(`${who}: each man without his rates, each machine without its rate, each supplier its name alone, the rest as stored`,
-        same(v, SHOWN()), J(v));
+      assert(`${who}: each man without his rates, each machine without its rate, each supplier its name alone, the rest as stored${CRM_BELOW.has(who) ? '' : ', no CRM pick list (the filled mark kept)'}`,
+        same(v, shownTo(who)) && (CRM_BELOW.has(who) || (!('crm_sources' in v) && v._crm_lists_seeded === true)), J(v));
       assert(`${who}: no rate or supplier detail anywhere in the answer`, leaks(r.body).length === 0, leaks(r.body).join(', '));
       const b = await batch([key, 'fct_soe_units'], U[who]);
       const bv = b.body && b.body.values && b.body.values[key];
-      assert(`${who} through _batch: the same, no-store`, b.statusCode === 200 && NO_STORE(b) && same(bv, SHOWN()) && leaks(b.body).length === 0, show(b));
+      assert(`${who} through _batch: the same, no-store`, b.statusCode === 200 && NO_STORE(b) && same(bv, shownTo(who)) && leaks(b.body).length === 0, show(b));
     }
     for (const who of top) {
       const r = await getIt(key, U[who]);
@@ -314,15 +322,15 @@ async function testReads() {
   console.log('\n[each division by the caller\'s own level in it, after its access]');
   const b = await batch(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists'], U.MIXED);
   const vs = (b.body && b.body.values) || {};
-  assert('level 3 in Turf, level 2 in Paving: Turf\'s as stored, Paving\'s without rates or details', b.statusCode === 200
-    && same(vs.fct_lists, STORED()) && same(vs.fct_paving_lists, SHOWN()), J(vs));
+  assert('level 3 in Turf, level 2 in Paving: Turf\'s as stored, Paving\'s without rates, details or CRM pick lists', b.statusCode === 200
+    && same(vs.fct_lists, STORED()) && same(vs.fct_paving_lists, SHOWN_NO_CRM()), J(vs));
   assert('…Kiewit, which it has no role in, left out and named under refused', !('fct_kiewit_lists' in vs)
     && J(b.body.refused) === J(['fct_kiewit_lists']), show(b));
   let r = await getIt('fct_paving_lists', U.T_L2_ROLE3);
   assert('level 2 in Turf whose account says level 3, reading Paving (no role there): refused for want of access (403)', r.statusCode === 403, show(r));
   r = await batch(['fct_lists', 'fct_paving_lists'], U.T_L2_ROLE3);
   assert('…through _batch: Turf\'s without rates (its own level, not the account\'s), Paving\'s left out', r.statusCode === 200
-    && same(r.body.values.fct_lists, SHOWN()) && !('fct_paving_lists' in r.body.values) && J(r.body.refused) === J(['fct_paving_lists']), show(r));
+    && same(r.body.values.fct_lists, SHOWN_NO_CRM()) && !('fct_paving_lists' in r.body.values) && J(r.body.refused) === J(['fct_paving_lists']), show(r));
 }
 
 async function testRoundTrips() {
@@ -346,7 +354,8 @@ async function testRoundTrips() {
     const got = await getIt('fct_lists', U[who]);
     const read = got.body.value;
     assert(`${who}: (the read) no rate or detail in what it holds`, leaks(read).length === 0, leaks(read).join(', '));
-    const sent = Object.assign({}, read, { crm_sources: read.crm_sources.concat(['Walk-in']) });
+    // (Level 2 reads no CRM pick list: its value goes on a list of its own.)
+    const sent = Object.assign({}, read, { crm_sources: (read.crm_sources || []).concat(['Walk-in']) });
     const w = await refusedBoth('fct_lists', sent, U[who]);
     assert(`${who}: refused (G5: from build 5, 409 Reload; from build 8, 403); every rate and detail as stored`, w.ok, w.detail);
   }
@@ -370,7 +379,7 @@ async function testRoundTrips() {
   await seedKey('fct_paving_lists', STORED());
   {
     const got = await getIt('fct_paving_lists', U.P_L2);
-    assert('(the read) without rates or details', same(got.body.value, SHOWN()), J(got.body.value));
+    assert('(the read) without rates, details or CRM pick lists', same(got.body.value, SHOWN_NO_CRM()), J(got.body.value));
     const w = await refusedBoth('fct_paving_lists', Object.assign({}, got.body.value, { field_types: ['Turf', 'Track', 'Mill'] }), U.P_L2);
     assert('refused (G5), every rate and detail as stored', w.ok, w.detail);
   }

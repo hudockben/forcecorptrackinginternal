@@ -30,12 +30,17 @@ const {
   isSalesIn,
   // Who is sent a division's CRM and Turf's Lucius: sales, level 3, admin.
   crmReaderIn,
+  // A caller's level in a division (who changes a construction schedule).
+  levelFor,
 } = require('../lib/auth');
 // Trucking and daily-row money the sales level is not sent, and what is sent
 // below level 3 of Cost Tracking's rows, of a job's record and of a
 // division's lists (api/lib/money-redact.js).
 const { truckingEntryWithoutMoney, costRowShown, redactJob, salesJobShown, SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS, SALES_COPY_MARKER,
-  bidWeightsById, redactLists, noStore } = require('../lib/money-redact');
+  bidWeightsById, redactLists, noStore, scheduleShownToSales, SCHEDULE_PM_MARKER } = require('../lib/money-redact');
+// A job's assigned machines, sent to a Payroll page left open since before
+// Payroll read them from its own endpoint (api/lib/payroll-machines.js).
+const { readsJobMachines, assignedMachines, fromOldPayrollTab } = require('../lib/payroll-machines');
 // Inventory entries' links to the Daily Tracking rows they drew
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
@@ -54,7 +59,12 @@ const { sameJobCopy, scheduleCleanupOnly } = require('../lib/old-page-saves');
 // other than as stored is named in the answer (salesKeysChanged,
 // SALES_KEPT_DETAIL).
 const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
-  salesKeptDetail, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers } = require('../lib/job-money-keep');
+  salesKeptDetail, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers,
+  // A bid line read by the sales level carries its change orders as one net
+  // entry, and a construction schedule it read is without its PM, marked
+  // pmHidden: a save of either keeps the stored ones (the PUT and PATCH
+  // handlers).
+  hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
@@ -277,14 +287,19 @@ function oldTruckingForCaller(value, payload) {
 // them as stored (keepSalesHidden, in the PUT handler), and neither makes a
 // job's record where there is none. Admin and level 3 read the record as
 // stored.
+// A job's record stored as something that is not a record (an array, which a
+// merge of an array once made of one, wrapping the record whole; text; a
+// number) is sent below level 3 as none (null), as a deleted job's is: no page
+// reads it as a job, and what it wraps would go as stored, its money with it.
 const carriesJobMoney = k => PROJECT_BLOB_RE.test(k) || OLD_JOB_LIST_KEYS.has(k);
+const recordOrNone = v => (v === null || v === undefined || (typeof v === 'object' && !Array.isArray(v)) ? v : null);
 function jobForCaller(key, value, payload) {
   if (!belowLevel3For(key, payload)) return value;
   const shown = salesFor(key, payload) ? salesJobShown : redactJob;
   // An old list as stored: a list of jobs, or one job alone (the shape
   // api/lib/sync-normalized.js reads too). Anything else is left be.
   if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(shown) : shown(value);
-  return shown(value);
+  return shown(recordOrNone(value));
 }
 
 // Cost Tracking's rows as sent below level 3 (COST_ROWS_RE above).
@@ -303,7 +318,50 @@ const costRowsShown = value => (Array.isArray(value) ? value.map(costRowShown) :
 // api/lib/trucking-keep.js), and a save of what it read keeps the stored
 // rates and details (api/lib/lists-keep.js). Admin and level 3 read the
 // record as stored.
-const listsForCaller = (key, value, payload) => (belowLevel3For(key, payload) ? redactLists(value) : value);
+// And the CRM's pick lists (list-entries.js CRM_LISTS: contact types,
+// organization types, field types, turf products, sources, loss reasons and
+// lead contacts) only to those the CRM is sent to (auth.js crmReaderIn:
+// sales, level 3 and admin in the division), as the CRM's records are; level
+// 1 and 2 have no CRM tab. The mark that they were filled stays, so no page
+// fills them again. Whole saves and merges of the record are level 3 and
+// admin's alone (LE.wholeSaveRefusal), who are sent them, and a change to
+// one of them is sales, level 3 and admin's (LE.LIST_LEVELS). Their first
+// filling (the seed) is theirs too: a seed from a login that is not sent them
+// is answered ok and writes nothing (LE.applyOps, ctx.crmReader), no list
+// filled and no mark set.
+const hasCrmLists = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(LE.CRM_LISTS).some(l => Object.prototype.hasOwnProperty.call(v, l));
+function withoutCrmLists(v) {
+  const out = Object.assign({}, v);
+  for (const l of Object.keys(LE.CRM_LISTS)) delete out[l];
+  return out;
+}
+const listsForCaller = (key, value, payload) => {
+  const v = belowLevel3For(key, payload) ? redactLists(value) : value;
+  return hasCrmLists(v) && !crmReaderIn(payload, divisionForKey(key) || 'turf') ? withoutCrmLists(v) : v;
+};
+
+// A job's construction schedule read by the sales level in the key's
+// division: without its header's PM, marked pmHidden
+// (api/lib/money-redact.js scheduleShownToSales); one stored as something
+// that is not a record (an array a merge once made of one, the PM inside) as
+// none (null). Its save keeps the stored PM (the PUT handler). Everyone else
+// reads it as stored.
+const scheduleForCaller = (key, value, payload) => (JV.isScheduleKey(key) && salesFor(key, payload) ? scheduleShownToSales(recordOrNone(value)) : value);
+
+// Who changes a job's construction schedule: those whose page edits it. Level
+// 1 edits nothing on the job pages (perm.canEdit) and is shown no
+// Construction tab on any of them (perm.visibleTabs): its save or merge of a
+// schedule is refused. A schedule's delete (its null), which no page sends,
+// is admin and level 3's alone, as a job's is: refused to the sales level and
+// level 1 and 2. Everyone else saves as before (the sales level keeping the
+// stored PM, below). The caller's access to the division is checked above.
+function scheduleWriteRefusal(key, deleting, payload) {
+  const division = divisionForKey(key) || 'turf';
+  if (deleting && !mayPriceBid(payload, division)) return 'Your level in this division cannot delete a construction schedule.';
+  if (levelFor(payload, division) === 'level1') return 'Your level in this division cannot change a construction schedule.';
+  return null;
+}
 
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
@@ -423,7 +481,7 @@ module.exports = async (req, res) => {
     const keys = asked.filter(k => !refused.includes(k));
     // Who may read these, and what of them, depends on who asks: no copy
     // kept by the browser for whoever signs in next.
-    if (asked.some(k => level3OnlyKey(k) || crmOnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k))) noStore(res);
+    if (asked.some(k => level3OnlyKey(k) || crmOnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k) || JV.isScheduleKey(k))) noStore(res);
     const answer = values => Object.assign({ values }, refused.length ? { refused } : {});
     // Asked with versions=1 (api/lib/job-version.js): each versioned key's
     // version and age beside the values, read in the same statement (one
@@ -478,6 +536,10 @@ module.exports = async (req, res) => {
       keys.filter(k => carriesJobMoney(k) && Object.prototype.hasOwnProperty.call(result, k))
         .forEach(k => { result[k] = jobForCaller(k, result[k], payload); });
     }
+    // Nor of a job's construction schedule: to the sales level without its
+    // PM (scheduleForCaller above).
+    keys.filter(k => JV.isScheduleKey(k) && Object.prototype.hasOwnProperty.call(result, k))
+      .forEach(k => { result[k] = scheduleForCaller(k, result[k], payload); });
     const versioned = withVersions
       ? Object.assign({ versions, ages }, await renamesFor(sql, payload.companyCode, Object.keys(result).filter(k => PROJECT_BLOB_RE.test(k))))
       : {};
@@ -649,7 +711,24 @@ module.exports = async (req, res) => {
     // updated_at as stored.
     if (carriesJobMoney(key)) {
       noStore(res);
+      const asStored = value;
       value = jobForCaller(key, value, payload);
+      // A Payroll page left open since before Payroll read a job's machines
+      // from its own endpoint reads the job's record for them, and the sales
+      // level is sent it without them (SALES_CARD_JOB_KEYS). A login with
+      // payroll access and the job's division is sent them on that read, as
+      // from /api/timesheet-job-costcodes (api/lib/payroll-machines.js), and
+      // nothing else of the card. Only on a single read that names no page
+      // build and comes from payroll.html: the job pages name their build on
+      // every request, and never get them so. Who gets them is decided by
+      // the login (readsJobMachines), not by the page.
+      if (fromOldPayrollTab(req) && PROJECT_BLOB_RE.test(key) && salesFor(key, payload)
+          && readsJobMachines(payload, divisionForKey(key) || 'turf')
+          && value && typeof value === 'object' && !Array.isArray(value)
+          && asStored && typeof asStored === 'object' && !Array.isArray(asStored) && Array.isArray(asStored.assigned_equipment)) {
+        value = Object.assign({}, value, { assigned_equipment: assignedMachines(asStored) });
+        console.log(`[old-payroll-tab] machines sent with ${key} to ${payload.username || payload.userId} (${payload.companyCode})`);
+      }
     }
 
     // A division's lists: below level 3, without rates or supplier details
@@ -658,6 +737,14 @@ module.exports = async (req, res) => {
     if (LIST_BLOB_KEYS.has(key)) {
       noStore(res);
       value = listsForCaller(key, value, payload);
+    }
+
+    // A job's construction schedule: to the sales level without its PM
+    // (scheduleForCaller above). Its updated_at as stored. Not kept by the
+    // browser.
+    if (JV.isScheduleKey(key)) {
+      noStore(res);
+      value = scheduleForCaller(key, value, payload);
     }
 
     // Cost Tracking's rows: below level 3, each row's id, codes and status,
@@ -680,6 +767,16 @@ module.exports = async (req, res) => {
     let { value } = req.body;
     if (value === undefined) {
       return res.status(400).json({ error: '`value` field is required in request body' });
+    }
+    // A job's record and a job's construction schedule are records: a value
+    // that is not one (an array, text, a number, true) is refused, at every
+    // level. No page sends one. Stored, every page loaded it as a job, and the
+    // keeps below, which weigh a record (the sales level's PM, contract,
+    // invoices and pin; the prices below level 3), let it through whole: a
+    // save that took them all, a delete by a level that may not delete.
+    if ((PROJECT_BLOB_RE.test(key) || JV.isScheduleKey(key))
+        && value !== null && (typeof value !== 'object' || Array.isArray(value))) {
+      return res.status(400).json({ error: '`value` must be a record (an object), or null to delete it.' });
     }
 
     // A job is saved only by a page of the current build (api/lib/page-rev.js).
@@ -709,7 +806,11 @@ module.exports = async (req, res) => {
           else {
             const jobKey = key.replace('conschedule_', 'project_');
             const job = await sql`SELECT value FROM app_data WHERE key = ${`${payload.companyCode}:${jobKey}`}`;
-            unchanged = scheduleCleanupOnly(value, was, {
+            // Weighed without the PM where the caller is the sales level, or
+            // the copy was read so (pmHidden): such a copy holds none, and a
+            // save of one keeps the stored PM. Nothing is written here.
+            const pmOff = (salesFor(key, payload) || readsPmHidden(value)) ? v => keepSchedulePm(v, null) : v => v;
+            unchanged = scheduleCleanupOnly(pmOff(value), pmOff(was), {
               job: job.length ? jobForCaller(jobKey, job[0].value, payload) : null,
               companyName: payload.companyName, companyCode: payload.companyCode, now: Date.now(),
             });
@@ -768,6 +869,15 @@ module.exports = async (req, res) => {
     // level 3 keeps (below) would be kept from none.
     if (PROJECT_BLOB_RE.test(key) && value === null && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return res.status(403).json({ error: 'Your level in this division cannot delete a job.' });
+    }
+    // A construction schedule: saved by those whose page edits it, deleted by
+    // admin and level 3 alone (scheduleWriteRefusal above).
+    if (JV.isScheduleKey(key)) {
+      const words = scheduleWriteRefusal(key, value === null, payload);
+      if (words) {
+        console.warn(`[data] refused ${value === null ? 'a delete' : 'a save'} of ${key}: user ${payload.username || payload.userId}`);
+        return res.status(403).json({ error: words });
+      }
     }
     // Its save of the job index moves the stamp alone. Every daily entry
     // saves the index, so refusing it would tell a foreman on an open tab
@@ -1074,6 +1184,15 @@ module.exports = async (req, res) => {
       catch (err) { console.error('[projects-index] filing by record failed:', err.message); }
     }
 
+    // A job's construction schedule saved by the sales level, or a copy it
+    // read (pmHidden) saved by anyone: its header's PM as stored, whatever
+    // was sent (keepSchedulePm; none where none is stored). The schedule as
+    // stored is the one read on the version above (_prevValue), the one the
+    // write below replaces. The marker is never stored.
+    if (JV.isScheduleKey(key) && stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      stored = (salesFor(key, payload) || readsPmHidden(stored)) ? keepSchedulePm(stored, _prevValue) : withoutPmMarker(stored);
+    }
+
     // A deleted job stays deleted. Deleting one stores null as its record, and
     // a save of the job over that null — from a page still holding the job: one
     // open since before the delete, or one running the old recovery pass that
@@ -1212,7 +1331,11 @@ module.exports = async (req, res) => {
     // as stored, kept as stored (below): named in the answer.
     let salesKept = [];
     if (keepsMoney && savesJob) {
-      const opts = { mayPrice: mayPriceBid(payload, moneyDivision), mayEditBid: mayEditBid(payload, moneyDivision), costFree };
+      // A copy read by the sales level carries each line's change orders as
+      // one net entry (money-redact.js salesBidLineShown), so its lines'
+      // codes, quantity and change orders are kept as stored whoever saves
+      // it, as for a caller who may not change bid lines (keepBid).
+      const opts = { mayPrice: mayPriceBid(payload, moneyDivision), mayEditBid: mayEditBid(payload, moneyDivision) && !salesCopy, costFree };
       // A job saved by the sales level, which is sent its identity alone: its
       // contract, change orders, invoices and retention are kept as stored
       // (api/lib/job-money-keep.js keepSalesHidden), whatever the save sends
@@ -1467,11 +1590,20 @@ module.exports = async (req, res) => {
   // ── PATCH — merge fields into existing JSONB blob (partial update) ──
   if (req.method === 'PATCH') {
     let { fields } = req.body;
-    if (!fields || typeof fields !== 'object') {
+    // An object of fields, not an array: `value || [...]` makes the record an
+    // array that wraps it whole ([record, ...]). None of the refusals below,
+    // which look for a field by name, saw one in it; the record then loaded
+    // as no job on any page, and every read sent it as stored, the sales
+    // level's and level 1's included (jobForCaller above sends such a record
+    // as none).
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
       return res.status(400).json({ error: '`fields` object required in body' });
     }
     // Old machine names renamed, as on a whole save (see the PUT handler).
     fields = await renameForSave(sql, payload.companyCode, key, fields);
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+      return res.status(400).json({ error: '`fields` object required in body' });
+    }
     // Use JSONB concatenation operator to merge fields into existing value,
     // then return the merged result so we can sync the full updated value.
     // Only into an object. A deleted job is stored as JSON null (the project
@@ -1564,6 +1696,14 @@ module.exports = async (req, res) => {
         detail: 'This bid was read without its prices, so it was not saved. Reload the page, then make the change again.',
       });
     }
+    // Nor one whose lines carry the sales level's net change order (a copy
+    // read by it, whose change orders a merge would store as that entry).
+    if (isJob && Array.isArray(fields.bidItems) && fields.bidItems.some(hasNetChangeOrder)) {
+      return res.status(403).json({
+        error: 'Refused',
+        detail: 'This bid was read without its change orders, so it was not saved. Reload the page, then make the change again.',
+      });
+    }
     // Nor the Daily Tracking rows its record still carries, whose money is
     // taken when such a row is moved out (api/lib/daily-money.js): a whole
     // save below level 3 keeps the stored ones (keepCarriedRows). No page
@@ -1606,6 +1746,21 @@ module.exports = async (req, res) => {
     if (isJob && Object.prototype.hasOwnProperty.call(fields, SALES_COPY_MARKER)) {
       return res.status(400).json({ error: 'A job read without its contract is saved whole, not by a partial update.' });
     }
+    // Nor a construction schedule's mark of a copy read without its PM, by
+    // anyone; nor its header, by the sales level, which is not sent the PM
+    // and whose whole save keeps it (see the PUT handler): a merge of the
+    // header replaces it whole. No page merges into a schedule.
+    if (JV.isScheduleKey(key) && Object.prototype.hasOwnProperty.call(fields, SCHEDULE_PM_MARKER)) {
+      return res.status(400).json({ error: 'A construction schedule read without its project manager is saved whole, not by a partial update.' });
+    }
+    if (JV.isScheduleKey(key) && Object.prototype.hasOwnProperty.call(fields, 'header') && salesFor(key, payload)) {
+      return res.status(403).json({ error: 'Your level in this division cannot change a construction schedule\'s header by a partial update.' });
+    }
+    // Nor by level 1, whose pages edit no schedule (scheduleWriteRefusal).
+    if (JV.isScheduleKey(key)) {
+      const words = scheduleWriteRefusal(key, false, payload);
+      if (words) return res.status(403).json({ error: words });
+    }
     // A merge can wipe a list as a whole save can — `{ assignments: {} }`
     // into the scheduler's bookings — so the wipe check weighs what the merge
     // would leave (api/lib/wipe-guard.js). No page merges into these lists.
@@ -1632,6 +1787,7 @@ module.exports = async (req, res) => {
       WHERE key = ${scopedKey}
         AND updated_at = ${onBase}::timestamptz
         AND jsonb_typeof(value) = 'object'
+        AND jsonb_typeof(${JSON.stringify(fields)}::jsonb) = 'object'
         AND (NOT ${isJob}::boolean
              OR CASE WHEN ${archivedAs}::text IS NULL
                      THEN value->'archived' IS DISTINCT FROM 'true'::jsonb
@@ -1644,6 +1800,7 @@ module.exports = async (req, res) => {
       SET value = value || ${JSON.stringify(fields)}::jsonb,
           updated_at = NOW()
       WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
+        AND jsonb_typeof(${JSON.stringify(fields)}::jsonb) = 'object'
       RETURNING value
     `;
     // On a version, a merge that wrote nothing: nothing to merge into (no

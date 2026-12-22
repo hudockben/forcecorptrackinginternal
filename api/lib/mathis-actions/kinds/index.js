@@ -14,7 +14,11 @@
  * entries (fuel), the fuel office's paths on everyone's with the vehicle list
  * and the statement matches (fuel-admin), a driver's haul report (driver) and
  * one's own Quarry Sales drafts (quarry-sales). PR 5 G6 Manage Lists' pick
- * lists and the supplier list (lists). Each later group adds its own.
+ * lists and the supplier list (lists). PR 5 G7 the CRM: a division's
+ * contacts, companies and schools, opportunities and Turf's fields, and
+ * Turf's CRM pick lists (crm). PR 5 G8 the Construction Schedule's templates
+ * and the Scale of Economy's entries (templates). Each later group adds its
+ * own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -35,7 +39,8 @@
  *     confirmText(record)   a delete's typed text (its number, else its name)
  *     preflight / run       the confirm: re-read and compare the fingerprint,
  *                           then the page's own handler (../invoke.js)
- *     landed(sql, row, item)  did an interrupted attempt land? (no sign-in)
+ *     landed(sql, row, item[, ctx])  did an interrupted attempt land? (no
+ *                           sign-in; ctx, on Confirm again: the login's)
  *     touched               { kind, divisions, ids } for the console's message
  *     inverse(item)         the kind its Undo runs, or null (no Undo)
  *     noUndoNote(item)      optional: what a done card says when inverse is null
@@ -54,7 +59,9 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./people'), require('./reports'), require('./safety'), require('./scheduler'),
   require('./timesheet'), require('./payroll'),
   require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales'),
-  require('./lists')];
+  require('./lists'),
+  require('./crm'),
+  require('./templates')];
 
 const KINDS = {};
 const TOOLS = [];

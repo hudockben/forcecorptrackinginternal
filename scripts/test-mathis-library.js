@@ -1686,10 +1686,11 @@ async function dbSection() {
 
       const own = U.owner.authz, t1 = U.turfL1.authz, t3 = U.turfL3.authz;
       const put = async (a, o) => {
-        const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status, ocr)
-          VALUES ($1, $2, 'x', $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, 'ready', false) RETURNING id`,
+        const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status, ocr, error, error_code)
+          VALUES ($1, $2, 'x', $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, false, $13, $14) RETURNING id`,
           [a.companyCode, a.userId, o.visibility, o.division || null, o.minLevel || 'basic', o.title, o.filename || 'f.pdf',
-           o.contentType || 'application/pdf', o.kind || 'pdf', o.bytes ? o.bytes.length : 1, o.bytes ? sha256(o.bytes) : 'x']);
+           o.contentType || 'application/pdf', o.kind || 'pdf', o.bytes ? o.bytes.length : 1, o.bytes ? sha256(o.bytes) : 'x',
+           o.status || 'ready', o.error || null, o.errorCode || null]);
         const docId = Number(r[0].id);
         if (o.body) await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, 0, 3, $3)', [docId, a.companyCode, o.body]);
         if (o.bytes) await q('INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes) VALUES ($1, $2, 0, $3)', [docId, a.companyCode, o.bytes]);
@@ -1748,6 +1749,98 @@ async function dbSection() {
         assert('attachments it may read load: the text one as text, the picture as its bytes',
           att.length === 2 && att[0].text.includes('zqloktok') && att[1].image && att[1].image.mediaType === 'image/png'
             && Buffer.from(att[1].image.data, 'base64').equals(png));
+      });
+
+      // A picture wider or taller than 8,000 pixels (the owner, 2026-12-22):
+      // the model refuses one, and with it the whole question, so it never
+      // goes as itself. Its size is read from its stored bytes: as its read
+      // text when it has some, else a file-only stub for a console that files,
+      // else refused with a sentence saying why. 8,000 itself still goes.
+      await part('a picture over 8,000 pixels a side', async () => {
+        const crc = b => { let c = 0xffffffff; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return (c ^ 0xffffffff) >>> 0; };
+        const pngOf = (w, h, salt) => {
+          const chunk = (type, data) => {
+            const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+            const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+            const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+            return Buffer.concat([len, td, c]);
+          };
+          const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+          return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('tEXt', Buffer.from('Comment\0' + salt, 'latin1')), chunk('IEND', Buffer.alloc(0))]);
+        };
+        const seg = (m, p) => Buffer.concat([Buffer.from([0xff, m, (p.length + 2) >> 8, (p.length + 2) & 255]), Buffer.from(p)]);
+        // A progressive JPEG, 600 wide and 9,000 tall (SOF2).
+        const jpg = Buffer.concat([Buffer.from([0xff, 0xd8]), seg(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]),
+          seg(0xdb, [0].concat(Array(64).fill(3))), seg(0xc2, [8, 9000 >> 8, 9000 & 255, 600 >> 8, 600 & 255, 1, 1, 0x11, 0]),
+          seg(0xda, [1, 1, 0, 0, 0x3f, 0]), Buffer.from([0x11, 0x22, 0xff, 0xd9])]);
+        const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.from([0x41, 0x1f, 1, 0, 0, 0, 0]), Buffer.from([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3b])]);
+        const webp = (() => {
+          const body = Buffer.alloc(14); body[0] = 0x10; body.writeUIntLE(8999, 4, 3); body.writeUIntLE(8999, 7, 3);
+          const ch = Buffer.concat([Buffer.from('VP8X', 'latin1'), Buffer.alloc(4), body]); ch.writeUInt32LE(body.length, 4);
+          const out = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(4), Buffer.from('WEBP', 'latin1'), ch]); out.writeUInt32LE(out.length - 8, 4);
+          return out;
+        })();
+        const big = pngOf(9000, 10, 'big'), bigTxt = pngOf(9000, 40, 'bigtxt'), edge = pngOf(8000, 8000, 'edge');
+        const why = 'This picture is too large to read. The original is kept and can still be downloaded.';
+        const pic = (title, filename, contentType, bytes, o = {}) => put(t3, Object.assign({ visibility: 'division', division: 'turf', title, filename, contentType,
+          kind: 'image', bytes, status: 'no_text', error: why, errorCode: 'too_big_to_read' }, o));
+        const BIG = await pic('Big gate photo', 'big-gate.png', 'image/png', big);
+        const BIGTXT = await pic('Big gate ticket', 'big-ticket.png', 'image/png', bigTxt, { status: 'ready', error: null, errorCode: null, body: 'zqlbigtok Sample gate ticket, 18 tons.' });
+        const EDGE = await pic('Edge photo', 'edge.png', 'image/png', edge, { status: 'ready', error: null, errorCode: null });
+        const JPG = await pic('Tall photo', 'tall.jpg', 'image/jpeg', jpg);
+        const GIF = await pic('Wide strip', 'strip.gif', 'image/gif', gif);
+        const WEBP = await pic('Square photo', 'square.webp', 'image/webp', webp);
+        const refusal409 = (title, w, h) => `"${title}" is ${w} \u00d7 ${h} pixels: too big for Mathis to look at (8,000 pixels wide or tall at most), and no text could be read from it, so the question was not sent. It is still in your library. Attach a smaller copy instead.`;
+
+        // (a) No 'files' claimed (the floating panel, an older console): refused in words.
+        const e = await refusal(tools_.loadAttachments(cOf(t1), t1, [BIG]));
+        assert('a 9,000 x 10 picture with no text, without \'files\': refused 409 with the sentence saying why (its size, the limit, kept, attach a smaller copy)',
+          e instanceof tools_.AttachmentError && e.status === 409 && e.message === refusal409('Big gate photo', '9,000', 10), st(e));
+        // (b) A console that files: a file-only stub saying why; no picture at all.
+        let a = null;
+        let got = null;
+        try { got = await tools_.loadAttachments(cOf(t1), t1, [BIG], { files: true }); } catch (err) { a = err; }
+        assert('  with \'files\': one file-only stub carrying its size, and none of its bytes',
+          !a && got && got.length === 1 && got[0].fileOnly === true && !got[0].image && got[0].tooBig && got[0].tooBig.width === 9000 && got[0].tooBig.height === 10,
+          a ? st(a) : JSON.stringify(got && got.map(x => Object.assign({}, x, { image: x.image ? '(bytes)' : undefined }))));
+        const blocks = got ? tools_.attachmentContent(got, 'c0dec0dec0dec0de') : [];
+        const said = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
+        assert('  the model is handed no picture, only the note: "9,000 × 10 pixels: too big to be shown to you" and "attached to be filed only"',
+          got && !blocks.some(b => b.type === 'image') && said.includes('This picture is 9,000 \u00d7 10 pixels: too big to be shown to you (8,000 pixels wide or tall at most), and no text could be read from it.')
+            && said.includes('attached to be filed only'), said.slice(0, 600));
+        // (c) One with read text goes as its text, with or without 'files'.
+        for (const files of [false, true]) {
+          let r2 = null, e2 = null;
+          try { r2 = await tools_.loadAttachments(cOf(t1), t1, [BIGTXT], { files }); } catch (err) { e2 = err; }
+          const b2 = r2 ? tools_.attachmentContent(r2, 'c0dec0dec0dec0de') : [];
+          const t2 = b2.filter(b => b.type === 'text').map(b => b.text).join('\n');
+          assert(`a 9,000 x 40 picture with read text${files ? ', with \'files\'' : ''}: goes as its text, never as itself, and says so`,
+            !e2 && r2 && r2.length === 1 && !r2[0].image && !r2[0].fileOnly && /zqlbigtok/.test(r2[0].text || '') && !b2.some(b => b.type === 'image')
+              && t2.includes('This picture is 9,000 \u00d7 40 pixels: too big to be shown to you (8,000 pixels wide or tall at most), so the text read from it is here instead.')
+              && t2.includes('zqlbigtok'), e2 ? st(e2) : t2.slice(0, 600));
+        }
+        // (d) 8,000 x 8,000 is within the limit: as itself, byte for byte.
+        const ed = await tools_.loadAttachments(cOf(t1), t1, [EDGE], { files: true });
+        assert('8,000 x 8,000 (the limit itself) still goes as the picture, byte for byte',
+          ed.length === 1 && ed[0].image && Buffer.from(ed[0].image.data, 'base64').equals(edge) && !ed[0].tooBig);
+        // (e) The other kinds: a progressive JPEG, a GIF, a WebP (VP8X).
+        for (const [id, title, w, h] of [[JPG, 'Tall photo', 600, '9,000'], [GIF, 'Wide strip', '8,001', 1], [WEBP, 'Square photo', '9,000', '9,000']]) {
+          const no = await refusal(tools_.loadAttachments(cOf(t1), t1, [id]));
+          let yes = null, ye = null;
+          try { yes = await tools_.loadAttachments(cOf(t1), t1, [id], { files: true }); } catch (err) { ye = err; }
+          assert(`${title} (${w} x ${h}): refused in words without 'files', a file-only stub with it; never sent as itself`,
+            no instanceof tools_.AttachmentError && no.status === 409 && no.message === refusal409(title, w, h)
+              && !ye && yes && yes.length === 1 && yes[0].fileOnly && !yes[0].image, `${st(no)} | ${ye ? st(ye) : JSON.stringify(yes && yes[0] && Object.keys(yes[0]))}`);
+        }
+        // (f) A picture whose header cannot be read goes as before: as itself.
+        const im = await tools_.loadAttachments(cOf(t1), t1, [IMG], { files: true });
+        assert('a picture whose header cannot be read (no IHDR) still goes as itself, byte for byte, as before',
+          im.length === 1 && im[0].image && Buffer.from(im[0].image.data, 'base64').equals(png) && !im[0].tooBig);
+        // With others: refused as a whole, never sent with the big one left out.
+        const mix = await refusal(tools_.loadAttachments(cOf(t1), t1, [R, BIG]));
+        assert('with a readable document beside it, without \'files\': the whole question is refused, nothing silently left out',
+          mix instanceof tools_.AttachmentError && mix.status === 409 && mix.message === refusal409('Big gate photo', '9,000', 10), st(mix));
+        await q('DELETE FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [[BIG, BIGTXT, EDGE, JPG, GIF, WEBP]]);
       });
 
       // The question endpoint, end to end.

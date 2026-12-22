@@ -349,6 +349,10 @@ const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
 const TS_NAMED_RE = /\btime\s*-?\s*sheets?\b|\btime\s+entr|\blunch\b/i;
 const G5_PO_RE = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b/i;
 function familyNamed(f, g, ctx) {
+  // PR 5 G7: a contact, a phone, an email or a sale named in the CRM, or
+  // beside a word only the CRM keeps (an opportunity, the sales pipeline, a
+  // lead contact), is the CRM's.
+  if (CRM_HIDES.has(f) && (CRM_WORD.test(g) || CRM_STRONG.test(g))) return false;
   if (f === 'equipment-hours') return FAMILY_NOUNS[f].test(g) && !EQUIP_NOT_SETTING.test(g);
   if (f === 'report') return reportNamed(g, ctx);
   // Entries on Procurement's sheet are its rows, not one's timesheet's.
@@ -635,7 +639,7 @@ function deleteTargets(text, families) {
     if (f === 'report') kinds.report = [...new Set((kinds.report || []).concat(reportDeleteKinds(o)))];
     if (f === 'fuel-admin') kinds[f] = [...new Set((kinds[f] || []).concat(fuelAdminDeleteKinds(o)))];
   };
-  for (const o of deleteObjects(text)) {
+  for (const o of deleteObjects(joinScaleName(text))) {
     const { w, i, obj, head, p, container, containerHead, only } = o;
     // "remove the contact from the Rebar #4 row": a field of that row.
     if (ONE_RECORD.has(containerHead)) continue;
@@ -677,12 +681,16 @@ function deleteTargets(text, families) {
       if (f === 'doc' && removing && ['from', 'off'].includes(w[p]) && container.some(x => OFF_AN_ORDER.test(x))) continue;
       if (f === 'doc' && outOfFolder) continue;
       if (headOfAnother(f, o, families)) continue;
+      // G8: a construction template's or a Scale of Economy entry's delete (g8Deletes).
+      if (G8_FAMILIES.has(f)) { if (g8Deletes(f, o)) add(f, o); continue; }
+      if (f === 'pick-list' && families.includes('scale') && g8Deletes('scale', o)) continue;
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
       if (f === 'vacation') { if (vacationObject(o)) add(f, o); continue; }
       if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (f === 'fuel' || f === 'fuel-admin' || f === 'quarry-sales') { if (g5Deletes(f, o)) add(f, o); continue; }
       if (G6_FAMILIES.has(f) && g6Field(o)) continue;
+      if (f === 'crm') { if (crmDeletes(o)) add(f, o); continue; }
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
       if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
@@ -717,7 +725,179 @@ const FAMILY_KINDS = {
   'pick-list': ['list.entry.delete'],
   supplier: ['supplier.delete'],
 };
+
+// ── PR 5 G7: the CRM ─────────────────────────────────────────────────────────
+// A division's CRM (crm): its contacts, companies and schools, opportunities,
+// Turf's fields, and Turf's CRM pick lists. Named by "CRM", by a CRM tab or
+// list, or by a word only the CRM keeps (an opportunity, a prospect, the sales
+// pipeline, a lead contact). A school, a lead, a deal or a pipeline opens it
+// only where no job, order, row, file or other record is named ("the school
+// job's deadline", "the lead time on the rebar row"). Lucius's scans never
+// (D7). With "CRM" typed, a contact, a phone, an email or a sale is the CRM's,
+// not a supplier's, a report's, the Team Directory's or Quarry Sales'; so is
+// one beside a word only the CRM keeps.
+const CRM_WORD = /\bcrm\b/i;
+const CRM_HIDES = new Set(['supplier-contact', 'report-contact', 'people', 'quarry-sales']);
+const CRM_STRONG = /\bopportunit(?:y|ies)\b|\bprospects?\b|\bsales\s+pipeline\b|\blead\s+contacts?\b|\b(?:people|companies|schools|opportunities|fields)\s+tab\b/i;
+const CRM_WEAK = /\bschools?\b|\bpipeline\b|\b(?:a|an|the|this|that|these|those|new|hot|warm|cold|my|our|sales|qualified)\s+(?:[\w.'&-]+\s+){0,2}?(?:leads?|deals?)\b(?!\s+(?:times?|paint|foreman|foremen|hand|hands|man|men|operator|carpenter|driver|tech|crew|laborer|worker|abatement|pipe|flashing)\b)/i;
+const CRM_ELSEWHERE = /\bjobs?\b|\bprojects?\b|\bbids?\b|\bdaily\b|\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\borders?\b|\bdeliver(?:y|ies)\b|\binvoices?\b|\btickets?\b|\bprocurement\b|\brows?\b|\blines?\b|\bdeadlines?\b|\btime\s*-?\s*sheets?\b|\bfuel\b|\bschedul\w*|\bdocuments?\b|\bfiles?\b|\bfolders?\b|\bsafety\b|\breports?\b|\bsuppliers?\b|\bvendors?\b|\bpayroll\b|\bcrew\b|\bboard\b/i;
+function crmNamed(t) {
+  if (/\blucius\b/i.test(t)) return false;
+  if (CRM_WORD.test(t) || CRM_STRONG.test(t)) return true;
+  return CRM_WEAK.test(t) && !CRM_ELSEWHERE.test(t);
+}
+FAMILY_NOUNS.crm = { test: t => crmNamed(t) };
+// A CRM field cleared ("blank the win % on Northfield"), a record put in it.
+const CRM_CLEAR = CLEAR_FIELD('win|stage|status|priority|tag|close\\s+date|loss\\s+reason|source|lead\\s+contact|turf\\s+product|contact\\s+type|field\\s+(?:type|size)|title|linkedin|website|web\\s+site|phone|e-?mail|address|city|zip|county|state|description|notes|value|enrollment|territory|interest');
+const CRM_PUT = /\b(?:put|puts|putting)\b(?:[^.?!]|\.(?=\S)){0,80}?\b(?:in|into|on|onto)\s+(?:the\s+|our\s+)?crm\b/i;
+FAMILY_VERBS.crm = { test: t => CRM_CLEAR.test(t) || CRM_PUT.test(t) };
+RECORD_NOUNS.crm = new Set(['contact', 'contacts', 'person', 'people', 'company', 'companies', 'school', 'schools', 'opportunity', 'opportunities',
+  'deal', 'deals', 'lead', 'leads', 'prospect', 'prospects', 'field', 'fields', 'record', 'records', 'entry', 'entries']);
+const CRM_LISTS_RE = /\b(?:contact|org|organi[sz]ation|field)\s+types\b|\bturf\s+products\b|\b(?:opportunity\s+)?sources\b|\bloss\s+reasons\b|\blead\s+contacts\b|\b(?:pick\s+)?lists?\b/;
+CONTAINER_RE.crm = new RegExp(`\\bcrm\\b|\\b(?:sales\\s+)?pipeline\\b|\\b(?:people|companies|schools|opportunities|fields)\\s+(?:tab|list)\\b|${CRM_LISTS_RE.source}`);
+// One record after the preposition ("from the Northfield opportunity"): a field of it is cleared.
+const CRM_ONE_RECORD = new Set(['contact', 'person', 'company', 'school', 'opportunity', 'deal', 'lead', 'prospect', 'field', 'record', 'entry']);
+// A record's field as the object's head ("the win %", "the close date").
+const CRM_FIELD_HEADS = new Set(['name', 'names', 'date', 'dates', 'size', 'year', 'domain', 'interest', 'stage', 'status', 'priority', 'tag', 'tags',
+  'value', 'values', 'title', 'note', 'notes', 'description', 'email', 'e-mail', 'phone', 'number', 'website', 'url', 'address', 'city', 'state', 'zip',
+  'county', 'linkedin', 'enrollment', 'territory', 'win', 'pct', 'percent', 'percentage', 'id', 'page', 'level', 'sector', 'athletics', 'site']);
+// A pick list's field ("the field type"), or a value of its list with the value
+// named before it ("the Hybrid field type", "the Pat Doe lead contact").
+const CRM_LIST_PHRASES = [['contact', 'type'], ['org', 'type'], ['organisation', 'type'], ['organization', 'type'], ['field', 'type'],
+  ['turf', 'product'], ['product'], ['opportunity', 'source'], ['source'], ['loss', 'reason'], ['reason'], ['lead', 'contact']];
+const CRM_DETS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'our', 'my']);
+function crmListValue(o) {
+  const ws = o.obj.filter(x => !CRM_DETS.has(x)).map((x, i, a) => (i === a.length - 1 ? x.replace(/s$/, '') : x));
+  for (const ph of CRM_LIST_PHRASES) {
+    if (ws.length < ph.length || ph.some((x, i) => ws[ws.length - ph.length + i] !== x)) continue;
+    return ws.length > ph.length ? 'value' : 'field';
+  }
+  return null;
+}
+/** Is the delete word's object a CRM record, or a value of a CRM pick list (never a field of one)? */
+function crmDeletes(o) {
+  const { obj, head, containerHead, w, p } = o;
+  if (o.neg) return false;
+  if (['from', 'off', 'out', 'on', 'in', 'of'].includes(w[p]) && CRM_ONE_RECORD.has(containerHead)) return false;
+  const listed = crmListValue(o);
+  if (listed) return listed === 'value';
+  const off = ['from', 'off', 'out'].includes(w[p]);
+  const rest = w.slice(p + 1).join(' ');
+  if (off && CRM_LISTS_RE.test(rest)) return !CRM_FIELD_HEADS.has(head) || head === 'value' || head === 'values';
+  if (CRM_FIELD_HEADS.has(head)) return false;
+  if (RECORD_NOUNS.crm.has(head)) return true;
+  if (off && CONTAINER_RE.crm.test(rest)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  return obj.some(x => RECORD_NOUNS.crm.has(x));
+}
+FAMILY_KINDS.crm = ['crm.person.delete', 'crm.company.delete', 'crm.opportunity.delete', 'crm.field.delete', 'crm.list.delete'];
+
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
+
+// ── PR 5 G8: Construction Schedule templates and Scale of Economy entries ────
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names neither reads exactly as before.
+//
+// schedule-template: a construction (schedule) template, a schedule's or task
+// list's template, a template of, for or from a schedule, a schedule saved
+// as or turned into a template. Never a report's template (report), the bid
+// import's download template, the Scheduler's crew, trucking or email
+// schedules, nor a template applied to, put on or taken off a schedule or job
+// (that schedule's own change). "Template" alone names no family: a report
+// and the bid import keep templates too. The family has two changes only, a
+// template made from a schedule and one deleted: it opens for those, never
+// for a rename, an edit, a part taken off one or a delete asked not to be
+// done (no tool makes those).
+const TPL_NAMED = new RegExp([
+  /\b(?:construction|cs)\s+(?:schedule\s+)?templates?\b/,
+  /(?<!\breport\s)\b(?:schedule|task[\s-]*list)\s+templates?\b/,
+  /\btemplates?\s+(?:of|for|from)\s+(?:(?:the|a|an|this|that|its|my|our|their)\s+)?(?:[\w'.#&-]+\s+){0,5}?(?:construction\s+)?(?:schedule|task[\s-]*list)\b/,
+  /\b(?:schedule|task[\s-]*list)\b(?:[^.?!]|\.(?=\S)){0,80}?\b(?:as|into)\s+(?:(?:a|an|the|our|my)\s+)?(?:new\s+)?(?:construction\s+)?templates?\b/,
+  /\btemplates?\b(?=(?:[^.?!]|\.(?=\S))*\bconstruction\s+schedules?\b)|\bconstruction\s+schedules?\b(?=(?:[^.?!]|\.(?=\S))*\btemplates?\b)/,
+].map(r => r.source).join('|'), 'i');
+const TPL_NOT = /\breport\s+templates?\b|\btemplates?\s+(?:of|for)\s+(?:(?:the|a|an|this|that|my|our)\s+)?(?:[\w'.#&-]+\s+){0,3}?reports?\b|\bdownload\s+templates?\b|\b(?:crews?|trucking|trucks?|haul(?:ing)?|e-?mails?|reports?|deliver(?:y|ies)|billing|payments?|payroll|shifts?|vacations?|maintenance|equipment|scheduler)\s+(?:schedules?|templates?)\b/i;
+const TPL_APPLIED = /\bappl(?:y|ies|ying)\s+(?:(?:the|a|an|this|that|my|our)\s+)?(?:[\w'.#&-]+\s+){0,5}?templates?\b|\btemplates?\b(?:[^.?!]|\.(?=\S)){0,80}?\b(?:to|onto|into|on)\s+(?:(?:the|a|an|this|that|my|our|its|their)\s+)?(?:[\w'.#&-]+\s+){0,5}?(?:construction\s+)?(?:schedules?|jobs?|projects?|task[\s-]*lists?)\b/i;
+// A template "on (or in) the construction schedule" asked to be deleted: the
+// tab its menus are on, never a schedule it is put on.
+const TPL_ON_TAB = /\b(templates?)\s+(?:on|in)\s+(?:the\s+)?construction\s+schedules?(?:\s+tab)?\b(?!\s*(?:'s|of|for)\b)/gi;
+// A new template made ("make a template from the Hillview schedule", "create a
+// task list template"), the template the verb's own object.
+const TPL_MAKE = /\b(?:add|adds|adding|create|creates|creating|make|makes|making|build|builds|building|start|starts|starting|set\s+up)\s+(?:(?:a|an|the|another|one|our|my|new)\s+){0,2}(?:(?!(?:to|onto|into|on|in|from|for|of|off|with)\b)[\w'.#&-]+\s+){0,4}?templates?\b/i;
+function templateNamed(t) {
+  if (!TPL_NAMED.test(t) || TPL_NOT.test(t)) return false;
+  if (TPL_APPLIED.test(DELETE_RE.test(t) ? t.replace(TPL_ON_TAB, '$1') : t)) return false;
+  return TPL_SAVE.test(t) || TPL_MAKE.test(t) || deleteObjects(t).some(o => g8Deletes('schedule-template', o));
+}
+// A schedule saved, kept, copied or turned into a template ("save the
+// Hillview schedule as a construction template", "save a template from the
+// Hillview schedule"): "save" is no change verb of its own.
+const TPL_SAVE = /\b(?:sav(?:e|es|ing)|keep(?:s|ing)?|stor(?:e|es|ing)|cop(?:y|ies|ying)|turn(?:s|ing)?|mak(?:e|es|ing)|convert(?:s|ing)?)\b(?!\s+(?:me|us)\b)(?:[^.?!]|\.(?=\S)){0,100}?\b(?:as|into)\s+(?:(?:a|an|the|our|my)\s+)?(?:new\s+)?(?:[\w'.#&-]+\s+){0,3}?templates?\b|\bsav(?:e|es|ing)\s+(?:(?:a|an|the|this|that|my|our)\s+)?(?:new\s+)?(?:[\w'.#&-]+\s+){0,4}?templates?\b/i;
+// scale: the Scale of Economy (or SOE, or an economy of scale) named. Its
+// unit settings are not entries: talk of units names the family only with
+// an entry named.
+const SCALE_NAMED = /\bscale[\s-]+of[\s-]+econom(?:y|ies)\b|\beconom(?:y|ies)[\s-]+of[\s-]+scale\b|\bsoe\b|\bscale\s+(?:entr(?:y|ies)|tab)\b/i;
+const SCALE_UNITS = /\bunits?\b(?![\s-]*(?:costs?|prices?)\b)/i;
+const SCALE_ENTRY = /\bentr(?:y|ies)\b/i;
+function scaleNamed(t) {
+  return SCALE_NAMED.test(t) && (!SCALE_UNITS.test(t) || SCALE_ENTRY.test(t));
+}
+// The "of" inside the Scale of Economy's name is no preposition: read as one
+// word, "the Scale of Economy entry for 2100" is an entry's delete, as "the
+// Scale-of-Economy entry" and "the SOE entry" are.
+const SCALE_NAME_OF = /\b(scale)\s+of\s+(econom(?:y|ies))\b|\b(econom(?:y|ies))\s+of\s+(scale)\b/gi;
+const joinScaleName = t => String(t == null ? '' : t).replace(SCALE_NAME_OF, (m, a, b, c, d) => (a ? `${a}-of-${b}` : `${c}-of-${d}`));
+FAMILY_NOUNS['schedule-template'] = { test: t => templateNamed(t) };
+FAMILY_NOUNS.scale = { test: t => scaleNamed(t) };
+FAMILY_VERBS['schedule-template'] = TPL_SAVE;
+RECORD_NOUNS['schedule-template'] = new Set(['template', 'templates']);
+RECORD_NOUNS.scale = new Set(['entry', 'entries']);
+CONTAINER_RE['schedule-template'] = /\btemplates\b|\btemplate\s+menus?\b/;
+CONTAINER_RE.scale = /\bscale[\s-]+of[\s-]+econom(?:y|ies)\b|\beconom(?:y|ies)[\s-]+of[\s-]+scale\b|\bsoe\b|\bscale\s+tab\b/;
+FAMILY_KINDS['schedule-template'] = ['cs.template.delete'];
+FAMILY_KINDS.scale = ['soe.manual.delete'];
+DELETE_KINDS.push('cs.template.delete', 'soe.manual.delete');
+const G8_FAMILIES = new Set(['schedule-template', 'scale']);
+const PART_OFF = ['from', 'off', 'out', 'in', 'of', 'on'];
+// A part of a template ("the mowing task", "the Pads divider"), or a field of
+// a Scale of Economy entry ("the bid unit cost", "the unit setting"): taken
+// off, the record stays.
+const TPL_PART_HEADS = new Set(['task', 'tasks', 'row', 'rows', 'divider', 'dividers', 'milestone', 'milestones', 'step', 'steps', 'line', 'lines',
+  'item', 'items', 'day', 'days', 'duration', 'durations', 'link', 'links', 'deliverable', 'deliverables', 'section', 'sections', 'description']);
+const SCALE_FIELD_HEADS = new Set(['unit', 'units', 'setting', 'settings', 'cost', 'costs', 'qty', 'quantity', 'quantities', 'label', 'labels',
+  'price', 'prices', 'hours', 'hour', 'hrs', 'total', 'totals', 'run', 'bid', 'date', 'created']);
+const TPL_LIST_WORDS = new Set(['the', 'a', 'our', 'my', 'this', 'that', 'construction', 'cs', 'schedule', 'schedules', 'tab']);
+// Where the templates are kept: their list or menus, the Construction
+// Schedule tab, a division. A template taken off anything else ("from
+// Hillview Park", "from HV-101", "on the Hillview schedule") is taken off a
+// job's schedule: that schedule's change, never the template's delete.
+const TPL_PLACE_WORDS = new Set([...TPL_LIST_WORDS, 'templates', 'menu', 'menus', 'dropdown', 'list', 'lists', 'saved', 'apply', 'delete', 'page', 'app',
+  'system', 'turf', 'management', 'paving', 'kiewit', 'pinetree', 'mansio', 'division', 'divisions', 'all', 'company']);
+const tplKept = o => !o.container.length || o.container.every(x => TPL_PLACE_WORDS.has(x)) || CONTAINER_RE['schedule-template'].test(o.w.slice(o.p + 1).join(' '));
+/** Is a delete word's object a construction template, or a Scale of Economy entry (G8)? */
+function g8Deletes(f, o) {
+  const { obj, head, container, containerHead, w, p } = o;
+  // "Don't delete the Pads construction template": nothing deleted.
+  if (o.neg) return false;
+  const nouns = RECORD_NOUNS[f];
+  const off = PART_OFF.includes(w[p]);
+  if (f === 'schedule-template') {
+    // A part taken off one template ("the mowing task from the Pads template").
+    if (off && containerHead === 'template') return false;
+    if (TPL_PART_HEADS.has(head)) return false;
+    // A template taken off a job or its schedule ("…from the Hillview
+    // schedule", "…from Hillview Park", "…on HV-101"): that schedule's change,
+    // never the template's delete. The schedule tab itself ("from the
+    // construction schedule"), the template list and a division are where the
+    // templates are.
+    if (off && !tplKept(o)) return false;
+  } else if (SCALE_FIELD_HEADS.has(head)) return false;
+  if (nouns.has(head)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  if (obj.some(x => nouns.has(x))) return true;
+  // A record named and taken from (or deleted in) the family's own list:
+  // "remove Sod install from (or in) the SOE".
+  return ['from', 'off', 'out', 'in'].includes(w[p]) && CONTAINER_RE[f].test(w.slice(p + 1).join(' '));
+}
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of

@@ -586,6 +586,8 @@
   var FULL_WORDS = 'You can attach up to ' + MAX_ATTACH + ' documents to one question.';
   var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
   var IMAGE_MAX_SIDE = 8000;                // mirrors IMAGE_MAX_SIDE there: and no wider or taller than this, in pixels
+  var OCR_IMAGE_BYTES = 3750000;            // mirrors MAX_OCR_IMAGE_BYTES in api/lib/doc-ocr.js: the reader refuses a picture past this for its bytes, before its sides
+  var MAX_SIDE_WORDS = '8,000 pixels wide or tall at most';   // mirrors MAX_SIDE_WORDS in api/lib/mathis-tools.js
   var ACCEPT = '.pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif';   // the library's own list
   var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
@@ -1110,11 +1112,133 @@
     });
   }
 
+  /* ── A picture wider or taller than Mathis can look at (the owner,
+   * 2026-12-22: a dropped or picked picture over 8,000 px a side made the
+   * question fail) ──
+   * The model refuses a picture past IMAGE_MAX_SIDE pixels a side, and with
+   * it the whole question. A picture dropped or picked goes up as it is (it
+   * may be filed onto an order later), so its size is read here from its
+   * header bytes, never by drawing it (a phone may refuse to decode one that
+   * big), and such a picture goes as its read text, or "file only" in the
+   * console, or not at all on the panel, with a line saying why. The server
+   * reads the size from the stored bytes on every question as well
+   * (api/lib/mathis-tools.js loadAttachments), so a page opened before this
+   * never sends one either. */
+  // Width and height from a picture's header bytes (a Uint8Array), or null.
+  // The same rules as api/lib/picture-size.js; scripts/test-picture-size.js
+  // holds the two to the same answers.
+  function pictureSize(b) {
+    try {
+      if (!b || typeof b !== 'object' || typeof b.length !== 'number' || b.length < 10) return null;
+      var n = b.length;
+      var be16 = function (i) { return b[i] * 256 + b[i + 1]; };
+      var be32 = function (i) { return b[i] * 16777216 + b[i + 1] * 65536 + b[i + 2] * 256 + b[i + 3]; };
+      var le16 = function (i) { return b[i] + b[i + 1] * 256; };
+      var le24 = function (i) { return b[i] + b[i + 1] * 256 + b[i + 2] * 65536; };
+      var le32 = function (i) { return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216; };
+      var at = function (i, s) { for (var k = 0; k < s.length; k++) if (b[i + k] !== s.charCodeAt(k)) return false; return true; };
+      var w = 0, h = 0, i, m, len;
+      if (b[0] === 0x89 && at(1, 'PNG\r\n\u001a\n')) {
+        // Its first chunk a whole IHDR, its CRC right: noise after 'IHDR' is no size.
+        if (n < 33 || be32(8) !== 13 || !at(12, 'IHDR')) return null;
+        w = be32(16); h = be32(20);
+        if (w < 1 || w > 0x7fffffff || h < 1 || h > 0x7fffffff || pngCrc(b, 12, 29) !== be32(29)) return null;
+        return { type: 'image/png', width: w, height: h };
+      }
+      if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+        // Segment by segment to the first frame header, each skipped by its
+        // length (an EXIF thumbnail inside APP1 among them).
+        i = 2;
+        while (i < n) {
+          if (b[i] !== 0xff) { i++; continue; }
+          if (i + 1 >= n) return null;
+          m = b[i + 1];
+          if (m === 0xff) { i++; continue; }
+          if (m === 0x00 || m === 0x01 || (m >= 0xd0 && m <= 0xd8)) { i += 2; continue; }
+          if (m === 0xd9 || m === 0xda) return null;
+          if (i + 3 >= n) return null;
+          len = be16(i + 2);
+          if (len < 2 || i + 2 + len > n) return null;
+          if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+            h = be16(i + 5); w = be16(i + 7);
+            if (b[i + 4] < 2 || b[i + 4] > 16 || b[i + 9] < 1 || b[i + 9] > 4 || len !== 8 + 3 * b[i + 9] || h < 1 || w < 1) return null;
+            return { type: 'image/jpeg', width: w, height: h };
+          }
+          i += 2 + len;
+        }
+        return null;
+      }
+      if (at(0, 'GIF87a') || at(0, 'GIF89a')) {
+        w = le16(6); h = le16(8);
+        return w > 0 && h > 0 ? { type: 'image/gif', width: w, height: h } : null;
+      }
+      if (at(0, 'RIFF') && at(8, 'WEBP')) {
+        if (n < 30) return null;
+        if (at(12, 'VP8 ')) {
+          if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+          w = le16(26) & 0x3fff; h = le16(28) & 0x3fff;
+        } else if (at(12, 'VP8L')) {
+          if (b[20] !== 0x2f) return null;
+          len = le32(21);
+          w = (len & 0x3fff) + 1; h = ((len >>> 14) & 0x3fff) + 1;
+        } else if (at(12, 'VP8X')) {
+          w = le24(24) + 1; h = le24(27) + 1;
+        } else return null;
+        return w > 0 && h > 0 ? { type: 'image/webp', width: w, height: h } : null;
+      }
+      return null;
+    } catch (e) { return null; }
+  }
+  // PNG's CRC-32 of b[from..to), bit by bit (a chunk header is 17 bytes).
+  function pngCrc(b, from, to) {
+    var c = 0xffffffff;
+    for (var i = from; i < to; i++) {
+      c ^= b[i];
+      for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  /* The sizes read from pictures uploaded from this page, by library id. */
+  var pictureSides = {};
+  /* A picture's size, read from its bytes before it is uploaded; null for
+   * anything else, one too big to go as itself anyway, or one that cannot
+   * be read. Never rejects. */
+  function measurePicture(file) {
+    var size = Number(file && file.size);
+    var pic = /\.(png|jpe?g|gif|webp)$/i.test(String((file && file.name) || '')) || /^image\//i.test(String((file && file.type) || ''));
+    if (!pic || !(size > 0) || size > IMAGE_ATTACH_BYTES) return Promise.resolve(null);
+    return readAs(file.slice(0, file.size), 'readAsArrayBuffer').then(function (buf) {
+      return pictureSize(new Uint8Array(buf));
+    }).then(null, function () { return null; });
+  }
+  /* A finished picture, its original kept, that Mathis cannot look at for
+   * its size: { width, height } (null figures when the library's reader
+   * refused it for its sides, which is all a picture attached from the
+   * Library drawer says), else null. */
+  function tooBigToSee(doc) {
+    if (!doc || doc.kind !== 'image' || !doc.downloadable) return null;
+    var px = pictureSides[Number(doc.id)];
+    if (px) return px.width > IMAGE_MAX_SIDE || px.height > IMAGE_MAX_SIDE ? px : null;
+    if (doc.errorCode === 'too_big_to_read' && Number(doc.sizeBytes) <= OCR_IMAGE_BYTES) return { width: null, height: null };
+    return null;
+  }
+  function thousands(n) { return String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  /* Why: how: 'text' (it goes as its read text), 'file' (as "file only"),
+   * 'refused' (it cannot go with a question here). */
+  function tooBigLine(px, how) {
+    var head = 'This picture is ' + (px && px.width ? thousands(px.width) + ' \u00d7 ' + thousands(px.height) + ' pixels: too big' : 'too big') +
+      ' for Mathis to look at (' + MAX_SIDE_WORDS + ')';
+    if (how === 'text') return head + ', so Mathis reads the text in it instead.';
+    if (how === 'file') return head + ', and no text could be read from it. Mathis can file it onto an order or into Documents, but cannot read it.';
+    return head + ', and no text could be read from it. It is kept in your library, but it cannot go with a question. Attach a smaller copy instead.';
+  }
+
   /* What can go with a question: a document with text, or a picture small
-   * enough to go as itself. The server checks again, as the asking login. */
+   * enough to go as itself (in bytes and in pixels). The server checks
+   * again, as the asking login. */
   function readable(doc) {
     return Boolean(doc) && (doc.status === 'ready' ||
-      (doc.kind === 'image' && doc.downloadable && Number(doc.sizeBytes) <= IMAGE_ATTACH_BYTES));
+      (doc.kind === 'image' && doc.downloadable && Number(doc.sizeBytes) <= IMAGE_ATTACH_BYTES && !tooBigToSee(doc)));
   }
   /* In the console (m13) also a "file only" chip: any other finished file
    * whose original is kept (a scan with no text, a picture too big to send).
@@ -1273,7 +1397,27 @@
       : Promise.resolve(null);
     return fitting.then(function (fit) {
       var sent = (fit && fit.file) || file;
-      return libUpload(sent, { visibility: 'private' }, function (t) { setUp(whileUp(t), false); }).then(function (doc) {
+      // Its size in pixels, read from its bytes as they go (after any fitting).
+      var px = null;
+      return measurePicture(sent).then(function (m) {
+        px = m;
+        return libUpload(sent, { visibility: 'private' }, function (t) { setUp(whileUp(t), false); });
+      }).then(function (doc) {
+        if (px && doc && Number(doc.id) > 0) pictureSides[Number(doc.id)] = px;
+        var big = tooBigToSee(doc);
+        if (attachable(doc) && big) {
+          // A picture too big to look at: as its read text, or (in the
+          // console) as "file only", and the line says why. Not a refusal.
+          var why = tooBigLine(big, readable(doc) ? 'text' : 'file');
+          setUp(why, false);
+          if (addAttachment(doc, fit && fit.smaller)) {
+            keepLocal(doc, sent);
+            var mine = readable(doc) ? 0 : Number(doc.id);
+            if (mine) attachState.lineParts = [{ text: why, id: mine }];
+            return { err: '', note: why, id: mine };
+          }
+          return { err: attachState.lineErr ? attachState.line : '' };
+        }
         if (attachable(doc)) {
           // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
           setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
@@ -1285,7 +1429,7 @@
           }
           return { err: attachState.lineErr ? attachState.line : '' };
         }
-        var kept = String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+        var kept = big ? tooBigLine(big, 'refused') : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' It is kept in your library, but it cannot go with a question.';
         setUp(kept, true);
         return { err: kept };

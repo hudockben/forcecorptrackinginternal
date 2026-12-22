@@ -406,15 +406,16 @@ async function testJobSaves() {
     after = await stored(key);
     assert(`${d}: ${sales}, a copy without the card: 200, every card value as stored`, r.statusCode === 200 && CARD_KEYS.every(k => J(after[k]) === J(CARD[k])), show(r));
 
-    // A partial update of one: refused, nothing stored. The pin: taken (control).
+    // A partial update of one, the Home pin among them: refused, nothing
+    // stored. A key outside the card, its status: taken (control).
     const before = J(await stored(key));
-    for (const fields of [{ pm: 'Someone Else' }, { assigned_employees: [] }, { notes: 'x' }]) {
+    for (const fields of [{ pm: 'Someone Else' }, { assigned_employees: [] }, { notes: 'x' }, { pinned: true }]) {
       r = await call(H.data, 'PATCH', { key }, { fields }, U[sales]);
       assert(`${d}: ${sales} merges ${Object.keys(fields)[0]}: 403, nothing stored`, r.statusCode === 403
         && (r.body && r.body.error) === "Your level in this division cannot change a job's card." && J(await stored(key)) === before, show(r));
     }
-    r = await call(H.data, 'PATCH', { key }, { fields: { pinned: true } }, U[sales]);
-    assert(`${d}: ${sales} merges the pin: 200 (control)`, r.statusCode === 200 && (await stored(key)).pinned === true, show(r));
+    r = await call(H.data, 'PATCH', { key }, { fields: { status: 'Complete' } }, U[sales]);
+    assert(`${d}: ${sales} merges the status: 200 (control)`, r.statusCode === 200 && (await stored(key)).status === 'Complete', show(r));
 
     // Level 2 still changes the card (control).
     await put(key, JOB(id));

@@ -156,6 +156,16 @@
  *     Procurement: the tab holds each supplier by its name alone; build 2,
  *     level 2, Manage Lists: every rate box drawn empty.
  *
+ * Checked (build 8 as it was before the sales level stopped being sent a
+ * construction schedule's PM, its bid lines' change orders and the job's
+ * pin, and level 1 and 2 the CRM's pick lists):
+ *   - sales: the schedule it holds and draws names no PM, and its save keeps
+ *     the stored one; the job it holds carries one net change order a line
+ *     (its Schedule tab shows "CO +200") and no pin, and its save keeps
+ *     every change order and the pin as stored;
+ *   - level 1: the tab holds none of the CRM's pick list values, and writes
+ *     nothing to the lists.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -186,7 +196,13 @@ function firstWith(text) {
   try { return git('log', '--format=%H', '-S' + text, '--', 'tracker.html').trim().split('\n').filter(Boolean).pop() || ''; }
   catch { return ''; }
 }
-const BUILDS = { 2: commitOf('bbf3c6c'), 3: firstWith("const FCT_PAGE_REV = '3';") };
+// Build 8 as it was before the sales level stopped being sent a schedule's
+// PM, its bid lines' change orders and the job's pin (owner's call of
+// 2026-12-22): the parent of the commit that brought the page's "Not shown
+// at your level" in, or this checkout's own commit where that is not
+// committed yet (the pages before it).
+const BEFORE_SALES_FIELDS = (() => { const c = firstWith('_CS_PM_HIDDEN_TEXT'); return c ? commitOf(c + '^') : commitOf('HEAD'); })();
+const BUILDS = { 2: commitOf('bbf3c6c'), 3: firstWith("const FCT_PAGE_REV = '3';"), 8: BEFORE_SALES_FIELDS };
 for (const [n, sha] of Object.entries(BUILDS)) {
   if (!sha) {
     console.log(`SKIP: the build ${n} pages are not in this clone's history (git fetch --deepen=300, then run again)`);
@@ -1361,6 +1377,69 @@ const type = async (page, id, field, value) => {
       JSON.stringify(lists.suppliers));
     assert('Ann\'s rate as stored (40)', (lists.employees || []).find(e => e.name === 'Ann').non_prevailing_rate === 40, JSON.stringify(lists.employees));
     assert('no "kept" shown, no page error', !/kept/i.test(await saveError(tab.page)) && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    // A tab of build 8 left open since before the sales level stopped being
+    // sent a construction schedule's PM, each bid line's change orders and
+    // the job's pin, and level 1 and 2 the CRM's pick lists (owner's call of
+    // 2026-12-22): the server is all that hides them from it, and keeps them
+    // when it saves.
+    console.log(`\n[build 8 before the change (${BUILDS[8].slice(0, 7)}), sales: a job's construction schedule and its change orders]`);
+    await seed();
+    const COS8 = [{ id: 'co1', date: '2026-10-01', qty_delta: '300', note: 'Extra field' }, { id: 'co2', date: '2026-10-15', qty_delta: '-100', note: 'Less stone' }];
+    await putKey('fct_project_' + JOB, { id: JOB, 'project-name': 'Hauling Job', status: 'In Progress', 'contract-amount': '50000', pm: 'Pat Example', pinned: true,
+      bidItems: [{ id: 'b1', cost_code: 'Haul', sub_code: 'Stone', unit: 'TN', quantity: '100', unit_cost: '5', change_orders: COS8 },
+                 { id: 'b2', cost_code: 'General', sub_code: 'Travel', unit: 'HR', quantity: '10', unit_cost: '45', change_orders: [] }] });
+    const CS8 = 'fct_conschedule_' + JOB;
+    await putKey(CS8, { header: { heading: 'Hauling Client', projectTitle: 'Hauling Job', pm: 'Pat Example', company: CO, date: '12/1/26', notes: 'Gate on Elm' },
+      rows: [{ id: 'r1', kind: 'task', code: 'MB', description: 'Mobilize', start: '2027-03-01', end: '2027-03-03' },
+             { id: 'r2', kind: 'task', code: 'GR', description: 'Grade', start: '2027-03-04', end: '2027-03-09' }], projectId: JOB });
+    tab = await openTab(8, 'sales');
+    await tab.page.evaluate(() => { const el = document.getElementById('schedules-item-construction') || document.querySelector('.tab-btn[data-tab="construction"]'); if (el) el.click(); });
+    await tab.page.evaluate(job => _csLoadJob(job), JOB);
+    await until(() => tab.page.evaluate(() => typeof _csData !== 'undefined' && !!_csData && Array.isArray(_csData.rows)));
+    await quiet(tab.log);
+    const held8 = await tab.page.evaluate(job => {
+      const panel = document.getElementById('tab-construction');
+      const p = projectsList.find(x => x.id === job);
+      return { cs: JSON.stringify(_csData), text: panel ? panel.innerText : '', cos: p && p.bidItems[0].change_orders, pinned: p ? ('pinned' in p) : null,
+        detail: p ? renderScheduleProjectDetail(p).replace(/<[^>]+>/g, ' ') : '' };
+    }, JOB);
+    assert('* build 8, sales: the schedule it holds and draws names no PM', !held8.cs.includes('Pat Example') && !held8.text.includes('Pat Example'),
+      (held8.cs.match(/"header":\{[^}]*\}/) || [''])[0]);
+    assert('* build 8, sales: the job it holds carries one net change order for the line (+200), no date or note of one, and no pin',
+      C(held8.cos) === C([{ id: 'net', qty_delta: 200, net: true }]) && held8.pinned === false, JSON.stringify(held8.cos));
+    assert('build 8, sales: its Schedule tab shows the line\'s change orders as their net (CO +200)', /CO \+200/.test(held8.detail),
+      (held8.detail.match(/.{0,60}CO .{0,40}/) || [''])[0]);
+    let before8 = tab.log.length;
+    await tab.page.evaluate(() => { _csHeaderEdit('notes', 'Gate on Oak'); _csSaveNow(); });
+    await sleep(400);
+    await quiet(tab.log);
+    const cs8Saves = tab.log.slice(before8).filter(e => e.m === 'PUT' && e.key === CS8);
+    const cs8 = await getKey(CS8);
+    assert('build 8, sales: its schedule save taken (200), the PM as stored, its change taken, no mark stored', cs8Saves.length >= 1
+      && cs8Saves.every(e => e.status === 200) && cs8.header.pm === 'Pat Example' && cs8.header.notes === 'Gate on Oak' && !('pmHidden' in cs8),
+      JSON.stringify({ cs8Saves, header: cs8 && cs8.header }));
+    before8 = tab.log.length;
+    await tab.page.evaluate(job => updateProjectField(job, 'end-date', '2027-07-01'), JOB);
+    await sleep(900);
+    await quiet(tab.log);
+    const job8Saves = tab.log.slice(before8).filter(e => e.m === 'PUT' && e.key === 'fct_project_' + JOB);
+    const job8 = await getKey('fct_project_' + JOB);
+    assert('build 8, sales: its job save taken (200), every change order and the pin as stored, its date taken', job8Saves.length === 1 && job8Saves[0].status === 200
+      && C(job8.bidItems[0].change_orders) === C(COS8) && job8.pinned === true && job8['end-date'] === '2027-07-01', JSON.stringify({ job8Saves, bid: job8 && job8.bidItems[0], pinned: job8 && job8.pinned }));
+    assert('build 8, sales: no page error', tab.errors.length === 0, tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log(`\n[build 8 before the change, level 1: the lists, the CRM's pick lists stored and filled]`);
+    await seed(CRM_LISTS(LISTS(), ['Referral', 'Website']));
+    tab = await openTab(8, 'l1', 'info');
+    const lists8 = await tab.page.evaluate(() => JSON.stringify(lists));
+    assert('* build 8, level 1: the tab holds none of the CRM\'s pick list values', !/Referral|Website/.test(lists8), lists8.slice(0, 400));
+    const listWrites = tab.log.filter(e => e.m !== 'GET' && e.key === 'fct_lists');
+    assert('build 8, level 1: it writes nothing to the lists (they are marked filled), no page error', listWrites.length === 0 && tab.errors.length === 0,
+      JSON.stringify(listWrites) + ' ' + tab.errors.join(' | '));
+    assert('build 8, level 1: the CRM\'s pick lists as stored', C((await getKey('fct_lists')).crm_sources) === C(['Referral', 'Website']));
     await tab.ctx.close();
   } catch (err) {
     failed++;

@@ -36,7 +36,9 @@
  *   - a small screenshot goes exactly as pasted, byte for byte, as a PNG,
  *     with no tag and no line;
  *   - a tall capture (2000 x 12000) is made no taller than 8,000 px, both
- *     one past the byte limit and one under it;
+ *     one past the byte limit and one under it (1200 x 9000), and the line
+ *     says only that it was made smaller (its size is read after that, so
+ *     never that it is too big to look at);
  *   - a transparent PNG gets a white background, not black;
  *   - a JPEG turned by its EXIF is stored the right way up;
  *   - a moving GIF keeps its first frame, and the line says so; a still one
@@ -711,6 +713,10 @@ async function sectionPanel() {
   const l2 = await look(page, st2);
   ok('  one under the byte limit but 9,000 px tall: made to fit too (the model takes no side past 8,000)', tl2.size <= LIMIT && st2
     && st2.size <= LIMIT && l2 && l2.h <= SIDE && l2.h >= SIDE - 2 && st2.doc.content_type === 'image/jpeg', [tl2, l2]);
+  // Its size in pixels is read from what is uploaded, after it is made
+  // smaller (mathis.js measurePicture(sent)): never "too big to look at".
+  ok('  said as any screenshot made smaller is: the chip "made smaller", and that line alone', pt2.chips.length === 1
+    && pt2.chips[0].tags.join() === 'made smaller' && pt2.line && !pt2.line.err && pt2.line.text === SMALLER, [pt2.chips, pt2.line]);
   await clearChips(page);
 
   // A transparent picture: on white, never black.

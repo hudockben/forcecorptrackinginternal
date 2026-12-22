@@ -90,14 +90,16 @@ async function behavioural() {
   store['ACME:fct_kiewit_project_K1'] = { id: 'K1', bidItems: [bid('Structures', 'Precast')] };
   store['ACME:fct_project_EMPTY']     = { id: 'EMPTY', bidItems: [] };
 
-  const call = (division, jobId) => new Promise(resolve => {
-    const req = { method: 'GET', query: { division, jobId }, headers: {} };
+  const callQ = query => new Promise(resolve => {
+    const req = { method: 'GET', query, headers: {} };
+    const headers = {};
     const res = {
-      setHeader() {}, status(c) { this._c = c; return this; },
-      json(o) { resolve({ code: this._c || 200, body: o }); }, end() { resolve({ code: this._c }); },
+      setHeader(k, v) { headers[String(k).toLowerCase()] = v; }, status(c) { this._c = c; return this; },
+      json(o) { resolve({ code: this._c || 200, body: o, headers }); }, end() { resolve({ code: this._c, headers }); },
     };
     handler(req, res);
   });
+  const call = (division, jobId) => callQ({ division, jobId });
 
   console.log('\n[every division resolves its own jobs]');
   const t = await call('turf', 'T1');
@@ -123,6 +125,19 @@ async function behavioural() {
     missing.code === 200 && missing.body.cost_codes.length === 0, JSON.stringify(missing));
   const empty = await call('turf', 'EMPTY');
   assert('a job with no bid items is an empty list', empty.body.cost_codes.length === 0);
+  console.log('\n[the job\'s assigned machines, asked for with machines=1]');
+  store['ACME:fct_project_T1'].assigned_equipment = ['Truck 7', '', null, 'Loader 2'];
+  const m = await callQ({ division: 'turf', jobId: 'T1', machines: '1' });
+  assert('machines=1 sends the job\'s assigned machines (text only, as stored) beside its codes',
+    m.code === 200 && JSON.stringify(m.body.assigned_equipment) === JSON.stringify(['Truck 7', 'Loader 2'])
+      && Array.isArray(m.body.cost_codes) && m.body.cost_codes.length === 2, JSON.stringify(m));
+  assert('and is not kept by the browser', /no-store/.test(String(m.headers['cache-control'] || '')), JSON.stringify(m.headers));
+  const noM = await callQ({ division: 'turf', jobId: 'T1' });
+  assert('without machines=1 the answer is the cost codes alone, as before',
+    JSON.stringify(Object.keys(noM.body)) === JSON.stringify(['cost_codes']), JSON.stringify(noM.body));
+  const noRec = await callQ({ division: 'turf', jobId: 'NOPE', machines: '1' });
+  assert('a job with no record has no machines', JSON.stringify(noRec.body.assigned_equipment) === '[]', JSON.stringify(noRec.body));
+
   const bad = await call('quarry', 'X');
   assert('an unsupported division is still rejected', bad.code === 400);
   const noJob = await call('turf', '');

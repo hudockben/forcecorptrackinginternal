@@ -52,7 +52,7 @@
 const crypto = require('crypto');
 const JV = require('./job-version');
 const { isVersion, readVersioned, weigh, REFUSED } = JV;
-const { hasDivisionAccess, levelFor, mayPriceBid, divisionForKey } = require('./auth');
+const { hasDivisionAccess, levelFor, mayPriceBid, divisionForKey, crmReaderIn } = require('./auth');
 const { supplierName, supplierKey, LIST_REFUSALS } = require('./lists-keep');
 const { redactLists, noStore } = require('./money-redact');
 const { refuseWipe } = require('./wipe-guard');
@@ -287,7 +287,13 @@ const LIST_LEVELS = Object.freeze([
   { name: 'suppliers', when: (i, list) => i.group === 'lists' && list === 'suppliers',
     allow: () => L3, words: 'The suppliers are changed by level 3 and admin only, so this was not saved.' },
   // The CRM's pick lists filled the first time a Turf page opens the CRM
-  // (tracker.html _crmSeedLists): any Turf login.
+  // (tracker.html _crmSeedLists): any Turf login may send it. Level 1 and 2
+  // are not sent the lists (api/data/[key].js listsForCaller), and a page of
+  // theirs from before 4f2e05f3 still sends it as it loads where the mark is
+  // not set yet: answered ok and doing nothing (applyOps, ctx.crmReader), so
+  // such a page shows no "not saved" and changes nothing it cannot read. The
+  // CRM's own logins (sales, level 3, admin) fill only a list that is
+  // missing or empty, and set the mark.
   { name: 'CRM seed', when: (i, list, op) => i.group === 'lists' && op.op === 'seed',
     allow: () => ANY, words: 'The CRM\'s lists are filled for Turf logins only.' },
   { name: 'CRM pick lists', when: (i, list) => i.group === 'lists' && has(CRM_LISTS, list),
@@ -549,6 +555,9 @@ const fieldValue = (shape, k, v) => {
  *                   of the entries the operations name
  *   ctx.atomic      a followed tombstone answers Conflict
  *   ctx.now         the time a log is trimmed by (CRM_LOG_KEEP; default now)
+ *   ctx.crmReader   false: the caller is not sent the CRM's pick lists
+ *                   (auth.js crmReaderIn), and its seed is answered ok and
+ *                   does nothing (below)
  * Returns { value, changed, results, tombs, lifts, counts, problem? }:
  *   results  one per operation: { status, list, key, nth?, entry?, followed?,
  *            count?, duplicates?, detail?, rename? }. `key` (and `nth`) say
@@ -572,8 +581,10 @@ function applyOps(stored, ops, ctx) {
     if (!ok) return { problem: 'shape' };
   }
   const listNames = new Set();
+  // A seed from a caller who is not sent the CRM's pick lists touches none.
+  const seedsNothing = ctx.crmReader === false;
   for (const op of ops) {
-    if (op.op === 'seed') Object.keys(CRM_LISTS).forEach(l => listNames.add(l));
+    if (op.op === 'seed') { if (!seedsNothing) Object.keys(CRM_LISTS).forEach(l => listNames.add(l)); }
     else listNames.add(op.list);
   }
   if (isRecord) {
@@ -666,6 +677,17 @@ function applyOps(stored, ops, ctx) {
   }
 
   for (const op of ops) {
+    if (op.op === 'seed' && seedsNothing) {
+      // From a caller who is not sent the CRM's pick lists (level 1 and 2: a
+      // page of theirs from before 4f2e05f3 fills them as it loads): answered
+      // ok, and nothing filled, no list made, no mark set. It cannot read what
+      // it would fill, so it fills nothing: the first page of a login that
+      // has the CRM (sales, level 3, admin) fills them with the CRM's own
+      // starting values, as before. Answered ok, so the old page shows no
+      // "not saved".
+      results.push({ status: 'ok', list: '', key: CRM_SEEDED_MARK });
+      continue;
+    }
     if (op.op === 'seed') {
       // Turf's CRM pick lists, as the page's _crmSeedLists fills them: once
       // (the marker), each named list that is missing or empty from the
@@ -1696,7 +1718,7 @@ async function runOps(sql, req, res, payload, key, scopedKey, { rid, ops, atomic
     }
 
     const tombstones = new Map((Array.isArray(cur.tombs) ? cur.tombs : []).map(t => [tombKey(t.scope, t.record_id), t]));
-    const applied = applyOps(exists ? cur.value : null, ops, { key, below3, tombstones, atomic });
+    const applied = applyOps(exists ? cur.value : null, ops, { key, below3, tombstones, atomic, crmReader: crmReaderIn(payload, division) });
     // A stored value of another shape is never read as empty: a fresh list
     // written over it would take whatever it holds.
     if (applied.problem) return res.status(409).json(REFUSED);

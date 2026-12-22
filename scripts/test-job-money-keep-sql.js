@@ -954,9 +954,12 @@ async function testMathis() {
     JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
   // Manage Lists' entries and the supplier list (G6: list.entry.*, supplier.*)
-  // are the division's lists key, never a job's (checked below).
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier)\./;
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists or supplier list one',
+  // are the division's lists key, never a job's (checked below); the CRM's
+  // records (PR 5 G7: crm.*) its own keys, and its pick lists Turf's lists key;
+  // construction templates and Scale of Economy entries (PR 5 G8: cs.*, soe.*)
+  // the division's templates or scale key.
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs|soe)\./;
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template or Scale of Economy one',
     kinds.length > 0 && kinds.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day'),
     JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
   const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
@@ -972,15 +975,38 @@ async function testMathis() {
   // (DIVISION_LISTS_KEY), every key they send taken from it.
   const listsSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/lists.js'), 'utf8'));
   const { DIVISION_LISTS_KEY } = require(path.join(ROOT, 'api/lib/division-lists.js'));
-  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows) and a division\'s lists alone, never a job\'s key',
-    dataUses.length === 3
+  // G7's CRM kinds POST one record's change to a CRM key (crm.js KEYS), a
+  // Turf opportunity's move to the Status Changes log, and a pick list's value
+  // to Turf's lists key: every key they send taken from those.
+  const crmSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js'), 'utf8'));
+  const CRM_KEYS = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js')).KEYS;
+  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows), a division\'s lists and the CRM\'s keys alone, never a job\'s key',
+    dataUses.filter(u => !/^api\/lib\/mathis-actions\/kinds\/templates\.js: /.test(u)).length === 5
       && dataUses.some(u => /^api\/lib\/mathis-actions\/invoke\.js: 'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/.test(u))
       && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/scheduler\.js: .*handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/.test(u))
       && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/lists\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
       && /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(schedSrc)
       && /\nconst keyOf = d => DIVISION_LISTS_KEY\[d\];\n/.test(listsSrc) && (listsSrc.match(/\bkey = [^;]+;/g) || []).every(x => x === 'key = keyOf(d);')
-      && Object.values(DIVISION_LISTS_KEY).every(k => /^fct_([a-z]+_)?lists$/.test(k)),
+      && Object.values(DIVISION_LISTS_KEY).every(k => /^fct_([a-z]+_)?lists$/.test(k))
+      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/crm\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
+      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/crm\.js: .*handler: 'data\/\[key\]', method: 'POST', query: \{ key: STATUS_LOG_KEY \}/.test(u))
+      && /\nconst STATUS_LOG_KEY = 'fct_crm_status_log';\n/.test(crmSrc) && /\nconst LISTS_KEY = 'fct_lists';\n/.test(crmSrc)
+      && (crmSrc.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(LISTS_KEY,')
+      && (crmSrc.match(/\bkey = [^;]+;/g) || []).every(x => ['key = KEYS[d][type];', 'key = (KEYS[d] || {})[type];', 'key = KEYS[g.division][g.type];'].includes(x))
+      && Object.values(CRM_KEYS).flatMap(o => Object.values(o)).every(k => /^fct_(paving_)?crm_(people|companies|opportunities|fields)$/.test(k)),
     dataUses.join(' | '));
+  // G8's template and Scale of Economy kinds POST one entry's change to the
+  // division's templates or scale key, every key they send taken from those.
+  const TPL_FILE = path.join(ROOT, 'api/lib/mathis-actions/kinds/templates.js');
+  const tplSrc = fs.existsSync(TPL_FILE) ? strip(fs.readFileSync(TPL_FILE, 'utf8')) : '';
+  const T8 = tplSrc ? require(TPL_FILE) : null;
+  const tplUses = dataUses.filter(u => /^api\/lib\/mathis-actions\/kinds\/templates\.js: /.test(u));
+  assert('…and for a division\'s construction templates or Scale of Economy entries, by those keys alone (G8)',
+    Boolean(T8) && tplUses.length === 1 && /^api\/lib\/mathis-actions\/kinds\/templates\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(tplUses[0])
+      && (tplSrc.match(/\bkey = [^;`]+;/g) || []).every(x => x === 'key = tplKeyOf(d);' || x === 'key = scaleKeyOf(d);')
+      && T8.TPL_DIVS.every(d => /^fct_([a-z]+_)?conschedule_templates$/.test(T8.tplKeyOf(d)))
+      && T8.SCALE_DIVS.every(d => /^fct_([a-z]+_)?scale_manual$/.test(T8.scaleKeyOf(d))),
+    tplUses.join(' | '));
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',

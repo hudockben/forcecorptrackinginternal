@@ -368,7 +368,12 @@ const G6_KINDS = ['vacation.copy-year.undo'];
 // PR 5 G6: Manage Lists' pick lists and the supplier list (kinds/lists.js).
 const PR5_G6_KINDS = ['list.entry.add', 'list.entry.edit', 'list.entry.delete', 'list.entry.restore',
   'supplier.add', 'supplier.edit', 'supplier.delete', 'supplier.restore', 'supplier.rename'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS, PR5_G6_KINDS);
+// PR 5 G8: the Construction Schedule's templates and the Scale of Economy's entries (kinds/templates.js).
+const PR5_G8_KINDS = ['cs.template.add', 'cs.template.delete', 'cs.template.restore', 'soe.manual.delete', 'soe.manual.restore'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS, PR5_G6_KINDS, PR5_G8_KINDS);
+// PR 5 G7: the CRM (kinds/crm.js).
+ROW_ALL.push(...['person', 'company', 'opportunity', 'field'].flatMap(t => ['add', 'edit', 'delete', 'restore'].map(v => `crm.${t}.${v}`)),
+  'crm.list.add', 'crm.list.delete', 'crm.list.restore');
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -387,7 +392,10 @@ for (const k of ROW_ALL) {
   ok(`${k}: preflight, run, landed, touched, undoCheck and buildUndo`, ['preflight', 'run', 'landed', 'touched', 'undoCheck', 'buildUndo', 'noUndoAtLevel']
     .every(f => typeof K[f] === 'function'));
   ok(`${k}: the registry knows its verb and danger`, registry.VERB[k] === K.verb && registry.DANGER.has(k) === K.danger, [registry.VERB[k], registry.DANGER.has(k)]);
-  ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
+  // The CRM's cards (PR 5 G7) are sales's own records: sales sees them as level 3 does (D4).
+  if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
+    && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
+  else ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
     && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
 }
 for (const t of registry.ROW_TOOLS) {
@@ -715,7 +723,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1625,7 +1633,8 @@ ok('a family not typed offers none of its tools', !ofG4({ timesheet: 'admin', pa
 section('The model\'s CHANGES paragraph names every row family with a tool (F3)');
 {
   const src = require('fs').readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8');
-  const para = (/\nCHANGES\n([^\n]+)/.exec(src) || [])[1] || '';
+  // The paragraph and the lines under it (PR 5 G7's CRM is told in its own line).
+  const para = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(src) || [])[1] || '';
   // Each family as the paragraph names it.
   const NAMED = {
     procurement: /a row of a job's Procurement sheet/, 'po-from-procurement': /raise one purchase order for some of its rows/,
@@ -1637,6 +1646,9 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     driver: /a driver's haul report/, 'quarry-sales': /your own sale drafts/,
     'pick-list': /a division's Manage Lists \(add, change or delete an employee, machine, cost code, field type, job class or infill type/,
     supplier: /a division's supplier list \(add, change, rename, merge or delete a supplier\)/,
+    crm: /The CRM: a contact, a company or school, an opportunity, or a field on the Fields list is a record/,
+    'schedule-template': /a division's construction schedule templates \(save a job's saved Construction Schedule as a new template, or delete one\)/,
+    scale: /a division's Scale of Economy entries \(delete one\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
@@ -2058,6 +2070,8 @@ try { KM = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/multi.js')); } 
 const mProblem = (...a) => (typeof rowKinds.multiProblem === 'function' ? rowKinds.multiProblem(...a) : 'multiProblem is missing');
 const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fueladmin.balance', 'safety.document.exclude-rate',
   'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours', 'list.entry.edit'];
+// PR 5 G7: a CRM record's change, of each type.
+MULTI_KINDS.push('crm.person.edit', 'crm.company.edit', 'crm.opportunity.edit', 'crm.field.edit');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

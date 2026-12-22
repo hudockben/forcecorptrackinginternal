@@ -1143,8 +1143,10 @@ async function testSales() {
       'contract-amount': '', 'contract-value': '0', retention: '', invoices: [], invoiced: '0', 'contract-cos': [], 'contract-years': null, pinned: true,
     }), Object.assign(on(v1), { costFree: true }), V1);
     after = await blob(job.key);
-    assert(`${d} sales: them blank or 0 on its version: 200, each as stored, its pin taken`,
-      r.statusCode === 200 && r.body.version === await dbVersion(job.key) && hiddenAsStored(after, stored0) && after.pinned === true
+    // The job's Home pin is the card's, not the sales level's (the owner's
+    // call of 2026-12-22): kept as stored too.
+    assert(`${d} sales: them blank or 0 on its version: 200, each as stored, its pin kept as stored`,
+      r.statusCode === 200 && r.body.version === await dbVersion(job.key) && hiddenAsStored(after, stored0) && JSON.stringify(after.pinned) === JSON.stringify(stored0.pinned)
       && !contractIn(r.body).length, `${show(r)} ${JSON.stringify(after)}`);
 
     // On an old version: Conflict, with no record and none of its money; nothing written.
@@ -1217,8 +1219,11 @@ async function testSales() {
     r = await patch(sales, job.key, { invoices: [] }, on('2026-12-19T17:04:44.113Z'), V1);
     assert(`${d} sales: the same with a base that is no version: 400 (the base's form is read first)`, r.statusCode === 400, show(r));
     r = await patch(sales, job.key, { pinned: true }, on(v1), V1);
-    assert(`${d} sales: its pin on the current version: 200 and its version (not vacuous)`,
-      r.statusCode === 200 && r.body.version === await dbVersion(job.key) && (await blob(job.key)).pinned === true, show(r));
+    assert(`${d} sales: its pin on the current version: 403 (the job's card), nothing stored`,
+      r.statusCode === 403 && (await raw(job.key)) === before0 && (await dbVersion(job.key)) === v1, show(r));
+    r = await patch(sales, job.key, { status: 'On Hold' }, on(await dbVersion(job.key)), V1);
+    assert(`${d} sales: its status on the current version: 200 and its version (not vacuous)`,
+      r.statusCode === 200 && r.body.version === await dbVersion(job.key) && (await blob(job.key)).status === 'On Hold', show(r));
 
     // A job with no record, saved on a version by the sales level, or from a
     // copy read by it: refused as without a version, never made.
@@ -1619,8 +1624,11 @@ async function testBuildGate() {
       && (await blob(job.key)).notes === 'build 5 patch ' + who, `${show(jp)} | ${show(pp)}`);
     assert(`build 5, ${who}: the bid line ${mayLine ? 'lands' : 'is 403, as level 1 edits no line (guard)'}`,
       mayLine ? lp.statusCode === 200 && (await lineOf(job.key, 'a')).quantity === 50 : lp.statusCode === 403, show(lp));
-    assert(`build 5, ${who}: the schedule save lands, no cookie`, sp.statusCode === 200 && !cookieOf(sp)
-      && (await blob(cs)).rows[0].description === 'build 5 ' + who, `${show(sp)} ${cookieOf(sp)}`);
+    // Level 1 edits no schedule (no Construction tab on any page): 403.
+    const maySched = who !== 'level 1';
+    assert(`build 5, ${who}: the schedule save ${maySched ? 'lands' : 'is 403, as level 1 edits no schedule (guard)'}, no cookie`,
+      (maySched ? sp.statusCode === 200 && (await blob(cs)).rows[0].description === 'build 5 ' + who : sp.statusCode === 403)
+      && !cookieOf(sp), `${show(sp)} ${cookieOf(sp)}`);
     assert(`build 5, ${who}: the bonus settings ${mayFin ? 'land' : '403, as always'}`, mayFin ? fp.statusCode === 200 : fp.statusCode === 403, show(fp));
     if (lp.statusCode === 200) await q(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,quantity}', '10') WHERE key = $1`, [S(job.key)]);
   }
