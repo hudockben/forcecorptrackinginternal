@@ -24271,7 +24271,7 @@ function renderAllListPanels() {
     const div = document.createElement('div');
     div.className = 'list-item';
     const jcOpts = ['', ...lists.job_classes].map(jc =>
-      `<option value="${esc(jc)}" ${jc === (emp.job_class || '') ? 'selected' : ''}>${jc || '— class —'}</option>`
+      `<option value="${esc(jc)}" ${jc === (emp.job_class || '') ? 'selected' : ''}>${jc ? esc(jc) : '— class —'}</option>`
     ).join('');
     div.innerHTML = `
       <input type="text"   value="${esc(emp.name)}"                 data-key="employees" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'employees', idx)} data-field="name"              placeholder="Name" style="flex:1 1 120px" />
@@ -26332,7 +26332,7 @@ function renderEquipTable() {
       <td class="calc">${a.dates.size}</td>
       <td class="calc">${a.lastUsed || '—'}</td>
       <td class="calc">${a.projects.size}</td>
-      <td style="padding:0.45rem 0.75rem;font-size:0.7rem;color:var(--muted);max-width:180px">${[...a.costCodes].sort().join(', ')||'—'}</td>
+      <td style="padding:0.45rem 0.75rem;font-size:0.7rem;color:var(--muted);max-width:180px">${esc([...a.costCodes].sort().join(', '))||'—'}</td>
     </tr>${detailRow}`;
   }).join('');
 
@@ -38320,7 +38320,7 @@ function _ppRender() {
   const conflictBanner = conflictDays.length
     ? `<div id="pp-conflict-banner" style="background:rgba(239,68,68,0.1);border:1px solid var(--red);border-radius:6px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:var(--red)">
         <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
-          <span>⚠️ <strong>${conflictDays.length} scheduling conflict${conflictDays.length>1?'s':''}</strong> — ${conflictDays.map(([ds,emps]) => `${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${[...emps].join(', ')}`).join(' · ')}</span>
+          <span>⚠️ <strong>${conflictDays.length} scheduling conflict${conflictDays.length>1?'s':''}</strong> — ${conflictDays.map(([ds,emps]) => `${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${esc([...emps].join(', '))}`).join(' · ')}</span>
           <button class="btn btn-ghost" style="font-size:0.7rem;padding:0.2rem 0.55rem;margin-left:auto;white-space:nowrap;color:var(--text)" onclick="_ppAIResolveConflicts()">⚡ AI Resolve</button>
         </div>
         <div id="pp-conflict-suggestions" style="display:none;margin-top:0.55rem;color:var(--text)"></div>
@@ -38575,7 +38575,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
   return `
     ${conflictDays.length ? `<div style="background:rgba(239,68,68,0.1);border:1px solid var(--red);border-radius:6px;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.78rem;color:var(--red)">
       ⚠️ <strong>${conflictDays.length} conflict${conflictDays.length>1?'s':''}</strong> —
-      ${conflictDays.map(([ds,emps])=>`${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${[...emps].join(', ')}`).join(' · ')}
+      ${conflictDays.map(([ds,emps])=>`${new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})}: ${esc([...emps].join(', '))}`).join(' · ')}
     </div>` : ''}
     <div style="overflow-x:auto">
       <table style="border-collapse:collapse;width:100%">
