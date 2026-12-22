@@ -1871,7 +1871,7 @@ async function divisionLog({ sql, authz }, { division }) {
   const listed = new Set(actions.map(r => String(r.id)));
   const older = [...new Set(eventRows.map(e => String(e.action_id)).filter(id => !listed.has(id)))];
   if (older.length) {
-    const rows = await sql`SELECT id, kind, user_id, card FROM mathis_actions WHERE company_code = ${authz.companyCode} AND id::text = ANY(${older}::text[])`;
+    const rows = await sql`SELECT id, kind, user_id, division, card FROM mathis_actions WHERE company_code = ${authz.companyCode} AND id::text = ANY(${older}::text[])`;
     for (const r of rows) if (!rowKinds.readerSees(r, authz)) hidden.add(String(r.id));
   }
   const events = eventRows.filter(e => !hidden.has(String(e.action_id)));

@@ -368,7 +368,9 @@ const G6_KINDS = ['vacation.copy-year.undo'];
 // PR 5 G6: Manage Lists' pick lists and the supplier list (kinds/lists.js).
 const PR5_G6_KINDS = ['list.entry.add', 'list.entry.edit', 'list.entry.delete', 'list.entry.restore',
   'supplier.add', 'supplier.edit', 'supplier.delete', 'supplier.restore', 'supplier.rename'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS, PR5_G6_KINDS);
+// PR 5 G8: the Construction Schedule's templates and the Scale of Economy's entries (kinds/templates.js).
+const PR5_G8_KINDS = ['cs.template.add', 'cs.template.delete', 'cs.template.restore', 'soe.manual.delete', 'soe.manual.restore'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS, PR5_G6_KINDS, PR5_G8_KINDS);
 // PR 5 G7: the CRM (kinds/crm.js).
 ROW_ALL.push(...['person', 'company', 'opportunity', 'field'].flatMap(t => ['add', 'edit', 'delete', 'restore'].map(v => `crm.${t}.${v}`)),
   'crm.list.add', 'crm.list.delete', 'crm.list.restore');
@@ -721,7 +723,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1645,6 +1647,8 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     'pick-list': /a division's Manage Lists \(add, change or delete an employee, machine, cost code, field type, job class or infill type/,
     supplier: /a division's supplier list \(add, change, rename, merge or delete a supplier\)/,
     crm: /The CRM: a contact, a company or school, an opportunity, or a field on the Fields list is a record/,
+    'schedule-template': /a division's construction schedule templates \(save a job's saved Construction Schedule as a new template, or delete one\)/,
+    scale: /a division's Scale of Economy entries \(delete one\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));

@@ -16,7 +16,9 @@
  * one's own Quarry Sales drafts (quarry-sales). PR 5 G6 Manage Lists' pick
  * lists and the supplier list (lists). PR 5 G7 the CRM: a division's
  * contacts, companies and schools, opportunities and Turf's fields, and
- * Turf's CRM pick lists (crm). Each later group adds its own.
+ * Turf's CRM pick lists (crm). PR 5 G8 the Construction Schedule's templates
+ * and the Scale of Economy's entries (templates). Each later group adds its
+ * own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -58,7 +60,8 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./timesheet'), require('./payroll'),
   require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales'),
   require('./lists'),
-  require('./crm')];
+  require('./crm'),
+  require('./templates')];
 
 const KINDS = {};
 const TOOLS = [];

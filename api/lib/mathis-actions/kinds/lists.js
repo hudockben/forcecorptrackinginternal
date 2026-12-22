@@ -337,6 +337,18 @@ async function tombOf(sql, co, scope, id) {
   const rows = Array.isArray(r) ? r : (r && r.rows) || [];
   return rows[0] || null;
 }
+/**
+ * A delete's tombstone as Undo found it (PR 5 G8 review): who wrote it, how,
+ * when, where the entry stood and what it holds. A later delete of the same
+ * name writes the tombstone again, so a put-back whose tombstone no longer
+ * prints the same would put back someone else's copy (T3, D5).
+ */
+function tombPrint(list, t) {
+  if (!t) return null;
+  const at = t.deleted_at ? new Date(t.deleted_at) : null;
+  return C.printOf({ by: t.deleted_by || null, via: t.via || null, at: at && Number.isFinite(at.getTime()) ? at.toISOString() : null,
+    parent: t.parent_id === undefined ? null : t.parent_id, entry: LE.normEntry(SHAPES[list], t.snapshot) });
+}
 
 /**
  * The page's endpoint call a card makes: one operation, all or nothing
@@ -723,9 +735,9 @@ async function buildRestore(b, g, o) {
   const entryKey = LE.entryKey(shape, norm);
   return {
     kind, verb: 'restore', division: g.division, record: name, card,
-    items: [{ kind, division: g.division, recordId: recordIdOf(g.list, entryKey, 1, 1), basePrint: C.printOf({ restore: g.tombId, key: g.key, list: g.list }),
+    items: [{ kind, division: g.division, recordId: recordIdOf(g.list, entryKey, 1, 1), basePrint: C.printOf({ restore: g.tombId, key: g.key, list: g.list, tomb: g.tombPrint }),
       before: { list: g.list, key: entryKey, entry: g.entry, display: name }, after: { list: g.list, key: entryKey, entry: g.entry, display: name },
-      request: { key: g.key, list: g.list, entryKey, tombId: g.tombId, call: callOf(g.key, { op: 'restore', list: g.list, recordId: g.tombId }) } }],
+      request: { key: g.key, list: g.list, entryKey, tombId: g.tombId, tombPrint: g.tombPrint, call: callOf(g.key, { op: 'restore', list: g.list, recordId: g.tombId }) } }],
   };
 }
 
@@ -1065,6 +1077,14 @@ async function preflight(ctx, row, item) {
     if (items.some(x => x.key === req.entryKey)) return { stale: true, why: `${recName(item)} is on the list again since this card was made. Nothing was changed.` };
     const t = await tombOf(ctx.sql, row.company_code, `${req.key}/${req.list}`, req.tombId);
     if (!t || t.reason !== 'deleted') return { stale: true, why: `${recName(item)} is no longer kept to be put back. Nothing was changed.` };
+    // Only the delete Undo found is put back: the same name added and deleted
+    // since writes the tombstone again, and that copy (its rates or details
+    // never on this card) is not put back in its place (T3, D5). A card made
+    // before the print was kept: its login's own Mathis delete of the entry
+    // the card shows.
+    const own = req.tombPrint !== undefined ? tombPrint(req.list, t) === req.tombPrint
+      : t.via === 'mathis' && t.deleted_by === row.username && LE.sameEntry(LE.normEntry(SHAPES[req.list], t.snapshot), LE.normEntry(SHAPES[req.list], item.before && item.before.entry));
+    if (!own) return { stale: true, why: `${recName(item)} was added again and deleted since this card was made, so it is not put back. Nothing was changed.` };
     return { ok: true, current: null };
   }
   if (req.finish) {
@@ -1180,7 +1200,7 @@ async function undoCheck(ctx, row, item) {
     // back only this card's own delete, never a copy someone added and
     // deleted since (T6, D5).
     if (!ownDelete(row, item, t)) return { reason: changed };
-    return { ok: true, current: { tombId: req.tombId, entry: t.snapshot } };
+    return { ok: true, current: { tombId: req.tombId, entry: t.snapshot, tombPrint: tombPrint(req.list, t) } };
   }
   const a = item.after || {};
   const k = typeof a.key === 'string' ? a.key : req.entryKey;
@@ -1212,7 +1232,7 @@ async function buildUndo(b, row, item, check) {
   if (inv === 'list.entry.delete' || inv === 'supplier.delete') {
     out = await buildDelete(b, null, { division: d, list: req.list, key: req.key, it: check.current }, { supplier: inv === 'supplier.delete' });
   } else if (inv === 'list.entry.restore' || inv === 'supplier.restore') {
-    out = await buildRestore(b, { division: d, list: req.list, key: req.key, tombId: check.current.tombId, entry: check.current.entry });
+    out = await buildRestore(b, { division: d, list: req.list, key: req.key, tombId: check.current.tombId, entry: check.current.entry, tombPrint: check.current.tombPrint });
   } else if (inv === 'list.entry.edit' || inv === 'supplier.edit') {
     const set = {};
     const was = LE.normEntry(SHAPES[req.list], item.before && item.before.entry);

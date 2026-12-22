@@ -1388,7 +1388,12 @@ async function guard() {
     // the families added since aside.
     const baseIntent = reqBase('api/lib/mathis-actions/intent.js');
     const corpus = new Set();
-    for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && !/crm-kinds/.test(f))) {
+    // G8's template and Scale of Economy suites type phrases its intent reads
+    // as G8's on purpose (an SOE entry named by its cost code offers the
+    // entry's delete, not the Manage Lists cost-code delete; their own guard
+    // holds them): the phrases before them are the ones held here.
+    for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && !/crm-kinds/.test(f)
+      && !/^test-mathis-templates-kinds-/.test(f))) {
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;

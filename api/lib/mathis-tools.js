@@ -231,6 +231,7 @@ const LISTEN_LABEL = {
   timesheet: 'timesheet entries', fuel: 'fuel entries', 'fuel-vehicle': 'fuel vehicles',
   'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
   lists: 'Manage Lists and the supplier list',
+  'cs-template': 'the Construction Schedule templates', scale: 'the Scale of Economy entries',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;
