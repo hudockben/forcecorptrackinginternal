@@ -349,6 +349,10 @@ const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
 const TS_NAMED_RE = /\btime\s*-?\s*sheets?\b|\btime\s+entr|\blunch\b/i;
 const G5_PO_RE = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b/i;
 function familyNamed(f, g, ctx) {
+  // PR 5 G7: a contact, a phone, an email or a sale named in the CRM, or
+  // beside a word only the CRM keeps (an opportunity, the sales pipeline, a
+  // lead contact), is the CRM's.
+  if (CRM_HIDES.has(f) && (CRM_WORD.test(g) || CRM_STRONG.test(g))) return false;
   if (f === 'equipment-hours') return FAMILY_NOUNS[f].test(g) && !EQUIP_NOT_SETTING.test(g);
   if (f === 'report') return reportNamed(g, ctx);
   // Entries on Procurement's sheet are its rows, not one's timesheet's.
@@ -683,6 +687,7 @@ function deleteTargets(text, families) {
       if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (f === 'fuel' || f === 'fuel-admin' || f === 'quarry-sales') { if (g5Deletes(f, o)) add(f, o); continue; }
       if (G6_FAMILIES.has(f) && g6Field(o)) continue;
+      if (f === 'crm') { if (crmDeletes(o)) add(f, o); continue; }
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
       if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
@@ -717,6 +722,73 @@ const FAMILY_KINDS = {
   'pick-list': ['list.entry.delete'],
   supplier: ['supplier.delete'],
 };
+
+// ── PR 5 G7: the CRM ─────────────────────────────────────────────────────────
+// A division's CRM (crm): its contacts, companies and schools, opportunities,
+// Turf's fields, and Turf's CRM pick lists. Named by "CRM", by a CRM tab or
+// list, or by a word only the CRM keeps (an opportunity, a prospect, the sales
+// pipeline, a lead contact). A school, a lead, a deal or a pipeline opens it
+// only where no job, order, row, file or other record is named ("the school
+// job's deadline", "the lead time on the rebar row"). Lucius's scans never
+// (D7). With "CRM" typed, a contact, a phone, an email or a sale is the CRM's,
+// not a supplier's, a report's, the Team Directory's or Quarry Sales'; so is
+// one beside a word only the CRM keeps.
+const CRM_WORD = /\bcrm\b/i;
+const CRM_HIDES = new Set(['supplier-contact', 'report-contact', 'people', 'quarry-sales']);
+const CRM_STRONG = /\bopportunit(?:y|ies)\b|\bprospects?\b|\bsales\s+pipeline\b|\blead\s+contacts?\b|\b(?:people|companies|schools|opportunities|fields)\s+tab\b/i;
+const CRM_WEAK = /\bschools?\b|\bpipeline\b|\b(?:a|an|the|this|that|these|those|new|hot|warm|cold|my|our|sales|qualified)\s+(?:[\w.'&-]+\s+){0,2}?(?:leads?|deals?)\b(?!\s+(?:times?|paint|foreman|foremen|hand|hands|man|men|operator|carpenter|driver|tech|crew|laborer|worker|abatement|pipe|flashing)\b)/i;
+const CRM_ELSEWHERE = /\bjobs?\b|\bprojects?\b|\bbids?\b|\bdaily\b|\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\borders?\b|\bdeliver(?:y|ies)\b|\binvoices?\b|\btickets?\b|\bprocurement\b|\brows?\b|\blines?\b|\bdeadlines?\b|\btime\s*-?\s*sheets?\b|\bfuel\b|\bschedul\w*|\bdocuments?\b|\bfiles?\b|\bfolders?\b|\bsafety\b|\breports?\b|\bsuppliers?\b|\bvendors?\b|\bpayroll\b|\bcrew\b|\bboard\b/i;
+function crmNamed(t) {
+  if (/\blucius\b/i.test(t)) return false;
+  if (CRM_WORD.test(t) || CRM_STRONG.test(t)) return true;
+  return CRM_WEAK.test(t) && !CRM_ELSEWHERE.test(t);
+}
+FAMILY_NOUNS.crm = { test: t => crmNamed(t) };
+// A CRM field cleared ("blank the win % on Northfield"), a record put in it.
+const CRM_CLEAR = CLEAR_FIELD('win|stage|status|priority|tag|close\\s+date|loss\\s+reason|source|lead\\s+contact|turf\\s+product|contact\\s+type|field\\s+(?:type|size)|title|linkedin|website|web\\s+site|phone|e-?mail|address|city|zip|county|state|description|notes|value|enrollment|territory|interest');
+const CRM_PUT = /\b(?:put|puts|putting)\b(?:[^.?!]|\.(?=\S)){0,80}?\b(?:in|into|on|onto)\s+(?:the\s+|our\s+)?crm\b/i;
+FAMILY_VERBS.crm = { test: t => CRM_CLEAR.test(t) || CRM_PUT.test(t) };
+RECORD_NOUNS.crm = new Set(['contact', 'contacts', 'person', 'people', 'company', 'companies', 'school', 'schools', 'opportunity', 'opportunities',
+  'deal', 'deals', 'lead', 'leads', 'prospect', 'prospects', 'field', 'fields', 'record', 'records', 'entry', 'entries']);
+const CRM_LISTS_RE = /\b(?:contact|org|organi[sz]ation|field)\s+types\b|\bturf\s+products\b|\b(?:opportunity\s+)?sources\b|\bloss\s+reasons\b|\blead\s+contacts\b|\b(?:pick\s+)?lists?\b/;
+CONTAINER_RE.crm = new RegExp(`\\bcrm\\b|\\b(?:sales\\s+)?pipeline\\b|\\b(?:people|companies|schools|opportunities|fields)\\s+(?:tab|list)\\b|${CRM_LISTS_RE.source}`);
+// One record after the preposition ("from the Northfield opportunity"): a field of it is cleared.
+const CRM_ONE_RECORD = new Set(['contact', 'person', 'company', 'school', 'opportunity', 'deal', 'lead', 'prospect', 'field', 'record', 'entry']);
+// A record's field as the object's head ("the win %", "the close date").
+const CRM_FIELD_HEADS = new Set(['name', 'names', 'date', 'dates', 'size', 'year', 'domain', 'interest', 'stage', 'status', 'priority', 'tag', 'tags',
+  'value', 'values', 'title', 'note', 'notes', 'description', 'email', 'e-mail', 'phone', 'number', 'website', 'url', 'address', 'city', 'state', 'zip',
+  'county', 'linkedin', 'enrollment', 'territory', 'win', 'pct', 'percent', 'percentage', 'id', 'page', 'level', 'sector', 'athletics', 'site']);
+// A pick list's field ("the field type"), or a value of its list with the value
+// named before it ("the Hybrid field type", "the Pat Doe lead contact").
+const CRM_LIST_PHRASES = [['contact', 'type'], ['org', 'type'], ['organisation', 'type'], ['organization', 'type'], ['field', 'type'],
+  ['turf', 'product'], ['product'], ['opportunity', 'source'], ['source'], ['loss', 'reason'], ['reason'], ['lead', 'contact']];
+const CRM_DETS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'our', 'my']);
+function crmListValue(o) {
+  const ws = o.obj.filter(x => !CRM_DETS.has(x)).map((x, i, a) => (i === a.length - 1 ? x.replace(/s$/, '') : x));
+  for (const ph of CRM_LIST_PHRASES) {
+    if (ws.length < ph.length || ph.some((x, i) => ws[ws.length - ph.length + i] !== x)) continue;
+    return ws.length > ph.length ? 'value' : 'field';
+  }
+  return null;
+}
+/** Is the delete word's object a CRM record, or a value of a CRM pick list (never a field of one)? */
+function crmDeletes(o) {
+  const { obj, head, containerHead, w, p } = o;
+  if (o.neg) return false;
+  if (['from', 'off', 'out', 'on', 'in', 'of'].includes(w[p]) && CRM_ONE_RECORD.has(containerHead)) return false;
+  const listed = crmListValue(o);
+  if (listed) return listed === 'value';
+  const off = ['from', 'off', 'out'].includes(w[p]);
+  const rest = w.slice(p + 1).join(' ');
+  if (off && CRM_LISTS_RE.test(rest)) return !CRM_FIELD_HEADS.has(head) || head === 'value' || head === 'values';
+  if (CRM_FIELD_HEADS.has(head)) return false;
+  if (RECORD_NOUNS.crm.has(head)) return true;
+  if (off && CONTAINER_RE.crm.test(rest)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  return obj.some(x => RECORD_NOUNS.crm.has(x));
+}
+FAMILY_KINDS.crm = ['crm.person.delete', 'crm.company.delete', 'crm.opportunity.delete', 'crm.field.delete', 'crm.list.delete'];
+
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────

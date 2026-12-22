@@ -27402,6 +27402,7 @@ function _listsRedraw() {
   if (activeTab === 'supplier') { if (typeof _supRedrawWhenIdle === 'function') _supRedrawWhenIdle(); else renderSupplierTab(); }
   const crm = document.getElementById('crm-lists-overlay');
   if (crm && crm.classList.contains('open') && typeof renderCrmListsModal === 'function') renderCrmListsModal();
+  if (typeof _crmListsRedraw === 'function') _crmListsRedraw();
 }
 // The lists are changed one entry at a time (the list block): every change
 // made here is an operation on the list as stored, never a save of this
@@ -27553,6 +27554,19 @@ _crmRegister(_CRM_KEYS.status_log, { kind: 'records', words: _CRM_FIELD_WORDS, t
   keep: { days: _CRM_LOG_DAYS, max: _CRM_LOG_MAX }, nameOf: e => [e.opp_name, e.field].filter(Boolean).join(' ') },
   () => crmStatusLog, v => { crmStatusLog = v; },
   () => { if (_crmPanelShown('crm-panel-reports')) renderCrmReportsTab(); });
+// The CRM's tables offer its pick lists (_crmListOptions). When one of them
+// changes (from another tab, or a Mathis card), the tables are drawn again as
+// a change of their own records is: never under the cursor (a box of the
+// CRM in use holds it back until it is left), and on another tab once the
+// CRM tab is next opened. A value added is then offered, and one taken off
+// shows as off-list on the records that keep it.
+var _crmListsDrawn = null;
+function _crmListsRedraw() {
+  const now = JSON.stringify(_CRM_LISTS.map(l => (lists && Array.isArray(lists[l.key]) ? lists[l.key] : [])));
+  if (now === _crmListsDrawn) return;
+  _crmListsDrawn = now;
+  [_CRM_KEYS.people, _CRM_KEYS.companies, _CRM_KEYS.opportunities].forEach(k => { _listQueue(k).showOwed = true; _listDraw(k); });
+}
 
 /**
  * Price this division's $0 payroll rows from Manage Lists as it stands now.

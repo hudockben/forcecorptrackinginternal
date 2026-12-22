@@ -224,6 +224,7 @@ const MAX_LISTENS = 30;
 const LISTEN_LABEL = {
   po: 'purchase orders', procurement: 'Procurement rows', 'supplier-contact': 'supplier contacts',
   doc: 'job Documents', deadline: 'deadlines', 'equipment-hours': 'the hours a work day',
+  crm: 'the CRM',
   people: 'the Team Directory and the Scheduler crew list', vacation: 'vacation hours',
   'custom-report': 'custom reports', 'auto-report': 'Auto Reports', 'report-contact': 'report contacts',
   branding: 'the report branding', 'safety-doc': 'Safety Center documents', 'sched-rows': 'the Scheduler board',

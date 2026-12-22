@@ -495,9 +495,11 @@ async function executeRow(sql, authz, authorization, row, item) {
   // asked, as a card of several records is (executeMulti): a login lowered
   // since may no longer make the change, but it is made, and nothing more is
   // written. The card then shows at the login's level now, with no Undo
-  // below its tier.
+  // below its tier. (A kind may send what the landed change still owes, at
+  // the login's level now, with the sign-in it is handed: a CRM move's
+  // Status Changes entry.)
   if (Number(row.attempts) > 1) {
-    const l = await K.landed(sql, row, item).catch(() => ({ landed: false }));
+    const l = await K.landed(sql, row, item, ctx).catch(() => ({ landed: false }));
     if (l.landed) {
       const settled = await settleRow(sql, row, authz);
       return { status: 200, body: { ok: true, card: clientCard(settled, authz) } };
@@ -916,7 +918,7 @@ async function executeMulti(sql, authz, authorization, row, items, o) {
     for (const it of items) {
       if (it.status === 'undoing') { await readUndoing(sql, row, it); continue; }
       if (it.status !== 'proposed') continue;
-      const l = await K.landed(sql, row, it).catch(() => ({ landed: false }));
+      const l = await K.landed(sql, row, it, ctx).catch(() => ({ landed: false }));
       if (l.landed) await markItem(sql, row, it, 'done', { after: l.after === undefined ? null : l.after, afterPrint: l.afterPrint || null, result: { ok: true, message: l.message || null, at } });
     }
   }
@@ -982,7 +984,7 @@ async function executeMulti(sql, authz, authorization, row, items, o) {
       out = { outcome: 'error', answer: { status: 500, body: { error: 'The change did not finish.' } } };
     }
     if (out.outcome === 'error') {
-      const l = await K.landed(sql, row, it).catch(() => ({ landed: false }));
+      const l = await K.landed(sql, row, it, ctx).catch(() => ({ landed: false }));
       if (l.landed) out = { outcome: 'landed', after: l.after, afterPrint: l.afterPrint, message: l.message, answer: out.answer };
     }
     const landedAt = new Date().toISOString();
