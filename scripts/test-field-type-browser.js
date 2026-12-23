@@ -2,33 +2,32 @@
 'use strict';
 /**
  * A job's Field Type, in a real browser: Turf's and Paving's Project Details
- * offer it from Manage Dropdowns' Project Field Types, and the job keeps it.
+ * offer it from Manage Lists' Field Types, and the job keeps it.
  *
  * Run: node scripts/test-field-type-browser.js
  *      (skips cleanly when playwright is not installed; PW_CHROMIUM picks the browser)
  *
  * The owner's request (2026-12-22): a "Field Type" dropdown on the job card
- * that the office fills in Manage Dropdowns, so a report or Mathis can answer
- * "what was our average contract price for a football field". It is a list
- * of its own (project_field_types), not the Daily Tracking rows' Field Types,
- * which also hold Material, Travel and the hauls.
+ * that the office fills in Manage Lists, so a report or Mathis can answer
+ * "what was our average contract price for a football field". It first came
+ * with a list of its own (Project Field Types, filled with sports); the owner
+ * then asked for the card to offer what is on Field Types, the list the Daily
+ * Tracking rows' Field Type uses, and for that one list alone.
  *
- * Turf, as an admin:
- *   - a lists record that never had the list: the page adds the ten sports
- *     (the CRM's Field Type list) one by one, as Manage Lists adds them —
- *     no whole save of the lists — and adds nothing on its next read;
- *   - the card's Field Type offers them; picking Football saves it on the
- *     job (and only there: the lists are not touched);
- *   - Manage Dropdowns has a Project Field Types tab beside Field Types; a
- *     type added there is offered on the open card at once;
+ * Turf, as an admin, on a lists record that still holds the one-day Project
+ * Field Types list:
+ *   - the page sends nothing to the lists on load;
+ *   - the card's Field Type offers Field Types, not Project Field Types;
+ *     picking Football saves it on the job (and only there);
+ *   - Manage Lists has no Project Field Types tab, and its Field Types tab
+ *     says it feeds the job card; a type added there is offered on the open
+ *     card at once;
  *   - a type taken off the list stays on the jobs that have it, shown as
  *     "(not on the list)", and drawing the card does not change the job;
  *   - a name with markup is drawn as text.
- * Turf, a list someone emptied ([]): nothing is added back.
- * Turf, level 2: nothing is sent (Manage Lists is level 3 and admin's: the
- *   server would refuse it); the card says there are no field types yet.
- * Paving, as an admin: nothing is added (its kinds of work are the office's
- *   to name); a type added in Manage Dropdowns is offered and saved.
+ * Turf, level 2: nothing is sent; the card offers the same Field Types.
+ * Paving, as an admin: nothing is sent on load; a type added to Field Types
+ *   is offered and saved.
  *
  * The lists endpoint is the server's own rules (scripts/lib/list-stub.js over
  * api/lib/list-entries.js), with its level check (levelRefusal) in front.
@@ -63,6 +62,7 @@ const clone = v => JSON.parse(JSON.stringify(v));
 async function until(cond, ms = 8000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 
 const SPORTS = ['Football', 'Soccer', 'Baseball', 'Softball', 'Lacrosse', 'Field Hockey', 'Multi-Sport', 'Practice', 'Track Infield', 'Other'];
+const FIELD_TYPES = ['Football', 'Soccer', 'Baseball/Softball'];
 const PAGES = {
   turf:   { file: 'tracker.html', listsKey: 'fct_lists',        index: 'fct_projects_index',        prefix: 'fct_project_' },
   paving: { file: 'paving.html',  listsKey: 'fct_paving_lists', index: 'fct_paving_projects_index', prefix: 'fct_paving_project_' },
@@ -70,9 +70,10 @@ const PAGES = {
 const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] };
 const L2 = { id: 9, username: 'foreman', role: 'level2', companyCode: 'FCT', allowedDivisions: ['turf'], divisionRoles: { turf: 'level2' } };
 // The CRM's own pick lists were filled long ago (its marker), so what a page
-// sends here is this change's alone.
-const BASE_LISTS = { employees: [], equipment: [], suppliers: [], field_types: ['Material', 'Travel'], job_classes: [], infill_types: [], cost_codes: [],
-  _crm_lists_seeded: true };
+// sends here is this change's alone. project_field_types: the sports the
+// one-day version added on a live company's first level 3 page load.
+const BASE_LISTS = { employees: [], equipment: [], suppliers: [], field_types: FIELD_TYPES.slice(), job_classes: [], infill_types: [], cost_codes: [],
+  project_field_types: SPORTS.slice(), _crm_lists_seeded: true };
 const JOB = { id: 'fr', 'project-name': 'Franklin Regional Multi', 'job-number': '26049', status: 'In Progress', sqft: '114600',
   'contract-value': '2152200.70', bidItems: [] };
 
@@ -159,67 +160,62 @@ async function listsSettled(page, key) {
 }
 async function openManage(page) {
   await page.evaluate(() => openModal());
-  await page.click('.modal-tab-btn[data-list="project_field_types"]');
-  await page.waitForSelector('#panel-project_field_types.active');
+  await page.click('.modal-tab-btn[data-list="field_types"]');
+  await page.waitForSelector('#panel-field_types.active');
 }
 async function addType(page, name) {
-  await page.fill('#new-project_field_types', name);
-  await page.click('#panel-project_field_types .add-item-row button');
+  await page.fill('#new-field_types', name);
+  await page.click('#panel-field_types .add-item-row button');
 }
 
 (async () => {
   const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
   try {
-    console.log('\n══════════ Turf, admin: the list never made ══════════');
+    console.log('\n══════════ Turf, admin ══════════');
     {
       const o = await openPage(browser, 'turf', ADMIN, clone(BASE_LISTS));
       const { page, S, store, P } = o;
-      await listsSettled(page, P.listsKey);
-      ok('the ten sports are added to Project Field Types, in order, on the server',
-        same(S.value.project_field_types, SPORTS), JSON.stringify(S.value.project_field_types));
-      ok('…one operation each, all "add" (no whole save of the lists), and nothing else on the lists changed',
-        store.wholeListSaves === 0 && S.posts.every(b => (b.ops || []).every(op => op.op === 'add' && op.list === 'project_field_types'))
-          && S.posts.reduce((n, b) => n + (b.ops || []).length, 0) === SPORTS.length
-          && same(S.value.field_types, ['Material', 'Travel']),
+      await sleep(800);
+      ok('the page sends nothing to the lists on load (no list is filled)', S.posts.length === 0 && store.wholeListSaves === 0,
         JSON.stringify(S.posts.map(b => b.ops)));
       ok('the card says Field Type, next to the field area', await labelOf(page) === 'Field Type'
         && await page.evaluate(s => document.querySelector(s).closest('.info-field').previousElementSibling.querySelector('label').textContent.trim(), sel) === 'Field Sq Ft');
-      ok('…and offers "— Select —" and the sports, nothing picked yet',
-        same(await options(page), ['— Select —', ...SPORTS]) && await chosen(page) === '', JSON.stringify(await options(page)));
-      // A second read finds the list made: nothing more is sent.
-      const postsBefore = S.posts.length;
-      await page.evaluate(() => loadLists());
-      await sleep(400);
-      ok('another read of the lists adds nothing again', S.posts.length === postsBefore, S.posts.length - postsBefore);
+      ok('…and offers "— Select —" and Manage Lists\' Field Types, nothing picked yet',
+        same(await options(page), ['— Select —', ...FIELD_TYPES]) && await chosen(page) === '', JSON.stringify(await options(page)));
+      ok('…not the one-day Project Field Types list', !(await options(page)).includes('Lacrosse'));
 
       await page.selectOption(sel, 'Football');
       await quiet(page);
       await until(() => (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Football');
       ok('picking Football saves it on the job', (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Football',
         JSON.stringify(store.blobs[P.prefix + JOB.id]));
-      ok('…its other details kept', (store.blobs[P.prefix + JOB.id] || {})['contract-value'] === '2152200.70'
-        && (store.blobs[P.prefix + JOB.id] || {}).sqft === '114600');
+      ok('…its other details kept, and the lists untouched', (store.blobs[P.prefix + JOB.id] || {})['contract-value'] === '2152200.70'
+        && (store.blobs[P.prefix + JOB.id] || {}).sqft === '114600' && S.posts.length === 0);
 
       await openManage(page);
       const tabs = await page.evaluate(() => [...document.querySelectorAll('#modal-tabs .modal-tab-btn')].map(b => b.textContent.trim()));
-      ok('Manage Dropdowns has a Project Field Types tab beside Field Types', tabs[0] === 'Field Types' && tabs[1] === 'Project Field Types', JSON.stringify(tabs));
-      const shown = await page.evaluate(() => [...document.querySelectorAll('#items-project_field_types input')].map(i => i.value));
-      ok('…listing the sports', same(shown, SPORTS), JSON.stringify(shown));
-      await addType(page, 'Baseball/Softball Complex');
+      ok('Manage Lists has no Project Field Types tab', tabs[0] === 'Field Types' && !tabs.includes('Project Field Types')
+        && !(await page.$('#panel-project_field_types')), JSON.stringify(tabs));
+      const note = await page.evaluate(() => (document.querySelector('#panel-field_types p') || {}).textContent || '');
+      ok('…and its Field Types tab says it is also the job card\'s Field Type', /Daily Tracking/.test(note) && /Project Details/.test(note), note);
+      await addType(page, 'Multi-Sport');
       await listsSettled(page, P.listsKey);
-      ok('a type added there is on the server list', S.value.project_field_types.includes('Baseball/Softball Complex'));
+      ok('a type added to Field Types is on the server list', S.value.field_types.includes('Multi-Sport'), JSON.stringify(S.value.field_types));
+      ok('…as one add to Field Types', S.posts.length === 1 && same(S.posts[0].ops.map(op => [op.op, op.list]), [['add', 'field_types']]),
+        JSON.stringify(S.posts.map(b => b.ops)));
       ok('…and offered on the open card at once, Football still picked',
-        (await options(page)).includes('Baseball/Softball Complex') && await chosen(page) === 'Football', JSON.stringify(await options(page)));
-      await addType(page, 'Football');
+        (await options(page)).includes('Multi-Sport') && await chosen(page) === 'Football', JSON.stringify(await options(page)));
+      await addType(page, 'football');
       await sleep(300);
-      ok('a type already on the list is not added twice', S.value.project_field_types.filter(v => v === 'Football').length === 1);
+      ok('a type already on the list is not added twice', S.value.field_types.filter(v => v.toLowerCase() === 'football').length === 1,
+        JSON.stringify(S.value.field_types));
 
       // Take Football off the list.
-      const idx = (await page.evaluate(() => lists.project_field_types.slice())).indexOf('Football');
-      await page.click(`#items-project_field_types .remove-item[data-idx="${idx}"]`);
+      const idx = (await page.evaluate(() => lists.field_types.slice())).indexOf('Football');
+      await page.click(`#items-field_types .remove-item[data-idx="${idx}"]`);
       await page.click('.del-confirm .dc-yes');
       await listsSettled(page, P.listsKey);
-      ok('Football is taken off the list', !S.value.project_field_types.includes('Football'), JSON.stringify(S.value.project_field_types));
+      ok('Football is taken off the list', !S.value.field_types.includes('Football'), JSON.stringify(S.value.field_types));
       const putsBefore = store.puts.length;
       ok('…the job keeps it, shown as "(not on the list)" and still picked',
         (await options(page)).includes('Football (not on the list)') && await chosen(page) === 'Football', JSON.stringify(await options(page)));
@@ -248,12 +244,14 @@ async function addType(page, name) {
       await o.ctx.close();
     }
 
-    console.log('\n══════════ Turf, admin: a list someone emptied ══════════');
+    console.log('\n══════════ Turf, a job picked from the one-day list ══════════');
     {
-      const o = await openPage(browser, 'turf', ADMIN, { ...clone(BASE_LISTS), project_field_types: [] });
-      await sleep(600);
-      ok('nothing is added back to an emptied list', o.S.posts.length === 0 && same(o.S.value.project_field_types, []), JSON.stringify(o.S.posts));
-      ok('…and the card says there are no field types yet', same(await options(o.page), ['— No field types yet —']), JSON.stringify(await options(o.page)));
+      const o = await openPage(browser, 'turf', ADMIN, clone(BASE_LISTS));
+      await o.page.evaluate(id => { getProj(id)['field-type'] = 'Lacrosse'; renderProjectsTab(); }, JOB.id);
+      await o.page.evaluate(id => { const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, JOB.id);
+      await sleep(300);
+      ok('a type picked yesterday that Field Types does not hold is kept, shown as "(not on the list)"',
+        (await options(o.page)).includes('Lacrosse (not on the list)') && await chosen(o.page) === 'Lacrosse', JSON.stringify(await options(o.page)));
       ok('no page error', o.errors.length === 0, o.errors.join(' | '));
       await o.ctx.close();
     }
@@ -262,30 +260,42 @@ async function addType(page, name) {
     {
       const o = await openPage(browser, 'turf', L2, clone(BASE_LISTS));
       await sleep(800);
-      ok('a level 2 page sends nothing to the lists (the server would refuse it)', o.S.posts.length === 0 && o.store.refused.length === 0
-        && !('project_field_types' in (o.S.value || {})), JSON.stringify({ posts: o.S.posts.length, refused: o.store.refused }));
-      ok('…its card offers no field types yet', same(await options(o.page), ['— No field types yet —']));
-      ok('the server refuses a level 2 change to Project Field Types in words',
-        /level 3 and admin only/.test(LE.levelRefusal(L2, 'fct_lists', 'project_field_types', { op: 'add', entry: 'Football' }) || ''));
+      ok('a level 2 page sends nothing to the lists', o.S.posts.length === 0 && o.store.refused.length === 0,
+        JSON.stringify({ posts: o.S.posts.length, refused: o.store.refused }));
+      ok('…and its card offers the same Field Types', same(await options(o.page), ['— Select —', ...FIELD_TYPES]), JSON.stringify(await options(o.page)));
+      ok('the server refuses a level 2 change to Field Types in words',
+        /level 3 and admin only/.test(LE.levelRefusal(L2, 'fct_lists', 'field_types', { op: 'add', entry: 'Football' }) || ''));
+      ok('no page error', o.errors.length === 0, o.errors.join(' | '));
+      await o.ctx.close();
+    }
+
+    console.log('\n══════════ Turf, Field Types empty ══════════');
+    {
+      const o = await openPage(browser, 'turf', ADMIN, { ...clone(BASE_LISTS), field_types: [] });
+      await sleep(600);
+      ok('the card says there are no field types yet, and nothing is sent', same(await options(o.page), ['— No field types yet —']) && o.S.posts.length === 0,
+        JSON.stringify(await options(o.page)));
       ok('no page error', o.errors.length === 0, o.errors.join(' | '));
       await o.ctx.close();
     }
 
     console.log('\n══════════ Paving, admin ══════════');
     {
-      const o = await openPage(browser, 'paving', ADMIN, clone(BASE_LISTS));
+      const o = await openPage(browser, 'paving', ADMIN, { ...clone(BASE_LISTS), field_types: ['Tennis Courts'] });
       const { page, S, store, P } = o;
       await sleep(800);
-      ok('Paving adds nothing by itself', S.posts.length === 0 && !('project_field_types' in (S.value || {})), JSON.stringify(S.posts));
-      ok('the card says Field Type, next to the field area, with no field types yet', await labelOf(page) === 'Field Type'
+      ok('Paving sends nothing to the lists on load', S.posts.length === 0, JSON.stringify(S.posts));
+      ok('the card says Field Type, next to the field area, offering Paving\'s Field Types', await labelOf(page) === 'Field Type'
         && await page.evaluate(s => document.querySelector(s).closest('.info-field').previousElementSibling.querySelector('label').textContent.trim(), sel) === 'Field Sq Yd'
-        && same(await options(page), ['— No field types yet —']), JSON.stringify(await options(page)));
+        && same(await options(page), ['— Select —', 'Tennis Courts']), JSON.stringify(await options(page)));
       await openManage(page);
+      const tabs = await page.evaluate(() => [...document.querySelectorAll('#modal-tabs .modal-tab-btn')].map(b => b.textContent.trim()));
+      ok('Manage Lists has no Project Field Types tab', !tabs.includes('Project Field Types'), JSON.stringify(tabs));
       await addType(page, 'Running Track');
       await listsSettled(page, P.listsKey);
-      ok('a type added in Manage Dropdowns is on the server list', same(S.value.project_field_types, ['Running Track']), JSON.stringify(S.value.project_field_types));
+      ok('a type added to Field Types is on the server list', same(S.value.field_types, ['Tennis Courts', 'Running Track']), JSON.stringify(S.value.field_types));
       await page.evaluate(() => closeModal());
-      ok('…and offered on the card', same(await options(page), ['— Select —', 'Running Track']), JSON.stringify(await options(page)));
+      ok('…and offered on the card', same(await options(page), ['— Select —', 'Tennis Courts', 'Running Track']), JSON.stringify(await options(page)));
       await page.selectOption(sel, 'Running Track');
       await quiet(page);
       await until(() => (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Running Track');

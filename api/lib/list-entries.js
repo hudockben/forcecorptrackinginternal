@@ -107,9 +107,9 @@ const TEXT = 'text', RATE = 'rate', STATE = 'state';
 const strings = title => ({ kind: 'strings', title, noun: 'entries' });
 const LIST_SHAPES = Object.freeze({
   field_types:  strings('Field Types'),
-  // The Field Type picked on a job's card (Project Details, Turf and Paving):
-  // what kind of field the job built, for reports and Mathis. Not the daily
-  // entries' Field Types above, which also hold Material, Travel and hauls.
+  // Was the job card's own Field Type list (2026-12-22, one day). The card
+  // reads Field Types above now; kept so a tab opened before then can still
+  // save what it sends. No page offers it.
   project_field_types: strings('Project Field Types'),
   job_classes:  strings('Job Classes'),
   infill_types: strings('Infill Types'),

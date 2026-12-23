@@ -4109,7 +4109,6 @@
     <div class="modal-body">
       <div class="modal-tabs" id="modal-tabs">
         <button class="modal-tab-btn active" data-list="field_types">Field Types</button>
-        <button class="modal-tab-btn" data-list="project_field_types">Project Field Types</button>
         <button class="modal-tab-btn" data-list="employees">Employees</button>
         <button class="modal-tab-btn" data-list="job_classes">Job Classes</button>
         <button class="modal-tab-btn" data-list="equipment">Equipment</button>
@@ -4120,24 +4119,14 @@
 
       <!-- Field Types -->
       <div class="list-panel active" id="panel-field_types">
+        <p style="color:var(--muted);font-size:0.78rem;margin:0 0 0.75rem">
+          The <strong style="color:var(--text)">Field Type</strong> choices on Daily Tracking rows, and under each
+          job's Project Details (so reports and Mathis can group jobs by it).
+        </p>
         <div class="list-items" id="items-field_types"></div>
         <div class="add-item-row">
           <input type="text" id="new-field_types" placeholder="Add field type…" />
           <button class="btn btn-green" onclick="addListItem('field_types')">+ Add</button>
-        </div>
-      </div>
-
-      <!-- Project Field Types: the Field Type on each job's card -->
-      <div class="list-panel" id="panel-project_field_types">
-        <p style="color:var(--muted);font-size:0.78rem;margin:0 0 0.75rem">
-          The choices for <strong style="color:var(--text)">Field Type</strong> under each job's Project Details
-          (football, baseball, soccer…), so reports and Mathis can group jobs by the kind of field built.
-          The Field Types tab is the Daily Tracking rows' own list.
-        </p>
-        <div class="list-items" id="items-project_field_types"></div>
-        <div class="add-item-row">
-          <input type="text" id="new-project_field_types" placeholder="Add project field type… (e.g. Football)" />
-          <button class="btn btn-green" onclick="addListItem('project_field_types')">+ Add</button>
         </div>
       </div>
 
@@ -23216,7 +23205,7 @@ function projectCardHTML(p) {
           <input type="number" value="${esc(p['sqft']||'')}" placeholder="e.g. 75000" step="1" min="0"
             oninput="updateProjectField('${p.id}','sqft',this.value)"></div>
         <div class="info-field"><label>Field Type</label>
-          <select data-field-type-job="${_ftHtml(p.id)}" onchange="updateProjectField('${p.id}','field-type',this.value)">
+          <select data-field-type-job="${esc(p.id)}" onchange="updateProjectField('${p.id}','field-type',this.value)">
             ${_fieldTypeOptions(p['field-type'])}
           </select></div>
         <div class="info-field"><label>Job Number</label>
@@ -27217,9 +27206,6 @@ const LISTS_KEY = 'fct_lists';
 
 const defaultLists = {
   field_types:  [],
-  // The Field Type a job's card offers (Project Details). Not field_types,
-  // which is the daily entries' (with Material, Travel and the hauls).
-  project_field_types: [],
   employees:    [],
   job_classes:  [],
   equipment:    [],   // [{name, unit_cost}]
@@ -27263,8 +27249,6 @@ async function _readLists() {
     if (!_listsLoaded) { _listTakeOnly(LISTS_KEY); _retryLoadLists(); }
     return;
   }
-  // First run fills the job cards' Field Type list with the sports.
-  _seedProjectFieldTypes();
   // Answered: the lists as stored, or none yet (the empty defaults; the
   // first change made creates the record). This browser's own old copy is
   // never carried over: it could be months old.
@@ -27351,24 +27335,19 @@ function _listsFromStored(saved) {
   return lists;
 }
 /* ── A job's Field Type (Project Details) ──────────────────────────────
-   Picked from Manage Lists' Project Field Types and kept on the job as
-   'field-type', for reports and Mathis ("our average contract for a
-   football field"). A type taken off the list later stays on the jobs that
-   have it and is still offered there, marked, so drawing a card never
-   changes a job. */
-// Every name drawn as text and as a value: & < > " escaped (esc() here does
-// only the quote).
-function _ftHtml(v) {
-  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+   Picked from Manage Lists' Field Types (the list the Daily Tracking rows'
+   Field Type uses) and kept on the job as 'field-type', for reports and
+   Mathis ("our average contract for a football field"). A type taken off
+   the list later stays on the jobs that have it and is still offered
+   there, marked, so drawing a card never changes a job. */
 function _fieldTypeOptions(cur) {
   const have = String(cur == null ? '' : cur);
-  const vals = (Array.isArray(lists.project_field_types) ? lists.project_field_types : [])
-    .map(v => String(v == null ? '' : v)).filter(v => v.trim());
+  const vals = [...new Set((Array.isArray(lists.field_types) ? lists.field_types : [])
+    .map(v => String(v != null && typeof v === 'object' ? (v.value == null ? '' : v.value) : (v == null ? '' : v)))
+    .filter(v => v.trim()))];
   const out = [`<option value="">${vals.length ? '— Select —' : '— No field types yet —'}</option>`];
-  vals.forEach(v => out.push(`<option value="${_ftHtml(v)}"${v === have ? ' selected' : ''}>${_ftHtml(v)}</option>`));
-  if (have && !vals.includes(have)) out.push(`<option value="${_ftHtml(have)}" selected>${_ftHtml(have)} (not on the list)</option>`);
+  vals.forEach(v => out.push(`<option value="${esc(v)}"${v === have ? ' selected' : ''}>${esc(v)}</option>`));
+  if (have && !vals.includes(have)) out.push(`<option value="${esc(have)}" selected>${esc(have)} (not on the list)</option>`);
   return out.join('');
 }
 // The job cards' Field Type boxes, given the list as it is now: not the one
@@ -27379,20 +27358,6 @@ function _refreshFieldTypeSelects() {
     const p = getProj(sel.getAttribute('data-field-type-job'));
     if (p) sel.innerHTML = _fieldTypeOptions(p['field-type']);
   });
-}
-// Turf's Project Field Types start with the sports a field is laid out for
-// (the CRM's Field Type list), once: added one by one, as Manage Lists adds
-// them, by the first level 3 or admin page to find the list never made (only
-// they may change Manage Lists). A list someone empties is made, so it stays
-// empty; two pages adding at once add each one once (the second is told it
-// is on the list already, and says nothing).
-function _seedProjectFieldTypes() {
-  if (typeof perm !== 'object' || !perm || !perm.canSeeJobCost) return false;
-  const have = _listShadow(LISTS_KEY);
-  if (!have || typeof have !== 'object' || Object.prototype.hasOwnProperty.call(have, 'project_field_types')) return false;
-  ['Football', 'Soccer', 'Baseball', 'Softball', 'Lacrosse', 'Field Hockey', 'Multi-Sport', 'Practice',
-    'Track Infield', 'Other'].forEach(v => _listDo(LISTS_KEY, { op: 'add', list: 'project_field_types', entry: v }));
-  return true;
 }
 // What shows the lists, drawn again when they change (never under the
 // cursor: the list block waits for a box in use to be left).
@@ -33521,7 +33486,7 @@ document.getElementById('modal-tabs').addEventListener('click', e => {
 });
 
 function renderAllListPanels() {
-  ['field_types','project_field_types','job_classes','infill_types'].forEach(key => {
+  ['field_types','job_classes','infill_types'].forEach(key => {
     const container = document.getElementById('items-' + key);
     container.innerHTML = '';
     lists[key].forEach((val, idx) => {
@@ -33725,7 +33690,7 @@ _manageListsBody.addEventListener('click', e => {
 });
 
 // Add new enter key support
-['field_types','project_field_types','employees','job_classes','equipment','infill_types','cost_codes'].forEach(key => {
+['field_types','employees','job_classes','equipment','infill_types','cost_codes'].forEach(key => {
   const input = document.getElementById('new-' + key);
   if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') addListItem(key); });
 });

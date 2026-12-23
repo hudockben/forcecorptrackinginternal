@@ -119,9 +119,7 @@ function makeWorld() {
     pos: [JSON.parse(JSON.stringify(PO_GEO))],
     lists: { suppliers: [{ name: 'LB Water', state: 'PA', address: '', phone: '814-555-0100', website: '' },
                          { name: 'New Enterprise', state: 'PA', address: '', phone: '', website: '' }],
-             // project_field_types made already: Turf's first-run fill of it
-             // (test-list-sync-browser.js) stays out of these counts.
-             employees: [], equipment: [], project_field_types: [], _crm_lists_seeded: true },
+             employees: [], equipment: [], _crm_lists_seeded: true },
     listsAt: '2026-11-01T12:00:00.000Z',
     posAt: '2026-11-01T00:00:00.000Z',
     log: [],                  // every call to the two Procurement APIs, and the list / PO writes

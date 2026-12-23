@@ -192,7 +192,7 @@
   const tracksPW = () => !!(E && typeof E.tracksPrevailingWage === 'function' && E.tracksPrevailingWage(cfg.division));
   const isPW = p => !!p && p.prevailing_wage === true;
   // Turf's and Paving's job cards carry a Field Type (football, running
-  // track…, picked from Manage Lists' Project Field Types). Elsewhere there
+  // track…, picked from Manage Lists' Field Types). Elsewhere there
   // is none, so it is never shown, offered or sent to the AI builder.
   const tracksFT = () => !!(E && typeof E.tracksFieldType === 'function' && E.tracksFieldType(cfg.division));
   const fieldTypeOf = p => txt(p && p['field-type']);

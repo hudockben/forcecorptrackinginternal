@@ -363,7 +363,7 @@
   const PW_DIVISIONS = ['turf'];
   const tracksPrevailingWage = division => PW_DIVISIONS.includes(division);
   // The divisions whose job card has a Field Type (football, running track…,
-  // picked from Manage Lists' Project Field Types, p['field-type']).
+  // picked from Manage Lists' Field Types, p['field-type']).
   const FIELD_TYPE_DIVISIONS = ['turf', 'paving'];
   const tracksFieldType = division => FIELD_TYPE_DIVISIONS.includes(division);
   // Group by for the roll-up sections: one row per person or machine, across
