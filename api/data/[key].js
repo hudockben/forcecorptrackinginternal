@@ -1958,11 +1958,24 @@ module.exports = async (req, res) => {
     if (LIST_BLOB_KEYS.has(key) && notMergedBelowLevel3(fields).length && belowLevel3For(key, payload)) {
       return refuseLists(res, 'merge', payload, `a partial save of ${key} (${notMergedBelowLevel3(fields).join(', ')})`);
     }
+    // A Mathis merge naming G3's knobs (api/lib/mathis-knobs.js patchKnobs):
+    // a contract by year whose bids the server works out from the stored
+    // record (keepYears), a key taken off (remove), or a card's Undo put back
+    // exactly while the record holds what the card left (undoAction).
+    let knobbed = null;
+    try { knobbed = isJob ? await MK.patchKnobs(sql, req, key, scopedKey, fields, onBase) : null; }
+    catch (err) {
+      console.error('[data] read before merge failed:', err.message);
+      return refuseUnchecked(res, key);
+    }
+    if (knobbed && knobbed.answer) return res.status(knobbed.answer.status).json(knobbed.answer.body);
+    if (knobbed) fields = knobbed.fields;
+    const removeKeys = knobbed ? knobbed.remove : [];
     // Nor its contract by year, whose bid figures are worked out from the
     // prices: a whole save below level 3 has each year's worked out by the
     // server from the stored prices (api/lib/job-money-keep.js keepYears),
     // and a merge would store the caller's. No page merges it in at any level.
-    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'contract-years')
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'contract-years') && !(knobbed && knobbed.kept)
         && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s contract by year.' });
     }
@@ -2012,7 +2025,7 @@ module.exports = async (req, res) => {
     const nothingToMerge = r => r.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
     const updated = onBase !== null ? await sql`
       UPDATE app_data
-      SET value = value || ${JSON.stringify(fields)}::jsonb,
+      SET value = (value - ${removeKeys}::text[]) || ${JSON.stringify(fields)}::jsonb,
           updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
       WHERE key = ${scopedKey}
         AND updated_at = ${onBase}::timestamptz

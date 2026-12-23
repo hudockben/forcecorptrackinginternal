@@ -12,7 +12,9 @@
  * them by year; Home sets them against each contract as Left to Bill.
  *
  * The readers below are the pages' own, word for word (the block after
- * "Invoices: what a job billed, and when" on each page):
+ * "Invoices: what a job billed, and when" on each page), and so are the two
+ * a change to the lines goes through (_invOwn, _invSync: Mathis's invoice
+ * cards, kinds/invoices.js):
  * scripts/test-mathis-job-invoices.js lifts each one from all four pages and
  * checks these give the same answer, so the two cannot drift. Mathis reads a
  * job's invoices through these alone — never a second reading of them.
@@ -70,6 +72,19 @@ function _invByYear(p) {
   });
   Object.keys(out).forEach(y => { out[y] = _invCents(out[y]); });
   return out;
+}
+
+/** The job's own list of invoices, to change. A job with none yet takes its
+ *  Invoiced to Date figure in as the first line, with no date. */
+function _invOwn(p) {
+  if (!Array.isArray(p.invoices)) p.invoices = _invLines(p).map(({ legacy, ...l }) => l);
+  return p.invoices;
+}
+
+/** After a change to the lines: Invoiced to Date follows their total. */
+function _invSync(p) {
+  const t = _invTotal(p);
+  p['invoiced'] = t ? String(t) : '';
 }
 
 // ── Home's per-job billing ────────────────────────────────────────────────
@@ -130,6 +145,8 @@ module.exports = {
   _invLines,
   _invTotal,
   _invByYear,
+  _invOwn,
+  _invSync,
   billing,
   amountOrNull,
   retentionOf,

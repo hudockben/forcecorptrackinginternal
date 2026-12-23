@@ -115,5 +115,55 @@ function conscheduleAllowed(who, division) {
   return Boolean(l && (CONSCHEDULE_TIERS[division] || []).includes(l));
 }
 
+// ── G3: a merge that also takes keys off, or puts a card's keys back ──────
+// The only key a page takes off a job (its contract by year: cyrClear, the
+// last cyrDropYear), and the keys an Undo of an invoice, combined invoice or
+// contract-split card puts back exactly (kinds/invoices.js): a job keyed in
+// before invoice lines had no `invoices`, so its Undo takes the key off.
+const REMOVE_KEYS = Object.freeze(['contract-years']);
+const UNDO_KEYS = Object.freeze(['invoices', 'invoiced', 'invoiceCombosGone', 'contract-years']);
+const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * fieldsRefusal for a Mathis merge that names the `remove` or `undoAction`
+ * knob (api/lib/mathis-knobs.js): the table over every key the merge
+ * changes, those it sets (`fields`), those `remove` takes off and those
+ * `undo.remove` takes off (a `together` row is met by all of them at once,
+ * so an Undo that sets Invoiced to Date and takes `invoices` off is one
+ * change of both). `remove` names only REMOVE_KEYS; an Undo names only
+ * UNDO_KEYS, in its `after` (the values its card left, which the record must
+ * still hold), and sets or takes off only keys named there. Words, or null.
+ */
+function changeRefusal(who, division, fields, remove, undo) {
+  if (!DIVISIONS.includes(division)) return 'This is not a job record of a job division.';
+  const set = isPlain(fields) ? Object.keys(fields) : [];
+  if (remove !== undefined && (!Array.isArray(remove) || remove.some(k => typeof k !== 'string'))) return 'What is taken off is a list of field names.';
+  const off = Array.isArray(remove) ? remove : [];
+  for (const k of off) if (!REMOVE_KEYS.includes(k)) return `"${k}" is not taken off a job from chat.`;
+  let undoOff = [];
+  if (undo !== undefined) {
+    if (!isPlain(undo) || !isPlain(undo.after) || (undo.remove !== undefined && (!Array.isArray(undo.remove) || undo.remove.some(k => typeof k !== 'string')))) {
+      return 'An Undo names the values its card left and the fields it takes off.';
+    }
+    const named = Object.keys(undo.after);
+    if (!named.length) return 'Nothing to change.';
+    for (const k of named) if (!UNDO_KEYS.includes(k)) return `"${k}" is not put back by an Undo from chat.`;
+    undoOff = undo.remove || [];
+    for (const k of set.concat(undoOff)) if (!named.includes(k)) return `An Undo puts back only what its card changed, and "${k}" is not one of them.`;
+  }
+  const keys = [...new Set(set.concat(off, undoOff))];
+  if (!keys.length) return 'Nothing to change.';
+  const l = levelOf(who, division);
+  if (!l) return 'You do not have access to this division.';
+  for (const k of keys) {
+    if (REFUSED_KEYS.includes(k)) return `"${k}" is not changed from chat.`;
+    const row = rowFor(k, division);
+    if (!row) return `"${k}" is not a field a change from chat sets in this division.`;
+    if (!row.levels.includes(l)) return `Your level in this division cannot change "${k}" from chat.`;
+    if (row.together && !row.keys.every(x => keys.includes(x))) return `${row.keys.map(x => `"${x}"`).join(' and ')} are changed together.`;
+  }
+  return null;
+}
+
 module.exports = { DIVISIONS, INFO_KEYS, TABLE, REFUSED_KEYS, L2_UP, L3_UP, CONSCHEDULE_TIERS,
-  levelOf, rowFor, keyAllowed, fieldsRefusal, conscheduleAllowed };
+  levelOf, rowFor, keyAllowed, fieldsRefusal, conscheduleAllowed, REMOVE_KEYS, UNDO_KEYS, changeRefusal };

@@ -919,6 +919,20 @@ const summaryOf = (reg, kinds) => ({
   poTools: reg.TOOLS ? reg.TOOLS.map(t => t.name) : null,
   records: reg.RECORDS_KINDS ? reg.RECORDS_KINDS.slice() : null,
 });
+// The lanes stacked after G4 (PR 4 G3, G6, G5) each add a module after
+// ./bid-lines in kinds/index.js MODULES; what one adds is its own, checked by
+// its own suite.
+function laterModules() {
+  const src = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/index.js'), 'utf8');
+  const m = /const MODULES = \[([\s\S]*?)\];/.exec(src);
+  const names = m ? [...m[1].matchAll(/require\('\.\/([\w-]+)'\)/g)].map(x => x[1]) : [];
+  const at = names.indexOf('bid-lines');
+  const mods = at < 0 ? [] : names.slice(at + 1).map(n => require(path.join(ROOT, 'api/lib/mathis-actions/kinds', n)));
+  const kinds = mods.flatMap(x => Object.keys(x.KINDS || {}));
+  const ks = mods.flatMap(x => Object.values(x.KINDS || {}));
+  return { kinds, tools: mods.flatMap(x => (x.TOOLS || []).map(t => t.name)),
+    families: [...new Set(ks.map(k => k.family))], records: [...new Set(ks.map(k => k.records).filter(Boolean))] };
+}
 async function guard() {
   const { rev, why: w } = baseRev();
   section(`Guard: every kind, tool, family and intent reading before G4 is as it was (${rev || 'not readable'})`);
@@ -929,18 +943,22 @@ async function guard() {
     const reqBase = p => require(path.join(dir, p));
     const base = summaryOf(reqBase('api/lib/mathis-actions/registry.js'), reqBase('api/lib/mathis-actions/kinds'));
     const now = summaryOf(registry, rowKinds);
+    const later = laterModules();
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
-    const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds));
+    const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds) && !later.kinds.includes(k));
     ok('every kind before G4 unchanged (family, records, verb, red, tool, multi, card fields), and G4\'s six kinds added, no other',
       !changedK.length && same(addedK.slice().sort(), G4_KINDS.slice().sort()), [changedK, addedK]);
     const changedT = Object.keys(base.tools).filter(t => base.tools[t] !== now.tools[t]);
-    const addedT = Object.keys(now.tools).filter(t => !(t in base.tools));
+    const addedT = Object.keys(now.tools).filter(t => !(t in base.tools) && !later.tools.includes(t));
     ok('every row tool before G4 unchanged (kind, family, homes, description, schema), and G4\'s six tools added',
       !changedT.length && same(addedT.slice().sort(), Object.keys(G4_TOOLS).sort()), [changedT, addedT]);
-    ok('the families: those before, in their order, then bid-line; the records kinds unchanged (bid lines are job records)',
-      same(now.families, base.families.concat(['bid-line'])) && same(now.records, base.records), [now.families, now.records]);
+    ok('the families: those before, in their order, then bid-line (then the later lanes\'); the records kinds unchanged (bid lines are job records)',
+      same(now.families.slice(0, base.families.length + 1), base.families.concat(['bid-line']))
+      && now.families.slice(base.families.length + 1).every(f => later.families.includes(f))
+      && same(now.records.slice(0, base.records.length), base.records)
+      && now.records.slice(base.records.length).every(r => later.records.includes(r)), [now.families, now.records]);
     const baseIntent = reqBase('api/lib/mathis-actions/intent.js');
-    ok('the delete kinds: those before, then G4\'s two; the purchase-order tools unchanged', same(intent.DELETE_KINDS, baseIntent.DELETE_KINDS.concat(['bid.line.remove', 'bid.co.delete']))
+    ok('the delete kinds: those before, then G4\'s two; the purchase-order tools unchanged', same(intent.DELETE_KINDS.filter(k => !later.kinds.includes(k)), baseIntent.DELETE_KINDS.concat(['bid.line.remove', 'bid.co.delete']))
       && same(now.poTools, base.poTools), intent.DELETE_KINDS.slice(-4));
     const corpus = new Set();
     for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js'))) {

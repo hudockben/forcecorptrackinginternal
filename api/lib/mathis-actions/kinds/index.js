@@ -64,7 +64,8 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./templates'),
   require('./sched-bookings'),
   require('./jobs'),
-  require('./bid-lines')];
+  require('./bid-lines'),
+  require('./invoices')];
 
 const KINDS = {};
 const TOOLS = [];

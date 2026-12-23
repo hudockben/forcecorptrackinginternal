@@ -384,6 +384,9 @@ ROW_ALL.push(...PR4_G2_KINDS);
 // PR 4 G4: a job's bid lines (kinds/bid-lines.js).
 const PR4_G4_KINDS = ['bid.line', 'bid.line.add', 'bid.line.remove', 'bid.co.add', 'bid.co.delete', 'bid.complete'];
 ROW_ALL.push(...PR4_G4_KINDS);
+// PR 4 G3: a job's invoices, Turf's combined invoices and contract by year (kinds/invoices.js).
+const PR4_G3_KINDS = ['job.invoice', 'job.invoice.add', 'job.invoice.delete', 'job.combo', 'job.combo.delete', 'job.contractYears'];
+ROW_ALL.push(...PR4_G3_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -405,6 +408,9 @@ for (const k of ROW_ALL) {
   // The CRM's cards (PR 5 G7) are sales's own records: sales sees them as level 3 does (D4).
   if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
+  // A job's invoices, shares and split (PR 4 G3): not sent to sales, so not shown to it at all (the hidden card).
+  else if (PR4_G3_KINDS.includes(k)) ok(`${k}: sales sees nothing of it (the hidden card)`, K.cardFields.sales.sections.length === 0
+    && K.cardFields.sales.rows.length === 0, K.cardFields.sales);
   // A job's own record (PR 4): sales sees its identity only, the Job and Division rows (R13).
   else if (/^job\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
     && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
@@ -2120,6 +2126,8 @@ MULTI_KINDS.push('sched.booking.create-edit');
 MULTI_KINDS.push('job.fields', 'job.homeYear');
 // PR 4 G4: the fields of bid lines, and Mark Complete, on several lines (of one job, or several jobs by the quick edit).
 MULTI_KINDS.push('bid.line', 'bid.complete');
+// PR 4 G3: the same change to several invoices of one job.
+MULTI_KINDS.push('job.invoice');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

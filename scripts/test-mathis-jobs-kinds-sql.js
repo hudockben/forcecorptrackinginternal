@@ -358,7 +358,7 @@ async function wiring() {
     && !TIERS_T.rowFor('home-year', 'kiewit') && same(TIERS_T.rowFor('ppSchedule', 'mansio').levels, TIERS_T.L2_UP));
   ok('…CONSCHEDULE_TIERS for G6: Turf level 3, admin and platform; Kiewit and Mansio level 2 and up; Paving none', Boolean(TIERS_T)
     && same(TIERS_T.CONSCHEDULE_TIERS, { turf: ['level3', 'admin', 'platform'], paving: [], kiewit: TIERS_T.L2_UP, mansio: TIERS_T.L2_UP }));
-  // The lanes after G2 name their own knobs (PR 4 G4: bidLine, markComplete); G2's kinds send none.
+  // The lanes after G2 name their own knobs (PR 4 G4: bidLine, markComplete; G3: keepYears, remove, undoAction); G2's kinds send none.
   const sendsKnob = rel => /\bmathis\s*:/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1'));
   ok('…mathis-knobs.js: no loosening knob of G2\'s own', Boolean(MK) && Array.isArray(MK.KNOBS) && Object.isFrozen(MK.KNOBS)
     && !['api/lib/mathis-actions/kinds/jobs.js', 'api/lib/mathis-actions/kinds/job-write.js'].some(sendsKnob), MK && MK.KNOBS);

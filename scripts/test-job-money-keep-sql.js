@@ -1036,6 +1036,15 @@ async function testMathis() {
         && /\nconst keyParts = item => \{\n\s+const req = item\.request \|\| \{\};\n\s+return \{ key: txt\(req\.key\)/.test(s)
         && (s.match(/\bW\.patchJob\([^)]*\)/g) || []).every(x => /^W\.patchJob\(ctx, key, /.test(x))
         && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,') },
+    // PR 4 G3: a job's invoices, Turf's combined invoices and contract by
+    // year, the same merge, each key a job record's (jobKeyOf), each call
+    // built from one (callOf) and run as built.
+    { file: KS + 'invoices.js', line: /^const callOf = \(key, fields\) => \(\{ handler: 'data\/\[key\]', method: 'PATCH', query: \{ key, versions: '1' \}, body: \{ fields \} \}\);$/,
+      keys: s => (s.match(/\bconst key = [^;]+;/g) || []).length > 0
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => /^const key = W\.jobKeyOf\((?:d|TURF), (?:job\.id|st\.projId|r\.job\.id|id)\);$/.test(x))
+        && /\nconst keyParts = item => \{\n\s+const req = item\.request \|\| \{\};\n\s+return \{ key: txt\(req\.key\)/.test(s)
+        && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(w.key,')
+        && (s.match(/\bC\.runCall\([^)]*/g) || []).every(x => /^C\.runCall\(ctx, call\b/.test(x)) },
   ];
   // Every use is exactly one row's line in that row's file, each row has its
   // one line, and each row's keys hold.
@@ -1057,6 +1066,10 @@ async function testMathis() {
     !callsOk(dataUses, withJobsSrc(srcOf(jobsFile).replace('const key = W.jobKeyOf(d, job.id);', "const key = 'fct_scheduler_rows';"))).ok
       && !callsOk(dataUses.concat(`${jobsFile}: request: { call: { handler: 'data/[key]', method: 'PATCH', query: { key: 'fct_scheduler_rows' }, body: { fields } } },`), srcOf).ok
       && !callsOk(dataUses.concat(`${KS}conschedule.js: return { handler: 'data/[key]', method: 'PUT', query: { key } };`), srcOf).ok);
+  const invFile = KS + 'invoices.js';
+  assert('  (control) an invoice kind that merges into a key that is not a job record\'s is refused by it',
+    !callsOk(dataUses, rel => (rel === invFile ? srcOf(invFile).replace('const key = W.jobKeyOf(TURF, id);', "const key = 'fct_scheduler_rows';") : srcOf(rel))).ok
+      && !callsOk(dataUses, rel => (rel === invFile ? srcOf(invFile).replace('callOf(key, send)', 'callOf(ROWS_KEY, send)') : srcOf(rel))).ok);
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',

@@ -1101,6 +1101,51 @@ FAMILY_NOUNS.planner = { test: t => PLANNER_NAMED.test(t) && !PLANNER_NOT.test(t
 FAMILY_VERBS.planner = /\bplan(?:s|ning)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bbook(?:s|ing)?\b/i;
 FAMILY_KINDS.planner = [];
 
+// ── PR 4 G3: a job's invoices, Turf's combined invoices, a contract by year ─
+// Added after the families before them, and reading nothing of theirs but
+// G2's job words: every phrase that names neither reads exactly as before.
+//
+// invoice: an invoice of a job ("add an invoice to job MR-101", "date
+// invoice 1001 on the Maple Run Fields job", "delete invoice 2 on MR-101"),
+// or a combined invoice ("combine an invoice between MR-101 and MR-102").
+// Never a supplier's or a vendor's invoice, one on a purchase order, a
+// delivery or a ticket with no job word ("attach the invoice to PO-0043"),
+// or a read asked for. An invoice's own number ("INV-1001") names no job.
+const INVOICE_WORD = /\binvoices?\b/i;
+const COMBINED_INVOICE = /\b(?:combined|combo|shared)\s+invoices?\b|\binvoices?\s+(?:shared|split|combined)\s+(?:between|among|across|over|by)\b|\bcombin(?:e|es|ing)\b[^.?!]{0,60}?\binvoices?\b/i;
+const INVOICE_NOT = /\b(?:suppliers?|vendors?)(?:'s|s'|’s)?\s+(?:[\w-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:from|of|by)\s+(?:the\s+|a\s+|our\s+)?(?:suppliers?|vendors?)\b/i;
+const INVOICE_PO = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\bdeliver(?:y|ies)\b|\btickets?\b/i;
+// The invoice's own number ("invoice 1001", "invoice #INV-9") set aside before
+// the job is looked for, never the word job or project after it ("add
+// invoice job 1001": job 1001 is the job).
+const INVOICE_OWN_NUMBER = /\binvoices?\s*(?:#|no\.?|number)?\s*(?!(?:jobs?|projects?)\b)[A-Z0-9][\w-]*/gi;
+function invoiceNamed(t) {
+  if (!INVOICE_WORD.test(t) || JOB_READ_ASK.test(t) || INVOICE_NOT.test(t)) return false;
+  if (INVOICE_PO.test(t) && !JOB_WORD.test(t)) return false;
+  if (COMBINED_INVOICE.test(t)) return true;
+  return jobPointed(t.replace(INVOICE_OWN_NUMBER, 'invoice'));
+}
+FAMILY_NOUNS.invoice = { test: t => invoiceNamed(t) };
+// An invoice dated, combined or shared, split over jobs, renumbered.
+FAMILY_VERBS.invoice = /\bdat(?:e|es|ing)\s+(?:the\s+|that\s+|this\s+)?invoices?\b|\bcombin(?:e|es|ing)\b|\bshar(?:e|es|ing)\b|\bsplit(?:s|ting)?\b|\bre-?number(?:s|ing)?\b/i;
+RECORD_NOUNS.invoice = new Set(['invoice', 'invoices']);
+CONTAINER_RE.invoice = /\binvoices\b/;
+FAMILY_KINDS.invoice = ['job.invoice.delete', 'job.combo.delete'];
+DELETE_KINDS.push('job.invoice.delete', 'job.combo.delete');
+// contract-split: a Turf job's contract by year ("split the contract on job
+// MR-101 between 2025 and 2026", "set 2025's part of the contract to 40,000",
+// "put all of the contract in one year"). Never a purchase order's or a
+// subcontract's, nor a read asked for.
+const SPLIT_CONTRACT = /\bcontracts?\b/i;
+const SPLIT_WORDS = /\bby\s+years?\b|\bper\s+year\b|\beach\s+year\b|\bsplit(?:s|ting)?\b|\bin\s+one\s+year\b|\bpart\s+of\s+the\s+contract\b|\b(?:19|20)\d{2}(?:'s|’s)?\s+part\b|\b(?:earlier|later|another)\s+year\b/i;
+function splitNamed(t) {
+  if (!SPLIT_CONTRACT.test(t) || !SPLIT_WORDS.test(t) || JOB_READ_ASK.test(t)) return false;
+  return !(G5_PO_RE.test(t) && !JOB_WORD.test(t));
+}
+FAMILY_NOUNS['contract-split'] = { test: t => splitNamed(t) };
+FAMILY_VERBS['contract-split'] = /\bsplit(?:s|ting)?\b|\bstart(?:s|ing)?\b|\bdrop(?:s|ping)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bspread(?:s|ing)?\b|\bdivid(?:e|es|ing)\b/i;
+FAMILY_KINDS['contract-split'] = [];
+
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of
 // files on this turn, never a file's text. A turn is a filing request when it
