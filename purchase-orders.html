@@ -292,6 +292,16 @@
     }
     .scan-status.err { color: var(--red); border-color: rgba(239,68,68,0.4); }
     .scan-status.warn { color: var(--yellow); border-color: rgba(234,179,8,0.4); }
+    /* A receipt PDF in place of the photo: its name, size and pages, and a
+       button that opens it in a new tab to check the figures against. */
+    .scan-file {
+      display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0.75rem; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--surface2); margin-bottom: 0.85rem;
+    }
+    .scan-file-text { flex: 1 1 auto; min-width: 0; }
+    .scan-file-name { font-size: 0.82rem; overflow-wrap: anywhere; }
+    .scan-file-meta { font-size: 0.7rem; color: var(--muted); margin-top: 0.15rem; }
+    .scan-file .btn { flex: none; text-decoration: none; }
     .scanned-mark { color: var(--green); font-size: 0.62rem; margin-left: 0.3rem; }
 
     .spinner {
@@ -367,6 +377,7 @@
          job on a phone is to confirm the right receipt was photographed, which
          a smaller one does just as well. */
       .receipt-preview { max-height: 22vh; min-height: 110px; }
+      .scan-file .btn { min-height: 44px; display: inline-flex; align-items: center; }
 
       .sheet { max-height: 100%; border-radius: 12px; }
       .backdrop { padding: 0.5rem; align-items: flex-start; }
@@ -438,7 +449,9 @@
     </div>
     <div class="tools">
       <div class="scan-cta">
-        <button class="btn btn-green" id="scan-btn" onclick="openScanSheet()">&#128247; Scan Receipt</button>
+        <button class="btn btn-green" id="scan-btn" onclick="openScanSheet()"
+                title="A photo or a PDF of a receipt, ticket or invoice. You can also drop one here."
+                ondragover="scanDragOver(event)" ondrop="scanDrop(event, null)">&#128247; Scan Receipt</button>
       </div>
       <button class="btn" id="clear-filters-btn" onclick="clearFilters()" style="display:none">Clear Filters</button>
       <button class="btn" onclick="exportCSV()">&#8595; Export CSV</button>
@@ -526,7 +539,9 @@
      spreadsheet or the supplier's email showed greyed out in the picker even
      though the server would have filed it. .heic/.heif are named as well as
      image/* for a desktop that does not type them as images. -->
-<input type="file" id="receipt-capture" accept="image/*" style="display:none" />
+<!-- Scan Receipt reads a photo or a PDF. A file is taken as a PDF only when
+     its own first bytes say so (pdfBytesOf); its name and type never do. -->
+<input type="file" id="receipt-capture" accept="image/*,application/pdf,.pdf" style="display:none" />
 <input type="file" id="attach-capture"  accept="image/*,.heic,.heif,.pdf,.csv,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.msg,.eml,.dwg,.zip" style="display:none" />
 
 <script>
@@ -3714,7 +3729,7 @@ function linesPanelHTML(po, colspan) {
       '</table></div>' +
       '<div style="display:flex;gap:0.5rem;margin-top:0.6rem;flex-wrap:wrap">' +
         (capsFor(po._division).canEdit ? '<button class="btn" onclick="addLine(\'' + jsAttr(po.id) + '\')" style="font-size:0.72rem;padding:0.25rem 0.75rem;background:rgba(129,140,248,0.12);border-color:rgba(129,140,248,0.35);color:var(--green)">+ Add Delivery</button>' : '') +
-        (capsFor(po._division).canEdit ? '<button class="btn" onclick="scanIntoPO(\'' + jsAttr(po.id) + '\')" style="font-size:0.72rem;padding:0.25rem 0.75rem">&#128247; Scan a receipt into this order</button>' : '') +
+        (capsFor(po._division).canEdit ? '<button class="btn" onclick="scanIntoPO(\'' + jsAttr(po.id) + '\')" ondragover="scanDragOver(event)" ondrop="scanDrop(event, \'' + jsAttr(po.id) + '\')" title="A photo or a PDF of the receipt. You can also drop one here." style="font-size:0.72rem;padding:0.25rem 0.75rem">&#128247; Scan a receipt into this order</button>' : '') +
       '</div>' +
       '<div style="margin-top:0.7rem">' +
         '<div class="section-label">Notes</div>' +
@@ -4609,7 +4624,8 @@ async function dropStoredBytes(po, storageKey) {
 /* ═══════════════════════════════════════════
    SCAN SHEET
 ═══════════════════════════════════════════ */
-let scanState = null;   // { dataUrl, blob, filename, receipt, targetPoId, token }
+let scanState = null;   // { dataUrl, blob, filename, receipt, targetPoId, token, retry, denied }
+                        // a PDF also: { pdf: true, size, pages, read, textless, pdfUrl }, with dataUrl null
 
 // Which scan is current. Every scan takes a number, and a reply whose number is
 // no longer the live one is dropped — that is what stops an abandoned scan
@@ -4677,6 +4693,7 @@ function closeScan() {
   overlayHidden(document.getElementById('scan-backdrop'));
   unlockBodyScroll();
   _scanToken++;          // whatever is in flight is no longer wanted
+  if (scanState && scanState.pdfUrl) URL.revokeObjectURL(scanState.pdfUrl);
   scanState = null;
 }
 
@@ -4690,6 +4707,123 @@ function renderScanSheet(body) {
   // background, and closing it leaves the list somewhere else entirely.
   lockBodyScroll();
   overlayShown(document.getElementById('scan-backdrop'));
+}
+
+/* ── A receipt PDF ──────────────────────────────────────────────────────────
+   Scan reads a PDF as well as a photo: a supplier's invoice that came by email
+   is a PDF, not something to photograph off a screen. Only bytes that start
+   "%PDF-" are taken as one; a file NAMED .pdf that is anything else goes the
+   photo way, where a browser that cannot draw it says so. The PDF is never
+   shrunk or redrawn: what Save attaches is the file as it came, as an
+   application/pdf blob made from its bytes (never the File itself). */
+
+// The largest PDF Scan reads, the same figure as api/ai/receipt-scan.js's
+// PDF_MAX_BYTES. A bigger one is not sent: the form opens empty, and the PDF
+// still attaches to the order at Save.
+const SCAN_PDF_MAX_BYTES = 3 * 1024 * 1024;
+
+/** A PDF's bytes (ArrayBuffer) when the file's own first bytes say PDF, else null. */
+async function pdfBytesOf(file) {
+  try {
+    const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    if (String.fromCharCode.apply(null, Array.from(head)) !== '%PDF-') return null;
+    return await file.arrayBuffer();
+  } catch { return null; }
+}
+
+/** The PDF's own name, kept to letters, digits, -, _ and ., or a dated one. */
+function scanPdfName(name) {
+  const base = String(name || '').replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80);
+  return (base || 'receipt-' + localDateStr() + '-' + Date.now().toString(36)) + '.pdf';
+}
+
+/** A blob as base64, without its data: prefix. */
+function blobBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || '').split(',')[1] || '');
+    r.onerror = () => reject(new Error('That PDF could not be read in this browser'));
+    r.readAsDataURL(blob);
+  });
+}
+
+// The supplier names sent with a PDF: the endpoint reads this many
+// (api/ai/receipt-scan.js MAX_VENDOR_HINTS), and a 3 MB PDF with them fits
+// the 4.5 MB request the platform takes. A photo's request is unchanged.
+const SCAN_VENDOR_HINTS = 400;
+
+/** What the scan endpoint is sent for a PDF. */
+async function pdfScanBody(held) {
+  return {
+    pdfBase64: await blobBase64(held.blob),
+    mediaType: 'application/pdf',
+    vendors: (catalog.vendors || []).map(v => v.name).slice(0, SCAN_VENDOR_HINTS),
+  };
+}
+
+const scanMb = n => (n / 1048576).toFixed(1);
+/** A file's size in words: KB below 1,000 KB, so a 40 KB invoice never reads "0.0 MB". */
+const scanSize = n => n < 1000 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' KB' : scanMb(n) + ' MB';
+
+/** The PDF in hand, as the sheet shows it: name, size, pages, and Open the PDF. */
+function scanPdfChip(held, withOpen) {
+  const pages = held.pages ? ' · ' + held.pages + (held.pages === 1 ? ' page' : ' pages') : '';
+  let open = '';
+  if (withOpen) {
+    if (!held.pdfUrl) held.pdfUrl = URL.createObjectURL(held.blob);
+    // A new tab, never this page: noopener, and only the application/pdf blob.
+    open = '<a class="btn" id="sc-open-pdf" href="' + esc(held.pdfUrl) + '" target="_blank" rel="noopener">Open the PDF</a>';
+  }
+  return '<div class="scan-file"><div class="scan-file-text"><div class="scan-file-name">' + esc(held.filename) + '</div>' +
+    '<div class="scan-file-meta">PDF · ' + scanSize(held.size) + pages + '</div></div>' + open + '</div>';
+}
+
+/** A file dragged over a Scan button: say it can be dropped there. */
+function scanDragOver(e) {
+  if (!perm.canEdit || !e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+}
+
+/** A photo or a PDF dropped on a Scan button: the same scan as choosing it. */
+async function scanDrop(e, poId) {
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  await beginScan(poId || null, f);   // which asks perm.canEdit first, as a tap does
+}
+
+/** Read a PDF already checked as one, for a new order or the order targetPoId. */
+async function scanPdf(bytes, name, targetPoId, token, live) {
+  scanState = {
+    dataUrl: null,
+    blob: new Blob([bytes], { type: 'application/pdf' }),
+    filename: scanPdfName(name),
+    receipt: null,
+    targetPoId: targetPoId || null,
+    token,
+    pdf: true, size: bytes.byteLength, pages: null, read: null, textless: [], retry: false, denied: false, pdfUrl: null,
+  };
+  const held = scanState;
+  let receipt = null, scanError = null;
+  if (held.size > SCAN_PDF_MAX_BYTES) {
+    scanError = 'This PDF is ' + scanMb(held.size) + ' MB. Scan reads PDFs up to ' + (SCAN_PDF_MAX_BYTES / 1048576) +
+      ' MB: type the figures in — the PDF still attaches to the order.';
+  } else {
+    try {
+      const res = await api('POST', '/ai/receipt-scan', await pdfScanBody(held));
+      receipt = res && res.receipt ? res.receipt : null;
+      notePdfRead(held, res);
+    } catch (err) {
+      scanError = noteScanFailure(held, err);
+    }
+  }
+  _scanBusy = false;
+  if (!live()) return;
+  scanState = held;
+  scanState.receipt = receipt;
+  renderScanForm(receipt, scanError);
 }
 
 /** Toolbar entry point: a photo becomes a brand-new order. */
@@ -4710,7 +4844,72 @@ function cancelScan() {
   closeScan();
 }
 
-async function beginScan(targetPoId) {
+/** The sheet while a receipt is read: the same words for a photo and a PDF. */
+function scanWaitHTML(isPdf, again) {
+  return '<h2>Reading the receipt</h2>' +
+    // Honest about the wait. "A few seconds" set the expectation at two or
+    // three, so at fifteen the reasonable conclusion is that it has hung.
+    // And nothing is stored yet: the file is only held in this page.
+    '<div class="sub">' + (again ? 'Second attempt. ' : '') + 'Usually under half a minute. The file stays here — ' +
+    'if the read fails you can still type the figures in.</div>' +
+    '<div class="scan-status"><span class="spinner"></span>' + (isPdf ? 'Reading the PDF…' : 'Looking at the photo…') + '</div>' +
+    '<div class="sheet-actions"><button class="btn" onclick="cancelScan()">Cancel</button></div>';
+}
+
+/** How a PDF was read, from the scan endpoint's answer: the PDF itself, or its text (and its pages with none). */
+function notePdfRead(held, res) {
+  held.read  = res && (res.read === 'text' || res.read === 'pdf') ? res.read : null;
+  held.pages = res && Number.isInteger(res.pages) && res.pages > 0 ? res.pages : null;
+  held.textless = held.read === 'text' && res && Array.isArray(res.textless)
+    ? res.textless.filter(n => Number.isInteger(n) && n > 0) : [];
+}
+
+/**
+ * A read that failed, noted on what the sheet holds: whether another read can
+ * help (not after a 4xx: the same file is refused the same way, a photo as
+ * well as a PDF) and whether this login may not scan at all (403, a level
+ * lowered since this tab signed in). Returns the sentence to show.
+ */
+function noteScanFailure(held, err) {
+  const status = err && err.status;
+  held.retry  = !(status >= 400 && status < 500);
+  held.denied = status === 403;
+  const msg = String((err && err.message) || 'The read failed');
+  // A server from before PDFs (a deploy rolled back) asks for a photo.
+  if (held.pdf && status === 400 && /^imageBase64 is required/.test(msg)) {
+    return 'Scan cannot read PDFs just now. Type the figures in — the PDF still attaches.';
+  }
+  return msg;
+}
+
+/** "Page 7" / "Pages 3 and 4" / "Pages 2, 5 and 6", or a count for a long list. */
+function scanPageList(nums) {
+  if (nums.length > 6) return nums.length + ' pages';
+  return (nums.length === 1 ? 'Page ' : 'Pages ') +
+    (nums.length === 1 ? nums[0] : nums.slice(0, -1).join(', ') + ' and ' + nums[nums.length - 1]);
+}
+
+/**
+ * Why a read failed, as the sheet says it: the reason as its own sentence,
+ * then what is next, unless the reason says it already. "Read again" only
+ * where another read can help; a login that may not scan is told only that.
+ */
+function scanFailHTML(held, scanError) {
+  const isPdf = Boolean(held.pdf);
+  let said = String(scanError || '').trim();
+  if (said && !/[.!?…]$/.test(said)) said += '.';
+  const what = isPdf ? 'PDF' : 'photo';
+  const next = held.denied || /type the figures in/i.test(said) ? ''
+    : held.retry ? ' Try again, or fill it in below — the ' + what + ' still gets attached.'
+      : ' Fill it in below — the ' + what + ' still gets attached.';
+  return '<div class="scan-status err">Could not read the ' + (isPdf ? 'PDF' : 'receipt') + ' automatically. ' + esc(said) + next +
+    (held.retry ? '<div style="margin-top:0.5rem"><button class="btn" onclick="rereadScan()">' +
+      (isPdf ? 'Read it again' : 'Read the photo again') + '</button></div>' : '') +
+    '</div>';
+}
+
+/** `dropped`: a file dropped on a Scan button, in place of choosing one. */
+async function beginScan(targetPoId, dropped) {
   if (!perm.canEdit) return;
   // The same check "+ New PO" makes, before the camera opens rather than after
   // the photo is taken and the figures reviewed. A scan with nowhere to land
@@ -4719,7 +4918,7 @@ async function beginScan(targetPoId) {
     toast('No purchase-order list is available to raise an order in right now. Reload and try again.', 'err');
     return;
   }
-  const file = await pickImage('receipt-capture');
+  const file = dropped || await pickImage('receipt-capture');
   if (!file) return;
 
   // This scan's number. Every step below checks it is still the live one before
@@ -4728,15 +4927,13 @@ async function beginScan(targetPoId) {
   const token = ++_scanToken;
   const live  = () => _scanToken === token;
 
+  // A PDF by its own first bytes, never by its name or type.
+  const pdfBytes = await pdfBytesOf(file);
+  if (!live()) return;
+
   _scanBusy = true;
-  renderScanSheet(
-    '<h2>Reading the receipt</h2>' +
-    // Honest about the wait. "A few seconds" set the expectation at two or
-    // three, so at fifteen the reasonable conclusion is that it has hung.
-    '<div class="sub">Usually under half a minute. The photo is already saved — ' +
-    'if the read fails you can still type the figures in.</div>' +
-    '<div class="scan-status"><span class="spinner"></span>Looking at the photo…</div>' +
-    '<div class="sheet-actions"><button class="btn" onclick="cancelScan()">Cancel</button></div>');
+  renderScanSheet(scanWaitHTML(Boolean(pdfBytes), false));
+  if (pdfBytes) { await scanPdf(pdfBytes, file.name, targetPoId, token, live); return; }
 
   let shot;
   try {
@@ -4769,6 +4966,7 @@ async function beginScan(targetPoId) {
     targetPoId: targetPoId || null,
     token,
   };
+  const shotHeld = scanState;
 
   let receipt = null, scanError = null;
   try {
@@ -4779,7 +4977,7 @@ async function beginScan(targetPoId) {
     });
     receipt = res && res.receipt ? res.receipt : null;
   } catch (err) {
-    scanError = err.message;
+    scanError = noteScanFailure(shotHeld, err);
   }
 
   _scanBusy = false;
@@ -4797,21 +4995,32 @@ function renderScanForm(receipt, scanError) {
   const r = receipt || {};
   const target = scanState.targetPoId ? purchaseOrders.find(p => p.id === scanState.targetPoId) : null;
 
+  const isPdf = Boolean(scanState.pdf);
+  // The model's own words, shown as text and said to be its.
+  const note = r.notes ? "Reader's note: " + esc(r.notes) : '';
   let status;
   if (scanError) {
-    // A failed read left only one way forward: type all seven fields. The photo
+    // A failed read left only one way forward: type all seven fields. The file
     // is still in scanState, so reading it again costs one tap — and most of
     // these failures are a dropped request rather than an unreadable receipt.
-    status = '<div class="scan-status err">Could not read the receipt automatically (' + esc(scanError) +
-             '). Try again, or fill it in below — the photo still gets attached.' +
-             '<div style="margin-top:0.5rem"><button class="btn" onclick="rereadScan()">Read the photo again</button></div>' +
-             '</div>';
+    // Not after a refusal (a 4xx): the same file is refused the same way.
+    status = scanFailHTML(scanState, scanError);
   } else if (r.confidence === 'low') {
-    status = '<div class="scan-status warn">Read with low confidence — check every figure before saving.' +
-             (r.notes ? ' ' + esc(r.notes) : '') + '</div>';
+    status = '<div class="scan-status warn">Read with low confidence — check every figure' + (isPdf ? ' against the PDF' : '') +
+             ' before saving.' + (note ? ' ' + note : '') + '</div>';
   } else {
-    status = '<div class="scan-status">Read from the photo. Check the figures, then save.' +
-             (r.notes ? ' <span style="color:var(--muted)">' + esc(r.notes) + '</span>' : '') + '</div>';
+    const how = !isPdf ? 'Read from the photo. Check the figures, then save.'
+      : scanState.read === 'text' ? 'Read from the PDF\'s text: check it against the PDF.'
+        : 'Read from the PDF. Check the figures against it, then save.';
+    status = '<div class="scan-status">' + how +
+             (note ? ' <span style="color:var(--muted)">' + note + '</span>' : '') + '</div>';
+  }
+  // A PDF read as its text: its pages with little or no text (pictures,
+  // most likely) were not shown to the reader at all.
+  if (isPdf && !scanError && (scanState.textless || []).length) {
+    const n = scanState.textless.length;
+    status += '<div class="scan-status warn">' + esc(scanPageList(scanState.textless)) + (n === 1 ? ' has' : ' have') +
+      ' little or no text, so Scan could not read ' + (n === 1 ? 'it' : 'them') + ': check ' + (n === 1 ? 'it' : 'them') + ' against the PDF.</div>';
   }
 
   const mark = v => v == null || v === '' ? '' : '<span class="scanned-mark">scanned</span>';
@@ -4832,8 +5041,9 @@ function renderScanForm(receipt, scanError) {
 
   renderScanSheet(
     '<h2>' + (target ? 'Add to ' + esc(target.po_number) : 'New purchase order') + '</h2>' +
-    '<div class="sub">' + (target ? 'From a photographed receipt.' : 'Everything here can be changed afterwards.') + '</div>' +
-    '<img class="receipt-preview" src="' + scanState.dataUrl + '" alt="The receipt being read" />' +
+    '<div class="sub">' + (target ? (isPdf ? 'From a receipt PDF.' : 'From a photographed receipt.') : 'Everything here can be changed afterwards.') + '</div>' +
+    (isPdf ? scanPdfChip(scanState, true)
+      : '<img class="receipt-preview" src="' + esc(scanState.dataUrl) + '" alt="The receipt being read" />') +
     status +
     (target ? '' :
       '<div class="field"><label>Division' + '</label>' +
@@ -5000,6 +5210,9 @@ async function commitScan() {
   // ...and the preview with them, so the retry sheet can show the person which
   // photo it is still holding.
   const shotDataUrl = scanState.dataUrl;
+  // A PDF is shown by its name, size and pages instead.
+  const shotIsPdf = Boolean(scanState.pdf);
+  const shotChip  = shotIsPdf ? scanPdfChip(scanState, false) : '';
 
   let po;
   let created = false;  // did this scan RAISE the order, or attach to one?
@@ -5095,7 +5308,7 @@ async function commitScan() {
     return;
   }
 
-  if (btn) btn.innerHTML = '<span class="spinner"></span>Attaching photo…';
+  if (btn) btn.innerHTML = '<span class="spinner"></span>' + (shotIsPdf ? 'Attaching the PDF…' : 'Attaching photo…');
   let attachError = null;
   let attachUnsure = false;   // the connection dropped mid-filing: it may be there
   try {
@@ -5120,15 +5333,17 @@ async function commitScan() {
     _attachRetry = { poId: po.id, blob: shotBlob, filename: shotName };
     _attachRetry.lineId = line.id;   // ...and the delivery it is for, so the retry files it there too
     renderScanSheet(
-      '<h2>Saved ' + esc(po.po_number) + (attachUnsure ? ' — the photo may not have attached' : ' — the photo did not attach') + '</h2>' +
+      '<h2>Saved ' + esc(po.po_number) + (shotIsPdf
+        ? (attachUnsure ? ' — the PDF may not have attached' : ' — the PDF did not attach')
+        : (attachUnsure ? ' — the photo may not have attached' : ' — the photo did not attach')) + '</h2>' +
       '<div class="sub">' + (attachUnsure
         ? 'The order is saved. The connection dropped while the receipt was being filed.'
         : 'The order is saved. Only the receipt failed to upload.') + '</div>' +
       '<div class="scan-status err">' + esc(attachError) + '</div>' +
-      '<img class="receipt-preview" alt="The receipt just photographed" src="' + esc(shotDataUrl) + '">' +
+      (shotIsPdf ? shotChip : '<img class="receipt-preview" alt="The receipt just photographed" src="' + esc(shotDataUrl) + '">') +
       '<div class="sheet-actions">' +
-        '<button class="btn" onclick="discardAttach()">Without the photo</button>' +
-        '<button class="btn btn-green" onclick="retryAttach()">Try the photo again</button>' +
+        '<button class="btn" onclick="discardAttach()">' + (shotIsPdf ? 'Without the file' : 'Without the photo') + '</button>' +
+        '<button class="btn btn-green" onclick="retryAttach()">' + (shotIsPdf ? 'Try the file again' : 'Try the photo again') + '</button>' +
       '</div>');
     return;
   }
@@ -5146,29 +5361,26 @@ async function commitScan() {
  * it is a poor trade when the receipt may already be back in the bin.
  */
 async function rereadScan() {
-  if (!scanState || !scanState.dataUrl) { toast('That photo is no longer here — take it again.', 'err'); return; }
+  if (!scanState || !(scanState.dataUrl || scanState.pdf)) { toast('That photo is no longer here — take it again.', 'err'); return; }
   const held = scanState;
   const token = ++_scanToken;
   const live  = () => _scanToken === token;
   held.token = token;
 
   _scanBusy = true;
-  renderScanSheet(
-    '<h2>Reading the receipt</h2>' +
-    '<div class="sub">Second attempt. The photo is already saved.</div>' +
-    '<div class="scan-status"><span class="spinner"></span>Looking at the photo…</div>' +
-    '<div class="sheet-actions"><button class="btn" onclick="cancelScan()">Cancel</button></div>');
+  renderScanSheet(scanWaitHTML(Boolean(held.pdf), true));
 
   let receipt = null, scanError = null;
   try {
-    const res = await api('POST', '/ai/receipt-scan', {
+    const res = await api('POST', '/ai/receipt-scan', held.pdf ? await pdfScanBody(held) : {
       imageBase64: held.dataUrl.split(',')[1],
       mediaType: 'image/jpeg',
       vendors: (catalog.vendors || []).map(v => v.name),
     });
     receipt = res && res.receipt ? res.receipt : null;
+    if (held.pdf) notePdfRead(held, res);
   } catch (err) {
-    scanError = err.message;
+    scanError = noteScanFailure(held, err);
   }
   _scanBusy = false;
   if (!live()) return;
@@ -5185,6 +5397,7 @@ async function retryAttach() {
   const po = purchaseOrders.find(p => p.id === _attachRetry.poId);
   if (!po) { _attachRetry = null; closeScan(); toast('That order is no longer on this page.', 'err'); return; }
   const btn = document.querySelector('#scan-sheet .btn-green');
+  const again = _attachRetry.blob && _attachRetry.blob.type === 'application/pdf' ? 'Try the file again' : 'Try the photo again';
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Attaching…'; }
   try {
     await attachToPO(po, _attachRetry.blob, _attachRetry.filename,
@@ -5194,7 +5407,7 @@ async function retryAttach() {
     render();
     toast('Receipt attached to ' + po.po_number + '.');
   } catch (err) {
-    if (btn) { btn.disabled = false; btn.textContent = 'Try the photo again'; }
+    if (btn) { btn.disabled = false; btn.textContent = again; }
     const box = document.querySelector('#scan-sheet .scan-status');
     if (box) box.textContent = err.message;
     toast('Still could not attach it: ' + err.message, 'err');

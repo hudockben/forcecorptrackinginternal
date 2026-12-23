@@ -2469,6 +2469,12 @@ CREATE TABLE IF NOT EXISTS mathis_usage (
     PRIMARY KEY (company_code, user_id, day)
 );
 
+-- Scan Receipt on the Purchase Orders page reads PDFs as well as photos. Each
+-- PDF it sends to the model is counted here, in the same statement that checks
+-- the day's limit (api/ai/receipt-scan.js PDF_DAILY_READS). Photos are not
+-- counted. A row a PDF scan starts has turns 0, which Mathis adds to as before.
+ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS receipt_pdf_scans INTEGER NOT NULL DEFAULT 0;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS SHARES — a Mathis-page conversation shared with people in the
 -- company (sharing, PR 4: api/ai/mathis-module.js, api/lib/mathis-share.js)

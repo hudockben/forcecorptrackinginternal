@@ -3,13 +3,15 @@
  * Text out of an uploaded document, for the Mathis Library.
  *
  *   detectType(buffer, filename) → { kind, contentType } | { error }
- *   extractText(buffer, { kind, filename })
+ *   extractText(buffer, { kind, filename, timeMs? })
  *       → Promise<{ pages: [{ page, text }], thin, warnings, pageCount }>
  *         or throws an Error whose message is plain English, fit to show.
  *         A PDF's also carries pageSizes ([[width, height] in points, as
  *         shown] per page read) and drawing: true when its pages are 11 × 17
  *         in or larger and look like a drawing (many paths, little text)
- *         rather than a big-page text document (looksLikeDrawing)
+ *         rather than a big-page text document (looksLikeDrawing), and
+ *         timedOut: true when a shorter `timeMs` stopped it before its last
+ *         page
  *   extractLayout(buffer, { maxPages, timeMs })
  *       → Promise<{ pageCount, pages: [{ page, width, height, rotate,
  *         items: [{ str, x, y, w, h, angle }], counts }], timedOut }>:
@@ -1061,7 +1063,9 @@ const pdfTooBig = () => Object.assign(userError(`This PDF is too large to read: 
 // A reader stopped twice beside others, or with no time left to try alone:
 // the file is not too big, the server was busy (never "split it").
 const pdfBusy = () => Object.assign(userError('This PDF could not be read just now: the server was busy reading other large files at the same time. Try it again in a minute.'), { memory: true, shared: true });
-const pdfTooSlow = () => userError('This PDF takes too long to read — it may be damaged or unusually complex. Open it, print it to a new PDF, and upload that.');
+// .timedOut: nothing came back inside the time given (Scan Receipt says so in
+// its own words: ../ai/receipt-scan.js).
+const pdfTooSlow = () => Object.assign(userError('This PDF takes too long to read — it may be damaged or unusually complex. Open it, print it to a new PDF, and upload that.'), { timedOut: true });
 const pdfTooManyPages = n => userError(`This PDF has ${fmtInt(n)} pages, more than the library reads (${fmtInt(PDF_MAX_PAGES)}). Split it into smaller files and upload those.`);
 
 // No picture is ever unpacked here: the text needs none, and counting what a
@@ -1618,8 +1622,14 @@ async function pdfPageCount(buffer) {
   return (await readPdf(buf, { countOnly: true })).pageCount;
 }
 
-async function extractPdf(buf, warnings) {
-  const { pageCount: count, texts, failed, read, timedOut, sizes, drawing } = await readPdf(buf);
+/**
+ * A PDF's text. `timeMs` (optional) is a shorter limit than PDF_READ_MS for a
+ * caller with less time (Scan Receipt); without it the read is as it always
+ * was. `timedOut` is true when the clock stopped the read before its last
+ * page, so the pages here are only the first ones (and `thin` judges those).
+ */
+async function extractPdf(buf, warnings, { timeMs } = {}) {
+  const { pageCount: count, texts, failed, read, timedOut, sizes, drawing } = await readPdf(buf, { timeMs });
   if (failed.length) {
     if (failed.length >= read) throw userError('None of this PDF’s pages could be read — it may be damaged. Open it, save or print a fresh copy as PDF, and upload that.');
     warnings.push(`${failed.length === 1 ? 'Page' : 'Pages'} ${listPages(failed)} could not be read.`);
@@ -1639,6 +1649,7 @@ async function extractPdf(buf, warnings) {
   return {
     pages: texts.map((text, i) => ({ page: i + 1, text })), pageCount: count, thin, unreadFrom: capped ? read + 1 : null,
     pageSizes, drawing: looksLikeDrawing(pageSizes, texts, drawing),
+    timedOut: read < count && !capped && Boolean(timedOut),
   };
 }
 
@@ -1672,8 +1683,10 @@ function capPages(pages, max, warnings, unit = 'page') {
 /**
  * The text of a document, page by page. `kind` is what detectType returned.
  * Throws an Error with a plain-English message when the file cannot be read.
+ * `timeMs` (optional, PDFs only) is a shorter read limit than PDF_READ_MS;
+ * a PDF's result then says `timedOut` when the clock stopped it early.
  */
-async function extractText(buffer, { kind, filename } = {}) {
+async function extractText(buffer, { kind, filename, timeMs } = {}) {
   const buf = toBuffer(buffer);
   if (!buf) throw userError('There is no file to read.');
   if (!buf.length) throw userError('The file is empty.');
@@ -1684,7 +1697,7 @@ async function extractText(buffer, { kind, filename } = {}) {
     if (kind === 'image') {
       result = { pages: [], pageCount: null, thin: true };
     } else if (kind === 'pdf') {
-      result = await extractPdf(buf, warnings);
+      result = await extractPdf(buf, warnings, { timeMs });
     } else if (TEXT_KINDS.has(kind)) {
       result = extractPlain(buf, kind, warnings);
     } else {
@@ -1724,6 +1737,7 @@ async function extractText(buffer, { kind, filename } = {}) {
   if (kind === 'pdf') {
     out.pageSizes = result.pageSizes || [];
     out.drawing = Boolean(result.drawing);
+    out.timedOut = Boolean(result.timedOut);
   }
   return out;
 }
