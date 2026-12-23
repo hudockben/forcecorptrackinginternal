@@ -43,6 +43,7 @@ function assert(label, cond, detail) {
   else { failed++; console.error(`  ✗ ${label}${detail !== undefined ? '  — ' + String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 700) : ''}`); }
 }
 const near = (a, b, eps) => a != null && b != null && Math.abs(a - b) <= (eps || 0.006);
+const round2 = n => Math.round(n * 100) / 100;
 
 const db = new Client({ connectionString: url });
 const lazy = (text, params) => {
@@ -255,6 +256,109 @@ async function seedAll() {
   const A10 = r.body.machines.find(m => m.key === 'A');
   assert('every available hour moves with it; break-even does not', r.body.hoursPerDay === 10 && A10.availableHours === W * 10 && A10.breakEvenYear === 255, A10);
 
+  console.log('\nTruck Tracking (the Trucking division), by unit number');
+  const fleetOf = [
+    { unit_key: 'm1', name: 'Mack GU713 Tri-Axle - 0634', vin: '1M2AX07C4GM030634', type: 'Tri-Axle', home_division: 'trucking' },
+    { unit_key: 'm2', name: 'Peterbilt 389 Lowboy - 9246', vin: '1XPXD49X8KD639246', type: 'Lowboy', home_division: 'lowboy' },
+    { unit_key: 'm3', name: 'Hamm HD120 Roller - 0634', vin: 'H1800634', type: 'Roller', home_division: 'paving' },
+    { unit_key: 'm4', name: 'Kenworth W900L Truck Tractor - 2409', vin: '1XKWK40X46J142409', type: 'Truck Tractor', home_division: 'dust' },
+    { unit_key: 'm5', name: 'Cat 315 Excavator - 1234', vin: 'CAT0315XX00001234', type: 'Excavator', home_division: 'turf' },
+  ];
+  const match = M.unitMatcher(fleetOf);
+  const names = t => match(t).units.map(u => u.unit_key).join(',');
+  assert('a unit\'s number is the truck with that VIN ending, not the roller with the same one', names('0634') === 'm1' && match('0634').others[0].unit_key === 'm3', match('0634'));
+  assert('a spreadsheet\'s 634 for 0634, "#9246", "Unit 9246" and "Truck 2409" all match', names('634') === 'm1' && names('#9246') === 'm2'
+    && names('Unit 9246') === 'm2' && names('Truck 2409') === 'm4', [names('634'), names('#9246'), names('Unit 9246'), names('Truck 2409')]);
+  assert('the machine\'s own name typed out matches it, excavator or not', names('cat 315  excavator - 1234') === 'm5');
+  assert('an excavator\'s number alone is no truck', names('1234') === '' && match('1234').others.length === 1);
+  assert('a fleet number with no machine, a blank, and a two-digit number match nothing', names('12') === '' && names('') === '' && names('1000') === '' && names('34') === '');
+  await unit('T1', 'Peterbilt 389 Lowboy - 9246', 'trucking', { vin: '1XPXD49X8KD639246', rate: 121, dep: 12100 });
+  await unit('T2', 'Ford F550 Dump Truck - 0038', 'paving', { vin: '1FDUF5HT1BEB10038', rate: 121 });
+  await unit('R0', 'Hamm HD120 Roller - 0038', 'paving', { vin: 'H1800038', rate: 40 });
+  await unit('X1', 'Mack GU713 Tri-Axle - 5000', 'trucking', { vin: '1M2AX07C4GM035000', rate: 121 });
+  await unit('X2', 'Kenworth T800 Tri-Axle - 5000', 'trucking', { vin: '1NKDL40XX7J175000', rate: 121 });
+  await unit('XC', 'Cat 336 Excavator - 7777', 'turf', { vin: 'CAT0336DAW3K07777', rate: 150 });
+  // Paving's F550 on two days: payroll's row (from a timesheet, never the same
+  // haul as Truck Tracking's) and a foreman's own row (the same haul, maybe).
+  await q(`INSERT INTO daily_tracking (company_code, division, project_id, date, equipment, equip_hours, equip_unit_cost, row_id, updated_at)
+    VALUES ($1,'paving','p1','2025-05-06','Ford F550 Dump Truck - 0038',4,121,'ts99-1',NOW())`, [CO]);
+  await row('paving', 'p1', '2025-05-07', 'Ford F550 Dump Truck - 0038', 3, 121);
+  await seed('fct_truck_division_lists', { drivers: [], customers: [], units: [{ name: 'Spare 12', number: '9246' }, { name: '9246', number: '' }] });
+  await seed('fct_truck_division', [
+    { id: 'a', unit: '9246', actual_date: '2025-02-03', total_hours: 10, haul_fee: 120, customer: 'Kovalchick' },
+    { id: 'b', unit: '9246', actual_date: '2025-02-04', total_hours: '8.5', haul_fee: '120' },
+    { id: 'c', unit: '9246', actual_date: '2024-12-31', total_hours: 5, haul_fee: 120 },                 // another year
+    { id: 'd', unit: 'Truck 4321', actual_date: '2025-09-02', total_hours: 6, haul_fee: 100 },             // the job's Trucking tab has 4 that day
+    { id: 'e', unit: '4321', actual_date: '2025-09-03', total_hours: 3, haul_fee: 100 },                   // that day's tab entry has a daily row
+    { id: 'f', unit: '0038', actual_date: '2025-05-06', total_hours: 4, haul_fee: 110 },                   // payroll's row that day
+    { id: 'g', unit: 'F550 0038', actual_date: '2025-05-07', total_hours: 2, haul_fee: 110 },              // the foreman's 3 that day
+    { id: 'h', unit: '5000', actual_date: '2025-06-02', total_hours: 5, haul_fee: 100 },                   // two trucks end in 5000
+    { id: 'i', unit: '7777', actual_date: '2025-06-03', total_hours: 2, haul_fee: 100 },                   // an excavator's number
+    { id: 'j', unit: 'Spare 12', actual_date: '2025-02-05', total_hours: 1, haul_fee: '' },                // the roster's number
+    { id: 'k', unit: '', actual_date: '2025-03-01', total_hours: 1, haul_fee: 90 },                        // no unit
+    { id: 'l', unit: '9246', actual_date: '2/10/2025', total_hours: 2, haul_fee: 120 },                    // a spreadsheet's date
+    { id: 'm', unit: '9246', actual_date: '2025-02-11', total_hours: 0, haul_fee: 120 },                   // no hours
+    null, 'junk',
+  ]);
+  // Another company's record, under the old unprefixed key: never read.
+  const hadLegacy = (await q(`SELECT 1 FROM app_data WHERE key = 'fct_truck_division'`)).length > 0;
+  if (!hadLegacy) {
+    await q(`INSERT INTO app_data (key, value, updated_at) VALUES ('fct_truck_division', $1::jsonb, NOW())`,
+      [JSON.stringify([{ id: 'z', unit: '9246', actual_date: '2025-02-06', total_hours: 100, haul_fee: 120 }])]);
+  }
+
+  PAYLOAD = ADMIN;
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('the company view answers 200', r.code === 200, r.body.error);
+  const tb = Object.fromEntries(r.body.machines.filter(m => m.onRegister).map(m => [m.key, m]));
+  assert('Lowboy 9246: 21.5 hours under Trucking (10 + 8.5 + the roster\'s Spare 12 + 2 on a M/D/YYYY date; 2024, no-hours and the other company\'s record left out)',
+    tb.T1.hours === 21.5 && tb.T1.byDivision.trucking === 21.5, tb.T1);
+  assert('... charged at the haul fee: 1,200 + 1,020 + 0 + 240', tb.T1.charged === 2460, tb.T1.charged);
+  assert('... earned at its internal rate, recovery against its own ownership cost', tb.T1.earned === round2(21.5 * 121) && tb.T1.state === 'short', tb.T1);
+  assert('... 4 days, last used 2025-02-10', tb.T1.days === 4 && tb.T1.lastUsed === '2025-02-10', tb.T1);
+  assert('Tri-axle 4321: the job\'s 4 hours on 09-02 count once (Truck Tracking adds the 2 beyond them), 09-03 adds all 3',
+    tb.H.byDivision.turf === 4 && tb.H.byDivision.trucking === 5 && tb.H.hours === 9, tb.H);
+  assert('... charged: the job\'s 360, plus 600 × 2/6 and 300', tb.H.charged === 860, tb.H.charged);
+  assert('F550 0038, not the roller with the same number: payroll\'s day adds in full, the foreman\'s day only beyond his 3',
+    tb.T2.byDivision.trucking === 4 && tb.T2.byDivision.paving === 7 && tb.T2.hours === 11 && !tb.R0.byDivision.trucking, { T2: tb.T2.byDivision, R0: tb.R0.byDivision });
+  assert('the two trucks ending in 5000 get none of it', !tb.X1.byDivision.trucking && !tb.X2.byDivision.trucking && tb.X1.hours === 0, tb.X1);
+  assert('the excavator whose VIN ends 7777 gets none of it', !tb.XC.byDivision.trucking, tb.XC);
+  const tLoose = r.body.machines.filter(m => !m.onRegister && m.homeDivision === 'trucking');
+  assert('units no machine answers to are listed as not on the register: Unit 5000, Unit 7777, Unit (none)',
+    tLoose.length === 3 && tLoose.some(m => m.name === 'Unit 5000' && m.hours === 5) && tLoose.some(m => m.name === 'Unit 7777' && m.hours === 2)
+    && tLoose.some(m => m.name === 'Unit (none)' && m.hours === 1), tLoose.map(m => [m.name, m.hours]));
+  const ts = r.body.trucking;
+  assert('the summary: 11 rows, 44.5 hours; 8 matched, 30.5 hours kept', ts && ts.rows === 11 && ts.hours === 44.5 && ts.matchedRows === 8 && ts.matchedHours === 30.5, ts);
+  assert('... 6 hours on 2 days set aside as already on a job', ts.setAside.days === 2 && ts.setAside.hours === 6, ts.setAside);
+  assert('... 5000 is two trucks', ts.several.length === 1 && ts.several[0].unit === '5000' && ts.several[0].hours === 5
+    && JSON.stringify(ts.several[0].machines) === JSON.stringify(['Kenworth T800 Tri-Axle - 5000', 'Mack GU713 Tri-Axle - 5000']), ts.several);
+  assert('... 7777 is no truck (the excavator named), and one row has no unit', ts.unmatched.length === 2
+    && ts.unmatched.some(u => u.unit === '7777' && JSON.stringify(u.notTrucks) === JSON.stringify(['Cat 336 Excavator - 7777']))
+    && ts.unmatched.some(u => u.unit === '' && u.hours === 1), ts.unmatched);
+  const tbd = Object.fromEntries(r.body.byDivision.map(d => [d.key, d]));
+  assert('by division: Trucking is home to the lowboy and the two 5000s; 38.5 hours worked there', tbd.trucking && tbd.trucking.machines === 3
+    && tbd.trucking.hoursWorked === 38.5 && tbd.trucking.label === 'Trucking', tbd.trucking);
+
+  PAYLOAD = { ...ADMIN, role: 'level1', divisionRoles: { trucking: 'level1' } };
+  r = await call('GET', { division: 'trucking', year: '2025' });
+  assert('Trucking\'s own view: 200 for a level 1, hours without costs', r.code === 200 && r.body.costs === false && r.body.focus === 'trucking', r.body.error || r.body.costs);
+  const tv = r.body;
+  assert('... its own machines and those that hauled for it', ['T1', 'X1', 'X2', 'H', 'T2'].every(k => tv.machines.some(m => m.key === k))
+    && !tv.machines.some(m => m.key === 'A' || m.key === 'R0'), tv.machines.map(m => m.name));
+  assert('... its totals are its own three machines\'', tv.fleet.machines === 3 && tv.fleet.hours === 21.5, tv.fleet);
+  assert('... with the summary of how its units matched', tv.trucking && tv.trucking.rows === 11, tv.trucking);
+  PAYLOAD = { ...ADMIN, role: 'level2', divisionRoles: { trucking: 'level3' } };
+  r = await call('GET', { division: 'trucking', year: '2025' });
+  assert('Trucking level 3 sees the costs', r.code === 200 && r.body.costs === true, r.body.costs);
+  PAYLOAD = { ...ADMIN, role: 'level2', divisionRoles: { turf: 'level3' } };
+  r = await call('GET', { division: 'trucking', year: '2025' });
+  assert('a Turf login cannot open Trucking\'s', r.code === 403, r.body);
+  r = await call('GET', { division: 'turf', year: '2025' });
+  const tH = r.body.machines.find(m => m.key === 'H');
+  assert('Turf\'s view: the tri-axle\'s Trucking hours under other divisions; no Truck Tracking summary, no Trucking units',
+    r.code === 200 && tH.byDivision.trucking === 5 && r.body.trucking === null && !r.body.machines.some(m => /^Unit /.test(m.name)), { tH, t: r.body.trucking });
+
+  if (!hadLegacy) await q(`DELETE FROM app_data WHERE key = 'fct_truck_division'`);
   await cleanup();
   await db.end();
   console.log(`\n${passed} passed, ${failed} failed`);

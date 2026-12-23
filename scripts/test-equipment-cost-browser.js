@@ -28,6 +28,10 @@
  *     with costs for an admin or level3 and without them for level1; the
  *     table's own cost follows a row's pre-computed total; Quarry's
  *     Analytics has it too, over its own equipment table;
+ *   - Trucking's Equipment Utilization tab has the panel too, over its own
+ *     table by unit: Truck Tracking's hours on the machine whose VIN ends in
+ *     the unit number, and the units no machine answers to listed (a unit
+ *     typed with markup shown as text); Executive shows a Trucking column;
  *   - the tab fits a phone's width, and no page throws;
  *   - the hours a work day changed from a Mathis card (the 'fct-records'
  *     message { kind: 'equipment-hours', division: 'company' }): Executive,
@@ -141,6 +145,10 @@ const PAGES = {
   kiewit: { file: 'kiewit-pinetree.html', pfx: 'fct_kiewit_' },
 };
 const STORE = {};
+// The Trucking division's Truck Tracking: what /api/truck-division serves the
+// page, and (once the Trucking section seeds it) the company's own record.
+const LOWBOY = 'Peterbilt 389 Lowboy - 9246';
+const TRUCK = { entries: [], lists: { drivers: ['Sam'], customers: ['Kovalchick'], units: [{ name: '9246', number: '9246' }, { name: '1000', number: '' }] } };
 const DAILY = { turf: [], paving: [], kiewit: [] };
 for (const [div, pg] of Object.entries(PAGES)) {
   STORE[`${pg.pfx}projects_index`] = ['p1'];
@@ -207,6 +215,7 @@ const server = http.createServer((req, res) => {
     }
     if (p === '/api/purchase-orders') return json(res, { purchaseOrders: [] });
     if (p === '/api/trucking') return json(res, { truckingEntries: [] });
+    if (p === '/api/truck-division') return json(res, { entries: TRUCK.entries, lists: TRUCK.lists });
     if (p === '/api/employees') return json(res, { employees: [] });
     return json(res, {});
   }
@@ -610,6 +619,61 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     await hideTab(page, false);
     ok('  back on it with Analytics showing, Quarry\'s panel is read again', await callsReach(n + 1) && CALLS.length === n + 1, CALLS.slice(n));
     ok('Quarry threw nothing', page.errors.length === 0, page.errors);
+    await page.ctx.close();
+
+    console.log('\nTrucking → Analytics → Equipment Utilization (a Trucking level 3)');
+    await unit('T1', LOWBOY, 'trucking', { vin: '1XPXD49X8KD639246', make: 'Peterbilt', model: '389', type: 'Lowboy', rate: 121, dep: 12100 });
+    TRUCK.entries = [
+      { id: 'tt1', task_number: 'TR-1', unit: '9246', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(2), actual_start: '06:00', actual_end: '16:00', total_hours: 10, haul_fee: 120 },
+      { id: 'tt2', task_number: 'TR-2', unit: '9246', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(3), actual_start: '06:00', actual_end: '12:00', total_hours: 6, haul_fee: 120 },
+      { id: 'tt3', task_number: 'TR-3', unit: '1000', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(4), actual_start: '06:00', actual_end: '10:00', total_hours: 4, haul_fee: 100 },
+      { id: 'tt4', task_number: 'TR-4', unit: '<img src=x onerror="window.__xss2=1">', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(5), total_hours: 1, haul_fee: 100 },
+    ];
+    await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:fct_truck_division`, JSON.stringify(TRUCK.entries)]);
+    await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:fct_truck_division_lists`, JSON.stringify(TRUCK.lists)]);
+    const truck3 = await addUser('truck3', 'level3', { trucking: 'level3' });
+    CALLS.length = 0;
+    page = await signedInPage(browser, truck3, { division: 'trucking' });
+    await page.goto(`${base}/trucking.html`, { waitUntil: 'domcontentloaded' });
+    await until(page, () => typeof renderEquipmentUtilization === 'function' && window.EquipCost && document.querySelector('.tab-btn[data-tab="analytics"]'), null, 30000);
+    ok('Trucking reads nothing for it until the tab is opened', CALLS.length === 0, CALLS);
+    await page.click('.tab-btn[data-tab="analytics"]');
+    await page.click('.sub-tab-btn[data-sub="equipment-utilization"]');
+    await until(page, () => document.querySelector('#equip-recovery .ec-card table') && document.querySelector('#equip-util-body table'));
+    await shot(page, 'trucking-equipment');
+    ok('Cost recovery is read for Trucking, once', CALLS.length === 1 && CALLS[0].includes('division=trucking'), CALLS);
+    const tr = await cellsOf(page, '#equip-recovery tbody tr');
+    const lr = rowFor(tr, LOWBOY);
+    ok('the lowboy: its 16 Truck Tracking hours (units 9246), below break-even, costs shown to level 3',
+      lr && lr[1] === '16' && /Below break-even/.test(lr.join(' ')), lr);
+    ok('the panel\'s heading is Trucking\'s', (await heads(page, '#equip-recovery thead th')).includes('Hours, Trucking'), await heads(page, '#equip-recovery thead th'));
+    const tnote = await page.innerText('#equip-recovery');
+    ok('the note says how the hauls matched: 2 of 4, 16 hrs', /Truck Tracking: 2 of 4 hauls matched to a machine by unit number/.test(tnote) && /16 hrs counted/.test(tnote), tnote.slice(-600));
+    ok('... and lists Unit 1000, which no machine answers to', /Unit 1000 · 4 hrs, 1 haul: no machine on the register has that number/.test(tnote), tnote.slice(-600));
+    ok('a unit typed with markup is shown as text, never run', await page.evaluate(() => window.__xss2 === undefined && !document.querySelector('#equip-recovery img'))
+      && tnote.includes('<img src=x'), tnote.slice(-400));
+    ok('Trucking\'s own table by unit is still drawn under it', /9246/.test(await page.innerText('#equip-util-body')) && /1000/.test(await page.innerText('#equip-util-body')));
+    await page.click('.sub-tab-btn[data-sub="financials"]');
+    await page.click('.sub-tab-btn[data-sub="equipment-utilization"]');
+    await page.waitForTimeout(300);
+    ok('opening the tab again draws the table again but reads the panel once', CALLS.length === 1 && await page.$('#equip-recovery .ec-card table') !== null, CALLS);
+    ok('Trucking threw nothing', page.errors.length === 0, page.errors);
+    await page.ctx.close();
+
+    console.log('\nExecutive → Equipment, with Truck Tracking (a company admin)');
+    page = await signedInPage(browser, boss);
+    await page.goto(`${base}/executive.html#equipment`, { waitUntil: 'domcontentloaded' });
+    await until(page, () => document.querySelector('.ec-machines tbody tr'), null, 30000);
+    const eh = await heads(page, '.ec-machines thead th');
+    ok('the machine table has a Trucking column', eh.includes('Trucking'), eh);
+    const er = await cellsOf(page, '.ec-machines tbody tr');
+    const el = rowFor(er, LOWBOY);
+    ok('... the lowboy\'s 16 hours in it, based in Trucking', el && el[eh.indexOf('Trucking')] === '16' && el[eh.indexOf('Based')] === 'Trucking', el);
+    ok('... Unit 1000 listed as not on the register', !!rowFor(er, 'Unit 1000') && /Not on the register/.test(rowFor(er, 'Unit 1000').join(' ')), rowFor(er, 'Unit 1000'));
+    const dr = await cellsOf(page, '.ec-div tbody tr');
+    ok('by division: a Trucking row, 21 hours worked there', !!rowFor(dr, 'Trucking') && rowFor(dr, 'Trucking').includes('21'), rowFor(dr, 'Trucking'));
+    ok('the Truck Tracking note is on the tab', /Truck Tracking: 2 of 4 hauls matched/.test(await page.innerText('.ec')));
+    ok('Executive threw nothing', page.errors.length === 0, page.errors);
     await page.ctx.close();
   } catch (err) {
     failed++;
