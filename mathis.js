@@ -118,7 +118,10 @@
     return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   };
 
-  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false };
+  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false,
+                /* A conversation shared with this person, shown read-only
+                 * (openShared): { id }, or null. */
+                shared: null };
 
   /* window.Mathis, once built. Declared here so rememberThread can reach the
    * page's callback; null until then. */
@@ -165,6 +168,8 @@
   }
   /* Conversations the page has deleted in this tab. Never remembered again. */
   var droppedThreads = [];
+  /* What the last question's done frame said (send, finish). */
+  var turnDone = { answered: false, sharedUnseen: undefined };
 
   // ── Styles ───────────────────────────────────────────────────────────────
   // Theme variables with fallbacks: these pages define --bg/--text/--border,
@@ -716,7 +721,7 @@
   function canAttach() { return !isPersonalPage(); }
   function drawClip() {
     if (!clipBtn || !input) return;
-    var on = libOffer.state === true;
+    var on = libOffer.state === true && !state.shared;
     clipBtn.hidden = !on;
     input.classList.toggle('can-clip', on);
   }
@@ -1514,7 +1519,7 @@
     var parts = attachState.lineParts || (attachState.line ? [{ text: attachState.line, id: 0 }] : []);
     sayLines(parts.concat([{ text: PASTE_MISSED, id: 0 }]), true);
   }
-  function attachOffered() { return Boolean(clipBtn) && canAttach() && libOffer.state === true; }
+  function attachOffered() { return Boolean(clipBtn) && canAttach() && libOffer.state === true && !state.shared; }
   function takesFilesNow() { return attachOffered() && !attachState.uploading; }
   function carriesFiles(e) {
     var dt = e && e.dataTransfer;
@@ -2247,7 +2252,7 @@
       },
       threadId: function () { return state.threadId; },
       ask: function (q) {
-        if (state.busy || attachState.uploading || !q) return false;
+        if (state.busy || state.shared || attachState.uploading || !q) return false;
         if (!state.open) toggle();
         input.value = String(q).slice(0, MAX_CHARS);
         send();
@@ -2256,6 +2261,7 @@
       newThread: function () {
         if (state.busy) return false;
         if (!state.open) toggle();
+        setShared(null);
         forgetThread();
         dropCards();
         clearLog();
@@ -2336,18 +2342,32 @@
       /* Replays an earlier conversation's words. Only words: the server keeps
        * the text of each turn and never its tables, because a table from last
        * Tuesday shown as if it were today's is a wrong figure. Rendered with
-       * textContent, like every other reply. */
-      openThread: function (id, messages) {
+       * textContent, like every other reply.
+       *
+       * opts (m24, the Mathis page, only for a conversation of its own that
+       * is shared and has more since): { dividerAt, beforeWindow,
+       * onShareRest } draws "Shared up to here · Share the rest" after
+       * message dividerAt (-1: above the first), or "Shared up to an earlier
+       * point · Share the rest" above the first with beforeWindow; Share
+       * the rest calls onShareRest(button). Without opts, exactly as before. */
+      openThread: function (id, messages, opts) {
         id = Number(id);
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
         if (!state.open) toggle();
         dropCards();
         clearLog();
+        setShared(null);
         rememberThread(id);
+        var o = opts && typeof opts === 'object' ? opts : null;
+        var at = o && o.dividerAt != null && isFinite(Number(o.dividerAt)) ? Number(o.dividerAt) : null;
+        if (o && o.beforeWindow) sharedMark('Shared up to an earlier point', o.onShareRest);
+        else if (o && at === -1) sharedMark('Shared up to here', o.onShareRest);
         var replayed = [];
-        (messages || []).forEach(function (m) {
-          if (!m || typeof m.content !== 'string') return;
-          replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
+        (messages || []).forEach(function (m, i) {
+          if (m && typeof m.content === 'string') {
+            replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
+          }
+          if (o && !o.beforeWindow && at === i) sharedMark('Shared up to here', o.onShareRest);
         });
         // Tables are not stored: yesterday's figures shown as today's would
         // be wrong ones.
@@ -2357,8 +2377,102 @@
         loadThreadCards(id, replayed, tablesNote);
         input.focus();
         return true;
+      },
+      /* The id of the shared conversation on screen (openShared), or null. */
+      sharedId: function () { return state.shared ? state.shared.id : null; },
+      /* A conversation another person shared with this one (m24, the Mathis
+       * page): view { id, header, messages: [{ role, content }], cut,
+       * truncated } as the server cleared it for them now, drawn read-only
+       * as text; or { id, unavailable: true } for one they can no longer
+       * open. Nothing under it: no feedback, file, change card or Share. The
+       * conversation this tab had open is let go of (forgetThread), so
+       * nothing typed can go to it, and the prompt is paused until New or
+       * another conversation is opened. True when drawn. */
+      openShared: function (view) {
+        if (state.busy || !view || !inConsole()) return false;
+        if (!state.open) toggle();
+        dropCards();
+        clearLog();
+        forgetThread();
+        setShared({ id: Number(view.id) || null });
+        if (view.unavailable) {
+          add('it', 'This conversation isn\'t available.').classList.add('mathis-note');
+          return true;
+        }
+        if (view.header) sharedLine('mathis-shared-head', String(view.header));
+        (Array.isArray(view.messages) ? view.messages : []).forEach(function (m) {
+          if (!m || typeof m.content !== 'string') return;
+          add(m.role === 'user' ? 'me' : 'it', m.content);
+        });
+        if (view.truncated) sharedLine('mathis-shared-cut', 'Only the first 200 questions and answers are shown here.');
+        if (view.cut) {
+          var cut = sharedLine('mathis-shared-cut', 'The rest of this conversation isn\'t shown to you.');
+          var why = document.createElement('details');
+          var sum = document.createElement('summary');
+          sum.textContent = 'Why?';
+          var para = document.createElement('p');
+          para.textContent = SHARED_WHY;
+          why.appendChild(sum);
+          why.appendChild(para);
+          cut.appendChild(why);
+        }
+        add('it', 'Tables from earlier answers aren\'t kept.').classList.add('mathis-note');
+        return true;
       }
     };
+  }
+
+  /* ── A conversation shared with this person (m24) ──────────────────────
+   * Read-only while it is shown: the prompt, Ask and the paperclip are
+   * paused, so nothing can be sent while it is on screen. New, or opening
+   * a conversation, lets go of it. */
+  var SHARED_WHY = 'Each person sees a shared conversation up to the first answer that used something their own ' +
+    'access doesn\'t open, or that Mathis gave before it kept track of what it read. Later answers can repeat ' +
+    'earlier ones, so nothing after that point is shown.';
+  var promptWords = null;
+  function setShared(v) {
+    var was = Boolean(state.shared);
+    state.shared = v || null;
+    var on = Boolean(state.shared);
+    if (panel) panel.classList.toggle('mathis-readonly', on);
+    if (input) {
+      if (on && !was) promptWords = input.placeholder;
+      input.disabled = on;
+      if (on) input.placeholder = 'Read-only \u2014 press New to ask a question of your own.';
+      else if (was && promptWords != null) { input.placeholder = promptWords; promptWords = null; }
+    }
+    if (sendBtn) sendBtn.disabled = on || state.busy;
+    drawClip();
+  }
+  function sharedLine(cls, text) {
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-note ' + cls;
+    el.textContent = text;
+    log.appendChild(el);
+    return el;
+  }
+  /* The owner's own: where what is shared ends, and Share the rest. */
+  function sharedMark(words, onRest) {
+    var el = document.createElement('div');
+    el.className = 'mathis-shared-mark';
+    el.setAttribute('role', 'note');
+    var t = document.createElement('span');
+    t.textContent = words;
+    el.appendChild(t);
+    if (typeof onRest === 'function') {
+      el.appendChild(document.createTextNode(' \u00b7 '));
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-shared-rest';
+      b.textContent = 'Share the rest';
+      b.onclick = function () {
+        if (state.busy || b.disabled) return;
+        try { onRest(b); } catch (e) { setTimeout(function () { throw e; }); }
+      };
+      el.appendChild(b);
+    }
+    log.appendChild(el);
+    return el;
   }
 
   /* The one time Mathis speaks first.
@@ -2563,11 +2677,15 @@
     if (focus.library) items.unshift({ key: '', name: 'Documents', short: 'Docs', color: '#f3dfb8', library: true });
     var names = items.map(function (d) { return d.name; }).join(', ');
     var n = focus.divisions.length;
-    input.placeholder = !items.length
+    var prompt = !items.length
       ? (isWholeCompany() ? 'Ask anything — jobs, production, crews, equipment…' : 'Ask about this division…')
       : (!narrow && names.length <= 44) || items.length === 1 ? 'Ask about ' + (narrow ? items[0].short : names) + '…'
       : n >= 2 ? 'Ask about these ' + n + ' divisions' + (focus.library ? ' and your documents' : '') + '…'
       : 'Ask about ' + items.map(function (d) { return d.short; }).join(', ') + '…';
+    // Under a shared conversation the prompt keeps saying it is read-only;
+    // this is what it says again once that is let go of (setShared).
+    if (state.shared) promptWords = prompt;
+    else input.placeholder = prompt;
     if (!focus.shown) { if (hadKey && input) input.focus(); return; }
     // On a phone with chips the row's own label gives way, so Change stays
     // in view; the group keeps its name for a screen reader.
@@ -7034,7 +7152,8 @@
    * been shown yet: falling back after half an answer has been painted would
    * print it twice. */
   function send() {
-    if (state.busy) return;
+    // A conversation shared with this person is read-only (openShared).
+    if (state.busy || state.shared) return;
     var q = (input.value || '').trim();
     if (!q) return;
     if (!token()) { add('err', 'You are signed out. Reload the page and sign in again.'); return; }
@@ -7069,6 +7188,9 @@
     status.classList.add('mathis-note');
     var shown = { any: false };
     turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    // What this answer's done frame said, for the page (onTurn): whether
+    // one came, and sharedUnseen where the server sent it.
+    turnDone = { answered: false, sharedUnseen: undefined };
     // Sent at the foot, in view: the reader is with this answer.
     readerAt.away = false;
     // New for every question sent, kept for its retry (see body()).
@@ -7093,8 +7215,11 @@
         // A card made now may have replaced an older one on screen.
         if (turn.cards) syncCards();
         // The module page re-reads its conversation list after each answer.
+        // m24: also how many conversations shared with this person by name
+        // are New (the done frame's sharedUnseen, when sent), and whether an
+        // answer came at all (the page counts the turns it has drawn).
         if (api && typeof api.onTurn === 'function') {
-          try { api.onTurn(state.threadId); } catch (e) {}
+          try { api.onTurn(state.threadId, turnDone.sharedUnseen, turnDone.answered); } catch (e) {}
         }
       });
   }
@@ -7305,6 +7430,8 @@
       rememberThread(payload.threadId);
     }
     state.turnsRemaining = payload.turnsRemaining;
+    turnDone.answered = true;
+    if (typeof payload.sharedUnseen === 'number' && isFinite(payload.sharedUnseen)) turnDone.sharedUnseen = payload.sharedUnseen;
 
     if (answer) {
       shown.any = true;

@@ -279,6 +279,119 @@
       .t-pin svg { width: 16px; height: 16px; }
     }
 
+    /* ── Sharing a conversation ──
+       Quiet words beside a title ("Shared" on one of your own, "from" whom
+       on one shared with you), a small green "New", and a green count on
+       History for those shared with you by name. Remove and Stop sharing
+       in red. Only the app's greens and slate. */
+    .t-tag { flex: 0 0 auto; color: var(--muted); font-size: 0.7rem; padding-right: 0.35rem; white-space: nowrap; }
+    /* One shared with this person: "from <username>" on a line of its own
+       under the title, so neither is cut short. The title starts from no
+       width of its own (flex-basis 0) and is cut with an ellipsis, so a long
+       one never pushes New, the date and the pin off its line. */
+    .threads li.t-theirs { flex-wrap: wrap; }
+    .threads li.t-theirs .t-open { flex: 1 1 0; padding-bottom: 0.1rem; }
+    .threads li.t-theirs .t-tag { order: 10; flex: 1 1 100%; min-width: 0; padding: 0 0.6rem 0.5rem;
+      overflow: hidden; text-overflow: ellipsis; }
+    .t-new { flex: 0 0 auto; font: 600 0.66rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--accent);
+      background: #e8f7ee; border-radius: 5px; padding: 0 0.35rem; margin-right: 0.3rem; }
+    .threads li:has(> .t-confirm) { flex-wrap: wrap; background: #f7f9fb; }
+    .threads li > .t-confirm { flex: 1 1 100%; }
+    /* On one shared with this person, "Remove?" comes after "from <owner>",
+       so the owner's name stays right under its title. */
+    .threads li.t-theirs > .t-confirm { order: 11; }
+    .t-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; padding: 0.15rem 0.6rem 0.6rem;
+      font-size: 0.78rem; line-height: 1.45; color: var(--text); }
+    .t-confirm[hidden] { display: none; }
+    .t-confirm span { flex: 1 1 100%; }
+    .sh-red, .t-confirm .sh-red { color: #b91c1c; font-weight: 600; }
+    .sh-red:hover:not(:disabled), .t-confirm .sh-red:hover { color: #991b1b; background: #fee2e2; }
+    .h-badge { display: inline-block; min-width: 16px; height: 16px; margin-left: 0.3rem; padding: 0 4px; border-radius: 999px;
+      background: var(--accent); color: #fff; font: 600 0.64rem/16px system-ui, -apple-system, 'Segoe UI', sans-serif;
+      text-align: center; vertical-align: 1px; }
+    .h-badge[hidden] { display: none; }
+    #shareThread.on { color: var(--accent); }
+    #shareThread[hidden] { display: none; }
+    .share-pop {
+      position: fixed; top: 56px; right: 1.25rem; z-index: 19; width: min(380px, calc(100vw - 1.5rem));
+      max-height: calc(100dvh - 72px); overflow-y: auto;
+      background: #fff; border: 1px solid #e1e6ec; border-radius: 12px; box-shadow: 0 16px 40px -12px rgba(18,24,33,0.22);
+      padding: 0.8rem 1rem 1rem; font-size: 0.8rem; line-height: 1.45; color: var(--text);
+    }
+    .share-pop[hidden] { display: none; }
+    .share-pop h2 { display: flex; align-items: center; font-size: 0.9rem; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 0.4rem; }
+    .share-pop h2 span { margin-right: auto; }
+    .share-pop h2 .btn { width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; color: var(--muted); }
+    .share-pop .lib-form { margin-top: 0.3rem; }
+    .share-pop .sh-help, .share-pop .sh-old, .share-pop .sh-later { color: var(--muted); font-size: 0.76rem; }
+    .share-pop label { color: var(--muted); font-size: 0.74rem; }
+    .share-pop .sh-name { width: 100%; padding: 0.4rem 0.55rem; border: 1px solid #d5dbe3; border-radius: 7px; font: inherit; color: var(--text); background: #fff; }
+    .share-pop .sh-name:focus { outline: 2px solid var(--ring); outline-offset: 0; border-color: transparent; }
+    .sh-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .sh-chips:empty { display: none; }
+    .sh-chip { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.1rem 0.15rem 0.1rem 0.5rem; border-radius: 999px;
+      background: #eff2f7; border: 1px solid #dee4ec; color: #18202b; font-size: 0.75rem; }
+    .sh-chip button { border: none; background: none; color: var(--muted); cursor: pointer; width: 22px; height: 22px; border-radius: 999px; font-size: 0.9rem; line-height: 1; }
+    .sh-chip button:hover { color: var(--text); background: rgba(16,27,44,0.07); }
+    .sh-sugs { list-style: none; border: 1px solid #e1e6ec; border-radius: 8px; padding: 0.2rem; }
+    .sh-sugs[hidden] { display: none; }
+    .sh-sugs button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 0.35rem 0.5rem; border-radius: 6px;
+      font: inherit; color: var(--text); cursor: pointer; }
+    .sh-sugs button:hover, .sh-sugs button:focus-visible { background: #f0fdf4; outline: none; }
+    .share-pop .sh-msg { min-height: 0; color: var(--muted); }
+    .share-pop .sh-msg.err { color: var(--red); }
+    .share-pop .sh-acts { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.2rem; }
+    .share-pop .sh-acts .lib-pick { align-self: auto; }
+    .share-pop .sh-acts .sh-red { margin-left: auto; }
+    .share-pop .sh-acts .lib-pick.lib-pick2.sh-red { color: #b91c1c; font-weight: 600; }
+    .share-pop .sh-acts .lib-pick.lib-pick2.sh-red:hover:not(:disabled) { color: #991b1b; background: #fee2e2; border-color: #fecaca; }
+    .share-pop :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    @media (max-width: 600px) {
+      .share-pop { left: 0.75rem; right: 0.75rem; width: auto; top: 50px; }
+    }
+    /* With Share in the bar no button breaks onto a second line (the
+       synced words give way first), and on a phone or small tablet the
+       count on History sits on the button's corner, taking no room of its
+       own. "Divisions" gives way where the bar has no room for it (the
+       mark goes there too): up to 520 px beside Changes, up to 480 px
+       for everyone. */
+    body.can-share .bar .btn { white-space: nowrap; }
+    @media (max-width: 600px) {
+      body.can-share #openHistory { position: relative; }
+      body.can-share .bar .h-badge { position: absolute; top: -3px; right: -3px; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; font-size: 0.6rem; }
+    }
+    @media (max-width: 520px) {
+      body.can-share.can-log .bar > a.btn[href="divisions.html"] { display: none; }
+    }
+    @media (max-width: 480px) {
+      body.can-share .bar > a.btn[href="divisions.html"] { display: none; }
+    }
+    /* Under 375 px with Changes as well (and the synced dot): a little
+       tighter again, so nothing runs past the screen's edge at 320 px. */
+    @media (max-width: 374px) {
+      body.can-share.can-log .bar { gap: 0; padding-left: 0.4rem; padding-right: 0.4rem; }
+      body.can-share.can-log .bar .btn { padding-left: 0.2rem; padding-right: 0.2rem; font-size: 0.74rem; }
+      body.can-share.can-log .mark { gap: 0.3rem; }
+      body.can-share.can-log .synced { min-width: 22px; padding-left: 0.3rem; padding-right: 0.3rem; }
+    }
+
+    /* The conversation: where the owner's share ends, and one shared with
+       this person (read-only). Drawn by the widget (m24), styled here. */
+    #mathis-module .mathis-shared-mark { display: flex; align-items: center; gap: 0.35rem; margin: 10px 0; color: var(--muted);
+      font-size: 12.5px; }
+    #mathis-module .mathis-shared-mark::before, #mathis-module .mathis-shared-mark::after { content: ''; flex: 1 1 auto; border-top: 1px solid #dfe5ec; }
+    #mathis-module .mathis-shared-rest { border: none; background: none; padding: 2px 4px; border-radius: 5px; color: var(--link); font: inherit; font-weight: 600; cursor: pointer; }
+    #mathis-module .mathis-shared-rest:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    #mathis-module .mathis-shared-rest:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    #mathis-module .mathis-shared-rest:disabled { color: var(--muted); cursor: progress; text-decoration: none; }
+    #mathis-module .mathis-shared-head { color: var(--muted); font-size: 12.5px; }
+    #mathis-module .mathis-shared-cut { color: #444d5a; }
+    #mathis-module .mathis-shared-cut details { margin-top: 4px; }
+    #mathis-module .mathis-shared-cut summary { cursor: pointer; color: var(--link); width: max-content; }
+    #mathis-module .mathis-shared-cut summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
+    #mathis-module .mathis-shared-cut p { margin-top: 4px; color: var(--muted); }
+    #mathis-module.mathis-readonly #mathis-input, #mathis-module .mathis-readonly #mathis-input { background: #f7f9fb; }
+
     .access {
       border-top: 1px solid var(--border);
       padding: 0.8rem 1.1rem 1rem;
@@ -903,8 +1016,11 @@
        planUnlink, planCompare, planMatch, planMatchSet, planUnmatch,
        planReplaces, planDiffGet and planDiff, which "Job and bid" and
        "Revisions" need — and the comparison drawn as a table in the chat,
-       claimed as 'compare'). -->
-  <script src="mathis.js?v=m23" defer></script>
+       claimed as 'compare'; m24: sharing — openShared, a conversation
+       shared with this person drawn read-only with the prompt paused,
+       openThread's divider "Shared up to here · Share the rest", and the
+       done frame's sharedUnseen passed to onTurn). -->
+  <script src="mathis.js?v=m24" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -928,12 +1044,20 @@
     <!-- Shown once the figures have answered; nothing before (never a made-up time). -->
     <button class="synced" id="synced" type="button" hidden><i aria-hidden="true"></i><span class="s-long" aria-hidden="true"></span><span class="s-short" aria-hidden="true"></span></button>
     <button class="btn" id="newThread" type="button">New</button>
+    <!-- Sharing the open conversation: shown only where the server shares
+         (its list carries sharedWithMe) and the widget can show a shared
+         one (openShared), for a conversation of this person's own with an
+         answer in it. -->
+    <button class="btn" id="shareThread" type="button" aria-controls="sharePop" aria-expanded="false" hidden>Share</button>
     <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
-    <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History</button>
+    <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History<span class="h-badge" id="historyBadge" aria-hidden="true" hidden></span></button>
     <!-- A division's change log: its administrators and platform admins only (the server decides). -->
     <button class="btn" id="openLog" type="button" aria-controls="logDrawer" aria-expanded="false" hidden>Changes</button>
     <a class="btn" href="divisions.html">Divisions</a>
   </nav>
+
+  <!-- Who can read the open conversation: built by the script when it is opened. -->
+  <div class="share-pop" id="sharePop" role="dialog" aria-label="Share this conversation" hidden></div>
 
   <div id="mathis-module"></div>
 
@@ -944,13 +1068,17 @@
       <button class="btn" id="closeHistory" type="button" aria-label="Close">&times;</button>
     </div>
     <div class="t-note" id="threadsNote" role="status" hidden></div>
-    <!-- Pinned on top, then Yours. The headings show only once something is
-         pinned; a server without pins gets the one list, as before. -->
+    <!-- Pinned on top, then Yours, then Shared with me (where the server
+         and the widget share). The headings show only once there is more
+         than one kind of row; a server without pins gets the one list, as
+         before. -->
     <div class="t-lists" id="threadLists">
       <h3 class="t-sec" id="threadsPinnedHead" hidden>Pinned</h3>
       <ul class="threads" id="threadsPinned" aria-labelledby="threadsPinnedHead" hidden></ul>
       <h3 class="t-sec" id="threadsHead" hidden>Yours</h3>
       <ul class="threads" id="threads"></ul>
+      <h3 class="t-sec" id="threadsSharedHead" hidden>Shared with me</h3>
+      <ul class="threads" id="threadsShared" aria-labelledby="threadsSharedHead" hidden></ul>
     </div>
     <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
     <div class="empty" id="threadsFailed" role="status" hidden></div>
@@ -1224,20 +1352,39 @@
       note.hidden = !text;
     }
 
-    function threadRow(t, active) {
+    // theirs: a conversation shared with this person (sharing PR 5), opened
+    // read-only; its × takes it off their list rather than deleting it.
+    function threadRow(t, active, theirs) {
       const li = document.createElement('li');
       li.dataset.id = String(t.id);
-      if (t.id === active) li.className = 'on';
+      if (theirs) { li.dataset.shared = '1'; li.classList.add('t-theirs'); }
+      if (t.id === active) li.classList.add('on');
       const open = document.createElement('button');
       open.type = 'button';
       open.className = 't-open';
       open.textContent = t.title;            // a question somebody typed: text, never markup
       open.title = t.title;
-      open.onclick = () => openThread(t.id);
+      open.onclick = () => (theirs ? openSharedView(t.id) : openThread(t.id));
       const at = document.createElement('span');
       at.className = 't-when';
-      at.textContent = when(t.updatedAt);
+      at.textContent = when(theirs ? t.sharedAt : t.updatedAt);
       li.appendChild(open);
+      if (shareOn) {
+        const label = rowLabel(t, theirs);
+        if (label.tag) {
+          const tag = document.createElement('span');
+          tag.className = 't-tag';
+          tag.textContent = label.tag;       // a username from the server: text
+          tag.title = label.tag;
+          li.appendChild(tag);
+        }
+        if (label.isNew) {
+          const nw = document.createElement('span');
+          nw.className = 't-new';
+          nw.textContent = 'New';
+          li.appendChild(nw);
+        }
+      }
       li.appendChild(at);
       if (pinsOn) {
         const pinned = t.pinned === true;
@@ -1255,21 +1402,30 @@
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 't-del';
-      del.setAttribute('aria-label', 'Delete this conversation');
-      del.title = 'Delete';
+      del.setAttribute('aria-label', theirs ? 'Remove from my list' : 'Delete this conversation');
+      del.title = theirs ? 'Remove from my list' : 'Delete';
       del.textContent = '×';
-      del.onclick = ev => { ev.stopPropagation(); deleteThread(t.id); };
+      del.onclick = ev => { ev.stopPropagation(); if (theirs) askHide(t.id); else deleteThread(t.id); };
       li.appendChild(del);
+      if (theirs && hideAsking === t.id) li.appendChild(hideConfirm(t.id));
       return li;
     }
 
     // The drawer's sections, top to bottom, each a list sorted out of the
     // server's one list (its order kept within each). `threads` itself is
     // never re-sorted: the site plan is handed it as the server sent it.
-    // Conversations shared with this person will be one more section here.
+    // Conversations shared with this person (where sharing is on) are their
+    // own section, and pinned ones join this person's own in Pinned, after
+    // them. Each row is { t, theirs }.
+    const own = t => ({ t, theirs: false });
+    const shared = t => ({ t, theirs: true });
     const SECTIONS = [
-      { ul: 'threadsPinned', head: 'threadsPinnedHead', rows: () => pinsOn ? threads.filter(t => t.pinned === true) : [] },
-      { ul: 'threads',       head: 'threadsHead',       rows: () => pinsOn ? threads.filter(t => t.pinned !== true) : threads },
+      { ul: 'threadsPinned', head: 'threadsPinnedHead', rows: () => !pinsOn ? []
+          : threads.filter(t => t.pinned === true).map(own)
+            .concat(shareOn ? sharedRows.filter(t => t.pinned === true).map(shared) : []) },
+      { ul: 'threads',       head: 'threadsHead',       rows: () => (pinsOn ? threads.filter(t => t.pinned !== true) : threads).map(own) },
+      { ul: 'threadsShared', head: 'threadsSharedHead', rows: () => !shareOn ? []
+          : sharedRows.filter(t => !(pinsOn && t.pinned === true)).map(shared) },
     ];
 
     function drawThreads() {
@@ -1282,10 +1438,11 @@
       const drawn = SECTIONS.map(s => ({ s, rows: s.rows() }));
       // Headings once there is more than one kind of row to tell apart.
       const headed = drawn.some(d => d.s.ul !== 'threads' && d.rows.length);
+      const openShared = sharedView ? sharedView.id : null;
       drawn.forEach(({ s, rows }) => {
         const ul = document.getElementById(s.ul);
         ul.textContent = '';
-        rows.forEach(t => ul.appendChild(threadRow(t, active)));
+        rows.forEach(r => ul.appendChild(threadRow(r.t, r.theirs ? openShared : active, r.theirs)));
         if (s.ul !== 'threads') ul.hidden = !rows.length;
         document.getElementById(s.head).hidden = !(headed && rows.length);
       });
@@ -1296,7 +1453,12 @@
         const back = document.querySelector('#threadLists li[data-id="' + focusAt.id + '"] .' + focusAt.cls);
         if (back) back.focus();
       }
-      document.getElementById('threadsEmpty').hidden = !(threadsRead === 'ok' && threads.length === 0);
+      const empty = document.getElementById('threadsEmpty');
+      empty.textContent = 'Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them'
+        + (shareOn ? ' unless you share one.' : '.');
+      empty.hidden = !(threadsRead === 'ok' && threads.length === 0 && !(shareOn && sharedRows.length));
+      drawShareBtn();
+      drawBadge();
       const failed = document.getElementById('threadsFailed');
       failed.hidden = threadsRead !== 'failed';
       failed.textContent = threadsRead !== 'failed' ? ''
@@ -1317,12 +1479,23 @@
       return moduleApi('').then(j => {
         if (!j || !Array.isArray(j.threads)) throw new Error('The list of conversations did not come back.');
         threads = j.threads;
+        // Sharing (PR 5): on where the list carries sharedWithMe and the
+        // widget can show one read-only. A list without it (an older
+        // server, or a sharing read that failed) shows no sharing.
+        const wasOn = shareOn;
+        shareOn = Array.isArray(j.sharedWithMe) && Boolean(window.Mathis) && typeof window.Mathis.openShared === 'function';
+        sharedRows = shareOn ? j.sharedWithMe.filter(x => x && Number.isSafeInteger(x.id)) : [];
+        if (shareOn) {
+          threads.forEach(t => { if (t && Number.isSafeInteger(t.id)) ownShare.set(t.id, t.share || null); });
+          if (typeof j.sharedUnseen === 'number') setUnseen(j.sharedUnseen);
+          if (!wasOn) schedulePollShared();
+        } else if (wasOn) closeShareForm();
         pinLanded.forEach((o, id) => {
           if (sent > o.sent) { pinLanded.delete(id); return; }
-          const t = threads.find(x => x && x.id === id);
+          const t = threads.find(x => x && x.id === id) || sharedRows.find(x => x && x.id === id);
           if (t && typeof t.pinned === 'boolean') t.pinned = o.pinned;
         });
-        pinsOn = threads.some(t => t && typeof t.pinned === 'boolean');
+        pinsOn = threads.some(t => t && typeof t.pinned === 'boolean') || sharedRows.some(t => typeof t.pinned === 'boolean');
         threadsRead = 'ok';
         drawThreads();
         return threads;
@@ -1349,7 +1522,7 @@
         pinBusy.delete(id);
         const pinned = j && typeof j.pinned === 'boolean' ? j.pinned : on;
         pinLanded.set(id, { pinned, sent: listSent });
-        const t = threads.find(x => x.id === id);
+        const t = threads.find(x => x.id === id) || sharedRows.find(x => x.id === id);
         if (t) t.pinned = pinned;
         drawThreads();
       }).catch(err => {
@@ -1362,6 +1535,7 @@
     }
 
     function setHistory(open) {
+      if (open) closeShareForm();
       if (open && document.body.classList.contains('library')) setLibrary(false);
       if (open && document.body.classList.contains('changes')) setChangeLog(false);
       document.body.classList.toggle('history', open);
@@ -1373,17 +1547,741 @@
       }
     }
 
-    function openThread(id) {
-      if (!window.Mathis || window.Mathis.busy()) return;
-      moduleApi('?id=' + encodeURIComponent(id)).then(j => {
-        if (window.Mathis.openThread(j.thread.id, j.messages)) { drawThreads(); setHistory(false); }
-      }).catch(err => alert(err.message || 'Could not open that conversation.'));
+    // quiet: from the share form (a reopen after a refusal), which says
+    // what went wrong itself and keeps History as it is. Resolves true once
+    // the conversation is on screen.
+    function openThread(id, quiet) {
+      if (!window.Mathis || window.Mathis.busy()) return Promise.resolve(false);
+      return moduleApi('?id=' + encodeURIComponent(id)).then(j => {
+        const tid = j.thread.id;
+        // Its sharing (where it is on): the turns this tab now has on screen,
+        // and the share as the server has it. Without `turns` the server could
+        // not read its sharing just now: nothing is known, and Share asks again.
+        const known = typeof j.turns === 'number';
+        if (shareOn && known) {
+          turnsOf.set(tid, j.turns);
+          ownShare.set(tid, j.share ? Object.assign({}, j.share) : null);
+          questionsOf.set(tid, j.messages.filter(m => m && m.role === 'user').length + (j.olderNotShown ? 1 : 0));
+        } else turnsOf.delete(tid);
+        const sh = shareOn && known ? j.share : null;
+        const opts = sh && sh.hasUnshared && (sh.sharedBeforeWindow || Number.isInteger(sh.sharedThrough))
+          ? { dividerAt: sh.sharedBeforeWindow ? null : sh.sharedThrough, beforeWindow: sh.sharedBeforeWindow === true,
+              onShareRest: btn => shareRest(tid, btn) }
+          : undefined;
+        const drawn = opts ? window.Mathis.openThread(tid, j.messages, opts) : window.Mathis.openThread(tid, j.messages);
+        if (drawn) {
+          lastOpen = tid;
+          sharedView = null;
+          drawThreads();
+          if (!quiet) setHistory(false);
+        }
+        return Boolean(drawn);
+      }).catch(err => {
+        if (err && err.message === 'signed out') return false;
+        if (quiet) throw err;
+        alert(err.message || 'Could not open that conversation.');
+        return false;
+      });
     }
 
     // Set when the open conversation is deleted while its answer is still
     // arriving: the panel cannot be cleared under a stream, so the fresh
     // conversation starts as soon as that answer has finished (M.onTurn).
     let freshAfterTurn = false;
+
+    // ── Sharing a conversation (sharing plan PR 5) ──
+    // On only where the server shares (its list carries sharedWithMe) AND
+    // the widget can show a shared conversation read-only (openShared, m24):
+    // an older server, or an older widget cached in this tab, leaves the page
+    // exactly as it was. Who may read what is decided by the server, on every
+    // request; this draws what it answered, as text, never markup.
+    let shareOn = false;
+    let sharedRows = [];        // the list's sharedWithMe, in its order
+    let sharedUnseen = 0;       // History's badge: New ones shared with this person by name
+    let sharedView = null;      // the shared conversation on screen: { id, sig }
+    // This person's own conversations' sharing, as the server last said
+    // (the list, GET ?id, or a write's answer): id → share, or null for
+    // one that is not shared.
+    const ownShare = new Map();
+    // How many turns this tab has on screen of each of its own (S-F5):
+    // GET ?id's turns when it was opened, plus one for each answer finished
+    // here. Sent with Share and Share the rest; the server refuses any other
+    // count with the stale-tab 409, and the page then opens it again.
+    const turnsOf = new Map();
+    const questionsOf = new Map();
+    // The conversation open before the last question: undefined when not
+    // known (one the widget carried on from this tab's memory without its
+    // words), null for a fresh one, else its id.
+    let lastOpen;
+    const SHARE_POLL_MS = 10 * 60 * 1000;
+    const SHARE_POLL_GAP_MS = 5 * 1000;
+    let sharePoll = null;
+    let sharePolledAt = 0;
+    let hideAsking = null;      // the shared row whose Remove is being asked
+
+    // The count on History: nothing at 0 or when unknown, "9+" above 9.
+    function badgeText(n) {
+      n = Number(n);
+      if (!Number.isFinite(n) || n < 1) return '';
+      return n > 9 ? '9+' : String(Math.floor(n));
+    }
+
+    // The quiet words beside a title in the drawer: "Shared" on one of this
+    // person's own that is shared, "from <username>" on one shared with
+    // them, and whether it is New (only ever one shared with them).
+    function rowLabel(t, theirs) {
+      if (theirs) return { tag: 'from ' + String((t && t.owner) || 'someone'), isNew: Boolean(t) && t.isNew === true };
+      return { tag: t && t.share ? 'Shared' : '', isNew: false };
+    }
+
+    // The turns this tab has on screen of a conversation once an answer has
+    // finished: one more where the count is known, 1 for a conversation that
+    // began in this tab, else still unknown. An answer that did not finish
+    // leaves the count as it was; the server's 409 puts any miscount right.
+    function turnsAfter(known, answered, fresh) {
+      if (!answered) return known;
+      if (typeof known === 'number') return known + 1;
+      return fresh ? 1 : undefined;
+    }
+
+    // What the share form sends: only the changes from the share as it is
+    // (cur, null when it is not shared yet) to what was picked (want:
+    // { visibility, division, minLevel, people: [ids] }). Null when nothing
+    // has changed. The id, and the turns for a new share, are added by the
+    // caller.
+    function shareChanges(cur, want) {
+      const vis = want.visibility;
+      const ids = list => Array.from(new Set((list || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0)));
+      const picked = ids(want.people);
+      if (!cur) {
+        const out = { action: 'share', visibility: vis };
+        if (vis === 'division') out.division = want.division;
+        if (vis !== 'people' && want.minLevel) out.minLevel = want.minLevel;
+        out.addPeople = picked;
+        return out;
+      }
+      const had = ids((cur.people || []).map(p => p && p.id));
+      const out = { action: 'update', shareId: cur.shareId, version: cur.version };
+      let changed = false;
+      const moved = vis !== cur.visibility || (vis === 'division' && want.division !== cur.division);
+      if (moved) {
+        out.visibility = vis;
+        if (vis === 'division') out.division = want.division;
+        changed = true;
+      }
+      if (vis !== 'people' && want.minLevel && (moved || want.minLevel !== cur.minLevel)) { out.minLevel = want.minLevel; changed = true; }
+      const add = picked.filter(id => !had.includes(id));
+      const remove = had.filter(id => !picked.includes(id));
+      if (add.length) { out.addPeople = add; changed = true; }
+      if (remove.length) { out.removePeople = remove; changed = true; }
+      return changed ? out : null;
+    }
+
+    function postModule(body) {
+      return moduleApi('', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || ''), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+
+    function setUnseen(n) {
+      n = Number(n);
+      if (Number.isFinite(n) && n >= 0) sharedUnseen = Math.floor(n);
+      drawBadge();
+    }
+    function drawBadge() {
+      const b = document.getElementById('historyBadge');
+      const h = document.getElementById('openHistory');
+      if (!b || !h) return;
+      const text = shareOn ? badgeText(sharedUnseen) : '';
+      b.textContent = text;
+      b.hidden = !text;
+      if (text) h.setAttribute('aria-label', 'History, ' + sharedUnseen + ' new shared with you');
+      else h.removeAttribute('aria-label');
+    }
+
+    // Share in the bar: for a conversation of this person's own that has an
+    // answer (the widget holds its id only once one is saved), never on one
+    // shared with them (no re-sharing).
+    function drawShareBtn() {
+      const b = document.getElementById('shareThread');
+      if (!b) return;
+      const M = window.Mathis;
+      const id = shareOn && M && typeof M.threadId === 'function' ? M.threadId() : null;
+      const show = Boolean(id) && !sharedView;
+      b.hidden = !show;
+      document.body.classList.toggle('can-share', shareOn);
+      if (!show) { closeShareForm(); return; }
+      const on = Boolean(ownShare.get(id));
+      b.classList.toggle('on', on);
+      b.title = on ? 'Shared — change who can read it' : 'Share this conversation';
+      if (sharePop && sharePop.id !== id) closeShareForm();
+    }
+
+    // ── The count, and the shared conversation on screen, kept current ──
+    // Every 10 minutes while the tab is in view and again on coming back to
+    // it, so a screen left open does not keep showing a conversation that
+    // was unshared, or a count that is out of date. A failed count keeps
+    // the badge as it was.
+    function schedulePollShared() {
+      clearTimeout(sharePoll);
+      sharePoll = null;
+      if (!shareOn || document.visibilityState === 'hidden') return;
+      sharePoll = setTimeout(pollShared, SHARE_POLL_MS);
+    }
+    function pollShared() {
+      sharePoll = null;
+      if (!shareOn || document.visibilityState === 'hidden') return;
+      sharePolledAt = Date.now();
+      refreshCount();
+      recheckShared();
+      schedulePollShared();
+    }
+    function refreshCount() {
+      return moduleApi('?shared=count').then(j => {
+        if (j && typeof j.conversations === 'number') setUnseen(j.conversations);
+      }).catch(() => {});
+    }
+
+    // ── A conversation shared with this person ──
+    function sharedHeader(thread) {
+      const bits = ['Shared by ' + String((thread && thread.owner) || 'someone')];
+      const d = when(thread && thread.sharedAt);
+      if (d) bits.push(d);
+      bits.push('read-only');
+      return bits.join(' · ');
+    }
+    function drawShared(id, j) {
+      const M = window.Mathis;
+      const view = {
+        id,
+        header: sharedHeader(j.thread),
+        messages: (Array.isArray(j.messages) ? j.messages : []).map(m => ({ role: m && m.role, content: m && m.content })),
+        cut: j.cut === true,
+        truncated: j.truncated === true,
+      };
+      const sig = JSON.stringify([view.header, view.messages, view.cut, view.truncated]);
+      if (sharedView && sharedView.id === id && sharedView.sig === sig && M.sharedId && M.sharedId() === id) return true;
+      if (!M.openShared(view)) return false;
+      sharedView = { id, sig };
+      lastOpen = null;
+      const row = sharedRows.find(x => x.id === id);
+      if (row && typeof j.pinned === 'boolean') row.pinned = j.pinned;
+      // Seen up to the end of what was just drawn: never more than that.
+      if (Number.isSafeInteger(j.endId) && j.endId > 0) {
+        postModule({ action: 'seen', id, endId: j.endId }).then(() => {
+          if (row) row.isNew = false;
+          drawThreads();
+          return refreshCount();
+        }).catch(() => {});
+      }
+      drawThreads();
+      return true;
+    }
+    function goneShared(id) {
+      const M = window.Mathis;
+      sharedRows = sharedRows.filter(x => x.id !== id);
+      if (sharedView && sharedView.id === id && M.sharedId && M.sharedId() === id) {
+        M.openShared({ id, unavailable: true });
+        sharedView = { id, sig: 'gone' };
+      }
+      drawThreads();
+    }
+    function openSharedView(id) {
+      const M = window.Mathis;
+      if (!M || M.busy() || !shareOn) return Promise.resolve(false);
+      return moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+        sharedView = null;
+        const ok = drawShared(id, j);
+        if (ok) setHistory(false);
+        return ok;
+      }).catch(err => {
+        if (err && err.message === 'signed out') return false;
+        if (err && err.status === 404) {
+          sharedRows = sharedRows.filter(x => x.id !== id);
+          drawThreads();
+          pinNote(err.message);
+          return false;
+        }
+        alert(err.message || 'Could not open that conversation.');
+        return false;
+      });
+    }
+    // The open one, read again: a shorter cut is drawn again, one that can
+    // no longer be opened says so, and a read that fails leaves it as it is.
+    function recheckShared() {
+      const M = window.Mathis;
+      if (!sharedView || !M) return;
+      const id = sharedView.id;
+      if (!M.sharedId || M.sharedId() !== id) { sharedView = null; return; }
+      if (sharedView.sig === 'gone' || M.busy()) return;
+      moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+        if (sharedView && sharedView.id === id) drawShared(id, j);
+      }).catch(err => {
+        if (err && err.status === 404 && sharedView && sharedView.id === id) goneShared(id);
+      });
+    }
+
+    // Remove from my list: asked first, in the row; Cancel posts nothing.
+    function askHide(id) {
+      hideAsking = hideAsking === id ? null : id;
+      drawThreads();
+      const yes = document.querySelector('#threadLists li[data-id="' + id + '"] .t-confirm .sh-red');
+      if (yes) yes.focus();
+    }
+    function hideConfirm(id) {
+      const box = document.createElement('div');
+      box.className = 't-confirm';
+      box.setAttribute('role', 'group');
+      const words = document.createElement('span');
+      words.textContent = 'Remove this from your list? It comes back only if the owner picks you by name again.';
+      box.appendChild(words);
+      const yes = smallBtn('Remove', 'btn sh-red');
+      const no = smallBtn('Cancel', 'btn');
+      yes.onclick = ev => { ev.stopPropagation(); hideShared(id, yes); };
+      no.onclick = ev => {
+        ev.stopPropagation();
+        hideAsking = null;
+        drawThreads();
+        const x = document.querySelector('#threadLists li[data-id="' + id + '"] .t-del');
+        if (x) x.focus();
+      };
+      box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); no.onclick(e); } });
+      box.appendChild(yes);
+      box.appendChild(no);
+      return box;
+    }
+    function hideShared(id, btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      pinNote('');
+      postModule({ action: 'hide', id }).then(() => {
+        hideAsking = null;
+        sharedRows = sharedRows.filter(x => x.id !== id);
+        const M = window.Mathis;
+        if (sharedView && sharedView.id === id) {
+          sharedView = null;
+          if (M && M.sharedId && M.sharedId() === id && M.newThread()) lastOpen = null;
+        }
+        drawThreads();
+        refreshCount();
+      }).catch(err => {
+        btn.disabled = false;
+        if (err && err.message === 'signed out') return;
+        hideAsking = null;
+        pinNote((err && err.message) || 'Could not remove that just now.');
+        if (err && err.status === 404) sharedRows = sharedRows.filter(x => x.id !== id);
+        drawThreads();
+      });
+    }
+
+    // ── The share form ──
+    // Under the bar, for the conversation open now. Who can read it comes
+    // from the server's own choices for this login (?shareTargets): a
+    // division they hold, up to their own level there; the whole company
+    // only for a company admin; and named people, alone or as well. The
+    // server checks all of it again, and says so in its own words.
+    const SHARE_HELP = 'Each person sees a question and its answer only if their own access covers it, and nothing '
+      + 'after the first one it doesn\'t. A question and its answer are hidden from people who don\'t hold a '
+      + 'division the answer used or names. Later questions aren\'t shared until you share again.';
+    const SHARE_OLD = 'Answers from before Mathis kept track of what it read aren\'t shown to anyone else.';
+    let sharePop = null;        // { id, ... } while the form is open
+    function closeShareForm(back) {
+      const el = document.getElementById('sharePop');
+      if (!el) return;
+      const was = !el.hidden;
+      if (sharePop && sharePop.searchTimer) clearTimeout(sharePop.searchTimer);
+      sharePop = null;
+      el.hidden = true;
+      el.textContent = '';
+      const btn = document.getElementById('shareThread');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      if (was && back && btn && !btn.hidden) btn.focus();
+    }
+    function shareMsg(text, bad) {
+      const m = sharePop && sharePop.msg;
+      if (!m) return;
+      m.textContent = text || '';
+      m.classList.toggle('err', Boolean(bad));
+    }
+
+    // Share pressed: opens the form, first opening the conversation where
+    // this tab has not drawn it (no count of its turns yet).
+    function openShareForm(note, bad) {
+      const M = window.Mathis;
+      const id = M && M.threadId ? M.threadId() : null;
+      if (!id || !shareOn || M.busy()) return Promise.resolve(false);
+      const ready = turnsOf.has(id) ? Promise.resolve(true) : openThread(id, true).catch(() => false);
+      return ready.then(() => moduleApi('?shareTargets=1').catch(err => ({ failed: err })))
+        .then(t => { buildShareForm(id, t, note, bad); return true; });
+    }
+
+    // done: after a change was saved, Cancel reads Done.
+    function buildShareForm(id, targets, note, bad, done) {
+      const el = document.getElementById('sharePop');
+      closeShareForm();
+      if (!window.Mathis || window.Mathis.threadId() !== id) return;
+      const cur = ownShare.has(id) ? ownShare.get(id) : undefined;
+      const known = turnsOf.has(id) && cur !== undefined;
+      const st = sharePop = { id, targets, chips: new Map(), searchTimer: null, searchSeq: 0 };
+      el.textContent = '';
+      const head = document.createElement('h2');
+      const title = document.createElement('span');
+      title.id = 'shareTitle';
+      title.textContent = cur ? 'Who can read this conversation' : 'Share this conversation';
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'btn';
+      x.setAttribute('aria-label', 'Close');
+      x.textContent = '×';
+      x.onclick = () => closeShareForm(true);
+      head.appendChild(title);
+      head.appendChild(x);
+      el.appendChild(head);
+      el.setAttribute('aria-labelledby', 'shareTitle');
+      const form = document.createElement('div');
+      form.className = 'lib-form';
+      el.appendChild(form);
+      st.msg = document.createElement('div');
+      st.msg.className = 'lib-line sh-msg';
+      st.msg.setAttribute('role', 'status');
+
+      el.hidden = false;
+      document.getElementById('shareThread').setAttribute('aria-expanded', 'true');
+      el.onkeydown = e => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        if (st.stopBox && !st.stopBox.hidden) { st.stopBox.hidden = true; if (st.stopBtn) st.stopBtn.focus(); return; }
+        closeShareForm(true);
+      };
+
+      if (!known || !targets || targets.failed || !Array.isArray(targets.targets)) {
+        form.appendChild(st.msg);
+        shareMsg(!known ? 'Could not read this conversation\'s sharing just now. Try again in a moment.'
+          : ((targets && targets.failed && targets.failed.message) || 'Could not read who you can share with just now. Try again in a moment.'), true);
+        const acts = document.createElement('div');
+        acts.className = 'sh-acts';
+        const close = smallBtn('Close', 'btn lib-pick lib-pick2');
+        close.onclick = () => closeShareForm(true);
+        acts.appendChild(close);
+        form.appendChild(acts);
+        close.focus();
+        return;
+      }
+
+      // Who can read it: named people only, or a division / the company
+      // (with any named people as well). The server's own targets, in its
+      // order; the company only where it says this login is a company admin.
+      const { tSel, lSel } = pickers('Who can read it');
+      const opts = [{ visibility: 'people', division: null, name: 'Only the people I pick', maxLevel: null }]
+        .concat(targets.targets.filter(t => t && (t.visibility === 'division'
+          || (t.visibility === 'company' && targets.canShareCompany === true))));
+      const curKey = cur ? cur.visibility + ':' + (cur.division || '') : 'people:';
+      if (cur && !opts.some(t => t.visibility + ':' + (t.division || '') === curKey)) {
+        // An audience this login can no longer choose: kept as it is
+        // unless another is picked (the server says if a change is refused).
+        opts.push({ visibility: cur.visibility, division: cur.division, name: 'As it is now', maxLevel: cur.minLevel, asNow: true });
+      }
+      opts.forEach((t, i) => {
+        const o = document.createElement('option');
+        o.value = String(i);
+        o.textContent = t.name;
+        if (t.visibility + ':' + (t.division || '') === curKey) o.selected = true;
+        tSel.appendChild(o);
+      });
+      const optOf = () => opts[Number(tSel.value)] || opts[0];
+      const row = (label, ctl) => {
+        const r = document.createElement('label');
+        r.className = 'lib-row';
+        const span = document.createElement('span');
+        span.textContent = label;
+        r.appendChild(span);
+        r.appendChild(ctl);
+        form.appendChild(r);
+        return r;
+      };
+      row('Who can read it', tSel);
+      const levelRow = row('From level', lSel);
+      const fillLvl = keep => {
+        const t = optOf();
+        levelRow.hidden = t.visibility === 'people';
+        if (t.asNow) {
+          lSel.textContent = '';
+          const o = document.createElement('option');
+          o.value = cur.minLevel;
+          o.textContent = LEVEL_WORDS[cur.minLevel] || cur.minLevel;
+          lSel.appendChild(o);
+          return;
+        }
+        fillLevels(lSel, t.visibility === 'people' ? null : t, keep, null);
+      };
+      fillLvl(cur && cur.visibility !== 'people' ? cur.minLevel : null);
+      tSel.onchange = () => { fillLvl(lSel.value); shareMsg(''); };
+
+      // People, by name: suggestions from 3 letters, picked ones as chips.
+      const pLabel = document.createElement('label');
+      pLabel.className = 'sh-plabel';
+      pLabel.textContent = 'People';
+      pLabel.htmlFor = 'shareName';
+      form.appendChild(pLabel);
+      const chips = document.createElement('div');
+      chips.className = 'sh-chips';
+      form.appendChild(chips);
+      const name = document.createElement('input');
+      name.type = 'text';
+      name.id = 'shareName';
+      name.className = 'sh-name';
+      name.autocomplete = 'off';
+      name.spellcheck = false;
+      name.placeholder = 'Add someone by name';
+      name.setAttribute('aria-describedby', 'shareNameHint');
+      form.appendChild(name);
+      const hint = document.createElement('div');
+      hint.id = 'shareNameHint';
+      hint.className = 'lib-line sh-hint';
+      form.appendChild(hint);
+      const sugs = document.createElement('ul');
+      sugs.className = 'sh-sugs';
+      sugs.hidden = true;
+      sugs.setAttribute('aria-label', 'Names');
+      form.appendChild(sugs);
+      const drawChips = () => {
+        chips.textContent = '';
+        st.chips.forEach((who, pid) => {
+          const c = document.createElement('span');
+          c.className = 'sh-chip';
+          c.dataset.id = String(pid);
+          const n = document.createElement('span');
+          n.textContent = who;
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.setAttribute('aria-label', 'Remove ' + who);
+          rm.textContent = '×';
+          rm.onclick = () => { st.chips.delete(pid); drawChips(); name.focus(); };
+          c.appendChild(n);
+          c.appendChild(rm);
+          chips.appendChild(c);
+        });
+      };
+      (cur && Array.isArray(cur.people) ? cur.people : []).forEach(p => {
+        if (p && Number.isSafeInteger(p.id)) st.chips.set(p.id, String(p.name || ''));
+      });
+      drawChips();
+      const search = () => {
+        const q = name.value.trim();
+        const seq = ++st.searchSeq;
+        sugs.textContent = '';
+        sugs.hidden = true;
+        if (q.length < 3) { hint.textContent = q ? 'Type at least 3 letters of a name.' : ''; return; }
+        hint.textContent = 'Looking…';
+        moduleApi('?people=1&q=' + encodeURIComponent(q)).then(j => {
+          if (sharePop !== st || seq !== st.searchSeq) return;
+          const found = (j && Array.isArray(j.people) ? j.people : [])
+            .filter(p => p && Number.isSafeInteger(p.id) && !st.chips.has(p.id)).slice(0, 8);
+          hint.textContent = found.length ? '' : 'No one by that name.';
+          found.forEach(p => {
+            const li = document.createElement('li');
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = String(p.name || '');
+            b.onclick = () => {
+              st.chips.set(p.id, String(p.name || ''));
+              drawChips();
+              name.value = '';
+              sugs.textContent = '';
+              sugs.hidden = true;
+              hint.textContent = '';
+              name.focus();
+            };
+            li.appendChild(b);
+            sugs.appendChild(li);
+          });
+          sugs.hidden = !found.length;
+        }).catch(err => {
+          if (sharePop !== st || seq !== st.searchSeq) return;
+          hint.textContent = (err && err.message) || 'Could not search names just now.';
+        });
+      };
+      name.addEventListener('input', () => {
+        clearTimeout(st.searchTimer);
+        st.searchTimer = setTimeout(search, 250);
+      });
+      name.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); clearTimeout(st.searchTimer); search(); }
+        if (e.key === 'ArrowDown' && !sugs.hidden) { e.preventDefault(); const f = sugs.querySelector('button'); if (f) f.focus(); }
+      });
+
+      const help = document.createElement('p');
+      help.className = 'sh-help';
+      help.textContent = SHARE_HELP;
+      form.appendChild(help);
+      const listed = threads.find(t => t.id === id);
+      const questions = Math.max(questionsOf.get(id) || 0, listed ? Number(listed.questions) || 0 : 0);
+      if (questions > (turnsOf.get(id) || 0)) {
+        const old = document.createElement('p');
+        old.className = 'sh-old';
+        old.textContent = SHARE_OLD;
+        form.appendChild(old);
+      }
+      form.appendChild(st.msg);
+
+      const acts = document.createElement('div');
+      acts.className = 'sh-acts';
+      form.appendChild(acts);
+      const go = smallBtn('Share', 'btn lib-pick');
+      go.onclick = () => submitShare(st, { visibility: optOf().visibility, division: optOf().division || null,
+        minLevel: optOf().visibility === 'people' ? null : (lSel.value || null), people: Array.from(st.chips.keys()) }, go);
+      acts.appendChild(go);
+      st.go = go;
+      if (cur && cur.hasUnshared) offerRest(st);
+      const cancel = smallBtn(done ? 'Done' : 'Cancel', 'btn lib-pick lib-pick2');
+      cancel.onclick = () => closeShareForm(true);
+      acts.appendChild(cancel);
+      st.cancel = cancel;
+      if (cur) {
+        const stop = smallBtn('Stop sharing', 'btn lib-pick lib-pick2 sh-red');
+        acts.appendChild(stop);
+        st.stopBtn = stop;
+        const box = document.createElement('div');
+        box.className = 't-confirm sh-stop';
+        box.setAttribute('role', 'group');
+        box.hidden = true;
+        const w = document.createElement('span');
+        w.textContent = 'Stop sharing this conversation? Nobody else will be able to open it.';
+        const yes = smallBtn('Stop sharing', 'btn sh-red');
+        const no = smallBtn('Keep sharing', 'btn');
+        yes.onclick = () => stopSharing(st, yes);
+        no.onclick = () => { box.hidden = true; stop.focus(); };
+        box.appendChild(w);
+        box.appendChild(yes);
+        box.appendChild(no);
+        form.appendChild(box);
+        st.stopBox = box;
+        stop.onclick = () => { box.hidden = false; yes.focus(); };
+      }
+      if (note) shareMsg(note, bad);
+      tSel.focus();
+    }
+
+    // Share the rest in the open form, beside Share: when the form opens on
+    // a conversation with more since it was shared, and when an answer
+    // arrives while the form is open.
+    function offerRest(st) {
+      if (st.rest || !st.go || !st.go.parentNode) return;
+      const rest = smallBtn('Share the rest', 'btn lib-pick lib-pick2');
+      rest.onclick = () => shareRest(st.id, rest);
+      st.go.after(rest);
+      st.rest = rest;
+    }
+
+    // What a refusal does here: the stale-tab 409 opens the conversation
+    // again, so every turn is on screen, and the form again from what the
+    // server has now, saying so; anything else is said in the server's words.
+    function shareRefused(id, err) {
+      if (err && err.message === 'signed out') return;
+      const words = (err && err.message) || 'Could not change that just now.';
+      if (err && err.status === 409) {
+        openThread(id, true).catch(() => {}).then(() => openShareForm(words, true));
+        return;
+      }
+      if (err && err.status === 404) { loadThreads().catch(() => {}); }
+      if (sharePop && sharePop.id === id) shareMsg(words, true);
+      else openShareForm(words, true);
+    }
+
+    function submitShare(st, want, btn) {
+      const id = st.id;
+      if (sharePop !== st || btn.disabled) return;
+      const cur = ownShare.get(id) || null;
+      if (want.visibility === 'people' && !want.people.length) {
+        shareMsg('Add at least one person, or choose a division.', true);
+        return;
+      }
+      const delta = shareChanges(cur, want);
+      if (!delta) { shareMsg('Nothing has changed.'); return; }
+      if (delta.action === 'share') {
+        // No count of its turns (a read of its sharing failed): open it
+        // again first, so what is shared is what is on screen.
+        if (!turnsOf.has(id)) { openThread(id, true).catch(() => {}).then(() => openShareForm()); return; }
+        delta.turns = turnsOf.get(id);
+      }
+      btn.disabled = true;
+      shareMsg(delta.action === 'share' ? 'Sharing…' : 'Saving…');
+      postModule(Object.assign({ id }, delta)).then(j => {
+        btn.disabled = false;
+        const before = ownShare.get(id);
+        if (j && j.share) {
+          ownShare.set(id, Object.assign({}, j.share, { hasUnshared: delta.action === 'share' ? false : Boolean(before && before.hasUnshared) }));
+        }
+        loadThreads().catch(() => {});
+        if (sharePop === st) buildShareForm(id, st.targets, delta.action === 'share' ? 'Shared.' : 'Saved.', false, true);
+      }).catch(err => {
+        btn.disabled = false;
+        shareRefused(id, err);
+      });
+    }
+
+    // Share the rest: the mark moves to the turns on screen now. From the
+    // divider in the conversation, or from the form.
+    function shareRest(id, btn) {
+      if (btn && btn.disabled) return;
+      const M = window.Mathis;
+      if (!M || M.busy() || M.threadId() !== id) return;
+      const cur = ownShare.get(id);
+      if (!cur || !turnsOf.has(id)) { openThread(id, true).catch(() => {}).then(() => openShareForm()); return; }
+      if (btn) btn.disabled = true;
+      postModule({ action: 'advance', id, shareId: cur.shareId, version: cur.version, turns: turnsOf.get(id) }).then(j => {
+        if (btn) btn.disabled = false;
+        if (j && j.share) ownShare.set(id, Object.assign({}, j.share, { hasUnshared: false }));
+        document.querySelectorAll('#mathis-module .mathis-shared-mark').forEach(m => m.remove());
+        loadThreads().catch(() => {});
+        if (sharePop && sharePop.id === id) buildShareForm(id, sharePop.targets, 'Shared up to the latest answer.', false, true);
+      }).catch(err => {
+        if (btn) btn.disabled = false;
+        shareRefused(id, err);
+      });
+    }
+
+    function stopSharing(st, btn) {
+      const id = st.id;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      postModule({ action: 'unshare', id }).then(() => {
+        btn.disabled = false;
+        ownShare.set(id, null);
+        document.querySelectorAll('#mathis-module .mathis-shared-mark').forEach(m => m.remove());
+        loadThreads().catch(() => {});
+        if (sharePop === st) buildShareForm(id, st.targets, 'Stopped sharing. Only you can see it now.', false, true);
+      }).catch(err => {
+        btn.disabled = false;
+        if (st.stopBox) st.stopBox.hidden = true;
+        shareRefused(id, err);
+      });
+    }
+
+    // After each answer (the widget's onTurn): the count from its done
+    // frame, and this tab's count of the conversation's turns.
+    function afterTurnShare(id, unseen, answered) {
+      if (typeof unseen === 'number') setUnseen(unseen);
+      const fresh = lastOpen === null;
+      if (!id) return;
+      if (shareOn) {
+        const n = turnsAfter(turnsOf.get(id), answered === true, fresh && !turnsOf.has(id));
+        if (typeof n === 'number') turnsOf.set(id, n); else turnsOf.delete(id);
+        if (answered === true) {
+          if (fresh && !ownShare.has(id)) ownShare.set(id, null);
+          const sh = ownShare.get(id);
+          if (sh) {
+            sh.hasUnshared = true;
+            // A form left open across the answer offers Share the rest too.
+            if (sharePop && sharePop.id === id) offerRest(sharePop);
+          }
+          questionsOf.set(id, (questionsOf.get(id) || 0) + 1);
+        }
+      }
+      lastOpen = id;
+    }
 
     // ── The site plan ──
     // A background behind the console (mathis-neurons.js): Mathis at the
@@ -1735,6 +2633,8 @@
       if (!confirm('Delete this conversation? This cannot be undone.')) return;
       moduleApi('?id=' + encodeURIComponent(id), { method: 'DELETE' }).then(() => {
         threads = threads.filter(t => t.id !== id);
+        ownShare.delete(id);
+        turnsOf.delete(id);
         const M = window.Mathis;
         if (M) {
           const open = M.threadId() === id;
@@ -1743,7 +2643,7 @@
           if (typeof M.dropThread === 'function') M.dropThread(id);
           if (open) {
             if (M.busy()) freshAfterTurn = true;
-            else M.newThread();
+            else if (M.newThread()) lastOpen = null;
           }
         }
         drawThreads();
@@ -6007,7 +6907,7 @@
     }
 
     function setLibrary(open) {
-      if (open) setHistory(false);
+      if (open) { setHistory(false); closeShareForm(); }
       if (open && document.body.classList.contains('changes')) setChangeLog(false);
       // A confirm left open is never there waiting when the drawer opens again,
       // nor the line under the last plan set added (one being sent stays).
@@ -6277,24 +7177,46 @@
       try { sessionStorage.removeItem(RELOAD_KEY); } catch {}
 
       M.onThread = () => { loadThreads().catch(() => {}); };
+      // A conversation carried on from this tab's memory has not had its
+      // turns counted here; a fresh panel has none (sharing's count, S-F5).
+      lastOpen = M.threadId() ? undefined : null;
       // After every answer. The open conversation deleted while that answer
       // was arriving gives way to a fresh one now that the panel is free.
-      M.onTurn = () => {
+      // m24 also passes the done frame's sharedUnseen and whether an answer
+      // came (an older widget passes neither, and nothing is counted).
+      M.onTurn = (id, unseen, answered) => {
         toMap(m => m.done());
+        afterTurnShare(id, unseen, answered);
         if (freshAfterTurn && !M.busy()) {
           freshAfterTurn = false;
-          M.newThread();
+          if (M.newThread()) lastOpen = null;
         }
         drawThreads();
       };
 
-      document.getElementById('newThread').onclick = () => { if (M.newThread()) drawThreads(); };
+      document.getElementById('newThread').onclick = () => {
+        if (M.newThread()) { lastOpen = null; sharedView = null; drawThreads(); }
+      };
+      document.getElementById('shareThread').onclick = () => {
+        if (!document.getElementById('sharePop').hidden) closeShareForm(true);
+        else openShareForm();
+      };
       document.getElementById('openHistory').onclick = () => setHistory(true);
       document.getElementById('closeHistory').onclick = () => setHistory(false);
       document.getElementById('scrim').onclick = () => { setHistory(false); setLibrary(false); };
       document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !document.getElementById('sharePop').hidden) closeShareForm(true);
         if (e.key === 'Escape' && document.body.classList.contains('history')) setHistory(false);
         if (e.key === 'Escape' && document.body.classList.contains('library')) setLibrary(false);
+      });
+      // Sharing: the count and the shared conversation on screen are read
+      // again on coming back to the tab (at most once in 5 s), and the
+      // 10-minute reads pause while it is hidden.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { clearTimeout(sharePoll); sharePoll = null; return; }
+        if (!shareOn) return;
+        if (Date.now() - sharePolledAt >= SHARE_POLL_GAP_MS) pollShared();
+        else schedulePollShared();
       });
 
       // The Library drawer, where the widget offers the library to drive.
@@ -6497,7 +7419,7 @@
         const id = M.threadId();
         if (!id) return;
         if (list.some(t => t.id === id)) openThread(id);
-        else M.newThread();
+        else if (M.newThread()) lastOpen = null;
       }).catch(() => {});
       shortPrompt();
     });

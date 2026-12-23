@@ -52,6 +52,8 @@ function makeSql() {
     statements.push({ text, values });
     const o = dbOpts;
     if (o.fail && o.fail.test(text)) return Promise.reject(new Error('connection lost'));
+    // A statement that never answers (sharing PR 5: the done frame's count).
+    if (o.hang && o.hang.test(text)) return new Promise(() => {});
     if (/FROM\s+users u\s+JOIN\s+companies c/.test(text)) {
       if (o.userMissing) return Promise.resolve([]);
       return Promise.resolve([{
@@ -1187,8 +1189,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // planWriteReview) and plans answers in the chat (claimed as 'plans').
   // m23: a set linked to a job, compared with its bid and with an older
   // revision (planCompare, planDiffGet...), the table claimed as 'compare'.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, by its own URL (v=m23)',
-    /<script src="mathis\.js\?v=m23" defer><\/script>/.test(pageHtml) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // m24: sharing (openShared, the paused prompt, openThread's divider,
+  // sharedUnseen passed to onTurn).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, and sharing, by its own URL (v=m24)',
+    /<script src="mathis\.js\?v=m24" defer><\/script>/.test(pageHtml) && /openShared: function \(view\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi'\] : \['multi'\]/.test(widget)
       && /function hostListens\(\)/.test(widget) && /o\.listens = hostListens\(\)/.test(widget)
@@ -1247,6 +1251,141 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   const fnCfg = vercel.functions && vercel.functions['api/ai/mathis-module.js'];
   assert('the endpoint is deployed with the library files it requires',
     fnCfg && fnCfg.includeFiles === 'api/**', JSON.stringify(fnCfg));
+}
+
+// ── 7b. Sharing on the page (PR 5) ────────────────────────────────────────
+console.log('\n══════════ sharing on the page ══════════');
+{
+  // The page's own functions, lifted out of it and run here.
+  function fnSource(name) {
+    const at = pageScript.indexOf('function ' + name + '(');
+    if (at < 0) return null;
+    let i = pageScript.indexOf('{', at), depth = 0;
+    for (; i < pageScript.length; i++) { if (pageScript[i] === '{') depth++; else if (pageScript[i] === '}' && --depth === 0) break; }
+    return pageScript.slice(at, i + 1);
+  }
+  const names = ['badgeText', 'rowLabel', 'turnsAfter', 'shareChanges'];
+  const missing = names.filter(n => !fnSource(n));
+  assert('the page has its sharing helpers (badge text, row labels, turns counter, delta builder)', !missing.length, missing.join());
+  if (!missing.length) {
+    // eslint-disable-next-line no-new-func
+    const f = new Function(names.map(fnSource).join('\n') + '\nreturn { ' + names.join(', ') + ' };')();
+    assert('the badge: nothing at 0 or unknown, the count up to 9, then "9+"',
+      [0, -1, null, undefined, NaN, 'x', 1, 9, 10, 250].map(f.badgeText).join('|') === '||||||1|9|9+|9+');
+    assert('row labels: "Shared" on one\'s own shared one, nothing on one not shared, "from <username>" and New on one shared with you',
+      JSON.stringify([f.rowLabel({ share: { shareId: 1 } }, false), f.rowLabel({}, false), f.rowLabel({ owner: 'sh-morgan', isNew: true }, true),
+        f.rowLabel({ owner: 'sh-quinn', isNew: false }, true), f.rowLabel({ isNew: true, share: {} }, false)])
+        === JSON.stringify([{ tag: 'Shared', isNew: false }, { tag: '', isNew: false }, { tag: 'from sh-morgan', isNew: true },
+          { tag: 'from sh-quinn', isNew: false }, { tag: 'Shared', isNew: false }]));
+    assert('the turns counter: one more where known; 1 for a conversation begun in this tab; unknown otherwise; unchanged when no answer came',
+      [f.turnsAfter(3, true, false), f.turnsAfter(undefined, true, true), f.turnsAfter(undefined, true, false), f.turnsAfter(3, false, false),
+        f.turnsAfter(undefined, false, true)].map(String).join() === '4,1,undefined,3,undefined');
+    const cur = { shareId: 71, version: 3, visibility: 'division', division: 'turf', minLevel: 'basic', people: [{ id: 501, name: 'sh-alex' }, { id: 502, name: 'sh-blake' }] };
+    const same = { visibility: 'division', division: 'turf', minLevel: 'basic', people: [502, 501] };
+    assert('the delta builder: nothing changed sends nothing', f.shareChanges(cur, same) === null);
+    assert('  a new share: the choice, the level (not for people only) and the people',
+      JSON.stringify(f.shareChanges(null, { visibility: 'division', division: 'turf', minLevel: 'full', people: [501, 501, 'x', 0] }))
+        === JSON.stringify({ action: 'share', visibility: 'division', division: 'turf', minLevel: 'full', addPeople: [501] })
+      && JSON.stringify(f.shareChanges(null, { visibility: 'people', division: null, minLevel: null, people: [503] }))
+        === JSON.stringify({ action: 'share', visibility: 'people', addPeople: [503] })
+      && JSON.stringify(f.shareChanges(null, { visibility: 'company', division: null, minLevel: 'sales', people: [] }))
+        === JSON.stringify({ action: 'share', visibility: 'company', minLevel: 'sales', addPeople: [] }));
+    assert('  a change: only what changed, with shareId and version',
+      JSON.stringify(f.shareChanges(cur, Object.assign({}, same, { people: [501, 503] })))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, addPeople: [503], removePeople: [502] })
+      && JSON.stringify(f.shareChanges(cur, Object.assign({}, same, { minLevel: 'full' })))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, minLevel: 'full' })
+      && JSON.stringify(f.shareChanges(cur, { visibility: 'division', division: 'paving', minLevel: 'basic', people: [501, 502] }))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, visibility: 'division', division: 'paving', minLevel: 'basic' })
+      && JSON.stringify(f.shareChanges(cur, { visibility: 'people', division: null, minLevel: null, people: [501] }))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, visibility: 'people', removePeople: [502] }));
+  }
+  // The page draws all of it only where the server's list says it shares
+  // AND the widget can show a shared conversation.
+  assert('sharing is on only with sharedWithMe in the list and openShared in the widget',
+    /shareOn = Array\.isArray\(j\.sharedWithMe\) && Boolean\(window\.Mathis\) && typeof window\.Mathis\.openShared === 'function'/.test(pageScript));
+  assert('  and the map is still handed only one\'s own conversations', /m\.setThreads\(threads, /.test(pageScript) && !/setThreads\([^)]*sharedRows/.test(pageScript));
+  assert('the widget\'s onTurn passes the done frame\'s sharedUnseen and whether an answer came',
+    /api\.onTurn\(state\.threadId, turnDone\.sharedUnseen, turnDone\.answered\)/.test(widget)
+      && /if \(typeof payload\.sharedUnseen === 'number' && isFinite\(payload\.sharedUnseen\)\) turnDone\.sharedUnseen = payload\.sharedUnseen;/.test(widget));
+}
+{
+  // The done frame's sharedUnseen (sharing PR 5): only for a Mathis page
+  // turn ('all'), from the count's keys alone, left out when it cannot be
+  // had in time. A share that named this caller, with its one pair's keys.
+  const cols = { share_id: '5', thread_id: '40', company_code: COMPANY, owner_id: 9, visibility: 'people', division: null,
+    min_level: 'basic', through_turn: 1, through_message_id: '402', version: 1, shared_at: '2026-12-10T10:00:00Z',
+    seen_through_id: null, pinned: false, hidden: false, named: true };
+  const keyRows = [
+    Object.assign({}, cols, { id: '401', role: 'user', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+    Object.assign({}, cols, { id: '402', role: 'assistant', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+  ];
+  const shareReads = () => statements.filter(s => /mathis_thread_shares/.test(s.text));
+  const all = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } });
+  assert('a Mathis page turn\'s done frame carries sharedUnseen: the New conversations shared with this person by name',
+    all.statusCode === 200 && all.body.ok && all.body.sharedUnseen === 1, JSON.stringify(all.body && all.body.sharedUnseen));
+  assert('  read from the keys alone: no message words in any sharing statement, scoped to the caller',
+    shareReads().length >= 1 && shareReads().every(s => !/\bcontent\b/.test(s.text) && s.values.includes(COMPANY) && s.values.includes(USER_ID)),
+    JSON.stringify(shareReads().map(s => s.text.slice(0, 60))));
+  const none = await askCall({ message: 'hello', division: 'all' }, { db: {} });
+  assert('  0 when nothing shared with them is New', none.body.sharedUnseen === 0, JSON.stringify(none.body.sharedUnseen));
+  const div = await askCall({ message: 'hello', division: 'paving' }, { db: { sharedKeys: keyRows } });
+  assert('a division panel\'s turn carries none, and reads nothing shared', div.statusCode === 200 && div.body.ok && !('sharedUnseen' in div.body)
+    && !shareReads().length, JSON.stringify(Object.keys(div.body || {})));
+  const failing = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows, fail: /mathis_thread_shares/ } });
+  assert('a count that fails is left out; the answer is not lost', failing.statusCode === 200 && failing.body.ok && !('sharedUnseen' in failing.body)
+    && /Hello there/.test(failing.body.answer || ''), JSON.stringify(failing.body && Object.keys(failing.body)));
+  const t0 = Date.now();
+  const hung = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows, hang: /mathis_thread_shares/ } });
+  const took = Date.now() - t0;
+  assert('a count that hangs is left out, and the done frame still comes within the bound (' + askApi.SHARED_COUNT_MS + ' ms)',
+    hung.statusCode === 200 && hung.body.ok && !('sharedUnseen' in hung.body) && took >= askApi.SHARED_COUNT_MS - 50 && took < askApi.SHARED_COUNT_MS + 1500,
+    took + ' ms');
+  // Short of time: not read at all.
+  const realNow = askApi.clock.now;
+  let now = 9000000;
+  askApi.clock.now = () => now;
+  let late;
+  try {
+    modelCalls.length = 0;
+    onModelCall = () => { now += askApi.WALL_BUDGET_MS + 1000; };
+    late = await call(askApi, { method: 'POST', body: { message: 'hello', division: 'all' }, db: { sharedKeys: keyRows } });
+  } finally { askApi.clock.now = realNow; onModelCall = null; }
+  assert('a turn short of time does not read the count at all', late.statusCode === 200 && late.body.ok && !('sharedUnseen' in late.body) && !shareReads().length,
+    JSON.stringify([late.statusCode, Object.keys(late.body || {}), shareReads().length]));
+  const realEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  let preview;
+  try { preview = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } }); }
+  finally { if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv; }
+  assert('on a preview deploy, where nothing is shared: 0, and nothing shared is read', preview.body.sharedUnseen === 0 && !shareReads().length,
+    JSON.stringify([preview.body.sharedUnseen, shareReads().length]));
+  // The bound is the plan's 1.5 s, whatever the constant says: a hung count
+  // held the frame for about that and no longer.
+  assert('  the bound is 1.5 s, and the hung count held the frame no longer than that',
+    askApi.SHARED_COUNT_MS === 1500 && took >= 1450 && took < 3000, askApi.SHARED_COUNT_MS + ' ms, took ' + took + ' ms');
+  // What the count gives is taken only as a whole number of 0 or more, and
+  // on a preview the count is not even asked for.
+  const shareLib = require(root('api/lib/mathis-share.js'));
+  const realCount = shareLib.sharedCount;
+  let asked = 0;
+  try {
+    shareLib.sharedCount = function () { asked++; return realCount.apply(this, arguments); };
+    process.env.VERCEL_ENV = 'preview';
+    const pv = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } });
+    if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv;
+    assert('  on a preview the count is not asked for at all', pv.body.sharedUnseen === 0 && asked === 0, JSON.stringify([pv.body.sharedUnseen, asked]));
+    const odd = [];
+    for (const bad of [1.5, -1, '2', NaN, null, Number.MAX_SAFE_INTEGER + 2]) {
+      shareLib.sharedCount = async () => bad;
+      const r = await askCall({ message: 'hello', division: 'all' }, { db: {} });
+      if (!(r.statusCode === 200 && r.body.ok && !('sharedUnseen' in r.body))) odd.push([String(bad), r.body && r.body.sharedUnseen]);
+    }
+    assert('  a count that is not a whole number of 0 or more is left out of the done frame', odd.length === 0, JSON.stringify(odd));
+  } finally {
+    shareLib.sharedCount = realCount;
+    if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv;
+  }
 }
 
 // ── 8. The way in, from divisions.html ────────────────────────────────────

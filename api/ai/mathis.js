@@ -122,6 +122,26 @@ const clock = { now: () => Date.now() };
 const JOB_NAME_CORRECTION = /^No job matches "/;
 // The library's own tools, whose results carry library document ids (PR 1F).
 const LIBRARY_TOOL_NAMES = new Set(['search_library', 'read_library_document']);
+// The longest the done frame waits for sharedUnseen (sharing PR 5).
+const SHARED_COUNT_MS = 1500;
+
+/**
+ * sharedUnseen for a Mathis page turn's done frame: how many conversations
+ * shared with this person by name are New (../lib/mathis-share.js
+ * sharedCount: the keys only, never a word). 0 on a preview deploy, where
+ * nothing is shared. Undefined, so left out of the frame, when it fails or
+ * has not answered within SHARED_COUNT_MS: the frame is never held up
+ * longer or lost for it.
+ */
+function sharedUnseenFor(sql, authz) {
+  if (!share_.sharingHere()) return Promise.resolve(0);
+  let timer = null;
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(undefined), SHARED_COUNT_MS); });
+  const count = Promise.resolve().then(() => share_.sharedCount(sql, authz)).then(
+    n => (Number.isSafeInteger(n) && n >= 0 ? n : undefined),
+    err => { console.error('[mathis] shared count failed:', err.message); return undefined; });
+  return Promise.race([count, late]).then(n => { clearTimeout(timer); return n; });
+}
 
 // Stable across every request, so it sits behind the cache breakpoint and is
 // billed at read rates after the first call. Nothing user-specific belongs in
@@ -1189,6 +1209,12 @@ module.exports = async (req, res) => {
     })}`);
   }
 
+  // The badge on the Mathis page's History (sharing PR 5): a page turn's
+  // done frame says how many conversations shared with this person by name
+  // are New. Not read at all when time is short; left out when it cannot be
+  // had in time (sharedUnseenFor). The division panels never get it.
+  const sharedUnseen = askedAll && !outOfTime() ? await sharedUnseenFor(sql, authz) : undefined;
+
   return sink.done({
     threadId,
     // Only when true, so a done frame is unchanged for every ordinary turn.
@@ -1202,6 +1228,8 @@ module.exports = async (req, res) => {
     // No cap, so nothing remaining to count down. Null rather than a large
     // number: the panel only warns about a number.
     turnsRemaining: null,
+    // Only when it was read. Older pages and the panels ignore it.
+    ...(sharedUnseen !== undefined ? { sharedUnseen } : {}),
   });
 };
 
@@ -1218,3 +1246,4 @@ module.exports.clock             = clock;
 module.exports.clientDigest      = clientDigest;
 module.exports.modelDigest       = modelDigest;
 module.exports.MIN_CALL_ESTIMATE_MS = MIN_CALL_ESTIMATE_MS;
+module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
