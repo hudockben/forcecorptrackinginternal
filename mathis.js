@@ -415,6 +415,16 @@
     '@media (pointer:coarse){.mathis-browse-open{min-height:40px}.mathis-browse-morebtn{min-height:40px;padding:0 14px}}',
     '@media(prefers-reduced-motion:reduce){.mathis-browse-open .mathis-src-t:after{transition:none}}',
     '@media(forced-colors:active){.mathis-browse-open:focus-visible,.mathis-browse-morebtn:focus-visible{outline:2px solid CanvasText}}',
+    // A plan set's review, a sheet, the sets (renderPlans): each part folded,
+    // its items with the sheets they came from, each sheet opening its preview.
+    '.mathis-plans-part{margin-top:7px}',
+    '.mathis-plans-part>summary{cursor:pointer;font:600 12px system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0)}',
+    '.mathis-plans-part>.mathis-note{margin:4px 0 0}',
+    '.mathis-plans-ref{background:none;border:none;padding:0 2px;margin:0;cursor:pointer;font:600 11px system-ui,-apple-system,sans-serif;',
+    'color:#22c55e;text-decoration:underline;text-underline-offset:2px}',
+    '.mathis-embed .mathis-plans-ref{color:#15803d}',
+    '.mathis-embed .mathis-plans-ref:hover{color:#16a34a}',
+    '@media (pointer:coarse){.mathis-plans-ref{min-height:32px;padding:0 6px}}',
     // m16: a file shown right under the answer (mathis-preview.js draws into
     // it), and its buttons at full strength; on a touch screen every button
     // under a source or a preview is big enough for a thumb.
@@ -2078,6 +2088,24 @@
         },
         planSheetRecord: function (id, seq) { return planSheetRecordOf(id, seq); },
         planSheetPreview: function (id, seq) { return planSheetPreviewOf(id, seq); },
+        /* A plan set's review. The page shows it, and offers "Write review",
+         * only where these are here: an older cached copy has neither.
+         *   planReview(id) → Promise<{ state: 'none'|'waiting'|'writing'|
+         *     'ready'|'failed', stale, changedSheets, sections: { parts:
+         *     [{ key, title, lead?, note?, items: [{ text, refs: [{ seq,
+         *     page, sheet, title }], kind?, group? }] }] } | null, writtenAt,
+         *     waitReason, error }>. Never an amount.
+         *   planWriteReview(id) → Promise<{ ok, queued, document }>: "Write
+         *     review" / "Rewrite review" (a level 3 of the set's division). */
+        planReview: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&review=1').then(function (j) {
+            if (!j || !j.review) throw new Error('The review did not come back. Try again.');
+            return j.review;
+          });
+        },
+        planWriteReview: function (id) {
+          return libFetch('POST', '', { action: 'plan_review', id: Number(id) });
+        },
         /* Preview (m16). The page offers Preview only where these are here:
          * an older cached copy has none, and its drawer is as before.
          *   previewable(doc) → true where the reader can show this document.
@@ -2865,7 +2893,9 @@
       query:            renderQuery,
       library:          renderLibrary,
       // m21: a folder's listing, or folders and files found by name.
-      browse:           renderBrowse
+      browse:           renderBrowse,
+      // The plan sets, a sheet's reading, a set's review (plan tools).
+      plans:            renderPlans
     };
     var fn = by[digest.kind];
     if (fn) fn(digest);
@@ -3980,6 +4010,184 @@
       var a = actsOf();
       if (msg.parentNode === a) a.insertBefore(b, msg); else { a.appendChild(b); a.appendChild(msg); }
     });
+  }
+
+  /* A plan tool's answer ('plans' digest): the sets this login may read, one
+   * sheet (which, and whether it was read from its pictures; its text stays
+   * with the model and the drawer), or a set's review, each part folded, each
+   * item with the sheets it came from, a sheet opening its preview. Every
+   * title, sheet and item is text from the drawings: textContent only. Never
+   * an amount (the server sends none). */
+  function planSeqButton(setId, setTitle, ref, msg, d) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-plans-ref';
+    var label = ref && ref.sheet ? String(ref.sheet) : 'page ' + Number(ref && ref.page);
+    b.textContent = label;
+    b.setAttribute('aria-label', 'Preview sheet ' + label + ' of ' + (setTitle || 'the plan set'));
+    b.onclick = function () {
+      openPreview({ from: 'library', id: Number(setId), title: String(setTitle || ''), kind: 'plans', seq: Number(ref.seq) }, b, msg, d);
+    };
+    return b;
+  }
+  function planReviewWords(rv) {
+    var st = rv && rv.state;
+    if (st === 'ready') return rv.stale ? 'out of date' : 'written';
+    if (st === 'writing') return 'being written';
+    if (st === 'waiting') return 'waiting';
+    if (st === 'failed') return 'could not be written';
+    return 'not written';
+  }
+  function renderPlans(d) {
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-src mathis-plans';
+    var cap = document.createElement('div');
+    cap.className = 'mathis-q-cap';
+    var b = document.createElement('b');
+    var note = document.createElement('span');
+    note.className = 'mathis-note';
+    cap.appendChild(b);
+    cap.appendChild(note);
+    el.appendChild(cap);
+    var msg = document.createElement('div');
+    msg.className = 'mathis-note';
+    var set = d.set || {};
+    var setId = Number(set.id), setTitle = str(set.title);
+    var line = function (text) {
+      var x = document.createElement('div');
+      x.className = 'mathis-note';
+      x.textContent = text;
+      el.appendChild(x);
+      return x;
+    };
+    if (d.mode === 'sets') {
+      var sets = listOf(d.sets);
+      b.textContent = 'Plan sets';
+      note.textContent = sets.length ? sets.length + (sets.length === 1 ? ' set' : ' sets') : '';
+      if (!sets.length) line('No plan set that you can open.');
+      var ol = document.createElement('ol');
+      ol.className = 'mathis-src-list';
+      sets.forEach(function (x) {
+        if (!x) return;
+        var li = document.createElement('li');
+        var t = document.createElement('div');
+        t.className = 'mathis-src-t';
+        t.textContent = str(x.title) || 'Plan set';
+        li.appendChild(t);
+        var w = document.createElement('div');
+        w.className = 'mathis-note';
+        var n = Number(x.sheetCount) || 0, r = Number(x.read) || 0;
+        w.textContent = n + (n === 1 ? ' sheet' : ' sheets') + ' \u00b7 ' + r + ' read from their pictures \u00b7 review ' + planReviewWords(x.review);
+        li.appendChild(w);
+        ol.appendChild(li);
+      });
+      if (ol.children.length) el.appendChild(ol);
+      if (d.truncated) line('Only the most recently changed sets are listed.');
+    } else if (d.mode === 'sheet') {
+      b.textContent = 'Plan sheet';
+      note.textContent = setTitle;
+      if (d.found && d.sheet) {
+        var sh = d.sheet;
+        var t2 = document.createElement('div');
+        t2.className = 'mathis-src-t';
+        t2.textContent = (sh.number ? 'Sheet ' + str(sh.number) : 'Page ' + Number(sh.page)) + (sh.title ? ' \u2014 ' + str(sh.title) : '');
+        el.appendChild(t2);
+        line(d.read ? (d.verbatim ? 'Read word for word from its pictures.' : 'Read from its pictures.')
+          : 'Not read from its pictures: only its title block and text were read.');
+        if (d.read || d.preview) {
+          var acts = document.createElement('div');
+          acts.className = 'mathis-acts';
+          var pb = document.createElement('button');
+          pb.type = 'button';
+          pb.className = 'mathis-act';
+          pb.textContent = d.preview ? 'Preview sheet' : 'Sheet text';
+          pb.onclick = function () {
+            openPreview({ from: 'library', id: setId, title: setTitle, kind: 'plans', seq: Number(sh.seq) }, pb, msg, d);
+          };
+          acts.appendChild(pb);
+          acts.appendChild(msg);
+          el.appendChild(acts);
+        }
+      } else if (listOf(d.matches).length) {
+        line('More than one sheet has that number:');
+        var ml = document.createElement('ol');
+        ml.className = 'mathis-src-list';
+        listOf(d.matches).forEach(function (m) {
+          var li = document.createElement('li');
+          li.appendChild(planSeqButton(setId, setTitle, { seq: m.seq, page: m.page, sheet: m.number ? str(m.number) + ' (page ' + Number(m.page) + ')' : null }, msg, d));
+          if (m.title) li.appendChild(document.createTextNode(' ' + str(m.title)));
+          ml.appendChild(li);
+        });
+        el.appendChild(ml);
+        el.appendChild(msg);
+      } else {
+        line('No sheet of this set has that number.');
+      }
+    } else if (d.mode === 'review') {
+      var rv = d.review || {};
+      b.textContent = 'Plan review';
+      note.textContent = setTitle;
+      if (rv.state === 'ready' && rv.writtenAt) line('Written ' + str(rv.writtenAt).slice(0, 10) + '.');
+      var changed = listOf(rv.changedSheets);
+      if (rv.stale) line(changed.length + (changed.length === 1 ? ' sheet has' : ' sheets have') + ' changed since this review was written'
+        + (changed.length ? ': ' + changed.join(', ') : '') + '.');
+      if (!rv.sections) {
+        line(rv.state === 'failed' ? str(rv.error) || 'The review could not be written.'
+          : rv.state === 'waiting' || rv.state === 'writing' ? (str(rv.waitReason) || 'The review will be written when reading is done.')
+          : 'This set has no review yet.');
+      }
+      var parts = rv.sections && Array.isArray(rv.sections.parts) ? rv.sections.parts : [];
+      parts.forEach(function (p, i) {
+        if (!p) return;
+        var det = document.createElement('details');
+        det.className = 'mathis-plans-part';
+        if (parts.length === 1 || i === 0) det.open = true;
+        var sm = document.createElement('summary');
+        var items = listOf(p.items);
+        sm.textContent = str(p.title) + (items.length ? ' (' + items.length + ')' : '');
+        det.appendChild(sm);
+        [p.lead, p.note].forEach(function (x) {
+          if (!x) return;
+          var n = document.createElement('div');
+          n.className = 'mathis-note';
+          n.textContent = str(x);
+          det.appendChild(n);
+        });
+        var ul = document.createElement('ul');
+        ul.className = 'mathis-src-list';
+        var group = null;
+        items.forEach(function (it) {
+          if (!it) return;
+          if (it.group && it.group !== group) {
+            group = it.group;
+            var gh = document.createElement('li');
+            gh.className = 'mathis-src-t';
+            gh.textContent = str(group);
+            ul.appendChild(gh);
+          }
+          var li = document.createElement('li');
+          var tx = document.createElement('span');
+          tx.className = 'mathis-src-s';
+          tx.textContent = str(it.text);
+          li.appendChild(tx);
+          var refs = listOf(it.refs);
+          if (refs.length && isFinite(setId) && setId > 0) {
+            var where = document.createElement('div');
+            where.className = 'mathis-note';
+            where.appendChild(document.createTextNode(refs.length === 1 ? 'Sheet ' : 'Sheets '));
+            refs.forEach(function (r) { if (r && isFinite(Number(r.seq))) where.appendChild(planSeqButton(setId, setTitle, r, msg, d)); });
+            li.appendChild(where);
+          }
+          ul.appendChild(li);
+        });
+        if (ul.children.length) det.appendChild(ul);
+        el.appendChild(det);
+      });
+      el.appendChild(msg);
+    } else {
+      return;
+    }
+    place(el);
   }
 
   /* A library search or read: the sources the answer may lean on. Every
@@ -5308,9 +5516,11 @@
   // (renderBrowse), and a library search's files found by name alone
   // (renderLibrary's names), in the console and the panel alike. The RENDERS
   // list itself is kept as it was for an older page that reads it.
+  // 'plans': the plan sets, a sheet's reading and a set's review (renderPlans),
+  // in the console and the panel alike.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse']);
-    return canAct() ? RENDERS.concat(['action', 'multi', 'browse']) : RENDERS.concat(['browse']);
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans']);
+    return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans']) : RENDERS.concat(['browse', 'plans']);
   }
   function newTurnId() {
     var s = '';

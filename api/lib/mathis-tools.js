@@ -44,6 +44,9 @@ const browse  = require('./mathis-browse');
 const share   = require('./mathis-share');
 // A picture's width and height, read from its own header bytes.
 const pictures = require('./picture-size');
+// The plan sets, one sheet's reading and a set's review (plan_sets,
+// read_plan_sheet, read_plan_review). See ./mathis-plan-tools.js.
+const planTools = require('./mathis-plan-tools');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -119,7 +122,10 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // (./mathis-browse.js), and only its search_library results carry `names`,
 // the documents found by their title or file name alone: an older widget
 // has no renderer for either, so it gets exactly what it had.
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse'];
+// 'plans': the plan sets, a sheet's reading and a set's review drawn under
+// the reply (a 'plans' digest). Only a widget that claims it is offered the
+// plan tools (./mathis-plan-tools.js).
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -127,6 +133,8 @@ const RENDER_FOR_TOOL = {
   [vault.TOOL_NAME]: 'library',
   // A folder's listing, or folders and files found by name: a 'browse' digest.
   [browse.BROWSE_TOOL]: 'browse', [browse.FIND_TOOL]: 'browse',
+  // The plan sets, a sheet's reading, a set's review: a 'plans' digest.
+  [planTools.PLAN_SETS]: 'plans', [planTools.READ_SHEET]: 'plans', [planTools.READ_REVIEW]: 'plans',
   // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
   ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
@@ -134,7 +142,8 @@ const RENDER_FOR_TOOL = {
   // 'files' can show its file rows, "Not included" and the audience tick box.
   ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),
 };
-const MAX_RENDERS = 8;
+// How many claims are read from a request's `renders` (the console sends nine).
+const MAX_RENDERS = 16;
 
 /* What a read is FOR: answering, or only finding something out.
  *
@@ -1131,6 +1140,10 @@ function toolsFor(scope, division, authz, opts) {
   if (!needsUnclaimedRender('search_library', renders) && offersLibrary(authz)) {
     tools.push(searchLibraryTool(), readLibraryTool(renders.includes('preview')));
   }
+  // The plan tools: a widget that draws them, a login with the library at level 1 or above somewhere.
+  if (!needsUnclaimedRender(planTools.PLAN_SETS, renders) && offersLibrary(authz) && planTools.offers(authz)) {
+    tools.push(...planTools.definitions());
+  }
 
   // One job file's text (a contract, a change order, a permit), to a widget
   // that can list its source and a login that may open files in at least one
@@ -1193,6 +1206,8 @@ function stepLabel(name, input) {
   // Never a folder's or a file's name: the step is on screen before anything was read.
   if (name === browse.BROWSE_TOOL) return 'Opening a folder';
   if (name === browse.FIND_TOOL) return 'Finding files by name';
+  // Never a set's title or a sheet number: on screen before anything was read.
+  if (planTools.STEP_LABEL[name]) return planTools.STEP_LABEL[name];
   if (name === 'query_data') {
     const ds = data.registry.get(String((input && input.dataset) || ''));
     return ds ? `Querying ${ds.label.toLowerCase()}` : 'Querying company records';
@@ -1226,7 +1241,7 @@ function stepLabelFor(scope, authz, name, input) {
     if (known) held.dataset = key;
   } else if (name === 'get_my_records') {
     if (typeof i.area === 'string' && personalAreas(scope || []).includes(i.area)) held.area = i.area;
-  } else if (name === vault.TOOL_NAME || name === browse.BROWSE_TOOL || name === browse.FIND_TOOL) {
+  } else if (name === vault.TOOL_NAME || name === browse.BROWSE_TOOL || name === browse.FIND_TOOL || planTools.NAMES.includes(name)) {
     // Its label names nothing the model sent.
   } else if (typeof i.division === 'string' && reachableDivisions(scope || []).includes(i.division)) {
     held.division = i.division;
@@ -1401,6 +1416,8 @@ async function runToolCall(c, name, input) {
     // model sent widens either.
     return await browse.run(c, name, input, browseReach(c.authz));
   }
+  // A set this login may not read answers exactly like one that does not exist.
+  if (planTools.NAMES.includes(name)) return await planTools.run(c, name, input);
   if (name === 'search_library' || name === 'read_library_document') {
     // The library re-derives this login's levels from c.authz (re-read this
     // turn) and filters by them in the same statement that reads; a document
@@ -1568,6 +1585,7 @@ module.exports = {
   libraryForModel,
   browseForModel,
   browseReach,
+  plansForModel: planTools.plansForModel,
   attachmentIdsFrom,
   loadAttachments,
   attachmentContent,

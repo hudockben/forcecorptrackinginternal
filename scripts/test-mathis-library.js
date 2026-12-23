@@ -143,6 +143,11 @@ function oracleRead(a, doc) {
   return false;
 }
 
+/** Whether a login is at level 1 or above in some division (a plan set is read by no one else), from the engine's levels alone. */
+function oracleLevel1Somewhere(a) {
+  return mctx.divisionScope(a).some(d => !mctx.FIELD_ONLY.has(d) && (TIER_RANK[engine.tierIn(a, d)] || 0) >= TIER_RANK.basic);
+}
+
 /** The grid: both companies, two owners, ready and unfinished, every filing at every level. */
 function gridDocs() {
   const docs = [];
@@ -1169,9 +1174,10 @@ async function dbSection() {
       // scripts/test-mathis-library-folders.js, then 2 for the folder
       // upload's create_ref and its unique index (the have-sql suite). PR 1F
       // adds the documents' made_from_tier (ADD COLUMN IF NOT EXISTS) before
-      // the folders.
-      assert('the library section: 31 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 31 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 32
+      // the folders, and the plan review 3 (its table, its one-per-set unique
+      // index, its queue index: scripts/test-plan-review-sql.js).
+      assert('the library section: 34 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 34 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 35
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
@@ -2084,14 +2090,19 @@ async function dbSection() {
             [d.id, d.company_code, `Sheet index of the plan set ${d.token}.`, `Drawing sheet ${d.token} about bituminous paving tolerances.`]);
         }
         const pIds = new Set(pdocs.map(d => d.id));
-        let wrong = { filter: [], list: [], meta: [], sheets: [], read: [], search: [] };
+        let wrong = { filter: [], js: [], list: [], meta: [], sheets: [], read: [], search: [] };
         for (const [name, a] of Object.entries(L)) {
           const sc = lib.libraryScope(a);
           const passedIds = new Set(!sc ? [] : (await lib._test.run(as(a), lib._test.F`SELECT d.id FROM mathis_library_docs d WHERE ${lib.readableFilter(sc)}`)).map(r => Number(r.id)).filter(i => pIds.has(i)));
           const listed = new Map((await lib.documentsFor(as(a), a)).filter(x => pIds.has(x.id)).map(x => [x.id, x]));
           for (const d of pdocs) {
-            const want = lib.canRead(a, d);
+            // The grid's rows are plan sets (kind 'plans' in the table): read
+            // only by logins at level 1 or above somewhere (no sales-only
+            // login reads a plan set, its own private one included) — worked
+            // out here from the engine's levels, not from the library's rule.
+            const want = oracleRead(a, d) && oracleLevel1Somewhere(a);
             if (passedIds.has(d.id) !== want) wrong.filter.push(`${name} × ${docName(d)}`);
+            if (lib.canRead(a, { ...d, kind: 'plans' }) !== want) wrong.js.push(`${name} × ${docName(d)}`);
             if (listed.has(d.id) !== want) wrong.list.push(`${name} × ${docName(d)}`);
             const m = listed.get(d.id);
             if (m && !(m.kind === 'plans' && m.plan && m.plan.textOnly === true && m.plan.stage === (d.status === 'ready' ? 'ready' : 'uploading') && m.downloadable === false)) wrong.meta.push(`${name} × ${docName(d)}`);
@@ -2106,7 +2117,8 @@ async function dbSection() {
           }
         }
         const pp = Object.keys(L).length * pdocs.length;
-        assert(`plan sets: the SQL filter on its own agrees with canRead on all ${pp} login × plan set pairs`, wrong.filter.length === 0, wrong.filter.slice(0, 5).join('; '));
+        assert(`plan sets: the SQL filter on its own agrees with the rule written here on all ${pp} login × plan set pairs`, wrong.filter.length === 0, wrong.filter.slice(0, 5).join('; '));
+        assert('…so does canRead, the rule in JavaScript', wrong.js.length === 0, wrong.js.slice(0, 5).join('; '));
         assert('…so does the list, every plan set in it with plan meta and no download', wrong.list.length === 0 && wrong.meta.length === 0, wrong.list.concat(wrong.meta).slice(0, 5).join('; '));
         assert('…so does the sheet list (GET ?id&sheets=1): unreadable is 404, exactly as missing', wrong.sheets.length === 0, wrong.sheets.slice(0, 5).join('; '));
         assert('…so does reading a set', wrong.read.length === 0, wrong.read.slice(0, 5).join('; '));

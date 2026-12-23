@@ -316,6 +316,18 @@ console.log('\nThe render claim');
     tools_.rendersFrom(['Preview', 'query', 'preview']).join());
   assert('  the console\'s full claim (six) fits under the cap on claims',
     tools_.rendersFrom(NEW_CONSOLE).length === NEW_CONSOLE.length, tools_.rendersFrom(NEW_CONSOLE).join());
+  // The widget's own lists (mathis.js RENDERS and rendersNow), read from its
+  // source: every claim the console and a panel send is kept, 'browse' and
+  // 'plans' included (nine from the console: a cap of eight cut the ninth).
+  {
+    const w = require('fs').readFileSync(require('path').join(__dirname, '..', 'mathis.js'), 'utf8');
+    const base = JSON.parse((/var RENDERS = (\[[^\]]*\]);/.exec(w) || [, '[]'])[1].replace(/'/g, '"'));
+    const body = (/function rendersNow\(\) \{([\s\S]*?)\n  \}/.exec(w) || [, ''])[1];
+    const lists = [...body.matchAll(/RENDERS\.concat\((\[[^\]]*\])\)/g)].map(m => base.concat(JSON.parse(m[1].replace(/'/g, '"'))));
+    assert('  the console\'s and the panels\' full claims, read from mathis.js, pass rendersFrom whole (browse and plans in each)',
+      lists.length === 3 && lists.every(l => tools_.rendersFrom(l).join() === l.join() && l.includes('browse') && l.includes('plans')),
+      JSON.stringify(lists.map(l => [l.join(), tools_.rendersFrom(l).join()])));
+  }
   assert('  no tool needs it', !Object.values(tools_.RENDER_FOR_TOOL).includes('preview'));
   assert('showFor calls a show "file" read an answer (it is drawn)',
     tools_.showFor('query_data', { show: 'file' }) === 'answer' && tools_.showFor('read_library_document', { show: 'file' }) === 'answer');

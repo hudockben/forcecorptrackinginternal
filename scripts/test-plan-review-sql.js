@@ -1,0 +1,1022 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * A plan set's review against a real Postgres: the table, arming it from the
+ * reading actions, the reader cron's review step (api/lib/plan-queue.js:
+ * claim, hold and settle against the set and the day, waiting at a limit,
+ * taking over a dead claim, carrying on across runs, giving up), the review's
+ * search text, staleness when sheets are read again, GET ?id&review=1 and
+ * POST plan_review through the endpoint (api/ai/mathis-library.js), the read
+ * rule (the set's own, and no plan set for sales) and Mathis's plan tools.
+ *
+ * Run: node scripts/test-plan-review-sql.js
+ *      PG_TEST_URL (default postgres://fct_test_user:test@127.0.0.1:5432/fct_planrev_test)
+ *      names the database, which must exist (owned by fct_test_user); this
+ *      file applies auth-schema.sql and neon-schema.sql to it itself, twice,
+ *      the way every deploy does. It creates and removes two companies of its
+ *      own (RVA, RVB) and refuses a database whose name lacks "test".
+ *
+ * Nothing here reaches a model, a browser or the network: the sheet reader
+ * and the review's model are stand-ins (plan-queue's and plan-review's
+ * _deps), and ANTHROPIC_API_KEY is removed before anything loads. Every set,
+ * sheet and word is invented.
+ */
+
+const fs     = require('fs');
+const path   = require('path');
+const crypto = require('crypto');
+const root = p => path.resolve(__dirname, '..', p);
+
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.PLAN_READER_ENABLED;
+process.env.JWT_SECRET   = process.env.JWT_SECRET || 'test-secret-for-plan-review';
+process.env.DATABASE_URL = 'postgres://planrev:test@ep-planrev-test.us-east-2.aws.neon.tech/neondb';
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + String(detail).slice(0, 900) : ''}`); }
+}
+const section = name => console.log(`\n${name}`);
+
+const realNeon = require('@neondatabase/serverless');
+const { Pool, Client } = require('pg');
+const jwt = require('jsonwebtoken');
+
+const lib     = require(root('api/lib/mathis-library.js'));
+const plans   = require(root('api/lib/mathis-plans.js'));
+const queue   = require(root('api/lib/plan-queue.js'));
+const handler = require(root('api/ai/mathis-library.js'));
+const tools_  = require(root('api/lib/mathis-tools.js'));
+const mctx    = require(root('api/lib/mathis-context.js'));
+// The turn ledger (sharing): missing on a checkout before it, where only
+// the part that needs it fails.
+let share = null;
+try { share = require(root('api/lib/mathis-share.js')); } catch (err) { console.error(`  (api/lib/mathis-share.js could not be loaded: ${err.message})`); }
+const realRead = require(root('api/lib/plan-read.js'));
+// The review is new in this step: on an older checkout it is missing, and
+// every section that needs it fails rather than the whole file.
+let R = null;
+try { R = require(root('api/lib/plan-review.js')); } catch (err) { console.error(`  (api/lib/plan-review.js could not be loaded: ${err.message})`); }
+const needR = () => { if (!R) throw new Error('api/lib/plan-review.js is missing'); };
+
+const CO = 'RVA', CO2 = 'RVB';
+const sha256 = b => crypto.createHash('sha256').update(b).digest('hex');
+const today = () => lib.nyDay();
+
+lib._deps.docOcr = () => ({ ocrDocument: async () => { throw new Error('the scan reader must never be reached'); } });
+
+const REAL = { error: console.error, info: console.info };
+let quietDepth = 0;
+async function quiet(fn) {
+  if (quietDepth++ === 0) { console.error = () => {}; console.info = () => {}; }
+  try { return await fn(); } finally { if (--quietDepth === 0) { console.error = REAL.error; console.info = REAL.info; } }
+}
+function mkRes() {
+  const res = { statusCode: null, body: null, headers: {}, ended: null };
+  res.setHeader = (k, v) => { res.headers[k] = v; };
+  res.status = c => { res.statusCode = c; return res; };
+  res.json = b => { res.body = b; return res; };
+  res.end = b => { res.ended = b === undefined ? null : b; return res; };
+  return res;
+}
+
+// ── The stand-ins: the sheet reader, the review's model ──────────────────
+// Records in plan-read's own shape, so the real recordToText reads them.
+const recordFor = (sheet, tag) => ({
+  sheet_kind: 'plan',
+  title_block: { sheet_number: { value: `C-${100 + sheet.seq}` }, sheet_title: { value: `SHEET ${sheet.seq} PLAN` }, status_stamp: { value: 'ISSUED FOR BID' } },
+  revisions: [{ mark: '1', date: '11/03/2026', description: 'ISSUED FOR BID' }],
+  notes: [{ label: 'NOTE 1', text: `${tag}${sheet.seq} PROVIDE 4 INCH TOPSOIL AND SEED. UNIT PRICE $5,000 LUMP SUM, 1,000 USD ALLOWANCE.` }],
+  stated_quantities: [{ item: 'TOPSOIL', as_written: `${sheet.seq * 100} SY` }],
+  unsure: [],
+});
+const READ = { calls: 0, tag: 'ALPHATOKEN' };
+const PR = {
+  READ_MODEL: 'claude-opus-5-5', READ_EFFORT: 'medium', RECORD_VERSION: 1, TILE_MODE_WORDS: 2500, RECORD_SCHEMA: {},
+  estimateSheet: () => ({ cents: 30, inputTokens: 9000, outputTokens: 3000 }),
+  async readSheet(o) {
+    READ.calls++;
+    return { record: recordFor(o.sheet, READ.tag), usage: [{ model: 'claude-opus-5-5', input: 9000, output: 2000, cacheRead: 0, cacheWrite: 0 }], costCents: 12, calls: 1 };
+  },
+  zoomItems: () => [],
+  async zoomRead() { return { fixes: [], usage: [], costCents: 0 }; },
+  applyZoom: rec => rec,
+  recordToText: realRead.recordToText,
+  scrubRecord: realRead.scrubRecord,
+  costCents: () => 0,
+};
+plans._deps.planRead = () => PR;
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('stand-in preview')]);
+const RENDER_MOD = {
+  async openRenderer() {
+    return {
+      async renderSheet() {
+        return { sheetIn: { w: 36, h: 24 }, overview: {}, tiles: [], textLines: [], density: { strokes: 3000, estWords: 300 },
+          inkFraction: 0.05, blank: false, imageOnly: false, preview: JPEG, ms: 3 };
+      },
+      async renderCrops() { return []; },
+      async close() {},
+    };
+  },
+};
+
+// The review's model: what it was asked, and what it answers.
+const USAGE = [{ model: 'claude-opus-5-5', input: 20000, output: 3000, cacheRead: 0, cacheWrite: 0 }];
+const ANSWER = {
+  specs: [{ text: 'ZETAREVIEW synthetic turf over a stone base, $90,000 allowance.', sheets: ['S1'] }],
+  issues: [{ text: 'The topsoil depth differs between sheets.', kind: 'issue', sheets: ['S1', 'S2'] }],
+  trades: [{ trade: 'Earthwork', items: [{ text: 'Spread topsoil and seed.', sheets: ['S2'] }] }],
+};
+const MODEL = { calls: [], fn: null };
+const model = {
+  async streamCall(o) {
+    MODEL.calls.push(o);
+    if (MODEL.fn) return MODEL.fn(o, MODEL.calls.length);
+    return { message: { content: [{ type: 'text', text: JSON.stringify(ANSWER) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true, ms: 5 };
+  },
+  mapApiError: err => (err && err.mapped) || { reason: 'failed' },
+};
+if (R) R._deps.modelCall = model;
+const failWith = (reason, extra = {}) => () => { const e = new Error(reason); e.mapped = { reason, ...extra }; e.usage = []; e.usageComplete = true; throw e; };
+const callCents = () => realRead.costCents(USAGE);
+
+const DEPS = { render: () => RENDER_MOD, read: () => PR, modelCall: () => ({ client: () => ({}) }), launch: () => undefined, random: () => 0.5 };
+const sqlRef = { sql: null };
+const runQ = (o = {}) => quiet(() => queue.runQueue(sqlRef.sql, { sweep: false, minCallMs: 0, ...o, deps: { ...DEPS, ...(o.deps || {}) } }));
+
+// Every answer the endpoint gave and every digest a tool made, to look for money in.
+const ANSWERS = [];
+const MONEY_KEY = /(^|_)(cents|tokens?)(_|$)|reserv|spent|cost/i;
+function moneyIn(v, at = '') {
+  if (typeof v === 'string') return /\$/.test(v) ? [`${at}: ${v.slice(0, 80)}`] : [];
+  if (Array.isArray(v)) return v.flatMap((x, i) => moneyIn(x, `${at}[${i}]`));
+  if (v && typeof v === 'object') return Object.entries(v).flatMap(([k, x]) => (MONEY_KEY.test(k) ? [`${at}.${k}`] : []).concat(moneyIn(x, `${at}.${k}`)));
+  return [];
+}
+
+(async () => {
+  const URL = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@127.0.0.1:5432/fct_planrev_test';
+  const dbName = (URL.split('/').pop() || '').split('?')[0];
+  if (!/test/i.test(dbName)) throw new Error(`refusing to run against "${dbName}": it does not look like a test database`);
+  const pool = new Pool({ connectionString: URL, max: 14 });
+  const q = (text, values) => pool.query(text, values).then(r => r.rows);
+
+  // Every statement that touches a library or plan table during an endpoint
+  // call carries the caller's company, and no other.
+  const EXPECT = { company: null, violations: [] };
+  function scopeCheck(text, params) {
+    if (!/mathis_library_|mathis_plan_/.test(text) || !EXPECT.company) return;
+    const t = text.replace(/\s+/g, ' ').trim();
+    let ok;
+    if (/^INSERT INTO mathis_library_chunks|^INSERT INTO mathis_plan_merge_chunks|^INSERT INTO mathis_plan_reviews/.test(t)) {
+      ok = params.includes(EXPECT.company);
+    } else {
+      const hits = [...t.matchAll(/company_code\s*=\s*\$(\d+)/g)].map(m => params[Number(m[1]) - 1]);
+      ok = hits.length > 0 && hits.every(x => x === EXPECT.company);
+    }
+    if (!ok) EXPECT.violations.push(t.slice(0, 160));
+  }
+  const HOOK = { re: null, fn: null };
+  const RAW = { rowMode: 'array', types: { getTypeParser: () => v => v } };
+  const neonRows = r => ({ command: r.command, rowCount: r.rowCount, rowAsArray: true, fields: (r.fields || []).map(f => ({ name: f.name, dataTypeID: f.dataTypeID })), rows: r.rows || [] });
+  realNeon.neonConfig.fetchFunction = async (url, init) => {
+    const batch = JSON.parse(init.body);
+    if (Array.isArray(batch.queries)) {
+      const tx = new Client({ connectionString: URL });
+      await tx.connect();
+      try {
+        await tx.query('BEGIN');
+        const results = [];
+        for (const x of batch.queries) { scopeCheck(x.query, x.params || []); results.push(neonRows(await tx.query({ text: x.query, values: x.params, ...RAW }))); }
+        await tx.query('COMMIT');
+        return new Response(JSON.stringify({ results }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      } catch (e) {
+        await tx.query('ROLLBACK').catch(() => {});
+        return new Response(JSON.stringify({ message: e.message, code: e.code }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      } finally { await tx.end().catch(() => {}); }
+    }
+    const { query, params } = batch;
+    if (HOOK.re && HOOK.re.test(query)) { const fn = HOOK.fn; HOOK.re = null; HOOK.fn = null; await fn(); }
+    scopeCheck(query, params || []);
+    let body, status = 200;
+    try { body = JSON.stringify(neonRows(await pool.query({ text: query, values: params, ...RAW }))); }
+    catch (e) { status = 400; body = JSON.stringify({ message: e.message, code: e.code }); }
+    return new Response(body, { status, headers: { 'Content-Type': 'application/json' } });
+  };
+  const sql = realNeon.neon(process.env.DATABASE_URL);
+  sqlRef.sql = sql;
+
+  async function call({ method = 'GET', query = {}, body, token } = {}) {
+    EXPECT.company = token ? String(jwt.decode(token).companyCode).toUpperCase() : null;
+    const res = mkRes();
+    await quiet(() => handler({ method, headers: token ? { authorization: `Bearer ${token}` } : {}, query, body }, res));
+    EXPECT.company = null;
+    if (res.body != null) ANSWERS.push({ what: `${method} ${body && body.action ? body.action : JSON.stringify(query)}`, body: res.body });
+    return res;
+  }
+  const act = (token, action, extra = {}) => call({ method: 'POST', token, body: { action, ...extra } });
+
+  const getReview = (token, id) => call({ token, query: { id: String(id), review: '1' } });
+  const meta = async (token, id) => { const r = await call({ token, query: { id: String(id) } }); return r.body && r.body.document; };
+  const reviewMeta = async (token, id) => { const d = await meta(token, id); return d && d.plan && d.plan.review; };
+  const show = r => `${r.statusCode} ${JSON.stringify(r.body).slice(0, 400)}`;
+
+  async function part(name, fn) {
+    section(name);
+    try { await fn(); } catch (err) { assert(`${name}: ran to the end`, false, err && err.stack); }
+  }
+
+  try {
+    await part('The schema, applied twice the way every deploy does', async () => {
+      const statementsIn = file => fs.readFileSync(root(file), 'utf8')
+        .split('\n').filter(l => !l.trim().startsWith('--')).join('\n')
+        .split(';').map(s => s.trim()).filter(Boolean);
+      const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
+      let error = null;
+      for (let pass = 1; pass <= 2 && !error; pass++) {
+        for (const s of all) {
+          try { await pool.query(s); } catch (e) { error = `pass ${pass}: ${e.message} in ${s.slice(0, 80)}`; break; }
+        }
+      }
+      assert('auth-schema.sql then neon-schema.sql apply twice, cleanly', !error, error);
+      const cols = (await q(`SELECT column_name FROM information_schema.columns WHERE table_name = 'mathis_plan_reviews'`)).map(r => r.column_name);
+      const want = ['doc_id', 'company_code', 'kind', 'against_doc_id', 'status', 'wait_reason', 'waited_cap', 'sections', 'body', 'groups', 'covered',
+        'covered_hash', 'claim_token', 'claimed_at', 'attempts', 'next_try_at', 'reserved_cents', 'reserved_day_cents', 'reserve_day', 'error', 'armed_by', 'written_at'];
+      assert('mathis_plan_reviews has its columns', want.every(c => cols.includes(c)), want.filter(c => !cols.includes(c)).join());
+      const idx = (await q(`SELECT indexname FROM pg_indexes WHERE tablename = 'mathis_plan_reviews'`)).map(r => r.indexname);
+      assert('…one review per set and kind (unique), and the queue\'s index', idx.includes('idx_mathis_plan_reviews_one') && idx.includes('idx_mathis_plan_reviews_queue'), idx.join());
+    });
+
+    await q('DELETE FROM companies WHERE code = ANY($1)', [[CO, CO2]]);
+    await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Review A', '{turf,paving}'), ($2, 'Review B', '{turf,paving}')", [CO, CO2]);
+    const mkUser = async (company, username, divisionRoles, role = 'level1') => {
+      const r = await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles, is_platform_admin)
+        VALUES ($1, $2, 'x', $3, $4, FALSE) RETURNING id`, [username, company, role, divisionRoles ? JSON.stringify(divisionRoles) : null]);
+      const id = Number(r[0].id);
+      const payload = { userId: id, username, companyCode: company };
+      return { id, token: jwt.sign(payload, process.env.JWT_SECRET), authz: mctx.authzFrom({ ...payload, role, divisionRoles, isPlatformAdmin: false }) };
+    };
+    await q("DELETE FROM users WHERE username LIKE 'rv-%'");
+    const U = {
+      sales:   await mkUser(CO, 'rv-sales', { turf: 'sales' }),
+      l1:      await mkUser(CO, 'rv-l1', { turf: 'level1' }),
+      l2:      await mkUser(CO, 'rv-l2', { turf: 'level2' }, 'level2'),
+      l3:      await mkUser(CO, 'rv-l3', { turf: 'level3' }, 'level3'),
+      paving1: await mkUser(CO, 'rv-paving1', { paving: 'level1' }),
+      owner:   await mkUser(CO, 'rv-owner', { turf: 'level3' }, 'level3'),
+      demoted: await mkUser(CO, 'rv-demoted', { turf: 'level1' }),
+      other:   await mkUser(CO2, 'rv-other', { turf: 'admin', paving: 'admin' }, 'admin'),
+    };
+
+    let made = 0;
+    async function mkSet({ co = CO, owner = U.l3, visibility = 'division', division = 'turf', minLevel = 'basic', title, n = 3, layout = 2, folderId = null,
+      split = null, seqFrom = 1 } = {}) {
+      const t = title || `Sample Field Plans ${++made}`;
+      const d = (await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
+          content_type, kind, size_bytes, part_count, status, pages, folder_id)
+        VALUES ($1, $2, 'Owner', $3, $4, $5, $6, $6, $7, 'plans', 1000, 0, 'ready', $8, $9) RETURNING id`,
+      [co, owner.id, visibility, visibility === 'division' ? division : null, minLevel, t, lib.PLAN_CONTENT_TYPE, n, folderId]))[0];
+      const docId = Number(d.id);
+      await q(`INSERT INTO mathis_plan_sets (doc_id, company_code, stage, sheet_count, total_bytes, chunk_layout, split_from, split_index, split_filing)
+        VALUES ($1, $2, 'ready', $3, 1000, $4, $5, $6, $7)`,
+      [docId, co, n, layout, split ? split.from : null, split ? split.index : null,
+        split ? JSON.stringify({ visibility, division: visibility === 'division' ? division : null, minLevel, folderId }) : null]);
+      const rows = [];
+      for (let i = seqFrom; i < seqFrom + n; i++) {
+        const bytes = Buffer.from(`%PDF-1.7 stand-in sheet ${docId}-${i}`);
+        const text = `GENERAL NOTES SHEET ${i}. TEXTTOKEN${docId}X${i} REMOVE EXISTING TURF.`;
+        const r = (await q(`INSERT INTO mathis_plan_sheets (doc_id, company_code, seq, source_name, size_bytes, sha256, part_count,
+            width_pt, height_pt, rotation, text_words, text_layer, scan, sheet_number, sheet_title, project_title, status)
+          VALUES ($1, $2, $3, $4, $5, $6, 1, 2592, 1728, 0, 40, $7, FALSE, $8, $9, $10, 'stored') RETURNING id`,
+        [docId, co, i, `sheet-${i}.pdf`, bytes.length, sha256(bytes), text, `C-${100 + i}`, `SHEET ${i} PLAN`, t]))[0];
+        await q('INSERT INTO mathis_plan_sheet_parts (sheet_id, company_code, part_no, bytes) VALUES ($1, $2, 0, $3)', [r.id, co, bytes]);
+        rows.push({ id: Number(r.id), seq: i, sheet_number: `C-${100 + i}`, sheet_title: `SHEET ${i} PLAN`, text_layer: text, scan: false,
+          problem: null, text_cut: false, source_name: `sheet-${i}.pdf`, project_title: t });
+      }
+      let chunks = plans._test.chunksFor(t, rows.map(r => ({ ...r, record: null })));
+      if (layout === 1) chunks = chunks.map((c, i) => ({ ...c, chunkNo: i + 1 }));
+      for (const c of chunks) {
+        await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, $4, $5)', [docId, co, c.chunkNo, c.page, c.body]);
+      }
+      await q('UPDATE mathis_library_docs SET text_chars = $2 WHERE id = $1', [docId, chunks.reduce((k, c) => k + c.body.length, 0)]);
+      return { id: docId, title: t, sheets: rows };
+    }
+    const readerRow = (co, enabled, cap = 100000) => q(`INSERT INTO mathis_plan_reader (company_code, enabled, daily_cap_cents) VALUES ($1, $2, $3)
+      ON CONFLICT (company_code) DO UPDATE SET enabled = EXCLUDED.enabled, daily_cap_cents = EXCLUDED.daily_cap_cents`, [co, enabled, cap]);
+    const reviewRow = async id => (await q('SELECT * FROM mathis_plan_reviews WHERE doc_id = $1', [id]))[0] || null;
+    const setRow = async id => (await q('SELECT * FROM mathis_plan_sets WHERE doc_id = $1', [id]))[0];
+    const chunkNos = async id => (await q('SELECT chunk_no FROM mathis_library_chunks WHERE doc_id = $1 ORDER BY chunk_no', [id])).map(r => Number(r.chunk_no));
+    const reviewChunks = async id => (await chunkNos(id)).filter(n => n >= 500 && n < 1000);
+    const dayCents = async (co = CO) => Number(((await q('SELECT cents FROM mathis_plan_spend WHERE company_code = $1 AND day = $2', [co, today()]))[0] || {}).cents || 0);
+    const quietNow = id => q("UPDATE mathis_plan_sheets SET read_at = NOW() - interval '11 minutes' WHERE doc_id = $1 AND read_at IS NOT NULL", [id]);
+    const dueNow = id => q('UPDATE mathis_plan_reviews SET next_try_at = NOW() WHERE doc_id = $1', [id]);
+    // A set read through the endpoint and the queue, as a level 3 starts it.
+    async function readSet(set, who = U.l3) {
+      const r = await act(who.token, 'plan_read', { id: set.id });
+      if (r.statusCode !== 200) throw new Error(`plan_read: ${show(r)}`);
+      for (let i = 0; i < 8; i++) {
+        const left = await q("SELECT count(*)::int AS n FROM mathis_plan_sheets WHERE doc_id = $1 AND status IN ('queued', 'reading')", [set.id]);
+        if (!left[0].n) break;
+        await runQ();
+      }
+    }
+
+    process.env.PLAN_READER_ENABLED = '1';
+    await readerRow(CO, true);
+    await readerRow(CO2, true);
+
+    let A;
+    await part('Arming: a level 3\'s "Read every sheet" arms the review; it waits for ten quiet minutes', async () => {
+      needR();
+      A = await mkSet({ title: 'Sample North Field Plans', n: 3 });
+      const before = await reviewRow(A.id);
+      const l1 = await act(U.l1.token, 'plan_read', { id: A.id });
+      assert('a level 1 cannot start the reading, and nothing is armed', l1.statusCode === 403 && !before && !(await reviewRow(A.id)), show(l1));
+      MODEL.calls = [];
+      await readSet(A);
+      const rv = await reviewRow(A.id);
+      assert('the level 3\'s start: the review waits, armed by them', rv && rv.status === 'waiting' && Number(rv.armed_by) === U.l3.id && rv.kind === 'review', JSON.stringify(rv));
+      const sheets = await q('SELECT status FROM mathis_plan_sheets WHERE doc_id = $1', [A.id]);
+      assert('…every sheet read, and no review call yet (the set was read in the last ten minutes)', sheets.every(s => s.status === 'read') && MODEL.calls.length === 0,
+        `${JSON.stringify(sheets)} calls ${MODEL.calls.length}`);
+      await runQ();
+      assert('another run inside the ten minutes: still no call', MODEL.calls.length === 0 && (await reviewRow(A.id)).status === 'waiting');
+      const m = await reviewMeta(U.l3.token, A.id);
+      assert('the set\'s details: the review waiting, no reason, nothing to press', m && m.state === 'waiting' && m.waitReason === null && m.canWrite === false && m.stale === false, JSON.stringify(m));
+    });
+
+    await part('The review written: held and settled against the set and the day, search text 500 and on', async () => {
+      needR();
+      await quietNow(A.id);
+      const set0 = await setRow(A.id);
+      const day0 = await dayCents();
+      MODEL.calls = [];
+      const out = await runQ();
+      const rv = await reviewRow(A.id);
+      assert('one call, the review ready', MODEL.calls.length === 1 && rv.status === 'ready' && out.reviews === 1, `${MODEL.calls.length} ${rv && rv.status} ${JSON.stringify(out)}`);
+      const sent = JSON.stringify(MODEL.calls[0].params);
+      assert('…the call carried no price', !/\$|5,000|1,000 USD/.test(sent), (sent.match(/.{0,40}(\$|USD).{0,40}/) || [''])[0]);
+      const set1 = await setRow(A.id);
+      const cost = callCents();
+      assert('the set: what it cost spent, nothing left held', Number(set1.spent_cents) === Number(set0.spent_cents) + cost && Number(set1.reserved_cents) === Number(set0.reserved_cents),
+        `${set0.spent_cents}->${set1.spent_cents} (+${cost}), reserved ${set1.reserved_cents}`);
+      assert('the day: what it cost, the hold let go', (await dayCents()) === day0 + cost, `${day0} -> ${await dayCents()} (+${cost})`);
+      assert('the review row keeps what it cost for the records, nothing held', Number(rv.cost_cents) === cost && Number(rv.reserved_cents) === 0 && Number(rv.reserved_day_cents) === 0
+        && Number(rv.tokens_in) === 20000 && Number(rv.tokens_out) === 3000, JSON.stringify({ c: rv.cost_cents, r: rv.reserved_cents }));
+      const sections = rv.sections;
+      assert('seven parts, a to g', sections && sections.parts.map(p => p.key).join('') === 'abcdefg', JSON.stringify(sections && sections.parts.map(p => p.key)));
+      assert('…no price in the review or its body', !/\$|5,000|90,000|1,000 USD/.test(JSON.stringify(sections) + rv.body), (JSON.stringify(sections).match(/.{0,40}\$.{0,40}/) || [''])[0]);
+      const rc = await reviewChunks(A.id);
+      assert('its search text: chunks from 500, none at 1000 or past', rc.length >= 1 && rc[0] === 500 && rc.every(n => n < 1000), rc.join());
+      assert('covered: every sheet with its signature', Array.isArray(rv.covered) && rv.covered.length === 3 && rv.covered.every(c => c.sig), JSON.stringify(rv.covered));
+    });
+
+    await part('Reading it: GET ?id&review=1 and the set\'s details, exactly the set\'s own rule, never an amount', async () => {
+      needR();
+      const missing = await getReview(U.l1.token, 999999999);
+      for (const who of ['l1', 'l2', 'l3']) {
+        const r = await getReview(U[who].token, A.id);
+        assert(`turf ${who}: 200, ready, current, its seven parts`, r.statusCode === 200 && r.body.review.state === 'ready' && r.body.review.stale === false
+          && r.body.review.sections.parts.length === 7 && r.body.review.changedSheets.length === 0, show(r));
+      }
+      for (const who of ['paving1', 'sales', 'other']) {
+        const r = await getReview(U[who].token, A.id);
+        assert(`${who}: exactly as a set that does not exist`, r.statusCode === missing.statusCode && JSON.stringify(r.body) === JSON.stringify(missing.body)
+          || (who === 'sales' && r.statusCode === 404), `${show(r)} vs ${show(missing)}`);
+      }
+      const m1 = await reviewMeta(U.l1.token, A.id), m3 = await reviewMeta(U.l3.token, A.id);
+      assert('the details: ready and current; nothing to press for anyone (it is up to date)', m1.state === 'ready' && !m1.stale && m1.canWrite === false && m3.canWrite === false,
+        JSON.stringify([m1, m3]));
+      const p1 = await act(U.l1.token, 'plan_review', { id: A.id });
+      const p2 = await act(U.l2.token, 'plan_review', { id: A.id });
+      assert('POST plan_review from a level 1 or 2: 403 in the review\'s words', p1.statusCode === 403 && p2.statusCode === 403 && p1.body.error === R.PLAN_REVIEW_NEEDS,
+        `${show(p1)} ${show(p2)}`);
+      const p3 = await act(U.l3.token, 'plan_review', { id: A.id });
+      assert('…from the level 3, on a review up to date: 409 "The review is up to date."', p3.statusCode === 409 && p3.body.error === 'The review is up to date.', show(p3));
+    });
+
+    await part('Search: the review is found beside the index; the index rewrite leaves it', async () => {
+      needR();
+      const r = await lib.searchLibrary(sql, U.l1.authz, 'ZETAREVIEW', {});
+      const mine = r.results.filter(x => x.documentId === A.id);
+      assert('a word only the review has: found, page none, chunk 500 and on', mine.length === 1 && mine[0].page == null && mine[0].chunkNo >= 500 && mine[0].chunkNo < 1000,
+        JSON.stringify(r.results));
+      const both = await lib.searchLibrary(sql, U.l1.authz, 'C-101 C-102 C-103', {});
+      const at = both.results.filter(x => x.documentId === A.id).map(x => x.chunkNo);
+      assert('a query matching the index and the review: both come back', at.some(n => n >= 1 && n < 500) && at.some(n => n >= 500 && n < 1000), JSON.stringify(at));
+      const s = await lib.searchLibrary(sql, U.sales.authz, 'ZETAREVIEW', {});
+      assert('sales: no hit', !(s.results || []).some(x => x.documentId === A.id));
+      const before = await reviewChunks(A.id);
+      await plans.refreshIndex(sql, CO, A.id);
+      assert('the index written again (as after every record): the review\'s chunks are all still there', JSON.stringify(await reviewChunks(A.id)) === JSON.stringify(before), (await reviewChunks(A.id)).join());
+    });
+
+    await part('Staleness: a sheet read again re-arms the review; until it is written again it says what changed', async () => {
+      needR();
+      const r = await act(U.l3.token, 'plan_reread_sheet', { id: A.id, seq: 2 });
+      assert('a level 3 reads C-102 again: the review is waiting again', r.statusCode === 200 && (await reviewRow(A.id)).status === 'waiting', show(r));
+      READ.tag = 'BETATOKEN';
+      await runQ();
+      READ.tag = 'ALPHATOKEN';
+      const g = await getReview(U.l1.token, A.id);
+      assert('the sheet read again: the review is out of date, C-102 changed, its parts still shown', g.statusCode === 200 && g.body.review.stale === true
+        && JSON.stringify(g.body.review.changedSheets) === '["C-102"]' && g.body.review.sections.parts.length === 7, show(g));
+      const m = await reviewMeta(U.l1.token, A.id);
+      assert('…the set\'s details say so', m.stale === true && m.state === 'waiting', JSON.stringify(m));
+      assert('…and the out-of-date review\'s search text is gone (upkeep, no call)', (await reviewChunks(A.id)).length === 0 && MODEL.calls.length === 1,
+        `${(await reviewChunks(A.id)).join()} calls ${MODEL.calls.length}`);
+      const s = await lib.searchLibrary(sql, U.l1.authz, 'ZETAREVIEW', {});
+      assert('…so search no longer finds it', !s.results.some(x => x.documentId === A.id));
+      await quietNow(A.id);
+      MODEL.calls = [];
+      await runQ();
+      const rv = await reviewRow(A.id);
+      assert('ten quiet minutes later it is written again, current, with its search text back', rv.status === 'ready' && MODEL.calls.length === 1
+        && (await getReview(U.l1.token, A.id)).body.review.stale === false && (await reviewChunks(A.id)).length > 0, `${rv.status} ${MODEL.calls.length}`);
+    });
+
+    await part('Out of date without a re-read (an older build\'s read, a merge): "Rewrite review" for a level 3, room added once', async () => {
+      needR();
+      await q("UPDATE mathis_plan_sheets SET read_at = read_at - interval '1 hour' WHERE doc_id = $1 AND seq = 3", [A.id]);
+      const had = (await reviewChunks(A.id)).length;
+      MODEL.calls = [];
+      await runQ({ sweep: true });
+      assert('the hourly upkeep takes an out-of-date review\'s search text out, with no call; the review itself stays', had > 0
+        && (await reviewChunks(A.id)).length === 0 && MODEL.calls.length === 0 && (await reviewRow(A.id)).status === 'ready', `${had} ${MODEL.calls.length}`);
+      const m = await reviewMeta(U.l3.token, A.id), m1 = await reviewMeta(U.l1.token, A.id);
+      assert('ready but out of date: the level 3 may rewrite it, the level 1 may not', m.state === 'ready' && m.stale && m.canWrite === true && m1.canWrite === false, JSON.stringify([m, m1]));
+      const cap0 = Number((await setRow(A.id)).cap_cents);
+      const p = await act(U.l3.token, 'plan_review', { id: A.id });
+      const cap1 = Number((await setRow(A.id)).cap_cents);
+      const again = await act(U.l3.token, 'plan_review', { id: A.id });
+      const cap2 = Number((await setRow(A.id)).cap_cents);
+      assert('"Rewrite review": queued, waiting, the cap made room once; pressed again: ok, nothing more', p.statusCode === 200 && p.body.queued === true
+        && again.statusCode === 200 && again.body.queued === false && cap1 > cap0 && cap2 === cap1 && (await reviewRow(A.id)).status === 'waiting',
+        `${show(p)} ${show(again)} caps ${cap0} ${cap1} ${cap2}`);
+      assert('…its answer carries the set as it is now, with no amount', p.body.document && p.body.document.plan.review.state === 'waiting' && moneyIn(p.body).length === 0, moneyIn(p.body).join());
+      await quietNow(A.id);
+      MODEL.calls = [];
+      await runQ();
+      assert('written again by the next run', (await reviewRow(A.id)).status === 'ready' && MODEL.calls.length === 1);
+    });
+
+    await part('Refusals of POST plan_review: no record, sheets being read, reader off, during writing', async () => {
+      needR();
+      const B = await mkSet({ n: 2 });
+      let r = await act(U.l3.token, 'plan_review', { id: B.id });
+      assert('no sheet read yet: 409 "Read the sheets first."', r.statusCode === 409 && r.body.error === 'Read the sheets first.', show(r));
+      await q("UPDATE mathis_plan_sheets SET record = '{}'::jsonb, status = 'read', read_at = NOW() WHERE doc_id = $1 AND seq = 1", [B.id]);
+      await q("UPDATE mathis_plan_sheets SET status = 'queued' WHERE doc_id = $1 AND seq = 2", [B.id]);
+      r = await act(U.l3.token, 'plan_review', { id: B.id });
+      assert('a sheet still waiting to be read: 409 "The review is written when reading is done."', r.statusCode === 409 && r.body.error === 'The review is written when reading is done.', show(r));
+      await q("UPDATE mathis_plan_sheets SET status = 'stored' WHERE doc_id = $1 AND seq = 2", [B.id]);
+      await readerRow(CO, false);
+      r = await act(U.l3.token, 'plan_review', { id: B.id });
+      await readerRow(CO, true);
+      assert('the reader off: 409 with its code', r.statusCode === 409 && r.body.code === 'reader_off', show(r));
+      r = await act(U.l3.token, 'plan_review', { id: B.id });
+      assert('a set read before this change has no review: "Write review" queues one', r.statusCode === 200 && r.body.queued === true, show(r));
+      await q("UPDATE mathis_plan_reviews SET status = 'writing', claim_token = 'tok-x', claimed_at = NOW() WHERE doc_id = $1", [B.id]);
+      const cap0 = Number((await setRow(B.id)).cap_cents);
+      r = await act(U.l3.token, 'plan_review', { id: B.id });
+      assert('pressed while it is being written: ok, and nothing changes (no more room, still writing)', r.statusCode === 200 && r.body.queued === false
+        && Number((await setRow(B.id)).cap_cents) === cap0 && (await reviewRow(B.id)).status === 'writing', show(r));
+      const unknown = await act(U.l3.token, 'plan_reviewx', { id: B.id });
+      assert('an unknown action still lists plan_review among the actions', unknown.statusCode === 400 && /'plan_review'/.test(unknown.body.error));
+      await q('DELETE FROM mathis_library_docs WHERE id = $1', [B.id]);
+      assert('the set deleted: its review row goes with it', !(await reviewRow(B.id)));
+    });
+
+    await part('Limits: the set\'s (waits until a level 3 makes room) and the day\'s (waits for tomorrow)', async () => {
+      needR();
+      const C = await mkSet({ n: 2 });
+      await readSet(C);
+      await quietNow(C.id);
+      await q('UPDATE mathis_plan_sets SET cap_cents = spent_cents + reserved_cents WHERE doc_id = $1', [C.id]);
+      MODEL.calls = [];
+      await runQ();
+      let rv = await reviewRow(C.id);
+      const ps = await setRow(C.id);
+      assert('no room under the set\'s cap: no call, waiting at the set\'s limit, the cap noted', MODEL.calls.length === 0 && rv.status === 'waiting'
+        && rv.wait_reason === 'set_limit' && Number(rv.waited_cap) === Number(ps.cap_cents), JSON.stringify({ s: rv.status, w: rv.wait_reason, wc: rv.waited_cap, cap: ps.cap_cents }));
+      const m = await reviewMeta(U.l3.token, C.id), m1 = await reviewMeta(U.l1.token, C.id);
+      assert('the details: "A level 3 can write the review."; the level 3 may press, the level 1 may not', m.waitReason === 'A level 3 can write the review.' && m.canWrite === true && m1.canWrite === false,
+        JSON.stringify([m, m1]));
+      await dueNow(C.id);
+      await runQ();
+      assert('the next run skips it while the cap is as it was', MODEL.calls.length === 0 && (await reviewRow(C.id)).wait_reason === 'set_limit');
+      const p = await act(U.l3.token, 'plan_review', { id: C.id });
+      await runQ();
+      rv = await reviewRow(C.id);
+      assert('"Write review" makes room: written by the next run', p.statusCode === 200 && p.body.queued === true && rv.status === 'ready' && MODEL.calls.length === 1, `${show(p)} ${rv.status}`);
+
+      const D = await mkSet({ n: 2 });
+      await readSet(D);
+      await quietNow(D.id);
+      await readerRow(CO, true, (await dayCents()) + 1);
+      MODEL.calls = [];
+      const day0 = await dayCents();
+      await runQ();
+      rv = await reviewRow(D.id);
+      const secs = Number((await q('SELECT extract(epoch FROM next_try_at - NOW()) AS s FROM mathis_plan_reviews WHERE doc_id = $1', [D.id]))[0].s);
+      assert('no room left today: no call, nothing held, waiting for tomorrow', MODEL.calls.length === 0 && rv.status === 'waiting' && rv.wait_reason === 'day_limit'
+        && secs > 60 && secs <= 86400 + 3700 && (await dayCents()) === day0, JSON.stringify({ s: rv.status, w: rv.wait_reason, secs }));
+      assert('…the details say "The review waits for tomorrow\'s reading limit."', (await reviewMeta(U.l1.token, D.id)).waitReason === "The review waits for tomorrow's reading limit.");
+      await readerRow(CO, true);
+      await dueNow(D.id);
+      await runQ();
+      assert('the limit lifted: written', (await reviewRow(D.id)).status === 'ready');
+    });
+
+    await part('A run that died mid-way: its claim taken over, its hold settled at full', async () => {
+      needR();
+      const E = await mkSet({ n: 2 });
+      await readSet(E);
+      await quietNow(E.id);
+      const s0 = await setRow(E.id);
+      await q(`UPDATE mathis_plan_reviews SET status = 'writing', claim_token = 'tok-dead', claimed_at = NOW() - interval '20 minutes', reserved_cents = 40
+        WHERE doc_id = $1`, [E.id]);
+      await q('UPDATE mathis_plan_sets SET reserved_cents = reserved_cents + 40, cap_cents = cap_cents + 1000 WHERE doc_id = $1', [E.id]);
+      MODEL.calls = [];
+      await runQ();
+      const rv = await reviewRow(E.id);
+      const s1 = await setRow(E.id);
+      assert('taken over and written; the dead run\'s 40 spent on the set, a try counted', rv.status === 'ready' && MODEL.calls.length === 1
+        && Number(s1.spent_cents) === Number(s0.spent_cents) + 40 + callCents() && Number(s1.reserved_cents) === Number(s0.reserved_cents),
+        JSON.stringify({ st: rv.status, sp: [s0.spent_cents, s1.spent_cents], r: [s0.reserved_cents, s1.reserved_cents] }));
+    });
+
+    await part('Cut off part-way: the parts already answered are not paid for again', async () => {
+      needR();
+      const F = await mkSet({ n: 30 });
+      await readSet(F);
+      await quietNow(F.id);
+      MODEL.calls = [];
+      MODEL.fn = (o, n) => (n === 2 ? failWith('rate_limited', { retryAfterMs: 300000 })()
+        : { message: { content: [{ type: 'text', text: JSON.stringify(ANSWER) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true });
+      await runQ();
+      let rv = await reviewRow(F.id);
+      assert('30 sheets: two calls; the second rate limited — waiting, no try counted, the first answer kept', MODEL.calls.length === 2 && rv.status === 'waiting'
+        && Number(rv.attempts) === 0 && Object.keys(rv.groups || {}).length === 1, JSON.stringify({ c: MODEL.calls.length, s: rv.status, a: rv.attempts, g: Object.keys(rv.groups || {}).length }));
+      MODEL.fn = null;
+      MODEL.calls = [];
+      await dueNow(F.id);
+      await runQ();
+      rv = await reviewRow(F.id);
+      assert('the next run: one call (the part left), then written', MODEL.calls.length === 1 && rv.status === 'ready' && rv.sections.parts[0].items.length === 30,
+        JSON.stringify({ c: MODEL.calls.length, s: rv.status }));
+    });
+
+    await part('200 sheets across runs; a run\'s clock never starts a call it has no time for', async () => {
+      needR();
+      const G = await mkSet({ n: 200 });
+      await q(`UPDATE mathis_plan_sheets SET status = 'read', read_at = NOW() - interval '11 minutes', record_version = 1,
+        record = jsonb_build_object('title_block', jsonb_build_object('sheet_number', jsonb_build_object('value', sheet_number)),
+          'notes', jsonb_build_array(jsonb_build_object('text', 'NOTE ' || seq || ' ' || repeat('PROVIDE TOPSOIL AND SEED ', 40))))
+        WHERE doc_id = $1`, [G.id]);
+      await act(U.l3.token, 'plan_review', { id: G.id });
+      MODEL.calls = [];
+      let t = 0;
+      const clock = { now: () => 1e12 + t };
+      MODEL.fn = () => { t += 100000; return { message: { content: [{ type: 'text', text: JSON.stringify(ANSWER) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true }; };
+      await runQ({ minCallMs: 60000, deps: clock });
+      const first = MODEL.calls.length;
+      let rv = await reviewRow(G.id);
+      assert('the first run stops starting calls once too little time is left: waiting, its parts kept', first >= 1 && first < 9 && rv.status === 'waiting'
+        && Object.keys(rv.groups || {}).length === first && Number(rv.attempts) === 0, JSON.stringify({ first, s: rv.status, g: Object.keys(rv.groups || {}).length }));
+      for (let i = 0; i < 6 && rv.status !== 'ready'; i++) {
+        t = 0;
+        await dueNow(G.id);
+        await runQ({ minCallMs: 60000, deps: clock });
+        rv = await reviewRow(G.id);
+      }
+      const groups = Math.ceil(200 / 24);
+      MODEL.fn = null;
+      assert(`written across runs: ${groups} calls in all, never one twice, every sheet in the index`, rv.status === 'ready' && MODEL.calls.length === groups
+        && rv.sections.parts[0].items.length === 200, JSON.stringify({ s: rv.status, calls: MODEL.calls.length }));
+    });
+
+    await part('A call that keeps failing: four tries, then failed until a level 3 asks again', async () => {
+      needR();
+      const H = await mkSet({ n: 2 });
+      await readSet(H);
+      await quietNow(H.id);
+      MODEL.fn = failWith('unavailable');
+      MODEL.calls = [];
+      for (let i = 0; i < 6; i++) { await dueNow(H.id); await runQ(); }
+      MODEL.fn = null;
+      const rv = await reviewRow(H.id);
+      assert('four calls, then failed in plain words', MODEL.calls.length === 4 && rv.status === 'failed' && rv.error === R.FAIL.gave_up && Number(rv.attempts) === 4,
+        JSON.stringify({ c: MODEL.calls.length, s: rv.status, a: rv.attempts, e: rv.error }));
+      const g = await getReview(U.l1.token, H.id);
+      const m = await reviewMeta(U.l3.token, H.id);
+      assert('…read as failed with that sentence; the level 3 may try again', g.body.review.state === 'failed' && g.body.review.error === R.FAIL.gave_up && m.canWrite === true, show(g));
+      const p = await act(U.l3.token, 'plan_review', { id: H.id });
+      await runQ();
+      assert('"Write review": written', p.body.queued === true && (await reviewRow(H.id)).status === 'ready');
+    });
+
+    await part('Deleted while it is written: the day keeps what was spent, nothing is written', async () => {
+      needR();
+      const K = await mkSet({ n: 2 });
+      await readSet(K);
+      await quietNow(K.id);
+      const day0 = await dayCents();
+      MODEL.calls = [];
+      MODEL.fn = async () => {
+        await q('DELETE FROM mathis_library_docs WHERE id = $1', [K.id]);
+        return { message: { content: [{ type: 'text', text: JSON.stringify(ANSWER) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true };
+      };
+      await runQ();
+      MODEL.fn = null;
+      assert('the call made, the set gone: the day row has exactly what it cost, no chunk is left', MODEL.calls.length === 1 && (await dayCents()) === day0 + callCents()
+        && (await chunkNos(K.id)).length === 0 && !(await reviewRow(K.id)), `${day0} -> ${await dayCents()} (+${callCents()})`);
+    });
+
+    await part('A merge: refused while a review is written; after it the review is out of date, nothing armed', async () => {
+      needR();
+      const from = 900000000 + Math.floor(Math.random() * 1000);
+      const M1 = await mkSet({ n: 2, split: { from, index: 1 }, title: 'Sample Split Plans 1' });
+      const M2 = await mkSet({ n: 2, split: { from, index: 2 }, title: 'Sample Split Plans 2', seqFrom: 3 });
+      await readSet(M1);
+      await quietNow(M1.id);
+      await runQ();
+      assert('the first set\'s review written', (await reviewRow(M1.id)).status === 'ready');
+      await q("UPDATE mathis_plan_reviews SET status = 'writing', claim_token = 'tok-m', claimed_at = NOW() WHERE doc_id = $1", [M1.id]);
+      let r = await act(U.l3.token, 'plan_merge', { id: M1.id });
+      assert('Merge back while its review is written: 409, saying so (not that its sheets are being read)', r.statusCode === 409
+        && r.body.error === 'A review of these plan sets is being written just now. Merge them back once it is written.', show(r));
+      await q("UPDATE mathis_plan_reviews SET status = 'ready', claim_token = NULL, claimed_at = NULL WHERE doc_id = $1", [M1.id]);
+      r = await act(U.l3.token, 'plan_merge', { id: M1.id });
+      const rv = await reviewRow(M1.id);
+      const g = await getReview(U.l1.token, M1.id);
+      assert('merged: the review is still ready (nothing armed), out of date, its search text gone', r.statusCode === 200 && rv.status === 'ready'
+        && g.body.review.stale === true && (await reviewChunks(M1.id)).length === 0, `${show(r)} ${show(g)}`);
+    });
+
+    await part('An old build\'s index rewrite (chunks 1..999 deleted): the current review\'s text is written back', async () => {
+      needR();
+      const before = await reviewChunks(A.id);
+      await q('DELETE FROM mathis_library_chunks WHERE doc_id = $1 AND chunk_no >= 1 AND chunk_no < 1000', [A.id]);
+      await plans.refreshIndex(sql, CO, A.id);
+      MODEL.calls = [];
+      await runQ();
+      const notYet = (await reviewChunks(A.id)).length;
+      await runQ({ sweep: true });
+      assert('the next hourly run (with the sweep) writes it back from the body, no call', notYet === 0 && JSON.stringify(await reviewChunks(A.id)) === JSON.stringify(before) && MODEL.calls.length === 0,
+        `${before.join()} vs ${(await reviewChunks(A.id)).join()}`);
+    });
+
+    await part('A layout-1 set with more than 500 chunks loses none; it has no review', async () => {
+      needR();
+      const L1 = await mkSet({ n: 2, layout: 1 });
+      for (let i = 10; i <= 620; i++) await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, 1, $4)', [L1.id, CO, i, `MORE TEXT ${i}`]);
+      const n0 = (await chunkNos(L1.id)).length;
+      await runQ();
+      const r = await act(U.l3.token, 'plan_review', { id: L1.id });
+      assert('no record: 409; every chunk kept', r.statusCode === 409 && (await chunkNos(L1.id)).length === n0, `${show(r)} ${n0}`);
+    });
+
+    await part('No plan set for sales: a private set\'s owner now sales-only reads it nowhere', async () => {
+      needR();
+      const P1 = await mkSet({ owner: U.demoted, visibility: 'private', n: 2, title: 'Sample Private Plans' });
+      await q("UPDATE mathis_plan_sheets SET record = '{}'::jsonb, status = 'read', read_at = NOW() WHERE doc_id = $1", [P1.id]);
+      const ok0 = await getReview(U.demoted.token, P1.id);
+      await q("UPDATE users SET division_roles = $2 WHERE id = $1", [U.demoted.id, JSON.stringify({ turf: 'sales' })]);
+      const token = U.demoted.token;
+      const missing = await call({ token, query: { id: '999999999' } });
+      const doc = await call({ token, query: { id: String(P1.id) } });
+      const sheet = await call({ token, query: { id: String(P1.id), sheet: '1' } });
+      const rv = await getReview(token, P1.id);
+      const authz = mctx.authzFrom({ userId: U.demoted.id, username: 'rv-demoted', companyCode: CO, role: 'level1', divisionRoles: { turf: 'sales' }, isPlatformAdmin: false });
+      const found = await lib.searchLibrary(sql, authz, `TEXTTOKEN${P1.id}X1`, {});
+      const list = await call({ token });
+      assert('at level 1 they read its review; now sales: 404 on the set, its sheet, its review; no hit; not listed', ok0.statusCode === 200
+        && doc.statusCode === 404 && sheet.statusCode === 404 && rv.statusCode === 404 && JSON.stringify(rv.body) === JSON.stringify(missing.body)
+        && !(found.results || []).some(x => x.documentId === P1.id) && !((list.body && list.body.documents) || []).some(d => d.id === P1.id),
+        [ok0, doc, sheet, rv, list].map(show).join(' | '));
+    });
+
+    await part('A folder narrowed past level 1: the review goes with the set', async () => {
+      needR();
+      const f = (await q(`INSERT INTO mathis_library_folders (company_code, owner_id, name, visibility, division, min_level)
+        VALUES ($1, $2, 'Sample Folder', 'division', 'turf', 'full') RETURNING id`, [CO, U.l3.id]))[0];
+      await q('UPDATE mathis_library_docs SET folder_id = $2, min_level = $3 WHERE id = $1', [A.id, f.id, 'full']);
+      const r1 = await getReview(U.l1.token, A.id), r3 = await getReview(U.l3.token, A.id);
+      const missing = await getReview(U.l1.token, 999999999);
+      assert('turf level 1: as a missing set; turf level 3: read', r1.statusCode === 404 && JSON.stringify(r1.body) === JSON.stringify(missing.body) && r3.statusCode === 200,
+        `${show(r1)} ${show(r3)}`);
+      await q("UPDATE mathis_library_docs SET folder_id = NULL, min_level = 'basic' WHERE id = $1", [A.id]);
+    });
+
+    await part('Mathis\'s plan tools, through runTool with this turn\'s roles', async () => {
+      needR();
+      const c = who => ({ sql, companyCode: CO, authz: U[who].authz });
+      const sets = await tools_.runTool(c('l1'), 'plan_sets', {});
+      assert('plan_sets: the sets turf level 1 reads, each with how far its review is', sets.digest && sets.digest.kind === 'plans'
+        && sets.digest.sets.some(x => x.id === A.id && x.review.state === 'ready' && x.read === 3), JSON.stringify(sets).slice(0, 600));
+      const byNo = await tools_.runTool(c('l1'), 'read_plan_sheet', { set: A.id, sheet: 'c-102' });
+      const byPlace = await tools_.runTool(c('l1'), 'read_plan_sheet', { set: A.id, sheet: '2' });
+      assert('read_plan_sheet by number (any case) and by place: the same sheet, as "View what was read" shows it', byNo.digest.found && byNo.digest.sheet.number === 'C-102'
+        && byPlace.digest.sheet.seq === byNo.digest.sheet.seq && /BETATOKEN2/.test(byNo.digest.text) && byNo.digest.read === true, JSON.stringify(byNo).slice(0, 400));
+      const none = await tools_.runTool(c('l1'), 'read_plan_sheet', { set: A.id, sheet: 'Z-999' });
+      assert('a sheet number the set does not have: said, never guessed', none.digest.found === false && none.digest.sheetCount === 3);
+      const rv = await tools_.runTool(c('l2'), 'read_plan_review', { set: A.id, section: 'issues' });
+      assert('read_plan_review, one section: only part e', rv.digest.review.state === 'ready' && rv.digest.review.sections.parts.length === 1 && rv.digest.review.sections.parts[0].key === 'e',
+        JSON.stringify(rv).slice(0, 400));
+      for (const who of ['paving1', 'other']) {
+        const x = await tools_.runTool({ ...c(who), companyCode: who === 'other' ? CO2 : CO }, 'read_plan_review', { set: A.id });
+        assert(`${who}: the set is not there for them`, x.error && /no plan set with that id/.test(x.error), JSON.stringify(x));
+      }
+      const s = await tools_.runTool(c('sales'), 'plan_sets', {});
+      assert('sales: plan sets are not available', s.error && /not available/.test(s.error), JSON.stringify(s));
+      const digests = [sets, rv, byNo].map(x => x.digest);
+      assert('no amount in the sets, the review or the sheet digest (the sheet\'s "UNIT PRICE $5,000", "1,000 USD" left out of its text)',
+        digests.every(d => moneyIn(d).length === 0) && !/5,000|1,000 USD/.test(byNo.digest.text) && /\[price left out\]/.test(byNo.digest.text)
+          && /BETATOKEN2 PROVIDE 4 INCH TOPSOIL AND SEED/.test(byNo.digest.text),
+        digests.map(d => moneyIn(d).join()).join(' | ') + ' ' + String(byNo.digest.text).slice(0, 300));
+      // A sheet whose notes carry a bid form's prices with no $ sign and
+      // people's names beside a title, a removed contact or a role, as the
+      // reader may land them: what Mathis is handed of it has none of them.
+      const PT = require(root('api/lib/mathis-plan-tools.js'));
+      const was = (await q('SELECT record::text AS r FROM mathis_plan_sheets WHERE doc_id = $1 AND company_code = $2 AND seq = 1', [A.id, CO]))[0].r;
+      const rec = JSON.parse(was);
+      rec.notes = (rec.notes || []).concat([
+        { label: 'NOTE 9', text: 'UNIT PRICE $5,000 LUMP SUM FOR TOPSOIL. CONTACT ROBIN SAMPLE, P.E. AT [contact removed].' },
+        { label: 'NOTE 10', text: 'Inspector Jordan Sample will review subgrade. Project Engineer: Jane Roe, PE [contact removed]' },
+        { label: 'BID FORM', text: 'MOBILIZATION 1 LS 25,000; TOPSOIL | 1,350 SY | 4.50 | 6,075.00; TOTAL BASE BID 1,234,567; topsoil is 4.50 a square yard' },
+        { label: 'SEAL', text: 'PA PE [contact removed] JANE ROE' },
+      ]);
+      await q('UPDATE mathis_plan_sheets SET record = $3::jsonb WHERE doc_id = $1 AND company_code = $2 AND seq = 1', [A.id, CO, JSON.stringify(rec)]);
+      try {
+        const sh = await tools_.runTool(c('l1'), 'read_plan_sheet', { set: A.id, sheet: '1' });
+        const model = (PT.plansForModel(sh.digest, 'TESTCODE') || []).map(b => b.text).join('\n');
+        const left = ['$', '5,000', '25,000', '1,234,567', '4.50', '6,075.00', 'ROBIN SAMPLE', 'Jordan Sample', 'Jane Roe', 'JANE ROE'].filter(x => model.includes(x));
+        assert('read_plan_sheet: what Mathis is handed of a sheet carries no price written on it ("1 LS 25,000", "| 4.50 |", "TOTAL BASE BID 1,234,567", "4.50 a square yard") and no name beside a title, a contact or a role; the quantities and the rest stay',
+          sh.digest && sh.digest.found && left.length === 0 && /1 LS \[price left out\]/.test(model) && /1,350 SY/.test(model)
+            && /Inspector \[name removed\] will review subgrade/.test(model) && /PROVIDE 4 INCH TOPSOIL AND SEED/.test(model),
+          `left: ${JSON.stringify(left)} ${model.slice(model.indexOf('NOTE 9') - 10, model.indexOf('NOTE 9') + 700)}`);
+      } finally {
+        await q('UPDATE mathis_plan_sheets SET record = $3::jsonb WHERE doc_id = $1 AND company_code = $2 AND seq = 1', [A.id, CO, was]);
+      }
+    });
+
+    // The turn ledger (./mathis-share.js): a plan tool's answer records the
+    // set it showed as its library document, so it is held back from its
+    // owner once the set is re-filed beyond them, and never shown to anyone
+    // else who cannot read the set. Stored and judged as api/ai/mathis.js
+    // does: the call's keys taken by the turn's ledger, the turn written,
+    // the owner's conversation judged (ownerVerdict).
+    await part('The turn ledger: a plan tool\'s answer records its set; re-filed beyond its owner, the answer is held back', async () => {
+      needR();
+      if (!share) throw new Error('api/lib/mathis-share.js is missing');
+      const c = who => ({ sql, companyCode: CO, authz: U[who].authz });
+      async function stored(who, name, input) {
+        const out = await quiet(() => tools_.runTool(c(who), name, input));
+        const ledger = share.newLedger({ ownerId: U[who].id, authz: U[who].authz });
+        ledger.call().took(out);
+        const threadId = Number((await q("INSERT INTO mathis_threads (company_code, user_id, division) VALUES ($1, $2, 'all') RETURNING id", [CO, U[who].id]))[0].id);
+        const w = await quiet(() => share.writeTurn(sql, { threadId, companyCode: CO, userId: U[who].id, question: 'Sample question', answer: 'Sample answer',
+          division: 'all', tracked: true, records: ledger.records({ tracked: true }), accessMark: share.accessMark(U[who].authz) }));
+        return { out, threadId, answerId: w.answerId };
+      }
+      const ownerSees = async (who, t, authz = U[who].authz) => share.answerState(await share.ownerVerdict(sql, authz, t.threadId), t.answerId);
+      // Someone else reading the conversation (P4's check, owner: false).
+      async function readerSees(who, t) {
+        const rows = await sql`SELECT m.id, m.role, m.turn_no, m.sources_recorded, m.access_mark, s.ref, s.source_key,
+            s.detail->'fields' AS fields, s.detail->'parts' AS parts
+          FROM mathis_messages m LEFT JOIN mathis_turn_sources s ON s.message_id = m.id WHERE m.thread_id = ${t.threadId} ORDER BY m.id`;
+        const msgs = share.groupRows(rows);
+        const live = await share.liveChecks(sql, U[who].authz, msgs, { owner: false });
+        return share.judgeThread(msgs, U[who].authz, { owner: false, live }).withheld.has(t.answerId) ? 'withheld' : 'shown';
+      }
+      const rv = await stored('l1', 'read_plan_review', { set: A.id });
+      assert('read_plan_review: its keys are the set, doc:<id>, as a library document read records it',
+        rv.out.digest && JSON.stringify(rv.out.used) === JSON.stringify([{ key: `doc:${A.id}`, doc: A.id }]), JSON.stringify(rv.out.used));
+      const sh = await stored('l1', 'read_plan_sheet', { set: A.id, sheet: 'C-101' });
+      assert('read_plan_sheet: doc:<set id>', sh.out.digest && JSON.stringify(sh.out.used) === JSON.stringify([{ key: `doc:${A.id}`, doc: A.id }]), JSON.stringify(sh.out.used));
+      const ls = await stored('l1', 'plan_sets', {});
+      const listed = ((ls.out.digest && ls.out.digest.sets) || []).map(x => x.id);
+      assert('plan_sets: lib, and doc:<id> for every set it lists', listed.includes(A.id)
+        && JSON.stringify((ls.out.used || []).map(k => k.key)) === JSON.stringify(['lib', ...listed.map(id => `doc:${id}`)]), JSON.stringify(ls.out.used));
+      const no = await stored('l1', 'read_plan_review', { set: 999999999 });
+      assert('a set this login cannot read: only:<owner>, never doc:<id asked>', JSON.stringify(no.out.used) === JSON.stringify([{ key: `only:${U.l1.id}` }]), JSON.stringify(no.out));
+      const turns = { review: rv, sheet: sh, list: ls };
+      const states = async who => Object.fromEntries(await Promise.all(Object.entries(turns).map(async ([k, t]) => [k, await ownerSees(who, t)])));
+      const before = await states('l1');
+      assert('its owner (turf level 1), nothing changed: every answer shown', Object.values(before).every(x => x === 'shown'), JSON.stringify(before));
+      assert('someone else who reads the set (turf level 2): shown; one who cannot (paving level 1): held back',
+        (await readerSees('l2', rv)) === 'shown' && (await readerSees('paving1', rv)) === 'withheld' && (await readerSees('paving1', ls)) === 'withheld');
+      await q("UPDATE mathis_library_docs SET division = 'paving' WHERE id = $1", [A.id]);
+      try {
+        const after = await states('l1');
+        assert('the set re-filed to Paving: its owner\'s review, sheet and list answers are held back', Object.values(after).every(x => x === 'withheld'), JSON.stringify(after));
+        assert('…and their refusal answer (it named no set they could read) stays shown', (await ownerSees('l1', no)) === 'shown');
+        assert('…and a Paving level 1 reading the conversation, who now reads the set, is shown it', (await readerSees('paving1', rv)) === 'shown');
+      } finally { await q("UPDATE mathis_library_docs SET division = 'turf' WHERE id = $1", [A.id]); }
+      await q("UPDATE mathis_library_docs SET min_level = 'full' WHERE id = $1", [A.id]);
+      try {
+        assert('filed for level 3 only: the turf level 1 owner\'s review answer held back', (await ownerSees('l1', rv)) === 'withheld');
+      } finally { await q("UPDATE mathis_library_docs SET min_level = 'basic' WHERE id = $1", [A.id]); }
+      const back = await states('l1');
+      assert('filed back as it was: shown again', Object.values(back).every(x => x === 'shown'), JSON.stringify(back));
+      const salesNow = mctx.authzFrom({ userId: U.l1.id, username: 'rv-l1', companyCode: CO, role: 'level1', divisionRoles: { turf: 'sales' }, isPlatformAdmin: false });
+      assert('its owner now sales only (no plan set anywhere): held back', (await ownerSees('l1', rv, salesNow)) === 'withheld');
+      await q('DELETE FROM mathis_threads WHERE company_code = $1', [CO]);
+    });
+
+    // Reviews due elsewhere wait while a part below runs, so its run
+    // claims the reviews it set up (put back afterwards).
+    async function aside(keep) {
+      const rows = await q(`UPDATE mathis_plan_reviews SET next_try_at = NOW() + interval '1 day'
+        WHERE status = 'waiting' AND NOT (doc_id = ANY($1::bigint[])) RETURNING id`, [keep]);
+      return () => q("UPDATE mathis_plan_reviews SET next_try_at = NOW() WHERE id = ANY($1::bigint[]) AND status = 'waiting'", [rows.map(r => r.id)]);
+    }
+    const answerNow = () => ({ message: { content: [{ type: 'text', text: JSON.stringify(ANSWER) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true, ms: 5 });
+
+    await part('A review being written takes one in-flight place: other sheets are read while its call is out; two due are both written in one run', async () => {
+      needR();
+      const RA = await mkSet({ n: 3, title: 'Sample Slot Plans A' });
+      await readSet(RA);
+      await quietNow(RA.id);
+      await dueNow(RA.id);
+      const RB = await mkSet({ n: 3, title: 'Sample Slot Plans B' });
+      const back = await aside([RA.id]);
+      try {
+        const r = await act(U.l3.token, 'plan_read', { id: RB.id });
+        if (r.statusCode !== 200) throw new Error(show(r));
+        const T = { reviewEnd: null, sheetStarts: [] };
+        const t0 = Date.now();
+        MODEL.calls = [];
+        MODEL.fn = async () => { await new Promise(res => setTimeout(res, 2500)); T.reviewEnd = Date.now() - t0; return answerNow(); };
+        const realReadSheet = PR.readSheet;
+        PR.readSheet = async o => { T.sheetStarts.push(Date.now() - t0); return realReadSheet(o); };
+        // A run whose window for starting new work (2 s) closes while the review's call (2.5 s) is out.
+        let out;
+        try { out = await runQ({ startNewMs: 2000, hardStopMs: 60000 }); } finally { PR.readSheet = realReadSheet; MODEL.fn = null; }
+        assert('the review written in the run, and the other set\'s sheets read while its call was out', out.reviews === 1 && out.claimed === 3
+          && T.sheetStarts.length === 3 && T.sheetStarts.every(t => t < T.reviewEnd) && (await reviewRow(RA.id)).status === 'ready',
+          JSON.stringify({ out: { reviews: out.reviews, claimed: out.claimed }, starts: T.sheetStarts, end: T.reviewEnd }));
+        const RC = await mkSet({ n: 2, title: 'Sample Slot Plans C' });
+        const RD = await mkSet({ n: 2, title: 'Sample Slot Plans D' });
+        await readSet(RC);
+        await readSet(RD);
+        await quietNow(RC.id); await quietNow(RD.id); await dueNow(RC.id); await dueNow(RD.id);
+        MODEL.calls = [];
+        const two = await runQ({ startNewMs: 60000, hardStopMs: 120000 });
+        assert('two reviews due: both written by one run, one after the other', two.reviews === 2 && MODEL.calls.length === 2
+          && (await reviewRow(RC.id)).status === 'ready' && (await reviewRow(RD.id)).status === 'ready', JSON.stringify({ reviews: two.reviews, calls: MODEL.calls.length }));
+      } finally { await back(); }
+    });
+
+    await part('The reader switched off while a review of several parts is written: no further call; the rest once it is on again', async () => {
+      needR();
+      const RO = await mkSet({ n: 30, title: 'Sample Switch Plans' });
+      await readSet(RO);
+      await q('UPDATE mathis_plan_sets SET cap_cents = 100000 WHERE doc_id = $1', [RO.id]);
+      await quietNow(RO.id);
+      await dueNow(RO.id);
+      const back = await aside([RO.id]);
+      try {
+        MODEL.calls = [];
+        MODEL.fn = async (o, n) => { if (n === 1) await readerRow(CO, false); return answerNow(); };
+        try { await runQ(); } finally { MODEL.fn = null; await readerRow(CO, true); }
+        let rv = await reviewRow(RO.id);
+        assert('two parts: switched off during the first, the second is not called; the first answer kept, waiting', MODEL.calls.length === 1
+          && rv.status === 'waiting' && Object.keys(rv.groups || {}).length === 1 && Number(rv.attempts) === 0,
+          JSON.stringify({ calls: MODEL.calls.length, s: rv.status, g: Object.keys(rv.groups || {}).length, a: rv.attempts }));
+        MODEL.calls = [];
+        await dueNow(RO.id);
+        await runQ();
+        rv = await reviewRow(RO.id);
+        assert('switched on again: the part left, one call, then written', MODEL.calls.length === 1 && rv.status === 'ready', JSON.stringify({ calls: MODEL.calls.length, s: rv.status }));
+      } finally { await back(); }
+    });
+
+    await part('A sheet read again while its review is written: that review stays waiting and is written again once the sheet is read', async () => {
+      needR();
+      const RR = await mkSet({ n: 3, title: 'Sample Reread Plans' });
+      await readSet(RR);
+      await q('UPDATE mathis_plan_sets SET cap_cents = 100000 WHERE doc_id = $1', [RR.id]);
+      await quietNow(RR.id);
+      await dueNow(RR.id);
+      const back = await aside([RR.id]);
+      try {
+        MODEL.calls = [];
+        let pressed = null;
+        MODEL.fn = async (o, n) => { if (n === 1) pressed = await act(U.l3.token, 'plan_reread_sheet', { id: RR.id, seq: 1 }); return answerNow(); };
+        READ.tag = 'BETATOKEN';
+        try { for (let i = 0; i < 3; i++) await runQ(); } finally { MODEL.fn = null; READ.tag = 'ALPHATOKEN'; }
+        const rv = await reviewRow(RR.id);
+        const sheet = (await q('SELECT status FROM mathis_plan_sheets WHERE doc_id = $1 AND seq = 1', [RR.id]))[0];
+        assert('"Read again" pressed during the call: the sheet read again, the review written from the old reading is waiting, not ready',
+          pressed && pressed.statusCode === 200 && sheet.status === 'read' && rv.status === 'waiting' && MODEL.calls.length === 1,
+          JSON.stringify({ p: pressed && pressed.statusCode, sheet: sheet.status, s: rv.status, calls: MODEL.calls.length }));
+        await quietNow(RR.id);
+        await dueNow(RR.id);
+        MODEL.calls = [];
+        await runQ();
+        const g = await getReview(U.l1.token, RR.id);
+        assert('…ten quiet minutes later it is written again, current', MODEL.calls.length === 1 && (await reviewRow(RR.id)).status === 'ready'
+          && g.body.review.stale === false, `${MODEL.calls.length} ${show(g)}`);
+      } finally { await back(); }
+    });
+
+    await part('Read again on a set with no review: nothing is armed (only a level 3\'s "Read every sheet" or "Write review" arms one)', async () => {
+      needR();
+      const RN = await mkSet({ n: 2, title: 'Sample Unarmed Plans' });
+      await q("UPDATE mathis_plan_sheets SET record = '{}'::jsonb, status = 'read', read_at = NOW() - interval '1 hour' WHERE doc_id = $1", [RN.id]);
+      const r = await act(U.l3.token, 'plan_reread_sheet', { id: RN.id, seq: 1 });
+      assert('"Read again" accepted; still no review row', r.statusCode === 200 && !(await reviewRow(RN.id)), show(r));
+      await q('DELETE FROM mathis_library_docs WHERE id = $1', [RN.id]);
+    });
+
+    await part('A review waiting at its set\'s limit never holds back another set\'s review in the same run', async () => {
+      needR();
+      const RL = await mkSet({ n: 2, title: 'Sample Limit Plans' });
+      const RM = await mkSet({ n: 2, title: 'Sample Due Plans' });
+      await readSet(RL);
+      await readSet(RM);
+      await quietNow(RL.id); await quietNow(RM.id);
+      const cap = Number((await setRow(RL.id)).cap_cents);
+      await q(`UPDATE mathis_plan_reviews SET status = 'waiting', wait_reason = 'set_limit', waited_cap = $2, next_try_at = NOW() - interval '1 hour'
+        WHERE doc_id = $1`, [RL.id, cap]);
+      await q('UPDATE mathis_plan_sets SET cap_cents = spent_cents + reserved_cents WHERE doc_id = $1', [RL.id]);
+      await q('UPDATE mathis_plan_reviews SET waited_cap = (SELECT cap_cents FROM mathis_plan_sets WHERE doc_id = $1) WHERE doc_id = $1', [RL.id]);
+      await dueNow(RM.id);
+      const back = await aside([RL.id, RM.id]);
+      try {
+        MODEL.calls = [];
+        await runQ();
+        const l = await reviewRow(RL.id), m = await reviewRow(RM.id);
+        assert('the one due earlier but at its limit is passed over; the other written in this run', m.status === 'ready' && MODEL.calls.length === 1
+          && l.status === 'waiting' && l.wait_reason === 'set_limit', JSON.stringify({ l: [l.status, l.wait_reason], m: m.status, calls: MODEL.calls.length }));
+      } finally { await back(); }
+    });
+
+    await part('Search: a review\'s passage keeps its own place beside an index that matches more strongly (statement and word match)', async () => {
+      needR();
+      const RS = await mkSet({ n: 2, title: 'Sample Search Plans' });
+      await q(`INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES
+        ($1, $2, 401, NULL, 'Sheet index. QUOKKAWORD QUOKKAWORD QUOKKAWORD sheets C-101 C-102 QUOKKAWORD.'),
+        ($1, $2, 402, NULL, 'Sheet index, more. QUOKKAWORD QUOKKAWORD QUOKKAWORD QUOKKAWORD.'),
+        ($1, $2, 500, NULL, $3)`, [RS.id, CO, `Review of the set. ${'Spread topsoil and seed over the field. '.repeat(12)}QUOKKAWORD once.`]);
+      const got = await lib.searchLibrary(sql, U.l1.authz, 'QUOKKAWORD', {});
+      const at = got.results.filter(x => x.documentId === RS.id).map(x => x.chunkNo);
+      assert('by the statement: both index passages and the review\'s', got.matchedBy === 'text' && at.includes(401) && at.includes(402) && at.includes(500), JSON.stringify(at));
+      await q("UPDATE mathis_library_chunks SET body = replace(body, 'QUOKKAWORD', 'QUOKKAWORDX') WHERE doc_id = $1", [RS.id]);
+      const words = await lib.searchLibrary(sql, U.l1.authz, 'quokkaword', {});
+      const at2 = words.results.filter(x => x.documentId === RS.id).map(x => x.chunkNo);
+      assert('by its words (no whole word matched): the same three', words.matchedBy === 'words' && at2.includes(401) && at2.includes(402) && at2.includes(500),
+        JSON.stringify([words.matchedBy, at2]));
+      await q('DELETE FROM mathis_library_docs WHERE id = $1', [RS.id]);
+    });
+
+    await part('A set whose only row is of another kind has no review (only kind "review" is read as one)', async () => {
+      needR();
+      const RK = await mkSet({ n: 2, title: 'Sample Kind Plans' });
+      await q("UPDATE mathis_plan_sheets SET record = '{}'::jsonb, status = 'read', read_at = NOW() - interval '1 hour' WHERE doc_id = $1", [RK.id]);
+      await q(`INSERT INTO mathis_plan_reviews (doc_id, company_code, kind, status, sections, body, covered_hash, written_at)
+        VALUES ($1, $2, 'match', 'ready', '{"parts":[]}'::jsonb, 'Another kind.', 'x', NOW())`, [RK.id, CO]);
+      const g = await getReview(U.l1.token, RK.id);
+      const m = await reviewMeta(U.l1.token, RK.id);
+      assert('its review reads as none, in the review and in the set\'s details', g.statusCode === 200 && g.body.review.state === 'none' && m && m.state === 'none',
+        `${show(g)} ${JSON.stringify(m)}`);
+      await q('DELETE FROM mathis_library_docs WHERE id = $1', [RK.id]);
+    });
+
+    await part('A set put back to the old chunk layout while its review is written: no review text is written into it', async () => {
+      needR();
+      const RY = await mkSet({ n: 2, title: 'Sample Layout Plans' });
+      await readSet(RY);
+      await quietNow(RY.id);
+      await dueNow(RY.id);
+      const back = await aside([RY.id]);
+      try {
+        MODEL.calls = [];
+        MODEL.fn = async () => { await q('UPDATE mathis_plan_sets SET chunk_layout = 1 WHERE doc_id = $1', [RY.id]); return answerNow(); };
+        try { await runQ(); } finally { MODEL.fn = null; }
+        assert('the call made; no chunk 500 or above, and the review not written', MODEL.calls.length === 1 && (await reviewChunks(RY.id)).length === 0
+          && (await reviewRow(RY.id)).status !== 'ready', JSON.stringify({ calls: MODEL.calls.length, ch: await reviewChunks(RY.id), s: (await reviewRow(RY.id)).status }));
+      } finally { await back(); await q('DELETE FROM mathis_library_docs WHERE id = $1', [RY.id]); }
+    });
+
+    await part('Nothing the endpoint answered holds an amount; every statement kept to the caller\'s company', async () => {
+      const bad = ANSWERS.filter(a => /review/.test(a.what) || (a.body && a.body.document) || (a.body && a.body.review)).flatMap(a => moneyIn(a.body).map(x => `${a.what} ${x}`));
+      assert('no money key and no "$" in any review answer or set details', bad.length === 0, bad.slice(0, 6).join(' | '));
+      assert('every endpoint statement carried the caller\'s company', EXPECT.violations.length === 0, EXPECT.violations.slice(0, 4).join(' | '));
+    });
+  } finally {
+    process.env.PLAN_READER_ENABLED = '';
+    await q('DELETE FROM mathis_library_docs WHERE company_code = ANY($1)', [[CO, CO2]]).catch(() => {});
+    await q('DELETE FROM mathis_library_folders WHERE company_code = ANY($1)', [[CO, CO2]]).catch(() => {});
+    await q('DELETE FROM mathis_plan_spend WHERE company_code = ANY($1)', [[CO, CO2]]).catch(() => {});
+    await q('DELETE FROM mathis_plan_reader WHERE company_code = ANY($1)', [[CO, CO2]]).catch(() => {});
+    await q("DELETE FROM users WHERE username LIKE 'rv-%'").catch(() => {});
+    await q('DELETE FROM companies WHERE code = ANY($1)', [[CO, CO2]]).catch(() => {});
+    await pool.end();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch(err => { console.error(err); process.exit(1); });

@@ -3925,6 +3925,59 @@ CREATE TABLE IF NOT EXISTS mathis_plan_reader (
 ALTER TABLE mathis_library_docs
   ADD COLUMN IF NOT EXISTS made_from_tier TEXT;
 
+-- PLAN REVIEW (step 3): a plan set's review report, written by the plan
+-- reader's cron (api/lib/plan-queue.js, api/lib/plan-review.js) from what was
+-- read off each sheet, and kept with its set (the row cascades with the
+-- document). One row per set and kind: 'review' now (later kinds name the
+-- set they compare against in against_doc_id). status is waiting, writing,
+-- ready or failed (checked in code, no CHECK: the values may grow).
+-- wait_reason says why a waiting row waits ('set_limit' or 'day_limit'), and
+-- waited_cap the set's cap when it stopped at the set limit (it waits until
+-- the cap changes). sections and body are the report, groups each sheet
+-- group's answer so far (a review cut off by the run's clock carries on
+-- without paying again), covered what each sheet was when the review was
+-- written and covered_hash its hash: a review whose hash differs from its
+-- sheets' now is out of date (worked out when read, never stored).
+-- tokens_in, tokens_out, cost_cents and the reservation columns are for the
+-- server's own limits and records: no page, answer or tool ever reads them.
+CREATE TABLE IF NOT EXISTS mathis_plan_reviews (
+  id                 BIGSERIAL   PRIMARY KEY,
+  doc_id             BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code       TEXT        NOT NULL,
+  kind               TEXT        NOT NULL DEFAULT 'review',
+  against_doc_id     BIGINT,
+  version            INTEGER,
+  status             TEXT        NOT NULL DEFAULT 'waiting',
+  wait_reason        TEXT,
+  waited_cap         INTEGER,
+  sections           JSONB,
+  body               TEXT,
+  groups             JSONB,
+  covered            JSONB,
+  covered_hash       TEXT,
+  tokens_in          INTEGER,
+  tokens_out         INTEGER,
+  cost_cents         INTEGER,
+  claim_token        TEXT,
+  claimed_at         TIMESTAMPTZ,
+  attempts           INTEGER     NOT NULL DEFAULT 0,
+  next_try_at        TIMESTAMPTZ,
+  reserved_cents     INTEGER     NOT NULL DEFAULT 0,
+  reserved_day_cents INTEGER     NOT NULL DEFAULT 0,
+  reserve_day        DATE,
+  error              TEXT,
+  armed_by           INTEGER,
+  armed_at           TIMESTAMPTZ,
+  written_at         TIMESTAMPTZ,
+  created_by         INTEGER,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_plan_reviews_one
+  ON mathis_plan_reviews (doc_id, kind, coalesce(against_doc_id, 0));
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_reviews_queue
+  ON mathis_plan_reviews (status, next_try_at);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

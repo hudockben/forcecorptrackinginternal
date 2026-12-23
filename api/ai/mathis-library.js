@@ -170,6 +170,22 @@
  *   'paused'|'done', read, failed, queued, reading, zoom, toRead, minutes,
  *   pausedReason, readerOn, canStart, canManageReading } and textOnly.
  *
+ *   A set's review (api/lib/plan-review.js), written by the reader's cron once
+ *   a level 3's reading is done; read by every login that reads the set:
+ *   GET    ?id=N&review=1    → { review: { state: 'none'|'waiting'|'writing'|
+ *                            'ready'|'failed', stale, changedSheets, sections,
+ *                            writtenAt, waitReason, error } } (404 as a
+ *                            missing set for anyone who may not read it).
+ *   POST   { action: 'plan_review', id }
+ *                            "Write review" / "Rewrite review": who may start
+ *                            the reading only (403 in the review's words),
+ *                            the reader on, a sheet read (else 409), none
+ *                            waiting to be read (else 409); up to date: 409;
+ *                            waiting or being written: { ok } and nothing
+ *                            changes → { ok, queued, document }.
+ *   A document's plan meta gains review: { state, stale, canWrite, waitReason }.
+ *   Never an amount, anywhere.
+ *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel, createRef? }
  *                            → 201 { folder }. createRef (32 lowercase hex,
  *                            the folder upload's): sent again, the folder
@@ -217,6 +233,7 @@ const { requireAuth } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const lib = require('../lib/mathis-library');
 const plans = require('../lib/mathis-plans');
+const planReview = require('../lib/plan-review');
 
 function bodyOf(req) {
   let b = req.body;
@@ -277,6 +294,9 @@ module.exports = async (req, res) => {
       }
       if (has(q, 'id') && has(q, 'sheet')) {
         return res.status(200).json(await plans.sheetRecord(sql, authz, q.id, q.sheet));
+      }
+      if (has(q, 'id') && has(q, 'review')) {
+        return res.status(200).json(await planReview.getReview(sql, authz, q.id));
       }
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
@@ -352,6 +372,9 @@ module.exports = async (req, res) => {
       if (body.action === 'plan_reader_set') {
         return res.status(200).json(await plans.readerSet(sql, authz, body));
       }
+      if (body.action === 'plan_review') {
+        return res.status(200).json(await planReview.requestReview(sql, authz, body.id));
+      }
       if (body.action === 'folder_create') {
         return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
       }
@@ -368,7 +391,7 @@ module.exports = async (req, res) => {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
-        + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', "
+        + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', 'plan_review', "
         + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
 

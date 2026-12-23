@@ -246,11 +246,14 @@ const STUBS = { render: () => RENDER_MOD, read: () => PR, modelCall: () => ({ cl
       await q("INSERT INTO mathis_plan_reader (company_code, enabled) VALUES ($1, TRUE) ON CONFLICT (company_code) DO UPDATE SET enabled = TRUE, daily_cap_cents = 10000", [CO]);
       await mkSet(2);
       const before = STATS.count;
+      const hourly = queue.sweepDue(Date.now());
       const r = await runCron();
       const sent = STATS.count - before;
-      assert('200, nothing claimed, no browser opened, at most the claim and an hourly sweep sent',
-        r.statusCode === 200 && r.body.ok === true && r.body.claimed === 0 && r.body.browsers === 0 && RENDER.opened === 0 && sent <= 2,
-        JSON.stringify({ body: r.body, sent }));
+      // The review step adds its claim; the hourly sweep its review upkeep.
+      const most = 2 + (hourly || queue.sweepDue(Date.now()) ? 2 : 0);
+      assert('200, nothing claimed, no browser opened, at most the claim, the review\'s claim, and an hourly sweep with the review upkeep sent',
+        r.statusCode === 200 && r.body.ok === true && r.body.claimed === 0 && r.body.browsers === 0 && RENDER.opened === 0 && sent <= most,
+        JSON.stringify({ body: r.body, sent, most }));
       assert('…and its answer carries no amount (the cents stay in the log)', !Object.keys(r.body).some(k => /cent|cost|spend|spent/i.test(k)), Object.keys(r.body).join());
     });
 
@@ -294,6 +297,35 @@ const STUBS = { render: () => RENDER_MOD, read: () => PR, modelCall: () => ({ cl
         JSON.stringify(found.results));
       const pv = await q('SELECT count(*)::int AS n FROM mathis_plan_previews p JOIN mathis_plan_sheets s ON s.id = p.sheet_id WHERE s.doc_id = $1', [S.id]);
       assert('…and every sheet\'s preview was kept', pv[0].n === 5);
+    });
+
+    await part('After reading, the review: written by a later run; the cron\'s answer still has no amount', async () => {
+      need();
+      await clean();
+      // The review is new: on an older checkout this part fails here.
+      const review = require(root('api/lib/plan-review.js'));
+      const asked = [];
+      review._deps.modelCall = {
+        async streamCall(o) {
+          asked.push(o);
+          return { message: { content: [{ type: 'text', text: JSON.stringify({ specs: [{ text: 'Sod over 4 inch topsoil.', sheets: ['S1'] }], issues: [], trades: [] }) }] },
+            stopReason: 'end_turn', usage: [{ model: 'claude-opus-5-5', input: 4000, output: 900 }], usageComplete: true };
+        },
+        mapApiError: () => ({ reason: 'failed' }),
+      };
+      try {
+        const S = await mkSet(3, 'Reviewed set');
+        await start(S.id);
+        let r = await runCron();
+        assert('(read by the first run, the review not yet written: the set was read just now)', r.body.read === 3 && r.body.reviews === 0 && asked.length === 0, JSON.stringify(r.body));
+        await q("UPDATE mathis_plan_sheets SET read_at = NOW() - interval '11 minutes' WHERE doc_id = $1", [S.id]);
+        r = await runCron();
+        const rv = (await q('SELECT status, cost_cents FROM mathis_plan_reviews WHERE doc_id = $1', [S.id]))[0];
+        assert('ten quiet minutes later: one call, the review written', r.statusCode === 200 && r.body.reviews === 1 && asked.length === 1 && rv && rv.status === 'ready',
+          JSON.stringify({ body: r.body, rv }));
+        assert('…and the cron\'s answer carries no amount, nothing held or spent, no tokens', !Object.keys(r.body).some(k => /cent|cost|spend|spent|reserv|token/i.test(k))
+          && !/\$/.test(JSON.stringify(r.body)), JSON.stringify(r.body));
+      } finally { review._deps.modelCall = null; }
     });
 
     await part('About six calls at once, one drawing at a time', async () => {

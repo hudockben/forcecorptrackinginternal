@@ -719,6 +719,56 @@ function queryDataKeys(c, input, out) {
   return [onlyKey(owner)];
 }
 
+// ── The plan tools (api/lib/mathis-plan-tools.js run) ─────────────────────
+
+/*
+ * A plan set is a library document (kind 'plans'), read through the
+ * library's own rule with folders (readableRow), so every set a plan tool
+ * shows is `doc:<id>`, as read_library_document records a document: its
+ * owner no longer meets the answer once the set is re-filed beyond them (or
+ * they lose level 1 everywhere, which hides every plan set), and nobody else
+ * meets it without reading that set. The list of sets is `lib` beside them,
+ * as a library search is. A refusal (no such set for this login, plan sets
+ * not available to it) is `only:<owner>`: it names a set the owner could not
+ * open, or plan sets they did not have. An input error made after the set
+ * was found (no sheet named, a section that is not one) is that set's
+ * `doc:<id>`: the answer tells the set is there.
+ */
+const PLAN_INPUT_ERRORS = Object.freeze([/^read_plan_sheet needs sheet\b/, /^section must be one of\b/]);
+const planDoc = id => ({ key: `doc:${id}`, doc: id });
+const planIdOf = v => {
+  const s = String(v == null ? '' : v).trim();
+  const n = /^[0-9]{1,15}$/.test(s) ? Number(s) : 0;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+/** plan_sets: `lib`, and `doc:<id>` for each set listed. */
+function planSetsKeys(c, input, out) {
+  const owner = ownerOf(c);
+  const g = out.digest;
+  if (out.error != null && !g) return [onlyKey(owner)];
+  if (!g || g.kind !== 'plans' || g.mode !== 'sets' || !Array.isArray(g.sets)) return [onlyKey(owner)];
+  const keys = [{ key: 'lib' }];
+  for (const s of g.sets) {
+    const id = planIdOf(s && s.id);
+    keys.push(id ? planDoc(id) : onlyKey(owner));
+  }
+  return keys;
+}
+
+/** read_plan_sheet, read_plan_review: the set read, `doc:<id>`. */
+function planReadKeys(c, input, out) {
+  const owner = ownerOf(c);
+  const g = out.digest;
+  if (out.error != null && !g) {
+    const id = planIdOf(input && input.set);
+    return id && PLAN_INPUT_ERRORS.some(re => re.test(String(out.error))) ? [planDoc(id)] : [onlyKey(owner)];
+  }
+  const id = planIdOf(g && g.set && g.set.id);
+  if (!g || g.kind !== 'plans' || !id) return [onlyKey(owner)];
+  return [planDoc(id)];
+}
+
 const ownerOnly = c => [onlyKey(ownerOf(c))];
 
 /**
@@ -738,6 +788,9 @@ const TOOL_KEYS = Object.freeze({
   get_my_records:        myRecordsKeys,
   get_job_history:       historyKeys,
   get_division_figures:  figuresKeys,
+  plan_sets:             planSetsKeys,
+  read_plan_sheet:       planReadKeys,
+  read_plan_review:      planReadKeys,
 });
 
 /** Whether a tool name has keys declared (an action tool always has: owner-only). */
@@ -1488,6 +1541,8 @@ module.exports = {
   cleanText,
   refusedByDatabase,
   cardKeys,
+  planSetsKeys,
+  planReadKeys,
   writeTurn,
   // reading it back (PR 3)
   WITHHELD_TEXT,

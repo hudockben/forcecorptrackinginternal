@@ -351,6 +351,10 @@ const tools_   = require(root('api/lib/mathis-tools.js'));
 const vault    = require(root('api/lib/mathis-vault.js'));
 const gate     = require(root('api/lib/vault-gate.js'));
 const browse   = require(root('api/lib/mathis-browse.js'));
+// The plan tools (plan review): on an older checkout they are missing, and
+// the checks that need them fail rather than the whole file.
+let planTools = null;
+try { planTools = require(root('api/lib/mathis-plan-tools.js')); } catch { planTools = null; }
 const library  = require(root('api/lib/mathis-library.js'));
 const digests  = require(root('api/lib/mathis-digests.js'));
 const actions_ = require(root('api/lib/mathis-actions'));
@@ -445,7 +449,8 @@ async function askSeen(L, body, o) {
     const grid = new Set();
     const shapes = [{ turf: 'level3' }, { paving: 'level1' }, { turf: 'sales' }, { timesheet: 'level1' }, { executive: 'level1' },
       { purchase_orders: 'level2' }, { quarry: 'level3', safety: 'level1', fuel: 'level1', driver: 'level1' }];
-    const renderSets = [[], ['query'], ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi']];
+    const renderSets = [[], ['query'], ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi'],
+      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans']];
     for (const roles of shapes) {
       const L = login(roles);
       const scope = mctx.divisionScope(L);
@@ -455,6 +460,12 @@ async function askSeen(L, body, o) {
         }
       }
     }
+    // The plan tools are dispatched by their list (planTools.NAMES), and
+    // offered to a widget that claims 'plans': both read here, so a plan
+    // tool without keys fails the next check.
+    assert('…and the plan tools: dispatched by their list, and offered by the grid to a widget that draws them',
+      Boolean(planTools) && planTools.NAMES.length >= 3 && planTools.NAMES.every(n => names.includes(n) && grid.has(n)),
+      planTools ? planTools.NAMES.filter(n => !names.includes(n) || !grid.has(n)).join(', ') : 'api/lib/mathis-plan-tools.js missing');
     const actionNames = [...actions_.registry.BY_NAME.keys()];
     const all = [...new Set([...names, ...grid, ...actionNames])];
     const undeclared = all.filter(n => !share.declares(n));
@@ -466,7 +477,7 @@ async function askSeen(L, body, o) {
     assert('…and TOOL_KEYS names no tool runTool does not dispatch', stale.length === 0, stale.join(', '));
     // A tool added later without keys fails this check.
     const added = dispatchNames(dispatch.replace(/\{/, "{\n  if (name === 'plan_review_markups') { return { digest: {} }; }\n"));
-    assert('a tool added to runTool without keys (as the plan-review tools will be) is caught by this check',
+    assert('a tool added to runTool without keys (as a plan tool would be) is caught by this check',
       added.includes('plan_review_markups') && !share.declares('plan_review_markups'));
   });
 
@@ -731,6 +742,64 @@ async function askSeen(L, body, o) {
     assert('USED_EMPTY_OK is exactly the two pinned sentences',
       JSON.stringify(share.USED_EMPTY_OK.map(r => r.source)) === JSON.stringify(['^There is no tool called [\\s\\S]{0,40}?( here)?\\.$', '^There is no records area called [\\s\\S]{0,40}\\.$']),
       share.USED_EMPTY_OK.map(r => r.source));
+  });
+
+  // The plan tools read plan sets, which are library documents: each set
+  // shown is doc:<id>, as a library read records one; a refusal is the
+  // owner's only. Their results are stood in for here (planTools.run, which
+  // runTool calls); scripts/test-plan-review-sql.js runs them for real.
+  await part('plan tool branches', async () => {
+    if (!planTools) throw new Error('api/lib/mathis-plan-tools.js is missing');
+    const noLib = login({ timesheet: 'level1' });
+    let o = await run(noLib, 'plan_sets', {});
+    assert('plan sets not available to this login (no library): only:<owner>, never lib',
+      /not available/.test(o.error) && JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(noLib)]), [o.error, keysOf(o)]);
+    const realRun = planTools.run;
+    const SET = { id: 41, title: 'Sample Plans' };
+    const answers = {
+      sets: { digest: { kind: 'plans', mode: 'sets', sets: [{ id: 41, title: 'Sample Plans' }, { id: 42, title: 'Sample Plans 2' }] } },
+      none: { digest: { kind: 'plans', mode: 'sets', sets: [] } },
+      sheet: { digest: { kind: 'plans', mode: 'sheet', set: SET, found: true, sheet: { seq: 1, page: 1, number: 'C-101' }, read: true, text: 'Sample' } },
+      nosheet: { digest: { kind: 'plans', mode: 'sheet', set: SET, found: false, asked: 'Z-9', sheetCount: 3 } },
+      review: { digest: { kind: 'plans', mode: 'review', set: SET, review: { state: 'ready', sections: { parts: [] } } } },
+      unreadable: { error: planTools.NOT_READABLE },
+      noSheet: { error: 'read_plan_sheet needs sheet: its number as printed (C-101), or its place in the set (3).' },
+      badSection: { error: 'section must be one of a to g (index, revisions, specs, quantities, issues, unread, trades), or left out for the whole review.' },
+      odd: { digest: { kind: 'plans', mode: 'review', set: { id: 'x' } } },
+      oddList: { digest: { kind: 'plans', mode: 'sets', sets: [{ id: 41, title: 'Sample Plans' }, { id: 'x', title: 'Odd' }, { id: 2.5, title: 'Odd 2' }] } },
+    };
+    let next = null;
+    planTools.run = async () => answers[next];
+    const via = async (name, input, which) => { next = which; return run(T3, name, input); };
+    try {
+      o = await via('plan_sets', {}, 'sets');
+      assert('plan_sets: lib, and doc:<id> for each set it lists (as a library search)', JSON.stringify(keysOf(o)) === '["lib","doc:41","doc:42"]'
+        && o.used.find(k => k.key === 'doc:42').doc === 42, o.used);
+      o = await via('plan_sets', {}, 'none');
+      assert('…no set to list: lib', JSON.stringify(keysOf(o)) === '["lib"]', o.used);
+      o = await via('read_plan_sheet', { set: 41, sheet: 'C-101' }, 'sheet');
+      assert('read_plan_sheet: doc:<set id> (the set is a library document)', JSON.stringify(o.used) === JSON.stringify([{ key: 'doc:41', doc: 41 }]), o.used);
+      o = await via('read_plan_sheet', { set: 41, sheet: 'Z-9' }, 'nosheet');
+      assert('…no sheet of that number (the set and its sheet count named): doc:<set id>', JSON.stringify(keysOf(o)) === '["doc:41"]', o.used);
+      o = await via('read_plan_review', { set: 41 }, 'review');
+      assert('read_plan_review: doc:<set id>', JSON.stringify(o.used) === JSON.stringify([{ key: 'doc:41', doc: 41 }]), o.used);
+      for (const name of ['read_plan_sheet', 'read_plan_review']) {
+        o = await via(name, { set: 77, sheet: '1' }, 'unreadable');
+        assert(`${name}: a set this login cannot read (or none): only:<owner>, never doc:<id asked>`,
+          JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), [o.error, keysOf(o)]);
+      }
+      o = await via('read_plan_sheet', { set: 41 }, 'noSheet');
+      assert('read_plan_sheet with no sheet named (after the set was found): doc:<set id>', JSON.stringify(keysOf(o)) === '["doc:41"]', [o.error, keysOf(o)]);
+      o = await via('read_plan_review', { set: '41', section: 'z' }, 'badSection');
+      assert('read_plan_review with a section that is not one (after the set was found): doc:<set id>', JSON.stringify(keysOf(o)) === '["doc:41"]', [o.error, keysOf(o)]);
+      o = await via('read_plan_review', { set: 'x', section: 'z' }, 'badSection');
+      assert('…the same sentence with no set id that is one: only:<owner>', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), [o.error, keysOf(o)]);
+      o = await via('read_plan_review', { set: 41 }, 'odd');
+      assert('a plans digest without a set id it can key: only:<owner>', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), keysOf(o));
+      o = await via('plan_sets', {}, 'oddList');
+      assert('plan_sets listing a set whose id is not a whole number: that set is only:<owner>, never skipped',
+        JSON.stringify([...new Set(keysOf(o))]) === JSON.stringify(['lib', 'doc:41', ONLY(T3)]) && keysOf(o).length === 4, keysOf(o));
+    } finally { planTools.run = realRun; }
   });
 
   // ── 4. Held at the time ──────────────────────────────────────────────────
@@ -1381,6 +1450,12 @@ function dispatchNames(fnSrc) {
     if (m[1]) names.add(m[1]);
     else if (consts[m[2]]) names.add(consts[m[2]]);
     else names.add(`<unknown ${m[2]}>`);
+  }
+  // A list of names dispatched together (the plan tools: planTools.NAMES).
+  const lists = { 'planTools.NAMES': planTools ? planTools.NAMES : null };
+  for (const m of String(fnSrc || '').matchAll(/([A-Za-z_.]+)\.includes\(name\)/g)) {
+    if (Array.isArray(lists[m[1]])) for (const n of lists[m[1]]) names.add(n);
+    else names.add(`<unknown ${m[1]}>`);
   }
   return [...names];
 }

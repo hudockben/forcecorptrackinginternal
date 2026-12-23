@@ -549,6 +549,20 @@
       .lib-sh-acts .btn, .lib-read-failed .lib-sh-acts .btn { min-height: 24px; padding: 0.25rem 0; }
     }
     .lib-sh-acts, .lib-sh-again, .lib-rec { grid-column: 2; }
+    /* A plan set's review: white, slate words, the app's greens; each sheet
+       a small link that opens its preview. */
+    .lib-rv { display: flex; flex-direction: column; gap: 0.55rem; margin-top: 0.2rem; min-width: 0; }
+    .lib-rv-part { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+    .lib-rv-h { font-size: 0.78rem; font-weight: 600; color: var(--text); margin: 0; }
+    .lib-rv ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+    .lib-list .lib-rv li { display: block; padding: 0 0 0 0.55rem; border-left: 2px solid #dcfce7; border-radius: 0; font-size: 0.76rem; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+    .lib-list .lib-rv li:hover { background: none; }
+    .lib-list .lib-rv li.lib-rv-g { border-left-color: transparent; padding-left: 0; font-weight: 600; margin-top: 0.15rem; }
+    .lib-rv-refs { display: inline-flex; flex-wrap: wrap; gap: 0 0.45rem; margin-left: 0.45rem; }
+    .lib-rv-ref { font: inherit; font-size: 0.72rem; font-weight: 500; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+    span.lib-rv-ref { cursor: default; text-decoration: none; color: var(--muted, #64748b); }
+    button.lib-rv-ref:hover { color: var(--green); }
+    @media (max-width: 600px), (pointer: coarse) { button.lib-rv-ref { min-height: 24px; } }
     /* A sheet with a preview: the picture in a column of its own on the left. */
     .lib-list .lib-sheets li.pv { grid-template-columns: 4.4rem minmax(3.2rem, max-content) minmax(0, 1fr); }
     .lib-sheets li.pv > .lib-sh-img { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
@@ -844,8 +858,11 @@
        a cut listing's "Show more" loads its next part in place, asking
        /api/ai/mathis-browse, never Mathis — and a library search's files
        found by title or file name alone when no passage matched, claimed
-       as 'browse' in the console and the panel). -->
-  <script src="mathis.js?v=m21" defer></script>
+       as 'browse' in the console and the panel; m22: a plan set's review —
+       planReview and planWriteReview, which "Review of the set", "Show
+       review" and "Write review" need — and plans answers drawn in the
+       chat, claimed as 'plans'). -->
+  <script src="mathis.js?v=m22" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -3729,6 +3746,8 @@
       // Reading its sheets as pictures (m9): progress, pause, the sheets
       // that could not be read, and "Read every sheet" where this login may.
       if (isPlan && plan && planReading(d)) li.appendChild(readingBlock(d));
+      // Its review: only with a widget that reads it, from a server that has one.
+      if (isPlan && plan && reviewOf(d) && libHas(window.Mathis && window.Mathis.library, 'planReview')) li.appendChild(reviewBlock(d));
       if (acts.childNodes.length) li.appendChild(acts);
       if (sheetsForm) li.appendChild(sheetsForm);
       if (rn) li.appendChild(rn.form);
@@ -4287,6 +4306,9 @@
     const libReadOut = new Map();   // set id → its reading actions waiting on the server
     let libPolledAt = 0;            // when the last progress read was answered (Date.now())
     const libSheetsAsk = new Map(); // set id → { sig, p }: its sheet list as last asked, for this reading
+    const libReviewOpen = new Set();   // set ids whose review is open in the drawer
+    const libReviewNote = new Map();   // set id → the server's last refusal of "Write review", shown in its row
+    const libReviewAsk = new Map();    // set id → { sig, p }: its review as last read
     const libPreviews = new Map();  // 'id:seq:readAt' → an object URL, or null (none): freed when the drawer closes
     const libPvQueue = [];
     let libPvLive = 0;
@@ -4523,6 +4545,243 @@
       }
     }
 
+    // ── A set's review (api/lib/plan-review.js): its state from the set's
+    // own details (plan.review), the report itself read when it is opened.
+    // Only where the widget has planReview (an older cached copy has none:
+    // nothing new is shown); "Write review" / "Rewrite review" only where it
+    // has planWriteReview and the server says this login may (canWrite).
+    // Every word of the report is set as text. Never an amount.
+    const REVIEW_WAIT = 'The review will be written when reading is done.';
+    const REVIEW_FOLLOWS = 'When reading is done, a review of the set is written.';
+    // Whether the set's reading block offers its start button (drawReading's own test).
+    function startOffered(d) {
+      const L = window.Mathis && window.Mathis.library;
+      const r = planReading(d);
+      if (!r || d.status !== 'ready' || readActive(r)) return false;
+      return readCounts(r).toRead > 0 && r.readerOn === true && r.canStart === true && libHas(L, 'planRead');
+    }
+    function reviewOf(d) {
+      return (d && d.plan && d.plan.review && typeof d.plan.review === 'object') ? d.plan.review : null;
+    }
+    function reviewBlock(d) {
+      const box = document.createElement('div');
+      box.className = 'lib-read lib-review';
+      box.dataset.id = String(Number(d.id));
+      drawReview(box, d);
+      return box;
+    }
+    function reviewSig(d) {
+      const v = reviewOf(d);
+      return v ? [v.state, v.stale ? 1 : 0, String(d.updatedAt || '')].join('|') : '-';
+    }
+    // The review as the server has it, read once for this state of the set.
+    function reviewRead(d, fresh) {
+      const id = Number(d.id);
+      const sig = reviewSig(d);
+      const had = libReviewAsk.get(id);
+      if (had && !fresh && had.sig === sig) return had.p;
+      const p = window.Mathis.library.planReview(id);
+      const ask = { sig, p, got: null };
+      p.then(rv => { ask.got = rv; }, () => {});
+      libReviewAsk.set(id, ask);
+      p.catch(() => { const x = libReviewAsk.get(id); if (x && x.p === p) libReviewAsk.delete(id); });
+      return p;
+    }
+    function staleWords(d) {
+      const had = libReviewAsk.get(Number(d.id));
+      const got = had && had.sig === reviewSig(d) ? had.got : null;
+      const n = got && Array.isArray(got.changedSheets) ? got.changedSheets.length : 0;
+      if (!n) return 'Sheets have changed since this review was written.';
+      return fmt(n) + (n === 1 ? ' sheet has' : ' sheets have') + ' changed since this review was written.';
+    }
+    function drawReview(box, d, focus) {
+      const L = window.Mathis && window.Mathis.library;
+      const v = reviewOf(d);
+      const id = Number(d.id);
+      const items = [];
+      if (v && d.status === 'ready' && libHas(L, 'planReview')) {
+        const open = libReviewOpen.has(id);
+        // Said under "Read every sheet", before the start: a review follows.
+        if (v.state === 'none' && startOffered(d)) items.push({ part: 'revnote', kind: 'line', text: REVIEW_FOLLOWS });
+        // A review written before stays readable while the next one waits,
+        // is written or failed (a sheet read again re-arms it): marked out
+        // of date once its sheets have changed, as Mathis shows it.
+        const written = v.state === 'ready' || v.written === true;
+        if (written) {
+          items.push({ part: 'rvhead', kind: 'head', text: 'Review of the set' });
+          if (v.stale) {
+            items.push({ part: 'stale', kind: 'line', text: staleWords(d) });
+            // How many: from the review itself, read once for this state.
+            const had = libReviewAsk.get(id);
+            if (!had || had.sig !== reviewSig(d)) reviewRead(d).then(() => redrawReview(id), () => {});
+          }
+        }
+        if (v.state === 'waiting') {
+          items.push({ part: 'wait', kind: 'line', text: typeof v.waitReason === 'string' && v.waitReason ? v.waitReason : REVIEW_WAIT });
+        } else if (v.state === 'writing') {
+          items.push({ part: 'wait', kind: 'line', text: 'The review is being written.' });
+        } else if (v.state === 'failed') {
+          items.push({ part: 'rvfail', kind: 'warn', text: 'The review could not be written.' + (v.canWrite === true ? '' : ' A level 3 can try again.') });
+        }
+        const note = libReviewNote.get(id);
+        if (note) items.push({ part: 'rvnote', kind: 'err', text: note });
+        const btns = [];
+        if (written) btns.push({ part: 'show', label: open ? 'Hide review' : 'Show review', act: b => toggleReview(id, b) });
+        if (v.canWrite === true && libHas(L, 'planWriteReview')) {
+          btns.push({ part: 'write', label: written ? 'Rewrite review' : 'Write review', go: true, act: b => writeReview(id, b) });
+        }
+        if (btns.length) items.push({ part: 'rvacts', kind: 'acts', btns });
+        if (written && open) items.push({ part: 'report', kind: 'report' });
+      }
+      const had = box.contains(document.activeElement);
+      syncParts(box, items, (it, el) => it.kind === 'report' ? reportPart(el, d) : readPart(it, el, id));
+      box.hidden = !items.length;
+      const want = (focus || []).concat(had && !box.contains(document.activeElement) ? ['write', 'show', 'wait', 'rvhead'] : []);
+      const el = want.map(p => box.querySelector('[data-rpart="' + p + '"]')).find(Boolean);
+      if (el && document.body.classList.contains('library')) el.focus();
+    }
+    function redrawReview(id) {
+      const li = libRow('d:' + Number(id));
+      const box = li && li.querySelector(':scope > .lib-review');
+      const d = docById(id);
+      if (box && d) drawReview(box, d);
+    }
+    function toggleReview(id, b) {
+      const n = Number(id);
+      if (libReviewOpen.has(n)) libReviewOpen.delete(n); else libReviewOpen.add(n);
+      const d = docById(n);
+      const li = libRow('d:' + n);
+      const box = li && li.querySelector(':scope > .lib-review');
+      if (box && d) drawReview(box, d, ['show']);
+      if (b) b.setAttribute('aria-expanded', String(libReviewOpen.has(n)));
+    }
+    // "Write review" / "Rewrite review": the set as it is now comes back
+    // with the answer and is drawn in place; a refusal is said in its row.
+    function writeReview(id, b) {
+      const n = Number(id);
+      const L = window.Mathis.library;
+      const key = n + ':write';
+      if (libReadBusy.has(key)) return;
+      libReadBusy.add(key);
+      libReviewNote.delete(n);
+      redrawReview(n);
+      const d0 = docById(n);
+      const title = d0 ? quoted(String(d0.title || 'the set')) : 'the set';
+      L.planWriteReview(n).then(j => {
+        libReadBusy.delete(key);
+        if (j && j.document) refreshPlan(n, j.document, { focus: ['wait', 'write', 'show'] });
+        else redrawReview(n);
+        readSay(j && j.queued ? 'The review of ' + title + ' will be written by the reader.' : 'The review of ' + title + ' is already on its way.');
+      }, err => {
+        libReadBusy.delete(key);
+        const text = (err && err.message) || 'The review could not be asked for just now.';
+        libReviewNote.set(n, text);
+        readSay(text);
+        if (err && err.status === 409 && libHas(L, 'get')) L.get(n).then(doc => refreshPlan(n, doc, { focus: ['rvnote'] }), () => redrawReview(n));
+        else if (err && err.status === 404) loadLibrary();
+        else redrawReview(n);
+      });
+    }
+    // The report: each part with its items, each item with the sheets it
+    // came from, a sheet opening its preview in the reader.
+    function reportPart(el, d) {
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'lib-rv';
+        el.tabIndex = -1;
+      }
+      const sig = reviewSig(d);
+      if (el._sig === sig) return el;
+      el._sig = sig;
+      el.textContent = '';
+      const wait = document.createElement('div');
+      wait.className = 'lib-s';
+      wait.textContent = 'Reading the review…';
+      el.appendChild(wait);
+      reviewRead(d).then(rv => {
+        if (el._sig !== sig || !el.isConnected) return;
+        drawReport(el, d, rv);
+      }, err => {
+        if (el._sig !== sig) return;
+        el._sig = null;
+        wait.className = 'lib-s err';
+        wait.textContent = (err && err.message) || 'The review could not be read just now.';
+      });
+      return el;
+    }
+    function drawReport(el, d, rv) {
+      const L = window.Mathis.library;
+      el.textContent = '';
+      const parts = rv && rv.sections && Array.isArray(rv.sections.parts) ? rv.sections.parts : [];
+      if (!parts.length) {
+        const none = document.createElement('div');
+        none.className = 'lib-s';
+        none.textContent = 'The review has nothing in it.';
+        el.appendChild(none);
+        return;
+      }
+      parts.forEach(p => {
+        if (!p) return;
+        const sec = document.createElement('section');
+        sec.className = 'lib-rv-part';
+        const h = document.createElement('h4');
+        h.className = 'lib-rv-h';
+        const items = Array.isArray(p.items) ? p.items : [];
+        h.textContent = String(p.title || '') + (items.length ? ' (' + fmt(items.length) + ')' : '');
+        sec.appendChild(h);
+        [p.lead, p.note].forEach(x => {
+          if (!x) return;
+          const s = document.createElement('div');
+          s.className = 'lib-s';
+          s.textContent = String(x);
+          sec.appendChild(s);
+        });
+        const ul = document.createElement('ul');
+        let group = null;
+        items.forEach(it => {
+          if (!it) return;
+          if (it.group && it.group !== group) {
+            group = it.group;
+            const g = document.createElement('li');
+            g.className = 'lib-rv-g';
+            g.textContent = String(group);
+            ul.appendChild(g);
+          }
+          const li = document.createElement('li');
+          const t = document.createElement('span');
+          t.className = 'lib-rv-t';
+          t.textContent = String(it.text || '');
+          li.appendChild(t);
+          const refs = (Array.isArray(it.refs) ? it.refs : []).filter(r => r && Number(r.seq) > 0);
+          if (refs.length) {
+            const at = document.createElement('span');
+            at.className = 'lib-rv-refs';
+            refs.forEach(r => {
+              const name = r.sheet ? String(r.sheet) : 'Page ' + fmt(r.page);
+              if (libHas(L, 'preview')) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'lib-rv-ref';
+                b.textContent = name;
+                b.setAttribute('aria-label', 'Preview sheet ' + name);
+                b.onclick = () => L.preview(docById(Number(d.id)) || Number(d.id), { seq: Number(r.seq), from: b });
+                at.appendChild(b);
+              } else {
+                const x = document.createElement('span');
+                x.className = 'lib-rv-ref';
+                x.textContent = name;
+                at.appendChild(x);
+              }
+            });
+            li.appendChild(at);
+          }
+          ul.appendChild(li);
+        });
+        if (ul.children.length) sec.appendChild(ul);
+        el.appendChild(sec);
+      });
+    }
+
     // A set's sheet list, read once for all that show it at the same time
     // (its open list, its row's sheets that could not be read), and again
     // when its reading moves on, or `fresh`.
@@ -4682,6 +4941,8 @@
         if (oc) { if (d.ocr) oc.textContent = ocrWords(d); else oc.remove(); }
         const box = li.querySelector(':scope > .lib-read');
         if (box) drawReading(box, d, o.focus);
+        const rb = li.querySelector(':scope > .lib-review');
+        if (rb) drawReview(rb, d, o.focus);
         const sf = li._lib && li._lib.sheetsForm;
         if (sf && sf.dataset.state === 'shown') {
           if (!sf.hidden) loadSheets(d, sf, li._lib.msg, li._lib.key, { keep: true, fresh: o.fresh, focusSeq: o.focusSeq });
@@ -4757,6 +5018,9 @@
       libReadNote.clear();
       libSheetNote.clear();
       libSheetsAsk.clear();
+      libReviewOpen.clear();
+      libReviewNote.clear();
+      libReviewAsk.clear();
       libPvGen++;
       libPvQueue.length = 0;
       libPreviews.forEach(url => { if (url) URL.revokeObjectURL(url); });

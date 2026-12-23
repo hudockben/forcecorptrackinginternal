@@ -62,9 +62,25 @@
  *   again by a run that takes it over).
  *
  *   THE INDEX FOLLOWS THE RECORDS: after each record lands, the set's index
- *   (chunks 1..999) is written again from the sheets as they stand, once at
+ *   (chunks 1..499) is written again from the sheets as they stand, once at
  *   a time per set in a run, so its "read from its pictures" marks never lag
  *   behind what was read, whatever becomes of the other sheets.
+ *
+ *   AFTER READING, THE REVIEW (./plan-review.js): at the top of each pass,
+ *   before new sheets are claimed, while new work may start, one review
+ *   armed by a level 3 is claimed (claimReview: its set read, quiet for ten
+ *   minutes, nothing waiting to be read, the company's reader on and its day
+ *   under the cap, not stopped at its set's limit until that cap changes; or
+ *   a claim older than STALE, taken over with what it held settled at full).
+ *   It takes one of the run's in-flight places, and at most one is out at a
+ *   time. Each group call holds the most it could cost on the day row and the
+ *   set (holdReview), and settles to what it cost (settleReview), as a sheet
+ *   does; each group's answer is kept, so a review cut off by the clock
+ *   carries on next run without paying again. No room: it waits (the set's
+ *   limit until a level 3 makes room, the day's until tomorrow). Four
+ *   failures and it stays failed until a level 3 asks again. Its search text
+ *   is kept in step without a call: taken out when a sheet's new record
+ *   makes it out of date, and checked with the hourly sweep (upkeep).
  *
  * Nothing here stores sheet text in a log line: a line names the company,
  * the set, the sheet's place, what happened and the cents.
@@ -479,6 +495,8 @@ const sweepDue = ms => new Date(ms).getUTCMinutes() < 5;
  */
 function reindex(run, sh) {
   const key = `${sh.company_code} ${Number(sh.doc_id)}`;
+  // A set whose sheet changed (a record landed, or it failed): an out-of-date review's search text goes at the run's end.
+  run.landed.set(key, [String(sh.company_code), Number(sh.doc_id)]);
   const busy = run.reindex.get(key);
   if (busy) { busy.again = true; return busy.done; }
   const job = { again: false, done: null };
@@ -899,6 +917,376 @@ async function processSheet(run, sh) {
   }
 }
 
+// ── After reading: the review (./plan-review.js) ──────────────────────────
+
+const review = () => require('./plan-review');
+const P = lib._plans;
+const NEXT_NY_DAY = "((date_trunc('day', NOW() AT TIME ZONE 'America/New_York') + interval '1 day') AT TIME ZONE 'America/New_York')";
+
+/**
+ * Claim one review in one statement, ordered by next_try_at: a 'waiting'
+ * one whose time has come, of a set ready and in the reader's chunk layout,
+ * with a sheet read, none queued or being read, none read in the last ten
+ * minutes, not paused, in a company whose reader is on and whose day is
+ * under its cap, and not stopped at its set's limit (or that limit changed
+ * since); or a 'writing' one claimed longer than STALE ago (its run died):
+ * taken over, what it held settled at full on the set (the day row keeps
+ * it), and a try counted. may: whether its set may be written now. → the
+ * row or null.
+ */
+async function claimReview(sql, { token, today, skip = [] }) {
+  const skipCos = (Array.isArray(skip) ? skip : []).map(String);
+  const R = review();
+  const r = await sql`WITH cand AS (
+      SELECT rv.id, rv.doc_id, rv.company_code, rv.next_try_at, (rv.status = 'writing') AS stale, rv.reserved_cents AS held,
+             (d.status = 'ready' AND d.kind = 'plans' AND ps.stage = 'ready' AND ps.chunk_layout = 2
+              AND coalesce(r.enabled, FALSE)
+              AND coalesce((SELECT sp.cents FROM mathis_plan_spend sp
+                             WHERE sp.company_code = rv.company_code AND sp.day = ${today}::date), 0) < coalesce(r.daily_cap_cents, 0)
+              AND (ps.paused_reason IS NULL OR (ps.paused_reason = 'daily_limit' AND ps.paused_day < ${today}::date))
+              AND EXISTS (SELECT 1 FROM mathis_plan_sheets x WHERE x.doc_id = rv.doc_id AND x.company_code = rv.company_code
+                            AND x.record IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets x WHERE x.doc_id = rv.doc_id AND x.company_code = rv.company_code
+                                AND (x.status IN ('queued', 'reading') OR x.read_at > NOW() - ${R.QUIET}::interval))) AS may
+      FROM mathis_plan_reviews rv
+      JOIN mathis_library_docs d ON d.id = rv.doc_id AND d.company_code = rv.company_code
+      JOIN mathis_plan_sets ps ON ps.doc_id = rv.doc_id AND ps.company_code = rv.company_code
+      LEFT JOIN mathis_plan_reader r ON r.company_code = rv.company_code
+      WHERE rv.kind = ${R.KIND}
+        AND NOT (rv.company_code = ANY(${skipCos}::text[]))
+        AND ((rv.status = 'writing' AND rv.claimed_at < NOW() - ${STALE}::interval)
+          OR (rv.status = 'waiting' AND (rv.next_try_at IS NULL OR rv.next_try_at <= NOW())
+              AND (rv.wait_reason IS DISTINCT FROM 'set_limit' OR ps.cap_cents IS DISTINCT FROM rv.waited_cap)))),
+    pick AS (
+      SELECT c.* FROM cand c WHERE c.stale OR c.may
+      ORDER BY c.stale DESC, c.next_try_at NULLS FIRST, c.id
+      LIMIT 1),
+    lk AS (
+      SELECT rv.id FROM mathis_plan_reviews rv WHERE rv.id IN (SELECT id FROM pick) FOR UPDATE SKIP LOCKED),
+    up AS (
+      UPDATE mathis_plan_reviews rv SET status = 'writing', claim_token = ${token}, claimed_at = NOW(),
+          attempts = CASE WHEN rv.status = 'writing' THEN rv.attempts + 1 ELSE rv.attempts END,
+          reserved_cents = 0, reserved_day_cents = 0, reserve_day = NULL,
+          cost_cents = CASE WHEN rv.status = 'writing' THEN coalesce(rv.cost_cents, 0) + rv.reserved_cents ELSE rv.cost_cents END,
+          updated_at = NOW()
+      FROM lk, pick
+      WHERE rv.id = lk.id AND pick.id = lk.id
+        AND ((rv.status = 'writing' AND rv.claimed_at < NOW() - ${STALE}::interval)
+          OR (rv.status = 'waiting' AND (rv.next_try_at IS NULL OR rv.next_try_at <= NOW())))
+      RETURNING rv.id, rv.doc_id, rv.company_code, rv.attempts, rv.covered_hash, rv.groups::text AS groups_json,
+                (rv.sections IS NOT NULL) AS has_sections, pick.stale, pick.held, pick.may),
+    settled AS (
+      UPDATE mathis_plan_sets ps SET reserved_cents = greatest(0, ps.reserved_cents - up.held),
+          spent_cents = ps.spent_cents + up.held, updated_at = NOW()
+      FROM up WHERE up.stale AND up.held > 0 AND ps.doc_id = up.doc_id AND ps.company_code = up.company_code
+      RETURNING ps.doc_id)
+    SELECT up.*, (SELECT count(*) FROM settled)::int AS settled FROM up`;
+  return r[0] || null;
+}
+
+/** Whether the review is still this claim's. */
+async function reviewMine(sql, rv) {
+  const r = await sql`SELECT id FROM mathis_plan_reviews WHERE id = ${rv.id} AND company_code = ${rv.company_code}
+    AND claim_token = ${rv.token}`;
+  return r.length > 0;
+}
+
+/** Keep the review's claim fresh while a call is out. → whether it is still this claim's. */
+async function touchReview(sql, rv) {
+  const r = await sql`UPDATE mathis_plan_reviews SET claimed_at = NOW()
+    WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}
+    RETURNING id`;
+  return r.length > 0;
+}
+
+/**
+ * Hold `cents` (the most one of the review's calls could cost) for it, in
+ * holdFor's way: the company's day row first, in one statement that adds
+ * them only while the day stays within its cap; then the set (spent + held
+ * + this within its cap) and the review row (by its claim), in one
+ * statement — letting go of the day's when that fails. → { held: 'ok' |
+ * 'day_limit' | 'busy' (the company's reads in flight hold the rest of the
+ * day: wait for them) | 'set_limit' | 'gone', cap (the set's cap as the
+ * statement saw it) }.
+ */
+async function holdReview(sql, rv, cents, day) {
+  const c = Math.max(1, Math.ceil(Number(cents)) || 1);
+  const co = rv.company_code;
+  const dayHeld = (await sql`INSERT INTO mathis_plan_spend (company_code, day, cents, updated_at)
+    SELECT ${co}, ${day}::date, ${c}::int, NOW()
+    WHERE ${c}::int <= coalesce((SELECT daily_cap_cents FROM mathis_plan_reader WHERE company_code = ${co}), 0)
+    ON CONFLICT (company_code, day) DO UPDATE SET cents = mathis_plan_spend.cents + EXCLUDED.cents, updated_at = NOW()
+      WHERE mathis_plan_spend.cents + EXCLUDED.cents
+            <= coalesce((SELECT r.daily_cap_cents FROM mathis_plan_reader r WHERE r.company_code = EXCLUDED.company_code), 0)
+    RETURNING cents`).length > 0;
+  if (!dayHeld) {
+    if (!(await reviewMine(sql, rv))) return { held: 'gone' };
+    const m = await sql`SELECT EXISTS (SELECT 1 FROM mathis_plan_sheets o
+        WHERE o.company_code = ${co} AND o.reserve_day = ${day}::date AND o.reserved_day_cents > 0 AND o.status = 'reading'
+          AND o.claimed_at > NOW() - ${STALE}::interval) AS busy`;
+    return { held: m[0] && m[0].busy ? 'busy' : 'day_limit' };
+  }
+  const r = await sql`WITH st AS (
+      UPDATE mathis_plan_sets ps SET reserved_cents = ps.reserved_cents + ${c}, updated_at = NOW()
+      WHERE ps.company_code = ${co}
+        AND ps.doc_id = (SELECT x.doc_id FROM mathis_plan_reviews x WHERE x.id = ${rv.id} AND x.company_code = ${co} AND x.claim_token = ${rv.token})
+        AND ps.spent_cents + ps.reserved_cents + ${c} <= coalesce(ps.cap_cents, 0)
+      RETURNING ps.doc_id),
+    me AS (
+      UPDATE mathis_plan_reviews x SET reserved_cents = x.reserved_cents + ${c}, reserved_day_cents = x.reserved_day_cents + ${c},
+          reserve_day = ${day}::date, updated_at = NOW()
+      WHERE x.id = ${rv.id} AND x.company_code = ${co} AND x.claim_token = ${rv.token} AND EXISTS (SELECT 1 FROM st)
+      RETURNING x.id)
+    SELECT (SELECT count(*) FROM st)::int AS st, (SELECT count(*) FROM me)::int AS me,
+           (SELECT ps.cap_cents FROM mathis_plan_sets ps WHERE ps.doc_id = ${rv.doc_id} AND ps.company_code = ${co}) AS cap`;
+  const st = Number(r[0] && r[0].st), me = Number(r[0] && r[0].me);
+  if (st && me) return { held: 'ok' };
+  await releaseDay(sql, co, day, c);
+  if (st) {
+    await sql`UPDATE mathis_plan_sets SET reserved_cents = greatest(0, reserved_cents - ${c}), updated_at = NOW()
+      WHERE company_code = ${co} AND doc_id = ${rv.doc_id}`;
+    return { held: 'gone' };
+  }
+  return { held: (await reviewMine(sql, rv)) ? 'set_limit' : 'gone', cap: r[0] && r[0].cap != null ? Number(r[0].cap) : null };
+}
+
+/**
+ * Settle what one review call held to what it cost, in settle's way: the
+ * day row always takes the difference (the money is real whatever became
+ * of the review); the set and the review row only while the claim is still
+ * this one's (a claim taken over was settled at full then).
+ */
+async function settleReview(sql, rv, { held, cents, day, tokensIn = 0, tokensOut = 0 }) {
+  const h = Math.max(0, Math.ceil(Number(held)) || 0);
+  const c = Math.max(0, Math.ceil(Number(cents)) || 0);
+  const co = rv.company_code;
+  await sql`WITH me AS (
+      UPDATE mathis_plan_reviews x SET reserved_cents = greatest(0, x.reserved_cents - ${h}),
+          reserved_day_cents = greatest(0, x.reserved_day_cents - ${h}),
+          cost_cents = coalesce(x.cost_cents, 0) + ${c},
+          tokens_in = coalesce(x.tokens_in, 0) + ${Math.max(0, int(tokensIn) || 0)},
+          tokens_out = coalesce(x.tokens_out, 0) + ${Math.max(0, int(tokensOut) || 0)},
+          updated_at = NOW()
+      WHERE x.id = ${rv.id} AND x.company_code = ${co} AND x.claim_token = ${rv.token} AND x.reserved_cents >= ${h}
+      RETURNING x.doc_id),
+    st AS (
+      UPDATE mathis_plan_sets ps SET reserved_cents = greatest(0, ps.reserved_cents - ${h}),
+          spent_cents = ps.spent_cents + ${c}, updated_at = NOW()
+      FROM me WHERE ps.doc_id = me.doc_id AND ps.company_code = ${co}
+      RETURNING ps.doc_id)
+    UPDATE mathis_plan_spend sp SET cents = greatest(0, sp.cents + ${c} - ${h}), updated_at = NOW()
+    WHERE sp.company_code = ${co} AND sp.day = ${day}::date AND (SELECT count(*) FROM st) >= 0
+    RETURNING sp.cents`;
+}
+
+/**
+ * The review back to 'waiting', its claim let go (only while it is this
+ * one's): `afterMs` before it is tried again, `why` ('set_limit' with the
+ * set's `cap`, 'day_limit' until the next New York day, or none), `failed`
+ * counts a try (failing it in plain words after MAX_ATTEMPTS).
+ */
+async function releaseReview(sql, rv, { afterMs = 0, why = null, cap = null, failed = false, stopped = false } = {}) {
+  const R = review();
+  const tries = (Number(rv.attempts) || 0) + (failed ? 1 : 0);
+  if (failed && tries >= MAX_ATTEMPTS) {
+    await sql`UPDATE mathis_plan_reviews SET status = 'failed', attempts = ${tries}, claim_token = NULL, claimed_at = NULL,
+        next_try_at = NULL, wait_reason = NULL, waited_cap = NULL, error = ${stopped ? R.FAIL.stopped : R.FAIL.gave_up}, updated_at = NOW()
+      WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}`;
+    return 'failed';
+  }
+  const secs = Math.max(0, Math.round(Number(afterMs) / 1000) || 0);
+  // The day's limit lifts at the next New York midnight; anything else after `afterMs`.
+  const when = why === 'day_limit' ? P.raw(NEXT_NY_DAY) : P.F`NOW() + make_interval(secs => ${secs}::int)`;
+  await P.run(sql, P.F`UPDATE mathis_plan_reviews SET status = 'waiting', attempts = ${tries}, claim_token = NULL, claimed_at = NULL,
+      next_try_at = ${when}, wait_reason = ${why}, waited_cap = ${why === 'set_limit' ? cap : null}::int, updated_at = NOW()
+    WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}`);
+  return 'waiting';
+}
+
+function logReview(rv, what) {
+  console.info(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}, review: ${what}`);
+}
+
+/**
+ * One group's paid call: hold, call under a heartbeat and the run's clock,
+ * settle. → { held } when nothing could be held, else { result, error, why
+ * ('gone' | 'clock' | null), budgetMs, cents }.
+ */
+async function reviewCall(run, rv, g, at) {
+  const { sql, d } = run;
+  const day = nyDay(d.now());
+  const h = await holdReview(sql, rv, g.hold, day);
+  if (h.held !== 'ok') return h;
+  const ac = new AbortController();
+  let why = null;
+  const hb = d.setInterval(() => {
+    touchReview(sql, rv).then(mine => { if (!mine && !why) { why = 'gone'; ac.abort(); } }, () => {});
+  }, d.heartbeatMs);
+  const clock = d.setTimeout(() => { if (!why) { why = 'clock'; ac.abort(); } }, Math.max(0, run.stopAt - d.now()));
+  const budgetMs = Math.max(1000, Math.min(CALL_MAX_MS, run.stopAt - d.now()));
+  let result = null, error = null;
+  try { result = await review().callGroup({ group: g, budgetMs, signal: ac.signal, ...at }); }
+  catch (err) { error = err || new Error('failed'); }
+  finally { d.clearInterval(hb); d.clearTimeout(clock); }
+  let cost;
+  if (result) cost = result.costKnown === false ? NaN : Number(result.costCents);
+  else if (why || (error && error.costKnown === false)) cost = NaN;
+  else cost = Number(error && error.costCents);
+  const known = Number.isFinite(cost) && cost >= 0;
+  const usage = result ? result.usage : error && error.usage;
+  await settleReview(sql, rv, { held: g.hold, cents: known ? cost : g.hold, day, ...tokensOf(usage) });
+  run.out.cents += known ? Math.ceil(cost) : g.hold;
+  return { result, error, why, budgetMs };
+}
+
+/** Whether the company's reader is still switched on (its row, read now). */
+async function readerStillOn(sql, co) {
+  const r = await sql`SELECT enabled FROM mathis_plan_reader WHERE company_code = ${co}`;
+  return Boolean(r[0] && r[0].enabled);
+}
+
+/**
+ * Write one claimed review: its sheets loaded, nothing paid when they are
+ * as it was written from, each group not answered yet called (one at a
+ * time, while the run has time for a call), and the review written with
+ * its search text. → whether it is written (or found current). Never
+ * throws: what goes wrong of ours leaves the claim to go stale (and be
+ * taken over).
+ */
+async function writeReview(run, rv) {
+  return (await writeReviewOnce(run, rv)) === true;
+}
+async function writeReviewOnce(run, rv) {
+  const { sql, d } = run;
+  const R = review();
+  try {
+    if (!rv.may) { await releaseReview(sql, rv); return; }
+    if (rv.stale && Number(rv.attempts) >= MAX_ATTEMPTS) {
+      await releaseReview(sql, { ...rv, attempts: MAX_ATTEMPTS - 1 }, { failed: true, stopped: true });
+      logReview(rv, 'failed: stopped part-way too many times');
+      return;
+    }
+    const set = await R.loadSet(sql, rv.company_code, Number(rv.doc_id));
+    if (!set || set.layout !== 2 || !set.sheets.some(sh => sh.record)) { await releaseReview(sql, rv, { afterMs: 15 * 60000 }); return; }
+    if (rv.has_sections && rv.covered_hash === set.hash) {
+      await sql`UPDATE mathis_plan_reviews SET status = 'ready', claim_token = NULL, claimed_at = NULL, attempts = 0, next_try_at = NULL,
+          wait_reason = NULL, waited_cap = NULL, error = NULL, updated_at = NOW()
+        WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}`;
+      logReview(rv, 'its sheets are as it was written from: nothing to write');
+      return true;
+    }
+    const plan = R.planGroups(set.sheets);
+    let saved = {};
+    try { saved = rv.groups_json ? JSON.parse(rv.groups_json) || {} : {}; } catch { saved = {}; }
+    const answers = {};
+    let calls = 0;
+    for (let i = 0; i < plan.length; i++) {
+      const g = plan[i];
+      if (saved[g.sig]) { answers[g.sig] = saved[g.sig]; continue; }
+      if (run.stopNew || run.stopAt - d.now() < run.minCallMs) {
+        await releaseReview(sql, rv);
+        logReview(rv, `carries on next run (${i} of ${plan.length} parts written)`);
+        return;
+      }
+      // The company's reader switched off since the claim: no further paid
+      // call (as no new sheet is claimed); what is answered is kept.
+      if (calls > 0 && !(await readerStillOn(sql, rv.company_code))) {
+        await releaseReview(sql, rv);
+        logReview(rv, `the reader was switched off; carries on once it is on again (${i} of ${plan.length} parts written)`);
+        return;
+      }
+      calls++;
+      const r = await reviewCall(run, rv, g, { index: i + 1, of: plan.length, title: set.title });
+      if (r.held) {
+        if (r.held === 'gone') { logReview(rv, 'gone before its call; nothing spent'); return; }
+        if (r.held === 'busy') {
+          run.busy.add(String(rv.company_code));
+          await releaseReview(sql, rv, { afterMs: 5 * 60000 });
+          logReview(rv, 'waiting: the company\'s reads in flight hold the rest of today\'s limit');
+          return;
+        }
+        await releaseReview(sql, rv, { why: r.held, cap: r.cap });
+        logReview(rv, r.held === 'day_limit' ? 'waiting for tomorrow\'s limit' : 'waiting at the set\'s limit');
+        return;
+      }
+      if (r.why === 'gone') { logReview(rv, 'gone while it was written; nothing written'); return; }
+      if (r.why === 'clock') { run.stopNew = true; await releaseReview(sql, rv); logReview(rv, 'cut off by the run\'s clock'); return; }
+      if (!r.result) {
+        const reason = (r.error && r.error.reason) || 'failed';
+        if (reason === 'rate_limited') {
+          run.stopNew = true;
+          const wait = Number(r.error.retryAfterMs) > 0 ? Number(r.error.retryAfterMs) : RATE_MIN_MS + d.random() * (RATE_MAX_MS - RATE_MIN_MS);
+          await releaseReview(sql, rv, { afterMs: Math.min(RATE_MAX_MS, Math.max(RATE_MIN_MS, wait)) });
+          logReview(rv, 'rate limited');
+          return;
+        }
+        if (reason === 'not_configured') { run.stopNew = true; await releaseReview(sql, rv); logReview(rv, 'no API key'); return; }
+        if (reason === 'timeout' && !r.error.aborted && r.budgetMs < CALL_MAX_MS) {
+          await releaseReview(sql, rv);
+          logReview(rv, 'the run\'s time ran out');
+          return;
+        }
+        const n = (Number(rv.attempts) || 0) + 1;
+        const state = await releaseReview(sql, rv, { failed: true, afterMs: RETRY_MIN[Math.min(RETRY_MIN.length - 1, n - 1)] * 60000 });
+        logReview(rv, state === 'failed' ? `failed after ${n} tries (${reason})` : `${reason}; trying again later`);
+        return;
+      }
+      answers[g.sig] = r.result.entry;
+      if (!(await R.saveGroup(sql, rv, g.sig, r.result.entry))) { logReview(rv, 'gone or taken over while it was written'); return; }
+    }
+    const done = await R.finish(sql, rv, set, plan, answers);
+    if (!done) { logReview(rv, 'gone or taken over before it was written; nothing written'); return; }
+    run.out.reviews++;
+    logReview(rv, `written (${plan.length} part${plan.length === 1 ? '' : 's'})`);
+    return true;
+  } catch (err) {
+    run.out.errors++;
+    console.error(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}: the review stopped:`, (err && err.message) || String(err));
+  }
+}
+
+/**
+ * The review step of a run (AFTER_READ): the search-text upkeep (with the
+ * hourly sweep), then one review claimed. → { work: the write's promise }
+ * (wrapped, so that awaiting this step waits for the claim only, never for
+ * the write), or null when none waits. A review that was not written (it
+ * waits, failed, or the run's time ran out) ends the step for this run:
+ * none is claimed again until the next.
+ */
+async function reviewStep(run) {
+  const { sql, d } = run;
+  if (run.reviewsStop) return null;
+  if (!run.reviewUpkept) {
+    run.reviewUpkept = true;
+    try {
+      const u = await review().upkeep(sql);
+      if (u.dropped || u.restored) console.info(`[plan-reader] review search text: ${u.dropped} out of date taken out, ${u.restored} written back.`);
+    } catch (err) { console.error('[plan-reader] review upkeep failed:', (err && err.code) || (err && err.message) || ''); }
+  }
+  const token = newToken();
+  const rv = await claimReview(sql, { token, today: nyDay(d.now()), skip: [...run.busy] });
+  if (!rv) return null;
+  return { work: writeReview(run, { ...rv, token }).then(written => { if (!written) run.reviewsStop = true; }) };
+}
+
+// What a run does after reading, each taking one in-flight place in turn
+// (a later step appends itself here).
+const AFTER_READ = [reviewStep];
+
+/**
+ * The next after-reading work, from the first step that has some. → { work
+ * (its promise) } or null. Each step hands its work back wrapped: an async
+ * step that returned the bare promise would be awaited here to its end, and
+ * the run would read no sheet while it is written.
+ */
+async function afterRead(run) {
+  for (const step of AFTER_READ) {
+    const p = await step(run);
+    if (p) return p;
+  }
+  return null;
+}
+
 /**
  * One run of the reader: the switch first (nothing at all when it is off),
  * the hourly sweep, then sheets claimed and read until START_NEW_MS, every
@@ -911,11 +1299,12 @@ async function runQueue(sql, opts = {}) {
   const d = { ..._deps, ...(opts.deps || {}) };
   const out = {
     off: false, notConfigured: false, claimed: 0, read: 0, zoomed: 0, failed: 0, retried: 0, handedBack: 0,
-    paused: 0, gone: 0, swept: 0, rendered: 0, browsers: 0, errors: 0, cents: 0,
+    paused: 0, gone: 0, swept: 0, rendered: 0, browsers: 0, errors: 0, reviews: 0, cents: 0,
   };
   if (!lib.planReaderEnvOn()) return { ...out, off: true };
   const t0 = d.now();
-  if (opts.sweep != null ? opts.sweep : sweepDue(t0)) {
+  const sweep = opts.sweep != null ? Boolean(opts.sweep) : sweepDue(t0);
+  if (sweep) {
     try { out.swept = await sweepUploads(sql); }
     catch (err) { console.error('[plan-reader] sweep failed:', (err && err.message) || ''); }
   }
@@ -927,10 +1316,30 @@ async function runQueue(sql, opts = {}) {
     sql, d, out, t0, startBy: t0 + (opts.startNewMs || START_NEW_MS), stopAt: t0 + (opts.hardStopMs || HARD_STOP_MS),
     minCallMs: opts.minCallMs != null ? Number(opts.minCallMs) : MIN_CALL_MS,
     stopNew: false, scanTaken: false, renderer: null, renderTail: Promise.resolve(), reindex: new Map(), busy: new Set(),
+    // The review's search-text upkeep runs with the hourly sweep; the sets
+    // whose records landed have theirs checked once the run's work is done.
+    reviewUpkept: !sweep, landed: new Map(),
   };
   const inFlight = new Set();
+  // After-reading work (the review): one at a time, in one of the in-flight
+  // places, started before new sheets are claimed while a call may still start.
+  const after = { busy: null, none: false };
   try {
     for (;;) {
+      if (!after.busy && !after.none && !run.stopNew && d.now() < run.startBy && run.stopAt - d.now() >= run.minCallMs) {
+        let p = null;
+        try { p = await afterRead(run); }
+        catch (err) {
+          console.error('[plan-reader] could not claim a review:', (err && err.message) || '');
+          out.errors++;
+          after.none = true;
+        }
+        if (p && p.work) {
+          const w = Promise.resolve(p.work).catch(() => {}).finally(() => { inFlight.delete(w); after.busy = null; });
+          inFlight.add(w);
+          after.busy = w;
+        } else after.none = true;
+      }
       const room = IN_FLIGHT_MAX - inFlight.size;
       let got = 0;
       if (!run.stopNew && d.now() < run.startBy && d.now() < run.stopAt && room > 0) {
@@ -958,11 +1367,16 @@ async function runQueue(sql, opts = {}) {
   } finally {
     if (run.renderer) { try { await run.renderer.close(); } catch { /* already gone */ } }
   }
+  // A review that the records landed in this run put out of date: its
+  // search text taken out (one statement a set, after the sheets' work, so
+  // it never slows a read; ./plan-review.js dropStale never throws).
+  for (const [co, docId] of run.landed.values()) await review().dropStale(sql, co, docId);
   return out;
 }
 
 module.exports = {
   runQueue, claim, reserve, holdFor, settle, handBack, retryLater, fail, touch, pauseSet, sweepUploads, sweepDue,
+  claimReview, holdReview, settleReview, releaseReview, reviewStep, AFTER_READ,
   sheetBytes, savePreview, recordOf, stillMine, newToken,
   IN_FLIGHT_MAX, STALE, MAX_ATTEMPTS, HANDBACK_MAX, RETRY_MIN, RATE_MIN_MS, RATE_MAX_MS, SWEEP_AGE, ZOOM_CENTS,
   START_NEW_MS, HARD_STOP_MS, CALL_MAX_MS, MIN_CALL_MS, RENDER_MAX_MS, RENDER_MIN_MS, FAIL,

@@ -42,10 +42,10 @@ module.exports = async (req, res) => {
   const sql = neon(process.env.DATABASE_URL);
   try {
     const out = await queue.runQueue(sql);
-    if (out.claimed || out.swept || out.notConfigured) {
+    if (out.claimed || out.swept || out.notConfigured || out.reviews) {
       console.info(`[plan-reader] run: ${out.claimed} claimed, ${out.read} read, ${out.zoomed} zoomed, `
         + `${out.failed} failed, ${out.retried} to retry, ${out.handedBack} handed back, ${out.paused} paused, `
-        + `${out.gone} gone, ${out.swept} swept, ${out.cents} cents${out.notConfigured ? ' (no API key)' : ''}.`);
+        + `${out.gone} gone, ${out.swept} swept, ${out.reviews} review(s) written, ${out.cents} cents${out.notConfigured ? ' (no API key)' : ''}.`);
     }
     const { cents, ...counts } = out;   // the cents stay in the log
     void cents;

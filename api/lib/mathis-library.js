@@ -84,6 +84,9 @@ const crypto = require('crypto');
 const auth   = require('./auth');
 const mctx   = require('./mathis-context');
 const engine = require('./mathis-data/engine');
+// A plan set's review (./plan-review.js): only its signature's SQL text is
+// used at load; the rest of it is loaded when first used.
+const planReview = require('./plan-review');
 
 const { FIELD_ONLY, safeText } = mctx;
 const { TIER_RANK } = engine;
@@ -402,6 +405,8 @@ function F(strings, ...values) {
   return out;
 }
 const run = (sql, f) => sql(f.strings, ...f.values);
+/** Fixed SQL text written in this server's own files (never a value) as a fragment. */
+const raw = text => ({ strings: [String(text)], values: [], [FRAG]: true });
 
 // ── Who may do what ───────────────────────────────────────────────────────
 
@@ -509,6 +514,10 @@ function ownHalfReadable(s, doc) {
   if (String(doc.company_code || '').toUpperCase() !== s.companyCode) return false;
   const own = Number(doc.owner_id) === s.userId;
   if (doc.status === 'uploading' && !own) return false;
+  // A plan set (and its sheets, its review) only for level 1 and above
+  // somewhere: a private set's owner who is now sales-only no longer reads
+  // it, as sales reads no plan set anywhere. readableFilter's twin clause.
+  if (doc.kind === PLAN_KIND && !planCanAdd(s)) return false;
   return filingReadable(s, doc);
 }
 
@@ -581,6 +590,7 @@ function readableFilter(s) {
            OR (d.min_level = 'full'  AND d.division = ANY(${divsAt('full')}))))
       OR (d.visibility = 'company' AND d.min_level = ANY(${companyLevels}))
     )
+    AND (d.kind IS DISTINCT FROM ${PLAN_KIND} OR ${planCanAdd(s)}::boolean)
     AND (d.folder_id IS NULL OR d.folder_id = ANY(${folderIds}::bigint[]))`;
 }
 
@@ -935,7 +945,10 @@ function pageLabel(contentType) {
 // filing of each set split from that same upload (so metaFor can name only
 // those this login may read), and its reading (the plan reader's counts, a
 // pause's reason code and day, and whether the company's reader is on), as
-// JSON text. No money: what reading costs is kept on the server alone.
+// JSON text; and its review's state (./plan-review.js: [status, out of
+// date, why it waits, written before], the out-of-date flag worked out here
+// from the sheets' signatures). No money: what reading and the review cost is kept on the
+// server alone.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
   d.text_chars, d.ocr, d.note, d.error, d.error_code, d.created_at, d.updated_at,
@@ -959,6 +972,10 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
               ps.paused_reason, ps.paused_day::text, ps.started_at IS NOT NULL,
               coalesce((SELECT r.enabled FROM mathis_plan_reader r WHERE r.company_code = d.company_code), FALSE))
             FROM mathis_plan_sheets sh WHERE sh.doc_id = d.id AND sh.company_code = d.company_code),
+        'review', (SELECT json_build_array(rv.status,
+              rv.covered_hash IS NOT NULL AND rv.covered_hash IS DISTINCT FROM ${raw(planReview.setHashSql('d.id', 'd.company_code'))},
+              rv.wait_reason, rv.sections IS NOT NULL)
+            FROM mathis_plan_reviews rv WHERE rv.doc_id = d.id AND rv.company_code = d.company_code AND rv.kind = 'review'),
         'siblings', CASE WHEN ps.split_from IS NULL THEN '[]'::json ELSE (
           SELECT coalesce(json_agg(json_build_array(o.id, o.owner_id, o.status, o.visibility, o.division, o.min_level, o.folder_id) ORDER BY op.split_index, o.id), '[]'::json)
             FROM mathis_plan_sets op
@@ -1021,6 +1038,34 @@ const PLAN_PAUSED = {
 };
 const PLAN_READER_OFF = 'Reading sheets as pictures isn\'t turned on yet.';
 const PLAN_NEEDS_LEVEL3 = 'Reading the drawn notes needs a level 3 in the division this set is filed to.';
+
+/**
+ * A set's review for the page, from plan_info's review array: { state
+ * (none | waiting | writing | ready | failed), stale (sheets changed since
+ * it was written), written (a review was written before: it can be shown
+ * while the next one waits, is written or failed), canWrite (this login may
+ * press "Write review" or "Rewrite review" and it would do something: who
+ * may start the reading, the reader on, a sheet read, none waiting to be
+ * read, and the review not waiting, being written or up to date),
+ * waitReason (a sentence or null) }. Never an amount.
+ */
+function planReviewFor(row, s, o, reading) {
+  const a = Array.isArray(o.review) ? o.review : null;
+  const states = ['waiting', 'writing', 'ready', 'failed'];
+  const state = a && states.includes(a[0]) ? a[0] : 'none';
+  const stale = Boolean(a && a[1]);
+  const why = a && typeof a[2] === 'string' ? a[2] : null;
+  const atSetLimit = state === 'waiting' && why === 'set_limit';
+  const acts = state === 'none' || state === 'failed' || atSetLimit || (state === 'ready' && stale);
+  return {
+    state,
+    stale,
+    written: state === 'ready' || Boolean(a && a[3]),
+    canWrite: Boolean(reading.canManageReading && reading.readerOn && reading.read > 0
+      && reading.queued + reading.reading === 0 && acts),
+    waitReason: state === 'waiting' && why ? (planReview.WAIT[why] || null) : null,
+  };
+}
 
 /**
  * A set's reading for the page, from plan_info's reading array: { state
@@ -1090,6 +1135,7 @@ function planMetaFor(row, s) {
     splitSiblings: siblings,
     textOnly: reading.read === 0,
     reading,
+    review: planReviewFor(row, s, o, reading),
   };
 }
 
@@ -3334,7 +3380,8 @@ async function searchPassages(sql, s, q, n) {
         SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr, d.division,
                d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id,
                d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
-               row_number() OVER (PARTITION BY c.doc_id, c.page
+               row_number() OVER (PARTITION BY c.doc_id, c.page,
+                                    (c.page IS NULL AND c.chunk_no >= ${planReview.REVIEW_FIRST}::int AND c.chunk_no < ${planReview.REVIEW_END}::int)
                                   ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth_sheet
         FROM mathis_library_chunks c
         JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
@@ -3377,7 +3424,9 @@ async function searchPassages(sql, s, q, n) {
     const plan = r.kind === PLAN_KIND;
     if ((perDoc.get(k) || 0) >= (plan ? PLAN_SEARCH_PER_SET : SEARCH_PER_DOC)) continue;
     if (plan) {
-      const ks = `${k}:${r.page == null ? '' : r.page}`;
+      // A sheet, the index, or the review (chunks 500..999, no page): a slot each.
+      const review = r.page == null && Number(r.chunk_no) >= planReview.REVIEW_FIRST && Number(r.chunk_no) < planReview.REVIEW_END;
+      const ks = `${k}:${r.page == null ? '' : r.page}:${review ? 'review' : ''}`;
       if ((perSheet.get(ks) || 0) >= PLAN_SEARCH_PER_SHEET) continue;
       perSheet.set(ks, (perSheet.get(ks) || 0) + 1);
     }
@@ -4042,7 +4091,7 @@ module.exports = {
   canReadPlans, planReaderEnvOn, nyDay, readMinutes, PLAN_PAUSED, PLAN_READER_OFF, PLAN_NEEDS_LEVEL3,
   _deps,
   _plans: {
-    F, run, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
+    F, run, raw, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
     folderIdFrom, cleanTitle, cleanNote, cleanText, cleanFilename, userNoteOf, readError, toId, isStrictBase64, base64Bytes, isForeignKeyError,
     isConflictError, DOC_COLS, DOC_CHAIN, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
     manageableBy, readableFilter, recheck, confirmNow, canFileAt, isPlanRow,

@@ -57,7 +57,8 @@
  * only its owner, at full level somewhere, for a private one). Off unless
  * PLAN_READER_ENABLED is set and the company's mathis_plan_reader row is on.
  *
- * Chunk numbers: a set's sheet index is chunks 1..999 (no page), and sheet
+ * Chunk numbers: a set's sheet index is chunks 1..499 (no page), its review
+ * (./plan-review.js) chunks 500..999 (no page), and sheet
  * seq k is chunks k*1000 .. k*1000+999 with page = its place in the set, so
  * one sheet's chunks are replaced alone and reading a set from chunk 0 still
  * gives the index, then the sheets in order. A set written by the first step
@@ -73,6 +74,7 @@ const crypto = require('crypto');
 const lib    = require('./mathis-library');
 const sheets = require('./mathis-plan-sheet');
 const { safeText } = require('./mathis-context');
+const review = require('./plan-review');
 
 const { LibraryError } = lib;
 const P = lib._plans;
@@ -125,7 +127,8 @@ const _deps = {
 
 // ── The reader's limits and words ─────────────────────────────────────────
 
-const SHEET_SPAN       = 1000;             // sheet seq k: chunks k*1000 .. k*1000+999; the index 1..999
+const SHEET_SPAN       = 1000;             // sheet seq k: chunks k*1000 .. k*1000+999; the index 1..499
+const REVIEW_FIRST     = review.REVIEW_FIRST;   // the review 500..999 (./plan-review.js): the index never reaches it
 const RECORD_TEXT_MAX  = 60000;            // characters of one sheet's record kept as text (PLAN 11)
 const CAP_FACTOR       = 1.5;              // a set's cap: 1.5 × its estimate
 const CONTINUE_FACTOR  = 0.5;              // continue makes room for another half of the estimate
@@ -134,6 +137,7 @@ const NO_SHEET         = 'No such sheet.';
 const NOT_FINISHED     = 'This plan set has not finished uploading yet.';
 const SHEET_BUSY       = 'This sheet is being read just now. Try again once it is done.';
 const MERGE_READING    = 'These plan sets are being read just now. Merge them back once reading is done.';
+const MERGE_REVIEWING  = 'A review of these plan sets is being written just now. Merge them back once it is written.';
 const DAY_LIMIT_NOW    = 'Today\'s reading limit is reached. Reading picks up again tomorrow.';
 const NOT_READING      = 'This plan set isn\'t being read just now.';
 const PLATFORM_ONLY    = 'Only a platform admin can turn the plan reader on or off.';
@@ -1144,9 +1148,13 @@ async function planMerge(c, authz, id) {
   // than being written over by the older one.
   const allIds = all.map(r => Number(r.id));
   const busy = (await sql`SELECT count(*) FILTER (WHERE status IN ('queued', 'reading'))::int AS n,
-      coalesce(max(read_at)::text, '') AS stamp
+      coalesce(max(read_at)::text, '') AS stamp,
+      (SELECT count(*) FROM mathis_plan_reviews rv WHERE rv.company_code = ${s.companyCode}
+         AND rv.doc_id = ANY(${allIds}::bigint[]) AND rv.status = 'writing')::int AS writing
     FROM mathis_plan_sheets WHERE company_code = ${s.companyCode} AND doc_id = ANY(${allIds}::bigint[])`)[0] || {};
+  // Nor while a review of any of them is being written (./plan-review.js).
   if (Number(busy.n) > 0) throw new LibraryError(409, MERGE_READING);
+  if (Number(busy.writing) > 0) throw new LibraryError(409, MERGE_REVIEWING);
   const readStamp = String(busy.stamp || '');
   for (const r of all) {
     const f = parseJson(r.split_filing) || {};
@@ -1208,6 +1216,9 @@ async function planMerge(c, authz, id) {
                 AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets q
                                  WHERE q.company_code = ${s.companyCode} AND q.doc_id = ANY(${allIds}::bigint[])
                                    AND q.status IN ('queued', 'reading'))
+                AND NOT EXISTS (SELECT 1 FROM mathis_plan_reviews rv
+                                 WHERE rv.company_code = ${s.companyCode} AND rv.doc_id = ANY(${allIds}::bigint[])
+                                   AND rv.status = 'writing')
                 AND (SELECT coalesce(max(q.read_at)::text, '') FROM mathis_plan_sheets q
                       WHERE q.company_code = ${s.companyCode} AND q.doc_id = ANY(${allIds}::bigint[])) = ${readStamp}
                 AND ${P.pinned(s, pin)} AS go),
@@ -1506,6 +1517,11 @@ async function startRead(c, authz, id) {
   }
   // Sheets taken from identical ones already read are in the index at once.
   if (taken.size) await refreshIndex(sql, co, docId).catch(() => false);
+  // A level 3's start arms the set's review: written by the reader's cron
+  // once reading is done and quiet, inside this set's cap (./plan-review.js).
+  if (queued || taken.size) await review.armOnStart(sql, co, docId, s.userId);
+  // Sheets taken changed what a written review covered: its search text goes until it is written again.
+  if (taken.size) await review.dropStale(sql, co, docId);
   if (queued || taken.size) {
     console.info(`[mathis-library] company ${co}: user ${s.userId} started reading plan set ${docId}: `
       + `${queued} sheet(s) queued, ${taken.size} taken from identical sheets already read (estimate ${est} cents).`);
@@ -1600,6 +1616,8 @@ async function rereadSheet(c, authz, body) {
     console.info(`[mathis-library] company ${co}: user ${s.userId} queued sheet ${seq} of plan set ${docId} to be read again`
       + `${verbatim ? ' word for word' : ''} (estimate ${est} cents).`);
   }
+  // A review the set already has is written again once this read is done.
+  await review.armOnReread(sql, co, docId, s.userId);
   return { ok: true, sheet: { seq, state: 'queued', verbatim }, minutes: lib.readMinutes(1), document: await metaNow(sql, s, docId) };
 }
 
@@ -1786,7 +1804,7 @@ async function refreshIndex(sql, co, docId) {
   const rows = await sql`SELECT sh.seq, sh.sheet_number, sh.sheet_title, sh.revision, sh.revision_date, sh.scan, sh.problem,
       coalesce(octet_length(sh.text_layer), 0) AS text_bytes, CASE WHEN sh.record IS NULL THEN 0 ELSE 1 END AS record_bytes
     FROM mathis_plan_sheets sh WHERE sh.company_code = ${co} AND sh.doc_id = ${docId} ORDER BY sh.seq`;
-  const chunks = indexChunks(titleOf(t.title) || DEFAULT_TITLE, rows).slice(0, SHEET_SPAN - 1);
+  const chunks = indexChunks(titleOf(t.title) || DEFAULT_TITLE, rows).slice(0, REVIEW_FIRST - 1);
   // Two writers at once (a run's reader and a person's "Read every sheet"
   // taking identical sheets, or two runs): the second statement cannot see
   // the first's new rows, so its insert clashes on the chunk number. Written
@@ -1801,13 +1819,13 @@ async function refreshIndex(sql, co, docId) {
 }
 const INDEX_TRIES = 4;
 
-/** The index chunks (1..999) replaced by `chunks`, in one statement. → whether it was written. */
+/** The index chunks (1..499) replaced by `chunks`, in one statement (the review's 500..999 are not touched). → whether it was written. */
 async function writeIndex(sql, co, docId, chunks) {
   const r = await sql`WITH ok AS (
       SELECT 1 AS go FROM mathis_plan_sets WHERE doc_id = ${docId} AND company_code = ${co} AND chunk_layout = 2),
     del AS (
       DELETE FROM mathis_library_chunks
-      WHERE doc_id = ${docId} AND company_code = ${co} AND chunk_no >= 1 AND chunk_no < ${SHEET_SPAN} AND EXISTS (SELECT 1 FROM ok)
+      WHERE doc_id = ${docId} AND company_code = ${co} AND chunk_no >= 1 AND chunk_no < ${REVIEW_FIRST} AND EXISTS (SELECT 1 FROM ok)
       RETURNING length(body) AS n),
     ins AS (
       INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
@@ -1825,8 +1843,8 @@ async function writeIndex(sql, co, docId, chunks) {
 module.exports = {
   planStart, putSheetPart, planFinish, planMerge, planSheets,
   startRead, pauseRead, continueRead, rereadSheet, readerSet, sheetPreview, sheetRecord,
-  landRecord, refreshIndex, convertLayout, readerOn, estimateOf, estimateFull, holdOf, capRoom,
-  SHEET_TEXT_MAX, TEXT_ONLY, SCAN_ONLY, SHEET_SPAN, RECORD_TEXT_MAX, CAP_FACTOR,
+  landRecord, refreshIndex, convertLayout, readerOn, estimateOf, estimateFull, holdOf, capRoom, readerTarget,
+  SHEET_TEXT_MAX, TEXT_ONLY, SCAN_ONLY, SHEET_SPAN, REVIEW_FIRST, RECORD_TEXT_MAX, CAP_FACTOR, MERGE_REVIEWING,
   _deps,
   _test: { firstPass, chunksFor, indexLines, indexChunks, recordText, sheetPieces, tbValue, sheetsFrom, scrubDeep, cleanDeep, isPdf, SHEET_MEMORY },
 };
