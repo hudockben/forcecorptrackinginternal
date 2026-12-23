@@ -205,7 +205,9 @@ async function pageChecks(browser, file, division) {
   const hasCrm = division === 'turf' || division === 'paving';
   const hasTemplates = division !== 'paving';
   const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours'])
-    .concat(G3, ['lists'], hasCrm ? ['crm'] : [], hasTemplates ? ['cs-template'] : [], ['scale']);
+    .concat(G3, ['lists'], hasCrm ? ['crm'] : [], hasTemplates ? ['cs-template'] : [], ['scale'],
+      // 'job' (PR 4 G2): a job record Mathis changed reads the jobs again.
+      ['job']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });

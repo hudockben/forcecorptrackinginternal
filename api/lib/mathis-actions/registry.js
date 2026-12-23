@@ -472,6 +472,9 @@ function tierSeesTag(authz, division, tier, tag) {
   if (tag === 'procurement') return policy.seesProcurement(authz, division);
   if (tag === 'vendors') return policy.seesVendors(authz, division);
   if (tag === 'daily_money') return policy.seesDailyMoney(authz, division);
+  // A line said by the reader's level (PR 4 G2: who may mark Cost Tracking
+  // rows): level 3, admin and platform; any other tier reads its `alt`.
+  if (tag === 'level3') return ['level3', 'admin', 'platform'].includes(tier);
   return (TAGS[tier] || []).includes(tag);
 }
 

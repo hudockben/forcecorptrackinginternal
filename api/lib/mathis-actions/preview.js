@@ -289,6 +289,11 @@ function filterCard(card, authz) {
     if (k.startsWith('_')) continue;
     out[k] = v;
   }
+  // The words typed for a row kind's card name the values it sets: a reader
+  // whose level now drops any of the card's rows (its owner moved down, to
+  // sales or level 1) is not shown them either, as hiddenCard shows none.
+  if (rowKinds.isRowKind(card.kind) && (Array.isArray(card.blocks) ? card.blocks : [])
+    .some(bl => (Array.isArray(bl.rows) ? bl.rows : []).some(r => r && !allow.rows.includes(r.key)))) out.request = '';
   out.blocks = (Array.isArray(card.blocks) ? card.blocks : []).map(bl => ({
     heading: txt(bl.heading),
     ...(blockSummary(bl) ? { summary: blockSummary(bl) } : {}),

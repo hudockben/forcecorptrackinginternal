@@ -249,6 +249,7 @@ const LISTEN_LABEL = {
   lists: 'Manage Lists and the supplier list',
   'cs-template': 'the Construction Schedule templates', scale: 'the Scale of Economy entries',
   'sched-booking': 'Scheduler bookings', crew: 'crews',
+  job: 'job records', conschedule: 'Construction Schedules', 'fin-settings': 'the Financials bonus figures',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;

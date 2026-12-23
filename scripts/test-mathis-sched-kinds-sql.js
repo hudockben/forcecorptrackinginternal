@@ -1115,15 +1115,16 @@ async function readers() {
 
 function baseRev() {
   const git = args => execFileSync('git', ['-C', ROOT].concat(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  let rev;
+  let rev, added;
   try {
-    const added = git(['log', '--diff-filter=A', '--format=%H', '--', 'api/lib/mathis-actions/kinds/sched-bookings.js']).split('\n').filter(Boolean).pop();
+    added = git(['log', '--diff-filter=A', '--format=%H', '--', 'api/lib/mathis-actions/kinds/sched-bookings.js']).split('\n').filter(Boolean).pop();
     rev = added ? `${added}^` : 'HEAD';
   } catch (err) { return { rev: null, why: 'git could not be run here' }; }
   try { git(['cat-file', '-e', `${rev}:api/lib/mathis-actions/registry.js`]); } catch (err) {
     return { rev: null, why: `the commit before G3 (${rev}) is not in this clone (a shallow clone?)` };
   }
-  return { rev, why: '' };
+  // G3's own commit, when G3 is not the newest: what came after it is set aside below.
+  return { rev, g3: added || null, why: '' };
 }
 function baseTree(rev) {
   const dir = fs.mkdtempSync(path.join(ROOT, '.g3s-base-'));
@@ -1149,10 +1150,10 @@ const summaryOf = (reg, kinds) => ({
   records: reg.RECORDS_KINDS ? reg.RECORDS_KINDS.slice() : null,
 });
 async function guard() {
-  const { rev, why } = baseRev();
+  const { rev, g3, why } = baseRev();
   section(`Guard: every kind, tool, family and intent reading before G3 is as it was (${rev || 'not readable'})`);
   if (!rev) { console.log(`  - skipped: ${why}; nothing to compare`); return; }
-  let dir = null;
+  let dir = null, dirG3 = null;
   try {
     dir = baseTree(rev);
     const reqBase = p => require(path.join(dir, p));
@@ -1165,6 +1166,25 @@ async function guard() {
     for (const n of ['propose_list_entry', 'propose_list_entry_change', 'propose_list_entry_delete']) {
       if (F0.SOW_WORDS && now.tools[n]) now.tools[n] = now.tools[n].split(JSON.stringify(' ' + F0.SOW_WORDS).slice(1, -1)).join('').split(',"scope_of_work"').join('');
     }
+    // What the commits stacked on G3 added (PR 4's job kinds: kinds, tools,
+    // families, records kinds), read off G3's own tree, is set aside, as the
+    // F0 guard sets aside what came after it. Additions only: anything from
+    // before G3 that a later commit changed or took away still fails here.
+    const since = { kinds: [], tools: [], families: [], records: [] };
+    if (g3) {
+      dirG3 = baseTree(g3);
+      const reqG3 = p => require(path.join(dirG3, p));
+      const atG3 = summaryOf(reqG3('api/lib/mathis-actions/registry.js'), reqG3('api/lib/mathis-actions/kinds'));
+      const newer = (a, b) => (a || []).filter(k => !(b || []).includes(k));
+      Object.assign(since, { kinds: newer(Object.keys(now.kinds), Object.keys(atG3.kinds)), tools: newer(Object.keys(now.tools), Object.keys(atG3.tools)),
+        families: newer(now.families, atG3.families), records: newer(now.records, atG3.records) });
+      console.log(`  - set aside, added after G3 (${g3.slice(0, 8)}): kinds ${since.kinds.join(', ') || 'none'}; tools ${since.tools.join(', ') || 'none'}; `
+        + `families ${since.families.join(', ') || 'none'}; records kinds ${since.records.join(', ') || 'none'}`);
+    }
+    for (const k of since.kinds) delete now.kinds[k];
+    for (const t of since.tools) delete now.tools[t];
+    now.families = now.families.filter(f => !since.families.includes(f));
+    if (now.records) now.records = now.records.filter(r => !since.records.includes(r));
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
     const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds));
     ok('every kind before G3 unchanged (family, records, verb, red, tool, multi, card fields)', !changedK.length, changedK);
@@ -1185,6 +1205,7 @@ async function guard() {
     for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && f !== path.basename(__filename))) {
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
       if (/^test-mathis-card-lists-/.test(f)) continue;   // F0's: they type its phrases on purpose (its own guard holds them)
+      if (/^test-mathis-jobs-kinds-/.test(f)) continue;   // G2's: they type F0's and the CRM's phrases on purpose (G2's guard holds them)
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;
       while ((x = re.exec(t))) { const str = (x[1] || x[2] || x[3] || ''); if (/\s/.test(str) && /[a-z]/i.test(str)) corpus.add(str.replace(/\\'/g, '\'').replace(/\\"/g, '"')); }
@@ -1206,6 +1227,7 @@ async function guard() {
     ok('the code before G3 could be read for the guard', false, err.message);
   } finally {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    if (dirG3) fs.rmSync(dirG3, { recursive: true, force: true });
   }
 }
 

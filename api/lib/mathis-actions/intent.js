@@ -925,8 +925,13 @@ const SB_ON = /\b(?:(?:re-?)?book(?:s|ing)?|put|puts|putting|schedul(?:e|es|ing)
 const SB_MOVE = /\bmov(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){1,80}?\bfrom\b(?:[^.?!]|\.(?=\S)){1,80}?\bto\b/i;
 const SB_OFF = /\b(?:take|takes|taking|pull|pulls|pulling|remove|removes|removing|delete|deletes|deleting)\s+(?!me\b|us\b|a\s+look\b)(?:[^.?!]|\.(?=\S)){1,60}?\b(?:off|from)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
 const SB_NOT = /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bhaul(?:s|ing|ed)?\b|\bdispatch(?:es|ing)?\b|\btons?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\bvacations?\b|\bpto\b|\bsick\b|\bconstruction\s+schedules?\b|\btemplates?\b|\bcrew\s+lists?\b|\bmeetings?\b/i;
+// The families before this one, by name (read through FAMILY_NOUNS, so F0's
+// pick list is its own): the families added after it (PR 4's job and planner,
+// whose words weigh this one's) are never read here, so a phrase reads as it
+// did before them, and the two never read each other in a loop.
+const SB_BEFORE = Object.keys(FAMILY_NOUNS);
 const SB_OTHER = t => NOUN_RE.test(t) || FUEL_NOUN.test(t)
-  || Object.keys(FAMILY_NOUNS).some(f => f !== 'scheduler-booking' && FAMILY_NOUNS[f].test(t));
+  || SB_BEFORE.some(f => f !== 'scheduler-booking' && FAMILY_NOUNS[f].test(t));
 // "cost code 100" in a booking is its code, not the pick list of codes.
 const SB_CODE = /\b(?:cost|sub)[\s-]*codes?\s*(?:#\s*)?\d[\w.-]*/gi;
 function bookingNamed(t) {
@@ -968,6 +973,133 @@ function sbDeleteKind(o) {
   return null;
 }
 const sbKinds = (o, had) => [...new Set((had || []).concat(sbDeleteKind(o) || []))];
+
+// ── PR 4 G2: a job's own fields, the year it counts in, its planner days ───
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names neither reads exactly as before.
+//
+// job: a job's Info field named with a job or project word ("set the Elm
+// Park job's status to Complete", "change the GC on job 24-118"), or a field
+// only a job has (its contract value, retention, projected completion,
+// prevailing wage, superintendent, the year it counts in on the Home tab).
+// A purchase order's, a row's or a line's field with no job word names no
+// job ("set the status of PO-0043 to Closed").
+const JOB_WORD = /\b(?:jobs?|projects?)\b/i;
+const JOB_FIELD = new RegExp([
+  /\bstatus\b|\bcontract\s+(?:type|value|amount|days)\b|\brevised\s+(?:contract\s+)?amount\b|\bretention\b/,
+  /\bstart\s+date\b|\bend\s+date\b|\bprojected\s+completion\b|\bsq(?:uare)?\.?\s*f(?:ee)?t\b|\bsqft\b/,
+  /\baddress\b|\bcity\b|\bscopes?\s+of\s+works?\b|\bscope\b|\bnotes?\b|\bclient(?:\s+contact)?\b|\bgeneral\s+contractor\b|\bgc\b|\bproject\s+manager\b|\bpm\b/,
+  /\bsuperintendent\b|\bestimator\b|\bprevailing\s+wage\b|\bexecutive\s+report\b|\brollup\b|\bsite\b|\bfield\s+type\b/,
+  /\bjob\s+(?:number|name)\b|\bproject\s+name\b|\bassign(?:ed|s|ing)?\b|\bunassign\w*/,
+  /\b(?:complete|in\s+progress|(?:on|off)\s+hold|awarded|bidding)\b|\bhome\s+(?:tab\s+)?year\b|\bcounts?\s+in\b|\bcount(?:s|ing)?\b[^.?!]{0,80}?\bin\s+(?:19|20)\d{2}\b/,
+].map(r => r.source).join('|'), 'i');
+const JOB_ONLY = /\bcontract\s+(?:value|amount|days)\b|\brevised\s+contract\b|\bretention\b|\bprojected\s+completion\b|\bprevailing\s+wage\b|\bgeneral\s+contractor\b|\bsuperintendent\b|\bestimator\b|\bhome\s+(?:tab\s+)?year\b|\bset\s+years\b|\byear\b[^.?!]{0,40}\bcounts?\s+in\b|\bcount(?:s|ing)?\s+in\s+(?:19|20)\d{2}\b/i;
+// Words or a picture of the jobs asked for ("a count of jobs by status in
+// 2025", "put the job notes in a table", "a chart of job status counts",
+// "put together a summary of the job status"): a read, never a job's change.
+const JOB_READ_ASK = /\b(?:charts?|graphs?|tables?|summary|summaries|breakdowns?|totals?|spreadsheets?|pdfs?|exports?|overview|rundown|counts?|tally)\s+(?:of|on|for|by|showing|with)\b|\b(?:in|into|as|onto)\s+(?:a|an)\s+(?:[\w-]+\s+)?(?:table|chart|graph|list|spreadsheet|pdf|summary|report)\b|\bput(?:s|ting)?\s+together\b/i;
+// A job's own field, said as the job's: "the job status", "the Elm Park
+// job's notes", "the job card's field type", "the notes on the job" (never "the Job Status report" or "the
+// Field Type dropdown on the job card": a report's, a list's).
+const JOB_FIELD_WORDS = 'status|contract\\s+(?:type|value|amount|days)|revised\\s+(?:contract\\s+)?amount|retention|start\\s+date|end\\s+date|projected\\s+completion'
+  + '|sq(?:uare)?\\.?\\s*f(?:ee)?t|sqft|address|city(?:\\s*\\/\\s*state)?|scopes?\\s+of\\s+works?|scope|notes?|client(?:\\s+contact)?|general\\s+contractor|gc|project\\s+manager|pm'
+  + '|superintendent|estimator|prevailing\\s+wage|site|field\\s+type|number|name|home\\s+(?:tab\\s+)?year|assigned\\s+(?:employees|equipment|crew)';
+const JOB_FIELD_NOT = 'reports?|dropdowns?|drop-downs?|lists?|options|choices|box(?:es)?|columns?|filters?|charts?|templates?|menus?|pickers?|selects?|types?|fields?';
+// "…on the Willow Bend Fields job": the job's name between, a word at a time,
+// never a preposition or an order ("the notes on PO-0043 for the … job"), and
+// never the job's own record of another kind ("on the … job's procurement sheet").
+const JOB_NAME_WORD = "(?!(?:for|on|of|in|to|from|at|with|by|and|or|the|a|an)\\b)(?!p\\.?o\\.?s?\\b|po[\\s#-]*\\d)[\\w'.&/-]+";
+const JOB_ATTACHED = new RegExp(`\\b(?:jobs?|projects?)(?:\\s+cards?)?(?:'s|s')?\\s+(?:${JOB_FIELD_WORDS})\\b(?!\\s+(?:${JOB_FIELD_NOT})\\b)`
+  + `|\\b(?:${JOB_FIELD_WORDS})\\s+(?:of|on|for|in)\\s+(?:the\\s+|this\\s+|that\\s+|our\\s+)?(?:${JOB_NAME_WORD}\\s+){0,6}?(?:jobs?|projects?)\\b(?!['\u2019]s\\b)`, 'i');
+// Fields no other record has (a job's retention, its projected completion,
+// the year it counts in): the job's even beside another record's words. Not
+// the people a job names (an estimator or superintendent is a CRM contact
+// type too), its prevailing wage (Manage Lists' rates) or contract value.
+const JOB_STRONG = /\bcontract\s+(?:amount|days)\b|\brevised\s+contract\b|\bretention\b|\bprojected\s+completion\b|\bhome\s+(?:tab\s+)?year\b|\bset\s+years\b|\byear\b[^.?!]{0,40}\bcounts?\s+in\b|\bcount(?:s|ing)?\s+in\s+(?:19|20)\d{2}\b/i;
+// Another record named (an order, a row, a deadline, a contact, a report, a
+// list, a planner day...): its field, unless the field is said as the job's.
+// A Daily Tracking row or entry is one, though no family of this gate
+// covers it: "the field type on the daily row for the … job" is the row's.
+const DAILY_ROW_NAMED = /\bdaily\s+(?:tracking\s+)?(?:rows?|entr(?:y|ies))\b|\bdaily\s+tracking\b/i;
+const otherNamed = t => NOUN_RE.test(t) || DAILY_ROW_NAMED.test(t) || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && familyNamed(f, t));
+// A job named: the word job or project, a job number ("job 24-118", "MR-101";
+// never an order's, "PO-0043"), or a record phrase. A word only a job has
+// (its estimator, retention, home year...) names no job by itself: an
+// estimator or superintendent is a CRM contact type too, a retention line is
+// a report's, "set the retention to 5% on PO-0043" is the order's, and "set
+// the estimator for the CRM contact" the CRM's; so with no job named, the CRM
+// and pick-list turns are offered only their own tools. A record phrase names
+// the job by a capitalised name (case-sensitive; intent's other patterns are
+// not): right after the field ("the retention on Maple Run Fields", "the home
+// year for Maple Run Fields"; never "for the CRM contact" or "on the
+// Report"), or before the count-in words in the same clause ("make Maple Run
+// Fields count in 2025", "the year Maple Run Fields counts in"; a capitalised
+// first verb, "Set to count in 2024", is no name). A lowercase name is none:
+// the person says "job" or gives the number.
+const JOB_NUMBER = /\b(?:job|project)\s*#?\s*[A-Z0-9][\w-]*\d|\b(?!PO-)[A-Z]{1,5}-\d{2,}\b/;
+const JOB_NAME_CAP = "(?!(?:CRM|Report|Reports|PO|POs|Procurement|Manage|Mathis)\\b)[A-Z][\\w'&.-]*(?:\\s+[A-Z][\\w'&.-]*){0,5}";
+const JOB_NAME_AFTER = new RegExp(`^\\s+(?:[Oo]n|[Ff]or|[Oo]f)\\s+(?:the\\s+)?${JOB_NAME_CAP}`);
+const JOB_NAME_COUNTS = new RegExp(`\\b(?!(?:Set|Make|Move|Change|Put|Have|Let|Count|Please|Can|Could|Would|The)\\b)${JOB_NAME_CAP}(?:\\s+(?:to|should|now|will))?\\s+counts?\\s+in\\b`);
+const JOB_ONLY_ALL = new RegExp(JOB_ONLY.source, 'gi');
+function jobRecordPhrase(t) {
+  for (const m of t.matchAll(JOB_ONLY_ALL)) if (JOB_NAME_AFTER.test(t.slice(m.index + m[0].length))) return true;
+  return JOB_NAME_COUNTS.test(t);
+}
+const jobPointed = t => JOB_WORD.test(t) || JOB_NUMBER.test(t) || jobRecordPhrase(t);
+// The list meant, not a job's box: "as a field type", the field types' or
+// scope of work's dropdown, list, choices or options, "to the field types",
+// "to the scope of work" (not "to the scope of work on the Maple job").
+const JOB_LIST_MEANT = /\bas\s+an?\s+field[\s-]+type\b|\b(?:field[\s-]+types?|scopes?\s+of\s+works?)\s+(?:drop[\s-]?downs?|lists?|choices|options)\b|\bto\s+the\s+field[\s-]+types\b|\bto\s+(?:the\s+)?scopes?\s+of\s+works?\b(?!\s+(?:on|for|of)\b)/i;
+// A job number names a job as the word does ("set the status of MR-101 to
+// Complete", "put MR-101 on hold", "change the field type on MR-101"): each
+// is read as "job" where the job's words are weighed.
+const JOB_NUMBER_ALL = new RegExp(JOB_NUMBER.source, 'g');
+// One job's own Field Type or Scope of Work taken off it, the job named by
+// the word or its number ("remove the field type from job MR-101", "remove
+// Hybrid from MR-101's field types", "remove the Hybrid field type from the
+// Pinwheel Park Field job"): the job's box (F0's cardBoxDelete), so the
+// job's change, never the list's delete.
+const jobBoxTakenOff = t => deleteObjects(t).some(o => cardBoxDelete(o) && (JOB_WORD.test(o.w.join(' ')) || JOB_NUMBER.test(t)));
+const JOB_SITE_PLACE = /\b(?:jobs?|projects?)[\s-]+sites?\b/gi;
+function jobNamed(t) {
+  if (JOB_READ_ASK.test(t)) return false;
+  if (jobBoxTakenOff(t)) return true;
+  const tj = t.replace(JOB_NUMBER_ALL, 'job');
+  if (!(JOB_ONLY.test(t) || (JOB_WORD.test(tj) && JOB_FIELD.test(t)))) return false;
+  if (!jobPointed(t) || JOB_LIST_MEANT.test(t)) return false;
+  // "The job site" is the place (where a crew or a load goes), not the
+  // job's Site field: read as one word, it says no field of the job's
+  // ("set the job site for MR-101 to East Lot", nothing else named, still
+  // opens the job's tool below). With a Daily Tracking row named, only a
+  // field no row has is the job's ("in daily tracking change the field type
+  // on job MR-101" is the rows').
+  const attached = JOB_ATTACHED.test(tj.replace(JOB_SITE_PLACE, 'jobsite')) && !DAILY_ROW_NAMED.test(t);
+  return attached || JOB_STRONG.test(t) || !otherNamed(t);
+}
+FAMILY_NOUNS.job = { test: t => jobNamed(t) };
+// A name put on or taken off a job's assigned list; a job put on hold or
+// taken off it; a job counted in a year ("count the Elm Park job in 2025",
+// never "count the jobs" or "count how many"); one of its fields cleared.
+const JOB_CLEAR = CLEAR_FIELD(JOB_FIELD_WORDS.replace(/\|number\|name\|/, '|job\\s+(?:number|name)|'));
+const JOB_VERBS = /\b(?:un)?assign(?:s|ing)?\b|\b(?:put(?:s|ting)?|plac(?:e|es|ing))\b(?!\s+(?:together|me|us)\b)(?:[^.?!]|\.(?=\S)){0,80}?\bon\s+hold\b|\btak(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){0,80}?\boff\s+(?:of\s+)?hold\b|\bcount(?:s|ing)?\s+(?!(?:of|how|up|all|them|jobs|projects|the\s+(?:number|jobs|projects))\b)(?:[^.?!]|\.(?=\S)){0,80}?\bin\s+(?:19|20)\d{2}\b/i;
+// ("a blank contract amount" describes one: no clear asked for.)
+FAMILY_VERBS.job = { test: t => JOB_VERBS.test(t) || JOB_CLEAR.test(t.replace(/\b(?:a|an|the|is|are|was|were)\s+(?:blank|clear)\b/gi, '_')) };
+FAMILY_KINDS.job = [];
+// planner: a job's Projection Planner (the Daily Production Rate view), or
+// a half day, a no-work day or a rain day put on a bid line. Never the
+// Scheduler's board or crew schedule: a message that names the Scheduler
+// names no planner.
+const PLANNER_NAMED = /\b(?:projection|production)\s+planner\b|\bdaily\s+production\s+rate\b|\bplanner\b|\b(?:half[\s-]+day|no[\s-]+work(?:\s+day)?|rain\s+day)\b(?=[^.?!]*\b(?:sub[\s-]*code|cost[\s-]*code|bid\s+line)\b)/i;
+const PLANNER_NOT = /\bscheduler\b/i;
+// A half day on a code is a Scheduler booking's too (a booking keeps a half
+// day; it has no rain or no-work day): where the request reads as a booking
+// ("book Pat Example for a half day on TJ-100 cost code 100 on Friday"), only
+// the planner's own words or its own days name the planner.
+const PLANNER_WORD = /\b(?:projection|production)\s+planner\b|\bdaily\s+production\s+rate\b|\bplanner\b|\bno[\s-]+work(?:\s+day)?\b|\brain\s+day\b/i;
+FAMILY_NOUNS.planner = { test: t => PLANNER_NAMED.test(t) && !PLANNER_NOT.test(t)
+  && (PLANNER_WORD.test(t) || !FAMILY_NOUNS['scheduler-booking'].test(t)) };
+FAMILY_VERBS.planner = /\bplan(?:s|ning)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bbook(?:s|ing)?\b/i;
+FAMILY_KINDS.planner = [];
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of

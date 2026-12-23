@@ -378,6 +378,9 @@ ROW_ALL.push(...['person', 'company', 'opportunity', 'field'].flatMap(t => ['add
 const PR7E_G3_KINDS = ['sched.booking.create-edit', 'sched.booking.delete', 'sched.booking.restore', 'sched.sitetimes.notes',
   'sched.crews.create-edit', 'sched.crews.delete', 'sched.crews.restore'];
 ROW_ALL.push(...PR7E_G3_KINDS);
+// PR 4 G2: a job's own record (kinds/jobs.js).
+const PR4_G2_KINDS = ['job.fields', 'job.homeYear', 'job.planner'];
+ROW_ALL.push(...PR4_G2_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -399,6 +402,9 @@ for (const k of ROW_ALL) {
   // The CRM's cards (PR 5 G7) are sales's own records: sales sees them as level 3 does (D4).
   if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
+  // A job's own record (PR 4): sales sees its identity only, the Job and Division rows (R13).
+  else if (/^job\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
   else ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
     && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
 }
@@ -727,7 +733,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1636,9 +1642,10 @@ ok('a family not typed offers none of its tools', !ofG4({ timesheet: 'admin', pa
 
 section('The model\'s CHANGES paragraph names every row family with a tool (F3)');
 {
-  const src = require('fs').readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8');
-  // The paragraph and the lines under it (PR 5 G7's CRM is told in its own line).
-  const para = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(src) || [])[1] || '';
+  // The prompt as the model is sent it (PR 4's clauses are built from the
+  // kinds registered), the paragraph and the lines under it (PR 5 G7's CRM is
+  // told in its own line).
+  const para = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(require(path.join(ROOT, 'api/ai/mathis.js')).SYSTEM) || [])[1] || '';
   // Each family as the paragraph names it.
   const NAMED = {
     procurement: /a row of a job's Procurement sheet/, 'po-from-procurement': /raise one purchase order for some of its rows/,
@@ -1654,10 +1661,34 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     'schedule-template': /a division's construction schedule templates \(save a job's saved Construction Schedule as a new template, or delete one\)/,
     scale: /a division's Scale of Economy entries \(delete one\)/,
     'scheduler-booking': /Crew bookings: a person or machine booked on a job and day, a change to a booking .*a saved crew made, changed or deleted/,
+    // PR 4 (G2-G6): each clause named once its family's kind is registered.
+    job: /a job's own record \(its Info fields, the year it counts in on the Home tab(?:, a new job)?(?:, archiving one or bringing one back)?\)/,
+    planner: /a day of a job's Projection Planner \(the Daily Production Rate view/,
+    invoice: /a job's invoices or combined invoices/, 'contract-split': /a job's contract by year \(its split\)/,
+    'bid-line': /a job's bid lines and their change orders/, bonus: /the Financials bonus figures/,
+    conschedule: /a job's Construction Schedule \(its rows and its header; applying a template is done on the Construction Schedule tab\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
   ok(`every row family with a tool is named (${families.length} families)`, para && !missing.length, missing);
+  // PR 4's clauses are on the first line, each only once its family has a
+  // tool: a build never tells the model of a change it cannot make (before:
+  // G2 alone named G3 to G6's invoices, contract split, bid lines, bonus and
+  // Construction Schedule, and a new job, archiving and bringing one back).
+  const first = para.split('\n')[0];
+  const PR4 = ['job', 'planner', 'invoice', 'contract-split', 'bid-line', 'bonus', 'conschedule'];
+  const PR4_ANY = { job: /a job's own record/, planner: /Projection Planner/, invoice: /a job's invoices/, 'contract-split': /a job's contract by year/,
+    'bid-line': /a job's bid lines/, bonus: /bonus figures/, conschedule: /a job's Construction Schedule/ };
+  ok('the first line names each PR 4 family with a tool', PR4.filter(f => families.includes(f)).every(f => NAMED[f].test(first)), PR4.filter(f => families.includes(f) && !NAMED[f].test(first)));
+  ok('…and none without one (no change promised before its tool)', PR4.filter(f => !families.includes(f)).every(f => !PR4_ANY[f].test(first)),
+    PR4.filter(f => !families.includes(f) && PR4_ANY[f].test(first)));
+  const kindHere = k => registry.ROW_TOOLS.some(t => t.kind === k);
+  const own = (/a job's own record \(([^)]*)\)/.exec(first) || [])[1] || '';
+  ok('…the job\'s own record names a new job, archiving and bringing one back only with their kinds', [['job.create', /a new job/], ['job.archive', /archiving one/], ['job.restore', /bringing one back/]]
+    .every(([k, re]) => kindHere(k) === re.test(own)), own);
+  ok('…and the Scale of Economy clause is the last before them, its "or" moved to the last clause', /Scale of Economy entries \(delete one\)/.test(first)
+    && (first.match(/, or to /g) || []).length === 1 && !/, or to a division's Scale of Economy/.test(first) === PR4.some(f => families.includes(f)), first.slice(-700));
+  ok('…and puts no dollar figure on it', !/\$\s?\d/.test(first));
 }
 
 section('The row kinds (G4): what a tool can never carry');
@@ -2079,6 +2110,8 @@ const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fue
 MULTI_KINDS.push('crm.person.edit', 'crm.company.edit', 'crm.opportunity.edit', 'crm.field.edit');
 // PR 7E G3: one person or machine on up to 25 days, or up to 25 on one job and day.
 MULTI_KINDS.push('sched.booking.create-edit');
+// PR 4 G2: the same fields, or the same home year, on several jobs.
+MULTI_KINDS.push('job.fields', 'job.homeYear');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

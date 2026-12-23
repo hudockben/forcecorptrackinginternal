@@ -17,6 +17,9 @@ const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/
 // Machines renamed from the equipment register: old names saved by a stale tab
 // are put through the aliases (api/lib/equipment-rename.js).
 const { renameForSave, loadAliasMaps } = require('../lib/equipment-rename');
+// Mathis's calls (PR 4): its checks on a job record, and the index stamp after one lands.
+const MK = require('../lib/mathis-knobs');
+const { bumpJobIndex } = require('../lib/job-index');
 const {
   requireAuth,
   hasDivisionAccess,
@@ -1817,6 +1820,13 @@ module.exports = async (req, res) => {
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
       return res.status(400).json({ error: '`fields` object required in body' });
     }
+    // A Mathis change to a job record (api/lib/mathis-knobs.js): only the
+    // keys of the per-key tier table, at the confirming login's level in the
+    // job's division (api/lib/job-field-tiers.js), before every refusal
+    // below, so a tier refusal answers before any Conflict. A page's own
+    // save never meets it.
+    const mathisRefusal = MK.patchRefusal(req, key, fields, payload);
+    if (mathisRefusal) return res.status(403).json({ error: 'Refused', detail: mathisRefusal });
     // Old machine names renamed, as on a whole save (see the PUT handler).
     fields = await renameForSave(sql, payload.companyCode, key, fields);
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
@@ -2043,6 +2053,13 @@ module.exports = async (req, res) => {
     // Mirror merged value into normalized tables — awaited before response.
     try { await syncForKey(sql, payload.companyCode, key, updated[0].value); }
     catch (err) { console.error('[sync-normalized] PATCH', key, err.message); }
+    // A Mathis change to a job record moves its division's index stamp, so
+    // every open page of the division reads it at its next poll
+    // (api/lib/job-index.js). The change stands if the stamp cannot move.
+    if (isJob && MK.isMathisCall(req)) {
+      try { await bumpJobIndex(sql, payload.companyCode, divisionForKey(key) || 'turf'); }
+      catch (err) { console.error('[data] PATCH index stamp', key, err.message); }
+    }
     // And, asked with versions=1, the version a merge on a version wrote.
     return res.json(Object.assign({ ok: true }, onBase !== null && JV.wantsVersions(req) ? { version: updated[0].version } : {}));
   }

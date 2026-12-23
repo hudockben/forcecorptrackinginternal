@@ -860,6 +860,7 @@ async function guard() {
     const baseIntent = reqBase('api/lib/mathis-actions/intent.js');
     const corpus = new Set();
     for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && !/^test-mathis-card-lists-/.test(f))) {
+      if (/^test-mathis-jobs-kinds-/.test(f)) continue;   // G2's: they type F0's phrases on purpose (G2's guard holds them, against F0)
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;

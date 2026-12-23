@@ -1403,6 +1403,7 @@ async function guard() {
       && !/^test-mathis-templates-kinds-/.test(f))) {
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
       if (/^test-mathis-card-lists-/.test(f)) continue;   // F0's: they type its phrases on purpose (its own guard holds them)
+      if (/^test-mathis-jobs-kinds-/.test(f)) continue;   // G2's: they type F0's and the CRM's phrases on purpose (G2's guard holds them)
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;
       while ((x = re.exec(t))) { const str = (x[1] || x[2] || x[3] || ''); if (/\s/.test(str) && /[a-z]/i.test(str)) corpus.add(str.replace(/\\'/g, '\'').replace(/\\"/g, '"')); }

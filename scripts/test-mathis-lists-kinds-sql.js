@@ -1340,6 +1340,7 @@ async function guard() {
     // (their own guard holds them): the phrases before them are the ones held here.
     for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && f !== path.basename(__filename)
       && !/^test-mathis-crm-kinds-/.test(f))) {
+      if (/^test-mathis-jobs-kinds-/.test(f)) continue;   // G2's: they type F0's and the CRM's phrases on purpose (G2's guard holds them)
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;

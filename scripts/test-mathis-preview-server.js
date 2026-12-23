@@ -192,9 +192,12 @@ let oldApi = null, oldTools = null;
     console.error(`\nThe landed m15 (${M15}) is not in this repository's history: fetch the branch that holds it (claude/eager-wright-heoo1x).`);
     process.exit(1);
   }
-  const nowChanges = (require('fs').readFileSync(root('api/ai/mathis.js'), 'utf8').match(CHANGES_RE) || [])[0];
+  // Today's section as the model is told it: api/ai/mathis.js builds PR 4's
+  // clauses from the kinds registered, so it is read from the prompt the
+  // module sends, not from its source (a backslash kept as one in m15's text).
+  const nowChanges = ((askApi.SYSTEM.match(CHANGES_RE) || [])[0] || '').replace(/\\/g, '\\\\') || null;
   if (!CHANGES_RE.test(apiSrc) || !nowChanges || /`|\$\{/.test(nowChanges)) {
-    console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s and today\'s api/ai/mathis.js.');
+    console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s api/ai/mathis.js and today\'s prompt.');
     process.exit(1);
   }
   // What every widget's model is told about a job's invoices, and the rule to

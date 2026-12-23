@@ -7450,6 +7450,9 @@ async function loadProjects() {
     // under it; a job saved while the read was out keeps its copy. The read
     // is of every job listed: a parked one it left out is looked up (deleted?).
     results = _jobAdoptRead(results, batchGot, _baseSeqAtRead, true);
+    // The Projection Planner's job's days as the page held them (_ppAfterRead;
+    // none where the planner's code is not there, as in a copy run on its own).
+    const _ppWas = typeof _ppDaysNow === 'function' ? _ppDaysNow() : null;
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
@@ -7469,6 +7472,8 @@ async function loadProjects() {
     await _loadAndMigrateDailyRows({ replaced: _replaced });
     // What the Home tab draws from is in; the passes below need not hold it.
     _jobRowsInResolve();
+    // A planner open on a job whose days the read changed takes them.
+    if (_ppWas) _ppAfterRead(_ppWas);
 
     // The report robot stops here. The recovery passes below mend a person's
     // project list by writing it back, which the robot may not do; they read
@@ -32497,7 +32502,11 @@ const _bootReady = (async () => {
   }
   let _lastIndexSig = null;
 
-  async function _pollProjects() {
+  // `owed` (PR 4 G2): the read a 'job' records message owes (_fctJobRead),
+  // which takes the same steps once the index is read, its signature
+  // unchanged or not: the change it announces may not have moved the stamp
+  // (an index stored as a bare list of ids has none).
+  async function _pollProjects(owed) {
     const _raw = await apiGet('fct_kiewit_projects_index');
     const index = Array.isArray(_raw) ? _raw : (Array.isArray(_raw?.ids) ? _raw.ids : null);
     if (!Array.isArray(index)) return;
@@ -32517,7 +32526,7 @@ const _bootReady = (async () => {
     //
     // Comparing the index against the last index we acted on instead means
     // only a real change on the server triggers a reload.
-    if (sig === _lastIndexSig) return;
+    if (sig === _lastIndexSig && !owed) return;
     if (_isEditing()) return;
     // A job save of this page's not landed yet holds edits a read now would
     // not have: the jobs read back were drawn without them, and the next
@@ -32784,11 +32793,18 @@ const _bootReady = (async () => {
   // A Scale of Economy entry or unit setting ('scale') reads them again, as
   // _pollSoe does: this page's changes still to save are put on the read.
   //
+  // A job record ('job', PR 4 G2) reads the jobs again, as the jobs poll
+  // does once the index has changed (_pollProjects, owed): after a box being
+  // typed in is left, and while a job save of this page's is still out, tried
+  // again every 2 seconds for up to 30, then left to the poll (which reads it
+  // a tick after the saves have landed). The message's ids are not needed:
+  // the read is of every job the index lists.
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -32799,6 +32815,8 @@ const _bootReady = (async () => {
       // list as it now stands.
       Promise.resolve(_pollPurchaseOrders()).catch(() => {}).then(() => _poRefreshRetired());
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'job') {
+      _fctJobRead(Date.now());
     } else if (kind === 'lists') {
       _listReadSoon(LISTS_KEY).catch(() => {});
     } else if (kind === 'cs-template') {
@@ -32825,6 +32843,18 @@ const _bootReady = (async () => {
     } else if (kind === 'custom-report' || kind === 'report-contact' || kind === 'branding') {
       if (window.FCTCustomReports && typeof window.FCTCustomReports.recordsChanged === 'function') window.FCTCustomReports.recordsChanged(kind);
     }
+  }
+  function _fctJobRead(since) {
+    if (_AUTO_REPORT || _fctPollsSuspended()) return;
+    if (_isEditing()) {
+      document.addEventListener('focusout', () => setTimeout(() => _fctJobRead(since), 0), { once: true });
+      return;
+    }
+    if (_projSavesPending()) {
+      if (Date.now() - since < 30000) setTimeout(() => _fctJobRead(since), 2000);
+      return;
+    }
+    Promise.resolve(_pollProjects(true)).catch(() => {});
   }
   function _fctRecordsGo() {
     if (!_recordsOwed.size) return;
@@ -35641,6 +35671,31 @@ function _ppReopen() {
   _pp.touched = new Set();
   if (_pp.biKey) _ppAutoFill(proj, _pp.biKey);
   _ppRender();
+}
+
+// The planner's job's days as the page holds them: null with no planner
+// open (or before the planner's script has run, at the first read).
+function _ppDaysNow() {
+  try {
+    if (!_pp.open || _pp.projId == null) return null;
+    const p = getProj(_pp.projId);
+    return { id: _pp.projId, days: JSON.stringify((p && p.ppSchedule) || {}) };
+  } catch { return null; }
+}
+// A read of the jobs (loadProjects) that changed the open planner's job's
+// days (a colleague's, a planner day of Mathis's): the planner takes them
+// again, as on a re-apply (_jobRedraw). Left drawn from its old copy, the
+// planner showed a day as it was before, and the person's next click on it
+// saved that over the new one. While a change of the planner's waits, again
+// once it has landed (a second at a time, for up to 30).
+function _ppAfterRead(was, tries = 0) {
+  const now = _ppDaysNow();
+  if (!was || !now || String(now.id) !== String(was.id) || now.days === was.days) return;
+  if (_ppWaiting()) {
+    if (tries < 30) setTimeout(() => _ppAfterRead(was, tries + 1), 1000);
+    return;
+  }
+  _ppReopen();
 }
 
 function _ppOpen() {

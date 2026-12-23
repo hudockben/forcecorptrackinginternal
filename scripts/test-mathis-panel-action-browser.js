@@ -191,7 +191,9 @@ const IDS = {}, TOKENS = {};
 // the page reads its lists, its CRM, its construction templates and its
 // Scale of Economy again once a change to them is recorded; nothing records
 // one yet (Mathis's list, CRM, template and scale changes come later).
-const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale'];
+const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale',
+  // 'job' (PR 4 G2): a job record Mathis changed reads the jobs again.
+  'job'];
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
