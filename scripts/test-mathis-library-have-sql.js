@@ -41,6 +41,10 @@
  *   6. Codes ride beside sentences that are byte for byte as before; error_code
  *      is written on every way a read ends, and canReread offers Read again
  *      only where it can help, to those who may manage the document.
+ *   7. A picture refused as too large to read is offered Read again (read
+ *      from temporary smaller copies) where the sides its sentence names are
+ *      within what the copies cover, or it names none; the endpoint refuses
+ *      (409, nothing read) wherever Read again is not offered.
  *
  * Every statement runs through the real @neondatabase/serverless driver with
  * only its HTTP hop bridged to the local Postgres, on a pool of connections,
@@ -492,12 +496,12 @@ async function dbSection() {
       const company = o.company || CO;
       const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
           content_type, kind, size_bytes, sha256, part_count, status, folder_id, error, error_code, upload_ref, updated_at, created_at)
-        VALUES ($1, $2, 'doc owner', $3, $4, $5, $6, $7, 'text/plain', $8, 4, $9, 1, $10, $11, $12, $13, $14,
+        VALUES ($1, $2, 'doc owner', $3, $4, $5, $6, $7, $17, $8, 4, $9, 1, $10, $11, $12, $13, $14,
                 NOW() - make_interval(mins => $15::int), NOW() - make_interval(mins => $16::int)) RETURNING id`,
         [company, o.owner, o.visibility, o.division || null, o.min_level || 'basic', o.title || 'Doc', o.filename || 'f.txt', o.kind || 'txt',
          o.sha === undefined ? 'x' : o.sha, o.status || 'ready', o.folder == null ? null : o.folder,
          o.status === 'no_text' || o.status === 'failed' ? (o.error || 'It did not read.') : null, o.code || null, o.ref || null,
-         o.updatedAgo || 0, o.createdAgo || 0]);
+         o.updatedAgo || 0, o.createdAgo || 0, o.contentType || 'text/plain']);
       const id = Number(r[0].id);
       if (o.original !== false) await q("INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes) VALUES ($1, $2, 0, '\\x67726964'::bytea)", [id, company]);
       return id;
@@ -509,13 +513,14 @@ async function dbSection() {
         const chunk = list.slice(i, i + 500).map(o => ({
           k: o.key, c: o.company || CO, o: o.owner, v: o.visibility, d: o.division || null, l: o.min_level || 'basic', t: o.title || o.key, f: o.filename || 'f.txt',
           kind: o.kind || 'txt', sha: o.sha === undefined ? 'x' : o.sha, s: o.status || 'ready', fo: o.folder == null ? null : o.folder,
-          e: o.status === 'no_text' || o.status === 'failed' ? 'It did not read.' : null, ec: o.code || null, ua: o.updatedAgo || 0, ca: o.createdAgo || 0, orig: o.original !== false,
+          e: o.status === 'no_text' || o.status === 'failed' ? (o.error || 'It did not read.') : null, ec: o.code || null, ua: o.updatedAgo || 0, ca: o.createdAgo || 0, orig: o.original !== false,
+          ct: o.contentType || 'text/plain',
         }));
         const rows = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
             content_type, kind, size_bytes, sha256, part_count, status, folder_id, error, error_code, updated_at, created_at)
-          SELECT x.c, x.o, 'doc owner', x.v, x.d, x.l, x.k, x.f, 'text/plain', x.kind, 4, x.sha, 1, x.s, x.fo, x.e, x.ec,
+          SELECT x.c, x.o, 'doc owner', x.v, x.d, x.l, x.k, x.f, x.ct, x.kind, 4, x.sha, 1, x.s, x.fo, x.e, x.ec,
                  NOW() - make_interval(mins => x.ua), NOW() - make_interval(mins => x.ca)
-          FROM json_to_recordset($1::json) AS x(k text, c text, o int, v text, d text, l text, t text, f text, kind text, sha text, s text, fo bigint, e text, ec text, ua int, ca int, orig boolean)
+          FROM json_to_recordset($1::json) AS x(k text, c text, o int, v text, d text, l text, t text, f text, kind text, sha text, s text, fo bigint, e text, ec text, ua int, ca int, orig boolean, ct text)
           RETURNING id, title`, [JSON.stringify(chunk)]);
         for (const r of rows) ids.set(r.title, Number(r.id));
         const withParts = chunk.filter(x => x.orig).map(x => ids.get(x.k));
@@ -1472,6 +1477,17 @@ async function dbSection() {
       assert('…the PDF reader not available: its sentence says try again later, and Read again is offered to its uploader; a crash: offered too; the file refused with a sentence: not',
         unav.d && /try again later/.test(unav.d.error) && unav.d.canReread === true && crash.d && crash.d.canReread === true && refusedText && refusedText.canReread === false,
         JSON.stringify([unav.d, crash.d, refusedText].map(x => x && [x.errorCode, x.canReread])));
+      // A picture the scan reader refused for its size, its sentence naming
+      // no sides (the reader's too_large and too_many_pages): smaller copies
+      // may read it, so its uploader is offered Read again; a login that can
+      // read it but not manage it is not, in the listing.
+      const bigPics = ['the scan reader: too_large', 'the scan reader: too_many_pages'].map(k => made[k]);
+      const asReader = await call({ token: U.l1.token, query: { folder: String(F) } });
+      const readerSees = new Map(((asReader.body && asReader.body.documents) || []).map(x => [x.id, x]));
+      assert('a picture refused as too large to read (no sides in its sentence): Read again offered to its uploader, not to a level 1 who can only read it',
+        bigPics.every(m => m.d && m.d.kind === 'image' && m.d.errorCode === 'too_big_to_read' && m.d.canReread === true)
+          && bigPics.every(m => readerSees.get(Number(m.id)) && readerSees.get(Number(m.id)).canReread === false),
+        JSON.stringify(bigPics.map(m => [m.d && m.d.kind, m.d && m.d.errorCode, m.d && m.d.canReread, readerSees.get(Number(m.id)) && readerSees.get(Number(m.id)).canReread])));
       // have: those two may pass, so a folder upload by someone who may not
       // manage them sends the file again (none); their uploader is offered Read again (present_unread).
       const verdictFor = async (u, m) => {
@@ -1540,6 +1556,109 @@ async function dbSection() {
       }
       assert(`errorCode is the stored word and canReread exactly where Read again can help, for those who may manage it (${checked} documents × logins, ${offered} offered)`,
         bad.length === 0 && checked > 500 && offered > 40, bad.slice(0, 3).join(' ;; '));
+
+      // Pictures too large to read as uploaded, by the sentence stored with
+      // them (as api/lib/doc-ocr.js writes it), crossed with the rest. Read
+      // again may help where smaller copies cover the sides it names, or it
+      // names none: at most 64 million pixels, in at most 10 pieces.
+      const H = await putFolder({ owner: U.plat.id, name: 'Pictures', visibility: 'company', min_level: 'sales' });
+      const KEPT_WORDS = 'The original is kept and can still be downloaded.';
+      const PICS = [
+        { said: 'bytes only', copies: true, error: `This picture is 5.2 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. ${KEPT_WORDS}` },
+        { said: '1500 x 12000', copies: true, error: `This picture is 1500 \u00d7 12000 pixels; the reader takes at most 8000 on a side. Save a smaller copy and upload that. ${KEPT_WORDS}` },
+        { said: '20000 x 20000', copies: false, error: `This picture is 20000 \u00d7 20000 pixels; the reader takes at most 8000 on a side. Save a smaller copy and upload that. ${KEPT_WORDS}` },
+        { said: 'bytes and 12000 x 9000', copies: false, error: `This picture is 20.0 MB (12000 \u00d7 9000 pixels), too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. ${KEPT_WORDS}` },
+      ];
+      const pics = [];
+      for (const status of ['ready', 'processing', 'no_text', 'failed']) for (const code of ['too_big_to_read', 'no_text_found', null, 'busy']) for (const original of [true, false])
+        for (const owner of [U.l3, U.l1, U.l2]) for (const pic of PICS) for (const w of [{ visibility: 'division', division: 'turf', min_level: 'basic' }, { visibility: 'company', division: null, min_level: 'sales' }]) {
+          pics.push({ key: `p${n++}`, owner_id: owner.id, status, code, original, kind: 'image', pic, ...w, folder_id: H });
+        }
+      const pmap = await putDocs(pics.map(d => ({ key: d.key, owner: d.owner_id, visibility: d.visibility, division: d.division, min_level: d.min_level, folder: d.folder_id,
+        status: d.status, code: d.code, original: d.original, kind: d.kind, contentType: 'image/png', error: d.pic.error, sha: hex(32) })));
+      for (const d of pics) d.id = pmap.get(d.key);
+      const pbad = [];
+      let pOffered = 0, pChecked = 0, pBig = 0;
+      for (const u of [U.l3, U.l1, U.coAdm]) {
+        const r = await call({ token: u.token, query: { folder: String(H) } });
+        const byId = new Map((r.body.documents || []).map(x => [x.id, x]));
+        for (const d of pics) {
+          const m = byId.get(d.id);
+          if (!m) continue;
+          pChecked++;
+          const want = (d.status === 'no_text' || d.status === 'failed') && d.original
+            && (d.code === null || PASSING.includes(d.code) || (d.code === 'too_big_to_read' && d.pic.copies)) && oracleManages(u.authz, { ...d, company_code: CO });
+          if (want) pOffered++;
+          if (want && d.code === 'too_big_to_read') pBig++;
+          if (m.canReread !== want || m.errorCode !== d.code) wrongs(pbad, `${u.key}: ${JSON.stringify({ status: d.status, code: d.code, original: d.original, pic: d.pic.said, mine: d.owner_id === u.id, vis: d.visibility })} → ${m.canReread}/${m.errorCode}`);
+        }
+      }
+      assert(`pictures too large to read: canReread exactly where smaller copies cover the sides their sentence names (or it names none), for those who may manage them (${pChecked} documents × logins, ${pOffered} offered, ${pBig} of them too large as uploaded)`,
+        pbad.length === 0 && pChecked > 500 && pBig > 20, pbad.slice(0, 3).join(' ;; '));
+    });
+
+    // ── Read again for a picture too large to read as uploaded ──────────
+    section('Read again for a picture too large to read as uploaded (from smaller copies)');
+    await part('picture reread', async () => {
+      await clearCo();
+      const F = await putFolder({ owner: U.plat.id, name: 'Site photos', visibility: 'company', min_level: 'sales' });
+      const KEPT_WORDS = 'The original is kept and can still be downloaded.';
+      const BYTES = `This picture is 5.2 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. ${KEPT_WORDS}`;
+      const SIDES = (w, h) => `This picture is ${w} \u00d7 ${h} pixels; the reader takes at most 8000 on a side. Save a smaller copy and upload that. ${KEPT_WORDS}`;
+      const BOTH = (mb, w, h) => `This picture is ${mb} MB (${w} \u00d7 ${h} pixels), too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. ${KEPT_WORDS}`;
+      const pic = o => putDoc({ owner: U.l3.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: F, sha: hex(32), status: 'no_text',
+        code: 'too_big_to_read', kind: 'image', contentType: 'image/png', filename: 'Sample site photo.png', title: 'Sample site photo', ...o });
+      const ids = {
+        // Its stored original is the four bytes every row here keeps ("grid"), so a read finds it intact.
+        bytes: await pic({ error: BYTES, sha: sha256(Buffer.from('grid')) }),
+        tall: await pic({ error: SIDES(1500, 12000) }),
+        huge: await pic({ error: SIDES(20000, 20000) }),
+        heavy: await pic({ error: BOTH('20.0', 12000, 9000) }),
+        failed: await pic({ status: 'failed', error: BYTES }),
+        noOriginal: await pic({ error: BYTES, original: false }),
+        blank: await pic({ code: 'no_text_found', error: 'No readable text was found in this scan. The original is kept.' }),
+        unread: await pic({ code: 'unreadable', error: 'The scan reader declined to transcribe this file. The original is kept and can still be downloaded.' }),
+        set: await pic({ kind: 'plans', contentType: 'application/pdf', error: BYTES }),
+        scan: await pic({ kind: 'pdf', contentType: 'application/pdf', filename: 'Sample long scan.pdf', error: 'This PDF looks scanned and has 14 pages.' }),
+      };
+      const listed = async u => new Map((((await call({ token: u.token, query: { folder: String(F) } })).body || {}).documents || []).map(x => [x.id, x]));
+      const own = await listed(U.l3), reader = await listed(U.l1);
+      const can = (m, k) => m.get(ids[k]) && m.get(ids[k]).canReread;
+      assert('its uploader is offered Read again for a picture refused for its MB with no sides on record (stored before they were): offered (it was not before)', can(own, 'bytes') === true, JSON.stringify(own.get(ids.bytes)));
+      assert('…and for a 1,500 x 12,000 picture (within what smaller copies cover): offered (it was not before)', can(own, 'tall') === true, JSON.stringify(own.get(ids.tall)));
+      assert('…and for one that failed rather than read no text: offered', can(own, 'failed') === true);
+      assert('…not for a 20,000 x 20,000 picture (past 64 million pixels), nor one of 12,000 x 9,000 at 20 MB (its MB and its sides on record): the copies cannot read them',
+        can(own, 'huge') === false && can(own, 'heavy') === false, JSON.stringify([can(own, 'huge'), can(own, 'heavy')]));
+      assert('…nor where the original is not kept, a picture with no text found, one the reader refused, a plan set, a scan too long',
+        ['noOriginal', 'blank', 'unread', 'set', 'scan'].every(k => can(own, k) === false), JSON.stringify(['noOriginal', 'blank', 'unread', 'set', 'scan'].map(k => [k, can(own, k)])));
+      assert('a level 1 who can read them but not manage them is offered none of them', [...reader.values()].length >= 8 && [...reader.values()].every(x => x.canReread === false),
+        JSON.stringify([...reader.values()].map(x => [x.title, x.canReread])));
+      assert('no amount of money in any of it', ![...own.values(), ...reader.values()].some(x => /\$\s?\d/.test(JSON.stringify(x))));
+
+      // The endpoint: refused, with no read, wherever it is not offered.
+      resetText();
+      OCR.calls = 0;
+      OCR.run = async () => ({ pages: [{ page: null, text: 'Sample site photo text, sample lot 12.' }] });
+      const rowOf = async id => (await q('SELECT status, error, error_code, updated_at FROM mathis_library_docs WHERE id = $1', [id]))[0];
+      const SAME = 'Reading this document again would give the same result. The original is kept.';
+      for (const k of ['blank', 'unread', 'huge', 'heavy']) {
+        const before = await rowOf(ids[k]);
+        const r = await post(U.l3.token, { action: 'reread', id: ids[k] });
+        const after = await rowOf(ids[k]);
+        assert(`Read again of ${k === 'blank' ? 'a document with no text found' : k === 'unread' ? 'a document the reader refused' : k === 'huge' ? 'the 20,000 x 20,000 picture' : 'the 12,000 x 9,000 picture at 20 MB'}: 409 "${SAME}", nothing read, the row as it was`,
+          r.statusCode === 409 && r.body.error === SAME && OCR.calls === 0 && JSON.stringify(after) === JSON.stringify(before), `${show(r)} ocr ${OCR.calls} ${JSON.stringify([before, after])}`);
+      }
+      let r = await post(U.l1.token, { action: 'reread', id: ids.bytes });
+      assert('Read again of the offered picture by a level 1 who can only read it: 403, as before, nothing read', r.statusCode === 403 && OCR.calls === 0, show(r));
+      r = await post(U.l3.token, { action: 'reread', id: ids.set });
+      assert('…a plan set: its own 409, as before', r.statusCode === 409 && r.body.error === 'Plan sets are read by the plan reader.', show(r));
+      r = await post(U.l3.token, { action: 'reread', id: ids.noOriginal });
+      assert('…a picture whose original is not kept: its own 409, as before', r.statusCode === 409 && /Upload the file again/.test(r.body.error), show(r));
+      r = await post(U.l3.token, { action: 'reread', id: ids.bytes });
+      assert('Read again of the offered picture by its uploader: read (the scan reader asked once), ready, its text kept',
+        r.statusCode === 200 && r.body.document && r.body.document.status === 'ready' && r.body.document.ocr === true && OCR.calls === 1 && r.body.document.errorCode === null,
+        `${r.statusCode} ${JSON.stringify(r.body && r.body.document && [r.body.document.status, r.body.document.error, r.body.document.errorCode])} ocr ${OCR.calls}`);
+      OCR.run = null;
     });
 
     // ── Old pages see nothing new ────────────────────────────────────────

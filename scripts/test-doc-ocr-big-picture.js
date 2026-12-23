@@ -41,9 +41,10 @@
  *      each showing its part of the picture), never the picture itself, and
  *      a prompt saying they are parts of one picture to transcribe once; the
  *      picture's bytes unchanged; no copy in any log; a picture past the cap,
- *      Chromium not starting, Chromium too slow (its browser closed when it
- *      comes), and a picture Chromium cannot open are refused exactly as
- *      before, with nothing sent; the copies get a third of the budget and
+ *      Chromium not starting, and Chromium too slow (its browser closed when
+ *      it comes) are refused exactly as before, with nothing sent; a picture
+ *      Chromium cannot open (its data damaged) is refused as one that cannot
+ *      be opened, not for its size, nothing sent; the copies get a third of the budget and
  *      at most a minute, the read only the time left after them; each copy
  *      is held to min(3.75 MB, 20 MB / their number), in Chromium and again
  *      by the server; a picture within the limits sends the very request it
@@ -53,6 +54,18 @@
  *      sent); a picture refused before is read by the library's Read again;
  *      a job file read by Mathis gets the text; with no Chromium, both are as
  *      before.
+ *   4. Read again for pictures refused for their size (the owner's "use
+ *      recommendations", 2026-12-23): a picture over 3.75 MB whose header
+ *      gives its sides is refused naming them; the library offers Read again
+ *      for one within what the copies cover (a failed try keeps it offered),
+ *      and one refused before this change with no sides on record is offered
+ *      once: that try records its sides without starting Chromium, and from
+ *      then on it is not offered and the endpoint refuses it unread.
+ *   5. After review: a big picture whose data is damaged is stored as one
+ *      that cannot be opened and is never offered Read again (each try used
+ *      to start Chromium again); Read again of a document already read says
+ *      so; a Read again that checked the row before another one settled it
+ *      reads nothing (the claim matches the row as it was checked).
  */
 
 const fs     = require('fs');
@@ -535,7 +548,16 @@ async function sectionReader() {
   await refusedAsBefore('a 12,000 x 6,000 PNG (72 million pixels: past the cap on pixels, though strips could read it): Chromium never started', greyPng(12000, 6000, 'cap72'), 'image/png', realLaunch, { launches: 0 });
   await refusedAsBefore('a 200,000 x 100 PNG (too long to read at a fair size): Chromium never started', greyPng(200000, 100, 'long'), 'image/png', realLaunch, { launches: 0 });
   await refusedAsBefore('a 9,000 x 400 PNG when Chromium cannot start', wide, 'image/png', noChrome, { launches: 1 });
-  await refusedAsBefore('a 9,000 x 400 PNG Chromium cannot draw (its pixels damaged)', brokenPng(9000, 400), 'image/png', realLaunch, { launches: 1 });
+  // A picture whose data Chromium cannot decode: the same on every try, so it
+  // is refused as one that cannot be opened, not for its size (a size refusal
+  // is offered Read again).
+  {
+    const c0 = FAKE.calls.length, l0 = LAUNCH.n;
+    const { error: e } = await logged(() => ocr.ocrDocument({ buffer: brokenPng(9000, 400), kind: 'image', contentType: 'image/png' }));
+    ok('* a 9,000 x 400 PNG Chromium cannot draw (its pixels damaged): refused as a picture that cannot be opened, not for its size; Chromium started once, nothing sent',
+      e && e.reason === 'bad_request' && e.message === 'This picture could not be opened: it may be damaged or in an unusual format. Save a new copy and upload that. The original is kept and can still be downloaded.'
+        && LAUNCH.n - l0 === 1 && FAKE.calls.length === c0, e && [`${e.reason}: ${e.message}`, LAUNCH.n - l0]);
+  }
   // Too slow: a Chromium that takes 3 s to start, against a budget whose third is 300 ms.
   const late = { closed: 0 };
   const slow = () => { LAUNCH.n++; return new Promise(r => setTimeout(() => r({ close: async () => { late.closed++; }, newPage: async () => { throw new Error('closed'); } }), 3000)); };
@@ -547,6 +569,28 @@ async function sectionReader() {
   const hangs = () => { LAUNCH.n++; return Promise.resolve({ close: async () => { stuck.closed++; }, newPage: () => new Promise(() => {}) }); };
   await refusedAsBefore('a 9,000 x 400 PNG when Chromium starts but never draws', wide, 'image/png', hangs, { budgetMs: 900, launches: 1, within: 2000 });
   ok('  and that Chromium is closed', stuck.closed >= 1, stuck);
+
+  // A picture over 3.75 MB whose header gives its sides: its refusal names
+  // them (the library stops offering Read again for one past the copies'
+  // limits); with no sides in its header, the sentence is as before.
+  {
+    const past = greyPng(9000, 9000, 'past and heavy', 3900000);
+    const c0 = FAKE.calls.length, l0 = LAUNCH.n;
+    const { error: e } = await logged(() => ocr.ocrDocument({ buffer: past, kind: 'image', contentType: 'image/png' }));
+    ok('a 9,000 x 9,000 PNG of 3.9 MB (past the copies\' limits): refused, its sentence naming its MB and its sides; Chromium never started, nothing sent',
+      e && e.reason === 'too_large' && e.message === 'This picture is 3.7 MB (9000 \u00d7 9000 pixels), too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. The original is kept and can still be downloaded.'
+        && LAUNCH.n === l0 && FAKE.calls.length === c0, e && `${e.reason}: ${e.message}`);
+    // No header to read the sides from: the bytes alone (Chromium cannot draw it either).
+    const blind = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(3900000 - 8, 0x20)]);
+    ocr._deps.launch = noChrome;
+    const { error: e2 } = await logged(() => ocr.ocrDocument({ buffer: blind, kind: 'image', contentType: 'image/png' }));
+    let was2 = null;
+    if (base) was2 = (await logged(() => base.ocrDocument({ buffer: blind, kind: 'image', contentType: 'image/png' }))).error;
+    ocr._deps.launch = realLaunch;
+    ok('  a PNG of 3.9 MB whose header gives no sides: refused with the sentence as before, naming no sides',
+      e2 && e2.reason === 'too_large' && e2.message === 'This picture is 3.7 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. The original is kept and can still be downloaded.'
+        && (!base || (was2 && was2.message === e2.message)), [e2 && e2.message, was2 && was2.message]);
+  }
 
   // Within the limits: the very request as before, and Chromium never started.
   ok('(setup) the reader as it was is in this checkout (api/lib/doc-ocr.js at ' + BASE_REV.slice(0, 8) + ')', Boolean(base) || process.env.ALLOW_NO_BASE === '1',
@@ -665,13 +709,111 @@ async function sectionCallers() {
     ok('with no Chromium, a 1,500 x 12,000 PNG is refused as before: no text, too big to read, the reader\'s own sentence, the original kept',
       d2 && d2.status === 'no_text' && d2.errorCode === 'too_big_to_read' && /1500 × 12000 pixels; the reader takes at most 8000 on a side/.test(d2.error || '') && d2.downloadable,
       d2 && { s: d2.status, e: d2.error, c: d2.errorCode });
-    ok('  (the library page does not offer Read again for a picture refused for its size, as before)', d2 && d2.canReread === false, d2 && d2.canReread);
+    ok('  the library offers Read again for it (within what smaller copies cover): canReread', d2 && d2.canReread === true, d2 && d2.canReread);
+    // Read again with still no Chromium: refused the same way, and still offered (a later try may read it).
+    const { value: d2b, error: e2b } = await logged(() => lib.rereadDocument(sql, authz, id2));
+    ok('  Read again with still no Chromium: no text, too big to read, the same sentence, still offered',
+      !e2b && d2b && d2b.status === 'no_text' && d2b.errorCode === 'too_big_to_read' && d2b.error === d2.error && d2b.canReread === true,
+      e2b ? e2b.message : d2b && { s: d2b.status, e: d2b.error, c: d2b.errorCode, r: d2b.canReread });
     ocr._deps.launch = realLaunch;
     const { value: d3, error: e3 } = await logged(() => lib.rereadDocument(sql, authz, id2));
     const chunks2 = await chunksOf(id2);
     ok('  the library\'s Read again (the server\'s reread) now reads it: ready, its text stored, the original unchanged',
       !e3 && d3 && d3.status === 'ready' && d3.ocr === true && chunks2.join('\n').includes('zqlpiecetok') && sha(await partsOf(id2)) === sha(tall),
       e3 ? e3.message : d3 && { s: d3.status, e: d3.error });
+
+    // A picture refused before the large-picture update for its MB alone
+    // (the reader as it was, BASE_REV: no sides in its sentence) that is past
+    // what smaller copies cover (9,000 x 9,000: 81 million pixels). Offered
+    // once; that Read again fails without starting Chromium and records its
+    // sides; then it is not offered, and the endpoint refuses it unread.
+    {
+      const past = greyPng(9000, 9000, 'library past and heavy', 3900000);
+      const id4 = await upload(past, 'Sample aerial photo.png');
+      const old = baseReader();
+      lib._deps.docOcr = () => old || ocr;
+      const { value: d4 } = await logged(() => lib.finishUpload(sql, authz, id4));
+      lib._deps.docOcr = () => ocr;
+      if (!old) await q("UPDATE mathis_library_docs SET error = 'This picture is 3.7 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. The original is kept and can still be downloaded.' WHERE id = $1", [id4]);
+      const s4 = await q('SELECT error, error_code FROM mathis_library_docs WHERE id = $1', [id4]);
+      const m4 = await lib.getDocument(sql, authz, id4);
+      ok('a 9,000 x 9,000 picture of 3.9 MB refused before this change (its sentence names its MB, not its sides): Read again offered',
+        d4 && d4.status === 'no_text' && s4[0].error_code === 'too_big_to_read' && !/pixels/.test(s4[0].error) && m4 && m4.canReread === true,
+        [d4 && d4.status, s4[0], m4 && m4.canReread]);
+      const l0 = LAUNCH.n, c0 = FAKE.calls.length, t0 = Date.now();
+      const { value: d5, error: e5 } = await logged(() => lib.rereadDocument(sql, authz, id4));
+      const ms = Date.now() - t0;
+      ok('  Read again: refused again without starting Chromium or sending anything, its sides now on record ("9000 \u00d7 9000 pixels"), and no longer offered',
+        !e5 && d5 && d5.status === 'no_text' && d5.errorCode === 'too_big_to_read' && /\(9000 \u00d7 9000 pixels\), too large to read/.test(d5.error || '') && d5.canReread === false
+          && LAUNCH.n === l0 && FAKE.calls.length === c0, e5 ? e5.message : [d5 && d5.error, d5 && d5.canReread, LAUNCH.n - l0, ms]);
+      const before = await q('SELECT status, error, error_code, updated_at FROM mathis_library_docs WHERE id = $1', [id4]);
+      const e6 = await caught(lib.rereadDocument(sql, authz, id4));
+      const after = await q('SELECT status, error, error_code, updated_at FROM mathis_library_docs WHERE id = $1', [id4]);
+      ok('  a second Read again (a hand-made request) is refused (409) without a read; the document as it was',
+        e6 && e6.status === 409 && e6.message === 'Reading this document again would give the same result. The original is kept.' && LAUNCH.n === l0 && FAKE.calls.length === c0
+          && JSON.stringify(after) === JSON.stringify(before), e6 ? `${e6.status} ${e6.message}` : 'read');
+    }
+
+    // After review: a big picture whose data is damaged. Each Read again used
+    // to start Chromium and fail the same way, offered for ever.
+    {
+      ocr._deps.launch = realLaunch;
+      const broken = brokenPng(1500, 12000);
+      const id7 = await upload(broken, 'Sample damaged screenshot.png');
+      const l0 = LAUNCH.n, c0 = FAKE.calls.length;
+      const { value: d7 } = await logged(() => lib.finishUpload(sql, authz, id7));
+      ok('* a 1,500 x 12,000 PNG whose data is damaged: no text, stored as a picture that cannot be opened (not too big to read), Read again not offered',
+        d7 && d7.status === 'no_text' && d7.errorCode === 'unreadable' && /^This picture could not be opened: it may be damaged/.test(d7.error || '') && d7.canReread === false
+          && LAUNCH.n - l0 === 1 && FAKE.calls.length === c0, d7 && { s: d7.status, e: d7.error, c: d7.errorCode, r: d7.canReread, launches: LAUNCH.n - l0 });
+      const e7 = await caught(lib.rereadDocument(sql, authz, id7));
+      ok('  a hand-made Read again is refused (409) without starting Chromium',
+        e7 && e7.status === 409 && e7.message === 'Reading this document again would give the same result. The original is kept.' && LAUNCH.n - l0 === 1,
+        e7 ? `${e7.status} ${e7.message}` : 'read');
+    }
+
+    // After review: Read again of a document already read (another tab read it).
+    {
+      const e8 = await caught(lib.rereadDocument(sql, authz, id2));
+      ok('* Read again of a picture already read (in another tab, say): refused (409) saying it has already been read',
+        e8 && e8.status === 409 && e8.message === 'This document has already been read.', e8 ? `${e8.status} ${e8.message}` : 'read');
+    }
+
+    // After review: request A checks a picture, then waits (a slow instance
+    // between its two statements) while request B reads it to the end and
+    // records its sides past what copies cover; then A claims it. A's claim
+    // matches the row as A checked it, so A reads nothing.
+    {
+      let reads = 0;
+      const counting = { ...ocr, ocrDocument: async o => { reads++; return ocr.ocrDocument(o); } };
+      lib._deps.docOcr = () => counting;
+      const held = gate => new Proxy(sql, { apply(t, self, args) {
+        const text = Array.isArray(args[0]) ? args[0].join('?') : String(args[0]);
+        if (/SET status = 'processing'/.test(text)) return gate.then(() => Reflect.apply(t, self, args));
+        return Reflect.apply(t, self, args);
+      } });
+      try {
+        const past = greyPng(9000, 9000, 'race past', 3900000);
+        const id9 = await upload(past, 'Sample race aerial.png');
+        await logged(() => lib.finishUpload(sql, authz, id9));
+        await q('UPDATE mathis_library_docs SET status = $2, error_code = $3, error = $4 WHERE id = $1', [id9, 'no_text', 'too_big_to_read',
+          'This picture is 3.7 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. The original is kept and can still be downloaded.']);
+        const m9 = await lib.getDocument(sql, authz, id9);
+        ok('(setup) a 9,000 x 9,000 picture refused before, its sentence naming no sides: offered', m9 && m9.canReread === true, m9 && [m9.status, m9.errorCode, m9.canReread]);
+        reads = 0;
+        let open; const gate = new Promise(r => { open = r; });
+        const pA = logged(() => lib.rereadDocument(held(gate), authz, id9));
+        await sleep(300);
+        const rB = await logged(() => lib.rereadDocument(sql, authz, id9));
+        const mid = await lib.getDocument(sql, authz, id9);
+        ok('  B reads it, records its sides, and it is no longer offered', rB.value && /9000 \u00d7 9000 pixels/.test(rB.value.error || '') && mid && mid.canReread === false && reads === 1,
+          rB.value ? [rB.value.error, mid && mid.canReread, reads] : rB.error && rB.error.message);
+        open();
+        const rA = await pA;
+        ok('* A, held between its check and its claim: reads nothing (the reader asked once in all), and is answered with the document as it stands',
+          reads === 1 && rA.value && rA.value.status === 'no_text' && rA.value.canReread === false && /9000 \u00d7 9000 pixels/.test(rA.value.error || ''),
+          `reads=${reads} A=${rA.value ? rA.value.status + ' ' + rA.value.errorCode : (rA.error && rA.error.status + ' ' + rA.error.message)}`);
+      } finally { lib._deps.docOcr = () => ocr; }
+    }
 
     // Mathis reading a job's file (the Documents tab's vault).
     const vault = require(root('api/lib/mathis-vault.js'));

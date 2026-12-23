@@ -29,7 +29,10 @@
  * stored or logged, and the picture itself is never changed; only the text
  * comes back, as for any picture. When no copies can be made (past that
  * file's caps, Chromium not starting, or too slow) the picture is refused
- * exactly as before. The copies take at most a third of the budget.
+ * exactly as before. A picture Chromium cannot open or decode (its data cut
+ * short or corrupt) is refused as one that cannot be opened (bad_request),
+ * not for its size: no other try would read it. The copies take at most a
+ * third of the budget.
  *
  * Built on api/ai/receipt-scan.js's pattern: the same SDK, one attempt with
  * the SDK's retries off (its defaults retry a timeout up to thirty minutes
@@ -156,6 +159,10 @@ const OCR_TEXT = {
   bad_request: `The scan reader could not open this file — it may be damaged, too large, or in an unusual format. ${KEPT}`,
   failed: `This scan could not be read. ${KEPT}`,
 };
+
+// A picture too big to send whole whose smaller copies could not be made
+// because the picture itself could not be opened or decoded.
+const PICTURE_DAMAGED = `This picture could not be opened: it may be damaged or in an unusual format. Save a new copy and upload that. ${KEPT}`;
 
 /** The SDK's error as a sentence for the person, with a reason for the caller. */
 function mapApiError(err) {
@@ -328,7 +335,13 @@ async function ocrDocument({ buffer, kind, contentType, pages, budgetMs } = {}) 
     const size = imageSize(buf, type);
     let refusal = null;
     if (buf.length > MAX_OCR_IMAGE_BYTES) {
-      refusal = ocrError('too_large', `This picture is ${mb(buf.length)}, too large to read (the limit is ${mb(MAX_OCR_IMAGE_BYTES)}). Save a smaller copy and upload that. ${KEPT}`);
+      // Its sides named when the header gives them (as picture-pieces.js
+      // takes them), so the library can tell a picture past what smaller
+      // copies cover (mathis-library.js pictureFromCopies) and stop offering
+      // to read it again.
+      const sides = size && Number.isInteger(size.width) && Number.isInteger(size.height)
+        ? ` (${size.width} × ${size.height} pixels)` : '';
+      refusal = ocrError('too_large', `This picture is ${mb(buf.length)}${sides}, too large to read (the limit is ${mb(MAX_OCR_IMAGE_BYTES)}). Save a smaller copy and upload that. ${KEPT}`);
     } else if (size && (size.width > MAX_OCR_IMAGE_SIDE || size.height > MAX_OCR_IMAGE_SIDE)) {
       refusal = ocrError('too_large', `This picture is ${size.width} × ${size.height} pixels; the reader takes at most ${MAX_OCR_IMAGE_SIDE} on a side. Save a smaller copy and upload that. ${KEPT}`);
     }
@@ -340,6 +353,9 @@ async function ocrDocument({ buffer, kind, contentType, pages, budgetMs } = {}) 
       const copies = await _deps.pieces().piecesFor({
         buffer: buf, size, timeoutMs: Math.min(picturePieces.PIECES_MS, Math.floor(budget / 3)), launch: _deps.launch,
       });
+      // Damaged: the same on every try, so not refused for its size (which
+      // the library offers to read again: mathis-library.js pictureFromCopies).
+      if (copies && copies.damaged) throw ocrError('bad_request', PICTURE_DAMAGED);
       if (!copies || !Array.isArray(copies.pieces) || !copies.pieces.length) throw refusal;
       content = piecesContent(copies);
       left = Math.max(1, budget - (Date.now() - t0));

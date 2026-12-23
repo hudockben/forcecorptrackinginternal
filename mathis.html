@@ -2810,9 +2810,20 @@
       if (d.visibility === 'company') return 'Everyone in the company' + (lvl ? ' — ' + lvl : '');
       return '';
     }
+    // A picture too large to read as uploaded that the library offers to read
+    // again from smaller copies.
+    function bigPictureAgain(d) {
+      const L = window.Mathis && window.Mathis.library;
+      return (d.status === 'no_text' || d.status === 'failed') && d.canReread === true && d.kind === 'image' && d.errorCode === 'too_big_to_read'
+        && Boolean(L) && typeof L.reread === 'function';
+    }
     function statusLine(d) {
       if (d.status === 'uploading') return { text: 'Upload not finished.', err: true };
       if (d.status === 'processing') return { text: 'Still being read…', err: false };
+      // Said beside its Read again button.
+      if (bigPictureAgain(d)) {
+        return { text: 'Too large to read as uploaded. Use Read again to read it from smaller copies. The original is kept.', err: true };
+      }
       if (d.status === 'failed') return { text: 'Could not be read: ' + (d.error || 'the file did not read.'), err: true };
       if (d.status === 'no_text') return { text: d.error || 'No text was found in this file.', err: true };
       return null;
@@ -4649,7 +4660,11 @@
           b.disabled = true;
           msg.textContent = '';
           M.library.reread(d.id).then(doc => {
-            const st = statusLine(doc || {});
+            // A big picture still offered after the try: its smaller copies
+            // could not be made this time (the row keeps its own line).
+            const st = doc && bigPictureAgain(doc)
+              ? { text: 'Its smaller copies could not be made just now, so it was not read. Try Read again later. The original is kept.', err: true }
+              : statusLine(doc || {});
             libLine(st && st.err ? quoted(d.title) + ': ' + st.text : 'Read ' + quoted((doc && doc.title) || d.title) + ' again.', Boolean(st && st.err));
             libFocus = key;
             return loadLibrary();

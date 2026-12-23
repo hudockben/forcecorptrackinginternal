@@ -13,9 +13,13 @@
  *                 scale, drawn: { w, h }, the size the pieces are cut from (scale ≤ 1)
  *                 along: 'down' | 'across', count, overlap,
  *                 pieces: [{ mediaType, data: Buffer, box: { x, y, w, h } }] }>
- *     or null when no copies can be made: past the caps below, a picture
- *     Chromium cannot open, Chromium not starting, or not done within
- *     timeoutMs. Never throws; the caller then refuses the picture as before.
+ *     or null when no copies can be made: past the caps below, Chromium not
+ *     starting (or stopping), or not done within timeoutMs. Never throws; the
+ *     caller then refuses the picture as before.
+ *     or { damaged: true } (no pieces) when Chromium is up but cannot open or
+ *     decode the picture itself (its data cut short or corrupt): that is the
+ *     same on every try, so the caller says so rather than refusing it for
+ *     its size (which would be offered Read again for ever).
  *     `size` is the width and height the caller read from the header (null
  *     when it could not): a picture past the caps by it never starts Chromium.
  *     `launch` defaults to ./pdf.js launchBrowser (@sparticuz/chromium on
@@ -105,12 +109,19 @@ window.PP = {
     const url = URL.createObjectURL(S.blob);
     try {
       const img = new Image();
-      await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(new Error('open')); img.src = url; });
-      return { w: img.naturalWidth, h: img.naturalHeight };
+      // A picture the browser cannot open: said, not thrown (damaged).
+      const opened = await new Promise(ok => { img.onload = () => ok(true); img.onerror = () => ok(false); img.src = url; });
+      return opened ? { w: img.naturalWidth, h: img.naturalHeight } : { bad: true };
     } finally { URL.revokeObjectURL(url); }
   },
   async decode() {
-    S.bmp = await createImageBitmap(S.blob, { imageOrientation: 'from-image' });
+    try { S.bmp = await createImageBitmap(S.blob, { imageOrientation: 'from-image' }); }
+    catch (e) {
+      // Its data could not be decoded (corrupt or cut short): said. Anything
+      // else (no memory for it, say) is thrown, and may pass another time.
+      if (e && e.name === 'InvalidStateError' && /decod/i.test(String(e.message || ''))) { S.blob = null; return { bad: true }; }
+      throw e;
+    }
     S.blob = null;
     return { w: S.bmp.width, h: S.bmp.height };
   },
@@ -216,6 +227,11 @@ function quietly(label, why) {
   console.error(`[picture-pieces] no smaller copies: ${label}${why ? ` (${String(why).slice(0, 120)})` : ''}`);
   return null;
 }
+/** A picture Chromium cannot open or decode: the same on every try. */
+function damaged(label) {
+  quietly(label);
+  return { damaged: true };
+}
 
 async function piecesFor({ buffer, size = null, timeoutMs = PIECES_MS, launch = null } = {}) {
   const buf = Buffer.isBuffer(buffer) ? buffer
@@ -257,8 +273,10 @@ async function piecesFor({ buffer, size = null, timeoutMs = PIECES_MS, launch = 
     await page.goto(ORIGIN + '/pieces.html', { waitUntil: 'load', timeout: ms });
     await page.waitForFunction('window.PP_READY === true', { timeout: ms });
     const seen = await page.evaluate(() => window.PP.size());
+    if (seen && seen.bad) return damaged('the picture could not be opened');
     if (!seen || !layoutFor(seen.w, seen.h)) return quietly('past the limits', seen && `${seen.w} x ${seen.h}`);
     const got = await page.evaluate(() => window.PP.decode());
+    if (got && got.bad) return damaged('the picture could not be decoded');
     const lay = got && layoutFor(got.w, got.h);
     if (!lay) return quietly('past the limits', got && `${got.w} x ${got.h}`);
     const maxBytes = Math.min(PIECE_MAX_BYTES, Math.floor(TOTAL_MAX_BYTES / lay.count));

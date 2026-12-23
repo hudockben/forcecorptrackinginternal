@@ -61,6 +61,15 @@
  *     five of them, never the picture); each is a plain chip with the line
  *     saying Mathis reads its text instead; the question hands the model
  *     that text, not the picture; nothing but the text is stored.
+ *   - Read again in the Library drawer (the owner, 2026-12-23): a 1,500 x
+ *     12,000 picture refused when no copies could be made is offered Read
+ *     again as the real listing gives it, with the line "Too large to read
+ *     as uploaded. Use Read again to read it from smaller copies. The
+ *     original is kept."; Read again reads it from five copies (ready, its
+ *     chip no longer "file only"); a 9,000 x 9,000 one (past what the copies
+ *     cover) keeps its own sentence and no Read again. A Read again whose
+ *     copies cannot be made just then says so in the drawer's line (not
+ *     "Use Read again" over again), and the row keeps its Read again.
  *
  * The stand-in model answers 400, as the API does, for any picture past
  * 8,000 px a side that it is handed; it knows the pictures by fingerprint
@@ -823,6 +832,88 @@ async function sectionCopies() {
   } finally { OCR._deps.launch = NO_CHROME; }
 }
 
+// Read again in the Library drawer (the owner's "use recommendations",
+// 2026-12-23): a picture refused as too large to read because its smaller
+// copies could not be made then is offered Read again, as the real listing
+// gives it, with a line saying so; Read again then reads it from smaller
+// copies. One past what the copies cover is not offered.
+const AGAIN_LINE = 'Too large to read as uploaded. Use Read again to read it from smaller copies. The original is kept.';
+async function sectionReadAgain() {
+  const ctx = await newContext();
+  const page = await openConsole(ctx, 'pat.s');
+  try {
+    await page.click('#openLibrary');
+    await page.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false');
+    // Dropped while the reader's Chromium does not start: no copies, refused for its size.
+    const shot = png(1500, 12000, 'again long');
+    await make(page, 'again', shot, 'Sample site screenshot.png', 'image/png');
+    const past = png(9000, 9000, 'again past');
+    await make(page, 'past', past, 'Sample site aerial.png', 'image/png');
+    const l0 = libLists().length;
+    const d = await put(page, 'drop', 'again');
+    await put(page, 'drop', 'past');
+    const sa = await stored('Sample site screenshot.png'), sp = await stored('Sample site aerial.png');
+    ok('(setup) a 1,500 x 12,000 and a 9,000 x 9,000 PNG dropped while no smaller copies could be made: both refused as too large to read, stored byte for byte',
+      sa && sa.sha === sha(shot) && sa.doc.status === 'no_text' && sa.doc.error_code === 'too_big_to_read'
+        && sp && sp.sha === sha(past) && sp.doc.status === 'no_text' && sp.doc.error_code === 'too_big_to_read', [sa && sa.doc, sp && sp.doc]);
+    ok('  the screenshot is a "file only" chip', d.chips.some(c => c.title === 'Sample site screenshot' && c.tags.join() === 'file only'), d.chips);
+    const rowOf = title => page.evaluate(t => {
+      const li = Array.from(document.querySelectorAll('#libList > li.lib-i')).find(x => x.querySelector('.lib-t') && x.querySelector('.lib-t').textContent === t);
+      if (!li) return null;
+      // Its status line (the row's own message line, empty here, has the same class).
+      const st = Array.from(li.querySelectorAll('.lib-s.err')).map(e => e.textContent).filter(Boolean)[0] || null;
+      return { again: Array.from(li.querySelectorAll('.lib-acts .btn')).some(b => b.textContent === 'Read again'), status: st };
+    }, title);
+    await until(async () => libLists().length > l0 && (await rowOf('Sample site screenshot')) && (await rowOf('Sample site aerial')), 15000);
+    const ra = await rowOf('Sample site screenshot'), rp = await rowOf('Sample site aerial');
+    ok('the Library drawer offers Read again for the screenshot (within what smaller copies cover), with the line "' + AGAIN_LINE + '"',
+      ra && ra.again === true && ra.status === AGAIN_LINE, ra);
+    ok('  not for the 9,000 x 9,000 picture (81 million pixels, past what the copies cover): its own sentence, no Read again',
+      rp && rp.again === false && rp.status === sp.doc.error && /9000 \u00d7 9000 pixels/.test(rp.status || ''), rp);
+    // Read again while the reader's Chromium still does not start: the
+    // drawer's line says the copies could not be made just now, not "Use
+    // Read again" over again; the row keeps its line and its Read again.
+    await page.evaluate(() => { document.getElementById('libLine').textContent = ''; });
+    await page.click('#libList > li.lib-i:has(.lib-t:text-is("Sample site screenshot")) .lib-acts .btn:text-is("Read again")');
+    await page.waitForFunction(() => document.getElementById('libLine').textContent.length > 0, null, { timeout: 90000 });
+    const failedLine = await page.evaluate(() => ({ text: document.getElementById('libLine').textContent, cls: document.getElementById('libLine').className }));
+    await until(async () => { const r = await rowOf('Sample site screenshot'); return r && r.again; }, 15000);
+    const still = await rowOf('Sample site screenshot');
+    const sf = await stored('Sample site screenshot.png');
+    ok('* a Read again whose smaller copies cannot be made just then: the drawer\'s line says so (not "Use Read again" again), the original kept',
+      failedLine.text === '\u201cSample site screenshot\u201d: Its smaller copies could not be made just now, so it was not read. Try Read again later. The original is kept.'
+        && /\berr\b/.test(failedLine.cls), failedLine);
+    ok('  the row keeps its line and its Read again; the document as it was',
+      still && still.again === true && still.status === AGAIN_LINE && sf && sf.doc.status === 'no_text' && sf.doc.error_code === 'too_big_to_read' && sf.sha === sha(shot),
+      [still, sf && sf.doc]);
+    await page.evaluate(() => { document.getElementById('libLine').textContent = ''; });
+    // Read again, now that the reader's Chromium starts: read from smaller copies.
+    OCR._deps.launch = null;
+    const r0 = read.length;
+    await page.click('#libList > li.lib-i:has(.lib-t:text-is("Sample site screenshot")) .lib-acts .btn:text-is("Read again")');
+    await page.waitForFunction(() => /again\./.test(document.getElementById('libLine').textContent), null, { timeout: 90000 });
+    await until(async () => { const r = await rowOf('Sample site screenshot'); return r && !r.again && r.status === null; }, 15000);
+    const after = await stored('Sample site screenshot.png');
+    const got = readSince(r0);
+    const ch = after ? await chunksOf(after.doc.id) : [];
+    const rr = await rowOf('Sample site screenshot');
+    ok('  Read again reads it from smaller copies: ready, its text kept, the original unchanged; the row has no Read again now',
+      after && after.doc.status === 'ready' && !after.doc.error_code && after.sha === sha(shot) && ch.join('\n').includes('zqlpictok') && rr && !rr.again && rr.status === null,
+      [after && after.doc, rr, ch.length]);
+    ok('  the reader was handed five copies, each within its limits, never the picture itself',
+      got.length === 1 && got[0].length === 5 && got[0].every(x => keptSharp(x.size) && x.data !== shot.toString('base64')), got.map(g => g.map(x => x.size)));
+    await sleep(300);
+    const chips = await chipInfo(page);
+    ok('  and its chip in the chat box is no longer "file only"', chips.some(c => c.title === 'Sample site screenshot' && c.tags.length === 0), chips);
+    const drawer = await page.evaluate(() => document.getElementById('libList').textContent);
+    ok('  no amount of money in the drawer', !/\$\s?\d/.test(drawer));
+    ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+  } finally {
+    OCR._deps.launch = NO_CHROME;
+    await ctx.close();
+  }
+}
+
 async function sectionOldTabs() {
   const before = widgetBefore();
   const old = before.src;
@@ -879,6 +970,7 @@ async function sectionOldTabs() {
     ['A job page\'s floating panel', sectionPanel],
     ['Pages opened before the change', sectionOldTabs],
     ['Read from smaller copies', sectionCopies],
+    ['Read again in the Library drawer', sectionReadAgain],
   ];
   for (const [name, fn] of sections) {
     if (ONLY && !name.toLowerCase().includes(ONLY)) continue;

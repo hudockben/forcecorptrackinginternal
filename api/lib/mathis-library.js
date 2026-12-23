@@ -1159,17 +1159,41 @@ function planLinkOf(row) {
 /** Whether a note carries the library's own drawing warning. */
 const noteSaysDrawing = note => String(note || '').split('\n').includes(SYSTEM_NOTE + DRAWING_NOTE);
 
+// The sides a picture's refusal names (./doc-ocr.js: "This picture is 1500 ×
+// 12000 pixels; …", and "This picture is 4.2 MB (9000 × 9000 pixels), …").
+const PICTURE_SIDES = /\b(\d{1,9}) \u00d7 (\d{1,9}) pixels\b/;
+
+/**
+ * Whether a picture refused as too large to read may read from temporary
+ * smaller copies (./doc-ocr.js, ./picture-pieces.js): the sides its sentence
+ * names are within what the copies cover (picturePieces.layoutFor: at most
+ * 64 million pixels, drawn in at most 10 pieces). A sentence that names no
+ * sides (one written before they were, or a header the reader could not
+ * read) is not known to be past them, so it may be tried; its next refusal
+ * names the sides when the header gives them. The copies' rules are read
+ * only here, for such a picture, so a listing does not load them.
+ */
+function pictureFromCopies(row) {
+  if (!row || row.kind !== 'image' || row.error_code !== 'too_big_to_read') return false;
+  const m = PICTURE_SIDES.exec(String(row.error || ''));
+  if (!m) return true;
+  try { return Boolean(require('./picture-pieces').layoutFor(Number(m[1]), Number(m[2]))); }
+  catch (_) { return false; }
+}
+
 /**
  * Whether reading a document again could help, and this login may ask: it
  * did not read (no_text or failed), its original is kept, it is not a plan
- * set, the reason may pass (the scan reader busy or too slow, or not known),
- * and this login may manage it. A scan too long or a picture too large reads
- * the same way every time, so it is never offered.
+ * set, the reason may pass (the scan reader busy or too slow, or not known,
+ * or a picture too large that smaller copies may read: pictureFromCopies),
+ * and this login may manage it. A scan too long, a picture past what the
+ * copies cover, or a file with no text or that the reader refused reads the
+ * same way every time, so it is never offered (and rereadDocument refuses it).
  */
 function rereadable(s, row) {
   const code = row.error_code || null;
   return Boolean(s) && (row.status === 'no_text' || row.status === 'failed') && Boolean(row.has_original)
-    && !isPlanRow(row) && (code === null || UNREAD_PASSING.has(code)) && manageableBy(s, row);
+    && !isPlanRow(row) && (code === null || UNREAD_PASSING.has(code) || pictureFromCopies(row)) && manageableBy(s, row);
 }
 
 /** One document as the page and Mathis see it. BIGINTs arrive as strings. */
@@ -2388,9 +2412,15 @@ async function readClaimed(sql, s, row, started) {
 
 /**
  * Read a document's kept original again — after a scan reader that was busy,
- * say. For somebody who may manage it, and only for a document whose text
- * could not be read ('no_text' or 'failed') whose original is still kept.
- * Two at once read it once: the second finds it no longer in that state.
+ * say, or a picture too large to read as uploaded, now from smaller copies.
+ * For somebody who may manage it, and only for a document whose text could
+ * not be read ('no_text' or 'failed') whose original is still kept, and only
+ * where the library offers it (rereadable): anything else is refused (409)
+ * without a read. Two at once read it once: the second finds it no longer in
+ * that state. The claim matches the row exactly as it was checked (its status,
+ * code and sentence), so a request that checked it before another read
+ * settled it (a picture's sides recorded past what copies cover, say) does
+ * not read it again: it gets the document as it stands.
  */
 async function rereadDocument(c, authz, id) {
   const s0 = requireScope(authz);
@@ -2402,14 +2432,21 @@ async function rereadDocument(c, authz, id) {
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not have it read again.');
   if (isPlanRow(row)) throw new LibraryError(409, PLANS_READ_ELSEWHERE);
+  // Read already (in another tab, say), or being read now: said so.
+  if (row.status === 'ready') throw new LibraryError(409, 'This document has already been read.');
+  if (row.status === 'processing') throw new LibraryError(409, 'This document is being read now.');
   if (row.status !== 'no_text' && row.status !== 'failed') {
     throw new LibraryError(409, 'Only a document whose text could not be read can be read again.');
   }
   if (!row.has_original) throw new LibraryError(409, 'The original of this document is not kept. Upload the file again.');
+  // Only where the library offers Read again (rereadable): a read that would
+  // give the same answer is not run.
+  if (!rereadable(s, row)) throw new LibraryError(409, 'Reading this document again would give the same result. The original is kept.');
   const started = Date.now();
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, error_code = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.status = ${row.status}
+      AND d.error_code IS NOT DISTINCT FROM ${row.error_code == null ? null : row.error_code} AND d.error IS NOT DISTINCT FROM ${row.error == null ? null : row.error}
       AND d.kind IS DISTINCT FROM ${PLAN_KIND}
     RETURNING ${DOC_COLS}`);
   if (!claimed.length) {

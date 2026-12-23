@@ -216,8 +216,14 @@ const HANDLERS = {
 // The library's reader of scans (a picture is read with the model): a
 // stand-in, so no picture leaves this machine.
 const LIB = require(path.join(ROOT, 'api/lib/mathis-library.js'));
-// st.ocrBlank: the scan reads as blank (a "file only" chip on the Mathis page).
-LIB._deps.docOcr = () => ({ ocrDocument: async () => (st.ocrBlank ? { pages: [] } : { pages: [{ page: 1, text: 'Sample screenshot text' }] }) });
+// st.ocrBusy: the scan reader is busy (as api/lib/doc-ocr.js marks it, reason
+// 'unavailable'), so the scan reads no text (a "file only" chip on the Mathis
+// page) and the library offers Read again for it (it reads only what it offers).
+const OCR_BUSY = 'The scan reader is busy just now. Try again in a few minutes. The original is kept and can still be downloaded.';
+LIB._deps.docOcr = () => ({ ocrDocument: async () => {
+  if (st.ocrBusy) throw Object.assign(new Error(OCR_BUSY), { reason: 'unavailable', userFacing: true });
+  return { pages: [{ page: 1, text: 'Sample screenshot text' }] };
+} });
 
 // ── The company ─────────────────────────────────────────────────────────────
 const CO = 'PASTEDROP';
@@ -1058,22 +1064,22 @@ async function sectionConsole() {
   ok('  a folder dropped: "open Library and use “Upload a folder…”"', lf && lf.text === '\u201cSample site photos\u201d is a folder. A folder can\u2019t go with a question. '
     + 'To add a whole folder to your library, open Library and use \u201cUpload a folder\u2026\u201d.', lf);
 
-  // Two files dropped, the first a scan with no text: it goes as "file only",
+  // Two files dropped, the first a scan the reader was too busy for: it goes as "file only",
   // and why is still said once the second has gone up after it.
-  st.ocrBlank = true;
+  st.ocrBusy = true;
   const sb = starts().length;
   await page.evaluate(files => window.__pd.drag('drop', '#mathis-input', files),
     [F('Sample blank scan.pdf', 'application/pdf', pdf('')), F('Sample memo.txt', 'text/plain', Buffer.from('Sample memo text.'))]);
   await until(async () => (await chips(page)).length === 3, 20000);
   await settled(page);
   await sleep(300);
-  st.ocrBlank = false;
+  st.ocrBusy = false;
   const fo = await page.evaluate(() => [...document.querySelectorAll('#mathis-attach .mathis-chip')].map(c => c.querySelector('span').textContent + (c.querySelector('.mathis-chip-fo') ? ' [file only]' : '')));
   const lb = await line(page);
   ok('  two files dropped, a blank scan first: both go on, the scan as "file only"', fo.slice(1).join('|') === 'Sample blank scan [file only]|Sample memo'
     && starts().length === sb + 2, fo);
   ok('  and the line still says why the scan went as "file only" (not as a refusal)', lb && !lb.err
-    && lb.text === '\u201cSample blank scan.pdf\u201d: No readable text was found in this scan. The original is kept. '
+    && lb.text === '\u201cSample blank scan.pdf\u201d: ' + OCR_BUSY + ' '
       + 'Mathis can file it onto an order or into Documents, but cannot read it.', lb);
   // Read again makes the scan readable: its tag and the line saying why go together.
   const scan = (await libDocs()).find(d => d.filename === 'Sample blank scan.pdf');

@@ -1506,10 +1506,12 @@ async function dbSection() {
       const a = U.owner.authz;
       TXT.detect = () => ({ kind: 'image', contentType: 'image/gif' });
       TXT.extract = async () => ({ pages: [], thin: true, warnings: [], pageCount: null });
-      OCR.run = async () => { const e = new Error('The scan reader is busy just now. Try again in a few minutes. The original is kept and can still be downloaded.'); e.userFacing = true; throw e; };
+      // As the scan reader marks it (api/lib/doc-ocr.js: reason 'unavailable'), so it is coded busy:
+      // Read again is offered, and the endpoint reads only what is offered.
+      OCR.run = async () => { const e = new Error('The scan reader is busy just now. Try again in a few minutes. The original is kept and can still be downloaded.'); e.userFacing = true; e.reason = 'unavailable'; throw e; };
       const s = await uploadAll(as(a), a, Buffer.from('GIF89a scan bytes'), { filename: 'busy.gif', visibility: 'division', division: 'turf' });
       let d = await quiet(() => lib.finishUpload(as(a), a, s.id));
-      assert('a scan the reader was too busy for: no_text, original kept', d.status === 'no_text' && d.downloadable, d.error);
+      assert('a scan the reader was too busy for: no_text, original kept, coded busy and offered Read again', d.status === 'no_text' && d.downloadable && d.errorCode === 'busy' && d.canReread === true, d.error);
       let r = await call({ method: 'POST', token: U.turfL1.token, body: { action: 'reread', id: s.id } });
       assert('reading it again is refused to somebody who can read but not manage it (403)', r.statusCode === 403, JSON.stringify(r.body));
       r = await call({ method: 'POST', token: U.other.token, body: { action: 'reread', id: s.id } });
