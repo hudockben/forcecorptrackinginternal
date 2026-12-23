@@ -316,6 +316,14 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       // The 403 above has already answered a login with no library.
       if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits(lib.libraryScope(authz)) });
+      if (has(q, 'draft')) {
+        // A document Mathis made in the chat (api/lib/doc-make.js): its maker
+        // only, for 24 hours, while their access still covers what it was
+        // made from. Every miss is the same 404; a check that cannot be made
+        // sends no bytes.
+        const r = await require('../lib/doc-make').readDraft(sql, authz, q.draft, has(q, 'part') ? q.part : null);
+        return res.status(r.status).json(r.body);
+      }
       if (has(q, 'plan_jobs')) {
         return res.status(200).json(await plans.planJobs(sql, authz, q.division));
       }

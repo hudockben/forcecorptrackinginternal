@@ -982,6 +982,9 @@ const TOOL_KEYS = Object.freeze({
   read_plan_sheet:       planReadKeys,
   read_plan_review:      planReadKeys,
   plan_compare:          planCompareKeys,
+  // A made document (api/lib/doc-make.js run keys its own returns): the
+  // draft's made keys, the owner's only for anything else.
+  make_document:         (c, input, out) => (out.draft && Array.isArray(out.madeKeys) && out.madeKeys.length ? out.madeKeys : ownerOnly(c)),
 });
 
 /** Whether a tool name has keys declared (an action tool always has: owner-only). */
@@ -2976,6 +2979,24 @@ function seedText(ownerName, pairs, asOf) {
   return `${head}\n\n${body.length > max ? body.slice(-max) : body}`;
 }
 
+/**
+ * Whether a made document's keys (api/lib/doc-make.js: the turn's records
+ * when it was made) are all still met by its maker now, judged as their own
+ * answer would be: the library's live checks in owner mode, then `meets` on
+ * each key. Markers are never judged as access. Throws when a check cannot
+ * be made; the caller sends no bytes and says the file could not be checked.
+ */
+async function ownerMeetsKeys(sql, authz, keys) {
+  const list = (Array.isArray(keys) ? keys : [])
+    .map(k => (typeof k === 'string' ? { key: k } : k))
+    .filter(k => k && isStr(k.key) && !isMarker(k.key))
+    .map(k => ({ ref: isStr(k.ref) ? k.ref : 'k', key: k.key, detail: k.detail && typeof k.detail === 'object' ? k.detail : {} }));
+  if (!list.length || !authz || authz.userId == null) return false;
+  const msg = { sourcesRecorded: true, keys: list.concat([{ ref: 'ver', key: `${MARKERS.ver}${LEDGER_VERSION}`, detail: {} }]) };
+  const live = await liveChecks(sql, authz, [msg], { owner: true });
+  return list.every(k => meets(k, authz, { owner: true, live }));
+}
+
 module.exports = {
   LEDGER_VERSION,
   LEDGER_VERSIONS,
@@ -3065,5 +3086,6 @@ module.exports = {
   seedFor,
   seedText,
   _share: { F, runF, rangeOf, targetLists, shareBody, newOf, peopleFrom, sharedRows, nextPair },
+  ownerMeetsKeys,
   _test,
 };

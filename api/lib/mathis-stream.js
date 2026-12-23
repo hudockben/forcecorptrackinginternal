@@ -148,6 +148,9 @@ function sseSink(res) {
     // server, drawn by a widget that claimed 'action'. Never sent to one that
     // did not: such a widget is never offered the tools that make one.
     proposal: card  => send('proposal', card),
+    // A made document's draft (api/lib/doc-make.js): sent only to a console
+    // that claimed 'make', the only one ever offered the tool.
+    made:    info   => send('made', info),
     error:   msg    => { send('error', { error: msg }); open = false; try { res.end(); } catch {} },
     done:    payload => { send('done', payload); open = false; try { res.end(); } catch {} },
   };
@@ -155,7 +158,7 @@ function sseSink(res) {
 
 /** The same pipeline, buffered into one JSON body. */
 function jsonSink(res) {
-  const steps = [], digests = [], lookups = [], proposals = [];
+  const steps = [], digests = [], lookups = [], proposals = [], made = [];
   let text = '';
   return {
     sse: false,
@@ -164,6 +167,7 @@ function jsonSink(res) {
     figures: digest => { digests.push(digest); },
     lookup:  digest => { lookups.push(digest); },
     proposal: card  => { proposals.push(card); },
+    made:    info   => { made.push(info); },
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
     done:    payload => res.status(200).json({
       ok: true,
@@ -179,6 +183,9 @@ function jsonSink(res) {
       // Change cards made this turn (the SSE path's `proposal` events), for
       // the widget's JSON retry. Empty on every turn that made none.
       proposals,
+      // Drafts made this turn (the SSE path's `made` events): only on a turn
+      // that made one, so every other answer's body is as it was.
+      ...(made.length ? { made } : {}),
       ...payload,
     }),
   };

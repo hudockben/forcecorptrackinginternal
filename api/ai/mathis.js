@@ -897,7 +897,11 @@ module.exports = async (req, res) => {
     const l = kinds.map(k => tools_.LISTEN_LABEL[k] || k);
     return l.length < 2 ? (l[0] || '') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`;
   };
-  const offeredTools = tools_.toolsFor(scope, division, authz, { renders }).concat(actionTools);
+  // A document made from this turn's records (C, ../lib/doc-make.js): only
+  // for a console that claims 'make', in the user's own unshared
+  // conversation, on a request with a turn id (one draft per turn).
+  const canMake = renders.includes('make') && Boolean(threadOwned && threadId) && !sharedThread && Boolean(turnId);
+  const offeredTools = tools_.toolsFor(scope, division, authz, { renders, makeTurn: canMake }).concat(actionTools);
   // A follow-up offers only the reads its allowlist names (PR 6).
   const tools = seeded ? offeredTools.filter(t => share_.SEEDED_TOOLS.includes(t.name)) : offeredTools;
   const offeredNames = new Set(tools.map(t => t.name));
@@ -1145,6 +1149,18 @@ module.exports = async (req, res) => {
   // with the turn; never sent to the model or the browser, and nothing it
   // does can change either.
   const ledger = share_.newLedger({ ownerId: authz.userId, authz });
+  if (canMake) {
+    // What make_document reads (doc-make.js run): this turn's query_data
+    // results as they come (mathis-tools.js keepForMaker), and the turn.
+    // Server-side only; nothing here reaches the model or the browser.
+    c.turnResults = [];
+    c.makeTurn = {
+      startedAt, wallBudgetMs: WALL_BUDGET_MS, now: () => clock.now(), ledger, attachments, replayedAnswerIds, historyIds,
+      threadId, turnId, planTurn: false, sink, made: false, message,
+      question: attachments.length ? `${message}\n${attachments.map(tools_.attachmentNote).join('\n')}` : message,
+      focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null,
+    };
+  }
 
   let toolCallsUsed = 0;
   // Change cards made this turn, and propose_ calls (a question back counts
@@ -1403,13 +1419,21 @@ module.exports = async (req, res) => {
                 : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
           if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
           results.push({ type: 'tool_result', tool_use_id: t.id, content });
+        } else if (t.name === 'make_document' && out && out.draft) {
+          // A draft made (doc-make.js): its card to a console that claims
+          // 'make' (the only one offered the tool), one line to the model.
+          if (renders.includes('make') && typeof sink.made === 'function') sink.made(out.draft);
+          results.push({ type: 'tool_result', tool_use_id: t.id, content: String(out.modelText || 'Draft made.') });
         } else {
           const why = String((out && out.error) || 'No data.');
           // A job name typed a little wrong (the data engine's correction,
           // mathis-data/engine.js jobNameCorrection) is the model's to ask
           // again, not a question the turn could not answer: it stays out of
-          // mathis_gaps, which orders the remaining work by what failed.
-          if (!JOB_NAME_CORRECTION.test(why)) {
+          // mathis_gaps, which orders the remaining work by what failed. So
+          // does a file make_document refused (its own words, a limit, the
+          // time): the model's to say or to fix, and its words may carry a
+          // figure the model wrote.
+          if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
             noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
               (t.input && t.input.division) || null, why);
           }

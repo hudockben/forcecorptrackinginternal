@@ -34,6 +34,8 @@ const digests = require('./mathis-digests');
 const help    = require('./mathis-help');
 const data    = require('./mathis-data');
 const library = require('./mathis-library');
+// Loaded when used: it reads the share, the library and the PDF renderer.
+const docMake = () => require('./doc-make');
 // One file of a job's Documents tab, read through the Download button's own
 // gate (./vault-gate.js). See registerVault below.
 const vault   = require('./mathis-vault');
@@ -132,7 +134,9 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // 'places' (docs8 B): a chat file filed into the library's folders, posted to
 // the Safety Center or made the report logo; only a console that claims it
 // is offered those tools, and only it may confirm or undo their cards.
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places'];
+// 'make': a made document's card (C, api/lib/doc-make.js): only a console
+// that claims it is offered make_document (none does until F1).
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -144,6 +148,8 @@ const RENDER_FOR_TOOL = {
   // set against its bid: the same digest, drawn by a widget that claims 'compare'.
   [planTools.PLAN_SETS]: 'plans', [planTools.READ_SHEET]: 'plans', [planTools.READ_REVIEW]: 'plans',
   [planTools.PLAN_COMPARE]: 'compare',
+  // A made document: its card under the reply (Preview, Download, Save).
+  make_document: 'make',
   // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
   ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
@@ -1161,6 +1167,14 @@ function toolsFor(scope, division, authz, opts) {
     tools.push(...planTools.definitions().filter(t => !needsUnclaimedRender(t.name, renders)));
   }
 
+  // A document made from this turn's records (C): to a console that draws
+  // its card, in the user's own unshared conversation with a turn id
+  // (opts.makeTurn, the chat's), and to a login with a library, since only
+  // the library's read route opens the draft. docMake.run checks again.
+  if (!needsUnclaimedRender('make_document', renders) && opts && opts.makeTurn === true && library.hasLibrary(authz)) {
+    tools.push(docMake().definition());
+  }
+
   // One job file's text (a contract, a change order, a permit), to a widget
   // that can list its source and a login that may open files in at least one
   // division it is offered here. The enum is only those divisions; which
@@ -1212,6 +1226,8 @@ const AREA_STEP = {
 };
 function stepLabel(name, input) {
   if (name === 'get_help') return 'Checking how this page works';
+  // Never the title: the model wrote it.
+  if (name === 'make_document') return 'Making the file';
   // Never a title: the step is on screen before anything was read, and an id
   // the model guessed must not be turned into a name.
   if (name === 'search_library') return 'Searching the library';
@@ -1396,6 +1412,19 @@ function focusQuery(focus, input) {
 }
 
 /**
+ * A query_data result kept for make_document (C), when the chat keeps them
+ * (c.turnResults, only for a console that claims 'make'): "q1", "q2", … in
+ * the order of this turn's results, with the engine's server-only `made`.
+ * The result itself is returned untouched: the model's copy is the same.
+ */
+function keepForMaker(c, out) {
+  if (c && Array.isArray(c.turnResults) && out && out.digest && out.made && typeof out.made === 'object') {
+    c.turnResults.push({ handle: `q${c.turnResults.length + 1}`, dataset: out.digest.dataset, made: out.made, digest: out.digest });
+  }
+  return out;
+}
+
+/**
  * Run one tool call.
  *
  * Returns { digest } on success or { error } with a sentence addressed to the
@@ -1433,7 +1462,13 @@ async function runToolCall(c, name, input) {
     return await browse.run(c, name, input, browseReach(c.authz));
   }
   // A set this login may not read answers exactly like one that does not exist.
-  if (planTools.NAMES.includes(name)) return await planTools.run(c, name, input);
+  if (planTools.NAMES.includes(name)) {
+    // A file made later in this turn drops every money column (doc-make.js).
+    if (c && c.makeTurn) c.makeTurn.planTurn = true;
+    return await planTools.run(c, name, input);
+  }
+  // A document from this turn's results (C): it keys its own returns.
+  if (name === 'make_document') return await docMake().run(c, input);
   if (name === 'search_library' || name === 'read_library_document') {
     // The library re-derives this login's levels from c.authz (re-read this
     // turn) and filters by them in the same statement that reads; a document
@@ -1475,9 +1510,9 @@ async function runToolCall(c, name, input) {
       if (f.error) return { error: f.error };
       const out = await data.runQuery(c, f.input || {});
       if (out && out.digest && f.injected.length) out.digest.focus = f.names;
-      return out;
+      return keepForMaker(c, out);
     }
-    return await data.runQuery(c, input || {});
+    return keepForMaker(c, await data.runQuery(c, input || {}));
   }
 
   if (name === 'get_help') {

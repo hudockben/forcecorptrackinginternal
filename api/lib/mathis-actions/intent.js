@@ -1854,15 +1854,27 @@ function isPOKind(kind) {
  * or one of its own choices sent back).
  */
 function gate({ message, renders, threadOwned, shared, needs, fileCount, records, hadFiles }) {
+  // A document asked for (C), read only for a console that claims 'make',
+  // in the user's own unshared conversation: its words do not also open the
+  // purchase-order tools ("make a spreadsheet of last week's truck tickets").
+  // Words that name a purchase order ("make a PO from this PDF", "add a
+  // delivery to PO-0120 and make a pdf") are a purchase-order request first:
+  // the make words never close those tools. Every other console reads
+  // exactly as before.
+  const claimsMake = Array.isArray(renders) && renders.includes('make');
+  const make = claimsMake && Boolean(threadOwned) && !shared && readMake(message).make;
   // docs8 A: files help and make help offer no tool, for any widget; the chat
   // handler adds what to say. A choice button's text sent back is neither.
+  // Make help ("cannot make a file yet") only for a console without the
+  // 'make' claim: one that claims it reads the make words as C does.
   const choice = Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
-  const makeHelp = !choice && makeHelpOf(message, records);
+  const makeHelp = !choice && !claimsMake && makeHelpOf(message, records);
   const filesHelp = !choice && filesHelpOf(message, fileCount, hadFiles);
   // A PO change typed beside it keeps the PO gate; the line still says the
   // file cannot be made.
   const makeBlocks = makeHelp && !makeAlsoChangesPO(message, records);
-  const out = gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp: makeBlocks });
+  const out = gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp: makeBlocks, make: make && !namesPO(message) });
+  if (make) out.make = true;
   out.makeHelp = makeHelp;
   out.filesHelp = filesHelp;
   // Filing words with no file on this turn ("save this file", "how do I
@@ -1911,7 +1923,7 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   const madeNotNamed = !choice && !(Number(fileCount) > 0) && makeWordsOf(message) && !filingNamesFile(message);
   const filing = f.filing && !answer && !filesHelp && !nothingToFile && !madeNotNamed;
   // ...and the model is told the file cannot be made.
-  if (f.filing && madeNotNamed) out.makeHelp = true;
+  if (f.filing && madeNotNamed && !claimsMake) out.makeHelp = true;
   out.intent = Object.assign({}, out.intent, { filing });
   if (filing) {
     out.files = true;
@@ -1930,7 +1942,7 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   return out;
 }
 
-function gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp }) {
+function gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp, make }) {
   const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], delKinds: {}, po: false, intent: readIntent(message, records) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
@@ -1948,7 +1960,7 @@ function gatePO({ message, renders, threadOwned, shared, needs, records, makeHel
   const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [], delKinds: intent.delKinds || {} };
   // docs8 A: a file asked to be made opens no PO and no family tool (until C).
   if (makeHelp) return Object.assign({}, none, { intent });
-  if (intent.poChange) {
+  if (intent.poChange && !make) {
     return Object.assign({ offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, po: true, intent }, fam);
   }
   if (open) {
@@ -1958,7 +1970,7 @@ function gatePO({ message, renders, threadOwned, shared, needs, records, makeHel
     return Object.assign({ offer: true, del: openAllowsDelete(open), kinds, po, intent }, fam);
   }
   // A row family's words alone: its tools, and no purchase-order tool.
-  if (intent.change) return Object.assign({ offer: true, del: false, kinds: [], po: false, intent }, fam);
+  if (make ? fam.families.length > 0 : intent.change) return Object.assign({ offer: true, del: false, kinds: [], po: false, intent }, fam);
   return Object.assign({}, none, { intent });
 }
 
@@ -1983,7 +1995,59 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
+// ── A document asked for (C) ─────────────────────────────────────────────
+// A make verb, then within a few words a file noun: "make a PDF of last
+// week's production", "write a letter to …", "export the truck tickets to
+// Excel". Never a folder made ("create a folder called Permits": the
+// Documents family's), a custom report or a page's own report (the report
+// family's, or a record), or a reading question ("show me …", "how do I …").
+const MAKE_VERBS = 'make|makes|making|create|creates|creating|write|writes|writing|draft|drafts|drafting|build|builds|building|export|exports|exporting|generate|generates|generating';
+const MAKE_NOUNS = 'documents?|docs?|pdfs?|spreadsheets?|excel|xlsx|word|docx|csv|letters?|rfqs?|memos?|lists?|reports?|workbooks?';
+const MAKE_RE = new RegExp(`\\b(?:${MAKE_VERBS})\\b(?:\\s+[^\\s.!?;]+){0,8}?\\s+(?:a\\s+|an\\s+|the\\s+|into\\s+|in\\s+|as\\s+|to\\s+)?(${MAKE_NOUNS})\\b`, 'i');
+const MAKE_FOLDER_RE = new RegExp(`\\b(?:${MAKE_VERBS}|add|adds|adding)\\s+(?:(?:a|an|the|new|another|one|empty)\\s+)*(?:sub-?)?folders?\\b`, 'i');
+const MAKE_NOT_REPORT_RE = /\b(?:custom|auto|automatic|automated|scheduled|daily|haul(?:ing)?|incident|driver|injury|accident)\s+reports?\b|\breport\s+(?:templates?|schedules?|footer|contacts?|branding)\b/i;
+const MAKE_QUESTION_RE = /^\s*(?:how|what|what's|whats|why|where|when|which|who|whose|show|list|tell\s+me|did|does|do\s+(?:we|i|they)|is|are|was|were|has|have|had)\b/i;
+
+// A purchase order named: "PO", "P.O.", "POs", "purchase order", a PO
+// number, a delivery (one goes on an order).
+const MAKE_PO_RE = /\b(?:p\.?o\.?(?:'?s)?|purchase\s+orders?|deliver(?:y|ies))\b|\bpo[-#\s]?\d+\b/i;
+function namesPO(message) { return MAKE_PO_RE.test(textOf(message)); }
+
+/**
+ * Does the message ask for a document to be made? → { make }. A make verb
+ * whose object is a purchase order ("make a PO from this PDF", "create a PO
+ * for Job 1001 from the bid list", "build a purchase order from this pdf")
+ * makes an order, not a document; "export the purchase orders to Excel" and
+ * "make a PDF of the open POs" are documents.
+ */
+const MAKE_PHRASE_END = new Set(['from', 'for', 'of', 'on', 'onto', 'with', 'to', 'and', 'or', 'in', 'into', 'as', 'about', 'that', 'which',
+  'using', 'by', 'at', 'per', 'off', 'under', 'against', 'showing', 'listing', 'covering', 'including']);
+function makesOrder(text, at) {
+  // The words right after the verb, up to a preposition or the sentence's
+  // end: the thing made is the last of them.
+  const words = text.slice(at).split(/[.!?;,\n]/)[0].trim().split(/\s+/).slice(1);
+  const phrase = [];
+  for (const w of words) {
+    if (MAKE_PHRASE_END.has(w.toLowerCase())) break;
+    phrase.push(w);
+  }
+  const head = (phrase[phrase.length - 1] || '').toLowerCase().replace(/[^a-z0-9.'-]/g, '');
+  const before = (phrase[phrase.length - 2] || '').toLowerCase();
+  return /^(?:p\.?o\.?(?:'?s)?|po-?\d+|deliver(?:y|ies))$/.test(head) || (/^orders?$/.test(head) && before === 'purchase');
+}
+function readMake(message) {
+  const t = textOf(message);
+  if (!t || MAKE_QUESTION_RE.test(t) || MAKE_FOLDER_RE.test(t)) return { make: false };
+  const re = new RegExp(MAKE_RE.source, 'gi');
+  for (const m of t.matchAll(re)) {
+    if (!/^export/i.test(m[0]) && makesOrder(t, m.index)) continue;
+    if (/^reports?$/i.test(m[1]) && MAKE_NOT_REPORT_RE.test(t)) continue;
+    return { make: true };
+  }
+  return { make: false };
+}
+
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

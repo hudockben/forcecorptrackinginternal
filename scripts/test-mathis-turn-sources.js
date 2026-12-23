@@ -452,13 +452,14 @@ async function askSeen(L, body, o) {
     const shapes = [{ turf: 'level3' }, { paving: 'level1' }, { turf: 'sales' }, { timesheet: 'level1' }, { executive: 'level1' },
       { purchase_orders: 'level2' }, { quarry: 'level3', safety: 'level1', fuel: 'level1', driver: 'level1' }];
     const renderSets = [[], ['query'], ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi'],
-      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans', 'compare']];
+      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans', 'compare'],
+      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans', 'compare', 'make']];
     for (const roles of shapes) {
       const L = login(roles);
       const scope = mctx.divisionScope(L);
       for (const d of [null, 'all', ...Object.keys(roles)]) {
         for (const renders of renderSets) {
-          for (const t of tools_.toolsFor(scope, d, L, { renders }) || []) grid.add(t.name);
+          for (const t of tools_.toolsFor(scope, d, L, { renders, makeTurn: true }) || []) grid.add(t.name);
         }
       }
     }
@@ -468,6 +469,10 @@ async function askSeen(L, body, o) {
     assert('…and the plan tools: dispatched by their list, and offered by the grid to a widget that draws them',
       Boolean(planTools) && planTools.NAMES.length >= 3 && planTools.NAMES.every(n => names.includes(n) && grid.has(n)),
       planTools ? planTools.NAMES.filter(n => !names.includes(n) || !grid.has(n)).join(', ') : 'api/lib/mathis-plan-tools.js missing');
+    // A made document (doc-make.js): offered to a console that claims
+    // 'make' in a turn that may make one, so its keys are checked here too.
+    assert('…and make_document: dispatched, and offered by the grid to a console that claims \'make\'',
+      names.includes('make_document') && grid.has('make_document'), `dispatched ${names.includes('make_document')}, offered ${grid.has('make_document')}`);
     const actionNames = [...actions_.registry.BY_NAME.keys()];
     const all = [...new Set([...names, ...grid, ...actionNames])];
     const undeclared = all.filter(n => !share.declares(n));

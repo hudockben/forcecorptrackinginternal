@@ -3715,6 +3715,78 @@ CREATE TABLE IF NOT EXISTS equipment_tie_picks (
   PRIMARY KEY (company_code, division, old_norm, job_id)
 );
 
+-- MATHIS MAKES A DOCUMENT (C): a draft PDF, Excel, CSV or Word file made in
+-- the chat from the turn's own records, at the asker's level
+-- (api/lib/doc-make.js). Only its maker reads it, for 24 hours, and only
+-- while their access still covers what it was made from (made_keys judged
+-- as their own answer, and access_mark too when keys_tracked is false: a
+-- draft made on a preview or from an earlier answer with no keys). The
+-- bytes are in parts and the text the maker wrote beside them, so saving
+-- never reads the file again. Separate tables, not a library status, so no
+-- library read has to learn to skip drafts. One draft per turn (turn_id).
+-- The sweep (api/cron/mathis-actions-sweep.js) deletes expired drafts, and
+-- deleting the conversation deletes its drafts. Final before the first
+-- push: a later column comes by ALTER TABLE, never by editing this CREATE.
+-- Kept before the library section, which stays the file's last
+-- (scripts/test-mathis-library.js).
+CREATE TABLE IF NOT EXISTS mathis_made_drafts (
+  id              BIGSERIAL   PRIMARY KEY,
+  company_code    TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  owner_id        INTEGER     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  thread_id       BIGINT      NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+  turn_id         TEXT        NOT NULL,
+  format          TEXT        NOT NULL,
+  title           TEXT        NOT NULL,
+  filename        TEXT        NOT NULL,
+  content_type    TEXT        NOT NULL,
+  size_bytes      BIGINT      NOT NULL,
+  sha256          TEXT        NOT NULL,
+  part_count      INTEGER     NOT NULL,
+  text_chars      INTEGER     NOT NULL DEFAULT 0,
+  made_from_tier  TEXT        NOT NULL,
+  made_keys       JSONB       NOT NULL,
+  keys_tracked    BOOLEAN     NOT NULL DEFAULT FALSE,
+  access_mark     TEXT,
+  for_outside     BOOLEAN     NOT NULL DEFAULT FALSE,
+  pages           INTEGER,
+  row_count       INTEGER,
+  held_count      INTEGER     NOT NULL DEFAULT 0,
+  unknown_count   INTEGER     NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at      TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mathis_made_draft_parts (
+  draft_id      BIGINT      NOT NULL REFERENCES mathis_made_drafts(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  part_no       INTEGER     NOT NULL,
+  bytes         BYTEA       NOT NULL,
+  PRIMARY KEY (draft_id, part_no)
+);
+
+CREATE TABLE IF NOT EXISTS mathis_made_draft_text (
+  draft_id      BIGINT      NOT NULL REFERENCES mathis_made_drafts(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  chunk_no      INTEGER     NOT NULL,
+  text          TEXT        NOT NULL,
+  PRIMARY KEY (draft_id, chunk_no)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS mathis_made_drafts_turn_idx
+  ON mathis_made_drafts (company_code, owner_id, turn_id);
+
+CREATE INDEX IF NOT EXISTS mathis_made_drafts_live_idx
+  ON mathis_made_drafts (company_code, owner_id, expires_at);
+
+-- The card's own lines (made from what, what an outside file left out,
+-- prices left out), so a retried request gets the same card.
+ALTER TABLE mathis_made_drafts
+  ADD COLUMN IF NOT EXISTS card_notes JSONB;
+
+-- The day's count of drafts made, beside the day's turns (50 a day).
+ALTER TABLE mathis_usage
+  ADD COLUMN IF NOT EXISTS made_drafts INTEGER NOT NULL DEFAULT 0;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY — outside documents Mathis can search and read
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

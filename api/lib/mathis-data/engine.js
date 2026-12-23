@@ -1108,6 +1108,41 @@ const HELD_WHY = 'not shown at this login\'s level';
 
 const UNMATCHED_JOB_LIMIT = '`unmatchedJobs` names a job asked for that matches no job this user can read, under any spelling close to it. The empty answer is about that name, not about a job: never say the job has no rows (no invoices, no cost, nothing logged). Ask the user which job they mean — never say the job does not exist.';
 
+// ── What the document maker reads (server only) ──────────────────────────
+// Which cells of a result this login's level holds back, for
+// api/lib/doc-make.js. It rides on `made`, beside `digest` and `used`: never
+// serialised, never in the model's copy or the page's. A grouped cell is
+// all-held when every row it was fed holds the metric's field (or a ratio's
+// `per`) back: its figure (blank, as finishMetric leaves a distinct count
+// over such rows) says nothing, so the maker prints the held words there. A bare count reads no
+// field and is never held. A group's key is held when a row it was fed holds
+// the grouped field back (the loader blanks it, so those rows fall into the
+// blank group): the maker prints the held words there too, never "—".
+const MADE_MONEY = new Set(['money', 'price']);
+function madeTally(ds, metrics, groupBy) {
+  const watch = metrics.filter(m => m.fn !== 'count' && m.field)
+    .map(m => [m.key, [m.field].concat(m.per ? [m.per] : [])]);
+  const keyWatch = (groupBy || []).filter(g => g && g.field).map(g => [g.key, g.field]);
+  return {
+    fresh: () => ({ rows: 0, held: new Map(), keys: new Map() }),
+    add(t, held) {
+      t.rows++;
+      if (!held) return;
+      for (const [k, fs] of watch) if (fs.some(f => held.has(f))) t.held.set(k, (t.held.get(k) || 0) + 1);
+      for (const [k, f] of keyWatch) if (held.has(f)) t.keys.set(k, (t.keys.get(k) || 0) + 1);
+    },
+    all: (t, k) => Boolean(t) && t.rows > 0 && t.held.get(k) === t.rows,
+    some: (t, k) => Boolean(t) && (t.held.get(k) || 0) > 0 && t.held.get(k) < t.rows,
+    // A key held on every row of its group ('all'), or on some of them, the
+    // others with no value on file ('some').
+    key: (t, k) => (!t || !(t.keys.get(k) > 0) ? null : t.keys.get(k) === t.rows ? 'all' : 'some'),
+    // A metric that carries dollars: a sum, average, extreme or per-day of a
+    // money or price field, or a ratio with one on either side.
+    money: m => m.fn !== 'count' && m.fn !== 'count_distinct'
+      && [m.field, m.per].some(f => f && ds.fields[f] && MADE_MONEY.has(ds.fields[f].type)),
+  };
+}
+
 /**
  * Run one query for this caller. Returns { digest } or { error } — the error
  * a sentence addressed to the model, never a thrown exception — and, beside
@@ -1445,27 +1480,35 @@ async function runQuery(c, registry, input) {
   // Which blank cells are blank because this login's level does not show
   // them (heldOn), for the panel's hover only: column keys, never a value.
   let heldMarks = null;
+  // The maker's server-only notes (madeTally): held cells by row and column.
+  const made = { held: [], heldAll: [], heldSome: [], totalsHeldAll: [], totalsHeldSome: [], keysHeld: [], money: [] };
   if (plan.grouped) {
     const groups = new Map();
     const all = newAcc();
     const fields = accFields(plan.metrics);
     const allHeld = newHeldCount();
     const groupHeld = new WeakMap();
+    const tally = madeTally(ds, plan.metrics, plan.groupBy);
+    const allTally = tally.fresh();
+    const tallyOf = new WeakMap();
     for (const r of filtered) {
       accumulate(all, r, fields, dateField, heldOn(r));
+      tally.add(allTally, heldOn(r));
       const keyVals = plan.groupBy.map(g => (g.bucket ? bucketDate(r[g.field], g.bucket) : r[g.field]));
       const k = JSON.stringify(keyVals.map(v => (typeof v === 'string' ? v.toLowerCase() : v)));
       let g = groups.get(k);
-      if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc(), held: newHeldCount() }));
+      if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc(), held: newHeldCount(), tally: tally.fresh() }));
       accumulate(g.acc, r, fields, dateField, heldOn(r));
       countHeld(g.held, plan, heldOn(r));
       countHeld(allHeld, plan, heldOn(r));
+      tally.add(g.tally, heldOn(r));
     }
     let list = [...groups.values()].map(g => {
       const o = {};
       plan.groupBy.forEach((gb, i) => { o[gb.key] = g.vals[i] == null ? null : g.vals[i]; });
       plan.metrics.forEach(m => { o[m.key] = finishMetric(ds, g.acc, m); });
       groupHeld.set(o, g.held);
+      tallyOf.set(o, g.tally);
       return o;
     });
     const sortBy = plan.sort ? plan.sort.by : (plan.groupBy.some(g => g.bucket) && !plan.sort
@@ -1486,6 +1529,19 @@ async function runQuery(c, registry, input) {
     totals = {};
     plan.metrics.forEach(m => { totals[m.key] = finishMetric(ds, all, m); });
     heldMarks = groupedHeldMarks(plan, outRows.map(o => [o, groupHeld.get(o)]), [totals, allHeld]);
+    outRows.forEach((o, gi) => plan.metrics.forEach(m => {
+      if (tally.all(tallyOf.get(o), m.key)) made.heldAll.push([gi, m.key]);
+      else if (tally.some(tallyOf.get(o), m.key)) made.heldSome.push([gi, m.key]);
+    }));
+    outRows.forEach((o, gi) => plan.groupBy.forEach(gb => {
+      const how = tally.key(tallyOf.get(o), gb.key);
+      if (how) made.keysHeld.push([gi, gb.key, how]);
+    }));
+    plan.metrics.forEach(m => {
+      if (tally.all(allTally, m.key)) made.totalsHeldAll.push(m.key);
+      else if (tally.some(allTally, m.key)) made.totalsHeldSome.push(m.key);
+      if (tally.money(m)) made.money.push(m.key);
+    });
   } else {
     let list = filtered;
     const sortBy = plan.sort ? plan.sort.by : (dateField || null);
@@ -1523,6 +1579,17 @@ async function runQuery(c, registry, input) {
       return keys.length ? keys : null;
     });
     if (rowMarks.some(Boolean)) heldMarks = { rows: rowMarks };
+    shownRows.forEach((r, i) => {
+      const h = heldOn(r);
+      if (h) plan.columns.forEach(k => { if (h.has(k)) made.held.push([i, k]); });
+    });
+    // A list's totals over every matched row: held whole when every row
+    // holds the field back, partly when some do.
+    listTotals.forEach(k => {
+      const n = filtered.filter(r => { const h = heldOn(r); return Boolean(h) && h.has(k); }).length;
+      if (n && n === filtered.length) made.totalsHeldAll.push(k);
+      else if (n) made.totalsHeldSome.push(k);
+    });
     // Links only on a plain list that shows the column they belong to: a
     // grouped row is many files, and a link with no column to sit on would
     // have nowhere to be drawn.
@@ -1585,6 +1652,13 @@ async function runQuery(c, registry, input) {
       ...(unreadColumns.length ? { unreadMarks: { columns: unreadColumns } } : {}),
     },
     used: usedAt('done', Object.assign(read(), { excluded })),
+    made: Object.assign(made, {
+      // Every column's type, and the money columns of a plain list or a
+      // group key (a metric's were found above).
+      types: Object.fromEntries(columns.map(c0 => [c0.key, c0.type])),
+      money: made.money.concat(columns.filter(c0 => MADE_MONEY.has(c0.type) && !made.money.includes(c0.key)).map(c0 => c0.key)),
+      divisions: [...new Set(filtered.map(r => r.division).filter(d => typeof d === 'string' && d))],
+    }),
   };
 }
 

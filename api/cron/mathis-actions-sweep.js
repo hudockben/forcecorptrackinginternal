@@ -57,6 +57,8 @@ module.exports = async (req, res) => {
     return res.status(503).json({ error: 'The sweep is not configured.' });
   }
   const sql = neon(process.env.DATABASE_URL);
+  // The function has 60 s; the last part (made drafts) stops well short.
+  const sweepStartedAt = Date.now();
   let answer;
   try {
     const out = await execute.sweep(sql);
@@ -122,5 +124,18 @@ module.exports = async (req, res) => {
     console.error('[mathis-actions-sweep] daily rows', err.message);
     daily = { dailySweep: 'not finished' };
   }
-  return res.status(answer.status).json({ ...answer.body, ...lists, ...daily, ...receipts });
+  // The chat's made drafts past their 24 hours (api/lib/doc-make.js), with
+  // their parts and text: last, in small batches, stopping at its own time
+  // guard so a slow part before it cannot run the function out. Loaded here
+  // so that a failure to load it stops only this part.
+  let drafts;
+  try {
+    const { sweepDrafts } = require('../lib/doc-make');
+    drafts = await sweepDrafts(sql, { stopAt: sweepStartedAt + 50_000 });
+    console.log('[mathis-actions-sweep] made drafts', JSON.stringify(drafts));
+  } catch (err) {
+    console.error('[mathis-actions-sweep] made drafts', err && err.message);
+    drafts = { draftSweep: 'not finished' };
+  }
+  return res.status(answer.status).json({ ...answer.body, ...lists, ...daily, ...receipts, ...drafts });
 };
