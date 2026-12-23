@@ -65,6 +65,8 @@ const stream_   = require('../lib/mathis-stream');
 // For the office's day only: the engine counts "today" as the office does.
 const data_     = require('../lib/mathis-data');
 const actions_  = require('../lib/mathis-actions');
+// The turn ledger: what each answer drew on, written with it (sharing, PR 2).
+const share_    = require('../lib/mathis-share');
 
 const MODEL             = 'claude-opus-5';
 // A cap, not a charge — only tokens actually produced are billed, so the
@@ -438,6 +440,9 @@ module.exports = async (req, res) => {
   let threadId = Number.isFinite(Number(body.threadId)) ? Number(body.threadId) : null;
   let threadOwned = false;
   let history = [];
+  // The ids of the earlier answers replayed to the model (all of them, in
+  // full), recorded with this answer by reference (ledger ref inh).
+  let replayedAnswerIds = [];
   // Set when the client claimed a thread that is not there (deleted, perhaps
   // in another tab) and this turn therefore starts with no history. Said in
   // the done frame so the widget can say the earlier conversation is gone,
@@ -471,7 +476,7 @@ module.exports = async (req, res) => {
       threadOwned = true;
     } else {
       const prior = await sql`
-        SELECT role, content FROM mathis_messages
+        SELECT id, role, content FROM mathis_messages
         WHERE thread_id = ${threadId}
         ORDER BY id DESC
         LIMIT ${HISTORY_MESSAGES}
@@ -481,6 +486,8 @@ module.exports = async (req, res) => {
       // same history is a malformed conversation, and a stored result would be
       // figures from an earlier day presented as today's.
       history = prior.reverse().map(m => ({ role: m.role, content: String(m.content || '') }));
+      replayedAnswerIds = prior.filter(m => m.role === 'assistant' && m.id != null && m.id !== '')
+        .map(m => Number(m.id)).filter(n => Number.isSafeInteger(n) && n > 0);
     }
   } catch (err) {
     // Dropped to null, never left as whatever the client sent. If the
@@ -491,6 +498,7 @@ module.exports = async (req, res) => {
     threadId = null;
     threadOwned = false;
     history = [];
+    replayedAnswerIds = [];
   }
 
   // ── Everything below streams; every guard above has already answered ─────
@@ -529,13 +537,21 @@ module.exports = async (req, res) => {
   const sharedThread = false;
   let openNeeds = null;
   let actionStatus = [];
+  // The cards behind those lines, for the turn ledger (ref act).
+  let actionCards = [];
   if (claimsAction && threadOwned && threadId) {
     try {
       const own = { companyCode: authz.companyCode, userId: authz.userId, threadId };
       await actions_.execute.settleStuck(sql, own, authz);
       await actions_.store.expireOld(sql, own);
       openNeeds = await actions_.store.openNeeds(sql, own);
-      actionStatus = actions_.execute.statusLines(await actions_.store.threadRows(sql, own), authz);
+      const cardRows = await actions_.store.threadRows(sql, own);
+      actionStatus = actions_.execute.statusLines(cardRows, authz);
+      // The same rows statusLines speaks of (the last ten not answered).
+      try {
+        actionCards = (Array.isArray(cardRows) ? cardRows : []).filter(r => r && r.status !== 'answered').slice(-10)
+          .map(r => ({ kind: r.kind || (r.card && r.card.kind), division: r.division || (r.card && r.card.division) }));
+      } catch { actionCards = [{ kind: null }]; }
     } catch (err) {
       console.error('[mathis] change cards could not be read:', err.message);
     }
@@ -773,6 +789,11 @@ module.exports = async (req, res) => {
     return sink.error('Mathis could not answer that just now.', 502);
   }
 
+  // What this turn draws on, call by call (../lib/mathis-share.js). Written
+  // with the turn; never sent to the model or the browser, and nothing it
+  // does can change either.
+  const ledger = share_.newLedger({ ownerId: authz.userId, authz });
+
   let toolCallsUsed = 0;
   // Change cards made this turn, and propose_ calls (a question back counts
   // as a call, not a card).
@@ -856,11 +877,16 @@ module.exports = async (req, res) => {
       // time, which is the opposite of what a tool loop is for.
       const results = [];
       for (const t of turn.toolUses) {
+        // This call's keys, under ref d1, d2, … in call order, errors and
+        // refusals included.
+        const keys = ledger.call();
         // A change-card tool: run only when it was offered on this turn, at
         // most one card per message. The card goes to the widget as a
         // `proposal` event; the model is told the same filtered card and that
         // nothing is changed until the user confirms.
         if (actions_.registry.isActionTool(t.name)) {
+          // Every action tool, card, question or refusal: the owner's only.
+          keys.ownerOnly();
           if (!actionToolNames.has(t.name)) {
             results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
               content: `There is no tool called ${String(t.name).slice(0, 40)} here.` });
@@ -892,6 +918,10 @@ module.exports = async (req, res) => {
             made = { error: 'The change card could not be prepared just now.' };
           }
           if (made && made.card) {
+            // The card's division and the level it was shown at, beside
+            // only:<owner>: the owner no longer meets this answer once their
+            // level there shows less of such a card.
+            keys.card(made.card);
             if (sink.proposal) sink.proposal(made.card);
             if (made.card.status !== 'needs') cardsMade++;
             results.push({ type: 'tool_result', tool_use_id: t.id, content: made.modelText });
@@ -906,16 +936,20 @@ module.exports = async (req, res) => {
         // Refused before anything else, so it is not counted against the
         // budget and no step is shown for it — nothing was read.
         if (tools_.needsUnclaimedRender(t.name, renders)) {
+          // Nothing was read: no keys.
+          keys.none();
           results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
             content: `There is no tool called ${String(t.name).slice(0, 40)} here.` });
           continue;
         }
         if (toolCallsUsed >= MAX_TOOL_CALLS) {
+          keys.ownerOnly();
           results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
             content: 'The tool budget for this question is spent. Answer from what you already have, and say what you could not check.' });
           continue;
         }
         if (outOfTime()) {
+          keys.ownerOnly();
           results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
             content: 'The time for this question is nearly up. Answer from what you already have, and say what you could not check.' });
           continue;
@@ -935,10 +969,16 @@ module.exports = async (req, res) => {
           ? { ...c, deadlineAt: startedAt + FUNCTION_LIMIT_MS - SAVE_RESERVE_MS - 2 * Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) }
           : c;
         let out;
-        try { out = await tools_.runTool(callCtx, t.name, t.input); }
+        try {
+          out = await tools_.runTool(callCtx, t.name, t.input);
+          // Its keys: `used` when the tool gave them; none, or an empty
+          // list outside share_.USED_EMPTY_OK, is the owner's only.
+          keys.took(out);
+        }
         catch (err) {
           console.error(`[mathis] tool ${t.name} threw:`, err.message);
           out = { error: 'That data could not be read just now.' };
+          keys.ownerOnly();
         }
 
         // The library ids a library tool showed on this turn: a filing tool
@@ -1034,28 +1074,31 @@ module.exports = async (req, res) => {
     ? `${message}\n${attachments.map(tools_.attachmentNote).join('\n')}`
     : message;
   if (threadId && threadOwned) {
+    // The rest of the turn's keys (../lib/mathis-share.js): the question's
+    // attachments (ref a), division names in the question and the answer
+    // (scan), the change cards' lines in the context (act), the focus and
+    // the page's job (ctx), and the earlier answers it was given (inh).
+    ledger.attachments(attachments);
+    ledger.scan('q', storedQuestion);
+    ledger.scan('a', answer);
+    const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
+    ledger.act(Boolean(actionStatus.length || needsSent),
+      (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));
+    ledger.context({ focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null });
+    ledger.inherit(replayedAnswerIds);
+    // D11: which library files the question carried (attachment_ids), so a
+    // later "the one I sent earlier" is read again by id, and through the
+    // read rule. Question, answer and keys go in one statement; if it
+    // fails, the pair alone, untracked; if that fails too, it is logged and
+    // the answer has still been shown.
     try {
-      const asked = await sql`
-        INSERT INTO mathis_messages (thread_id, role, content, division)
-        VALUES (${threadId}, 'user', ${storedQuestion}, ${wholeCompany ? 'all' : division})
-        RETURNING id
-      `;
-      // D11: which library files this message carried, so a later "the one
-      // I sent earlier" is read again by id (and through the read rule).
-      // Its own try: a database without the column keeps the history.
-      if (attachments.length && asked[0]) {
-        try {
-          await sql`
-            UPDATE mathis_messages SET attachment_ids = ${JSON.stringify(attachments.map(a => Number(a.id)))}::jsonb
-            WHERE id = ${asked[0].id}
-          `;
-        } catch (err) { console.error('[mathis] attachment ids not stored:', err.message); }
-      }
-      await sql`
-        INSERT INTO mathis_messages (thread_id, role, content, division)
-        VALUES (${threadId}, 'assistant', ${answer}, ${wholeCompany ? 'all' : division})
-      `;
-      await sql`UPDATE mathis_threads SET updated_at = NOW() WHERE id = ${threadId}`;
+      const tracked = share_.tracksHere();
+      await share_.writeTurn(sql, {
+        threadId, companyCode: authz.companyCode, userId: authz.userId,
+        question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
+        attachmentIds: attachments.map(a => Number(a.id)),
+        tracked, records: ledger.records({ tracked }), accessMark: share_.accessMark(authz),
+      });
     } catch (err) {
       console.error('[mathis] history write failed:', err.message);
     }

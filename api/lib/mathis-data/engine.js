@@ -80,6 +80,7 @@ const ctx  = require('../mathis-context');
 const auth = require('../auth');
 const officeTime = require('../report-schedule-time');
 const fuzzy = require('./fuzzy');
+const share = require('../mathis-share');
 
 const { safeText, money } = ctx;
 
@@ -1063,14 +1064,21 @@ const UNMATCHED_JOB_LIMIT = '`unmatchedJobs` names a job asked for that matches 
 
 /**
  * Run one query for this caller. Returns { digest } or { error } — the error
- * a sentence addressed to the model, never a thrown exception.
+ * a sentence addressed to the model, never a thrown exception — and, beside
+ * either, `used`: the keys of what this return drew on (../mathis-share.js
+ * engineKeys), never inside the digest and never shown to the model.
  */
 async function runQuery(c, registry, input) {
   const key = String((input && input.dataset) || '').trim();
   const ds = registry.get(key);
+  // The keys of one return, by which return it is; a builder that fails
+  // makes this call the owner's only (share.safeKeys).
+  const usedAt = (stage, s) => share.safeKeys(
+    () => share.engineKeys(stage, ds, Object.assign({ authz: c && c.authz }, s)), c && c.authz ? c.authz.userId : undefined);
   if (!ds) {
     const offered = [...registry.values()].filter(d => reachOf(d, c.authz).size).map(d => d.key);
-    return { error: `There is no dataset called "${key.slice(0, 40)}" available to this user. Available: ${offered.join(', ') || 'none'}.` };
+    return { error: `There is no dataset called "${key.slice(0, 40)}" available to this user. Available: ${offered.join(', ') || 'none'}.`,
+      used: usedAt('no-dataset', { offered }) };
   }
   const human = d => (ds.divisionLabel ? ds.divisionLabel(d) : d);
   const reach = reachOf(ds, c.authz);
@@ -1083,10 +1091,12 @@ async function runQuery(c, registry, input) {
     // it, so it is never put down to their level.
     if (Array.isArray(ds.divisions) && ds.divisions.length && c.authz
       && !ds.divisions.some(d => ctx.resolveDivision(d, c.authz) === d)) {
-      return { error: 'That dataset is not available to this user: it is kept only for divisions they do not work in, so it is not a matter of their access level. Tell them it is not kept for their divisions — do not name divisions they cannot see.' };
+      return { error: 'That dataset is not available to this user: it is kept only for divisions they do not work in, so it is not a matter of their access level. Tell them it is not kept for their divisions — do not name divisions they cannot see.',
+        used: usedAt('kept-elsewhere', {}) };
     }
     const why = below.length ? ` (${below.map(b => `${human(b.division)}: ${b.reason}`).join('; ')})` : '';
-    return { error: `That dataset is not available at this user's access level${why}. Tell them so — do not name divisions they cannot see.` };
+    return { error: `That dataset is not available at this user's access level${why}. Tell them so — do not name divisions they cannot see.`,
+      used: usedAt('below', { below }) };
   }
 
   // What the caller could see in the most generous of their divisions bounds
@@ -1097,7 +1107,7 @@ async function runQuery(c, registry, input) {
   let plan;
   try { plan = normalise(ds, input, visibleFields, f => payShutReason(ds, c.authz, f)); }
   catch (err) {
-    if (err instanceof QueryError) return { error: err.message };
+    if (err instanceof QueryError) return { error: err.message, used: usedAt('fields', { visibleFields }) };
     throw err;
   }
 
@@ -1180,10 +1190,14 @@ async function runQuery(c, registry, input) {
   if (ds.divisions) excluded.sort((a, b) => ds.divisions.indexOf(a.division) - ds.divisions.indexOf(b.division));
   if (!allowed.length) {
     if (excluded.length) {
-      return { error: `Not at this user's access level: ${excluded.map(e => e.reason).join('; ')}. Tell them their level does not include it and that an administrator can change it. Never estimate the figure.` };
+      return { error: `Not at this user's access level: ${excluded.map(e => e.reason).join('; ')}. Tell them their level does not include it and that an administrator can change it. Never estimate the figure.`,
+        used: usedAt('excluded', { excluded }) };
     }
-    return { error: 'None of the divisions that filter names are available to this user. Tell them you cannot see it — do not name other divisions.' };
+    return { error: 'None of the divisions that filter names are available to this user. Tell them you cannot see it — do not name other divisions.',
+      used: usedAt('none-named', { named: divisionsWanted ? [...divisionsWanted] : [] }) };
   }
+  // What a read of `allowed` drew on, for every return from here on.
+  const read = () => ({ reach, plan, allowed });
 
   // Load. A dataset reads only the divisions in `allowed` and the window; a
   // division that could not be read comes back in `unreadable`, never as no
@@ -1201,9 +1215,9 @@ async function runQuery(c, registry, input) {
   } catch (err) {
     // A loader that knows its record does not hold what was asked (not a
     // failed read) says so in its own words.
-    if (err instanceof QueryError) return { error: err.message };
+    if (err instanceof QueryError) return { error: err.message, used: usedAt('read', read()) };
     console.error(`[mathis-data] ${ds.key} load failed:`, err.message);
-    return { error: `${ds.label} could not be read just now. Say so — do not answer from anything else.` };
+    return { error: `${ds.label} could not be read just now. Say so — do not answer from anything else.`, used: usedAt('read', read()) };
   }
   let rawRows = Array.isArray(loaded) ? loaded : (loaded && loaded.rows) || [];
   // Every loader is asked for `allowed` only, and every one reads only that.
@@ -1233,7 +1247,8 @@ async function runQuery(c, registry, input) {
   // starts today). Shown, but never counted as a failed read.
   const notCovered = (loaded && Array.isArray(loaded.notCovered) ? loaded.notCovered : []).map(u => safeText(u));
   if (unreadable.length && unreadable.length >= allowed.length && !rawRows.length) {
-    return { error: `${ds.label} could not be read just now (${unreadable.join(', ')}). Say so — do not answer from anything else, and never as zero.` };
+    return { error: `${ds.label} could not be read just now (${unreadable.join(', ')}). Say so — do not answer from anything else, and never as zero.`,
+      used: usedAt('read', read()) };
   }
 
   // Shape every row through the field list: types fixed, text made safe.
@@ -1337,7 +1352,7 @@ async function runQuery(c, registry, input) {
     archivedAsked = archivedJobsAsked(ds, plan, listedJobs, archivedNames);
     if (!archivedAsked.length) {
       const fix = jobNameCorrection(ds, plan, rows, listedJobs);
-      if (fix) return { error: fix.message };
+      if (fix) return { error: fix.message, used: usedAt('read', read()) };
       unmatchedJobs = unmatchedJobNames(ds, plan, listedJobs);
     }
   }
@@ -1482,6 +1497,7 @@ async function runQuery(c, registry, input) {
       loadCapped,
       limits,
     },
+    used: usedAt('done', Object.assign(read(), { excluded })),
   };
 }
 
@@ -1603,6 +1619,15 @@ function checkDataset(ds) {
   if (ds.dateField && (!ds.fields[ds.dateField] || ds.fields[ds.dateField].type !== 'date')) {
     throw new Error(`${where}: dateField must be a date field`);
   }
+  // A dataset whose rows turn on who is asking beyond the division and
+  // level its query keys record (a crew list named only where it is held,
+  // rows a tab shows) says so, and which keys record it: shapedBy(authz,
+  // divisions read) gives them (../mathis-share.js queryKeys).
+  // scripts/test-mathis-turn-sources.js finds such datasets by running each
+  // one for logins of the same reach and fails on one that does not say so.
+  if (ds.askerShaped != null && ds.askerShaped !== true) throw new Error(`${where}: askerShaped is true or absent`);
+  if (ds.askerShaped && typeof ds.shapedBy !== 'function') throw new Error(`${where}: askerShaped needs shapedBy(authz, divisions), the keys of what shaped its rows`);
+  if (!ds.askerShaped && ds.shapedBy != null) throw new Error(`${where}: shapedBy is only for a dataset that is askerShaped`);
   if (ds.divisions && !ds.fields.division) throw new Error(`${where}: a division-scoped dataset needs a division field`);
   for (const c of ds.defaultColumns || []) {
     if (!ds.fields[c]) throw new Error(`${where}: default column ${c} is not a field`);

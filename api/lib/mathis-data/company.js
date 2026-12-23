@@ -540,6 +540,14 @@ const employeeDirectory = {
   about: 'the company\'s people as the Team Directory lists them — name, job class, supervisor and driver flags, cell number, email, who they report to, and which rosters name them; no pay',
   access: directoryAccess,
   minTier: 'basic',
+  // A crew list is named only for a division the asker holds (rosterName
+  // below), so the rows turn on those holdings: recorded with the answer as
+  // the roster divisions held then (../mathis-share.js).
+  askerShaped: true,
+  shapedBy: authz => {
+    const held = new Set(ctx.divisionScope(authz));
+    return ROSTER_LISTS.map(([d]) => d).concat(['quarry']).filter(d => held.has(d)).map(d => ({ key: `n:${d}` }));
+  },
   fields: {
     name:       { type: 'text', label: 'Name' },
     job_class:  { type: 'text', label: 'Job class' },

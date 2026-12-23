@@ -2155,6 +2155,70 @@ ALTER TABLE mathis_messages
   ADD COLUMN IF NOT EXISTS attachment_ids JSONB;
 
 -- ─────────────────────────────────────────────────
+-- MATHIS TURN LEDGER — what each answer drew on (sharing, PR 2)
+--
+-- Written by api/ai/mathis.js through api/lib/mathis-share.js writeTurn, in
+-- one chained statement with the question and the answer. Nothing reads it
+-- yet. turns counts the turns this server has stored in a conversation and
+-- turn_no is the turn a message belongs to (a later share is a snapshot up
+-- to a turn). A server from before the ledger, still answering during a
+-- deploy, writes turn_no NULL and does not count its turn, so such a
+-- message is placed by its id, never by turn_no.
+-- sources_recorded is TRUE only on messages a production server wrote with
+-- their keys. An older server, a preview, or the one fallback write leaves it
+-- FALSE, and such a message is never shown to anyone else.
+-- access_mark is a short mark of the owner's access when the message was
+-- written (their levels, never their words), so a message stored without
+-- its keys is held back from its owner once their access has changed.
+--
+-- mathis_turn_sources holds one row per key a message drew on. ref says which
+-- part of the turn the key came from (d1, d2 and so on for each tool call in
+-- order, a for the question's attachments, scan for division names in the
+-- text, act, ctx, inh and ver). source_key names what was read, at the level
+-- it was read (a dataset per division and tier, a division, a library
+-- document, a job file, a change card and the like). detail keeps the
+-- fields, digest parts, query input and library chunks behind a key. No
+-- figure a tool read is copied in, but a query's input keeps its filter
+-- values as written (an amount included, which can be one Mathis read
+-- earlier in the turn) so the query can run again.
+-- ─────────────────────────────────────────────────
+ALTER TABLE mathis_threads
+  ADD COLUMN IF NOT EXISTS turns INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS turn_no INTEGER;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS sources_recorded BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS access_mark TEXT;
+
+CREATE TABLE IF NOT EXISTS mathis_turn_sources (
+    message_id    BIGINT  NOT NULL REFERENCES mathis_messages(id) ON DELETE CASCADE,
+    thread_id     BIGINT  NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    company_code  TEXT    NOT NULL,
+    ref           TEXT    NOT NULL,
+    source_key    TEXT    NOT NULL,
+    PRIMARY KEY (message_id, ref, source_key)
+);
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS source_doc_id BIGINT;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS label TEXT;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS detail JSONB;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS fetched_at TIMESTAMPTZ DEFAULT NOW();
+
+CREATE INDEX IF NOT EXISTS idx_mathis_turn_sources_thread
+    ON mathis_turn_sources (thread_id, message_id);
+
+-- ─────────────────────────────────────────────────
 -- MATHIS THREAD MARKS — one person's pins on conversations
 --
 -- One row per (person, conversation) that person has marked. pinned_at is

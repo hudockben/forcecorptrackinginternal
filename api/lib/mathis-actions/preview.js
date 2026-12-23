@@ -2137,6 +2137,6 @@ Object.assign(BUILDERS, rowKinds.BUILDERS);
 module.exports = {
   Build, BUILDERS, SUMMARY_FIELDS,
   buildCreate, buildFromDaily, buildChange, buildMove, buildDelete, buildDeliveryDelete, buildRestore, buildDeliveryRestore,
-  filterCard, cardHidden, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
+  filterCard, cardAllow, cardHidden, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
   divisionTyped, stripOrder, needs, divisionChoices, jobChoices, touchedOut, resolveJob, resolveCodes,
 };

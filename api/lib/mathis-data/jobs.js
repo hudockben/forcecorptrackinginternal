@@ -1014,6 +1014,14 @@ const changeOrders = {
     bid_cost_change: { type: 'money', label: 'Bid budget change', tabs: MONEY_TABS },
   },
   defaultColumns: ['job', 'kind', 'number', 'date', 'cost_code', 'sub_code', 'description', 'qty_change', 'unit', 'amount'],
+  // Quantity change orders are rows only where the Bid Items view or Cost
+  // Tracking is open (load, below), which two logins of one level can
+  // differ on (Turf level 1 and level 2): recorded with the answer as a
+  // tab key for each division read where they were open (../mathis-share.js).
+  askerShaped: true,
+  shapedBy: (authz, divisions) => (divisions || [])
+    .filter(d => ctx.tabVisible(authz, d, BID_VIEW_TABS))
+    .map(d => ({ key: `tab:${d}:bid|cost` })),
   limits: [
     'Two kinds of change order are kept. kind "Contract" moves the job\'s CONTRACT, what the owner is billed, by amount. kind "Quantity" moves ONE bid line\'s QUANTITY by qty_change, in that line\'s unit; cost_code, sub_code, line_description and unit say which line.',
     'amount is already inside the job\'s contract (jobs.contract), and qty_change is already inside the bid line\'s quantity (bid_lines.quantity and change_order_quantity). Never add either to those figures again.',

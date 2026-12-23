@@ -664,8 +664,15 @@ const intercompanyBilling = {
   // level 3 sees its own entries' charges, a Dust Control level 3 its own):
   // a shared answer may reach only a reader who is level 3 in every division
   // shapedBy names for its asker. Read by Sharing; the engine ignores both.
+  // Each is named as the ledger's tier:<division>:full (../mathis-share.js),
+  // and only the levels that decide the rows (load() below): Intercompany's
+  // level 3 alone when the asker has it, since it shows every entry's money
+  // whatever their Trucking and Dust Control levels; otherwise each of
+  // Trucking and Dust Control the asker is level 3 in. Level 1 and 2 in all
+  // three are shown the same rows, so they name none.
   askerShaped: true,
-  shapedBy: authz => ['intercompany'].concat(IC_VIA).filter(d => engine.tierIn(authz, d) === 'full'),
+  shapedBy: authz => (engine.tierIn(authz, 'intercompany') === 'full' ? ['intercompany']
+    : IC_VIA.filter(d => engine.tierIn(authz, d) === 'full')).map(d => ({ key: `tier:${d}:full` })),
   divisionLabel,
   minTier: 'basic',
   dateField: 'date',

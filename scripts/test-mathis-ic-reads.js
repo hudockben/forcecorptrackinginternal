@@ -374,8 +374,15 @@ const SHOWN = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status'
   console.log('\nT10. askerShaped: who a shared answer could reach');
   {
     assert('the dataset says it is shaped by its asker', IC.askerShaped === true && typeof IC.shapedBy === 'function');
+    // Each division named as the ledger's key for level 3 there (sharing,
+    // api/lib/mathis-share.js): tier:<division>:full. Intercompany's level 3
+    // shows every entry's money whatever the other two levels are, so it
+    // alone is named when held.
     const cases = [[trk3, ['trucking']], [dust3, ['dust']], [user({ intercompany: 'level3' }), ['intercompany']],
-      [user({ intercompany: 'level1', trucking: 'level3' }), ['trucking']], [user({ intercompany: 'level1' }), []]];
+      [user({ intercompany: 'level1', trucking: 'level3' }), ['trucking']], [user({ intercompany: 'level1' }), []],
+      [user({ intercompany: 'level2', dust: 'level3' }), ['dust']], [user({ trucking: 'level3', dust: 'level3' }), ['trucking', 'dust']],
+      [user({ intercompany: 'level3', trucking: 'level3', dust: 'admin' }), ['intercompany']], [user({ intercompany: 'admin', trucking: 'level1' }), ['intercompany']]]
+      .map(([a, ds]) => [a, ds.map(d => ({ key: `tier:${d}:full` }))]);
     const shaped = a => (typeof IC.shapedBy === 'function' ? IC.shapedBy(a) : undefined);
     for (const [a, want] of cases) {
       assert(`shapedBy(${J(a.divisionRoles)}) is ${J(want)}`, J(shaped(a)) === J(want), J(shaped(a)));

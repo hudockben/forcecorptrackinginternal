@@ -58,6 +58,7 @@ const library = require('./mathis-library');
 const vault = require('./mathis-vault');
 const fuzzy = require('./mathis-data/fuzzy');
 const company = require('./mathis-data/company');
+const share = require('./mathis-share');
 
 const BROWSE_TOOL = 'browse_files';
 const FIND_TOOL = 'find_files';
@@ -1072,9 +1073,20 @@ function mergeClosest(a, b, whole, stem) {
  * login holds and is offered here (./mathis-tools.js vaultDivisions, from
  * this turn's roles); `opts.library` whether it has a library. Decided on
  * the server, every call: never from anything the model or the page sent.
- * → { digest } | { error }.
+ * → { digest } | { error }, each with `used` beside it: the keys of every
+ * division, job, folder and file the result names, or of what a refusal
+ * was asked about (../mathis-share.js browseKeys). Every return of this
+ * tool, its helpers' included, leaves through here, so none can go
+ * without keys.
  */
 async function run(c, name, input, opts) {
+  const out = await runCall(c, name, input, opts);
+  if (!out || typeof out !== 'object') return out;
+  const used = share.safeKeys(() => share.browseKeys(c, name, input, opts, out), c && c.authz ? c.authz.userId : undefined);
+  return { ...out, used };
+}
+
+async function runCall(c, name, input, opts) {
   const i = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const held = Array.isArray(opts && opts.held) ? opts.held.slice() : [];
   const libOn = Boolean(opts && opts.library);

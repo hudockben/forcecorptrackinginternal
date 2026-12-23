@@ -41,6 +41,7 @@ const vault   = require('./mathis-vault');
 // find_files): the library's by its own read rule, the job Documents tabs'
 // as GET /api/documents lists them. See ./mathis-browse.js.
 const browse  = require('./mathis-browse');
+const share   = require('./mathis-share');
 // A picture's width and height, read from its own header bytes.
 const pictures = require('./picture-size');
 
@@ -1371,8 +1372,22 @@ function focusQuery(focus, input) {
  * not have, and being told so is how it learns to say that to the user instead
  * of guessing. It is never a thrown exception, because a throw would lose the
  * turn and the question with it.
+ *
+ * Beside either, `used`: the keys of what the call drew on, for the turn
+ * ledger (./mathis-share.js). The data engine, the job files and the browse
+ * tools key their own returns; every other tool is keyed here, from its
+ * input and result, by its entry in share.TOOL_KEYS. A tool with no entry
+ * gets no keys, which makes the answer its owner's only. Nothing is added
+ * to a digest or an error.
  */
 async function runTool(c, name, input) {
+  const out = await runToolCall(c, name, input);
+  if (!out || typeof out !== 'object' || Array.isArray(out.used)) return out;
+  if (!Object.prototype.hasOwnProperty.call(share.TOOL_KEYS, name)) return share.emptyOk(out) ? { ...out, used: [] } : out;
+  return { ...out, used: share.safeKeys(() => share.keysFor(name, input, out, c), c && c.authz ? c.authz.userId : undefined) };
+}
+
+async function runToolCall(c, name, input) {
   if (name === vault.TOOL_NAME) {
     // The gate (./vault-gate.js, the Download button's own) is asked on every
     // call with this turn's roles; the division enum is only a convenience.

@@ -89,7 +89,9 @@ function makeSql() {
     // The question endpoint's own statements (api/ai/mathis.js).
     if (/INSERT INTO mathis_usage/.test(text)) return Promise.resolve([{ turns: 1 }]);
     if (/INSERT INTO mathis_threads/.test(text)) return Promise.resolve([{ id: String(o.newThreadId || 501) }]);
-    if (/SELECT role, content FROM mathis_messages/.test(text)) return Promise.resolve((o.history || []).slice());
+    // The replay read; it also reads each message's id since the turn ledger
+    // (sharing, PR 2), which records the earlier answers a turn was given.
+    if (/SELECT (id, )?role, content FROM mathis_messages/.test(text)) return Promise.resolve((o.history || []).slice());
     return Promise.resolve([]);
   };
 }
@@ -732,6 +734,9 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('an attached title replayed from history sits inside a fence with this request\'s code, even for an older widget',
     Boolean(code) && first.role === 'user' && /^What does it say\?\n/.test(text) && open > 0 && open < at && at < close
       && !text.includes('<<<END OUTSIDE MATERIAL 0000>>>') && !/\[Attached:/.test(text), text.slice(0, 200));
+  assert('  and the earlier conversation was replayed to the model (the replay read was answered)',
+    modelCalls[0] && modelCalls[0].messages.length === 3 && modelCalls[0].messages[1].role === 'assistant'
+      && modelCalls[0].messages[1].content === 'It says 6 in.', JSON.stringify(modelCalls[0] && modelCalls[0].messages.map(m => m.role)));
 }
 {
   // REGRESSION (page-widget-endpoint-2, the server's half). A conversation
@@ -767,9 +772,19 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('  while it is still answered in personal mode, with its own records only',
     r.body.division === null && !offered().includes('get_division_figures') && !offered().includes('query_data')
       && offered().includes('get_my_records'), `${r.body.division} ${offered().join()}`);
+  // The question and the answer are written in one statement (the turn
+  // ledger, sharing PR 2): each message's division is the value bound right
+  // after its content, and both are null (personal), never 'all'.
   const msgs = statements.filter(s => /INSERT INTO mathis_messages/.test(s.text));
+  const bindAfter = (s, marker, nth) => {
+    const at = s.text.indexOf(marker);
+    return at < 0 ? undefined : s.values[s.text.slice(0, at).split('?').length - 1 + nth];
+  };
+  const qDiv = msgs[0] && bindAfter(msgs[0], "'user', ", 1);
+  const aDiv = msgs[0] && bindAfter(msgs[0], "'assistant', ", 1);
   assert('  and each message keeps the scope that produced it — personal, not the whole company',
-    msgs.length === 2 && msgs.every(s => s.values.includes(null) && !s.values.includes('all')), JSON.stringify(msgs.map(s => s.values)));
+    msgs.length === 1 && bindAfter(msgs[0], "'user', ", 0) === 'my hours this week' && qDiv === null && aDiv === null
+      && !msgs[0].values.includes('all'), JSON.stringify(msgs.map(s => s.values)));
 
   await askCall({ message: 'my hours', division: 'paving' },
     { token: tokenFor({ divisionRoles: FIELD }), db: { divisionRoles: FIELD } });
@@ -817,7 +832,11 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
         db: { threadOwned: true } });
     } finally { askApi.clock.now = realNow; modelScript = null; onModelCall = null; }
     return { r, calls: modelCalls.slice(), endMs: now - start,
-      saved: statements.filter(s => /INSERT INTO mathis_messages/.test(s.text)).length === 2 };
+      // One statement carries the question and the answer (the turn ledger).
+      saved: (() => {
+        const w = statements.filter(s => /INSERT INTO mathis_messages/.test(s.text));
+        return w.length === 1 && /'user'/.test(w[0].text) && /'assistant'/.test(w[0].text) && w[0].values.includes('a long one');
+      })() };
   }
   const tool = n => ({ name: 'no_such_tool_' + n, input: {} });
   const resultsIn = c => JSON.stringify((c && c.messages) || []);
