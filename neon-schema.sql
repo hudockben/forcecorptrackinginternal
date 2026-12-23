@@ -4266,3 +4266,50 @@ ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref
   ON mathis_library_folders (company_code, owner_id, create_ref)
   WHERE create_ref IS NOT NULL;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS LIBRARY TRASH — a deleted file is kept 30 days, then purged
+-- (api/lib/mathis-library.js deleteDoc, restoreDoc, trashList, purgeTrash,
+-- api/cron/mathis-actions-sweep.js)
+-- ─────────────────────────────────────────────────
+-- Delete moves a finished library file to the trash: deleted_at is set and
+-- every reader in the library code leaves the row out. An admin who manages
+-- it (or, for a private file, its owner) can put it back for 30 days, then
+-- the sweep deletes it for good, with its parts and text (they cascade).
+-- Plan sets and unfinished uploads are still deleted at once.
+--
+-- While a file is in the trash its live filing is private to its uploader
+-- (visibility private, no division), so a build still running the library
+-- code from before the trash shows it to nobody else. Its real filing is
+-- kept beside it:
+--   trashed_own_*      the file's own filing when it was trashed, which a
+--                      put back into its folder restores
+--   trashed_* and trashed_owner_id
+--                      the narrowest of its own filing and every folder
+--                      above it then, which decides who may put it back and
+--                      the filing it gets at the top if its folder changed
+--                      or went
+-- deleted_by and deleted_by_name say who moved it there.
+--
+-- The CHECK rides on deleted_at's own ADD COLUMN, so it is added exactly
+-- once with the column: a plan set ('plans') is never in the trash, so the
+-- plan modules' reads and writes, which reach plan rows only, need no
+-- trash check. Additive only: ADD COLUMN IF NOT EXISTS and CREATE INDEX IF
+-- NOT EXISTS, safe to apply as often as a deploy likes.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ
+    CONSTRAINT mathis_library_docs_trash_kind_chk CHECK (deleted_at IS NULL OR kind IS DISTINCT FROM 'plans'),
+  ADD COLUMN IF NOT EXISTS deleted_by INTEGER,
+  ADD COLUMN IF NOT EXISTS deleted_by_name TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_visibility TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_division TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_min_level TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_visibility TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_division TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_min_level TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_owner_id INTEGER;
+
+-- A company's trash (the trash list) and the sweep's oldest-first purge.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_trash
+  ON mathis_library_docs (company_code, deleted_at)
+  WHERE deleted_at IS NOT NULL;

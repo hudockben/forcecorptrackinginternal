@@ -1976,6 +1976,10 @@
         upload: function (file, opts, onProgress) { return libUpload(file, opts, onProgress); },
         download: function (id) { return libDownload(id); },
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
+        /* Put a file back from the trash: POST { action: 'restore', id } →
+         * Promise<{ document }>; a refusal rejects with the endpoint's own
+         * sentence. For the trash view to come (nothing calls it yet). */
+        restore: function (id) { return libFetch('POST', '', { action: 'restore', id: Number(id) }); },
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },

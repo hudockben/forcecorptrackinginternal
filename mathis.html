@@ -2955,7 +2955,9 @@
     function clearSentence(name, c) {
       const n = (k, one, many) => k.toLocaleString('en-US') + ' ' + (k === 1 ? one : many);
       const parts = [];
-      if (c.files) parts.push(n(c.files, 'file', 'files'));
+      // Files in the trash in it go too: said only when there are some.
+      const binned = Math.min(c.trashed || 0, c.files);
+      if (c.files) parts.push(n(c.files, 'file', 'files') + (binned > 0 ? ' (including ' + binned.toLocaleString('en-US') + ' in the trash)' : ''));
       if (c.folders) parts.push(n(c.folders, 'folder', 'folders'));
       const total = c.files + c.folders;
       if (!total) return 'Delete “' + name + '”? There is nothing in it now. This can’t be undone.';
@@ -2975,7 +2977,7 @@
         if (libClear !== st) return;           // left, or asked again, meanwhile
         // The token goes back with the clear, so it deletes only the very rows counted here.
         const counts = { files: countOf(j && j.files), folders: countOf(j && j.folders), hidden: countOf(j && j.hidden),
-          token: j && typeof j.token === 'string' ? j.token : '' };
+          trashed: countOf(j && j.trashed) || 0, token: j && typeof j.token === 'string' ? j.token : '' };
         if (counts.files == null || counts.folders == null || counts.hidden == null || !counts.token) {
           throw Object.assign(new Error('The check did not come back. Try again.'), { status: 0 });
         }
@@ -4721,9 +4723,23 @@
           mb.dataset.part = 'merge';
         }
         act('Delete', b => {
-          if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
+          // A finished file goes to the trash (the server keeps it 30 days);
+          // a plan set, and an upload not finished, are deleted at once. Who
+          // can put it back is not said until a page can do it (the trash
+          // view comes later).
+          const toTrash = !isPlan && d.status !== 'uploading';
+          if (!confirm(toTrash
+            ? 'Move "' + d.title + '" to the trash? Mathis will no longer be able to read it. It is kept for 30 days, then deleted for good.'
+            : 'Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
           b.disabled = true;
-          M.library.remove(d.id).then(() => { libFocus = neighbourKey(key); return loadLibrary(); })
+          M.library.remove(d.id).then(j => {
+            // Said only when the server says so: an older server deletes at
+            // once. Any other delete clears the line, so an earlier "Moved to
+            // the trash" never stands under a plan set deleted for good.
+            libLine(j && j.trashed === true ? 'Moved to the trash. It is kept for 30 days.' : '', false);
+            libFocus = neighbourKey(key);
+            return loadLibrary();
+          })
             .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
         }, 'lib-del');
         form = forms ? forms.form('lib-refile') : document.createElement('div');

@@ -59,7 +59,23 @@
  *                            folderId present is a move (null: to the top);
  *                            { title } alone is a rename (the drawer's Rename,
  *                            plan sets too), for whoever may manage it
- *   DELETE ?id=N             a plan set goes with every sheet under it
+ *   DELETE ?id=N             a finished file goes to the trash → { ok, id,
+ *                            trashed: true, keepDays }: kept keepDays (30)
+ *                            days, read by nobody meanwhile, then deleted
+ *                            for good. A plan set (with every sheet under
+ *                            it) and an unfinished upload are deleted at
+ *                            once → { ok, id }
+ *   GET    ?trash=1          → { trash: [{ id, title, filename, sizeBytes,
+ *                            deletedAt, deletedBy, purgeAt, access }],
+ *                            keepDays }: what this login may put back (an
+ *                            admin of the division a file was filed for, a
+ *                            company admin for a company file, the owner of
+ *                            a private one), newest first
+ *   POST   { action: 'restore', id }
+ *                            put a file back from the trash → { document }:
+ *                            into its folder while that is no wider than it
+ *                            was, else at the top at exactly the filing it
+ *                            had; 404 for anything this login may not put back
  *
  *   The folder upload (folder-upload.js on the page; limits carry have:
  *   { maxHashes } and byFolder: true where this server has these):
@@ -229,13 +245,16 @@
  *   POST   { action: 'folder_update', id, name?, visibility?, division?, minLevel?, parentId? }
  *                            → { folder }; parentId present is a move (null: to the top)
  *   POST   { action: 'folder_delete', id }
- *                            → { ok: true, id }; only an empty folder
+ *                            → { ok: true, id }; only an empty folder (files
+ *                            in the trash in it are taken out of it and
+ *                            stay in the trash)
  *   POST   { action: 'folder_clear_check', id }
- *                            → { folder: { id, name }, files, folders, hidden, token }:
+ *                            → { folder: { id, name }, files, folders, hidden, trashed, token }:
  *                            what clearing it out would delete — every
  *                            document and folder under it, whoever's, in
- *                            any state (the folder itself not counted) —
- *                            and how many of those this login cannot see.
+ *                            any state, the trash too (the folder itself
+ *                            not counted) — how many of those this login
+ *                            cannot see, and how many files are in the trash.
  *                            Counts only, never a name, owner or id; token
  *                            is opaque (sealed, different on every check).
  *   POST   { action: 'folder_clear', id, files, folders, token, hidden? }
@@ -380,6 +399,7 @@ module.exports = async (req, res) => {
       }
       if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
       if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));
+      if (has(q, 'trash')) return res.status(200).json(await lib.trashList(sql, authz));
       return res.status(200).json(await lib.listing(sql, authz));
     }
 
@@ -466,10 +486,13 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_clear') {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
+      if (body.action === 'restore') {
+        return res.status(200).json(await lib.restoreDoc(sql, authz, body.id));
+      }
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
         + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', 'plan_review', "
         + "'plan_link', 'plan_unlink', 'plan_match', 'plan_match_set', 'plan_unmatch', 'plan_replaces', 'plan_diff', "
-        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
+        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check', 'folder_clear' or 'restore'." });
     }
 
     if (req.method === 'PUT') {

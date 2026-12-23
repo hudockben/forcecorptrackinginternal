@@ -1129,15 +1129,16 @@ async function dbSection() {
       const c3 = await mk(U.l1, { parentId: N, createRef: hex(16) });
       assert('a retry after the parent was narrowed past the login: the folder the first try made; a new create 404 no_folder',
         c1.statusCode === 201 && c2.statusCode === 201 && c2.body.folder.id === c1.body.folder.id && c3.statusCode === 404 && c3.body.code === 'no_folder', `${show(c2)} ${show(c3)}`);
-      // The schema: the last two statements of neon-schema.sql.
+      // The schema: two statements right after the folders section (the
+      // library's trash follows them: scripts/test-mathis-library-trash.js).
       const statementsIn = file => fs.readFileSync(root(file), 'utf8')
         .split('\n').filter(l => !l.trim().startsWith('--')).join('\n')
         .split(';').map(x => x.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
-      assert('the schema: create_ref TEXT and its unique index where set, the last two statements (after the folders section), additive',
-        /^ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT$/.test(all[all.length - 2])
-          && /^CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref\s+ON mathis_library_folders \(company_code, owner_id, create_ref\)\s+WHERE create_ref IS NOT NULL$/.test(all[all.length - 1])
-          && /idx_mathis_library_docs_folder/.test(all[all.length - 3]), all.slice(-3).map(x => x.slice(0, 80)).join(' | '));
+      const refAt = all.findIndex(x => /^ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT$/.test(x));
+      assert('the schema: create_ref TEXT and its unique index where set, two statements right after the folders section, additive',
+        refAt > 0 && /^CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref\s+ON mathis_library_folders \(company_code, owner_id, create_ref\)\s+WHERE create_ref IS NOT NULL$/.test(all[refAt + 1])
+          && /idx_mathis_library_docs_folder/.test(all[refAt - 1]), all.slice(Math.max(0, refAt - 1), refAt + 2).map(x => x.slice(0, 80)).join(' | '));
       const raw = fs.readFileSync(root('neon-schema.sql'), 'utf8');
       const tail = raw.slice(raw.lastIndexOf('idx_mathis_library_docs_folder'));
       assert('…no semicolon in any comment line near them', tail.split('\n').filter(l => l.trim().startsWith('--')).every(l => !l.includes(';')), tail.slice(0, 200));
@@ -1299,7 +1300,10 @@ async function dbSection() {
       const ready = await putDoc({ owner: U.l1.id, visibility: 'private', status: 'ready' });
       r = await del(U.l1, ready, '0');
       const r2 = await del(U.l1, await putDoc({ owner: U.l1.id, visibility: 'private', status: 'ready' }));
-      assert('without the flag (or with 0): as today, a finished one deleted', r.statusCode === 200 && r2.statusCode === 200 && !(await alive(ready)), `${show(r)} ${show(r2)}`);
+      // Lane D0: a finished one deleted goes to the trash (its row kept, read by nobody).
+      const binned = async id => (await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE id = $1 AND deleted_at IS NOT NULL', [id]))[0].n === 1;
+      assert('without the flag (or with 0): as today, a finished one deleted (to the trash)', r.statusCode === 200 && r.body.trashed === true && r2.statusCode === 200 && r2.body.trashed === true
+        && await binned(ready), `${show(r)} ${show(r2)}`);
       const theirs = await putDoc({ owner: U.l2.id, visibility: 'company', min_level: 'sales', status: 'uploading' });
       r = await del(U.l1, theirs, '1');
       assert('someone else\'s unfinished upload: 404, as for none at all', r.statusCode === 404 && await alive(theirs), show(r));
@@ -1351,7 +1355,7 @@ async function dbSection() {
         [e1, e2, e3].map(show).join(' | '));
       const off = await putDoc({ owner: U.l1.id, visibility: 'private', status: 'ready' });
       r = await call({ method: 'DELETE', token: U.l1.token, query: { id: String(off), ifUploading: 'FALSE' } });
-      assert('…ifUploading=FALSE: as today, deleted', r.statusCode === 200 && !(await alive(off)), show(r));
+      assert('…ifUploading=FALSE: as today, deleted (to the trash)', r.statusCode === 200 && r.body.trashed === true && await binned(off), show(r));
     });
 
     // ── The codes, beside sentences unchanged ────────────────────────────
@@ -1676,8 +1680,10 @@ async function dbSection() {
       await call({ method: 'PUT', token: U.l1.token, query: { id: String(s.body.id), part: '0' }, body: { data: bytes.toString('base64') } });
       const f = await post(U.l1.token, { action: 'finish', id: s.body.id });
       const d = await call({ method: 'DELETE', token: U.l1.token, query: { id: String(s.body.id) } });
-      assert('an older page\'s single upload (no uploadRef) and its delete of a finished document: as before',
-        s.statusCode === 201 && f.statusCode === 200 && f.body.document.status === 'ready' && d.statusCode === 200 && JSON.stringify(d.body) === JSON.stringify({ ok: true, id: s.body.id }), `${show(s)} ${show(f)} ${show(d)}`);
+      // Lane D0: the delete's answer keeps ok and id, and gains trashed and keepDays.
+      assert('an older page\'s single upload (no uploadRef) and its delete of a finished document: as before (the answer gains only trashed and keepDays)',
+        s.statusCode === 201 && f.statusCode === 200 && f.body.document.status === 'ready' && d.statusCode === 200
+          && JSON.stringify(d.body) === JSON.stringify({ ok: true, id: s.body.id, trashed: true, keepDays: 30 }), `${show(s)} ${show(f)} ${show(d)}`);
       const keys = Object.keys(f.body.document);
       assert('a document keeps every key it had, and gains errorCode and canReread', ['id', 'title', 'filename', 'kind', 'contentType', 'sizeBytes', 'sha256', 'partCount', 'partBytes', 'pages', 'status', 'ocr',
         'textChars', 'visibility', 'division', 'divisionName', 'minLevel', 'folderId', 'ownerName', 'mine', 'canManage', 'downloadable', 'drawing', 'plan', 'note', 'error', 'createdAt', 'updatedAt']

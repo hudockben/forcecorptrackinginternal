@@ -30,6 +30,13 @@
  * days after it finished; with them the markers of a job's or a code's rows
  * deleted whole, after 2 days. They run before the 90-day sweep.
  *
+ * And, at the end, the Mathis Library's trash (api/lib/mathis-library.js
+ * purgeTrash): a file in the trash more than 30 days is deleted for good,
+ * with its original and its text, a bounded batch a run (rows, bytes and a
+ * statement time limit), the rest on the next run. Then, last of all, the
+ * chat's made drafts past their 24 hours (api/lib/doc-make.js sweepDrafts),
+ * stopping at its own time guard.
+ *
  * Each part runs whether or not the others finished.
  *
  * Vercel's scheduler calls it with `Authorization: Bearer $CRON_SECRET`.
@@ -123,6 +130,18 @@ module.exports = async (req, res) => {
   } catch (err) {
     console.error('[mathis-actions-sweep] daily rows', err.message);
     daily = { dailySweep: 'not finished' };
+  }
+  // The library's trash: the files past their 30 days, deleted for good, in
+  // one bounded batch under its own statement timeout. Loaded here, not at
+  // the top, so that a failure to load the library stops only this part.
+  try {
+    const { purgeTrash } = require('../lib/mathis-library');
+    const trash = await purgeTrash(sql);
+    console.log('[mathis-actions-sweep] library trash', JSON.stringify(trash));
+    answer.body.libraryTrash = trash;
+  } catch (err) {
+    console.error('[mathis-actions-sweep] library trash', err && err.message);
+    answer.body.libraryTrash = 'not finished';
   }
   // The chat's made drafts past their 24 hours (api/lib/doc-make.js), with
   // their parts and text: last, in small batches, stopping at its own time

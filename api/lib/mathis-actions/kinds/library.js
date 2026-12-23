@@ -98,10 +98,14 @@ async function readRow(sql, authz, id) {
   return { s, row };
 }
 
-/** The document as stored, with no sign-in (did an interrupted change land?). */
+/**
+ * The document as stored, with no sign-in (did an interrupted change land?).
+ * A file in the trash reads as none: its live filing is private to its
+ * uploader while it is there, which must never pass for a filing that landed.
+ */
 async function rawRow(sql, co, id) {
   const r = await sql`SELECT id, title, visibility, division, min_level, folder_id, updated_at
-    FROM mathis_library_docs WHERE id = ${Number(id)} AND company_code = ${String(co).toUpperCase()}`;
+    FROM mathis_library_docs WHERE id = ${Number(id)} AND company_code = ${String(co).toUpperCase()} AND deleted_at IS NULL`;
   return (Array.isArray(r) ? r : (r && r.rows) || [])[0] || null;
 }
 
