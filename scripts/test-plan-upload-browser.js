@@ -595,8 +595,9 @@ async function main(chromium) {
     // card of several records), m19 (change cards in the floating panel
     // of a page that lists what it reads again) and m20 (the panel fits a
     // card; a file's own tab is noopener), m21 (folders and files listed
-    // under the answer) and m22 (a plan set's review) keep m8's plan sets.
-    ok('the page loads widget m22, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m22" defer><\/script>/.test(String(srcOr('mathis.html'))));
+    // under the answer), m22 (a plan set's review) and m23 (plan and bid,
+    // revisions) keep m8's plan sets.
+    ok('the page loads widget m23, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m23" defer><\/script>/.test(String(srcOr('mathis.html'))));
     ok('plan-upload.js and pdf-lib are not fetched with the page', !S.served['/plan-upload.js'] && !S.served['/vendor/pdf-lib.min.js'],
       JSON.stringify(S.served));
     ok('and neither is defined', await p.evaluate(() => typeof window.MathisPlanUpload === 'undefined' && typeof window.PDFLib === 'undefined'));

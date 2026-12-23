@@ -44,8 +44,9 @@ const browse  = require('./mathis-browse');
 const share   = require('./mathis-share');
 // A picture's width and height, read from its own header bytes.
 const pictures = require('./picture-size');
-// The plan sets, one sheet's reading and a set's review (plan_sets,
-// read_plan_sheet, read_plan_review). See ./mathis-plan-tools.js.
+// The plan sets, one sheet's reading, a set's review and a set against its
+// job's bid (plan_sets, read_plan_sheet, read_plan_review, plan_compare).
+// See ./mathis-plan-tools.js.
 const planTools = require('./mathis-plan-tools');
 
 // Divisions with a digest behind them. Anything else is answered by saying
@@ -124,8 +125,11 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // has no renderer for either, so it gets exactly what it had.
 // 'plans': the plan sets, a sheet's reading and a set's review drawn under
 // the reply (a 'plans' digest). Only a widget that claims it is offered the
-// plan tools (./mathis-plan-tools.js).
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans'];
+// plan tools (./mathis-plan-tools.js). 'compare': a plan set against its
+// job's bid drawn as a table (a 'plans' digest in mode 'compare'); a widget
+// that claims 'plans' alone has no table for it, so it is not offered
+// plan_compare.
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -133,8 +137,10 @@ const RENDER_FOR_TOOL = {
   [vault.TOOL_NAME]: 'library',
   // A folder's listing, or folders and files found by name: a 'browse' digest.
   [browse.BROWSE_TOOL]: 'browse', [browse.FIND_TOOL]: 'browse',
-  // The plan sets, a sheet's reading, a set's review: a 'plans' digest.
+  // The plan sets, a sheet's reading, a set's review: a 'plans' digest; a
+  // set against its bid: the same digest, drawn by a widget that claims 'compare'.
   [planTools.PLAN_SETS]: 'plans', [planTools.READ_SHEET]: 'plans', [planTools.READ_REVIEW]: 'plans',
+  [planTools.PLAN_COMPARE]: 'compare',
   // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
   ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
@@ -1142,7 +1148,7 @@ function toolsFor(scope, division, authz, opts) {
   }
   // The plan tools: a widget that draws them, a login with the library at level 1 or above somewhere.
   if (!needsUnclaimedRender(planTools.PLAN_SETS, renders) && offersLibrary(authz) && planTools.offers(authz)) {
-    tools.push(...planTools.definitions());
+    tools.push(...planTools.definitions().filter(t => !needsUnclaimedRender(t.name, renders)));
   }
 
   // One job file's text (a contract, a change order, a permit), to a widget

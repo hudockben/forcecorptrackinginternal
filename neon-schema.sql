@@ -3978,6 +3978,48 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_plan_reviews_one
 CREATE INDEX IF NOT EXISTS idx_mathis_plan_reviews_queue
   ON mathis_plan_reviews (status, next_try_at);
 
+-- PLAN REVIEW (step 4): a set linked to a job (mathis_plan_sets.job_division
+-- and job_id), its items matched to that job's bid lines, and two revisions
+-- of a set compared. The reader's cron writes a 'match' row (one per set, for
+-- the job it names here) and a 'diff' row (the newer set, against_doc_id the
+-- older) in mathis_plan_reviews, under the review's own claim and limits.
+ALTER TABLE mathis_plan_reviews
+  ADD COLUMN IF NOT EXISTS job_division TEXT,
+  ADD COLUMN IF NOT EXISTS job_id       TEXT;
+
+-- One plan item (a quantity or a specification read off sheet seq sheet_id,
+-- item_key the hash of its kind, words and place) matched to one bid line
+-- of the linked job: bid_item_id the bid item's own id, cost_code and
+-- sub_code its codes (shown, and the key where a bid item has no id), or
+-- none of them for "not in the bid". how is 'model' (the reader's match,
+-- replaced when it matches again) or 'person' (a level 3's correction, which
+-- a new match never overwrites). One row per set, job, sheet and item: a
+-- correction sent twice lands once. item_text is the item's words as read
+-- (contacts and prices out), shown when a correction's item is no longer on
+-- its sheet. Quantities and money are never stored here: the bid's figures
+-- are read live. The rows go with the set.
+CREATE TABLE IF NOT EXISTS mathis_plan_matches (
+  id            BIGSERIAL   PRIMARY KEY,
+  doc_id        BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  job_division  TEXT        NOT NULL,
+  job_id        TEXT        NOT NULL,
+  sheet_id      INTEGER     NOT NULL,
+  item_key      TEXT        NOT NULL,
+  item_text     TEXT,
+  bid_item_id   TEXT,
+  cost_code     TEXT,
+  sub_code      TEXT,
+  how           TEXT        NOT NULL,
+  confidence    TEXT,
+  reason        TEXT,
+  created_by    INTEGER,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_plan_matches_one
+  ON mathis_plan_matches (doc_id, job_division, job_id, sheet_id, item_key);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

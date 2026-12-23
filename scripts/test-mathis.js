@@ -6576,6 +6576,59 @@ console.log('\n══════════ plan sets: who is offered the tool
   }
 }
 
+// ── Plan and bid: plan_compare (plan review PR 4) ──────────────────────────
+console.log('\n══════════ plan and bid: plan_compare offered with the plan tools, quantities only ══════════');
+{
+  const az = roles => ctxlib.authzFrom({ userId: USER_ID, username: 'jsmith', companyCode: COMPANY, role: 'level2', divisionRoles: roles, isPlatformAdmin: false });
+  const has = (roles, renders) => tools_.toolsFor(Object.keys(roles), Object.keys(roles)[0], az(roles), { renders }).some(t => t.name === 'plan_compare');
+  const CMP = ['query', 'library', 'plans', 'compare'];
+  assert('plan_compare: offered to a paving level 2 whose widget claims "plans" and "compare"', has({ paving: 'level2' }, CMP));
+  assert('  not to an older widget (no "plans"), nor to one that claims "plans" alone (m22: no table for it), not to sales, not to a login with no library',
+    !has({ paving: 'level2' }, ['query', 'library']) && !has({ paving: 'level2' }, ['query', 'library', 'plans']) && !has({ paving: 'sales' }, CMP) && !has({ fuel: 'level1' }, CMP));
+  let planTools = null;
+  try { planTools = require(root('api/lib/mathis-plan-tools.js')); } catch (err) { assert('api/lib/mathis-plan-tools.js is there', false, err.message); }
+  const def = (tools_.toolsFor(['paving'], 'paving', az({ paving: 'level2' }), { renders: CMP }) || []).find(t => t.name === 'plan_compare');
+  assert('  its description: quantities only, never a price, never added up across sheets', Boolean(def) && /quantit/i.test(def.description) && /never/i.test(def.description)
+    && /price|amount/i.test(def.description), def && def.description);
+  if (planTools && def) {
+    const realRun = planTools.run;
+    // A comparison as the tool gives it; every word in it is invented.
+    planTools.run = async () => ({ digest: { kind: 'plans', mode: 'compare', notice: 'Outside material.', set: { id: 41, title: 'Sample Lot Plans' },
+      compare: { linkState: 'linked', bid: true, link: { division: 'paving', id: 'p-1', name: 'Sample Lot', number: 'P-1', divisionName: 'Paving' },
+        match: { state: 'ready', stale: false }, note: null,
+        rows: [{ costCode: '500', subCode: null, description: 'BASECOURSEWORD', unit: 'TON', bidQuantity: 900, originalQuantity: 900, changeOrderQuantity: 0,
+          statements: [{ seq: 1, sheet: 'C-1', item: 'BASE', asWritten: '850 TON', how: 'model' }], specs: [], difference: -50, percent: -5.6, check: false }],
+        scope: [], notInBid: [], orphans: 0 } } });
+    try {
+      const script = [
+        { text: '', tools: [{ name: 'plan_compare', input: { set: 41 } }], stop: 'tool_use' },
+        { text: 'The plans show 850 TON of base course on C-1 against 900 in the bid.', stop: 'end_turn' },
+      ];
+      const res = await call({ message: 'how do the plans compare with the bid', division: 'paving', renders: CMP }, { script });
+      const second = sent[1] || { messages: [] };
+      const toolMsg = second.messages[second.messages.length - 1] || { content: [] };
+      const result = (Array.isArray(toolMsg.content) ? toolMsg.content : []).find(b => b.type === 'tool_result') || {};
+      const blocks = Array.isArray(result.content) ? result.content : [];
+      const facts = blocks[0] ? blocks[0].text : '';
+      const fenced = blocks[1] ? blocks[1].text : '';
+      assert('the comparison reaches the model fenced, its rules beside it; no amount in either',
+        res.statusCode === 200 && blocks.length === 2 && /never a price or an amount/.test(facts) && /BASECOURSEWORD/.test(fenced) && !/BASECOURSEWORD/.test(facts)
+          && /^<<<OUTSIDE MATERIAL [a-z0-9]+>>>/.test(fenced) && !/\$/.test(facts + fenced), JSON.stringify(blocks).slice(0, 500));
+      const ctx = JSON.stringify(sent[0] && (sent[0].messages || []));
+      assert('  the PLAN AND BID line is said', /PLAN AND BID: plan_compare compares a plan set with the bid/.test(ctx), ctx.slice(0, 200));
+      const d = (res.body.digests || []).find(x => x && x.kind === 'plans');
+      assert('  the browser gets the comparison (quantities), and no "$"', d && d.mode === 'compare' && d.compare.rows.length === 1 && !/\$/.test(JSON.stringify(res.body)), JSON.stringify(d));
+      const old = await call({ message: 'how do the plans compare with the bid', division: 'paving', renders: ['query', 'library'] });
+      assert('  a widget that does not claim "plans": no plan_compare, no PLAN AND BID line', old.statusCode === 200 && !(sent[0].tools || []).some(t => t.name === 'plan_compare')
+        && !/PLAN AND BID:/.test(JSON.stringify(sent[0].messages || [])));
+      const m22 = await call({ message: 'how do the plans compare with the bid', division: 'paving', renders: ['query', 'library', 'plans'] });
+      assert('  one that claims "plans" alone: the plan tools, no plan_compare, no PLAN AND BID line', m22.statusCode === 200
+        && (sent[0].tools || []).some(t => t.name === 'plan_sets') && !(sent[0].tools || []).some(t => t.name === 'plan_compare')
+        && !/PLAN AND BID:/.test(JSON.stringify(sent[0].messages || [])));
+    } finally { planTools.run = realRun; }
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

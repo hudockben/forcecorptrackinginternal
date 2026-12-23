@@ -16,6 +16,11 @@
  *   read_plan_review {set, section?}
  *                              the review, whole or one section, marked out
  *                              of date with the sheets changed since
+ *   plan_compare {set}         the set against its linked job's bid
+ *                              (./plan-match.js compareFor, as the drawer's
+ *                              comparison): quantities only, the bid side
+ *                              only for a login whose pages show that job's
+ *                              bid lines, never added up across sheets
  *
  * Offered (./mathis-tools.js toolsFor) only to a widget that claims 'plans'
  * and a login at level 1 or above somewhere (planCanAdd): sales reads no plan
@@ -26,7 +31,9 @@
  *
  * What each call read goes in the turn ledger (./mathis-share.js
  * planSetsKeys, planReadKeys, through mathis-tools.js runTool): every set
- * shown is its library document, `doc:<id>`.
+ * shown is its library document, `doc:<id>`; a comparison also records the
+ * linked job and the bid lines it showed, at the asker's level there
+ * (planCompareKeys).
  *
  * The digest is kind 'plans'. The model gets it through plansForModel: the
  * facts as JSON (ids, counts, states) and every word from a sheet, a title
@@ -38,16 +45,19 @@ const lib = require('./mathis-library');
 const ctx = require('./mathis-context');
 const plans = () => require('./mathis-plans');
 const review = () => require('./plan-review');
+const planMatch = () => require('./plan-match');
 
 const PLAN_SETS = 'plan_sets';
 const READ_SHEET = 'read_plan_sheet';
 const READ_REVIEW = 'read_plan_review';
-const NAMES = [PLAN_SETS, READ_SHEET, READ_REVIEW];
+const PLAN_COMPARE = 'plan_compare';
+const NAMES = [PLAN_SETS, READ_SHEET, READ_REVIEW, PLAN_COMPARE];
 const SETS_MAX = 50;
 const STEP_LABEL = {
   [PLAN_SETS]: 'Listing plan sets',
   [READ_SHEET]: 'Reading a plan sheet',
   [READ_REVIEW]: 'Reading a plan set\'s review',
+  [PLAN_COMPARE]: 'Comparing a plan set with its bid',
 };
 const NOT_READABLE = 'There is no plan set with that id that this user can read. Say so — do not guess what it was.';
 const NOT_AVAILABLE = 'Plan sets are not available to this user.';
@@ -96,6 +106,19 @@ function definitions() {
         properties: {
           set: { type: 'integer', minimum: 1, description: 'The plan set\'s id.' },
           section: { type: 'string', maxLength: 30, description: 'One part only: a to g, or its name.' },
+        },
+        required: ['set'],
+      },
+    },
+    {
+      name: PLAN_COMPARE,
+      description: 'Compare a plan set with the bid of the job it is linked to: each bid line\'s cost code, sub code, description, unit and bid quantity with change orders, the quantities written on the sheets that were matched to it (with sheet and place), and the difference where exactly one sheet statement gives a figure in the same unit (otherwise "check"); '
+        + 'also the matched items by cost code and the items on the plans that are not in the bid. Quantities only, never prices. Never add quantities up across sheets. '
+        + 'It comes back inside an OUTSIDE MATERIAL block. A set with no link, or a user whose level does not include the job\'s bid lines, gets a plain sentence instead.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          set: { type: 'integer', minimum: 1, description: 'The plan set\'s id.' },
         },
         required: ['set'],
       },
@@ -205,6 +228,20 @@ async function readReview(c, input) {
   };
 }
 
+async function compareSet(c, input) {
+  const i = input && typeof input === 'object' ? input : {};
+  const at = await readableSet(c, i.set);
+  if (!at) return { error: NOT_READABLE };
+  const cmp = await planMatch().compareFor(at.sql, at.s, c.authz, at.row);
+  return {
+    digest: {
+      kind: 'plans', mode: 'compare', notice: lib.NOTICE,
+      set: { id: at.docId, title: ctx.safeText(at.row.title, 200) },
+      compare: cmp,
+    },
+  };
+}
+
 /** One plan tool's call. → { digest } or { error } (never throws for a set it may not read). */
 async function run(c, name, input) {
   if (!offers(c && c.authz)) return { error: NOT_AVAILABLE };
@@ -212,6 +249,7 @@ async function run(c, name, input) {
     if (name === PLAN_SETS) return await listSets(c);
     if (name === READ_SHEET) return await readSheet(c, input);
     if (name === READ_REVIEW) return await readReview(c, input);
+    if (name === PLAN_COMPARE) return await compareSet(c, input);
   } catch (err) {
     if (isNotFound(err)) return { error: NOT_READABLE };
     if (err && err.status === 403) return { error: NOT_AVAILABLE };
@@ -297,6 +335,19 @@ function plansForModel(digest, code) {
     body = `Plan set "${d.set ? d.set.title : ''}" — review${rv.writtenAt ? ` written ${String(rv.writtenAt).slice(0, 10)}` : ''}\n`
       + (rv.stale && rv.changedSheets && rv.changedSheets.length ? `Changed since it was written: ${rv.changedSheets.join(', ')}\n` : '')
       + '---\n' + (rv.sections ? reviewText(rv.sections) : '(No review has been written.)');
+  } else if (d.mode === 'compare') {
+    const cmp = d.compare || {};
+    facts.set = d.set ? d.set.id : null;
+    facts.compare = {
+      linked: cmp.linkState === 'linked', linkState: cmp.linkState || 'none', bidLinesShown: Boolean(cmp.bid),
+      match: cmp.match ? { state: cmp.match.state, outOfDate: Boolean(cmp.match.stale) } : null,
+      rows: Array.isArray(cmp.rows) ? cmp.rows.filter(r => r.statements.length || r.specs.length).length : 0,
+      notInBid: Array.isArray(cmp.notInBid) ? cmp.notInBid.length : 0,
+      rules: 'Quantities only: never a price or an amount. Quote each sheet\'s quantity as written with its sheet, and never add quantities up across sheets. Where a row says check (the units differ, or more than one sheet states it), say check rather than working out a difference.',
+    };
+    if (cmp.linkState === 'none') facts.compare.said = 'This set is not linked to a job this user can see. Someone who can change the set links it to a job from the drawer.';
+    if (cmp.match && cmp.match.stale) facts.compare.outOfDate = 'The sheets or the bid changed since the plan was matched to the bid: say so.';
+    body = planMatch().compareText(d.set ? d.set.title : '', cmp);
   }
   const blocks = [{ type: 'text', text: JSON.stringify(facts) }];
   if (body) blocks.push({ type: 'text', text: outsideBlock(code, body) });
@@ -304,6 +355,6 @@ function plansForModel(digest, code) {
 }
 
 module.exports = {
-  PLAN_SETS, READ_SHEET, READ_REVIEW, NAMES, STEP_LABEL, NOT_READABLE,
+  PLAN_SETS, READ_SHEET, READ_REVIEW, PLAN_COMPARE, NAMES, STEP_LABEL, NOT_READABLE,
   offers, definitions, run, plansForModel, reviewText, sheetForChat,
 };

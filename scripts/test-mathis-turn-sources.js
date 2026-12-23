@@ -450,7 +450,7 @@ async function askSeen(L, body, o) {
     const shapes = [{ turf: 'level3' }, { paving: 'level1' }, { turf: 'sales' }, { timesheet: 'level1' }, { executive: 'level1' },
       { purchase_orders: 'level2' }, { quarry: 'level3', safety: 'level1', fuel: 'level1', driver: 'level1' }];
     const renderSets = [[], ['query'], ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi'],
-      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans']];
+      ['query', 'library', 'browse', 'preview', 'open', 'action', 'files', 'multi', 'plans', 'compare']];
     for (const roles of shapes) {
       const L = login(roles);
       const scope = mctx.divisionScope(L);
@@ -799,6 +799,56 @@ async function askSeen(L, body, o) {
       o = await via('plan_sets', {}, 'oddList');
       assert('plan_sets listing a set whose id is not a whole number: that set is only:<owner>, never skipped',
         JSON.stringify([...new Set(keysOf(o))]) === JSON.stringify(['lib', 'doc:41', ONLY(T3)]) && keysOf(o).length === 4, keysOf(o));
+
+      // plan_compare: the set, and the job and bid lines it showed, at the
+      // asker's reach in the job's division (as query_data records them),
+      // never above basic: the comparison is the same from level 1 up.
+      const cmpOf = compare => ({ digest: { kind: 'plans', mode: 'compare', set: SET, compare } });
+      const job = { division: 'turf', divisionName: 'Turf Management', id: 't-1', name: 'Sample Job 1', number: 'S-1' };
+      answers.cmpBid = cmpOf({ linkState: 'linked', link: job, bid: true, rows: [{ description: 'Sample line', bidQuantity: 10 }] });
+      answers.cmpNoLink = cmpOf({ linkState: 'none', link: null, bid: false, rows: [] });
+      answers.cmpUnlisted = cmpOf({ linkState: 'unlisted', link: { division: 'turf', divisionName: 'Turf Management' }, bid: false, note: 'The linked job is no longer listed.' });
+      answers.cmpNoBid = cmpOf({ linkState: 'linked', link: { ...job, division: 'paving', divisionName: 'Paving' }, bid: false, note: 'Your level doesn\'t include this job\'s bid lines.' });
+      answers.cmpElsewhere = cmpOf({ linkState: 'linked', link: { ...job, division: 'paving', divisionName: 'Paving' }, bid: true });
+      answers.cmpOdd = { digest: { kind: 'plans', mode: 'compare', set: SET } };
+      answers.cmpNotDivision = cmpOf({ linkState: 'linked', link: { ...job, division: 'no_such_division', divisionName: 'Elsewhere' }, bid: true });
+      const FIELDS = '["cost_code","sub_code","description","unit","original_quantity","change_order_quantity","quantity"]';
+      o = await via('plan_compare', { set: 41 }, 'cmpBid');
+      const byKey = k => (o.used || []).find(x => x.key === k) || {};
+      assert('plan_compare with the bid shown: doc:<set id>, q:jobs:<division>:<reach> (division, job, job #) and q:bid_lines:<division>:<reach> (codes, description, unit, quantities); a level 3 records basic, as the comparison is the same from level 1 up',
+        JSON.stringify(keysOf(o)) === '["doc:41","q:jobs:turf:basic","q:bid_lines:turf:basic"]'
+          && JSON.stringify(byKey('q:jobs:turf:basic').detail.fields) === '["division","job","job_number"]'
+          && JSON.stringify(byKey('q:bid_lines:turf:basic').detail.fields) === FIELDS, o.used);
+      assert('…no field it records is a price, and every one is a field of its records area',
+        ['bid_lines', 'jobs'].every(ds => Array.isArray((share.PLAN_COMPARE_FIELDS || {})[ds])
+          && share.PLAN_COMPARE_FIELDS[ds].every(f => data.registry.get(ds).fields[f] && !['money', 'price'].includes(data.registry.get(ds).fields[f].type))));
+      const L1 = login({ turf: 'level1' });
+      next = 'cmpBid';
+      o = await run(L1, 'plan_compare', { set: 41 });
+      assert('…at the level it was read: a turf level 1 records q:bid_lines:turf:basic', JSON.stringify(keysOf(o)) === '["doc:41","q:jobs:turf:basic","q:bid_lines:turf:basic"]', keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'cmpNoLink');
+      assert('not linked, or linked where this login cannot see (never mentioned): the set alone', JSON.stringify(keysOf(o)) === '["doc:41"]', keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'cmpUnlisted');
+      assert('a linked job no longer listed: the set, and the job list\'s division only', JSON.stringify(keysOf(o)) === '["doc:41","q:jobs:turf:basic"]'
+        && JSON.stringify(o.used[1].detail.fields) === '["division"]', o.used);
+      const SEER = login({ turf: 'level3', paving: 'sales' }, { role: 'level3' });
+      next = 'cmpNoBid';
+      o = await run(SEER, 'plan_compare', { set: 41 });
+      assert('"Your level doesn\'t include this job\'s bid lines" (paving sales): the set, the job named at sales, n:paving, nothing of the bid',
+        JSON.stringify(keysOf(o)) === '["doc:41","q:jobs:paving:sales","n:paving"]', keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'cmpElsewhere');
+      assert('a job in a division this login has no job list in: only:<owner> in place of each key it cannot place',
+        JSON.stringify(keysOf(o)) === JSON.stringify(['doc:41', ONLY(T3), ONLY(T3)]), keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'unreadable');
+      assert('plan_compare on a set this login cannot read: only:<owner>', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'cmpOdd');
+      assert('a comparison digest with no comparison in it: only:<owner>', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), keysOf(o));
+      const ADM = login({ turf: 'level3', paving: 'level3' }, { role: 'admin' });
+      next = 'cmpBid';
+      o = await run(ADM, 'plan_compare', { set: 41 });
+      assert('…a company admin\'s comparison records basic too', JSON.stringify(keysOf(o)) === '["doc:41","q:jobs:turf:basic","q:bid_lines:turf:basic"]', keysOf(o));
+      o = await via('plan_compare', { set: 41 }, 'cmpNotDivision');
+      assert('a link whose division is not one: the set and only:<owner>, never dropped', JSON.stringify(keysOf(o)) === JSON.stringify(['doc:41', ONLY(T3)]), keysOf(o));
     } finally { planTools.run = realRun; }
   });
 

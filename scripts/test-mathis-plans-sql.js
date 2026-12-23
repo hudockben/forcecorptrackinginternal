@@ -364,12 +364,14 @@ async function hostileSheetSection() {
       // Step 1's 8 statements, then the reader's (step 2): 2 ALTER TABLE …
       // ADD COLUMN IF NOT EXISTS (nothing else an ALTER may do) and 3 tables,
       // then the review's (PR 3): its table, its one-per-set unique index and
-      // its queue index (scripts/test-plan-review-sql.js).
+      // its queue index (scripts/test-plan-review-sql.js), then step 4's: the
+      // reviews' job columns (an ALTER), the matches table and its unique
+      // index (scripts/test-plan-link-sql.js).
       const addOnly = s => /^ALTER TABLE mathis_plan_\w+\s+ADD COLUMN IF NOT EXISTS /.test(s)
         && s.replace(/^ALTER TABLE mathis_plan_\w+\s+/, '').split(/,\s*(?=ADD\b)/).every(p => /^ADD COLUMN IF NOT EXISTS \w+\s+[A-Z]/.test(p.trim()));
       const alters = mine.filter(s => /^ALTER\b/.test(s));
-      assert('the plan section: 16 statements, every one CREATE … IF NOT EXISTS or ALTER TABLE … ADD COLUMN IF NOT EXISTS',
-        mine.length === 16 && alters.length === 2 && alters.every(addOnly)
+      assert('the plan section: 19 statements, every one CREATE … IF NOT EXISTS or ALTER TABLE … ADD COLUMN IF NOT EXISTS',
+        mine.length === 19 && alters.length === 3 && alters.every(addOnly)
           && mine.filter(s => !/^ALTER\b/.test(s)).every(s => /^CREATE (TABLE|(UNIQUE )?INDEX) IF NOT EXISTS/.test(s)), mine.map(s => s.slice(0, 50)).join(' | '));
       assert('…no CHECK, no DO block, no $$, no DROP, no ALTER but adding a column, no RENAME, no comment inside a statement',
         mine.every(s => !/\bCHECK\b|\$\$|^\s*DO\b|\bDROP\b|\bRENAME\b|\bTYPE\b|--/i.test(s) && (!/\bALTER\b/i.test(s) || addOnly(s))));

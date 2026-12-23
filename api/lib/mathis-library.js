@@ -574,24 +574,28 @@ function readableNow(s, doc) {
  * the company levels they reach, their id for their own documents, and the
  * folders they may read (worked out by readableFolderSet: none at all when
  * the scope carries no folders, so a document in any folder is refused).
- * The company is the first condition, always.
+ * The company is the first condition, always. `alias` names another alias
+ * of mathis_library_docs in the same statement (a plan set that replaces
+ * the one being read, for search): the same rule, word for word.
  */
-function readableFilter(s) {
+function readableFilter(s, alias = 'd') {
+  if (!/^[a-z]{1,8}$/.test(alias)) throw new Error('readableFilter takes a table alias');
+  const a = raw(alias);
   const divsAt = need => Object.keys(s.tiers).filter(d => atLeast(s.tiers[d], need));
   const companyLevels = LEVELS.filter(l => atLeast(s.best, l));
   const folderIds = s.folders && s.folders.readable ? [...s.folders.readable] : [];
-  return F`d.company_code = ${s.companyCode}
-    AND (d.status <> 'uploading' OR d.owner_id = ${s.userId})
+  return F`${a}.company_code = ${s.companyCode}
+    AND (${a}.status <> 'uploading' OR ${a}.owner_id = ${s.userId})
     AND (
-         (d.visibility = 'private' AND d.owner_id = ${s.userId})
-      OR (d.visibility = 'division' AND (
-              (d.min_level = 'sales' AND d.division = ANY(${divsAt('sales')}))
-           OR (d.min_level = 'basic' AND d.division = ANY(${divsAt('basic')}))
-           OR (d.min_level = 'full'  AND d.division = ANY(${divsAt('full')}))))
-      OR (d.visibility = 'company' AND d.min_level = ANY(${companyLevels}))
+         (${a}.visibility = 'private' AND ${a}.owner_id = ${s.userId})
+      OR (${a}.visibility = 'division' AND (
+              (${a}.min_level = 'sales' AND ${a}.division = ANY(${divsAt('sales')}))
+           OR (${a}.min_level = 'basic' AND ${a}.division = ANY(${divsAt('basic')}))
+           OR (${a}.min_level = 'full'  AND ${a}.division = ANY(${divsAt('full')}))))
+      OR (${a}.visibility = 'company' AND ${a}.min_level = ANY(${companyLevels}))
     )
-    AND (d.kind IS DISTINCT FROM ${PLAN_KIND} OR ${planCanAdd(s)}::boolean)
-    AND (d.folder_id IS NULL OR d.folder_id = ANY(${folderIds}::bigint[]))`;
+    AND (${a}.kind IS DISTINCT FROM ${PLAN_KIND} OR ${planCanAdd(s)}::boolean)
+    AND (${a}.folder_id IS NULL OR ${a}.folder_id = ANY(${folderIds}::bigint[]))`;
 }
 
 /**
@@ -947,8 +951,10 @@ function pageLabel(contentType) {
 // pause's reason code and day, and whether the company's reader is on), as
 // JSON text; and its review's state (./plan-review.js: [status, out of
 // date, why it waits, written before], the out-of-date flag worked out here
-// from the sheets' signatures). No money: what reading and the review cost is kept on the
-// server alone.
+// from the sheets' signatures), and the job it is linked to ([division, job
+// id] or null: for the server's own checks, never put in the meta, since a
+// job is shown only to logins that see that division's jobs). No money:
+// what reading and the review cost is kept on the server alone.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
   d.text_chars, d.ocr, d.note, d.error, d.error_code, d.created_at, d.updated_at,
@@ -976,6 +982,7 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
               rv.covered_hash IS NOT NULL AND rv.covered_hash IS DISTINCT FROM ${raw(planReview.setHashSql('d.id', 'd.company_code'))},
               rv.wait_reason, rv.sections IS NOT NULL)
             FROM mathis_plan_reviews rv WHERE rv.doc_id = d.id AND rv.company_code = d.company_code AND rv.kind = 'review'),
+        'link', CASE WHEN ps.job_id IS NULL THEN NULL ELSE json_build_array(ps.job_division, ps.job_id) END,
         'siblings', CASE WHEN ps.split_from IS NULL THEN '[]'::json ELSE (
           SELECT coalesce(json_agg(json_build_array(o.id, o.owner_id, o.status, o.visibility, o.division, o.min_level, o.folder_id) ORDER BY op.split_index, o.id), '[]'::json)
             FROM mathis_plan_sets op
@@ -1137,6 +1144,16 @@ function planMetaFor(row, s) {
     reading,
     review: planReviewFor(row, s, o, reading),
   };
+}
+
+/** The job a plan set row is linked to, as its plan_info read it: { division, id } or null. */
+function planLinkOf(row) {
+  if (!isPlanRow(row)) return null;
+  let info = null;
+  try { info = typeof row.plan_info === 'string' ? JSON.parse(row.plan_info) : row.plan_info; } catch { info = null; }
+  const l = info && Array.isArray(info.link) ? info.link : null;
+  if (!l || l[0] == null || l[1] == null) return null;
+  return { division: String(l[0]), id: String(l[1]) };
 }
 
 /** Whether a note carries the library's own drawing warning. */
@@ -2666,6 +2683,23 @@ async function updateDoc(c, authz, id, patch) {
     if (isPlanRow(row) && target.minLevel === 'sales') throw new LibraryError(400, PLAN_NOT_SALES);
     refiled = true;
   }
+  // A plan set linked to a job (./mathis-plans.js planFilingProblem) is
+  // filed only to that job's division at level 1 or 3, or kept private:
+  // re-filed anywhere else it is refused here (in words that name the
+  // division only to who sees its jobs), whatever drawer asks, and the
+  // UPDATE below pins the link read with the row, so a link made in another
+  // tab between this check and the write stops it (409).
+  const link = isPlanRow(row) ? planLinkOf(row) : null;
+  if (refiled && link) {
+    const problem = require('./mathis-plans').filingRefusal(authz,
+      { visibility: target.visibility, division: target.division, min_level: target.minLevel }, link);
+    if (problem) throw new LibraryError(409, problem);
+  }
+  const linkPin = refiled && isPlanRow(row)
+    ? F` AND NOT EXISTS (SELECT 1 FROM mathis_plan_sets lp WHERE lp.doc_id = d.id AND lp.company_code = d.company_code
+            AND (lp.job_division IS DISTINCT FROM ${link ? link.division : null}::text
+                 OR lp.job_id IS DISTINCT FROM ${link ? link.id : null}::text))`
+    : raw('');
 
   const from = row.folder_id == null ? null : Number(row.folder_id);
   const to = moving ? dest : from;
@@ -2695,7 +2729,7 @@ async function updateDoc(c, authz, id, patch) {
         AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
         AND d.division IS NOT DISTINCT FROM ${row.division || null} AND d.min_level = ${row.min_level}
         AND d.folder_id IS NOT DISTINCT FROM ${from}
-        AND ${pinned(s, pin)}
+        AND ${pinned(s, pin)}${linkPin}
       RETURNING ${DOC_COLS}`);
   } catch (err) {
     if (to !== from && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
@@ -3362,6 +3396,41 @@ async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   return res;
 }
 
+const SUPERSEDED_MAX = 500;     // plan sets left out of one search, at most
+const SUPERSEDED_LOOP = 100;    // steps followed down a chain of revisions, looking for a loop
+
+/**
+ * The plan sets that a newer, finished set replaces (./plan-diff.js
+ * plan_replaces), where this login can read that newer set: search leaves
+ * them out, since the newer set says what they said. Each newer set's row
+ * and folder chain are read in one statement and kept only where the read
+ * rule holds over both (recheck, confirmNow), so a deleted, unfinished or
+ * unreadable newer set hides nothing, and nothing is hidden that the login
+ * could not find in the newer set. Sets that replace one another in a loop
+ * (two that name each other, or a longer ring made by two people tying
+ * revisions at the same moment) hide none of the loop. → [the older sets'
+ * ids].
+ */
+async function supersededFor(sql, s) {
+  if (!planCanAdd(s)) return [];
+  const rows = await run(sql, F`SELECT n.id, n.company_code, n.owner_id, n.status, n.visibility, n.division, n.min_level,
+      n.folder_id, n.kind, ${folderChainOf('n.folder_id', 'n.company_code')} AS folder_chain, nps.replaces_doc_id AS old_id
+    FROM mathis_plan_sets nps
+    JOIN mathis_library_docs n ON n.id = nps.doc_id AND n.company_code = nps.company_code
+    WHERE nps.company_code = ${s.companyCode} AND nps.replaces_doc_id IS NOT NULL AND nps.stage = 'ready'
+      AND n.status = 'ready' AND n.kind = ${PLAN_KIND}
+      AND NOT EXISTS (WITH RECURSIVE ch(id, n) AS (
+                          SELECT nps.replaces_doc_id, 0
+                          UNION ALL
+                          SELECT bk.replaces_doc_id, ch.n + 1 FROM mathis_plan_sets bk JOIN ch ON bk.doc_id = ch.id
+                          WHERE bk.company_code = nps.company_code AND bk.replaces_doc_id IS NOT NULL AND ch.n < ${SUPERSEDED_LOOP}::int)
+                        SELECT 1 FROM ch WHERE ch.id = nps.doc_id)
+      AND ${readableFilter(s, 'n')}
+    ORDER BY n.id
+    LIMIT ${SUPERSEDED_MAX}`);
+  return [...new Set(confirmNow(s, recheck(s, rows)).map(r => Number(r.old_id)))];
+}
+
 /** searchLibrary's passages: { matchedBy, results }, by the rules above. */
 async function searchPassages(sql, s, q, n) {
   const out = { matchedBy: null, results: [] };
@@ -3369,6 +3438,10 @@ async function searchPassages(sql, s, q, n) {
   // the list does — and over its folder chain as the same statement read it
   // (confirmNow): what reaches Mathis has passed all three.
   const rechecked = rows => confirmNow(s, recheck(s, (rows || []).map(r => Object.assign(r, { id: r.doc_id }))));
+  // A plan set replaced by a newer one this login reads is left out (D30);
+  // with none, the statements below are exactly what they were.
+  const hidden = await supersededFor(sql, s);
+  const notReplaced = hidden.length ? F` AND NOT (d.id = ANY(${hidden}::bigint[]))` : raw('');
 
   const ranked = rechecked(await run(sql, F`SELECT r.doc_id, r.chunk_no, r.page, r.title, r.kind, r.content_type, r.ocr,
            r.division, r.visibility, r.rank, r.company_code, r.owner_id, r.status, r.min_level, r.folder_id,
@@ -3388,7 +3461,7 @@ async function searchPassages(sql, s, q, n) {
         WHERE c.company_code = ${s.companyCode}
           AND c.tsv @@ websearch_to_tsquery('english', ${q})
           AND d.status = 'ready'
-          AND ${readableFilter(s)}
+          AND ${readableFilter(s)}${notReplaced}
       ) p
       WHERE p.kind IS DISTINCT FROM ${PLAN_KIND} OR p.nth_sheet <= ${PLAN_SEARCH_PER_SHEET}::int
     ) r
@@ -3408,7 +3481,7 @@ async function searchPassages(sql, s, q, n) {
     WHERE c.company_code = ${s.companyCode}
       AND d.status = 'ready'
       AND c.body ILIKE ANY(${words.map(w => '%' + likeEscape(w) + '%')})
-      AND ${readableFilter(s)}
+      AND ${readableFilter(s)}${notReplaced}
     ORDER BY d.created_at DESC, c.doc_id DESC, c.chunk_no
     LIMIT ${n * 4}`));
   const scored = rows.map((r, i) => {
@@ -4093,7 +4166,7 @@ module.exports = {
   _plans: {
     F, run, raw, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
     folderIdFrom, cleanTitle, cleanNote, cleanText, cleanFilename, userNoteOf, readError, toId, isStrictBase64, base64Bytes, isForeignKeyError,
-    isConflictError, DOC_COLS, DOC_CHAIN, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
+    isConflictError, DOC_COLS, DOC_CHAIN, folderChainOf, planLinkOf, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
     manageableBy, readableFilter, recheck, confirmNow, canFileAt, isPlanRow,
     SYSTEM_NOTE, NOTE_MAX, TITLE_MAX, PART_BYTES, MAX_OPEN_UPLOADS, CHUNK_CHARS, CHUNK_BATCH, NO_FOLDER, FOLDER_CHANGED,
     DOC_CHANGED, openUploads, underOpenLimit, insertUnderLimit, tooManyOpen,

@@ -516,9 +516,9 @@
        progress, why it paused, its buttons and the sheets that could not be
        read; in the sheet list, each sheet's preview, "View what was read" and
        "Read again". Counts and minutes only: never an amount of money. */
-    .lib-read { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.5rem; min-width: 0; }
+    .lib-read, .lib-bid { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.5rem; min-width: 0; }
     .lib-read[hidden] { display: none; }
-    .lib-read > .lib-s, .lib-read > .lib-warn { margin-top: 0; }
+    .lib-read > .lib-s, .lib-read > .lib-warn, .lib-bid-p > .lib-s, .lib-bid-p > .lib-warn { margin-top: 0; }
     .lib-read-h { font-size: 0.78rem; line-height: 1.4; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; border-radius: 4px; overflow-wrap: anywhere; }
     .lib-read .lib-bar { height: 5px; }
     .lib-read-acts, .lib-sh-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.55rem; }
@@ -563,6 +563,43 @@
     span.lib-rv-ref { cursor: default; text-decoration: none; color: var(--muted, #64748b); }
     button.lib-rv-ref:hover { color: var(--green); }
     @media (max-width: 600px), (pointer: coarse) { button.lib-rv-ref { min-height: 24px; } }
+    /* A set's job and bid, and its revisions: a plain table of quantities
+       (never an amount), small slate pickers, the app's greens. */
+    .lib-bid-p { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+    .lib-bid-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.55rem; }
+    .lib-bid-form .btn { font-size: 0.76rem; padding: 0.25rem 0.65rem; border: 1px solid var(--border); background: #fff; color: var(--text); border-radius: 6px; }
+    .lib-bid-form .btn.lib-go { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .lib-bid-form .btn[hidden] { display: none; }
+    .lib-bid select { font: inherit; font-size: 0.76rem; padding: 0.2rem 0.35rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); max-width: 100%; min-width: 0; }
+    /* Four columns that share the drawer's width (400px, or a phone's): the
+       bid line with its code above it, the bid's quantity, what the plans
+       say with the sheet, and the difference with its percent below it.
+       Each column takes the room its figures need: a figure never breaks
+       inside itself (its unit may go below it), a heading stays whole, and
+       a long word wraps inside its own cell (the bid line and what the
+       plans say keep room for a short word). Only figures too long for a
+       narrow phone together make the table scroll sideways. */
+    .lib-cmp { min-width: 0; overflow-x: auto; }
+    .lib-cmp table { border-collapse: collapse; width: 100%; font-size: 0.74rem; line-height: 1.4; }
+    .lib-cmp th { text-align: left; font-weight: 600; color: var(--muted); padding: 0.2rem 0.3rem; border-bottom: 1px solid var(--border); vertical-align: bottom; }
+    .lib-cmp th.n { text-align: right; }
+    .lib-cmp th:first-child { width: 34%; }
+    .lib-cmp td { padding: 0.25rem 0.3rem; border-bottom: 1px solid #edf0f4; vertical-align: top; color: var(--text); overflow-wrap: anywhere; }
+    .lib-cmp td.n { text-align: right; font-variant-numeric: tabular-nums; }
+    .lib-cmp td.ck { color: var(--muted); font-style: italic; text-align: right; }
+    .lib-cmp .lib-cmp-fig, .lib-cmp .lib-rv-ref { white-space: nowrap; }
+    .lib-cmp .lib-cmp-fig { font-variant-numeric: tabular-nums; }
+    .lib-cmp .lib-cmp-code, .lib-cmp .lib-cmp-pct { display: block; color: var(--muted); font-size: 0.68rem; }
+    .lib-cmp .lib-cmp-desc, .lib-cmp .lib-cmp-it { min-width: 4.6em; }
+    .lib-cmp .lib-cmp-desc { display: block; }
+    .lib-bid .lib-cmp-name { display: block; color: var(--muted); font-size: 0.68rem; }
+    .lib-bid-form .lib-cmp-name { flex-basis: 100%; }
+    /* "Change" open in a cell: the picker takes the cell's width and never
+       widens its column (width 0, at least the cell's width). */
+    .lib-cmp .lib-bid-form { width: 0; min-width: 100%; box-sizing: border-box; }
+    .lib-cmp .lib-bid-form select { width: 100%; }
+    .lib-cmp .lib-cmp-it + .lib-cmp-it { margin-top: 0.2rem; }
+    @media (max-width: 480px) { .lib-cmp th, .lib-cmp td { padding-left: 0.2rem; padding-right: 0.2rem; } }
     /* A sheet with a preview: the picture in a column of its own on the left. */
     .lib-list .lib-sheets li.pv { grid-template-columns: 4.4rem minmax(3.2rem, max-content) minmax(0, 1fr); }
     .lib-sheets li.pv > .lib-sh-img { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
@@ -861,8 +898,13 @@
        as 'browse' in the console and the panel; m22: a plan set's review —
        planReview and planWriteReview, which "Review of the set", "Show
        review" and "Write review" need — and plans answers drawn in the
-       chat, claimed as 'plans'). -->
-  <script src="mathis.js?v=m22" defer></script>
+       chat, claimed as 'plans'; m23: a plan set linked to a job and compared
+       with its bid, and two revisions compared — planJobs, planLink,
+       planUnlink, planCompare, planMatch, planMatchSet, planUnmatch,
+       planReplaces, planDiffGet and planDiff, which "Job and bid" and
+       "Revisions" need — and the comparison drawn as a table in the chat,
+       claimed as 'compare'). -->
+  <script src="mathis.js?v=m23" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -3748,6 +3790,10 @@
       if (isPlan && plan && planReading(d)) li.appendChild(readingBlock(d));
       // Its review: only with a widget that reads it, from a server that has one.
       if (isPlan && plan && reviewOf(d) && libHas(window.Mathis && window.Mathis.library, 'planReview')) li.appendChild(reviewBlock(d));
+      // Its job and bid, and its revisions: only with a widget that has them,
+      // and not while its sheets are being read (a match or a comparison
+      // waits for the reading to finish, and the row keeps its shape).
+      if (isPlan && plan && d.status === 'ready' && !moving(planReading(d)) && libHas(window.Mathis && window.Mathis.library, 'planCompare')) li.appendChild(bidBlock(d));
       if (acts.childNodes.length) li.appendChild(acts);
       if (sheetsForm) li.appendChild(sheetsForm);
       if (rn) li.appendChild(rn.form);
@@ -4309,6 +4355,9 @@
     const libReviewOpen = new Set();   // set ids whose review is open in the drawer
     const libReviewNote = new Map();   // set id → the server's last refusal of "Write review", shown in its row
     const libReviewAsk = new Map();    // set id → { sig, p }: its review as last read
+    const libBidOpen = new Set();      // 'id:bid' / 'id:diff': a set's job-and-bid or revisions panel, open
+    const libBidNote = new Map();      // 'id:bid' / 'id:diff' → the server's last refusal there, shown in the panel
+    const libBidEdit = new Map();      // set id → 'seq:key' of the plan item whose match is being changed
     const libPreviews = new Map();  // 'id:seq:readAt' → an object URL, or null (none): freed when the drawer closes
     const libPvQueue = [];
     let libPvLive = 0;
@@ -4780,6 +4829,576 @@
         if (ul.children.length) sec.appendChild(ul);
         el.appendChild(sec);
       });
+    }
+
+    // ── A set's job and bid, and its revisions (plan review step 4). Each
+    // panel opens with its own button and is read from the server when it
+    // opens and after each of its actions. Every word from a sheet, a job
+    // or a bid line goes in as text. Quantities only: never an amount.
+    function bidBlock(d) {
+      const box = document.createElement('div');
+      box.className = 'lib-bid';
+      box.dataset.id = String(Number(d.id));
+      drawBid(box, d);
+      return box;
+    }
+    function redrawBid(id, focus) {
+      const li = libRow('d:' + Number(id));
+      const box = li && li.querySelector(':scope > .lib-bid');
+      const d = docById(id);
+      if (box && d) drawBid(box, d, focus);
+    }
+    function drawBid(box, d, focus) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const was = box.contains(document.activeElement) ? document.activeElement.dataset.bpart : null;
+      box.textContent = '';
+      const acts = document.createElement('div');
+      acts.className = 'lib-read-acts';
+      const toggle = (part, label) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.dataset.bpart = part;
+        const open = libBidOpen.has(id + ':' + part);
+        b.textContent = open ? 'Hide ' + label.toLowerCase() : label;
+        b.setAttribute('aria-expanded', String(open));
+        b.onclick = () => {
+          const k = id + ':' + part;
+          if (libBidOpen.has(k)) libBidOpen.delete(k); else libBidOpen.add(k);
+          redrawBid(id, [part]);
+        };
+        acts.appendChild(b);
+      };
+      toggle('bid', 'Job and bid');
+      if (libHas(L, 'planDiffGet')) toggle('diff', 'Revisions');
+      box.appendChild(acts);
+      ['bid', 'diff'].forEach(part => {
+        if (!libBidOpen.has(id + ':' + part)) return;
+        const p = document.createElement('div');
+        p.className = 'lib-bid-p';
+        p.dataset.bpanel = part;
+        box.appendChild(p);
+        if (part === 'bid') fillCompare(p, d); else fillDiff(p, d);
+      });
+      const want = (focus || []).concat(was ? [was] : []);
+      const el = want.map(x => box.querySelector('[data-bpart="' + x + '"]')).find(Boolean);
+      if (el && document.body.classList.contains('library')) el.focus();
+    }
+    function bidLine(p, text, cls) {
+      const x = document.createElement('div');
+      x.className = cls || 'lib-s';
+      x.textContent = text;
+      p.appendChild(x);
+      return x;
+    }
+    function bidButton(parent, part, label, go, act) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn' + (go ? ' lib-go' : '');
+      b.dataset.bpart = part;
+      b.textContent = label;
+      b.onclick = () => act(b);
+      parent.appendChild(b);
+      return b;
+    }
+    // A sheet named by a comparison: its preview where the widget has one.
+    function bidSheet(d, r) {
+      const L = window.Mathis.library;
+      const name = r && r.sheet ? String(r.sheet) : 'Page ' + fmt(r && r.page);
+      if (r && Number(r.seq) > 0 && libHas(L, 'preview')) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lib-rv-ref';
+        b.textContent = name;
+        b.setAttribute('aria-label', 'Preview sheet ' + name);
+        b.onclick = () => L.preview(docById(Number(d.id)) || Number(d.id), { seq: Number(r.seq), from: b });
+        return b;
+      }
+      const x = document.createElement('span');
+      x.className = 'lib-rv-ref';
+      x.textContent = name;
+      return x;
+    }
+    const bidQty = n => (n == null || !isFinite(Number(n))) ? '\u2014' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    // Text with each figure in it kept whole on one line ("123,456.78" never
+    // splits; the unit after it may go below); the words around it wrap.
+    function bidFigs(el, text) {
+      String(text).split(/([-+\u2212]?\d[\d,]*(?:\.\d+)?%?)/).forEach((part, i) => {
+        if (!part) return;
+        if (i % 2) {
+          const f = document.createElement('span');
+          f.className = 'lib-cmp-fig';
+          f.textContent = part;
+          el.appendChild(f);
+        } else el.appendChild(document.createTextNode(part));
+      });
+      return el;
+    }
+    // Whether a bid line's words already hold a plan item's name (TOPSOIL
+    // beside TOPSOIL AND SEED): then the name is not said again.
+    function bidNamed(line, item) {
+      const words = v => String(v || '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+      const have = new Set(words(line));
+      const want = words(item);
+      return want.length > 0 && want.every(w => have.has(w));
+    }
+    // One of the panel's actions: the panel read again after, and a refusal
+    // said in it. A refusal because something changed elsewhere (a set gone:
+    // 404; changed meanwhile, perhaps in another tab: 409) reads the library
+    // again too, so the panel's lists (the other plan sets) are current.
+    function bidAction(id, part, call, said) {
+      const n = Number(id);
+      const key = n + ':' + part;
+      if (libReadBusy.has(key)) return;
+      libReadBusy.add(key);
+      libBidNote.delete(key);
+      call().then(j => {
+        libReadBusy.delete(key);
+        if (j && j.document) refreshPlan(n, j.document);
+        if (said) readSay(typeof said === 'function' ? said(j) : said);
+        redrawBid(n, [part]);
+      }, err => {
+        libReadBusy.delete(key);
+        const text = (err && err.message) || 'That could not be done just now.';
+        libBidNote.set(key, text);
+        readSay(text);
+        if (err && (err.status === 404 || err.status === 409)) loadLibrary(); else redrawBid(n, [part]);
+      });
+    }
+
+    function fillCompare(p, d) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const wait = bidLine(p, 'Reading the job and bid\u2026');
+      L.planCompare(id).then(cmp => {
+        if (!p.isConnected) return;
+        p.textContent = '';
+        drawCompare(p, d, cmp || {});
+      }, err => {
+        wait.className = 'lib-s err';
+        wait.textContent = (err && err.message) || 'The job and bid could not be read just now.';
+      });
+    }
+    function drawCompare(p, d, cmp) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const link = cmp.link && typeof cmp.link === 'object' ? cmp.link : null;
+      if (link && link.name) {
+        bidLine(p, 'Linked to ' + String(link.name) + (link.number ? ' (#' + String(link.number) + ')' : '') + ', ' + String(link.divisionName || '') + '.', 'lib-read-h');
+      } else if (link) {
+        bidLine(p, 'Linked to a ' + String(link.divisionName || '') + ' job.', 'lib-read-h');
+      } else {
+        bidLine(p, 'Not linked to a job.', 'lib-read-h');
+      }
+      if (cmp.note) bidLine(p, String(cmp.note), cmp.linkState === 'unlisted' ? 'lib-warn' : 'lib-s');
+      const note = libBidNote.get(id + ':bid');
+      if (note) bidLine(p, note, 'lib-s err');
+      // Linking: the divisions this login may link in, then that division's
+      // jobs. Link and Unlink carry the link this panel shows (its tag): one
+      // changed meanwhile in another tab is refused, and the panel re-read.
+      const divs = Array.isArray(cmp.linkDivisions) ? cmp.linkDivisions.filter(x => x && x.division) : [];
+      const tag = typeof cmp.linkTag === 'string' ? cmp.linkTag : undefined;
+      if ((cmp.canLink === true && divs.length && libHas(L, 'planLink') && libHas(L, 'planJobs')) || (link && cmp.canUnlink === true && libHas(L, 'planUnlink'))) {
+        const f = document.createElement('div');
+        f.className = 'lib-bid-form';
+        if (cmp.canLink === true && divs.length && libHas(L, 'planLink') && libHas(L, 'planJobs')) {
+          const dSel = document.createElement('select');
+          dSel.setAttribute('aria-label', 'Division');
+          divs.forEach(x => {
+            const o = document.createElement('option');
+            o.value = String(x.division);
+            o.textContent = String(x.name || x.division);
+            dSel.appendChild(o);
+          });
+          if (link && divs.some(x => x.division === link.division)) dSel.value = link.division;
+          dSel.hidden = divs.length < 2;
+          const jSel = document.createElement('select');
+          jSel.setAttribute('aria-label', 'Job');
+          jSel.dataset.bpart = 'job';
+          const go = bidButton(f, 'link', link ? 'Link instead' : 'Link', true, () => {
+            const div = dSel.value, job = jSel.value;
+            if (!div || !job) return;
+            bidAction(id, 'bid', () => L.planLink(id, { division: div, id: job }, tag),
+              j => j && j.linked ? 'Linked to ' + String(j.linked.name || 'the job') + '.' : 'Linked.');
+          });
+          // The job list could not be read (or a link was refused for that):
+          // "Try again" reads it again in place, with no reload and without
+          // closing the panel.
+          let retry = null;
+          const jobs = () => {
+            if (retry) retry.hidden = true;
+            jSel.textContent = '';
+            go.disabled = true;
+            const o = document.createElement('option');
+            o.value = '';
+            o.textContent = 'Reading the jobs\u2026';
+            jSel.appendChild(o);
+            const div = dSel.value;
+            L.planJobs(div).then(j => {
+              if (dSel.value !== div) return;
+              jSel.textContent = '';
+              const list = j && Array.isArray(j.jobs) ? j.jobs : [];
+              const first = document.createElement('option');
+              first.value = '';
+              first.textContent = j && j.unreadable ? 'The job list could not be read just now.' : list.length ? 'Choose a job' : 'No jobs listed.';
+              jSel.appendChild(first);
+              list.forEach(x => {
+                if (!x || x.id == null) return;
+                const op = document.createElement('option');
+                op.value = String(x.id);
+                op.textContent = String(x.name || 'Job') + (x.number ? ' (#' + String(x.number) + ')' : '');
+                jSel.appendChild(op);
+              });
+              if (link && link.division === div && list.some(x => String(x.id) === String(link.id))) jSel.value = String(link.id);
+              sync();
+              if (j && j.unreadable && retry) retry.hidden = false;
+            }, err => {
+              if (dSel.value !== div) return;
+              jSel.textContent = '';
+              const op = document.createElement('option');
+              op.value = '';
+              op.textContent = (err && err.message) || 'The job list could not be read just now.';
+              jSel.appendChild(op);
+              if (retry) retry.hidden = false;
+            });
+          };
+          // Nothing to press while no job is chosen, or while the one chosen
+          // is the job the set is already linked to.
+          function sync() {
+            const same = Boolean(link) && dSel.value === String(link.division) && jSel.value === String(link.id);
+            go.disabled = !jSel.value || same;
+            go.title = same ? 'Already linked to this job' : '';
+          }
+          jSel.onchange = sync;
+          dSel.onchange = jobs;
+          f.insertBefore(dSel, go);
+          f.insertBefore(jSel, go);
+          retry = bidButton(f, 'jobretry', 'Try again', false, () => jobs());
+          retry.hidden = true;
+          f.insertBefore(retry, go);
+          jobs();
+        }
+        if (link && cmp.canUnlink === true && libHas(L, 'planUnlink')) {
+          bidButton(f, 'unlink', 'Unlink', false, () => bidAction(id, 'bid', () => L.planUnlink(id, tag), 'Unlinked.'));
+        }
+        p.appendChild(f);
+      }
+      if (cmp.bid !== true) return;
+      // Matching the plan to the bid: its state, and (a level 3) the button.
+      const m = cmp.match && typeof cmp.match === 'object' ? cmp.match : { state: 'none' };
+      if (m.state === 'none') bidLine(p, 'The plan has not been matched to the bid yet.');
+      else if (m.state === 'waiting') bidLine(p, String(m.waitReason || 'Waiting to be matched to the bid.'));
+      else if (m.state === 'writing') bidLine(p, 'The plan is being matched to the bid.');
+      else if (m.state === 'failed') bidLine(p, String(m.error || 'The plan could not be matched to the bid.'), 'lib-warn');
+      if (m.state === 'ready' && m.stale) bidLine(p, 'The sheets or the bid changed since the plan was matched to it.');
+      if (m.state === 'ready' && m.note) bidLine(p, String(m.note));
+      // The server says when pressing it would do something.
+      if (m.canStart === true && libHas(L, 'planMatch')) {
+        const f = document.createElement('div');
+        f.className = 'lib-read-acts';
+        bidButton(f, 'match', m.state === 'none' || m.state === 'waiting' ? 'Match to bid' : 'Match again', true, () => bidAction(id, 'bid', () => L.planMatch(id),
+          j => j && j.queued ? 'The plan will be matched to the bid by the reader.' : 'The match to the bid is already on its way.'));
+        p.appendChild(f);
+      }
+      const rows = Array.isArray(cmp.rows) ? cmp.rows.filter(Boolean) : [];
+      const shown = rows.filter(r => (Array.isArray(r.statements) && r.statements.length) || (Array.isArray(r.specs) && r.specs.length));
+      const canFix = m.canCorrect === true && libHas(L, 'planMatchSet') && libHas(L, 'planUnmatch');
+      // A plan item: what it says, its sheet, and (a level 3) "Change". In
+      // the table, beside the bid line it was matched to (row), a quantity is
+      // its figure as written (its own name is the title), with the name
+      // above it only where the bid line's words do not already hold it; a
+      // spec keeps its words. A figure never breaks inside itself.
+      const itemEl = (it, row) => {
+        const inTable = Boolean(row);
+        const x = document.createElement('div');
+        x.className = 'lib-cmp-it';
+        if (inTable && it.kind !== 'spec') {
+          if (it.item) x.title = String(it.item);
+          if (it.item && !bidNamed(row.description, it.item)) {
+            const nm = document.createElement('span');
+            nm.className = 'lib-cmp-name';
+            x.appendChild(bidFigs(nm, String(it.item)));
+          }
+          bidFigs(x, (it.asWritten ? String(it.asWritten) : 'not written') + ' ');
+        } else if (inTable) {
+          bidFigs(x, String(it.item || '') + (it.asWritten ? ': ' + String(it.asWritten) : '') + ' ');
+        } else {
+          x.appendChild(document.createTextNode(String(it.item || '') + (it.asWritten ? ': ' + String(it.asWritten) : '') + ' '));
+        }
+        x.appendChild(bidSheet(d, it));
+        if (it.how === 'person') x.appendChild(document.createTextNode(' (set by hand)'));
+        if (canFix) {
+          const k = Number(it.seq) + ':' + String(it.key);
+          if (libBidEdit.get(id) === k) {
+            const f = document.createElement('div');
+            f.className = 'lib-bid-form';
+            // Which item is being changed, in words (a phone shows no title).
+            const what = document.createElement('span');
+            what.className = 'lib-cmp-name';
+            what.textContent = String(it.item || 'This item') + ':';
+            f.appendChild(what);
+            const sel = document.createElement('select');
+            sel.setAttribute('aria-label', 'Bid line for ' + String(it.item || 'this item'));
+            sel.dataset.bpart = 'fix';
+            const none = document.createElement('option');
+            none.value = '';
+            none.textContent = 'Not in the bid';
+            sel.appendChild(none);
+            rows.forEach((r, i) => {
+              const o = document.createElement('option');
+              o.value = String(i);
+              o.textContent = [r.costCode, r.subCode].filter(Boolean).map(String).join(' / ') + ' ' + String(r.description || '');
+              sel.appendChild(o);
+            });
+            // It opens on the line the item is matched to now (or "Not in the
+            // bid"), and Save waits until another is chosen.
+            const now = row ? String(rows.indexOf(row)) : '';
+            sel.value = now === '-1' ? '' : now;
+            f.appendChild(sel);
+            const save = bidButton(f, 'fixsave', 'Save', true, () => {
+              if (sel.value === sel.dataset.now) return;
+              const r = sel.value === '' ? null : rows[Number(sel.value)];
+              libBidEdit.delete(id);
+              bidAction(id, 'bid', () => r ? L.planMatchSet(id, it.seq, it.key, r.bidItem) : L.planUnmatch(id, it.seq, it.key), 'Saved.');
+            });
+            sel.dataset.now = sel.value;
+            const same = () => { save.disabled = sel.value === sel.dataset.now; save.title = save.disabled ? 'Choose another bid line first' : ''; };
+            sel.onchange = same;
+            same();
+            bidButton(f, 'fixcancel', 'Cancel', false, () => { libBidEdit.delete(id); redrawBid(id, ['bid']); });
+            x.appendChild(f);
+          } else {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'lib-rv-ref';
+            b.textContent = 'Change';
+            b.setAttribute('aria-label', 'Change the bid line for ' + String(it.item || 'this item'));
+            b.onclick = () => { libBidEdit.set(id, k); redrawBid(id, ['fix']); };
+            x.appendChild(document.createTextNode(' '));
+            x.appendChild(b);
+          }
+        }
+        return x;
+      };
+      if (shown.length) {
+        const wrap = document.createElement('div');
+        wrap.className = 'lib-cmp';
+        const t = document.createElement('table');
+        const hr = document.createElement('tr');
+        [['Bid line'], ['Bid qty', 'n'], ['On the plans'], ['Difference', 'n']].forEach(([h, cls]) => {
+          const th = document.createElement('th');
+          th.textContent = h;
+          if (cls) th.className = cls;
+          hr.appendChild(th);
+        });
+        const th = document.createElement('thead');
+        th.appendChild(hr);
+        t.appendChild(th);
+        const tb = document.createElement('tbody');
+        shown.forEach(r => {
+          const tr = document.createElement('tr');
+          const td = (text, cls) => { const c = document.createElement('td'); if (cls) c.className = cls; c.textContent = text; tr.appendChild(c); return c; };
+          const small = (c, cls, text) => { const x = document.createElement('span'); x.className = cls; x.textContent = text; c.appendChild(x); };
+          const line = td('');
+          const code = [r.costCode, r.subCode].filter(Boolean).map(String).join(' / ');
+          if (code) small(line, 'lib-cmp-code', code);
+          const desc = document.createElement('span');
+          desc.className = 'lib-cmp-desc';
+          line.appendChild(bidFigs(desc, String(r.description || '')));
+          bidFigs(td('', 'n'), bidQty(r.bidQuantity) + (r.unit ? ' ' + String(r.unit) : ''));
+          const on = td('');
+          (r.statements || []).concat(r.specs || []).forEach(it => on.appendChild(itemEl(it, r)));
+          if (r.difference != null) {
+            const c = td('', 'n');
+            bidFigs(c, (r.difference > 0 ? '+' : '') + bidQty(r.difference));
+            if (r.percent != null) small(c, 'lib-cmp-pct', '(' + (r.percent > 0 ? '+' : '') + r.percent + '%)');
+          } else {
+            const c = td(r.check ? 'check' : '', 'ck');
+            if (r.check) c.title = 'Check by hand: the plans do not give one figure in the bid line\'s unit.';
+          }
+          tb.appendChild(tr);
+        });
+        t.appendChild(tb);
+        wrap.appendChild(t);
+        p.appendChild(wrap);
+      }
+      if (cmp.unmatchedLines > 0) bidLine(p, fmt(cmp.unmatchedLines) + (cmp.unmatchedLines === 1 ? ' bid line has' : ' bid lines have') + ' nothing from the plans matched to it.');
+      // Scope by cost code: the matched items under each code.
+      const scope = Array.isArray(cmp.scope) ? cmp.scope.filter(Boolean) : [];
+      if (scope.length) {
+        const det = document.createElement('details');
+        const sm = document.createElement('summary');
+        sm.textContent = 'By cost code (' + fmt(scope.length) + ')';
+        sm.className = 'lib-rv-h';
+        det.appendChild(sm);
+        const box = document.createElement('div');
+        box.className = 'lib-rv';
+        const ul = document.createElement('ul');
+        scope.forEach(c => {
+          const g = document.createElement('li');
+          g.className = 'lib-rv-g';
+          g.textContent = c.costCode ? String(c.costCode) : 'No cost code';
+          ul.appendChild(g);
+          (Array.isArray(c.lines) ? c.lines : []).forEach(l => {
+            const li = document.createElement('li');
+            const n = Array.isArray(l.items) ? l.items.length : 0;
+            li.textContent = [l.subCode, l.description].filter(Boolean).map(String).join(' ') + (l.unit ? ' (' + String(l.unit) + ')' : '')
+              + ': ' + fmt(n) + (n === 1 ? ' item' : ' items') + ' from the plans';
+            ul.appendChild(li);
+          });
+        });
+        box.appendChild(ul);
+        det.appendChild(box);
+        p.appendChild(det);
+      }
+      const nib = Array.isArray(cmp.notInBid) ? cmp.notInBid.filter(Boolean) : [];
+      if (nib.length) {
+        bidLine(p, 'On the plans, not in the bid (' + fmt(nib.length) + ')', 'lib-rv-h');
+        const box = document.createElement('div');
+        box.className = 'lib-rv';
+        const ul = document.createElement('ul');
+        nib.forEach(it => { const li = document.createElement('li'); li.appendChild(itemEl(it, null)); ul.appendChild(li); });
+        box.appendChild(ul);
+        p.appendChild(box);
+      }
+      (Array.isArray(cmp.orphans) ? cmp.orphans.filter(Boolean) : []).forEach(o => {
+        bidLine(p, 'Sheet ' + String(o.sheet || '') + ': ' + String(o.item || '') + ' \u2014 ' + String(o.why || ''), 'lib-warn');
+      });
+    }
+
+    function fillDiff(p, d) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const wait = bidLine(p, 'Reading the revisions\u2026');
+      L.planDiffGet(id).then(v => {
+        if (!p.isConnected) return;
+        p.textContent = '';
+        drawDiff(p, d, v || {});
+      }, err => {
+        wait.className = 'lib-s err';
+        wait.textContent = (err && err.message) || 'The revisions could not be read just now.';
+      });
+    }
+    function drawDiff(p, d, v) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const older = v.replaces && typeof v.replaces === 'object' ? v.replaces : null;
+      // No older set named: none chosen yet, or (for who may not choose)
+      // none to show, whether there is none or one this login cannot open:
+      // the server answers both alike, and a set it cannot open is never named.
+      bidLine(p, older ? 'Replaces ' + quoted(String(older.title || 'a plan set')) + '.'
+        : v.canChoose === true ? 'No older revision chosen.' : 'No older revision to show.', 'lib-read-h');
+      const note = libBidNote.get(id + ':diff');
+      if (note) bidLine(p, note, 'lib-s err');
+      if (v.canChoose === true && libHas(L, 'planReplaces')) {
+        const f = document.createElement('div');
+        f.className = 'lib-bid-form';
+        if (!older) {
+          const sel = document.createElement('select');
+          sel.setAttribute('aria-label', 'The set this one replaces');
+          sel.dataset.bpart = 'older';
+          const first = document.createElement('option');
+          first.value = '';
+          first.textContent = 'Choose the set this one replaces';
+          sel.appendChild(first);
+          const seen = new Set();
+          const add = (parent, x) => {
+            if (!x || seen.has(Number(x.id)) || Number(x.id) === id) return;
+            seen.add(Number(x.id));
+            const o = document.createElement('option');
+            o.value = String(Number(x.id));
+            o.textContent = String(x.title || 'Plan set');
+            parent.appendChild(o);
+          };
+          const sug = Array.isArray(v.suggestions) ? v.suggestions : [];
+          if (sug.length) {
+            const g = document.createElement('optgroup');
+            g.label = 'Same job, same sheets';
+            sug.forEach(x => add(g, x));
+            sel.appendChild(g);
+          }
+          const others = libDocs.filter(x => x && (x.kind === 'plans' || x.plan) && x.status === 'ready' && Number(x.id) !== id);
+          if (others.length) {
+            const g = document.createElement('optgroup');
+            g.label = 'Other plan sets';
+            others.forEach(x => add(g, x));
+            if (g.children.length) sel.appendChild(g);
+          }
+          f.appendChild(sel);
+          const go = bidButton(f, 'choose', 'Choose', true, () => {
+            if (!sel.value) return;
+            bidAction(id, 'diff', () => L.planReplaces(id, Number(sel.value)), 'Chosen.');
+          });
+          go.disabled = true;
+          sel.onchange = () => { go.disabled = !sel.value; };
+        } else {
+          bidButton(f, 'clear', 'Clear', false, () => bidAction(id, 'diff', () => L.planReplaces(id, null), 'Cleared.'));
+        }
+        p.appendChild(f);
+      }
+      if (!older) return;
+      const st = v.state;
+      if (st === 'none') bidLine(p, 'The two revisions have not been compared yet.');
+      else if (st === 'waiting') bidLine(p, String(v.waitReason || 'Waiting to be compared.'));
+      else if (st === 'writing') bidLine(p, 'The two revisions are being compared.');
+      else if (st === 'failed') bidLine(p, String(v.error || 'The revisions could not be compared.'), 'lib-warn');
+      else if (st === 'ready' && v.writtenAt) bidLine(p, 'Compared ' + String(v.writtenAt).slice(0, 10) + '.');
+      if (st === 'ready' && v.stale) bidLine(p, 'Sheets were read again since the revisions were compared.');
+      if (v.canStart === true && libHas(L, 'planDiff')) {
+        const f = document.createElement('div');
+        f.className = 'lib-read-acts';
+        bidButton(f, 'diffgo', st === 'none' || st === 'waiting' ? 'Compare revisions' : 'Compare again', true, () => bidAction(id, 'diff', () => L.planDiff(id),
+          j => j && j.queued ? 'The revisions will be compared by the reader.' : 'The comparison is already on its way.'));
+        p.appendChild(f);
+      }
+      const sec = v.sections && typeof v.sections === 'object' ? v.sections : null;
+      if (!sec) return;
+      const c = sec.counts || {};
+      // A sheet whose file changed but whose reading did not ('same') counts as unchanged here.
+      bidLine(p, fmt(c.compared) + ' sheets compared: ' + fmt(c.changed) + ' changed, ' + fmt((Number(c.unchanged) || 0) + (Number(c.same) || 0)) + ' unchanged, '
+        + fmt(c.added) + ' added, ' + fmt(c.removed) + ' removed' + (c.notRead ? ', ' + fmt(c.notRead) + ' not read' : '') + '.');
+      if (sec.note) bidLine(p, String(sec.note));
+      const box = document.createElement('div');
+      box.className = 'lib-rv';
+      const sum = Array.isArray(sec.summary) ? sec.summary.filter(Boolean) : [];
+      if (sum.length) {
+        const ul = document.createElement('ul');
+        sum.forEach(x => {
+          const li = document.createElement('li');
+          const t = document.createElement('span');
+          t.className = 'lib-rv-t';
+          t.textContent = String(x.text || '');
+          li.appendChild(t);
+          const refs = (Array.isArray(x.refs) ? x.refs : []).filter(r => r && Number(r.seq) > 0);
+          if (refs.length) {
+            const at = document.createElement('span');
+            at.className = 'lib-rv-refs';
+            refs.forEach(r => at.appendChild(bidSheet(d, r)));
+            li.appendChild(at);
+          }
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+      const sheets = Array.isArray(sec.sheets) ? sec.sheets.filter(x => x && x.state !== 'unchanged' && x.state !== 'same') : [];
+      if (sheets.length) {
+        const ul = document.createElement('ul');
+        const words = { changed: 'changed', added: 'added', removed: 'no longer in the set', not_read: 'not read on both sides' };
+        sheets.forEach(x => {
+          const g = document.createElement('li');
+          g.className = 'lib-rv-g';
+          g.textContent = (x.number ? String(x.number) : 'A sheet') + (x.title ? ' \u2014 ' + String(x.title) : '') + ': ' + (words[x.state] || String(x.state || ''));
+          ul.appendChild(g);
+          (Array.isArray(x.changes) ? x.changes : []).forEach(t => {
+            const li = document.createElement('li');
+            li.textContent = String(t);
+            ul.appendChild(li);
+          });
+        });
+        box.appendChild(ul);
+      }
+      if (box.children.length) p.appendChild(box);
     }
 
     // A set's sheet list, read once for all that show it at the same time

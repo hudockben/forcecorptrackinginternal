@@ -325,11 +325,16 @@ const GOOD = {
     if (!PT) throw new Error('api/lib/mathis-plan-tools.js is missing');
     const az = (roles, role = 'level1') => mctx.authzFrom({ userId: 7, username: 'sample', companyCode: 'TST', role, divisionRoles: roles, isPlatformAdmin: false });
     const offered = (roles, renders, role) => tools_.toolsFor(Object.keys(roles), Object.keys(roles)[0], az(roles, role), { renders }).map(t => t.name).filter(n => /plan/.test(n));
-    const NEW = ['query', 'library', 'open', 'preview', 'action', 'files', 'multi', 'browse', 'plans'];
-    ok('a level 1, 2 and 3 in Turf: plan_sets, read_plan_sheet, read_plan_review', ['level1', 'level2', 'level3'].every(l => offered({ turf: l }, NEW, l).join() === 'plan_sets,read_plan_sheet,read_plan_review'));
+    const NEW = ['query', 'library', 'open', 'preview', 'action', 'files', 'multi', 'browse', 'plans', 'compare'];
+    // plan_compare (plan review PR 4): scripts/test-plan-compare.js.
+    ok('a level 1, 2 and 3 in Turf: plan_sets, read_plan_sheet, read_plan_review, plan_compare',
+      ['level1', 'level2', 'level3'].every(l => offered({ turf: l }, NEW, l).join() === 'plan_sets,read_plan_sheet,read_plan_review,plan_compare'));
     ok('sales (in Turf, in Turf and Paving, in Quarry): none — a plan set is never read by sales', [{ turf: 'sales' }, { turf: 'sales', paving: 'sales' }, { quarry: 'sales' }].every(r => offered(r, NEW).length === 0));
-    ok('a widget that does not claim "plans" (every older one): none', offered({ turf: 'level3' }, NEW.filter(x => x !== 'plans'), 'level3').length === 0);
-    ok('the console\'s nine claims are all kept ("plans" ninth)', tools_.rendersFrom(NEW).join() === NEW.join(), tools_.rendersFrom(NEW).join());
+    ok('a widget that does not claim "plans" (every older one): none', offered({ turf: 'level3' }, NEW.filter(x => x !== 'plans' && x !== 'compare'), 'level3').length === 0);
+    ok('a widget that claims "plans" but not "compare" (m22, which has no table for it): the plan tools, never plan_compare',
+      ['level1', 'level3'].every(l => offered({ turf: l }, NEW.filter(x => x !== 'compare'), l).join() === 'plan_sets,read_plan_sheet,read_plan_review'),
+      offered({ turf: 'level3' }, NEW.filter(x => x !== 'compare'), 'level3').join());
+    ok('the console\'s ten claims are all kept ("plans" ninth, "compare" tenth)', tools_.rendersFrom(NEW).join() === NEW.join(), tools_.rendersFrom(NEW).join());
     ok('the steps on screen name no set or sheet', tools_.stepLabelFor(['turf'], az({ turf: 'level1' }), 'read_plan_sheet', { set: 4, sheet: 'C-102' }) === 'Reading a plan sheet'
       && tools_.stepLabel('read_plan_review', {}) === 'Reading a plan set\'s review' && tools_.stepLabel('plan_sets', {}) === 'Listing plan sets');
     const code = tools_.outsideCode();

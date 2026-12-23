@@ -934,9 +934,16 @@ const NEXT_NY_DAY = "((date_trunc('day', NOW() AT TIME ZONE 'America/New_York') 
  * it), and a try counted. may: whether its set may be written now. → the
  * row or null.
  */
-async function claimReview(sql, { token, today, skip = [] }) {
+async function claimReview(sql, { token, today, skip = [], kind = null, kinds = null }) {
   const skipCos = (Array.isArray(skip) ? skip : []).map(String);
   const R = review();
+  const ks = Array.isArray(kinds) && kinds.length ? kinds.map(String) : [kind || R.KIND];
+  // A review waits for ten quiet minutes after the last sheet read. A match
+  // to the bid (./plan-match.js) is for the job its row names, only while
+  // the set is still linked to it. A comparison of two revisions
+  // (./plan-diff.js) only while the set still replaces the older one and no
+  // sheet of the older one is being read (an older set gone, or no longer
+  // finished, fails it when it is loaded).
   const r = await sql`WITH cand AS (
       SELECT rv.id, rv.doc_id, rv.company_code, rv.next_try_at, (rv.status = 'writing') AS stale, rv.reserved_cents AS held,
              (d.status = 'ready' AND d.kind = 'plans' AND ps.stage = 'ready' AND ps.chunk_layout = 2
@@ -947,12 +954,17 @@ async function claimReview(sql, { token, today, skip = [] }) {
               AND EXISTS (SELECT 1 FROM mathis_plan_sheets x WHERE x.doc_id = rv.doc_id AND x.company_code = rv.company_code
                             AND x.record IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets x WHERE x.doc_id = rv.doc_id AND x.company_code = rv.company_code
-                                AND (x.status IN ('queued', 'reading') OR x.read_at > NOW() - ${R.QUIET}::interval))) AS may
+                                AND (x.status IN ('queued', 'reading')
+                                     OR (rv.kind = 'review' AND x.read_at > NOW() - ${R.QUIET}::interval)))
+              AND (rv.kind <> 'match' OR (ps.job_id IS NOT NULL AND ps.job_division = rv.job_division AND ps.job_id = rv.job_id))
+              AND (rv.kind <> 'diff' OR (rv.against_doc_id IS NOT NULL AND ps.replaces_doc_id = rv.against_doc_id
+                    AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets ox WHERE ox.doc_id = rv.against_doc_id
+                                      AND ox.company_code = rv.company_code AND ox.status IN ('queued', 'reading'))))) AS may
       FROM mathis_plan_reviews rv
       JOIN mathis_library_docs d ON d.id = rv.doc_id AND d.company_code = rv.company_code
       JOIN mathis_plan_sets ps ON ps.doc_id = rv.doc_id AND ps.company_code = rv.company_code
       LEFT JOIN mathis_plan_reader r ON r.company_code = rv.company_code
-      WHERE rv.kind = ${R.KIND}
+      WHERE rv.kind = ANY(${ks}::text[])
         AND NOT (rv.company_code = ANY(${skipCos}::text[]))
         AND ((rv.status = 'writing' AND rv.claimed_at < NOW() - ${STALE}::interval)
           OR (rv.status = 'waiting' AND (rv.next_try_at IS NULL OR rv.next_try_at <= NOW())
@@ -973,7 +985,8 @@ async function claimReview(sql, { token, today, skip = [] }) {
       WHERE rv.id = lk.id AND pick.id = lk.id
         AND ((rv.status = 'writing' AND rv.claimed_at < NOW() - ${STALE}::interval)
           OR (rv.status = 'waiting' AND (rv.next_try_at IS NULL OR rv.next_try_at <= NOW())))
-      RETURNING rv.id, rv.doc_id, rv.company_code, rv.attempts, rv.covered_hash, rv.groups::text AS groups_json,
+      RETURNING rv.id, rv.doc_id, rv.company_code, rv.kind, rv.job_division, rv.job_id, rv.against_doc_id,
+                rv.claimed_at::text AS claimed_from, rv.attempts, rv.covered_hash, rv.groups::text AS groups_json,
                 (rv.sections IS NOT NULL) AS has_sections, pick.stale, pick.held, pick.may),
     settled AS (
       UPDATE mathis_plan_sets ps SET reserved_cents = greatest(0, ps.reserved_cents - up.held),
@@ -1079,18 +1092,29 @@ async function settleReview(sql, rv, { held, cents, day, tokensIn = 0, tokensOut
     RETURNING sp.cents`;
 }
 
+// What each kind of after-reading work is, for the run: its module, how
+// it is named in the log and what its row says when it gives up.
+const KINDS = {
+  review: () => review(),
+  match: () => require('./plan-match'),
+  diff: () => require('./plan-diff'),
+};
+const kindMod = k => (KINDS[k] || KINDS.review)();
+
 /**
  * The review back to 'waiting', its claim let go (only while it is this
  * one's): `afterMs` before it is tried again, `why` ('set_limit' with the
  * set's `cap`, 'day_limit' until the next New York day, or none), `failed`
- * counts a try (failing it in plain words after MAX_ATTEMPTS).
+ * counts a try (failing it in plain words after MAX_ATTEMPTS). The same
+ * for a match to the bid and a comparison of revisions, each in its own
+ * words.
  */
-async function releaseReview(sql, rv, { afterMs = 0, why = null, cap = null, failed = false, stopped = false } = {}) {
-  const R = review();
+async function releaseReview(sql, rv, { afterMs = 0, why = null, cap = null, failed = false, stopped = false, error = null } = {}) {
+  const R = kindMod(rv.kind);
   const tries = (Number(rv.attempts) || 0) + (failed ? 1 : 0);
-  if (failed && tries >= MAX_ATTEMPTS) {
+  if (error || (failed && tries >= MAX_ATTEMPTS)) {
     await sql`UPDATE mathis_plan_reviews SET status = 'failed', attempts = ${tries}, claim_token = NULL, claimed_at = NULL,
-        next_try_at = NULL, wait_reason = NULL, waited_cap = NULL, error = ${stopped ? R.FAIL.stopped : R.FAIL.gave_up}, updated_at = NOW()
+        next_try_at = NULL, wait_reason = NULL, waited_cap = NULL, error = ${error || (stopped ? R.FAIL.stopped : R.FAIL.gave_up)}, updated_at = NOW()
       WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}`;
     return 'failed';
   }
@@ -1104,7 +1128,8 @@ async function releaseReview(sql, rv, { afterMs = 0, why = null, cap = null, fai
 }
 
 function logReview(rv, what) {
-  console.info(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}, review: ${what}`);
+  const label = rv.kind === 'match' ? 'match to the bid' : rv.kind === 'diff' ? 'revision comparison' : 'review';
+  console.info(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}, ${label}: ${what}`);
 }
 
 /**
@@ -1112,7 +1137,7 @@ function logReview(rv, what) {
  * settle. → { held } when nothing could be held, else { result, error, why
  * ('gone' | 'clock' | null), budgetMs, cents }.
  */
-async function reviewCall(run, rv, g, at) {
+async function reviewCall(run, rv, g, at, job = reviewJob) {
   const { sql, d } = run;
   const day = nyDay(d.now());
   const h = await holdReview(sql, rv, g.hold, day);
@@ -1125,7 +1150,7 @@ async function reviewCall(run, rv, g, at) {
   const clock = d.setTimeout(() => { if (!why) { why = 'clock'; ac.abort(); } }, Math.max(0, run.stopAt - d.now()));
   const budgetMs = Math.max(1000, Math.min(CALL_MAX_MS, run.stopAt - d.now()));
   let result = null, error = null;
-  try { result = await review().callGroup({ group: g, budgetMs, signal: ac.signal, ...at }); }
+  try { result = await job.call(g, { budgetMs, signal: ac.signal, ...at }); }
   catch (err) { error = err || new Error('failed'); }
   finally { d.clearInterval(hb); d.clearTimeout(clock); }
   let cost;
@@ -1146,19 +1171,44 @@ async function readerStillOn(sql, co) {
 }
 
 /**
- * Write one claimed review: its sheets loaded, nothing paid when they are
- * as it was written from, each group not answered yet called (one at a
- * time, while the run has time for a call), and the review written with
- * its search text. → whether it is written (or found current). Never
- * throws: what goes wrong of ours leaves the claim to go stale (and be
- * taken over).
+ * What the run does for each kind (the job): load what it is written from
+ * (null: nothing to write from yet, tried again in a quarter of an hour;
+ * { error }: it fails in that fixed sentence), whether what is stored is
+ * already current (nothing paid), the groups of calls, one call, and the
+ * write. The review's is ./plan-review.js; a match's ./plan-match.js; a
+ * comparison's ./plan-diff.js.
+ */
+const reviewJob = {
+  kind: 'review',
+  counter: 'reviews',
+  async load(sql, rv) {
+    const set = await review().loadSet(sql, rv.company_code, Number(rv.doc_id));
+    if (!set || set.layout !== 2 || !set.sheets.some(sh => sh.record)) return null;
+    return set;
+  },
+  current: (set, rv) => Boolean(rv.has_sections && rv.covered_hash === set.hash),
+  groups: set => review().planGroups(set.sheets),
+  at: (set, i, n) => ({ index: i + 1, of: n, title: set.title }),
+  call: (g, at) => review().callGroup({ group: g, ...at }),
+  finish: (sql, rv, set, plan, answers) => review().finish(sql, rv, set, plan, answers),
+  releaseOnMiss: false,
+};
+const jobOf = kind => (kind === 'match' ? require('./plan-match').JOB : kind === 'diff' ? require('./plan-diff').JOB : reviewJob);
+
+/**
+ * Write one claimed review (or match, or comparison): what it is written
+ * from loaded, nothing paid when that is as it was written from, each
+ * group not answered yet called (one at a time, while the run has time for
+ * a call), and the result written. → whether it is written (or found
+ * current). Never throws: what goes wrong of ours leaves the claim to go
+ * stale (and be taken over).
  */
 async function writeReview(run, rv) {
   return (await writeReviewOnce(run, rv)) === true;
 }
 async function writeReviewOnce(run, rv) {
   const { sql, d } = run;
-  const R = review();
+  const job = jobOf(rv.kind);
   try {
     if (!rv.may) { await releaseReview(sql, rv); return; }
     if (rv.stale && Number(rv.attempts) >= MAX_ATTEMPTS) {
@@ -1166,16 +1216,21 @@ async function writeReviewOnce(run, rv) {
       logReview(rv, 'failed: stopped part-way too many times');
       return;
     }
-    const set = await R.loadSet(sql, rv.company_code, Number(rv.doc_id));
-    if (!set || set.layout !== 2 || !set.sheets.some(sh => sh.record)) { await releaseReview(sql, rv, { afterMs: 15 * 60000 }); return; }
-    if (rv.has_sections && rv.covered_hash === set.hash) {
+    const set = await job.load(sql, rv);
+    if (!set) { await releaseReview(sql, rv, { afterMs: 15 * 60000 }); return; }
+    if (set.error) {
+      await releaseReview(sql, rv, { error: set.error });
+      logReview(rv, `failed: ${set.why || 'what it is written from is gone'}`);
+      return;
+    }
+    if (job.current(set, rv)) {
       await sql`UPDATE mathis_plan_reviews SET status = 'ready', claim_token = NULL, claimed_at = NULL, attempts = 0, next_try_at = NULL,
           wait_reason = NULL, waited_cap = NULL, error = NULL, updated_at = NOW()
         WHERE id = ${rv.id} AND company_code = ${rv.company_code} AND claim_token = ${rv.token}`;
       logReview(rv, 'its sheets are as it was written from: nothing to write');
       return true;
     }
-    const plan = R.planGroups(set.sheets);
+    const plan = job.groups(set);
     let saved = {};
     try { saved = rv.groups_json ? JSON.parse(rv.groups_json) || {} : {}; } catch { saved = {}; }
     const answers = {};
@@ -1196,7 +1251,7 @@ async function writeReviewOnce(run, rv) {
         return;
       }
       calls++;
-      const r = await reviewCall(run, rv, g, { index: i + 1, of: plan.length, title: set.title });
+      const r = await reviewCall(run, rv, g, job.at(set, i, plan.length), job);
       if (r.held) {
         if (r.held === 'gone') { logReview(rv, 'gone before its call; nothing spent'); return; }
         if (r.held === 'busy') {
@@ -1232,30 +1287,46 @@ async function writeReviewOnce(run, rv) {
         return;
       }
       answers[g.sig] = r.result.entry;
-      if (!(await R.saveGroup(sql, rv, g.sig, r.result.entry))) { logReview(rv, 'gone or taken over while it was written'); return; }
+      if (!(await review().saveGroup(sql, rv, g.sig, r.result.entry))) { logReview(rv, 'gone or taken over while it was written'); return; }
     }
-    const done = await R.finish(sql, rv, set, plan, answers);
-    if (!done) { logReview(rv, 'gone or taken over before it was written; nothing written'); return; }
-    run.out.reviews++;
+    const done = await job.finish(sql, rv, set, plan, answers);
+    if (!done) {
+      // A match whose set was unlinked, or linked to another job, while it
+      // was made (or a comparison whose set no longer replaces the older
+      // one): nothing was written; its claim is let go at once, or (a match
+      // whose set a level 3 linked to another job meanwhile) it turns to
+      // the job linked now.
+      if (job.onMiss && await job.onMiss(sql, rv)) {
+        logReview(rv, 'the set was linked to another job while it was made: nothing written; that job is matched next');
+        return;
+      }
+      if (job.releaseOnMiss) await releaseReview(sql, rv);
+      logReview(rv, 'gone or taken over before it was written; nothing written');
+      return;
+    }
+    run.out[job.counter] = (run.out[job.counter] || 0) + 1;
     logReview(rv, `written (${plan.length} part${plan.length === 1 ? '' : 's'})`);
     return true;
   } catch (err) {
     run.out.errors++;
-    console.error(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}: the review stopped:`, (err && err.message) || String(err));
+    console.error(`[plan-reader] company ${rv.company_code}, set ${String(rv.doc_id)}: the ${job.kind === 'review' ? 'review' : job.kind} stopped:`,
+      (err && err.message) || String(err));
   }
 }
 
 /**
  * The review step of a run (AFTER_READ): the search-text upkeep (with the
- * hourly sweep), then one review claimed. → { work: the write's promise }
- * (wrapped, so that awaiting this step waits for the claim only, never for
- * the write), or null when none waits. A review that was not written (it
- * waits, failed, or the run's time ran out) ends the step for this run:
- * none is claimed again until the next.
+ * hourly sweep), then one review, match to the bid or comparison of
+ * revisions claimed. → { work: the write's promise } (wrapped, so that
+ * awaiting this step waits for the claim only, never for the write), or
+ * null when none waits. One that was not written (it waits, failed, or the
+ * run's time ran out) ends its kind for this run: none of that kind is
+ * claimed again until the next.
  */
 async function reviewStep(run) {
   const { sql, d } = run;
-  if (run.reviewsStop) return null;
+  const kinds = AFTER_KINDS.filter(k => !run.stoppedKinds.has(k));
+  if (!kinds.length) return null;
   if (!run.reviewUpkept) {
     run.reviewUpkept = true;
     try {
@@ -1263,11 +1334,19 @@ async function reviewStep(run) {
       if (u.dropped || u.restored) console.info(`[plan-reader] review search text: ${u.dropped} out of date taken out, ${u.restored} written back.`);
     } catch (err) { console.error('[plan-reader] review upkeep failed:', (err && err.code) || (err && err.message) || ''); }
   }
+  // One claim for every kind still going in this run: a run with nothing
+  // waiting sends this one statement for all of them.
   const token = newToken();
-  const rv = await claimReview(sql, { token, today: nyDay(d.now()), skip: [...run.busy] });
+  const rv = await claimReview(sql, { token, today: nyDay(d.now()), skip: [...run.busy], kinds });
   if (!rv) return null;
-  return { work: writeReview(run, { ...rv, token }).then(written => { if (!written) run.reviewsStop = true; }) };
+  const kind = rv.kind || 'review';
+  return { work: writeReview(run, { ...rv, kind, token }).then(written => { if (!written) run.stoppedKinds.add(kind); }) };
 }
+
+// The kinds of after-reading work: a set's review, its match to its linked
+// job's bid (./plan-match.js) and a comparison of two revisions
+// (./plan-diff.js).
+const AFTER_KINDS = ['review', 'match', 'diff'];
 
 // What a run does after reading, each taking one in-flight place in turn
 // (a later step appends itself here).
@@ -1299,7 +1378,7 @@ async function runQueue(sql, opts = {}) {
   const d = { ..._deps, ...(opts.deps || {}) };
   const out = {
     off: false, notConfigured: false, claimed: 0, read: 0, zoomed: 0, failed: 0, retried: 0, handedBack: 0,
-    paused: 0, gone: 0, swept: 0, rendered: 0, browsers: 0, errors: 0, reviews: 0, cents: 0,
+    paused: 0, gone: 0, swept: 0, rendered: 0, browsers: 0, errors: 0, reviews: 0, matches: 0, diffs: 0, cents: 0,
   };
   if (!lib.planReaderEnvOn()) return { ...out, off: true };
   const t0 = d.now();
@@ -1318,7 +1397,7 @@ async function runQueue(sql, opts = {}) {
     stopNew: false, scanTaken: false, renderer: null, renderTail: Promise.resolve(), reindex: new Map(), busy: new Set(),
     // The review's search-text upkeep runs with the hourly sweep; the sets
     // whose records landed have theirs checked once the run's work is done.
-    reviewUpkept: !sweep, landed: new Map(),
+    reviewUpkept: !sweep, stoppedKinds: new Set(), landed: new Map(),
   };
   const inFlight = new Set();
   // After-reading work (the review): one at a time, in one of the in-flight
@@ -1376,7 +1455,7 @@ async function runQueue(sql, opts = {}) {
 
 module.exports = {
   runQueue, claim, reserve, holdFor, settle, handBack, retryLater, fail, touch, pauseSet, sweepUploads, sweepDue,
-  claimReview, holdReview, settleReview, releaseReview, reviewStep, AFTER_READ,
+  claimReview, holdReview, settleReview, releaseReview, reviewStep, AFTER_READ, AFTER_KINDS,
   sheetBytes, savePreview, recordOf, stillMine, newToken,
   IN_FLIGHT_MAX, STALE, MAX_ATTEMPTS, HANDBACK_MAX, RETRY_MIN, RATE_MIN_MS, RATE_MAX_MS, SWEEP_AGE, ZOOM_CENTS,
   START_NEW_MS, HARD_STOP_MS, CALL_MAX_MS, MIN_CALL_MS, RENDER_MAX_MS, RENDER_MIN_MS, FAIL,

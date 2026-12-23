@@ -102,6 +102,8 @@ const SHEET_MEMORY     = 'This sheet needs more memory to read than the server h
 const NO_UPLOAD        = 'No such upload.';
 const NO_DOC           = 'No such document.';
 const DEFAULT_TITLE    = 'Plan set';
+const MERGE_LINKS      = 'These plan sets are not all linked to the same job, so they can\'t be merged back. '
+  + 'Link them to the same job, or unlink them, then try again.';
 
 const TEXT_ONLY = 'text layer only: notes and callouts drawn as lines on this sheet have not been read yet';
 const SCAN_ONLY = 'no text layer (it is a scan): nothing on this sheet has been read yet';
@@ -1127,7 +1129,8 @@ async function planMerge(c, authz, id) {
   if (!ps || ps.split_from == null) throw new LibraryError(409, 'This plan set was not split, so there is nothing to merge back.');
   const from = Number(ps.split_from);
 
-  const split = await run(sql, F`SELECT ${P.DOC_COLS}, ${P.DOC_CHAIN}, p.split_index, p.split_filing, p.stage
+  const split = await run(sql, F`SELECT ${P.DOC_COLS}, ${P.DOC_CHAIN}, p.split_index, p.split_filing, p.stage,
+      p.job_division AS link_division, p.job_id AS link_job
     FROM mathis_plan_sets p
     JOIN mathis_library_docs d ON d.id = p.doc_id AND d.company_code = p.company_code
     WHERE p.company_code = ${s.companyCode} AND p.split_from = ${from}
@@ -1142,6 +1145,11 @@ async function planMerge(c, authz, id) {
   }
   if (all.length < 2) throw new LibraryError(409, 'The other sets split from this upload are gone, so there is nothing to merge back.');
   if (all.some(r => r.status !== 'ready' || r.stage !== 'ready')) throw new LibraryError(409, FINISHING);
+  // Sets linked to different jobs (or some linked and some not) are never
+  // merged: a merged set keeps the one link every part shares (D28). The
+  // statement below pins the links read here.
+  const linkKey = r => (r.link_job == null ? '' : `${r.link_division}\u0000${r.link_job}`);
+  if (new Set(all.map(linkKey)).size > 1) throw new LibraryError(409, MERGE_LINKS);
   // Never while any of them is being read: a sheet's record lands on the set
   // it was read for. What has been read so far is stamped, so a record that
   // lands while the merged chunks are staged stops the merge (409) rather
@@ -1170,6 +1178,11 @@ async function planMerge(c, authz, id) {
   const targetId = Number(target.id);
   const others = all.slice(1).map(r => Number(r.id));
   const filing = parseJson(target.split_filing) || {};
+  // The merged set keeps the link and takes the first set's filing: that
+  // filing must be one a set linked to that job may have.
+  const shared = target.link_job == null ? null : { division: String(target.link_division), id: String(target.link_job) };
+  const filed = filingRefusal(authz, { visibility: filing.visibility, division: filing.division || null, min_level: filing.minLevel }, shared);
+  if (filed) throw new LibraryError(409, filed);
   // The title the upload was given, or else the merged sets' own titles as
   // they stand now (a set deleted or left out names nothing in it).
   const own = [];
@@ -1203,14 +1216,17 @@ async function planMerge(c, authz, id) {
     done = await run(sql, F`WITH e AS (
         SELECT * FROM unnest(${all.map(r => Number(r.id))}::bigint[], ${all.map(r => r.visibility)}::text[],
                              ${all.map(r => r.division || null)}::text[], ${all.map(r => r.min_level)}::text[],
-                             ${all.map(r => (r.folder_id == null ? null : Number(r.folder_id)))}::bigint[])
-          AS e(id, visibility, division, min_level, folder_id)),
+                             ${all.map(r => (r.folder_id == null ? null : Number(r.folder_id)))}::bigint[],
+                             ${all.map(r => (r.link_job == null ? null : String(r.link_division)))}::text[],
+                             ${all.map(r => (r.link_job == null ? null : String(r.link_job)))}::text[])
+          AS e(id, visibility, division, min_level, folder_id, job_division, job_id)),
       ok AS (SELECT (SELECT count(*) FROM mathis_library_docs d
                        JOIN e ON e.id = d.id
                        JOIN mathis_plan_sets p ON p.doc_id = d.id AND p.company_code = d.company_code
                       WHERE d.company_code = ${s.companyCode} AND d.status = 'ready' AND p.split_from = ${from}
                         AND d.visibility = e.visibility AND d.division IS NOT DISTINCT FROM e.division
-                        AND d.min_level = e.min_level AND d.folder_id IS NOT DISTINCT FROM e.folder_id) = ${all.length}
+                        AND d.min_level = e.min_level AND d.folder_id IS NOT DISTINCT FROM e.folder_id
+                        AND p.job_division IS NOT DISTINCT FROM e.job_division AND p.job_id IS NOT DISTINCT FROM e.job_id) = ${all.length}
                 AND (SELECT count(*) FROM mathis_plan_merge_chunks t
                       WHERE t.doc_id = ${targetId} AND t.company_code = ${s.companyCode} AND t.merge_token = ${tok}) = ${chunks.length}
                 AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets q
@@ -1840,10 +1856,253 @@ async function writeIndex(sql, co, docId, chunks) {
   return r.length > 0;
 }
 
+// ── A set linked to a job (plan review step 4) ──────────────────────────
+//
+// A set may name one job (mathis_plan_sets.job_division, job_id) of the four
+// job divisions, chosen by a person who may change the set and sees that
+// division's jobs at level 1 or above. Its plan items are then matched to
+// the job's bid lines (./plan-match.js) and compared with the bid's
+// quantities, live, for logins whose pages show those bid lines. A link is
+// never cleared by anything but a person, nor the set re-filed for it.
+
+const LINK_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
+const JOBS_UNREADABLE = 'The job list could not be read just now. Try again.';
+const NO_JOB = 'No such job.';
+const LINK_NEEDS = 'Linking a plan set to a job needs level 1 or above in that job\'s division.';
+const LINK_HIDDEN = 'This plan set is linked to a job you can\'t see. Someone who sees that division\'s jobs can change the link.';
+const FILED_HIDDEN = 'This plan set is linked to a job you can\'t see, so it can\'t be filed that way. Someone who sees that division\'s jobs can unlink it.';
+const NOT_LINKED_DIVISION = 'Plan sets can be linked only to Turf Management, Paving, Kiewit Pinetree or Kiewit Mansio jobs.';
+const LINK_MOVED = 'This plan set\'s job link was changed meanwhile, perhaps in another tab. Look at it again, then choose.';
+const JOB_ID_MAX = 120;
+const PICKER_MAX = 2000;
+
+const engine = () => require('./mathis-data/engine');
+const datasetOf = key => require('./mathis-data').registry.get(key);
+const jobsData = () => require('./mathis-data/jobs');
+const report = () => require('../executive/report');
+const divName = d => lib.DIVISION_NAMES[d] || String(d);
+
+/**
+ * Whether this login may link a set to a job of division d: one of the four
+ * job divisions, at level 1 or above there (a sales setting is not, nor is
+ * one outside Turf and Paving, which counts as no access), and reaching the
+ * jobs list there as the job pages show it (./mathis-data/engine reachOf).
+ */
+function mayLinkIn(authz, d) {
+  if (!LINK_DIVISIONS.includes(d)) return false;
+  const t = engine().tierIn(authz, d);
+  if (t !== 'basic' && t !== 'full') return false;
+  return engine().reachOf(datasetOf('jobs'), authz).has(d);
+}
+
+/**
+ * Whether this login sees division d's job list (sales included, in Turf
+ * and Paving only: a sales setting anywhere else is no access): the job's
+ * identity is shown only then.
+ */
+const seesJobsIn = (authz, d) => LINK_DIVISIONS.includes(d)
+  && !(engine().tierIn(authz, d) === 'sales' && d !== 'turf' && d !== 'paving')
+  && engine().reachOf(datasetOf('jobs'), authz).has(d);
+
+/** Whether this login's pages show division d's bid lines (quantities): the comparison is shown only then. */
+const seesBidLinesIn = (authz, d) => LINK_DIVISIONS.includes(d) && engine().reachOf(datasetOf('bid_lines'), authz).has(d);
+
+/**
+ * planFilingProblem(row, link): may a set filed as row ({ visibility,
+ * division, min_level }) carry link ({ division, id } or null)? A linked set
+ * is filed only to its job's division at level 1 or level 3, or kept
+ * private: never for sales, never for the whole company, never to another
+ * division. → null, or the sentence a re-file is refused with.
+ */
+function planFilingProblem(row, link) {
+  if (!link || link.division == null || link.id == null) return null;
+  const d = String(link.division);
+  const r = row || {};
+  if (r.visibility === 'private') return null;
+  if (r.visibility === 'division' && r.division === d && (r.min_level === 'basic' || r.min_level === 'full')) return null;
+  return `This plan set is linked to a ${divName(d)} job. Unlink it first or file it to ${divName(d)}.`;
+}
+
+/**
+ * planFilingProblem's sentence as this login is told it: the job's division
+ * is named only to a login that sees that division's jobs (to anyone else
+ * the link is one they can't see, its division unsaid). → null or the
+ * sentence.
+ */
+function filingRefusal(authz, row, link) {
+  const problem = planFilingProblem(row, link);
+  if (!problem) return null;
+  return seesJobsIn(authz, String(link.division)) ? problem : FILED_HIDDEN;
+}
+
+/** A job reference from a request: { division, id } with the id as text, or null. */
+function jobRef(v) {
+  const j = v && typeof v === 'object' ? v : {};
+  const division = String(j.division == null ? '' : j.division).toLowerCase().trim();
+  const id = P.cleanText(String(j.id == null ? '' : j.id)).trim();
+  if (!division || !id || id.length > JOB_ID_MAX) return null;
+  return { division, id };
+}
+
+/**
+ * Division d's listed jobs, read without error (./mathis-data/jobs
+ * readJobLists: archived jobs are never listed): { jobs } or { unreadable:
+ * true }. A list that could not be read is said, never taken as empty.
+ */
+async function jobListOf(sql, companyCode, d) {
+  const got = await jobsData().readJobLists({ sql, companyCode }, [d]);
+  if (got.unreadable.includes(d) || !got.lists.has(d)) return { unreadable: true };
+  return { jobs: got.lists.get(d) };
+}
+
+/** A job as the picker and the drawer name it: id, name and number, nothing else. */
+const jobName = p => ({
+  id: String(p.id),
+  name: safeText(report().projName(p), 160) || 'Untitled',
+  number: safeText(report().projJob(p), 40) || null,
+});
+
+/**
+ * GET ?plan_jobs=1&division=d: the jobs this login may link a set to in d,
+ * listed as its job pages list them (id, name, number; never an archived job
+ * and never another field). 403 where it may not link (level 1 or above with
+ * the jobs list there). → { jobs } or { unreadable: true }.
+ */
+async function planJobs(c, authz, division) {
+  P.requireScope(authz);
+  const d = String(division == null ? '' : division).toLowerCase().trim();
+  if (!LINK_DIVISIONS.includes(d)) throw new LibraryError(400, NOT_LINKED_DIVISION);
+  if (!mayLinkIn(authz, d)) throw new LibraryError(403, LINK_NEEDS);
+  const got = await jobListOf(sqlOf(c), String(authz.companyCode).toUpperCase(), d);
+  if (got.unreadable) return { division: d, unreadable: true };
+  return { division: d, jobs: got.jobs.slice(0, PICKER_MAX).map(jobName) };
+}
+
+/** The set's link as stored now: { division, id } or null (and the set's stage). */
+async function linkRow(sql, co, docId) {
+  const r = (await sql`SELECT stage, job_division, job_id FROM mathis_plan_sets WHERE doc_id = ${docId} AND company_code = ${co}`)[0];
+  if (!r) return null;
+  return { stage: r.stage, link: r.job_id == null ? null : { division: String(r.job_division), id: String(r.job_id) } };
+}
+
+/**
+ * A short tag for a set's link as stored ('none' without one): the page gets
+ * it with the comparison and sends it back with Link or Unlink, which are
+ * refused (409 LINK_MOVED) when the link is no longer the one it showed.
+ * It names no job.
+ */
+function linkTagOf(co, docId, link) {
+  if (!link) return 'none';
+  return crypto.createHash('sha256').update(JSON.stringify([String(co), Number(docId), String(link.division), String(link.id)])).digest('hex').slice(0, 16);
+}
+
+/** The link a page showed (its tag) is still the one stored, or nothing was said: else 409. */
+function sameLink(t, was) {
+  if (was === undefined || was === null) return;
+  if (typeof was !== 'string' || was !== linkTagOf(t.s.companyCode, t.docId, t.link)) throw new LibraryError(409, LINK_MOVED);
+}
+
+/** The set behind a link change: readable (404), a plan set (400), this login may change it (403), finished (409). */
+async function linkTarget(c, authz, id) {
+  const s0 = P.requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = P.toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const s = await P.withFolders(sql, s0);
+  const row = await P.readableRow(sql, s, docId);
+  if (!row) throw new LibraryError(404, NO_DOC);
+  if (!P.isPlanRow(row)) throw new LibraryError(400, 'This document is not a plan set.');
+  if (!P.manageableBy(s, row)) throw new LibraryError(403, 'You can read this plan set but not change it.');
+  const ln = await linkRow(sql, s.companyCode, docId);
+  if (!ln || ln.stage !== 'ready' || row.status !== 'ready') throw new LibraryError(409, NOT_FINISHED);
+  return { s, sql, docId, row, link: ln.link };
+}
+
+/**
+ * The link written in one statement, only while the set is filed, foldered
+ * and linked exactly as read (its folder chain too): a re-file or another
+ * link in another tab in between makes it 409 DOC_CHANGED.
+ */
+async function writeLink(sql, s, row, from, to) {
+  const pin = P.chainOf(s, row.folder_id);
+  const r = await run(sql, F`UPDATE mathis_plan_sets ps SET job_division = ${to ? to.division : null}::text,
+      job_id = ${to ? to.id : null}::text, updated_at = NOW()
+    FROM mathis_library_docs d
+    WHERE ps.doc_id = ${Number(row.id)} AND ps.company_code = ${s.companyCode}
+      AND d.id = ps.doc_id AND d.company_code = ps.company_code AND d.status = 'ready' AND ps.stage = 'ready'
+      AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility} AND d.division IS NOT DISTINCT FROM ${row.division || null}
+      AND d.min_level = ${row.min_level} AND d.folder_id IS NOT DISTINCT FROM ${row.folder_id == null ? null : Number(row.folder_id)}
+      AND ps.job_division IS NOT DISTINCT FROM ${from ? from.division : null}::text
+      AND ps.job_id IS NOT DISTINCT FROM ${from ? from.id : null}::text
+      AND ${P.pinned(s, pin)}
+    RETURNING ps.doc_id`);
+  if (!r.length) throw new LibraryError(409, P.DOC_CHANGED);
+}
+
+/**
+ * POST { action: 'plan_link', id, job: { division, id }, was }: the set
+ * linked to one job; was, when given, the link tag the page showed (else
+ * 409, nothing changed). Who may change the set, at level 1 or above in the job's division
+ * with its jobs list; the job listed there now (a list that could not be
+ * read: 503, nothing linked); the set filed to that division at level 1 or
+ * 3, or private (planFilingProblem; never re-filed for it). A link to a job
+ * this login cannot see is changed only by someone who can. Made by a level
+ * 3 (canReadPlans) with the reader on, it arms the match to the bid once for
+ * that job (./plan-match.js); by anyone else it starts nothing paid.
+ * → { ok, linked: { division, id, name, number }, matching, document }.
+ */
+async function planLink(c, authz, body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const job = jobRef(b.job);
+  if (!job) throw new LibraryError(400, 'job must name a division and a job id.');
+  if (!LINK_DIVISIONS.includes(job.division)) throw new LibraryError(400, NOT_LINKED_DIVISION);
+  const t = await linkTarget(c, authz, b.id);
+  const { s, sql, docId, row, link } = t;
+  if (!mayLinkIn(authz, job.division)) throw new LibraryError(403, LINK_NEEDS);
+  if (link && !mayLinkIn(authz, link.division)) throw new LibraryError(403, LINK_HIDDEN);
+  sameLink(t, b.was);
+  const list = await jobListOf(sql, s.companyCode, job.division);
+  if (list.unreadable) throw new LibraryError(503, JOBS_UNREADABLE);
+  const p = list.jobs.find(x => String(x.id) === job.id);
+  if (!p) throw new LibraryError(404, NO_JOB);
+  if (planFilingProblem(row, job)) {
+    throw new LibraryError(409, `This plan set is filed where a ${divName(job.division)} job's plans can't be. `
+      + `File it to ${divName(job.division)} first.`);
+  }
+  const same = link && link.division === job.division && link.id === job.id;
+  if (!same) await writeLink(sql, s, row, link, job);
+  let matching = false;
+  if (!same) {
+    console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} linked plan set ${docId} to a ${job.division} job.`);
+    matching = await require('./plan-match').armOnLink(sql, s, row, job);
+  }
+  return { ok: true, linked: { division: job.division, ...jobName(p) }, matching, document: await metaNow(sql, s, docId) };
+}
+
+/**
+ * POST { action: 'plan_unlink', id, was }: the set's link taken off (who may
+ * change the set; nothing else changes, its matches stay stored for that
+ * job and come back with a link to it). No link: { ok } all the same. was,
+ * when given, the link tag the page showed (else 409, nothing changed).
+ */
+async function planUnlink(c, authz, id, was) {
+  const t = await linkTarget(c, authz, id);
+  const { s, sql, docId, row, link } = t;
+  sameLink(t, was);
+  if (link) {
+    await writeLink(sql, s, row, link, null);
+    console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} unlinked plan set ${docId}.`);
+  }
+  return { ok: true, document: await metaNow(sql, s, docId) };
+}
+
 module.exports = {
   planStart, putSheetPart, planFinish, planMerge, planSheets,
   startRead, pauseRead, continueRead, rereadSheet, readerSet, sheetPreview, sheetRecord,
   landRecord, refreshIndex, convertLayout, readerOn, estimateOf, estimateFull, holdOf, capRoom, readerTarget,
+  // a set linked to a job (./plan-match.js, ./plan-diff.js)
+  planFilingProblem, filingRefusal, planJobs, planLink, planUnlink, mayLinkIn, seesJobsIn, seesBidLinesIn, jobListOf, jobName, jobRef, linkTagOf,
+  LINK_DIVISIONS, JOBS_UNREADABLE, NO_JOB, LINK_NEEDS, LINK_HIDDEN, LINK_MOVED, FILED_HIDDEN, NO_DOC, NOT_FINISHED, MERGE_LINKS,
   SHEET_TEXT_MAX, TEXT_ONLY, SCAN_ONLY, SHEET_SPAN, REVIEW_FIRST, RECORD_TEXT_MAX, CAP_FACTOR, MERGE_REVIEWING,
   _deps,
   _test: { firstPass, chunksFor, indexLines, indexChunks, recordText, sheetPieces, tbValue, sheetsFrom, scrubDeep, cleanDeep, isPdf, SHEET_MEMORY },

@@ -425,6 +425,23 @@
     '.mathis-embed .mathis-plans-ref{color:#15803d}',
     '.mathis-embed .mathis-plans-ref:hover{color:#16a34a}',
     '@media (pointer:coarse){.mathis-plans-ref{min-height:32px;padding:0 6px}}',
+    // A set against its bid (renderPlans compare): a plain table, quantities
+    // only, in four columns as the library drawer has them. A figure never
+    // breaks inside itself; a long word wraps in its own cell; only figures
+    // too long for a narrow panel together make it scroll sideways.
+    '.mathis-plans-cmp{overflow-x:auto;margin-top:7px}',
+    '.mathis-plans-cmp table{border-collapse:collapse;width:100%;font:12px system-ui,-apple-system,sans-serif}',
+    '.mathis-plans-cmp th{text-align:left;font-weight:600;padding:4px 5px;border-bottom:1px solid var(--border,#2a2a35);vertical-align:bottom}',
+    '.mathis-plans-cmp th:first-child{width:34%}',
+    '.mathis-plans-cmp td{padding:4px 5px;border-bottom:1px solid var(--border,#2a2a35);vertical-align:top;overflow-wrap:anywhere}',
+    '.mathis-plans-cmp th.n,.mathis-plans-cmp td.n{text-align:right}',
+    '.mathis-plans-cmp .mathis-plans-fig,.mathis-plans-cmp .mathis-plans-ref{white-space:nowrap}',
+    '.mathis-plans-cmp .mathis-plans-fig{font-variant-numeric:tabular-nums}',
+    '.mathis-plans-cmp .mathis-plans-sub{display:block;font-size:11px;opacity:.72}',
+    '.mathis-plans-cmp .mathis-plans-desc{display:block;min-width:4.6em}',
+    '.mathis-plans-cmp td>div{min-width:4.6em}',
+    '.mathis-embed .mathis-plans-cmp th,.mathis-embed .mathis-plans-cmp td{border-color:#e2e8f0;color:#334155}',
+    '.mathis-embed .mathis-plans-cmp .mathis-plans-sub{opacity:1;color:#64748b}',
     // m16: a file shown right under the answer (mathis-preview.js draws into
     // it), and its buttons at full strength; on a touch screen every button
     // under a source or a preview is big enough for a thumb.
@@ -2105,6 +2122,69 @@
         },
         planWriteReview: function (id) {
           return libFetch('POST', '', { action: 'plan_review', id: Number(id) });
+        },
+        /* A set linked to a job and compared with its bid, and two
+         * revisions compared (plan review step 4). The page shows those
+         * panels only where these are here: an older cached copy has none.
+         *   planJobs(division) → Promise<{ division, jobs: [{ id, name,
+         *     number }] } | { division, unreadable: true }>: the jobs this
+         *     login may link a set to.
+         *   planLink(id, { division, id }, was) → Promise<{ ok, linked, matching, document }>
+         *   planUnlink(id, was) → Promise<{ ok, document }>
+         *     was: the comparison's linkTag, the link the page showed; a
+         *     link changed since is refused (409), nothing changed.
+         *   planCompare(id) → Promise<{ link, linkState, linkTag, canLink,
+         *     linkDivisions, bid, note, match, rows, scope, notInBid,
+         *     orphans, unmatchedLines }>: quantities only.
+         *   planMatch(id) → Promise<{ ok, queued }>: "Match to bid" (a level 3).
+         *   planMatchSet(id, sheet, item, bidItem) / planUnmatch(id, sheet,
+         *     item) → Promise<{ ok }>: a level 3 corrects one item.
+         *   planReplaces(id, olderId | null) → Promise<{ ok, replaces }>
+         *   planDiff(id) → Promise<{ ok, queued }>: "Compare revisions".
+         *   planDiffGet(id) → Promise<{ replaces, canChoose, suggestions,
+         *     state, stale, sections, writtenAt, waitReason, error, canStart }>.
+         * Never an amount. */
+        planJobs: function (division) {
+          return libFetch('GET', '?plan_jobs=1&division=' + encodeURIComponent(String(division || '')));
+        },
+        planLink: function (id, job, was) {
+          var j = job && typeof job === 'object' ? job : {};
+          var b = { action: 'plan_link', id: Number(id), job: { division: String(j.division || ''), id: String(j.id == null ? '' : j.id) } };
+          if (typeof was === 'string') b.was = was;
+          return libFetch('POST', '', b);
+        },
+        planUnlink: function (id, was) {
+          var b = { action: 'plan_unlink', id: Number(id) };
+          if (typeof was === 'string') b.was = was;
+          return libFetch('POST', '', b);
+        },
+        planCompare: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&compare=1').then(function (j) {
+            if (!j || !j.compare) throw new Error('The comparison did not come back. Try again.');
+            return j.compare;
+          });
+        },
+        planMatch: function (id) {
+          return libFetch('POST', '', { action: 'plan_match', id: Number(id) });
+        },
+        planMatchSet: function (id, sheet, item, bidItem) {
+          return libFetch('POST', '', { action: 'plan_match_set', id: Number(id), sheet: Number(sheet), item: String(item || ''),
+            bidItem: bidItem == null ? null : bidItem });
+        },
+        planUnmatch: function (id, sheet, item) {
+          return libFetch('POST', '', { action: 'plan_unmatch', id: Number(id), sheet: Number(sheet), item: String(item || '') });
+        },
+        planReplaces: function (id, older) {
+          return libFetch('POST', '', { action: 'plan_replaces', id: Number(id), older: older == null ? null : Number(older) });
+        },
+        planDiff: function (id) {
+          return libFetch('POST', '', { action: 'plan_diff', id: Number(id) });
+        },
+        planDiffGet: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&diff=1').then(function (j) {
+            if (!j || !j.diff) throw new Error('The comparison of the revisions did not come back. Try again.');
+            return j.diff;
+          });
         },
         /* Preview (m16). The page offers Preview only where these are here:
          * an older cached copy has none, and its drawer is as before.
@@ -4184,10 +4264,143 @@
         el.appendChild(det);
       });
       el.appendChild(msg);
+    } else if (d.mode === 'compare') {
+      // The set against its linked job's bid: quantities only, as written on
+      // the sheets and as the bid lists them with change orders.
+      var cmp = d.compare || {};
+      b.textContent = 'Plan and bid';
+      note.textContent = setTitle;
+      if (cmp.link && cmp.link.name) {
+        line('Linked to ' + str(cmp.link.name) + (cmp.link.number ? ' (#' + str(cmp.link.number) + ')' : '') + ', ' + str(cmp.link.divisionName) + '.');
+      } else if (!cmp.link) {
+        line('This set is not linked to a job.');
+      }
+      if (cmp.note) line(str(cmp.note));
+      if (cmp.bid) {
+        var mrows = listOf(cmp.rows).filter(function (r) { return r && (listOf(r.statements).length || listOf(r.specs).length); });
+        if (cmp.match && cmp.match.state !== 'ready') {
+          line(cmp.match.state === 'none' ? 'The plan has not been matched to the bid yet.'
+            : cmp.match.state === 'failed' ? (str(cmp.match.error) || 'The plan could not be matched to the bid.')
+            : (str(cmp.match.waitReason) || 'The plan is being matched to the bid.'));
+        }
+        if (cmp.match && cmp.match.stale) line('The sheets or the bid changed since the plan was matched to it.');
+        if (mrows.length) el.appendChild(planCompareTable(mrows, setId, setTitle, msg, d));
+        var nib = listOf(cmp.notInBid);
+        if (nib.length) {
+          var nh = document.createElement('div');
+          nh.className = 'mathis-src-t';
+          nh.textContent = 'On the plans, not in the bid';
+          el.appendChild(nh);
+          var nl = document.createElement('ul');
+          nl.className = 'mathis-src-list';
+          nib.forEach(function (x) {
+            var li = document.createElement('li');
+            li.textContent = str(x.item) + (x.asWritten ? ' \u2014 ' + str(x.asWritten) : '') + ' ';
+            if (isFinite(setId) && setId > 0) li.appendChild(planSeqButton(setId, setTitle, { seq: x.seq, sheet: x.sheet }, msg, d));
+            nl.appendChild(li);
+          });
+          el.appendChild(nl);
+        }
+        if (listOf(cmp.orphans).length) line(listOf(cmp.orphans).length + ' correction(s) whose plan item was not found after the sheets were read again.');
+        el.appendChild(msg);
+      }
     } else {
       return;
     }
     place(el);
+  }
+
+  /* The comparison's rows, as the library drawer draws them: the bid line
+   * with its code above it, the bid quantity with change orders and its
+   * unit, what the sheets say (each with its sheet; a quantity's own name
+   * only where the bid line's words do not already hold it), and the
+   * difference with its percent below it where exactly one statement in the
+   * same unit gives one, else "check". Text only; never an amount. */
+  function planQty(n) {
+    if (n == null || !isFinite(Number(n))) return '\u2014';
+    return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  // Text with each figure in it kept whole on one line; the words around it wrap.
+  function planFigs(el, text) {
+    String(text).split(/([-+\u2212]?\d[\d,]*(?:\.\d+)?%?)/).forEach(function (part, i) {
+      if (!part) return;
+      if (i % 2) {
+        var f = document.createElement('span');
+        f.className = 'mathis-plans-fig';
+        f.textContent = part;
+        el.appendChild(f);
+      } else el.appendChild(document.createTextNode(part));
+    });
+    return el;
+  }
+  function planNamed(line, item) {
+    var words = function (v) { return String(v || '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean); };
+    var have = {};
+    words(line).forEach(function (w) { have[w] = true; });
+    var want = words(item);
+    return want.length > 0 && want.every(function (w) { return have[w]; });
+  }
+  function planSub(el, text) {
+    var x = document.createElement('span');
+    x.className = 'mathis-plans-sub';
+    planFigs(x, text);
+    el.appendChild(x);
+    return x;
+  }
+  function planCompareTable(rows, setId, setTitle, msg, d) {
+    var wrap = document.createElement('div');
+    wrap.className = 'mathis-plans-cmp';
+    var tb = document.createElement('table');
+    var head = document.createElement('tr');
+    [['Bid line'], ['Bid qty', 'n'], ['On the plans'], ['Difference', 'n']].forEach(function (h) {
+      var th = document.createElement('th');
+      th.textContent = h[0];
+      if (h[1]) th.className = h[1];
+      head.appendChild(th);
+    });
+    var thead = document.createElement('thead');
+    thead.appendChild(head);
+    tb.appendChild(thead);
+    var body = document.createElement('tbody');
+    rows.forEach(function (r) {
+      var tr = document.createElement('tr');
+      var c1 = document.createElement('td');
+      var code = [r.costCode, r.subCode].filter(Boolean).map(str).join(' / ');
+      if (code) planSub(c1, code);
+      var desc = document.createElement('span');
+      desc.className = 'mathis-plans-desc';
+      c1.appendChild(planFigs(desc, str(r.description)));
+      var c2 = document.createElement('td');
+      c2.className = 'n';
+      planFigs(c2, planQty(r.bidQuantity) + (r.unit ? ' ' + str(r.unit) : ''));
+      var c3 = document.createElement('td');
+      listOf(r.statements).concat(listOf(r.specs)).forEach(function (x) {
+        var dv = document.createElement('div');
+        if (x.kind !== 'spec') {
+          if (x.item) dv.title = str(x.item);
+          if (x.item && !planNamed(r.description, x.item)) planSub(dv, str(x.item));
+          planFigs(dv, (x.asWritten ? str(x.asWritten) : 'not written') + ' ');
+        } else {
+          planFigs(dv, str(x.item) + (x.asWritten ? ': ' + str(x.asWritten) : '') + ' ');
+        }
+        if (isFinite(setId) && setId > 0) dv.appendChild(planSeqButton(setId, setTitle, { seq: x.seq, sheet: x.sheet }, msg, d));
+        c3.appendChild(dv);
+      });
+      var c4 = document.createElement('td');
+      c4.className = 'n';
+      if (r.difference != null) {
+        planFigs(c4, (r.difference > 0 ? '+' : '') + planQty(r.difference));
+        if (r.percent != null) planSub(c4, '(' + (r.percent > 0 ? '+' : '') + r.percent + '%)');
+      } else if (r.check) {
+        c4.textContent = 'check';
+        c4.title = 'Check by hand: the plans do not give one figure in the bid line\'s unit.';
+      }
+      [c1, c2, c3, c4].forEach(function (c) { tr.appendChild(c); });
+      body.appendChild(tr);
+    });
+    tb.appendChild(body);
+    wrap.appendChild(tb);
+    return wrap;
   }
 
   /* A library search or read: the sources the answer may lean on. Every
@@ -5517,10 +5730,12 @@
   // (renderLibrary's names), in the console and the panel alike. The RENDERS
   // list itself is kept as it was for an older page that reads it.
   // 'plans': the plan sets, a sheet's reading and a set's review (renderPlans),
-  // in the console and the panel alike.
+  // in the console and the panel alike. 'compare' (m23): a plan set against
+  // its job's bid, drawn as a table (renderPlans' compare mode); a widget
+  // that claims 'plans' alone is not offered plan_compare.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans']);
-    return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans']) : RENDERS.concat(['browse', 'plans']);
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare']);
+    return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
     var s = '';

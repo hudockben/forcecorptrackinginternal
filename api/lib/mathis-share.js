@@ -769,6 +769,59 @@ function planReadKeys(c, input, out) {
   return [planDoc(id)];
 }
 
+/*
+ * plan_compare: the set, `doc:<id>`, and what it showed of the job it is
+ * linked to, as query_data records the same reads, at the asker's reach in
+ * that division (engine reachOf), but never above 'basic': the comparison
+ * is the same from level 1 up (quantities only, ./plan-match.js
+ * compareFor), so a level 3's or an admin's answer needs no more than a
+ * level 1's and stays shown after a drop to level 1 or 2. The job named
+ * (its division, name and number) is `q:jobs:<d>:<tier>`; the bid lines
+ * shown (codes, description, unit and the quantities, never a price) are
+ * `q:bid_lines:<d>:<tier>`. So the answer is held back from its owner once
+ * they lose the set, the job list there or that view of the bid lines, and
+ * nobody else meets it without all three. A link the asker
+ * cannot see is never mentioned, so it records nothing of the job; "Your
+ * level doesn't include this job's bid lines" names the job and its
+ * division (`n:<d>` beside the job's key). Anything it cannot place is the
+ * owner's only.
+ */
+// The most a comparison records: what it shows is the same from level 1 up.
+const PLAN_COMPARE_TIER = 'basic';
+const PLAN_COMPARE_FIELDS = Object.freeze({
+  jobs: Object.freeze(['division', 'job', 'job_number']),
+  bid_lines: Object.freeze(['cost_code', 'sub_code', 'description', 'unit', 'original_quantity', 'change_order_quantity', 'quantity']),
+});
+function planCompareKeys(c, input, out) {
+  const authz = c.authz;
+  const owner = ownerOf(c);
+  const keys = planReadKeys(c, input, out);
+  if (out.error != null && !out.digest) return keys;
+  const cmp = out.digest && out.digest.compare;
+  if (!cmp || typeof cmp !== 'object') return [onlyKey(owner)];
+  const link = cmp.link && typeof cmp.link === 'object' ? cmp.link : null;
+  if (!link) return cmp.bid === true ? keys.concat(onlyKey(owner)) : keys;
+  const d = link.division;
+  if (!isDivisionKey(d)) return keys.concat(onlyKey(owner));
+  const reachIn = dsKey => {
+    const ds = datasets().get(dsKey);
+    const t = ds ? engineOf().reachOf(ds, authz).get(d) : null;
+    if (!TIERS[t]) return null;
+    return TIERS[t] > TIERS[PLAN_COMPARE_TIER] ? PLAN_COMPARE_TIER : t;
+  };
+  const jobs = reachIn('jobs');
+  keys.push(jobs
+    ? { key: `q:jobs:${d}:${jobs}`, detail: { fields: link.name != null ? PLAN_COMPARE_FIELDS.jobs.slice() : ['division'] } }
+    : onlyKey(owner));
+  if (cmp.bid === true) {
+    const lines = reachIn('bid_lines');
+    keys.push(lines ? { key: `q:bid_lines:${d}:${lines}`, detail: { fields: PLAN_COMPARE_FIELDS.bid_lines.slice() } } : onlyKey(owner));
+  } else if (cmp.linkState === 'linked') {
+    keys.push(divKey(d, authz, owner));
+  }
+  return keys;
+}
+
 const ownerOnly = c => [onlyKey(ownerOf(c))];
 
 /**
@@ -791,6 +844,7 @@ const TOOL_KEYS = Object.freeze({
   plan_sets:             planSetsKeys,
   read_plan_sheet:       planReadKeys,
   read_plan_review:      planReadKeys,
+  plan_compare:          planCompareKeys,
 });
 
 /** Whether a tool name has keys declared (an action tool always has: owner-only). */
@@ -1543,6 +1597,8 @@ module.exports = {
   cardKeys,
   planSetsKeys,
   planReadKeys,
+  PLAN_COMPARE_FIELDS,
+  planCompareKeys,
   writeTurn,
   // reading it back (PR 3)
   WITHHELD_TEXT,

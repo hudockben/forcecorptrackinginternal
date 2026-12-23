@@ -186,6 +186,42 @@
  *   A document's plan meta gains review: { state, stale, canWrite, waitReason }.
  *   Never an amount, anywhere.
  *
+ *   A set linked to a job, matched to its bid and compared with it
+ *   (api/lib/mathis-plans.js, api/lib/plan-match.js):
+ *   GET    ?plan_jobs=1&division=d
+ *                            → { division, jobs: [{ id, name, number }] } or
+ *                            { division, unreadable: true }: the jobs this
+ *                            login may link a set to (level 1 or above there,
+ *                            with its jobs list; 403 elsewhere).
+ *   POST   { action: 'plan_link', id, job: { division, id }, was }
+ *                            who may change the set, at level 1 or above in
+ *                            the job's division; the job listed (404; a list
+ *                            that could not be read: 503); the set filed to
+ *                            that division at level 1 or 3, or private (409).
+ *                            → { ok, linked, matching, document }
+ *   POST   { action: 'plan_unlink', id, was }  → { ok, document }
+ *                            was (both): the comparison's linkTag, the link
+ *                            the page showed; changed since: 409, nothing done.
+ *   GET    ?id=N&compare=1  → { compare: { link, linkState, linkTag, canLink,
+ *                            linkDivisions, bid, note, match, rows, scope,
+ *                            notInBid, orphans, unmatchedLines } }: quantities
+ *                            only, and the bid side only for a login whose
+ *                            pages show that job's bid lines.
+ *   POST   { action: 'plan_match', id }   a level 3: match (again) → { ok, queued }
+ *   POST   { action: 'plan_match_set', id, sheet, item, bidItem }
+ *                            a level 3 corrects one item's match → { ok }
+ *   POST   { action: 'plan_unmatch', id, sheet, item }   → { ok }
+ *
+ *   Two revisions (api/lib/plan-diff.js):
+ *   POST   { action: 'plan_replaces', id, older }   who may change both: the
+ *                            newer set tied to the one it replaces (older
+ *                            null unties it) → { ok, replaces }
+ *   POST   { action: 'plan_diff', id }   a level 3: compare → { ok, queued }
+ *   GET    ?id=N&diff=1     → { diff: { replaces, canChoose, suggestions,
+ *                            state, stale, sections, writtenAt, waitReason,
+ *                            error, canStart } } (404 unless the login may
+ *                            read both sets).
+ *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel, createRef? }
  *                            → 201 { folder }. createRef (32 lowercase hex,
  *                            the folder upload's): sent again, the folder
@@ -234,6 +270,8 @@ const mathis = require('../lib/mathis-context');
 const lib = require('../lib/mathis-library');
 const plans = require('../lib/mathis-plans');
 const planReview = require('../lib/plan-review');
+const planMatch = require('../lib/plan-match');
+const planDiff = require('../lib/plan-diff');
 
 function bodyOf(req) {
   let b = req.body;
@@ -278,6 +316,15 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       // The 403 above has already answered a login with no library.
       if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits(lib.libraryScope(authz)) });
+      if (has(q, 'plan_jobs')) {
+        return res.status(200).json(await plans.planJobs(sql, authz, q.division));
+      }
+      if (has(q, 'id') && has(q, 'compare')) {
+        return res.status(200).json(await planMatch.getCompare(sql, authz, q.id));
+      }
+      if (has(q, 'id') && has(q, 'diff')) {
+        return res.status(200).json(await planDiff.getDiff(sql, authz, q.id));
+      }
       if (has(q, 'id') && has(q, 'sheets')) {
         return res.status(200).json(await plans.planSheets(sql, authz, q.id));
       }
@@ -375,6 +422,27 @@ module.exports = async (req, res) => {
       if (body.action === 'plan_review') {
         return res.status(200).json(await planReview.requestReview(sql, authz, body.id));
       }
+      if (body.action === 'plan_link') {
+        return res.status(200).json(await plans.planLink(sql, authz, body));
+      }
+      if (body.action === 'plan_unlink') {
+        return res.status(200).json(await plans.planUnlink(sql, authz, body.id, body.was));
+      }
+      if (body.action === 'plan_match') {
+        return res.status(200).json(await planMatch.requestMatch(sql, authz, body.id));
+      }
+      if (body.action === 'plan_match_set') {
+        return res.status(200).json(await planMatch.setMatch(sql, authz, body));
+      }
+      if (body.action === 'plan_unmatch') {
+        return res.status(200).json(await planMatch.unmatch(sql, authz, body));
+      }
+      if (body.action === 'plan_replaces') {
+        return res.status(200).json(await planDiff.setReplaces(sql, authz, body));
+      }
+      if (body.action === 'plan_diff') {
+        return res.status(200).json(await planDiff.requestDiff(sql, authz, body.id));
+      }
       if (body.action === 'folder_create') {
         return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
       }
@@ -392,6 +460,7 @@ module.exports = async (req, res) => {
       }
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
         + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', 'plan_review', "
+        + "'plan_link', 'plan_unlink', 'plan_match', 'plan_match_set', 'plan_unmatch', 'plan_replaces', 'plan_diff', "
         + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
 

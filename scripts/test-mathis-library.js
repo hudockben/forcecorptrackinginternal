@@ -457,6 +457,10 @@ function fakeAnswer(t, v) {
     nos.forEach((n, i) => FAKE.chunks.push({ doc_id: Number(docId), company_code: co, chunk_no: n, page: pages[i], body: bodies[i] }));
     return [];
   }
+  // The plan sets a newer, finished set replaces (search leaves them out): none here.
+  if (/^SELECT n\.id, .* FROM mathis_plan_sets nps JOIN mathis_library_docs n ON n\.id = nps\.doc_id AND n\.company_code = nps\.company_code WHERE nps\.company_code = \$\d+ /.test(t)) {
+    return [];
+  }
   throw new Error('stand-in: unexpected statement: ' + t.slice(0, 140));
 }
 
@@ -1175,9 +1179,11 @@ async function dbSection() {
       // upload's create_ref and its unique index (the have-sql suite). PR 1F
       // adds the documents' made_from_tier (ADD COLUMN IF NOT EXISTS) before
       // the folders, and the plan review 3 (its table, its one-per-set unique
-      // index, its queue index: scripts/test-plan-review-sql.js).
-      assert('the library section: 34 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 34 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 35
+      // index, its queue index: scripts/test-plan-review-sql.js), and the
+      // plan review 4 (the reviews' job columns, the matches table and its
+      // unique index: scripts/test-plan-link-sql.js).
+      assert('the library section: 37 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 37 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 38
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));

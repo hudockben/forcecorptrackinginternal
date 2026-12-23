@@ -1039,8 +1039,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // view, and a file's Open in a new tab is a noopener tab (fileTab); it
   // claims what m19 did. m22: a plan set's review (planReview,
   // planWriteReview) and plans answers in the chat (claimed as 'plans').
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, by its own URL (v=m22)',
-    /<script src="mathis\.js\?v=m22" defer><\/script>/.test(pageHtml) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // m23: a set linked to a job, compared with its bid and with an older
+  // revision (planCompare, planDiffGet...), the table claimed as 'compare'.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, by its own URL (v=m23)',
+    /<script src="mathis\.js\?v=m23" defer><\/script>/.test(pageHtml) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi'\] : \['multi'\]/.test(widget)
       && /function hostListens\(\)/.test(widget) && /o\.listens = hostListens\(\)/.test(widget)

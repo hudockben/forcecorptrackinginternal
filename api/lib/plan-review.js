@@ -1184,5 +1184,7 @@ module.exports = {
   sheetOf, codeSections, sheetText, planGroups, splitGroups, holdCents, expectedCents, estimateFromSizes,
   groupParams, callGroup, composeSections, bodyOf, chunksOf,
   loadSet, saveGroup, finish, upkeep, dropStale, armOnStart, armOnReread, reviewFor, getReview, requestReview,
+  // reused by the match to the bid (./plan-match.js) and the comparison of revisions (./plan-diff.js)
+  cleanAnswer, callError, md5, parseJson,
   _deps,
 };
