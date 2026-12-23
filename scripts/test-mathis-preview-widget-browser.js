@@ -473,7 +473,7 @@ async function main() {
     await section('W1 [' + where + '] the widget claims previews; the reader is fetched only when a file is previewed', async () => {
       const p = await open(where);
       if (where === 'module') {
-        ok('the Mathis page loads widget m24 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m24$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
+        ok('the Mathis page loads widget m25 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m25$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
         ok('  and the page never loads the reader itself (no script or link for it)',
           !/<(script|link)\b[^>]*mathis-preview/i.test(String(src('mathis.html'))));
       }

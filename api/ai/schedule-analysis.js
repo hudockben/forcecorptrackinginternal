@@ -1,12 +1,13 @@
 'use strict';
 
+const crypto         = require('crypto');
 const Anthropic      = require('@anthropic-ai/sdk');
 const { neon }       = require('@neondatabase/serverless');
 const { requireAuth } = require('../lib/auth');
 
 const CACHE_TTL_MS   = 30 * 60 * 1000; // 30 minutes
-const RATE_LIMIT_MS  = 30 * 1000;     // 30 seconds per project
-const _rateLimitMap  = new Map();      // projectKey → timestamp of last AI call
+const RATE_LIMIT_MS  = 30 * 1000;     // 30 seconds per project and login
+const _rateLimitMap  = new Map();      // project and login → timestamp of last AI call
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -32,14 +33,27 @@ module.exports = async (req, res) => {
   // Frontend sends local-timezone date; fallback to UTC only if not provided
   const todayStr    = today || new Date().toISOString().slice(0, 10);
   const sql         = neon(process.env.DATABASE_URL);
-  // Include date in cache key so each day gets a fresh AI result (avoids stale date reasoning)
-  const cacheKey    = `${payload.companyCode}:fct_ai_sched_${projectId}_${todayStr}`;
+  // Include date in cache key so each day gets a fresh AI result (avoids
+  // stale date reasoning). Each login has its own stored note (and its own
+  // 30-second limit): a login is only ever handed a note made from its own
+  // page's inputs (a level 3 page sends the crew, machines and labour hours;
+  // a sales page none of them); it is never refused for a while because
+  // another login on the same job asked first; and no login can try another
+  // login's inputs against the store. The login's id comes last, after
+  // "_u", so no two logins' keys can ever be the same.
+  const cacheKey    = `${payload.companyCode}:fct_ai_sched_${projectId}_${todayStr}_u${payload.userId}`;
+  // What this request asked about. A stored note is handed back only to a
+  // request that posted exactly the same inputs (the same page asking
+  // again). Stored beside the note as `_in`, never sent back.
+  const inputPrint  = crypto.createHash('sha256')
+    .update(JSON.stringify({ projectName, jobNumber, deadline, daysLeft, costCodes, onTrackSummary }))
+    .digest('hex');
 
   // If all codes are on-track (no priority codes), skip AI call entirely
   if (costCodes.length === 0) {
     const allOnTrack = { summary: 'All cost codes are on track with no issues requiring attention.', recommendations: [], outlook: 'on-track', cached: false };
     try {
-      await sql`INSERT INTO app_data (key, value, updated_at) VALUES (${cacheKey}, ${JSON.stringify(allOnTrack)}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`;
+      await sql`INSERT INTO app_data (key, value, updated_at) VALUES (${cacheKey}, ${JSON.stringify({ ...allOnTrack, _in: inputPrint })}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`;
     } catch {}
     return res.json(allOnTrack);
   }
@@ -49,16 +63,20 @@ module.exports = async (req, res) => {
     const cached = await sql`SELECT value, updated_at FROM app_data WHERE key = ${cacheKey}`;
     if (cached.length) {
       const age = Date.now() - new Date(cached[0].updated_at).getTime();
-      if (age < CACHE_TTL_MS) {
-        return res.json({ ...cached[0].value, cached: true });
+      const stored = cached[0].value;
+      // Only a note built from exactly these inputs; one stored without a
+      // fingerprint (before it was kept) is read afresh.
+      if (age < CACHE_TTL_MS && stored && typeof stored === 'object' && stored._in === inputPrint) {
+        const { _in, ...note } = stored;
+        return res.json({ ...note, cached: true });
       }
     }
   } catch (err) {
     console.warn('[ai/schedule] cache read failed:', err.message);
   }
 
-  // ── Rate limit (per project, 30s cooldown between AI calls) ─────────────────
-  const rateKey = `${payload.companyCode}:${projectId}`;
+  // ── Rate limit (per project and login, 30s cooldown between AI calls) ──────
+  const rateKey = `${payload.companyCode}:${projectId}:u${payload.userId}`;
   const lastCall = _rateLimitMap.get(rateKey);
   if (lastCall && (Date.now() - lastCall) < RATE_LIMIT_MS) {
     return res.status(429).json({ error: 'Rate limited — try again in a few seconds' });
@@ -195,13 +213,13 @@ Only include recommendations where there is a real issue or insight. Do not pad 
     const jsonStart = stripped.indexOf('{');
     const jsonEnd   = stripped.lastIndexOf('}');
     if (jsonStart === -1 || jsonEnd === -1) throw new Error('No JSON object found in model response');
-    const result  = JSON.parse(stripped.slice(jsonStart, jsonEnd + 1));
+    const { _in: _ignored, ...result } = JSON.parse(stripped.slice(jsonStart, jsonEnd + 1));
 
     // ── Cache result ──────────────────────────────────────────────────────────
     try {
       await sql`
         INSERT INTO app_data (key, value, updated_at)
-        VALUES (${cacheKey}, ${JSON.stringify(result)}, NOW())
+        VALUES (${cacheKey}, ${JSON.stringify({ ...result, _in: inputPrint })}, NOW())
         ON CONFLICT (key)
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
       `;

@@ -860,6 +860,46 @@ function pngSize(dataUrl) {
     ok('…and the result says so in words', res.message === 'Sent 2 reports to 2 recipients.', res.message);
     ok('…and nothing was written while building it', writes.length === 0, writes.join(', '));
 
+    // The same Daily PM schedule set up by a sales login in Turf (the owner's
+    // "Use recommendations" of 2026-12-23): its email leaves the Crew and
+    // Equipment lines out, label and all, where the admin's names the crew.
+    if (!process.env.ONLY_OTHERS) {
+      // Without the PDF, so the report is in the email's body to read.
+      const pmLine = />(?:Crew|Equipment)</;
+      SENT.length = 0;
+      const ar = await runSchedule(fakeSql, { ...sched, project_id: 'p1', project_name: 'Turf Maple Ave', attach_pdf: false }, { baseUrl, browser, now: new Date() });
+      const adminPm = SENT.map(m => String(m.html || '')).join('\n');
+      ok('(control) the admin\'s Daily PM email has its Crew and Equipment lines, naming the crew',
+        ar.status === 'sent' && />Crew</.test(adminPm) && />Equipment</.test(adminPm) && />Sam</.test(adminPm) && adminPm.includes('Curr. Pace'),
+        JSON.stringify(ar) + ' ' + (adminPm.match(/.{0,200}(Crew|Curr\. Pace).{0,200}/) || [''])[0]);
+      const salesSql = (strings, ...values) => {
+        const q = strings.join('?');
+        if (/FROM users u\s+JOIN companies c ON c\.code = u\.company_code\s+WHERE u\.id/.test(q) && /AS company_name/.test(q)) {
+          return Promise.resolve([{ id: 8, username: 'robot-sales', company_code: 'FCT', company_name: 'Force Corp' }]);
+        }
+        if (/u\.division_roles/.test(q)) {
+          return Promise.resolve([{ division_roles: ACCT_TURF_SALES.divisionRoles, divisions: null, role: 'level1', is_platform_admin: false,
+            company_code: 'FCT', allowed_divisions: ['turf', 'paving'] }]);
+        }
+        return fakeSql(strings, ...values);
+      };
+      SENT.length = 0;
+      const sr = await runSchedule(salesSql, { ...sched, project_id: 'p1', project_name: 'Turf Maple Ave', attach_pdf: false,
+        run_as_user_id: 8, run_as_username: 'robot-sales' }, { baseUrl, browser, now: new Date() });
+      const salesPm = SENT.map(m => String(m.html || '')).join('\n');
+      ok('Daily PM schedule run as Turf sales: the job\'s report sent', sr.status === 'sent' && SENT.length === 1 && salesPm.includes('Curr. Pace'),
+        JSON.stringify(sr));
+      ok('* …with no Crew or Equipment line, no "Not shown at your level" and nobody named',
+        SENT.length === 1 && !pmLine.test(salesPm) && !salesPm.includes('Not shown at your level') && !/>Sam</.test(salesPm),
+        (salesPm.match(/.{0,200}(Crew|Equipment|Not shown).{0,200}/) || [''])[0]);
+      // The AI note: the admin's email carries it; a sales login's never does
+      // (an older sales tab may hold a note written from level 3's crew).
+      ok('(control) the admin\'s Daily PM email carries the AI Scheduling Insights box', /AI Scheduling Insights/.test(adminPm)
+        && adminPm.includes('Excavation is pacing ahead of plan.'));
+      ok('* …and the sales login\'s has no AI Scheduling Insights box', SENT.length === 1 && !/AI Scheduling Insights/.test(salesPm)
+        && !salesPm.includes('Excavation is pacing ahead of plan.'), (salesPm.match(/.{0,200}(AI Scheduling|Excavation).{0,200}/) || [''])[0]);
+    }
+
     SENT.length = 0;
     SENT.length = 0;
     res = await runSchedule(fakeSql, { ...sched, report_type: 'payroll_hours', division: 'payroll', project_id: null,

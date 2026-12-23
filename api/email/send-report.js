@@ -80,6 +80,9 @@ const {
   sanitizeReportHtml,
 } = require('../lib/email');
 const { deliverReport } = require('../lib/report-delivery');
+// What a sales tab's email may no longer carry, taken out on the server
+// (shared with the scheduled sends).
+const { withoutHiddenLines } = require('../lib/report-strips');
 const { inlineCidImages } = require('../lib/pdf');
 // Each report type → which division the caller must have access to. Shared
 // with the scheduled sends, which check the same thing for the account a
@@ -205,42 +208,6 @@ async function logCustomReportSend({ payload, division, body, html, attachments,
   return { logged: true, runId: run.id, archived };
 }
 
-/**
- * A Turf Construction Schedule emailed from a sales tab opened before its
- * PM's line was left out.
- *
- * Where a login is not sent a schedule's project manager (the sales level in
- * Turf), the emailed report leaves the PM's line out, label and all
- * (tracker.html _csBuildEmailReportHtml). Pages stay open for days, and a
- * Turf page opened before that still builds the line, one of two ways:
- *
- *   - "Not shown at your level" in grey: a page opened since the PM was held
- *     back from sales (2026-12-22). That cell, exactly as that page builds
- *     it, is taken out of every turf_construction_schedule email. No page
- *     builds it for a level that sees the PM.
- *   - The PM as that page holds it: a dash (its read came without the PM), a
- *     name it read before then, or one typed into its PM box: a page opened
- *     before then. That cell is the one a level that sees the PM sends, so it
- *     is taken out only when the sender is a sales login in Turf now, whose
- *     email from this build has no PM line at all.
- *
- * Every time it is there: the header is printed above the timeline and again
- * above the Gantt. The page escapes every word it prints (no "<"), so no
- * name or note can make or stretch either cell. Nothing else in the email, no
- * other report, and nothing a level that sees the PM sends, is touched.
- * Kiewit's schedules have no sales level and never left the PM out.
- */
-const PM_CELL_OPEN = '<td style="padding:0 22px 0 0;vertical-align:top">'
-  + '<div style="font-size:8px;text-transform:uppercase;letter-spacing:.05em;color:#888;font-weight:700">Project Manager</div>';
-const OLD_HIDDEN_PM_CELL = PM_CELL_OPEN + '<div style="font-size:11px;color:#888;font-weight:400">Not shown at your level</div></td>';
-const reText = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SHOWN_PM_CELL = new RegExp(reText(PM_CELL_OPEN + '<div style="font-size:11px;color:#111;font-weight:600">') + '[^<]*' + reText('</div></td>'), 'g');
-function withoutHiddenSchedulePm(reportType, html, senderIsSales) {
-  if (reportType !== 'turf_construction_schedule' || typeof html !== 'string') return html;
-  const out = html.split(OLD_HIDDEN_PM_CELL).join('');
-  return senderIsSales() ? out.replace(SHOWN_PM_CELL, '') : out;
-}
-
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -333,7 +300,7 @@ module.exports = async (req, res) => {
     recipients:   cleaned,
     subject,
     note,
-    html:         withoutHiddenSchedulePm(report_type, html, () => isSalesIn(payload, cfg.division)),
+    html:         withoutHiddenLines(report_type, html, () => isSalesIn(payload, cfg.division)),
     attachments:  att.attachments,
     summary,
     attachPdf,

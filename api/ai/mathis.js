@@ -299,6 +299,13 @@ async function openStream(client, body) {
  * it (./lib/vault-gate.js) is asked again on every read.
  */
 function modelDigest(d, opts) {
+  // `heldMarks` (which blank cells this login's level does not show, for the
+  // panel's "Not shown at your level") is the browser's too: the model's
+  // copy is the digest without it, and the digest itself keeps it.
+  if (d && typeof d === 'object' && 'heldMarks' in d) {
+    const { heldMarks, ...bare } = d;
+    return modelDigest(bare, opts);
+  }
   if (!d || typeof d !== 'object' || d.kind !== 'query' || !('links' in d || 'linkColumn' in d)) return d;
   const { links, linkColumn, ...rest } = d;
   if (opts && opts.documentIds && Array.isArray(links) && Array.isArray(rest.rows)) {

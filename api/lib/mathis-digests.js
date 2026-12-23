@@ -1215,8 +1215,13 @@ async function jobDigest(c, division, opts = {}) {
     summary: sales ? null : full ? jobSummary(rows) : basicSummary(rows),
     ...(view === 'basic' ? { view } : {}),
     limits,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy):
+    // sales is sent each job's identity and none of its money, so the jobs
+    // table leaves its money columns out rather than draw them as blanks.
+    ...(sales ? { heldMarks: { columns: SALES_HELD_COLUMNS } } : {}),
   };
 }
+const SALES_HELD_COLUMNS = Object.freeze(['contract', 'actualCost', 'projectedFinalCost', 'projectedProfit']);
 
 /**
  * A job division's totals for the executive rollup, over EVERY job on its job
@@ -1644,7 +1649,44 @@ async function dustDigest(c) {
     customers: customerRows === null ? null : capList(customerRows),
     ...(heldList.length ? { heldForIntercompany: capList(heldList.map(([, h]) => h)) } : {}),
     limits: DUST_LIMITS.concat(heldList.length ? [DUST_HELD_LIMIT] : [], enrolUnread ? [DUST_ENROL_UNREAD_LIMIT] : []),
+    ...dustHeldMarks({ heldYear, heldEra, heldAnyYear, trackingMoney, moneyKnown, otherUnread, eesUnread, enrolUnread,
+      customerRows, heldCount: heldList.length }),
   };
+}
+
+/**
+ * Which of dustDigest's figures are blank only because this login's level
+ * does not show intercompany money (heldYear / heldEra, by a held line's book
+ * and date, never its money), for the panel's "Not shown at your level". A
+ * figure that is also blank because a book, a rate or the intercompany lists
+ * could not be read is not marked: it keeps "could not be read" or the plain
+ * dash. Paths and row positions only, never a value; for the browser only
+ * (api/ai/mathis.js strips it from the model's copy).
+ */
+function dustHeldMarks(x) {
+  const paths = [];
+  const mark = (held, ...ps) => { if (held) paths.push(...ps); };
+  const otherOk = !x.otherUnread && !x.enrolUnread, eesOk = !x.eesUnread && !x.enrolUnread;
+  mark(x.trackingMoney && x.heldYear.tracking, 'revenue.tracking', 'avgRevenuePerJob');
+  mark(otherOk && x.heldYear.other, 'revenue.other');
+  mark(eesOk && x.heldYear.ees, 'revenue.ees');
+  mark(x.moneyKnown && x.heldAnyYear, 'revenue.total', 'revenueYtd');
+  if (x.trackingMoney && x.heldEra.tracking) {
+    for (const b of ['overdue', 'outstanding', 'paid', 'needsSent', 'needsPayment']) paths.push(`invoices.${b}.amount`, `invoices.${b}.count`);
+  }
+  mark(otherOk && x.heldEra.other, 'invoices.untracked.byBook.other');
+  mark(eesOk && x.heldEra.ees, 'invoices.untracked.byBook.ees');
+  mark(otherOk && eesOk && (x.heldEra.other || x.heldEra.ees), 'invoices.untracked.amount', 'invoices.untracked.count');
+  // The held customers are the last rows of the list (customerRows), their
+  // revenue blank; their positions in the capped list sent. Not where a rate
+  // could not be read: every customer's revenue is unknown then.
+  const customers = [];
+  if (x.moneyKnown && Array.isArray(x.customerRows) && x.heldCount) {
+    const first = x.customerRows.length - x.heldCount;
+    for (let i = first; i < Math.min(x.customerRows.length, LIST_CAP); i++) customers.push(i);
+  }
+  if (!paths.length && !customers.length) return {};
+  return { heldMarks: { ...(paths.length ? { paths } : {}), ...(customers.length ? { customers } : {}) } };
 }
 
 /**
@@ -1936,6 +1978,9 @@ async function icDigestHeld(c) {
     companies: capList(names.map(name => ({ name, amount: null }))),
     heldFigures: ['Every intercompany money figure, and the not-invoiced, awaiting-payment and aged counts: not shown at this login\'s level — level 3 or admin in Intercompany shows them'],
     limits: IC_HELD_LIMITS,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy):
+    // every money cell here is blank because of this login's level.
+    heldMarks: { all: true },
   };
 }
 
@@ -2710,12 +2755,16 @@ async function executiveDigest(c, opts = {}) {
   const scope = ctx.divisionScope(c.authz);
   const covered = EXEC_DIVISIONS.filter(d => scope.includes(d));
 
+  const heldSlices = {};
   const parts = await Promise.all(covered.map(async d => {
     try {
       // A job division's figures come from its whole job list (jobTotals), not
       // from the window of newest jobs its own digest lists.
       const digest = jobFin.jobDivision(d) ? await jobTotals(c, d) : await buildDigest(c, d);
-      return { division: d, slice: execSlice(digest) };
+      const slice = execSlice(digest);
+      const held = execHeldKeys(c, d, digest, slice);
+      if (held.length) heldSlices[d] = held;
+      return { division: d, slice };
     }
     catch (err) {
       console.error(`[mathis] exec rollup ${d} failed:`, err.message);
@@ -2734,7 +2783,29 @@ async function executiveDigest(c, opts = {}) {
     divisions: parts,
     limits: parts.some(p => p.slice && (p.slice.heldForIntercompany || p.slice.heldFigures))
       ? EXEC_LIMITS.concat([EXEC_HELD_LIMIT]) : EXEC_LIMITS,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy).
+    ...(Object.keys(heldSlices).length ? { heldMarks: { slices: heldSlices } } : {}),
   };
+}
+
+/**
+ * The figures of one executive slice that are blank only because of this
+ * login's level, for the panel's "Not shown at your level": a job division
+ * where it is sales (the rollup adds up none of a sales login's job money),
+ * and the intercompany section's billed and not invoiced below Intercompany
+ * level 3 (its slice carries heldFigures). Keys only, never a value.
+ */
+function execHeldKeys(c, d, digest, slice) {
+  if (!slice || slice.available === false) return [];
+  const blank = k => slice[k] == null;
+  if (jobFin.jobDivision(d)) {
+    if (!digest || digest.kind !== 'jobs' || rollupView(c, d) !== 'sales') return [];
+    return ['contract', 'actualCost', 'projectedProfit', 'gpEarnedToDate'].filter(blank);
+  }
+  if (d === 'intercompany' && Array.isArray(slice.heldFigures) && slice.heldFigures.length) {
+    return ['billed', 'notInvoiced'].filter(blank);
+  }
+  return [];
 }
 
 // ── The field queues: the asker's own records ──────────────────────────────

@@ -47457,6 +47457,8 @@ function printDailyPMReport(opts) {
       : '';
 
     // Not sent to the sales level (api/daily-rows.js): said so, never a dash.
+    // The emailed copy (returnHtml) leaves both lines out for sales, label
+    // and all (api/lib/report-strips.js takes them out of an older tab's).
     const employees = perm.isSales ? 'Not shown at your level' : [...a.employees].join(', ') || '—';
     const equipment = perm.isSales ? 'Not shown at your level' : [...a.equipment].join(', ') || '—';
     const desc      = bi.description ? esc(bi.description) : '';
@@ -47506,7 +47508,7 @@ function printDailyPMReport(opts) {
                 ? fmt(currentPace,2) + '/day avg (' + daysWorked + ' day' + (daysWorked !== 1 ? 's' : '') + ' worked)'
                   + (unitsPerHour !== null ? ` · ${fmt(unitsPerHour,2)}/hr` : '')
                 : 'No entries yet'}</span>
-            </div>
+            </div>${_returnHtml && perm.isSales ? '' : `
             <div style="display:flex;gap:8px">
               <span style="font-size:9px;color:#777;text-transform:uppercase;min-width:58px">Crew</span>
               <span style="font-size:10px">${esc(employees)}</span>
@@ -47514,7 +47516,7 @@ function printDailyPMReport(opts) {
             <div style="display:flex;gap:8px">
               <span style="font-size:9px;color:#777;text-transform:uppercase;min-width:58px">Equipment</span>
               <span style="font-size:10px">${esc(equipment)}</span>
-            </div>
+            </div>`}
             ${ppNote}
             ${behindNote}
             ${printTrendNote}

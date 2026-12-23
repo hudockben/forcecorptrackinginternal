@@ -513,6 +513,11 @@ async function scheduleWords(who, page0, sales) {
     pm.querySelectorAll('.det-row').forEach(r => { const l = r.querySelector('.det-lbl'); if (l) det[t(l)] = t(r).slice(t(l).length).trim(); });
     _pmrProjId = job;
     const printed = printDailyPMReport({ returnHtml: true });
+    // The report printed from the page (not the emailed build).
+    let win = null;
+    const wasTab = window.dwReportTab;
+    window.dwReportTab = () => ({ fill: h => { win = h; } });
+    try { printDailyPMReport(); } finally { window.dwReportTab = wasTab; }
     let pdf = null;
     const was = window.dwReportTab;
     window.dwReportTab = () => ({ fill: h => { pdf = h; } });
@@ -521,7 +526,7 @@ async function scheduleWords(who, page0, sales) {
     try { await printSchedulePDF(); } finally { window.dwReportTab = was; }
     const text = h => { const d = document.createElement('div'); d.innerHTML = h || ''; return t(d); };
     return { cols: tds.length, trend: t(tds[6]), hours: t(tds[8]), codeLines: tds[0] ? [...tds[0].querySelectorAll('div')].map(t) : null,
-      det, pmText: t(pm), printed: text(printed && printed.html), pdf: text(pdf) };
+      det, pmText: t(pm), printed: text(printed && printed.html), win: text(win), pdf: text(pdf) };
   }, JOB);
   const NOT = 'Not shown at your level';
   if (sales) {
@@ -533,8 +538,16 @@ async function scheduleWords(who, page0, sales) {
       got.det.Crew === NOT && got.det.Equipment === NOT && got.det['Est. Hrs Remaining'] === NOT, J(got.det));
     assert(`${label}: Daily PM report: the trend marked by the quantity a day; no crew named`,
       /\(quantity\/day\)/.test(got.pmText) && !/Ann Example|Bo Example|Loader 1/.test(got.pmText), got.pmText.slice(0, 600));
-    assert(`${label}: Daily PM report printed: crew "${NOT}", the trend by the quantity a day, no crew named`,
-      new RegExp('Crew\\s*' + NOT).test(got.printed) && /\(quantity\/day\)/.test(got.printed) && !/Ann Example|Bo Example|Loader 1/.test(got.printed), got.printed.slice(0, 800));
+    // Turf sales' emailed Daily PM report leaves the Crew and Equipment lines
+    // out (the owner's "Use recommendations" of 2026-12-23); the report printed
+    // from the page keeps them, "Not shown at your level". Paving's is as it was.
+    const emailed = page0.division === 'turf'
+      ? !/\bCrew\b|\bEquipment\b/.test(got.printed) && !got.printed.includes('Crew ' + NOT)
+      : new RegExp('Crew\\s*' + NOT).test(got.printed);
+    assert(`${label}: Daily PM report emailed: ${page0.division === 'turf' ? 'no Crew or Equipment line' : `crew "${NOT}"`}, the trend by the quantity a day, no crew named`,
+      emailed && /\(quantity\/day\)/.test(got.printed) && !/Ann Example|Bo Example|Loader 1/.test(got.printed), got.printed.slice(0, 800));
+    assert(`${label}: Daily PM report printed from the page: crew and equipment "${NOT}", no crew named`,
+      new RegExp('Crew\\s*' + NOT).test(got.win) && new RegExp('Equipment\\s*' + NOT).test(got.win) && !/Ann Example|Bo Example|Loader 1/.test(got.win), String(got.win).slice(0, 800));
     assert(`${label}: schedule PDF: the hours left "${NOT}", the trend by the quantity a day`,
       got.pdf && got.pdf.includes(NOT) && /quantity\/day/.test(got.pdf) && !/~\d+ hrs?/.test(got.pdf), String(got.pdf).slice(0, 800));
   } else {

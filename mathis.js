@@ -2936,6 +2936,20 @@
 
   var CELL_UNKNOWN = '<td class="n unk" title="No value on file. This is unknown, not zero.">—</td>';
 
+  /* A figure left blank because this login's level does not show it, where
+   * the server says so (the digest's heldMarks: which cells, never what is
+   * in them). Never worked out here from the login's level: an answer
+   * without the mark (an older server, an older answer) draws the dash
+   * above, as it always has. */
+  var CELL_HELD = '<td class="n unk held" title="Not shown at your level">—</td>';
+  var CELL_HELD_TEXT = '<td class="unk held" title="Not shown at your level">—</td>';
+  function heldMarksOf(d) {
+    var m = d && d.heldMarks;
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
+  }
+  function inList(list, k) { return Array.isArray(list) && list.indexOf(k) !== -1; }
+  function heldMoney(v, held) { return held && (v === null || v === undefined) ? CELL_HELD : money(v); }
+
   /* A division whose record could not be read has no figures at all, and a
    * table of its usual rows would be a column of dashes or, worse, zeros. One
    * row says what happened; the note under it says it is not zero. */
@@ -2949,14 +2963,6 @@
    * taken for nothing on file. */
   var CELL_UNREAD = '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
   function listOf(v) { return Array.isArray(v) ? v : []; }
-
-  /* A figure this login's level does not show (a digest's payHeld): held,
-   * which is neither nothing on file nor a failed read, so the cell says so
-   * in the words the pages and Mathis use, and names who does see it. */
-  function heldCell(division) {
-    return '<td class="n unk" title="Level 3 or admin in ' + esc(division) +
-      ' shows this. Not zero.">not shown at your level</td>';
-  }
 
   function money(v) {
     if (v === null || v === undefined) return CELL_UNKNOWN;
@@ -2995,7 +3001,7 @@
     var head = headers.map(function (h, i) {
       return '<th' + (i ? ' style="text-align:right"' : '') + '>' + esc(h) + '</th>';
     }).join('');
-    var body = capped.rows.map(function (r) { return '<tr>' + cells(r) + '</tr>'; }).join('');
+    var body = capped.rows.map(function (r, i) { return '<tr>' + cells(r, i) + '</tr>'; }).join('');
     var note = capped.truncated
       ? '<div class="mathis-note">' + esc('Top ' + capped.rows.length + ' of ' + capped.total + ' ' + (label || 'rows') + '.') + '</div>'
       : '';
@@ -3194,11 +3200,14 @@
     };
     /* Below Quarry level 3 the digest holds every figure with labor in it
      * and lists them in payHeld (quarryDigest). Such a figure is not shown
-     * at this level, which is what Mathis's answer says too: never the dash
-     * that means nothing on file, and never drawn even if a value came. */
+     * at this level, which is what Mathis's answer says too: drawn as every
+     * held cell is ("Not shown at your level"), never the dash that means
+     * nothing on file, ahead of "could not be read" (the level alone holds
+     * it), and never drawn even if a value came. The note under the table
+     * says which figures and who sees them. */
     var held = listOf(d.payHeld);
     var pay = function (field, v, from, cell) {
-      return held.indexOf(field) !== -1 ? heldCell('Quarry') : fed(v, from, cell);
+      return held.indexOf(field) !== -1 ? CELL_HELD : fed(v, from, cell);
     };
     var html = kv([
       ['Sales',               money(t.totalSales)],
@@ -3228,6 +3237,8 @@
 
   function renderDust(d) {
     var r = d.revenue || {}, i = d.invoices || {}, pm = d.productMargin || {};
+    var hm = heldMarksOf(d);
+    var held = function (path) { return inList(hm.paths, path); };
     // What could not be read, and so which rows are unknown rather than
     // drawn: a book's own revenue; Tracking's gallons and invoice buckets; and
     // everything priced from Tracking when a UB rate could not be read.
@@ -3244,19 +3255,19 @@
         : pm.marginPct === null || pm.marginPct === undefined
         ? '<td class="n unk" title="The batch has not been entered on the Product Cost page. Unknown, not break-even.">—</td>'
         : '<td class="n ' + (pm.marginPct < 0 ? 'neg' : 'pos') + '">' + esc(pm.marginPct.toFixed(1)) + '%</td>'],
-      ['Revenue — Tracking',      or(priced, money(r.tracking))],
-      ['Revenue — Other Billing', or(!bookGone('Other Billing'), money(r.other))],
-      ['Revenue — EES Other',     or(!bookGone('EES Other'), money(r.ees))],
-      ['Revenue — total',         or(!rates.length, money(r.total))],
+      ['Revenue — Tracking',      or(priced, heldMoney(r.tracking, held('revenue.tracking')))],
+      ['Revenue — Other Billing', or(!bookGone('Other Billing'), heldMoney(r.other, held('revenue.other')))],
+      ['Revenue — EES Other',     or(!bookGone('EES Other'), heldMoney(r.ees, held('revenue.ees')))],
+      ['Revenue — total',         or(!rates.length, heldMoney(r.total, held('revenue.total')))],
       ['Gallons',                 or(!bookGone('Tracking'), num(d.gallonsYtd))],
-      ['Overdue invoices',        or(priced, money(i.overdue && i.overdue.amount))],
-      ['Outstanding invoices',    or(priced, money(i.outstanding && i.outstanding.amount))]
+      ['Overdue invoices',        or(priced, heldMoney(i.overdue && i.overdue.amount, held('invoices.overdue.amount')))],
+      ['Outstanding invoices',    or(priced, heldMoney(i.outstanding && i.outstanding.amount, held('invoices.outstanding.amount')))]
     ]);
-    html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x) {
+    html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x, n) {
       // A customer's revenue is priced with the UB rates: with one unread it
       // could not be worked out, which is not a customer with nothing on file.
-      return text(x.name) + or(!(rates.length && (x.revenue === null || x.revenue === undefined)), money(x.revenue)) +
-        num(x.jobs, 0);
+      return text(x.name) + or(!(rates.length && (x.revenue === null || x.revenue === undefined)),
+        heldMoney(x.revenue, inList(hm.customers, n))) + num(x.jobs, 0);
     }, 'customers');
     var notes = [];
     if (pm.unavailable) {
@@ -3372,8 +3383,10 @@
       minimumFractionDigits: 2, maximumFractionDigits: 4 });
   }
 
-  function qCell(type, v) {
+  function qCell(type, v, held) {
     if (v === null || v === undefined || v === '') {
+      // Not shown at this login's level, where the server marked it.
+      if (held) return type === 'text' || type === 'date' ? CELL_HELD_TEXT : CELL_HELD;
       // Marked unk like a blank figure, so the note on what a dash means is
       // shown when, and only when, the table draws one.
       return type === 'text' || type === 'date' ? '<td class="unk">—</td>' : CELL_UNKNOWN;
@@ -4037,6 +4050,13 @@
     var cols = d.columns || [];
     var rows = (d.rows || []).slice();
     var grouped = Boolean(d.query && d.query.group_by);
+    // The cells the server marked as not shown at this login's level: a list
+    // parallel to d.rows (by the row's own index, whatever order the table is
+    // sorted into), and the totals' keys. Anything that does not line up is
+    // ignored.
+    var hm = heldMarksOf(d);
+    var rowMarks = Array.isArray(hm.rows) && hm.rows.length === rows.length ? hm.rows : null;
+    var heldAt = function (i, k) { return Boolean(rowMarks && inList(rowMarks[i], k)); };
 
     // Files that open: a list parallel to the rows, on one column, only on a
     // plain list. Anything that does not line up is ignored, never guessed at.
@@ -4110,7 +4130,7 @@
       var body = order.map(function (i) {
         var r = rows[i];
         return '<tr>' + cols.map(function (c) {
-          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key]);
+          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key], heldAt(i, c.key));
         }).join('') + '</tr>';
       }).join('');
       var foot = '';
@@ -4118,7 +4138,7 @@
         foot = '<tfoot><tr>' + cols.map(function (c, i) {
           // A price is never totalled, whatever the digest carries for it.
           if (c.type !== 'price' && Object.prototype.hasOwnProperty.call(d.totals, c.key)) {
-            return qCell(c.type, d.totals[c.key]);
+            return qCell(c.type, d.totals[c.key], inList(hm.totals, c.key));
           }
           return i === 0 ? '<td>' + esc(d.truncated ? 'All ' + d.groupCount + ' groups' : 'All') + '</td>' : '<td></td>';
         }).join('') + '</tr></tfoot>';
@@ -4217,7 +4237,9 @@
     if (d.query && (d.query.date_from || d.query.date_to)) {
       line.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
     }
-    if (wrap.querySelector('td.unk')) line.push('A dash is not recorded — unknown, not zero.');
+    // Only for a dash that is not one the server marked as not shown at this
+    // login's level: those say so on their own, and "Not included" says why.
+    if (wrap.querySelector('td.unk:not(.held)')) line.push('A dash is not recorded — unknown, not zero.');
     if (line.length) {
       var n = document.createElement('div');
       n.className = 'mathis-note';
@@ -5343,17 +5365,19 @@
   function renderIc(d) {
     if (d.error) { postUnreadable('Billing entries', 'intercompany billing record'); return; }
     var b = d.billed || {};
+    // Every money figure held at this login's level, where the server says so.
+    var all = heldMarksOf(d).all === true;
     var html = kv([
-      ['Billed — total',    money(b.total)],
-      ['Billed — trucking', money(b.truck)],
-      ['Billed — dust',     money(b.dust)],
+      ['Billed — total',    heldMoney(b.total, all)],
+      ['Billed — trucking', heldMoney(b.truck, all)],
+      ['Billed — dust',     heldMoney(b.dust, all)],
       ['Hours',             num(d.totalHours)],
-      ['Not invoiced',      money(d.notInvoiced && d.notInvoiced.amount)],
-      ['Awaiting payment',  money(d.awaitingPayment && d.awaitingPayment.amount)],
-      ['Aged',              money(d.aged && d.aged.amount)]
+      ['Not invoiced',      heldMoney(d.notInvoiced && d.notInvoiced.amount, all)],
+      ['Awaiting payment',  heldMoney(d.awaitingPayment && d.awaitingPayment.amount, all)],
+      ['Aged',              heldMoney(d.aged && d.aged.amount, all)]
     ]);
     html += breakdown(['Company', 'Billed'], d.companies, function (x) {
-      return text(x.name) + money(x.amount);
+      return text(x.name) + heldMoney(x.amount, all);
     }, 'companies');
     var notes = ['Intercompany billing — what one division bills another, not customer revenue.'];
     if (d.duplicatesCollapsed) notes.push(d.duplicatesCollapsed + ' duplicate entries were collapsed.');
@@ -5404,6 +5428,10 @@
   function renderExecutive(d) {
     var parts = d.divisions || [];
     if (!parts.length) return;
+    var hs = heldMarksOf(d).slices;
+    var heldIn = function (division, k) {
+      return Boolean(hs) && typeof hs === 'object' && Object.prototype.hasOwnProperty.call(hs, division) && inList(hs[division], k);
+    };
     var body = parts.map(function (p) {
       var sl = p.slice || {};
       if (sl.available === false) {
@@ -5419,20 +5447,17 @@
                money(sl.contract) + '</tr>';
       }
       // Below Quarry level 3 the quarry headline has labor in it and is held
-      // (execSlice's measure says so): the cell says the same, not the dash
-      // that means nothing on file.
+      // (execSlice's measure says so): the cell is drawn as every held cell
+      // is, not the dash that means nothing on file.
       if (p.division === 'quarry' && /not shown at this login's level/.test(sl.measure || '')) {
         return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure) + '</td>' +
-               heldCell('Quarry') + '</tr>';
+               CELL_HELD + '</tr>';
       }
-      var head = sl.projectedProfit !== undefined ? sl.projectedProfit
-               : sl.contributionPerTon !== undefined ? sl.contributionPerTon
-               : sl.revenue !== undefined ? sl.revenue
-               : sl.billed !== undefined ? sl.billed
-               : sl.totalHours !== undefined ? sl.totalHours
-               : sl.behind !== undefined ? sl.behind
-               : null;
-      var cell = (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
+      var headKey = ['projectedProfit', 'contributionPerTon', 'revenue', 'billed', 'totalHours', 'behind']
+        .filter(function (k) { return sl[k] !== undefined; })[0];
+      var head = headKey ? sl[headKey] : null;
+      var cell = headKey && heldIn(p.division, headKey) && (head === null || head === undefined) ? CELL_HELD
+        : (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
       return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
     }).join('');
     var html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
@@ -5785,16 +5810,23 @@
      * the job money — the job pages open Cost Tracking and Financials only at
      * level 3. Three columns of dashes would read as costs nobody entered. */
     var basic = d.view === 'basic';
+    /* Sales (Turf, Paving) is sent each job's identity and none of its money:
+     * where the server says so, the money columns are left out, as level 1
+     * and 2 leave out theirs, rather than drawn as four columns of blanks. */
+    var heldCols = heldMarksOf(d).columns;
+    var noMoney = !basic && ['contract', 'actualCost', 'projectedFinalCost', 'projectedProfit']
+      .every(function (k) { return inList(heldCols, k); });
     if (rows.length) {
       html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
-        (basic ? '<th>Job</th><th>Contract</th>'
+        (noMoney ? '<th>Job</th>'
+         : basic ? '<th>Job</th><th>Contract</th>'
                : '<th>Job</th><th>Contract</th><th>Spent</th><th>Proj. cost</th><th>Proj. profit</th>') +
         '</tr></thead><tbody>';
       rows.forEach(function (r) {
         html += '<tr><td>' + esc(r.name) +
           (r.jobNumber ? '<br><span class="mathis-note">' + esc(r.jobNumber) + '</span>' : '') + '</td>' +
-          moneyCell(r.contract) + (basic ? '' : moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
-          moneyCell(r.projectedProfit, true)) + '</tr>';
+          (noMoney ? '' : moneyCell(r.contract) + (basic ? '' : moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
+          moneyCell(r.projectedProfit, true))) + '</tr>';
       });
       html += '</tbody></table></div>';
 
@@ -5804,11 +5836,13 @@
       if (d.truncated) {
         tableNotes.push('Showing the ' + rows.length + ' most recent of ' + d.totalProjects + ' jobs.');
       }
-      if (rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
+      if (!noMoney && rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
         tableNotes.push('A dash means no contract value is on file — unknown, not zero.');
       }
       if (tableNotes.length) html += '<div class="mathis-note">' + esc(tableNotes.join(' ')) + '</div>';
-      html += aboutHtml([basic
+      html += aboutHtml([noMoney
+        ? 'Contract, cost and profit are not included at your access level.'
+        : basic
         ? 'Cost and profit are not included at your access level — the job page shows them at level 3.'
         : 'Projected profit is contract minus projected final cost.']);
     }

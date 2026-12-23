@@ -789,7 +789,7 @@ function matches(row, f) {
 
 function newAcc() {
   return { count: 0, sum: new Map(), n: new Map(), min: new Map(), max: new Map(), distinct: new Map(), days: new Set(),
-    ratio: new Map(), perDays: new Map() };
+    ratio: new Map(), perDays: new Map(), heldDistinct: new Map() };
 }
 
 /**
@@ -834,6 +834,9 @@ function accumulate(acc, row, fields, dateField, held) {
     if (dateField && row[dateField]) acc.perDays.get(f).add(row[dateField]);
   }
   for (const f of fields.distinct) {
+    // How many rows held it: over rows that ALL held it, a count of its
+    // distinct values is not 0 but not shown (finishMetric).
+    if (held && held.has(f)) acc.heldDistinct.set(f, (acc.heldDistinct.get(f) || 0) + 1);
     const v = row[f];
     if (v == null || v === '') continue;
     if (!acc.distinct.has(f)) acc.distinct.set(f, new Set());
@@ -858,7 +861,13 @@ function finishMetric(ds, acc, m) {
   const out = v => (v == null ? null : (type === 'money' && m.fn !== 'ratio' ? money(v) : r4(v)));
   switch (m.fn) {
     case 'count': return acc.count;
-    case 'count_distinct': return acc.distinct.has(m.field) ? acc.distinct.get(m.field).size : 0;
+    // Over rows that every one held the field, there are no values to count
+    // (heldOn): blank (null), never 0 — HELD_FIGURES_LIMIT, and the panel's
+    // "Not shown at your level" (groupedHeldMarks). Rows that show it, or
+    // simply have nothing on file, count as before.
+    case 'count_distinct':
+      if (acc.distinct.has(m.field)) return acc.distinct.get(m.field).size;
+      return acc.count && acc.heldDistinct.get(m.field) === acc.count ? null : 0;
     case 'sum': return acc.n.get(m.field) ? out(acc.sum.get(m.field)) : null;
     case 'avg': return acc.n.get(m.field) ? out(acc.sum.get(m.field) / acc.n.get(m.field)) : null;
     case 'min': return acc.min.has(m.field) ? (type === 'date' ? acc.min.get(m.field) : out(acc.min.get(m.field))) : null;
@@ -885,6 +894,43 @@ function finishMetric(ds, acc, m) {
     }
     default: return null;
   }
+}
+
+/*
+ * Held marks (the panel's "Not shown at your level"). A grouped row's or the
+ * totals' cell is marked only where its figure is blank AND every row behind
+ * it held that figure (heldOn): a group that mixes held rows with rows that
+ * simply have nothing on file keeps the plain "no value on file" dash. A
+ * count of rows never is (it is never blank); a count of distinct values is,
+ * where every row behind it held its field (finishMetric leaves it blank
+ * there, never 0). Nothing here reads a value the login is not shown: only
+ * which fields heldOn named.
+ */
+const blankValue = v => v == null || v === '';
+function newHeldCount() { return { n: 0, by: new Map() }; }
+const heldMetric = m => m.fn !== 'count' && typeof m.field === 'string';
+function countHeld(t, plan, h) {
+  t.n++;
+  if (!h) return;
+  const add = k => t.by.set(k, (t.by.get(k) || 0) + 1);
+  for (const g of plan.groupBy) if (h.has(g.field)) add(`g:${g.key}`);
+  for (const m of plan.metrics) {
+    if (heldMetric(m) && (h.has(m.field) || (m.fn === 'ratio' && m.per && h.has(m.per)))) add(`m:${m.key}`);
+  }
+}
+function heldKeysOf(plan, o, t) {
+  if (!t || !t.n || !t.by.size) return [];
+  const every = k => t.by.get(k) === t.n;
+  const keys = [];
+  for (const g of plan.groupBy) if (blankValue(o[g.key]) && every(`g:${g.key}`)) keys.push(g.key);
+  for (const m of plan.metrics) if (heldMetric(m) && blankValue(o[m.key]) && every(`m:${m.key}`)) keys.push(m.key);
+  return keys;
+}
+function groupedHeldMarks(plan, rows, [totals, allHeld]) {
+  const rowMarks = rows.map(([o, t]) => { const k = heldKeysOf(plan, o, t); return k.length ? k : null; });
+  const totalMarks = heldKeysOf(plan, totals, allHeld).filter(k => plan.metrics.some(m => m.key === k));
+  if (!rowMarks.some(Boolean) && !totalMarks.length) return null;
+  return { rows: rowMarks, ...(totalMarks.length ? { totals: totalMarks } : {}) };
 }
 
 function compare(a, b) {
@@ -1383,22 +1429,30 @@ async function runQuery(c, registry, input) {
 
   let columns, outRows, truncated, groupCount = null, totals = null;
   let links = null;
+  // Which blank cells are blank because this login's level does not show
+  // them (heldOn), for the panel's hover only: column keys, never a value.
+  let heldMarks = null;
   if (plan.grouped) {
     const groups = new Map();
     const all = newAcc();
     const fields = accFields(plan.metrics);
+    const allHeld = newHeldCount();
+    const groupHeld = new WeakMap();
     for (const r of filtered) {
       accumulate(all, r, fields, dateField, heldOn(r));
       const keyVals = plan.groupBy.map(g => (g.bucket ? bucketDate(r[g.field], g.bucket) : r[g.field]));
       const k = JSON.stringify(keyVals.map(v => (typeof v === 'string' ? v.toLowerCase() : v)));
       let g = groups.get(k);
-      if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc() }));
+      if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc(), held: newHeldCount() }));
       accumulate(g.acc, r, fields, dateField, heldOn(r));
+      countHeld(g.held, plan, heldOn(r));
+      countHeld(allHeld, plan, heldOn(r));
     }
     let list = [...groups.values()].map(g => {
       const o = {};
       plan.groupBy.forEach((gb, i) => { o[gb.key] = g.vals[i] == null ? null : g.vals[i]; });
       plan.metrics.forEach(m => { o[m.key] = finishMetric(ds, g.acc, m); });
+      groupHeld.set(o, g.held);
       return o;
     });
     const sortBy = plan.sort ? plan.sort.by : (plan.groupBy.some(g => g.bucket) && !plan.sort
@@ -1418,6 +1472,7 @@ async function runQuery(c, registry, input) {
       .concat(plan.metrics.map(m => ({ key: m.key, label: metricLabel(ds, m), type: metricType(ds, m) })));
     totals = {};
     plan.metrics.forEach(m => { totals[m.key] = finishMetric(ds, all, m); });
+    heldMarks = groupedHeldMarks(plan, outRows.map(o => [o, groupHeld.get(o)]), [totals, allHeld]);
   } else {
     let list = filtered;
     const sortBy = plan.sort ? plan.sort.by : (dateField || null);
@@ -1448,6 +1503,13 @@ async function runQuery(c, registry, input) {
       plan.columns.forEach(k => { o[k] = r[k]; });
       return o;
     });
+    // A shown column left blank on a row because heldOn names it there.
+    const rowMarks = shownRows.map(r => {
+      const h = heldOn(r);
+      const keys = h ? plan.columns.filter(k => h.has(k) && blankValue(r[k])) : [];
+      return keys.length ? keys : null;
+    });
+    if (rowMarks.some(Boolean)) heldMarks = { rows: rowMarks };
     // Links only on a plain list that shows the column they belong to: a
     // grouped row is many files, and a link with no column to sit on would
     // have nowhere to be drawn.
@@ -1496,6 +1558,9 @@ async function runQuery(c, registry, input) {
       truncated,
       loadCapped,
       limits,
+      // For the browser only (the "Not shown at your level" hover):
+      // api/ai/mathis.js strips it from the copy the model reads.
+      ...(heldMarks ? { heldMarks } : {}),
     },
     used: usedAt('done', Object.assign(read(), { excluded })),
   };

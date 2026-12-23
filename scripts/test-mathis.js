@@ -5251,9 +5251,11 @@ console.log('\n══════════ every digest kind renders ══�
 
     // Below Quarry level 3 quarryDigest holds every figure with labor in it
     // and lists them in payHeld; Mathis's own answer calls them not shown at
-    // this level. The panel says the same, never the dash that means nothing
-    // on file, and never a figure a digest carried beside the marker.
-    const HELD = label => new RegExp(`<td>${label}<\\/td><td class="n unk" title="Level 3 or admin in Quarry shows this\\. Not zero\\.">not shown at your level<\\/td>`);
+    // this level. The panel says the same, as every held cell does ("Not
+    // shown at your level" on hover), never the dash that means nothing on
+    // file, and never a figure a digest carried beside the marker.
+    const HELD_TD = '<td class="n unk held" title="Not shown at your level">—<\\/td>';
+    const HELD = label => new RegExp(`<td>${label}<\\/td>${HELD_TD}`);
     const { html: qHeld } = await run('quarry.html', {
       kind: 'quarry', division: 'quarry', year: '2026', cutoff: '2026-12-16', unavailableParts: [],
       total: { name: 'Total', totalSales: 1500, tonsSold: 100, salesCount: 1, dailyCost: null, crushCost: null, tonsCrushed: 200 },
@@ -5264,9 +5266,9 @@ console.log('\n══════════ every digest kind renders ══�
                    monthlyFixedCost: 500, breakEvenTons: null, status: { state: 'Below', note: 'should stay held', tone: 'bad' } },
       payHeld: ['dailyCost', 'crushCost', 'varCostPerTon', 'contributionPerTon', 'breakEvenTons', 'status'],
     }, 'The labor-based figures are not shown at your level.');
-    assert('a quarry digest held below level 3 shows its labor figures as not shown at your level, not a dash',
+    assert('a quarry digest held below level 3 shows its labor figures as not shown at your level, not the dash for nothing on file',
       HELD('Variable cost \\/ ton').test(qHeld) && HELD('Contribution \\/ ton').test(qHeld) && HELD('Break-even tons').test(qHeld)
-        && /<td>Pit 10<\/td><td class="n">\$1,500<\/td><td class="n">100<\/td><td class="n unk"[^>]*>not shown at your level<\/td>/.test(qHeld)
+        && new RegExp(`<td>Pit 10<\\/td><td class="n">\\$1,500<\\/td><td class="n">100<\\/td>${HELD_TD}`).test(qHeld)
         && !DASH('Variable cost \\/ ton').test(qHeld) && !DASH('Contribution \\/ ton').test(qHeld) && !DASH('Break-even tons').test(qHeld)
         && !/No value on file/.test(qHeld),
       qHeld.slice(0, 1400));
@@ -5281,8 +5283,8 @@ console.log('\n══════════ every digest kind renders ══�
         measure: 'contribution per ton, not shown at this login\'s level (it includes labor, which level 3 or admin in Quarry shows)',
         sales: 1500, tonsSold: 100, contributionPerTon: null, breakEvenStatus: null } }],
     }, 'Here is the rollup.');
-    assert('  and in the rollup the held quarry headline says not shown at your level, not a dash',
-      /not shown at this login's level[^<]*<\/td><td class="n unk" title="Level 3 or admin in Quarry shows this\. Not zero\.">not shown at your level<\/td>/.test(exQ)
+    assert('  and in the rollup the held quarry headline says not shown at your level, not the dash for nothing on file',
+      new RegExp(`not shown at this login's level[^<]*<\\/td>${HELD_TD}`).test(exQ)
         && !/No value on file/.test(exQ),
       exQ.slice(0, 900));
 
