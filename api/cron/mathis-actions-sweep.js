@@ -59,6 +59,18 @@ module.exports = async (req, res) => {
       answer = { status: 500, body: { ok: false, error: 'The sweep did not finish.' } };
     }
   }
+  // What the stored lists' write engine leaves (api/lib/blob-entries.js):
+  // receipts, history notes and leases past their time. Loaded here, not at
+  // the top, so that a failure to load it stops only this part.
+  try {
+    const { sweepBlobEntries } = require('../lib/blob-entries');
+    const blob = await sweepBlobEntries(sql);
+    console.log('[mathis-actions-sweep] blob entries', JSON.stringify(blob));
+    Object.assign(answer.body, blob);
+  } catch (err) {
+    console.error('[mathis-actions-sweep] blob entries', err && err.message);
+    answer.body.blobSweep = 'not finished';
+  }
   let lists;
   try {
     lists = await sweepListRows(sql);

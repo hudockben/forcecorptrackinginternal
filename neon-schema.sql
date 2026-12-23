@@ -2271,6 +2271,24 @@ CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_rec
 CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_div
     ON record_tombstone_rejects (company_code, division, created_at DESC);
 
+-- ─────────────────────────────────────────────────
+-- BLOB WRITE LEASES — a stored list's short write lease
+--
+-- A whole save of a stored list (api/lib/blob-entries.js) that met another
+-- save six times running takes its key's lease for five seconds, merges once
+-- more and writes, and drops the lease in that same write. While the lease
+-- stands every other write of the key waits. A lease whose holder died
+-- lapses at `until`, and the next writer takes it over. key is the company's
+-- key (company code, a colon, the key). holder is the request that holds it.
+-- The sweep removes leases past their time (api/cron/mathis-actions-sweep.js).
+-- A handful of rows at most, so no index beyond the key.
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS blob_write_leases (
+    key     TEXT         PRIMARY KEY,
+    holder  TEXT         NOT NULL,
+    until   TIMESTAMPTZ  NOT NULL
+);
+
 -- ============================================================
 -- MATHIS ACTIONS (Mathis action framework, PR 1b)
 -- ============================================================
