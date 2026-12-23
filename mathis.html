@@ -5152,9 +5152,12 @@
           body.textContent = 'Nothing has been read from this sheet’s pictures yet.';
           return;
         }
+        // The server leaves prices and contact names out and says so as the
+        // text's last line (for pages open from before); said here once.
+        const left = typeof j.leftOut === 'string' ? j.leftOut : '';
         note.textContent = [j.verbatim ? 'Read word for word.' : '', whenRead(j.readAt),
-          j.cut ? 'It was too long to keep whole: the end was left out.' : ''].filter(Boolean).join(' ');
-        body.textContent = j.text;              // read off a drawing: text, never markup
+          j.cut ? 'It was too long to keep whole: the end was left out.' : '', left].filter(Boolean).join(' ');
+        body.textContent = left && j.text.endsWith(left) ? j.text.slice(0, -left.length).trimEnd() : j.text;   // text, never markup
       }, err => {
         if (li._rec !== panel) return;
         body.textContent = (err && err.message) || 'What was read could not be fetched. Try again.';

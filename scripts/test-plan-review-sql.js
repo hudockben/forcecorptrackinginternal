@@ -87,11 +87,13 @@ const recordFor = (sheet, tag) => ({
   sheet_kind: 'plan',
   title_block: { sheet_number: { value: `C-${100 + sheet.seq}` }, sheet_title: { value: `SHEET ${sheet.seq} PLAN` }, status_stamp: { value: 'ISSUED FOR BID' } },
   revisions: [{ mark: '1', date: '11/03/2026', description: 'ISSUED FOR BID' }],
-  notes: [{ label: 'NOTE 1', text: `${tag}${sheet.seq} PROVIDE 4 INCH TOPSOIL AND SEED. UNIT PRICE $5,000 LUMP SUM, 1,000 USD ALLOWANCE.` }],
+  notes: [{ label: 'NOTE 1', text: `${tag}${sheet.seq} PROVIDE 4 INCH TOPSOIL AND SEED. UNIT PRICE $5,000 LUMP SUM, 1,000 USD ALLOWANCE.` }]
+    .concat(READ.notes || []),
   stated_quantities: [{ item: 'TOPSOIL', as_written: `${sheet.seq * 100} SY` }],
   unsure: [],
 });
-const READ = { calls: 0, tag: 'ALPHATOKEN' };
+// READ.notes: more notes on every sheet read while it is set (a part sets and clears it).
+const READ = { calls: 0, tag: 'ALPHATOKEN', notes: null };
 const PR = {
   READ_MODEL: 'claude-opus-5-5', READ_EFFORT: 'medium', RECORD_VERSION: 1, TILE_MODE_WORDS: 2500, RECORD_SCHEMA: {},
   estimateSheet: () => ({ cents: 30, inputTokens: 9000, outputTokens: 3000 }),
@@ -759,6 +761,354 @@ function moneyIn(v, at = '') {
           `left: ${JSON.stringify(left)} ${model.slice(model.indexOf('NOTE 9') - 10, model.indexOf('NOTE 9') + 700)}`);
       } finally {
         await q('UPDATE mathis_plan_sheets SET record = $3::jsonb WHERE doc_id = $1 AND company_code = $2 AND seq = 1', [A.id, CO, was]);
+      }
+    });
+
+    // "View what was read", the sheet list, search and the set's text, as
+    // anyone is shown them: prices, contacts and the names beside them left
+    // out on the server (plan-review.js sheetWords), at every level. The
+    // owner's rule (2026-12-23): no dollar amounts for plan reading anywhere
+    // in the AI console. The sheet's picture is the document and stays.
+    await part('A sheet\'s reading, the sheet list, search and the set\'s text leave out prices and contact names, on the server', async () => {
+      needR();
+      const c = who => ({ sql, companyCode: CO, authz: U[who].authz });
+      const LEFT = 'Prices and contact names are left out.';
+      // A run of 25 prices after a quantity and its unit (every one goes, however many).
+      const RUN = Array.from({ length: 25 }, (x, i) => `${101 + i}.25`);
+      const PRICES = ['$', '5,000', '1,000 USD', '25,000', '1,234,567', '4.50', '6,075.00', '450.00', '900.00', '950.00'].concat(RUN);
+      const NAMES = ['ROBIN SAMPLE', 'Jordan Sample', 'Jane Roe', 'JANE ROE', 'CASEY SAMPLE', '412-555-0100'];
+      const leftIn = t => PRICES.concat(NAMES).filter(x => String(t == null ? '' : t).includes(x));
+      // Invented: a bid form's prices with no $ sign, a run of three figures,
+      // and names beside a title, a removed contact, a role and a licence.
+      const FIXTURE = [
+        { label: 'NOTE 9', text: 'UNIT PRICE $5,000 LUMP SUM FOR TOPSOIL. CONTACT ROBIN SAMPLE, P.E. AT [contact removed].' },
+        { label: 'BID FORM', text: 'MOBILIZATION 1 LS 25,000; TOPSOIL | 1,350 SY | 4.50 | 6,075.00; TOTAL BASE BID 1,234,567; topsoil is 4.50 a square yard' },
+        { label: 'NOTE 10', text: 'Inspector Jordan Sample will review subgrade. Project Engineer: Jane Roe, PE [contact removed]' },
+        { label: 'SEAL', text: 'PA PE [contact removed] JANE ROE' },
+        { label: 'BID LINE', text: 'ITEM 4 | 1,350 | SY | 450.00 | 900.00 | 950.00' },
+        { label: 'NOTE 11', text: 'FIELD QUESTIONS: CASEY SAMPLE 412-555-0100' },
+        { label: 'RUN', text: `ITEM 5 | 1,350 | SY | ${RUN.join(' | ')}` },
+      ];
+      let api = null;
+      try { api = require(root('api/ai/mathis.js')); } catch (err) { console.error(`  (api/ai/mathis.js could not be loaded: ${err.message})`); }
+      const browser = d => (api && typeof api.clientDigest === 'function' ? JSON.stringify(api.clientDigest(d)) : null);
+      const made = [];
+      const chunksOf = async ids => (await q('SELECT doc_id, chunk_no, page, body, tsv::text AS tsv FROM mathis_library_chunks WHERE doc_id = ANY($1) ORDER BY doc_id, chunk_no', [ids]))
+        .map(r => `${r.doc_id}|${r.chunk_no}|${r.page}|${r.body}|${r.tsv}`).join('\n');
+
+      // 1. The sheet's reading (GET ?id&sheet), as the drawer's "View what was read" shows it.
+      const was = (await q('SELECT record::text AS r, sheet_title, project_title, revision, sheet_number FROM mathis_plan_sheets WHERE doc_id = $1 AND company_code = $2 AND seq = 1',
+        [A.id, CO]))[0];
+      const rec = JSON.parse(was.r);
+      rec.notes = (rec.notes || []).concat(FIXTURE);
+      await q('UPDATE mathis_plan_sheets SET record = $3::jsonb WHERE doc_id = $1 AND company_code = $2 AND seq = 1', [A.id, CO, JSON.stringify(rec)]);
+      try {
+        const v1 = await call({ token: U.l1.token, query: { id: String(A.id), sheet: '1' } });
+        const text = v1.body && v1.body.text;
+        assert('"View what was read" (GET ?id&sheet), turf level 1: no price written on the sheet (also the third of a run of figures), no name beside a contact, title, role or licence; quantities and the rest stay',
+          v1.statusCode === 200 && typeof text === 'string' && leftIn(text).length === 0 && /1 LS \[price left out\]/.test(text) && /1,350 SY/.test(text)
+            && /Inspector \[name removed\] will review subgrade/.test(text) && /\| 1,350 \| SY \| \[price left out\] \| \[price left out\] \| \[price left out\]/.test(text)
+            && /PROVIDE 4 INCH TOPSOIL AND SEED/.test(text) && /FIELD QUESTIONS: \[name removed\] \[contact removed\]/.test(text)
+            && text.includes(`ITEM 5 | 1,350 | SY | ${Array(25).fill('[price left out]').join(' | ')}`),
+          `left: ${JSON.stringify(leftIn(text))} ${String(text).slice(String(text).indexOf('NOTE 9') - 10, String(text).indexOf('NOTE 9') + 700)}`);
+        assert('…it says so: leftOut is "Prices and contact names are left out." and the text ends with a blank line and that sentence (once)',
+          v1.body.leftOut === LEFT && text.endsWith(`\n\n${LEFT}`) && text.indexOf(LEFT) === text.length - LEFT.length, JSON.stringify(v1.body).slice(-300));
+        assert('…its first line as before (the set, then the sheet)', /^Plan set "Sample North Field Plans", sheet C-101/.test(text), text.slice(0, 120));
+        const tool = await tools_.runTool(c('l1'), 'read_plan_sheet', { set: A.id, sheet: '1' });
+        assert('…Mathis is handed exactly that text (read_plan_sheet)', tool.digest && tool.digest.text === text,
+          tool.digest && String(tool.digest.text).slice(-300));
+        const v3 = await call({ token: U.l3.token, query: { id: String(A.id), sheet: '1' } });
+        assert('…the same text for a turf level 3 (no level is shown an amount read off a plan)', v3.statusCode === 200 && v3.body.text === text && v3.body.leftOut === LEFT);
+        const hid = await call({ token: U.paving1.token, query: { id: String(A.id), sheet: '1' } });
+        const miss = await call({ token: U.paving1.token, query: { id: '999999999', sheet: '1' } });
+        assert('…a set this login cannot read still answers exactly as a missing one', hid.statusCode === 404 && JSON.stringify(hid.body) === JSON.stringify(miss.body),
+          `${show(hid)} ${show(miss)}`);
+        const pic = await call({ token: U.l1.token, query: { id: String(A.id), sheet: '1', preview: '1' } });
+        assert('…the sheet\'s picture (the document itself) is served byte for byte as before', pic.statusCode === 200 && Buffer.isBuffer(pic.ended) && pic.ended.equals(JPEG),
+          JSON.stringify({ status: pic.statusCode, headers: pic.headers }));
+
+        // 2. The sheet list (GET ?id&sheets=1) and the record's own number and title.
+        await q(`UPDATE mathis_plan_sheets SET sheet_title = 'BID FORM UNIT PRICE $5,000', project_title = 'Project Engineer: Robin Sample', revision = 'ADD 12,500.00',
+            sheet_number = 'C-101 ADD 7,500.00' WHERE doc_id = $1 AND company_code = $2 AND seq = 1`, [A.id, CO]);
+        const list = await call({ token: U.l1.token, query: { id: String(A.id), sheets: '1' } });
+        const one = list.body && list.body.sheets && list.body.sheets.find(x => x.seq === 1);
+        assert('the sheet list: a number, title, project and revision read off the sheet show "[price left out]" and "[name removed]"',
+          list.statusCode === 200 && one && one.title === 'BID FORM UNIT PRICE [price left out]' && one.project === 'Project Engineer: [name removed]'
+            && one.revision === 'ADD [price left out]' && one.number === 'C-101 ADD [price left out]'
+            && !/\$|5,000|12,500|7,500|Robin Sample/.test(JSON.stringify(list.body.sheets)),
+          JSON.stringify(one));
+        const v4 = await call({ token: U.l1.token, query: { id: String(A.id), sheet: '1' } });
+        assert('…and so do the record\'s sheet number and title (the view\'s heading)', v4.body.sheet && v4.body.sheet.title === 'BID FORM UNIT PRICE [price left out]'
+          && v4.body.sheet.number === 'C-101 ADD [price left out]' && !/\$|5,000|12,500|7,500|Robin Sample/.test(JSON.stringify(v4.body)), JSON.stringify(v4.body.sheet));
+      } finally {
+        await q(`UPDATE mathis_plan_sheets SET record = $3::jsonb, sheet_title = $4, project_title = $5, revision = $6, sheet_number = $7
+          WHERE doc_id = $1 AND company_code = $2 AND seq = 1`, [A.id, CO, was.r, was.sheet_title, was.project_title, was.revision, was.sheet_number]);
+      }
+
+      try {
+        // 3. Search. A set whose sheets were read with the invented notes, so its passages hold them as read.
+        READ.notes = FIXTURE;
+        let S;
+        try { S = await mkSet({ title: 'Sample South Field Plans', n: 2 }); made.push(S.id); await readSet(S); }
+        finally { READ.notes = null; }
+        const stored = await q('SELECT body FROM mathis_library_chunks WHERE doc_id = $1 AND page IS NOT NULL', [S.id]);
+        assert('(the set\'s stored passages hold the notes exactly as read)', stored.some(r => r.body.includes('MOBILIZATION 1 LS 25,000') && r.body.includes('ROBIN SAMPLE')),
+          stored.map(r => r.body.slice(0, 80)).join(' | '));
+        // A plain document with a price: its snippet is as it always was.
+        const memo = Number((await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind,
+            size_bytes, part_count, status) VALUES ($1, $2, 'Owner', 'company', NULL, 'basic', 'Sample memo', 'sample-memo.txt', 'text/plain', 'text', 10, 1, 'ready') RETURNING id`,
+        [CO, U.l3.id]))[0].id);
+        made.push(memo);
+        await q("INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, 0, NULL, 'SAMPLE MEMO: the OMEGANOTE seed line is budgeted at $5,000 this season.')", [memo, CO]);
+        const kept = made.slice();
+        const before = await chunksOf(kept);
+
+        const inside = async (token, word) => {
+          const r = await call({ token, query: { q: word } });
+          return { r, hit: r.body && Array.isArray(r.body.inside) ? r.body.inside.find(x => Number(x.id) === S.id) : null };
+        };
+        const f1 = await inside(U.l1.token, 'MOBILIZATION');
+        const s1 = f1.hit && f1.hit.match && f1.hit.match.snippet;
+        assert('the drawer\'s search, "Inside files" (ranked): the plan set\'s passage holds the word searched for and no price or name',
+          f1.r.statusCode === 200 && typeof s1 === 'string' && s1.includes('MOBILIZATION') && leftIn(s1).length === 0, `${show(f1.r)} snippet: ${s1}`);
+        const f2 = await inside(U.l1.token, 'MOBILIZATI');
+        const s2 = f2.hit && f2.hit.match && f2.hit.match.snippet;
+        assert('…a word still being typed (found only by the word match): the same', f2.r.statusCode === 200 && typeof s2 === 'string' && /MOBILIZATI/.test(s2)
+          && leftIn(s2).length === 0, `${show(f2.r)} snippet: ${s2}`);
+        const st = await tools_.runTool(c('l1'), 'search_library', { query: 'MOBILIZATION', limit: 20 });
+        const mine = st.digest ? st.digest.results.filter(x => x.documentId === S.id) : [];
+        assert('Mathis\'s search_library (ranked): every passage of the set has the word and no price or name; so has what the browser is sent',
+          mine.length > 0 && mine.every(x => x.snippet.includes('MOBILIZATION') && leftIn(x.snippet).length === 0)
+            && (browser(st.digest) == null || leftIn(JSON.parse(browser(st.digest)).results.filter(x => x.documentId === S.id).map(x => x.snippet).join(' ')).length === 0),
+          JSON.stringify(mine.map(x => x.snippet)));
+        const sw = await tools_.runTool(c('l1'), 'search_library', { query: 'MOBILIZATI', limit: 20 });
+        const mineW = sw.digest ? sw.digest.results.filter(x => x.documentId === S.id) : [];
+        assert('…by the word match too', sw.digest && sw.digest.matchedBy === 'words' && mineW.length > 0 && mineW.every(x => /MOBILIZATI/.test(x.snippet) && leftIn(x.snippet).length === 0),
+          JSON.stringify(sw.digest && { m: sw.digest.matchedBy, s: mineW.map(x => x.snippet) }));
+        const memoHit = await lib.searchLibrary(sql, U.l1.authz, 'OMEGANOTE', {});
+        const memoInside = await call({ token: U.l1.token, query: { q: 'OMEGANOTE' } });
+        assert('a document that is not a plan set keeps its snippet as it always was ("$5,000" and all)',
+          memoHit.results.some(x => x.documentId === memo && x.snippet.includes('$5,000'))
+            && memoInside.body.inside.some(x => Number(x.id) === memo && x.match.snippet.includes('$5,000')),
+          JSON.stringify([memoHit.results, memoInside.body.inside.map(x => x.match)]));
+
+        // 4. The whole set's text: read_library_document, an attachment, and their source snippets.
+        const rd = await tools_.runTool(c('l1'), 'read_library_document', { id: S.id });
+        const rt = rd.digest && rd.digest.text;
+        const marks = [...String(rt).matchAll(/\[sheet (\d+)\]/g)].map(m => Number(m[1]));
+        assert('read_library_document on the set: no price or name; the index first, then "[sheet 1]", "[sheet 2]" in order; the quantities stay',
+          typeof rt === 'string' && leftIn(rt).length === 0 && marks.join() === '1,2' && rt.indexOf('[sheet 1]') > 0 && /1,350 SY/.test(rt) && /MOBILIZATION 1 LS \[price left out\]/.test(rt),
+          `left: ${JSON.stringify(leftIn(rt))} marks ${marks.join()} ${String(rt).slice(0, 300)}`);
+        const att = await tools_.loadAttachments(c('l1'), U.l1.authz, [S.id]);
+        assert('the set attached to a question: its text has no price or name either', Array.isArray(att) && att.length === 1 && typeof att[0].text === 'string'
+          && leftIn(att[0].text).length === 0 && /MOBILIZATION/.test(att[0].text), att && att[0] && String(att[0].text).slice(0, 300));
+
+        // 5. Seams: passages are cut with no overlap. One cut right after an
+        // invented name whose removed contact opens the next passage, one
+        // right after an "@" whose figure opens the one after that; on a
+        // set in each chunk numbering.
+        const docText = require(root('api/lib/doc-text.js'));
+        const seamSet = async layout => {
+          const T = await mkSet({ title: `Sample Seam Plans ${layout}`, n: 1, layout });
+          made.push(T.id);
+          const where = `Plan set "${T.title}", sheet C-101 SHEET 1 PLAN (page 1)`;
+          const cont = `${where}, continued — text layer only.`;
+          const fill = (tag, n) => Array.from({ length: n }, (_, i) => `GENERAL NOTE ${i + 1}: PROVIDE TOPSOIL AND SEED AS SPECIFIED ${tag}${i + 1}`);
+          const text = (p1, p2) => [`${where} — text layer only.`, `SEE DETAIL ${'-'.repeat(p1)}`, ...fill('FILLA', 12), 'NAMESEAMTOKEN NOTES BY THE SURVEYOR',
+            'SURVEYED BY CASEY SAMPLE', '[contact removed] FOR FIELD QUESTIONS', `SEE DETAIL ${'-'.repeat(p2)}`, ...fill('FILLB', 12), 'MOBILIZATION 1 LS @',
+            '45.50 PER BID FORM ATSEAMTOKEN', ...fill('FILLC', 6)].join('\n');
+          const cut = (p1, p2) => docText.chunkPages([{ page: 1, text: text(p1, p2), continued: cont }], { size: lib.CHUNK_CHARS }).map(x => x.body);
+          const lines = b => b.split('\n');
+          let p1 = 0;
+          while (p1 < 1500 && lines(cut(p1, 0)[0]).pop() !== 'SURVEYED BY CASEY SAMPLE') p1++;
+          let p2 = 0;
+          while (p2 < 1500 && lines(cut(p1, p2)[1] || '').pop() !== 'MOBILIZATION 1 LS @') p2++;
+          const bodies = cut(p1, p2);
+          const ok = bodies.length >= 3 && lines(bodies[0]).pop() === 'SURVEYED BY CASEY SAMPLE' && lines(bodies[1])[0] === cont
+            && lines(bodies[1])[1] === '[contact removed] FOR FIELD QUESTIONS' && lines(bodies[1]).pop() === 'MOBILIZATION 1 LS @'
+            && lines(bodies[2])[1] === '45.50 PER BID FORM ATSEAMTOKEN';
+          await q('DELETE FROM mathis_library_chunks WHERE doc_id = $1 AND page IS NOT NULL', [T.id]);
+          const first = layout === 1 ? Number((await q('SELECT max(chunk_no) AS m FROM mathis_library_chunks WHERE doc_id = $1', [T.id]))[0].m) + 1 : 1000;
+          for (let j = 0; j < bodies.length; j++) {
+            await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, 1, $4)', [T.id, CO, first + j, bodies[j]]);
+          }
+          return { T, ok, bodies };
+        };
+        const seams = [await seamSet(2), await seamSet(1)];
+        assert('(the passages are cut there, as chunkPages cuts every passage: the name last, its removed contact first after the next header; "@" last, its figure first after the next)',
+          seams.every(x => x.ok), JSON.stringify(seams.map(x => x.bodies.map(b => [b.split('\n')[0].slice(-30), b.split('\n')[1], b.split('\n').pop()]))));
+        const seamBefore = await chunksOf(seams.map(x => x.T.id));
+        for (const { T } of seams) {
+          const tag = `chunk layout ${T.title.slice(-1)}`;
+          const r1 = await lib.searchLibrary(sql, U.l1.authz, 'NAMESEAMTOKEN', {});
+          const h1 = r1.results.filter(x => x.documentId === T.id);
+          const r2 = await lib.searchLibrary(sql, U.l1.authz, 'ATSEAMTOKEN', {});
+          const h2 = r2.results.filter(x => x.documentId === T.id);
+          const d1 = await inside(U.l1.token, 'NAMESEAMTOKEN');
+          const d2 = await inside(U.l1.token, 'ATSEAMTOKEN');
+          const dd1 = (d1.r.body.inside || []).find(x => Number(x.id) === T.id);
+          const dd2 = (d2.r.body.inside || []).find(x => Number(x.id) === T.id);
+          const w1 = await lib.searchLibrary(sql, U.l1.authz, 'NAMESEAMTOK', {});
+          const w2 = await lib.searchLibrary(sql, U.l1.authz, 'ATSEAMTOK', {});
+          const ww1 = w1.results.filter(x => x.documentId === T.id);
+          const ww2 = w2.results.filter(x => x.documentId === T.id);
+          const snips = [...h1, ...h2, ...ww1, ...ww2].map(x => x.snippet).concat([dd1, dd2].map(x => x && x.match.snippet));
+          assert(`seams (${tag}): no search snippet shows the name or the figure split from what makes them one (ranked, word match, the drawer's and Mathis's)`,
+            h1.length && h2.length && ww1.length && ww2.length && dd1 && dd2 && snips.every(t => typeof t === 'string' && !/CASEY SAMPLE|45\.50/.test(t))
+              && h1.every(x => x.snippet.includes('NAMESEAMTOKEN')) && h2.every(x => x.snippet.includes('ATSEAMTOKEN')),
+            JSON.stringify(snips));
+          const sr = await tools_.runTool(c('l1'), 'read_library_document', { id: T.id });
+          const srt = sr.digest && sr.digest.text;
+          assert(`…nor the set's text (${tag}); every passage's own words stay, the borrowed lines are not repeated`,
+            typeof srt === 'string' && !/CASEY SAMPLE|45\.50/.test(srt) && /SURVEYED BY \[name removed\]/.test(srt) && /MOBILIZATION 1 LS @/.test(srt)
+              && /\[price left out\] PER BID FORM ATSEAMTOKEN/.test(srt) && (srt.match(/\[contact removed\] FOR FIELD QUESTIONS/g) || []).length === 1
+              && (srt.match(/MOBILIZATION 1 LS @/g) || []).length === 1 && /FILLC6/.test(srt) && /FILLA1\b/.test(srt),
+            String(srt).slice(0, 200));
+          // Read in parts (from a chunk on): the passage before is still its context.
+          const third = Number((await q('SELECT chunk_no FROM mathis_library_chunks WHERE doc_id = $1 AND page = 1 ORDER BY chunk_no OFFSET 2 LIMIT 1', [T.id]))[0].chunk_no);
+          const part2 = await tools_.runTool(c('l1'), 'read_library_document', { id: T.id, from_chunk: third });
+          assert(`…read on from the passage the figure opens (${tag}): the figure is still left out`, part2.digest && !/45\.50/.test(part2.digest.text)
+            && /\[price left out\] PER BID FORM ATSEAMTOKEN/.test(part2.digest.text), part2.digest && part2.digest.text.slice(0, 300));
+        }
+        assert('the stored passages and their search text are exactly as before all these reads (nothing is rewritten)',
+          (await chunksOf(kept)) === before && (await chunksOf(seams.map(x => x.T.id))) === seamBefore);
+      } finally {
+        if (made.length) await q('DELETE FROM mathis_library_docs WHERE id = ANY($1)', [made]);
+      }
+    });
+
+    // A sheet's stored passages are cut with no overlap, so a sheet is
+    // cleaned as one whole before any passage of it is shown
+    // (mathis-library.js planPassages): a name cut inside a long line, a
+    // text layer's unit price that opens a passage, a table's rows whose
+    // header is in the passage before, a seam on the edge of a read's batch.
+    // The index is cleaned too. Search does not find a sheet by a price or a
+    // name it leaves out (the stricter answer, put to the owner).
+    await part('A plan set is cleaned sheet by sheet: no cut, table row, index line or search shows a price or a name', async () => {
+      needR();
+      const c = who => ({ sql, companyCode: CO, authz: U[who].authz });
+      const docText = require(root('api/lib/doc-text.js'));
+      let api = null;
+      try { api = require(root('api/ai/mathis.js')); } catch (err) { console.error(`  (api/ai/mathis.js could not be loaded: ${err.message})`); }
+      const BAD = /QUINN|ROBIN|CASEY|\$5,000|4\.70|705\.00|9[0-9]{2}\.00/;
+      const badIn = t => (String(t == null ? '' : t).match(new RegExp(BAD.source, 'g')) || []);
+      const made = [];
+      const chunksOf = async ids => (await q('SELECT doc_id, chunk_no, page, body, tsv::text AS tsv FROM mathis_library_chunks WHERE doc_id = ANY($1) ORDER BY doc_id, chunk_no', [ids]))
+        .map(r => `${r.doc_id}|${r.chunk_no}|${r.page}|${r.body}|${r.tsv}`).join('\n');
+      try {
+        const T = await mkSet({ title: 'Sample Cut Plans', n: 3, layout: 2 });
+        made.push(T.id);
+        // The index: a sheet title with a price and a name on it.
+        await q(`UPDATE mathis_plan_sheets SET sheet_title = 'INDEXTOKEN BID FORM UNIT PRICE $5,000 PREPARED FOR ROBIN SAMPLE'
+          WHERE doc_id = $1 AND company_code = $2 AND seq = 1`, [T.id, CO]);
+        await plans.refreshIndex(sql, CO, T.id);
+        await q('DELETE FROM mathis_library_chunks WHERE doc_id = $1 AND page IS NOT NULL', [T.id]);
+        const where = p => `Plan set "${T.title}", sheet C-10${p} SHEET ${p} PLAN (page ${p})`;
+        const cont = p => `${where(p)}, continued — text layer only.`;
+        const cut = (p, text) => docText.chunkPages([{ page: p, text, continued: cont(p) }], { size: lib.CHUNK_CHARS }).map(x => x.body);
+        const lines = b => b.split('\n');
+        // Sheet 1: a note longer than a passage, cut between a first and a last name.
+        let b1 = null;
+        for (let k = 0; k < 600 && !b1; k++) {
+          const b = cut(1, `${where(1)} — text layer only.\nGENERAL NOTE 1: ${'AB '.repeat(400 + k)}QUESTIONS TO CONTACT QUINN SAMPLE AT [contact removed] BEFORE WORK LONGLINETOKEN`
+            + ` ${'KEEP THE FIELD CLEAN '.repeat(12)}`);
+          if (b.length >= 2 && lines(b[0]).pop().endsWith('CONTACT QUINN')) b1 = b;
+        }
+        // Sheet 2: a text layer's bid form, each cell on its own line, cut right before a unit price.
+        let b2 = null, open2 = -1;
+        for (let k = 0; k < 120 && !b2; k++) {
+          const v = [`SEE NOTE ${'-'.repeat(k)}`, 'ITEM', 'DESCRIPTION', 'UNIT', 'QUANTITY', 'UNIT PRICE', 'AMOUNT'];
+          for (let i = 1; i <= 40; i++) v.push(String(i), `SAMPLE WORK CELLTOKEN${i}X`, 'SY', '1,350', '4.70', '705.00');
+          const b = cut(2, `${where(2)} — text layer only.\n${v.join('\n')}`);
+          open2 = b.findIndex((x, j) => j > 0 && lines(x)[1] === '4.70');
+          if (open2 > 0) b2 = b;
+        }
+        // Sheet 3: a read table whose header is in its first passage and most of its rows in the next.
+        const rows3 = Array.from({ length: 120 }, (x, i) => `  SAMPLE WORK ${i + 1} | ${900 + (i % 90)}.00`);
+        const b3 = cut(3, `${where(3)} — read.\nTables:\n- LUMP SUM ITEMS TABLETOKEN (right)\n  ITEM | LUMP SUM\n${rows3.join('\n')}`);
+        const bodies = { 1: b1, 2: b2, 3: b3 };
+        assert('(the passages are cut there: inside the name, right before a unit price, inside the table)', b1 && b2 && b3.length >= 2
+          && /^ {2}SAMPLE WORK/.test(lines(b3[1])[1]), JSON.stringify([b1 && lines(b1[0]).pop().slice(-30), b2 && lines(b2[open2])[1], lines(b3[1])[1]]));
+        if (!b1 || !b2) return;
+        for (const p of [1, 2, 3]) {
+          for (let j = 0; j < bodies[p].length; j++) {
+            await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, $4, $5)', [T.id, CO, p * 1000 + j, p, bodies[p][j]]);
+          }
+        }
+        // A second set whose one sheet's passages are short, with a name alone on the last line of a read's first batch and its removed contact opening the next.
+        const B = await mkSet({ title: 'Sample Batch Plans', n: 1, layout: 2 });
+        made.push(B.id);
+        await q('DELETE FROM mathis_library_chunks WHERE doc_id = $1 AND page IS NOT NULL', [B.id]);
+        const nIdx = Number((await q('SELECT count(*)::int AS n FROM mathis_library_chunks WHERE doc_id = $1', [B.id]))[0].n);
+        const batch = Math.ceil(12000 / lib.CHUNK_CHARS) + 2;            // readDocument's rows a statement at the default length
+        const bw = `Plan set "${B.title}", sheet C-101 SHEET 1 PLAN (page 1)`;
+        const bb = Array.from({ length: 14 }, (x, j) => `${j ? `${bw}, continued — text layer only.` : `${bw} — text layer only.`}\nGENERAL NOTE ${j + 1}: PROVIDE TOPSOIL BATCHTOKEN${j + 1}`);
+        bb[batch - 1 - nIdx] += '\nCASEY SAMPLE';
+        bb[batch - nIdx] = `${bw}, continued — text layer only.\n[contact removed] FOR FIELD QUESTIONS BATCHSEAM`;
+        for (let j = 0; j < bb.length; j++) {
+          await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, 1, $4)', [B.id, CO, 1000 + j, bb[j]]);
+        }
+        const memo = Number((await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind,
+            size_bytes, part_count, status) VALUES ($1, $2, 'Owner', 'company', NULL, 'basic', 'Sample cut memo', 'sample-cut-memo.txt', 'text/plain', 'text', 10, 1, 'ready') RETURNING id`,
+        [CO, U.l3.id]))[0].id);
+        made.push(memo);
+        await q("INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, 0, NULL, 'SAMPLE MEMO: QUINN SAMPLE quoted 4.70 a yard for the CUTMEMOTOKEN seed.')", [memo, CO]);
+        const before = await chunksOf(made);
+
+        // The set's text, to Mathis and attached to a question.
+        const rd = await lib.readDocument(c('l1'), U.l1.authz, T.id, { maxChars: 60000 });
+        const rt = String(rd && rd.text);
+        assert('read_library_document: no name cut inside a long line, no unit price that opens a passage, no row of a table whose header is in the passage before, no index line\'s price or name',
+          rd && rd.nextChunk == null && badIn(rt).length === 0 && /LONGLINETOKEN/.test(rt) && /CELLTOKEN1X/.test(rt) && /TABLETOKEN/.test(rt) && /INDEXTOKEN/.test(rt)
+            && rt.includes('[name removed] AT [contact removed] BEFORE WORK LONGLINETOKEN'),
+          `left: ${JSON.stringify(badIn(rt).slice(0, 8))} next ${rd && rd.nextChunk} ${rt.slice(Math.max(0, rt.indexOf('LONGLINETOKEN') - 300), rt.indexOf('LONGLINETOKEN') + 20)}`);
+        assert('…the quantities stay (every "1,350"), each table row once', (rt.match(/^1,350$/gm) || []).length === lines(b2.join('\n')).filter(l => l === '1,350').length
+          && rows3.every((r, i) => rt.includes(`  SAMPLE WORK ${i + 1} | [price left out]`)), (rt.match(/^1,350$/gm) || []).length);
+        const att = await tools_.loadAttachments(c('l1'), U.l1.authz, [T.id]);
+        assert('the set attached to a question: the same', Array.isArray(att) && att.length === 1 && badIn(att[0].text).length === 0 && /LONGLINETOKEN/.test(att[0].text),
+          JSON.stringify(badIn(att && att[0] && att[0].text).slice(0, 8)));
+        for (const [p, j] of [[1, 1], [2, open2], [3, 1]]) {
+          const r = await tools_.runTool(c('l1'), 'read_library_document', { id: T.id, from_chunk: p * 1000 + j });
+          const snip = r.digest && r.digest.results && r.digest.results[0] && r.digest.results[0].snippet;
+          const sent = api && typeof api.clientDigest === 'function' && r.digest ? JSON.stringify(api.clientDigest(r.digest)) : '';
+          assert(`…read on from the passage the cut opens on sheet ${p}: still none; its source snippet (that passage's start), and what the browser is sent, show what was left out instead`,
+            r.digest && badIn(r.digest.text).length === 0 && typeof snip === 'string' && badIn(snip).length === 0 && /\[(?:price left out|name removed)\]/.test(snip)
+              && badIn(sent).length === 0, r.digest && `${JSON.stringify(badIn(r.digest.text).slice(0, 8))} ${snip}`);
+        }
+        const rb = await tools_.runTool(c('l1'), 'read_library_document', { id: B.id });
+        const rbt = String(rb.digest && rb.digest.text);
+        assert(`a name at the end of a read's first ${batch} passages, its removed contact opening the next: the name is left out`,
+          /BATCHTOKEN\d+\n\[name removed\]\n/.test(rbt) && !/CASEY/.test(rbt) && /BATCHSEAM/.test(rbt) && /BATCHTOKEN14/.test(rbt),
+          rbt.split('\n').filter(l => /CASEY|name removed|BATCHSEAM/.test(l)).join(' | '));
+
+        // Search: found by what is shown, never by what is left out.
+        const hits = async (word) => {
+          const r = await lib.searchLibrary(sql, U.l1.authz, word, {});
+          const d = await call({ token: U.l1.token, query: { q: word } });
+          const t = await tools_.runTool(c('l1'), 'search_library', { query: word, limit: 20 });
+          return {
+            lib: r.results.filter(x => made.includes(x.documentId)),
+            drawer: (d.body && d.body.inside || []).filter(x => made.includes(Number(x.id))),
+            tool: (t.digest ? t.digest.results : []).filter(x => made.includes(x.documentId)),
+          };
+        };
+        for (const w of ['LONGLINETOKEN', 'TABLETOKEN', 'INDEXTOKEN', 'CELLTOKEN1X']) {
+          const h = await hits(w);
+          const snips = h.lib.map(x => x.snippet).concat(h.drawer.map(x => x.match.snippet), h.tool.map(x => x.snippet));
+          assert(`search "${w}" (ranked, the drawer's, Mathis's): the set is found, every snippet without a price or a name`,
+            h.lib.some(x => x.documentId === T.id) && h.drawer.some(x => Number(x.id) === T.id) && h.tool.some(x => x.documentId === T.id)
+              && snips.every(t => badIn(t).length === 0), JSON.stringify(snips).slice(0, 600));
+        }
+        for (const w of ['QUINN', 'ROBIN', '4.70', 'QUIN']) {
+          const h = await hits(w);
+          assert(`search "${w}", a name or a price written on a sheet: no plan set is found by it (ranked, word match, the drawer's, Mathis's); the memo that has it still is`,
+            ![...h.lib, ...h.tool].some(x => x.documentId === T.id || x.documentId === B.id) && !h.drawer.some(x => Number(x.id) === T.id || Number(x.id) === B.id)
+              && (w === 'ROBIN' || (h.lib.some(x => x.documentId === memo) && h.drawer.some(x => Number(x.id) === memo))),
+            JSON.stringify(h).slice(0, 600));
+        }
+        assert('the stored passages and their search text are exactly as before all these reads (nothing is rewritten)', (await chunksOf(made)) === before);
+      } finally {
+        if (made.length) await q('DELETE FROM mathis_library_docs WHERE id = ANY($1)', [made]);
       }
     });
 

@@ -220,8 +220,10 @@ function addDoc(id, o) {
     downloadable: o.downloadable != null ? o.downloadable : ['ready', 'no_text', 'failed'].includes(o.status || 'ready') && o.kind !== 'plans',
     drawing: Boolean(o.drawing), plan: o.plan || null,
   }, o.meta || {});
-  S.docs.set(id, { meta, bytes, chunks: o.chunks || [], sheets: o.sheets || null, sheetPics: o.sheetPics || {}, records: o.records || {}, label: o.label || 'page' });
+  S.docs.set(id, { meta, bytes, chunks: o.chunks || [], sheets: o.sheets || null, sheetPics: o.sheetPics || {}, records: o.records || {}, label: o.label || 'page',
+    leftOut: Boolean(o.leftOut) });
 }
+const LEFT_OUT = 'Prices and contact names are left out.';
 function addVault(id, o) { S.vault.set(String(id), Object.assign({ name: 'file-' + id, contentType: 'application/pdf', bytes: Buffer.alloc(0) }, o)); }
 const INLINE_SAFE = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain']);
 
@@ -280,6 +282,12 @@ function libraryApi(req, res, q) {
     }
     const s = (d.sheets || []).find(x => x.seq === seq);
     if (!s) return json(res, 404, { error: 'No such sheet.' });
+    // leftOut: answered as the server does since prices and contact names are left out
+    // there (the sentence as the text's last line, and as leftOut); else as an older server.
+    if (d.leftOut) {
+      return json(res, 200, { notice: 'stand-in', sheet: { seq, page: s.page, number: s.number, title: s.title }, read: true,
+        text: (d.records[seq] || '') + '\n\n' + LEFT_OUT, verbatim: false, cut: false, leftOut: LEFT_OUT });
+    }
     return json(res, 200, { notice: 'stand-in', sheet: { seq, page: s.page, number: s.number, title: s.title }, read: true, text: d.records[seq] || '', verbatim: false, cut: false });
   }
   return json(res, 200, { document: m });
@@ -1111,7 +1119,7 @@ async function main() {
       Array.from({ length: 150 }, (_, c) => String(c)).join(' | ') }] });
   addDoc(74, { kind: 'plans', title: 'Stand-in plan set read before pictures', bytes: Buffer.alloc(0),
     sheets: sheets.map((s, i) => Object.assign({}, s, { reading: { state: i % 2 ? 'read' : 'text', hasRecord: i % 2 === 1, preview: false } })),
-    records: { 7: 'Read from A-101: stand-in rooms.', 15: 'Read from S-201: stand-in joists at 16 in.', 23: 'Read from M-401: stand-in ducts.' } });
+    records: { 7: 'Read from A-101: stand-in rooms.', 15: 'Read from S-201: stand-in joists at 16 in.', 23: 'Read from M-401: stand-in ducts.' }, leftOut: true });
   addDoc(84, { bytes: manyPagesPdf(5000), pages: 5000, title: 'Stand-in five thousand pages' });
   const vault = (id, name, size) => ({ from: 'vault', link: { kind: 'vault', division: 'stand_in_division', id }, name, sizeBytes: size });
 
@@ -1726,6 +1734,8 @@ async function main() {
     await page.waitForSelector('.mpv-text', { timeout: 10000 });
     p = await page.evaluate(() => document.querySelector('.mpv-text').textContent);
     ok(/Read from E-301/.test(p), 'Text shows what was read from the sheet in view', p);
+    ok(!/left out/.test(p) && !(await page.evaluate(() => Boolean(document.querySelector('.mpv-text .mpv-note')))),
+      'an answer without leftOut (an older server): the text as sent, no note', p);
     await closeX(page);
     await openVia(page, { from: 'library', id: 71, kind: 'plans', title: 'Stand-in plan set', seq: 15 });
     await page.waitForSelector('.mpv-text', { timeout: 10000 });
@@ -1791,6 +1801,13 @@ async function main() {
     ok(res.ok && /^Sheet 2 \u2014 A-101 Stand-in floor plan/.test(g.t) && /Read from A-101/.test(g.t) && g.ind === '1 / 3' && g.sr === 'Sheet 1 of 3 read'
       && g.prev === 'off' && g.next === 'on' && g.zoom === 'hidden' && g.dl === true && /no sheet has a picture yet/.test(g.sub),
       'Preview on it opens what was read off its first read sheet, "1 / 3", no zoom, no Download', g);
+    const lo = await page.evaluate(() => {
+      const t = document.querySelector('.mpv-body .mpv-text:not([hidden])');
+      return { kids: Array.from(t.children).map(k => k.tagName + (k.className ? '.' + k.className : '')).join(), note: (t.querySelector('.mpv-note') || {}).textContent || null,
+        prose: (t.querySelector('.mpv-prose') || {}).textContent, n: (t.textContent.match(/Prices and contact names are left out\./g) || []).length };
+    });
+    ok(lo.note === LEFT_OUT && lo.kids === 'H3,P.mpv-note,DIV.mpv-prose' && lo.prose === 'Read from A-101: stand-in rooms.' && lo.n === 1,
+      'it says above the text, once, that prices and contact names are left out (the server\'s last line is not shown twice)', lo);
     await page.click('.mpv-root [aria-label="Next page"]');
     await page.waitForFunction(() => /S-201/.test((document.querySelector('.mpv-body .mpv-text:not([hidden])') || {}).textContent || ''), null, { timeout: 10000 }).catch(() => {});
     await page.waitForFunction(() => !document.querySelector('.mpv-root [aria-label="Next page"]').disabled, null, { timeout: 5000 }).catch(() => {});

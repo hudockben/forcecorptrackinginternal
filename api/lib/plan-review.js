@@ -346,6 +346,590 @@ function clean(v, max = 2000) {
   return t.length > max ? t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '') + '…' : t;
 }
 
+// ── A sheet's words as anyone is shown them ──────────────────────────────
+// What was read off a plan sheet as the drawer's "View what was read", the
+// sheet list, search, the set's text and Mathis show it, at every level (the
+// owner's rule: no dollar amount for plan reading anywhere in the AI
+// console). sheetWords has rules of its own, stricter about prices and with
+// fewer false hits than dropMoney and scrubNames, which (with clean()) stay
+// exactly as they are for the review, revisions and the comparison with the
+// bid:
+//  - contacts out (./mathis-plan-sheet.js scrubContacts), then the names
+//    beside a contact, a professional title, a role or a "drawn by" label,
+//    then prices;
+//  - a table read off the sheet (the record's "Tables": a header row, then
+//    rows of cells between " | ") is read by its header: every figure under
+//    a price, cost, amount, total, lump sum, extension, bid or rate column is
+//    left out, and its other columns keep their figures as written;
+//  - elsewhere a figure is a price where the words beside it on its own line
+//    say so (and a figure alone on the line after a price word or after a
+//    price left out). A quantity with its unit, a spacing, a slope, a grade,
+//    an elevation, a coordinate, a year, a note's or an item's number stays.
+//    Where a figure could be either and nothing on its line says it is a
+//    quantity, it is left out;
+//  - line breaks are kept, nothing is cut, and every pattern takes time in
+//    proportion to the text (a figure is only ever tried from its start).
+// Every change is tracked, so positions in the text (where a stored passage
+// starts) can be followed into the cleaned text (sheetWordsAt).
+
+/** The part of `from` that `to` changes (their common start and end left out), at offset `at`. */
+function editOf(at, from, to) {
+  let a = 0;
+  while (a < from.length && a < to.length && from[a] === to[a]) a++;
+  let b = 0;
+  while (b < from.length - a && b < to.length - a && from[from.length - 1 - b] === to[to.length - 1 - b]) b++;
+  return { at: at + a, len: from.length - a - b, rlen: to.length - a - b };
+}
+
+/**
+ * The edits that turn `from` into `to` at offset `at`: a line at a time when
+ * both have as many lines (a table rewritten keeps its rows apart), else one.
+ */
+function editsOf(at, from, to) {
+  const fl = from.split('\n'), tl = to.split('\n');
+  if (fl.length < 2 || fl.length !== tl.length) return [editOf(at, from, to)];
+  const out = [];
+  let o = at;
+  for (let i = 0; i < fl.length; i++) {
+    if (fl[i] !== tl[i]) out.push(editOf(o, fl[i], tl[i]));
+    o += fl[i].length + 1;
+  }
+  return out;
+}
+
+/** A position moved past edits (in order, apart); one inside an edit goes to where its replacement starts. */
+function movedPast(p, edits) {
+  let shift = 0;
+  for (const e of edits) {
+    const end = e.at + e.len;
+    if (end < p || (end === p && e.len > 0)) { shift += e.rlen - e.len; continue; }
+    if (e.at < p) return e.at + shift;
+    break;
+  }
+  return p + shift;
+}
+
+/** st.t with `re` replaced as String.replace replaces it (fn a function); st.pos follows what changed. */
+function rep(st, re, fn) {
+  const edits = [];
+  st.t = st.t.replace(re, (...a) => {
+    const m = a[0];
+    const named = a[a.length - 1] !== null && typeof a[a.length - 1] === 'object';
+    const off = a[a.length - (named ? 3 : 2)];
+    const r = String(fn(...a));
+    if (r !== m) edits.push(...editsOf(off, m, r));
+    return r;
+  });
+  if (edits.length && st.pos.length) st.pos = st.pos.map(p => movedPast(p, edits));
+  return st;
+}
+
+/** st.t with [start, end) replaced by `to`; st.pos follows. */
+function spliceAt(st, start, end, to) {
+  const e = editsOf(start, st.t.slice(start, end), to);
+  st.t = st.t.slice(0, start) + to + st.t.slice(end);
+  if (st.pos.length) st.pos = st.pos.map(p => movedPast(p, e));
+}
+
+// ── … names ──
+// Words that are never a name here, beside dropMoney's own: what a role
+// is followed by on a drawing ("SUPERINTENDENT: VERIFY ALL DIMENSIONS"),
+// a standard ("ENGINEER: ASTM D1557"), a heading ("GENERAL NOTES"), a
+// number's own label ("CONTRACT No.").
+const SHEET_NOT_NAME = new Set([...ROLE_STOP].filter(w => w.length > 1).concat(('NOTES GENERAL CONTRACT PROJECT PERMIT JOB ITEM ITEMS '
+  + 'SECTION DETAIL DETAILS PLAN PLANS LEGEND LEGENDS SCHEDULE TABLE SPEC SPECS SPECIFICATION SPECIFICATIONS ASTM AASHTO ANSI ACI AWWA '
+  + 'NFPA OSHA ADA PENNDOT DOT ISO IBC USGA STD STANDARD STANDARDS PROVIDE INSTALL REMOVE EXISTING PROPOSED QUESTIONS ATTN ATTENTION '
+  + 'SITE AREA TOTAL BID PRICE COST AMOUNT ADDENDUM ALTERNATE REV REVISION DATE SCALE TYPICAL CONSTRUCTION APPROVAL PERMITS COMPACTION '
+  + 'TESTING TEST QUANTITIES QUANTITY WORK DIMENSIONS GRADES GRADE LIMITS LIMIT APPROVED SUBMITTED MATERIAL MATERIALS ONLY').split(' ')));
+const isSheetName = w => isNameWord(w) && !SHEET_NOT_NAME.has(w.toUpperCase().replace(/\.$/, ''));
+const SHEET_NAME_MAX = 4;
+// A role, then a colon: base ROLE, and the owner, "of record", a designer.
+const ROLE_S = '(?:(?:PROJECT|SITE|RESIDENT|CITY|COUNTY|TOWNSHIP|DISTRICT|OWNER\'?S?|GEOTECHNICAL|CIVIL|STRUCTURAL)[ \\t]+)?'
+  + '(?:(?:ENGINEER|ARCHITECT|SURVEYOR)[ \\t]+OF[ \\t]+RECORD|ENGINEER|ARCHITECT|SURVEYOR|INSPECTOR|MANAGER|SUPERINTENDENT|FOREMAN'
+  + '|REPRESENTATIVE|REP|CONTACT|OWNER|DESIGNER|SUPERVISOR|COORDINATOR)';
+// Up to four words of a line, spaces between them only.
+const WORDS_S = '[A-Za-z][A-Za-z\'\u2019.-]*(?:[ \\t]+[A-Za-z][A-Za-z\'\u2019.-]*){0,3}';
+const ROLE_COLON_S = new RegExp(`\\b(${ROLE_S}[ \\t]*:[ \\t]*)(${WORDS_S})`, 'gi');
+// …with the name alone on the next line ("PROJECT ENGINEER:" / "JANE ROE").
+const ROLE_COLON_NEXT_S = new RegExp(`\\b(${ROLE_S}[ \\t]*:[ \\t]*\\n[ \\t]*(?:-[ \\t]+)?)(${WORDS_S})(?=[ \\t]*(?:,[^\\n]*)?(?:\\n|$))`, 'gi');
+const ROLE_NAME_S = new RegExp(`\\b(${ROLE_S}[ \\t]+)([A-Z][a-z'\u2019-]+(?:[ \\t]+[A-Z][a-z'\u2019-]+){1,2})\\b`, 'gi');
+const LABELLED_S = new RegExp(`\\b((?:(?:DESIGNED|DRAWN|CHECKED|APPROVED|REVIEWED|PREPARED|SIGNED|SEALED|STAMPED|SURVEYED)[ \\t]+BY|PREPARED[ \\t]+FOR)[ \\t]*:?[ \\t]*)(${WORDS_S})`, 'gi');
+const TITLED_S = /((?:\b[A-Z]\.[ \t]?|\b[A-Z][A-Za-z'\u2019-]+[ \t]+){0,3}\b[A-Z][A-Za-z'\u2019-]+),[ \t]*(?=(?:P\.[ \t]?E\.?|PE|R\.[ \t]?L\.[ \t]?A\.?|RLA|P\.[ \t]?L\.[ \t]?S\.?|PLS|AIA|ASLA|R\.[ \t]?A\.?)(?![A-Za-z])[ \t]*(?:$|[,.;:)\]\n]))/g;
+// …or with no comma, the title written with its dots: "ROBIN SAMPLE P.E.".
+const TITLED_DOTS_S = /((?:\b[A-Z][A-Za-z'\u2019-]+[ \t]+){1,3}\b[A-Z][A-Za-z'\u2019-]+)(?=[ \t]+(?:P\.[ \t]?E\.|R\.[ \t]?L\.[ \t]?A\.|P\.[ \t]?L\.[ \t]?S\.)(?![A-Za-z]))/g;
+// A seal's or a licence's label whose number went with it ("SEAL: PE 012345
+// ROBIN SAMPLE" lands as "[contact removed] ROBIN SAMPLE"), and the name after it.
+const SEAL_LABEL = /^[ \t]*(?:-[ \t]+)?(?:[A-Za-z0-9.]+[ \t]+){0,3}(?:SEAL|STAMP|LICEN[CS]E[D]?|LIC|REG(?:ISTRATION)?|CERT(?:IFICATE)?)\b/i;
+const AFTER_MARK = /\[contact removed\]([ \t,:\u2013-]*)([A-Za-z][A-Za-z'\u2019.-]*(?:[ \t]+[A-Za-z][A-Za-z'\u2019.-]*){0,3})/g;
+// A line that is only a name (a bullet and a label before it, a title after it allowed).
+const NAME_LINE = /^[ \t]*(?:-[ \t]+)?(?:[A-Za-z][^:\n]{0,40}:[ \t]*)?([A-Za-z][A-Za-z'\u2019.-]*(?:[ \t]+[A-Za-z][A-Za-z'\u2019.-]*){0,3})[ \t]*(?:,[ \t]*(?:P\.[ \t]?E\.?|PE|R\.[ \t]?L\.[ \t]?A\.?|RLA|P\.[ \t]?L\.[ \t]?S\.?|PLS|AIA|ASLA|R\.[ \t]?A\.?)[ \t]*)?$/;
+
+/**
+ * How many of `words` (split on spaces), from the first, are name words, and
+ * where they end in it; a lone capital between two is a middle initial.
+ */
+function nameRun(words) {
+  const ws = [];
+  const re = /[^ \t]+/g;
+  let m;
+  while ((m = re.exec(words)) && ws.length <= SHEET_NAME_MAX) ws.push(m);
+  let n = 0, end = 0;
+  for (let i = 0; i < ws.length && n < SHEET_NAME_MAX; i++) {
+    const w = ws[i][0];
+    const initial = n > 0 && /^[A-Z]$/.test(w) && ws[i + 1] && isSheetName(ws[i + 1][0]);
+    if (!initial && !isSheetName(w)) break;
+    n++; end = ws[i].index + w.length;
+  }
+  return { n, end };
+}
+
+/** Up to SHEET_NAME_MAX name words that end at `end` in `t` (spaces or tabs between them) → where they start, or -1. */
+function nameBeforeS(t, end) {
+  let i = end, start = -1, n = 0;
+  while (n < SHEET_NAME_MAX) {
+    let j = i;
+    while (j > 0 && (t[j - 1] === ' ' || t[j - 1] === '\t')) j--;
+    if (n > 0 && j === i) break;
+    let k = j;
+    while (k > 0 && j - k < 60 && /[A-Za-z'\u2019.-]/.test(t[k - 1])) k--;
+    const w = t.slice(k, j);
+    if (!w || !isSheetName(w)) break;
+    start = k; i = k; n++;
+  }
+  return start;
+}
+
+/** A labelled name ("ROLE: <name>"): the label, then NAME_OUT for its name words, the rest as written. */
+function labelledName(m, label, words) {
+  if (words.trim().split(/[ \t]+/).some(w => FIRM_WORD.test(w))) return m;
+  const r = nameRun(words);
+  if (!r.n) return m;
+  return `${label}${NAME_OUT}${words.slice(r.end)}`;
+}
+
+/** People's names out of a sheet's words (NAME_OUT in their place), line breaks kept. */
+function sheetNamesOut(st) {
+  const titled = least => (m, name) => {
+    const ws = [];
+    const re = /[^ \t]+/g;
+    let w;
+    while ((w = re.exec(name))) ws.push({ w: w[0], at: w.index });
+    let k = ws.length;
+    while (k > 0 && isSheetName(ws[k - 1].w)) k--;
+    if (ws.length - k < least) return m;
+    return `${name.slice(0, k ? ws[k].at : 0)}${NAME_OUT}${m.slice(name.length)}`;
+  };
+  rep(st, TITLED_S, titled(1));
+  rep(st, TITLED_DOTS_S, titled(2));
+  // Again while it changes: a label's words can run into the next label ("DESIGNED BY: C. SAMPLE  DRAWN BY: R. SAMPLE").
+  for (let i = 0; i < 3; i++) { const was = st.t; rep(st, ROLE_COLON_S, labelledName); if (st.t === was) break; }
+  rep(st, ROLE_COLON_NEXT_S, (m, label, words) => {
+    const r = nameRun(words);
+    return r.n && r.end === words.length ? labelledName(m, label, words) : m;
+  });
+  rep(st, ROLE_NAME_S, (m, role, words) => {
+    const ws = words.split(/[ \t]+/);
+    if (ws.some(w => FIRM_WORD.test(w))) return m;
+    const keep = [];
+    for (const w of ws) { if (!titleWord(w) || SHEET_NOT_NAME.has(w.toUpperCase())) break; keep.push(w); }
+    if (keep.length < 2) return m;
+    const rest = ws.slice(keep.length).join(' ');
+    return `${role}${NAME_OUT}${rest ? ` ${rest}` : ''}`;
+  });
+  for (let i = 0; i < 3; i++) { const was = st.t; rep(st, LABELLED_S, labelledName); if (st.t === was) break; }
+  // The name a removed phone or email was next to, on its line ("PAT SAMPLE
+  // [contact removed]", "call A. SAMPLE at [contact removed]"), or alone on
+  // the line before it ("ROBIN SAMPLE" / "[contact removed]").
+  let at = st.t.indexOf(CONTACT_OUT);
+  while (at >= 0) {
+    const t = st.t;
+    let end = at;
+    const win = t.slice(Math.max(0, at - 200), at);
+    const sep = /(?:[ \t]+at[ \t]+|[ \t]*[,(:\u2013-][ \t]*|[ \t]*\n[ \t]*|[ \t]+)$/i.exec(win);
+    let ok = true;
+    if (sep) {
+      end = at - sep[0].length;
+      if (sep[0].includes('\n')) {
+        const line = t.slice(t.lastIndexOf('\n', end - 1) + 1, end);
+        const only = NAME_LINE.exec(line);
+        ok = Boolean(only) && nameRun(only[1]).end === only[1].length;
+      }
+    }
+    const title = ok ? TITLE_BEFORE.exec(t.slice(Math.max(0, end - 20), end)) : null;
+    if (title) end -= title[0].length;
+    const start = ok ? nameBeforeS(t, end) : -1;
+    if (start >= 0) {
+      spliceAt(st, start, end, NAME_OUT);
+      at = st.t.indexOf(CONTACT_OUT, start + NAME_OUT.length);
+      continue;
+    }
+    // The name after a licence number: "PA PE [contact removed] JANE ROE", on
+    // its line or alone on the next.
+    const after = at + CONTACT_OUT.length;
+    if (LICENCE_BEFORE.test(t.slice(Math.max(0, at - 60), at))) {
+      let i = after + /^[ \t,:\u2013-]*/.exec(t.slice(after, after + 40))[0].length;
+      if (t[i] === '\n') {
+        const nl = t.indexOf('\n', i + 1);
+        const next = t.slice(i + 1, nl < 0 ? t.length : nl);
+        const only = NAME_LINE.exec(next);
+        if (only && nameRun(only[1]).end === only[1].length && !/:/.test(next)) {
+          i = i + 1 + next.indexOf(only[1]);
+        } else i = -1;
+      }
+      if (i >= 0) {
+        const r = /^[A-Za-z'\u2019.-]+(?:[ \t]+[A-Za-z'\u2019.-]+){0,3}/.exec(t.slice(i, i + 200));
+        let n = 0, j = i;
+        if (r) {
+          const re = /[^ \t]+/g;
+          let w;
+          while ((w = re.exec(r[0])) && n < SHEET_NAME_MAX) {
+            if (!isSheetName(w[0]) || AFTER_LICENCE_STOP.has(w[0].toUpperCase().replace(/\.$/, ''))) break;
+            n++; j = i + w.index + w[0].length;
+          }
+        }
+        if (n > 0) {
+          spliceAt(st, i, j, NAME_OUT);
+          at = st.t.indexOf(CONTACT_OUT, i + NAME_OUT.length);
+          continue;
+        }
+      }
+    }
+    at = st.t.indexOf(CONTACT_OUT, after);
+  }
+  return st;
+}
+
+// ── … prices ──
+// A figure as written, tried only from its first digit: 4, 1,350, 4.50, 1,234,567.89.
+const FIG = '(?<![\\d.,])\\d+(?:,\\d+)*(?:\\.\\d+)?';
+const MONEY_LIKE = /^(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{2})$/;    // 4,500  12.50
+const WHOLE = /^\d+$/;
+const isYear = n => /^(?:19|20)\d\d$/.test(n);
+// Pay units, with their dotted and spelled forms (S.Y., SQ. YD.).
+const PAY_UNIT_S = '(?:SY|SF|LF|VLF|VF|CY|CF|EA|EACH|LS|TONS?|TN|GALS?|AC|ACRES?|HRS?|MBF|LBS?|DAYS?|MOS?|UNITS?|LOADS?|STA'
+  + '|L\\.[ \\t]?S|S\\.[ \\t]?Y|S\\.[ \\t]?F|L\\.[ \\t]?F|C\\.[ \\t]?Y|C\\.[ \\t]?F|E\\.[ \\t]?A|SQ\\.?[ \\t]?(?:YDS?|YARDS?|FT|FEET)|CU\\.?[ \\t]?(?:YDS?|YARDS?|FT|FEET)|LIN\\.?[ \\t]?FT)';
+const RATE_UNIT_S = `(?:${PAY_UNIT_S}|(?:SQUARE|SQ\\.?|CUBIC|CU\\.?|LINEAR|LIN\\.?)\\s*(?:YARDS?|YDS?|FEET|FOOT|FT)|YARDS?|FEET|FOOT|TONS?|GALLONS?|ACRES?|HOURS?|POUNDS?)`;
+// What reads as a unit, a size, a spacing or a count of things right after a figure.
+const UNIT_WORDS_S = 'SY|SF|LF|VLF|VF|CY|CF|EA|EACH|LS|TONS?|TN|GALS?|GALLONS?|AC|ACRES?|HRS?|HOURS?|DAYS?|WEEKS?|WKS?|MOS?|MONTHS?|YRS?|YEARS?'
+  + '|MBF|LBS?|POUNDS?|FT|FEET|FOOT|IN|INCH(?:ES)?|YDS?|YARDS?|MI|MILES?|STA|LOADS?|UNITS?|SQ|CU|LIN|SQUARE|CUBIC|LINEAR|GA|MILS?|PSI|PCF|PSF'
+  + '|MPH|OZ|MM|CM|KG|O\\.?[ \\t]?C\\.?|OC|MAX(?:IMUM)?|MIN(?:IMUM)?|PERCENT|PCT|DEG(?:REES?)?|SPACING|CENTERS|CTRS?|E\\.?W\\.?|EACH[ \\t]+WAY'
+  + '|LIFTS?|LAYERS?|COATS?|COURSES?|PASSES|ROWS?|POSTS?|BAGS?|ROLLS?|PCS?|PIECES?|SPACES?|STALLS?|TREES?|SHRUBS?|PLANTS?|LOCATIONS?|SHEETS?'
+  + '|L\\.[ \\t]?S|S\\.[ \\t]?Y|S\\.[ \\t]?F|L\\.[ \\t]?F|C\\.[ \\t]?Y|C\\.[ \\t]?F|E\\.[ \\t]?A';
+const UNIT_AFTER_S = new RegExp(`^[ \\t]*(?:["'%\\u00b0\\u2032\\u2033+]|(?:${UNIT_WORDS_S})(?![A-Za-z]))`, 'i');
+const UNIT_AFTER_CELL_S = new RegExp(`^[ \\t]*(?:[|\\t][ \\t]*)?(?:["'%\\u00b0\\u2032\\u2033+]|(?:${UNIT_WORDS_S})(?![A-Za-z]))`, 'i');
+const unitAfterS = (rest, cells) => (cells ? UNIT_AFTER_CELL_S : UNIT_AFTER_S).test(rest) && !LOWER_WORD.test(rest);
+// A spacing, a slope, a size or a time after "@": a measure, not a price per unit.
+const MEASURE_AFTER = /^[ \t]*(?:["'%\u00b0\u2032\u2033]|(?:IN|INCH(?:ES)?|FT|FEET|FOOT|O\.?[ \t]?C\.?|OC|MAX(?:IMUM)?|MIN(?:IMUM)?|PERCENT|PCT|DEG(?:REES?)?|MM|CM|PSI|PSF|PCF|MPH|SPACING|CENTERS|CTRS?|C\/C|E\.?W\.?|MILS?|GA|DAYS?|WEEKS?|YRS?|YEARS?|MONTHS?)(?![A-Za-z]))/i;
+// Words after a figure that say it is a price after all ("4500 PER BID", "4500 LUMP SUM").
+const PRICE_NEXT = /^[ \t]*(?:\/|(?:PER|EACH|EA|LUMP|LS|L\.[ \t]?S|DOLLARS?|USD|TOTAL)(?![A-Za-z]))/i;
+const WORD_NEXT = /^[ \t]+[A-Za-z]/;
+// An elevation, a grade or a coordinate named right before a figure (other
+// figures and separators between them allowed): "GRADE @ 952.25",
+// "TW/BW @ 952.25 948.00", "N 312,456.78, E 1,234,567.89", "TOP OF WALL 1,234.56".
+const ELEV_WORD = /^(?:EL|ELEV|ELEVATION|ELEVATIONS|INV|INVERT|TC|BC|TW|BW|FFE|FF|FG|EG|RIM|STA|STATION|GRADES?|BM|BENCHMARK|NORTHING|EASTING|DATUM|SPOT|HP|LP|N|E)\.?$/i;
+const ELEV_PHRASE = /\b(?:(?:TOP|BOTTOM|BOT)[ \t]+OF[ \t]+[A-Za-z]+|(?:HIGH|LOW)[ \t]+POINT|FINISH(?:ED)?[ \t]+(?:GRADE|FLOOR))$/i;
+function elevBefore(all, off) {
+  let lb = all.slice(Math.max(0, off - 80), off);
+  const nl = lb.lastIndexOf('\n');
+  if (nl >= 0) lb = lb.slice(nl + 1);
+  lb = lb.replace(/[\d.,$|\/;@:= \t]+$/, '');
+  return ELEV_WORD.test(lb.split(/[ \t/]+/).pop() || '') || ELEV_PHRASE.test(lb);
+}
+const lineAfter = (all, at) => {
+  const nl = all.indexOf('\n', at);
+  return all.slice(at, nl < 0 ? Math.min(all.length, at + 400) : Math.min(nl, at + 400));
+};
+const lineBefore = (all, at) => {
+  const lb = all.slice(Math.max(0, at - 400), at);
+  return lb.slice(lb.lastIndexOf('\n') + 1);
+};
+
+const CELL_L = '(?:[ \\t]*[|\\t][ \\t]*|[ \\t]+)';                 // between cells, on the line
+const CELL_X = '(?:[ \\t]*[|\\t][ \\t]*|[ \\t]*\\n[ \\t]*|[ \\t]+)';  // …or at a line break (a text layer's one cell a line)
+const FILLER_L = '(?:[ \\t]*(?:OF|IS|AT|TO[ \\t]+BE|=|:|-|\\u2013|@|\\||\\t|["\'\\u201c\\u201d]))*[ \\t]*';
+const PRICE_WORDS_S = PRICE_WORDS;
+const WEAK_PRICE = /^(?:AMOUNTS?|(?:ENGINEER'?S[ \t]+)?ESTIMATES?|BUDGET(?:ED)?)$/i;
+const PRICE_TOKEN = /\b(?:PRICES?|COSTS?|LUMP[ \t]+SUMS?|ALLOWANCES?|AMOUNTS?|BID|TOTAL|MOBILIZATION)\b/i;
+
+const S_MONEY = [
+  MONEY_RES[0],
+  MONEY_RES[1],
+  new RegExp(`(?<![\\d,.])${NUM}\\s?(?:k|K|M|million|thousand)?\\s?(?:USD|EUR|GBP|dollars?|euros?|cents?)\\b`, 'gi'),
+];
+const S_RATE = new RegExp(`(?<![\\d.,])${NUM2}(?=\\s*(?:\\/|\\b(?:PER|AN?|EACH)\\b)\\s*${RATE_UNIT_S}(?![A-Za-z]))`, 'gi');
+const S_RATE_SLASH = new RegExp(`${FIG}(?=[ \\t]*\\/[ \\t]*${PAY_UNIT_S}\\.?(?![A-Za-z]))`, 'gi');
+const FIG_K = `\\$?${FIG}(?:[kK](?![A-Za-z]))?`;           // …and "25K"
+const S_AT = new RegExp(`(@[ \\t]*(?:\\n[ \\t]*)?)(${FIG_K})`, 'g');
+const S_WORD = new RegExp(`(\\b(${PRICE_WORDS_S})\\b${FILLER_L})(${FIG_K})`, 'gi');
+const S_WORD_NEXT = new RegExp(`(\\b(${PRICE_WORDS_S})\\b[ \\t]*[:=@-]?[ \\t]*\\n[ \\t]*)(\\$?${FIG})(?=[ \\t]*(?:\\n|$))`, 'gi');
+const S_WORDS_BETWEEN = new RegExp(`(\\b(?:UNIT[ \\t]+(?:PRICES?|COSTS?|RATES?)|PRICES?|COSTS?|LUMP[ \\t]+SUMS?|ALLOWANCES?|BUDGET(?:ED)?)\\b`
+  + `(?:[ \\t]+${NOT_BETWEEN}[A-Za-z]+){1,3}${FILLER_L})(${FIG_K})`, 'gi');
+// Written as money (MONEYNUM), a comma after it allowed ("ADD 12,500.00, 11/03/2026").
+const MONEYNUM_S = `(?<![\\d.,])(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+\\.\\d{2})(?!\\d|[,.]\\d)`;
+const S_TOTAL = new RegExp(`(\\b${TOTAL_WORDS}\\b${FILLER_L})(${MONEYNUM_S})`, 'gi');
+const S_ADD = new RegExp(`(\\b(?:ADD|DEDUCT|CREDIT)\\b(?:[ \\t]*(?:OF|=|:|-|\\u2013))*[ \\t]*)(${MONEYNUM_S})`, 'gi');
+const S_BID_LINE = new RegExp(`(${FIG}${CELL_X}${PAY_UNIT_S}\\.?${CELL_X})(\\$?${FIG})`, 'gi');
+// …or the unit first: "SY | 150 | 4.50" (a unit, its quantity, then the price).
+const S_UNIT_FIRST = new RegExp(`((?<![A-Za-z])${PAY_UNIT_S}\\.?${CELL_X}${FIG}${CELL_X})(\\$?${FIG})`, 'gi');
+// A lump sum's price right after it: "LS | 950.00", "LUMP SUM 4,500".
+const S_LUMP = new RegExp(`((?<![A-Za-z])(?:LS|L\\.[ \\t]?S\\.?|LUMP[ \\t]+SUM)${CELL_L})(\\$?${FIG})`, 'gi');
+const S_TIMES = new RegExp(`(${FIG}[ \\t]*${PAY_UNIT_S}\\.?[ \\t]*[xX\\u00d7*][ \\t]*)(\\$?${FIG})`, 'gi');
+const S_LEADER = new RegExp(`((?<![.\\u2026])(?:\\.[ \\t]?){3,}|(?<![.\\u2026])\\u2026+)([ \\t]*)(\\$?${FIG})`, 'g');
+const S_WORDS_MONEY = new RegExp(`(\\b(?:DOLLARS?|CENTS?)\\b[ \\t]*\\([ \\t]*)(\\$?${FIG})`, 'gi');
+const S_RUN = new RegExp(`\\[price left out\\]((?:${CELL_L}\\$?${FIG})+)`, 'g');
+const S_RUN_ONE = /([ \t]*[|\t][ \t]*|[ \t]+)(\$?)(\d+(?:,\d+)*(?:\.\d+)?)/y;
+const S_EQUALS = new RegExp(`(\\[price left out\\][^\\n=]{0,40}?=[ \\t]*)(\\$?${FIG})`, 'g');
+const S_COLUMN = new RegExp(`((?:^|\\n)[^\\n]*\\[price left out\\][ \\t]*)((?:\\n[ \\t]*\\$?${FIG}[ \\t]*(?=\\n|$))+)`, 'g');
+// A line that is only a price column's heading ("UNIT PRICE", "BID PRICE ($)"), then its lines.
+const S_HEAD_LINE = /(^|\n)([ \t]*(?:(?:UNIT|BID|CONTRACT|TOTAL|LUMP[ \t]+SUM)[ \t]+)?(?:PRICES?|COSTS?|AMOUNTS?)(?:[ \t]+(?:\(\$\)|AMOUNTS?|TOTALS?|PRICES?))*[ \t]*:?[ \t]*)((?:\n[^\n]*\S[^\n]*)+)/gi;
+const TRAILING_MONEY = /(?<![\d.,])(\$?)(\d+(?:,\d+)*(?:\.\d+)?)([ \t]*)$/;
+const EACH_AFTER = /^[ \t]*(?:EA|EACH|LS|L\.[ \t]?S)\b/i;
+// A price written in words before "dollars" or "cents".
+const NUMW = '(?:ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|ELEVEN|TWELVE|THIRTEEN|FOURTEEN|FIFTEEN|SIXTEEN|SEVENTEEN|EIGHTEEN'
+  + '|NINETEEN|TWENTY|THIRTY|FORTY|FIFTY|SIXTY|SEVENTY|EIGHTY|NINETY|HUNDRED|THOUSAND|MILLION)';
+const S_SPELLED = new RegExp(`\\b(${NUMW}(?:(?:[ \\t]+|-)(?:AND(?:[ \\t]+|-))?${NUMW})*)(?=[ \\t]+(?:DOLLARS?|CENTS?)\\b)`, 'gi');
+const S_ALONE = new RegExp(`(?<![\\d.,])\\d{1,3}(?:,\\d{3})+\\.\\d{2}(?!\\d|[,.]\\d)`, 'g');
+
+/** The rules for prices outside a read table, once over st (skip(offset): leave a match there alone). */
+function sheetPricePass(st, skip) {
+  const at = a => a[a.length - 2];
+  const all = a => a[a.length - 1];
+  const out = (pre, num) => `${pre}${PRICE_OUT}`;
+  for (const re of S_MONEY) rep(st, re, (...a) => (skip(at(a)) ? a[0] : PRICE_OUT));
+  rep(st, /[$\u20ac\u00a3]/g, (...a) => (skip(at(a)) ? a[0] : PRICE_OUT));
+  rep(st, S_RATE, (...a) => (skip(at(a)) ? a[0] : PRICE_OUT));
+  rep(st, S_RATE_SLASH, (...a) => (skip(at(a)) ? a[0] : PRICE_OUT));
+  // "1 LS @ 4,500.00": a price, unless a grade or an elevation is named
+  // before the "@" or a measure follows the figure ("@ 12.00 O.C.", "@ 2%").
+  rep(st, S_AT, (m, pre, num, off, t) => {
+    if (skip(off) || elevBefore(t, off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    if (MEASURE_AFTER.test(rest) && !LOWER_WORD.test(rest)) return m;
+    const n = num.replace(/^\$/, '');
+    if (WHOLE.test(n) && WORD_NEXT.test(rest) && !PRICE_NEXT.test(rest) && !num.startsWith('$')) return m;   // "@ 3 LOCATIONS"
+    return out(pre, num);
+  });
+  // A price word, then its figure on the line ("UNIT PRICE 45.00 PER SY",
+  // "LUMP SUM 4500", "BUDGET 7,200"), or alone on the next line.
+  const byWord = (m, pre, word, num, off, t) => {
+    if (skip(off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    if (unitAfterS(rest, /[|\t]/.test(pre.slice(word.length)))) return m;
+    const n = num.replace(/^\$/, '');
+    if (!num.startsWith('$') && WHOLE.test(n)) {
+      const wordy = WORD_NEXT.test(rest) && !PRICE_NEXT.test(rest);
+      if (isYear(n) && wordy) return m;                                             // BUDGET 2027 FIELD WORK
+      if (WEAK_PRICE.test(word.replace(/\s+/g, ' ')) && (n.length === 1 || wordy)) return m;   // AMOUNT: 3 LIFTS, ESTIMATE 1
+    }
+    return out(pre, num);
+  };
+  rep(st, S_WORD, byWord);
+  rep(st, S_WORD_NEXT, byWord);
+  rep(st, S_WORDS_BETWEEN, (m, pre, num, off, t) => {
+    if (skip(off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    const n = num.replace(/^\$/, '');
+    if (unitAfterS(rest)) return m;
+    if (!num.startsWith('$') && !MONEY_LIKE.test(n) && !(WHOLE.test(n) && n.length >= 3 && !(isYear(n) && WORD_NEXT.test(rest) && !PRICE_NEXT.test(rest)))) return m;
+    return out(pre, num);
+  });
+  rep(st, S_TOTAL, (m, pre, num, off, t) => (skip(off) || unitAfterS(t.slice(off + m.length, off + m.length + 60), true) ? m : out(pre, num)));
+  rep(st, S_ADD, (m, pre, num, off, t) => {
+    if (skip(off)) return m;
+    const rest = lineAfter(t, off + m.length);
+    // "ADD 1,350 TO THE TOPSOIL QUANTITY": a quantity named in the words right after it.
+    return unitAfterS(rest) || /\b(?:QUANTIT|QTY)/i.test(/^[^.;:|\u2014]{0,40}/.exec(rest)[0]) ? m : out(pre, num);
+  });
+  // A bid line: a quantity, its pay unit, then its price (between cells, or
+  // one cell a line as a text layer has it).
+  const bid = (m, pre, num, off, t) => {
+    if (skip(off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    if (unitAfterS(rest, true)) return m;
+    const n = num.replace(/^\$/, '');
+    if (!num.startsWith('$') && WHOLE.test(n) && !/^[ \t]*(?:[|\t]|\n|$|\$?\d)/.test(rest)) return m;
+    return out(pre, num);
+  };
+  rep(st, S_BID_LINE, bid);
+  // Unit first: across lines (a text layer's cells) only a figure written as money.
+  rep(st, S_UNIT_FIRST, (m, pre, num, off, t) => (pre.includes('\n') && !num.startsWith('$') && !MONEY_LIKE.test(num) ? m : bid(m, pre, num, off, t)));
+  rep(st, S_LUMP, (m, pre, num, off, t) => {
+    if (skip(off) || unitAfterS(t.slice(off + m.length, off + m.length + 60), true)) return m;
+    const n = num.replace(/^\$/, '');
+    return num.startsWith('$') || MONEY_LIKE.test(n) || (WHOLE.test(n) && n.length >= 3) ? out(pre, num) : m;
+  });
+  rep(st, S_TIMES, bid);
+  // A figure at the end of a dotted leader ("MOBILIZATION (LUMP SUM) ...... 750.00").
+  rep(st, S_LEADER, (m, dots, gap, num, off, t) => {
+    if (skip(off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    if (unitAfterS(rest) || elevBefore(t, off)) return m;
+    const n = num.replace(/^\$/, '');
+    if (!num.startsWith('$') && !MONEY_LIKE.test(n) && !PRICE_TOKEN.test(lineBefore(t, off))) return m;
+    return `${dots}${gap}${PRICE_OUT}`;
+  });
+  rep(st, S_WORDS_MONEY, (m, pre, num, off) => (skip(off) ? m : out(pre, num)));
+  rep(st, S_SPELLED, (m, words, off) => (skip(off) ? m : PRICE_OUT));
+  // After a price left out, on its line: the figures that follow it (its
+  // amount, a run of prices), up to the first with a unit after it.
+  rep(st, S_RUN, (m, run, off, t) => {
+    if (skip(off)) return m;
+    let res = '[price left out]', i = 0;
+    const tail = t.slice(off + m.length, off + m.length + 60);
+    S_RUN_ONE.lastIndex = 0;
+    for (;;) {
+      S_RUN_ONE.lastIndex = i;
+      const f = S_RUN_ONE.exec(run);
+      if (!f) break;
+      const restOf = run.slice(i + f[0].length) + tail;
+      const whole = WHOLE.test(f[3]) && !f[2];
+      const ends = /^[ \t]*(?:[|\t]|\n|$)/.test(restOf);
+      if (unitAfterS(restOf, true) || (whole && (f[3].length < 2 || !ends))) break;
+      res += `${f[1]}${PRICE_OUT}`;
+      i += f[0].length;
+    }
+    return res + run.slice(i);
+  });
+  rep(st, S_EQUALS, (m, pre, num, off, t) => (skip(off) || unitAfterS(t.slice(off + m.length, off + m.length + 60)) ? m : out(pre, num)));
+  // Figures alone on the lines after a line that ends in a price left out
+  // (a text layer's column of prices), down to the first that is not written
+  // as money (the next row's item number stays).
+  rep(st, S_COLUMN, (m, head, lines, off) => {
+    if (skip(off)) return m;
+    let stop = false;
+    return head + lines.replace(/(\n[ \t]*)(\$?)(\d+(?:,\d+)*(?:\.\d+)?)/g, (x, lead, cur, n) => {
+      if (stop || (!cur && !MONEY_LIKE.test(n))) { stop = true; return x; }
+      return `${lead}${PRICE_OUT}`;
+    });
+  });
+  // The lines under a line that is only a price column's heading ("UNIT
+  // PRICE", then "ITEM 1 100.00", "ITEM 2 110.00"): the figure each ends in,
+  // when it is written as money, down to the first line that does not end in
+  // one.
+  rep(st, S_HEAD_LINE, (m, lead, head, lines, off, t) => {
+    if (skip(off)) return m;
+    let stop = false;
+    const done = lines.split('\n').map((line, i) => {
+      if (!i || stop) return line;
+      const f = TRAILING_MONEY.exec(line);
+      if (!f || (!f[1] && !MONEY_LIKE.test(f[2])) || elevBefore(line, f.index)) { stop = true; return line; }
+      return `${line.slice(0, f.index)}${PRICE_OUT}${f[3]}`;
+    });
+    return `${lead}${head}${done.join('\n')}`;
+  });
+  rep(st, S_ALONE, (m, off, t) => {
+    if (skip(off) || elevBefore(t, off)) return m;
+    const rest = t.slice(off + m.length, off + m.length + 60);
+    return unitAfterS(rest) && !EACH_AFTER.test(rest) ? m : PRICE_OUT;          // 1,200.00 EACH is a price
+  });
+  return st;
+}
+
+/** The rules for prices outside a read table, over st until nothing more changes. */
+function sheetPriceRules(st, skip) {
+  for (let i = 0; i < 4; i++) {
+    const was = st.t;
+    sheetPricePass(st, skip);
+    if (st.t === was) break;
+  }
+  return st;
+}
+
+// A read table's header cell that heads a price column.
+const PRICE_HEAD_STRONG = /[$\u20ac\u00a3]|\b(?:PRICES?|COSTS?|UNIT[ \t]+RATES?|LUMP[ \t]*SUMS?|EXTENSIONS?|EXTENDED|EXT|DOLLARS?|FEES?|CHARGES?|USD)\b/i;
+const PRICE_HEAD_WEAK = /\b(?:AMOUNTS?|TOTALS?|SUB-?TOTALS?|VALUES?|BIDS?|ALLOWANCES?|BUDGET(?:ED)?|ESTIMATES?|RATES?)\b/i;
+const QTY_HEAD = /\b(?:QTYS?|QUANT\w*|COUNT|NO|NUMBER|ITEMS?|AREA|LENGTH|DEPTH|WIDTH|HEIGHT|SIZE|SY|SF|LF|CY|CF|EA|TONS?|GALS?|AC|ACRES?|LBS?|HRS?|HOURS|DAYS|UNITS?|SHEETS?|DATE|REV|MARK|STA|STATION|ELEV\w*|CODES?)\b|#/i;
+const isPriceHead = h => !/\bCODES?\b/i.test(h) && (PRICE_HEAD_STRONG.test(h) || (PRICE_HEAD_WEAK.test(h) && !QTY_HEAD.test(h)));
+// A column of quantities, grades or places: its figures stay as written.
+const KEEP_HEAD = /\b(?:QTYS?|QUANTIT(?:Y|IES)|ELEV\w*|EL|INV(?:ERT)?|GRADES?|STA|STATIONS?|NORTHING|EASTING|OFFSET|TW|BW|TC|BC|FFE|FG|EG|RIM|DEPTH|LENGTH|AREA|SLOPE)\b/i;
+const isKeepHead = h => KEEP_HEAD.test(h) && !isPriceHead(h);
+// A cell that is only a figure (so its line is a row, not a header).
+const FIGURE_CELL = /^[ \t]*(?:US[ \t]?)?[$\u20ac\u00a3]?[ \t]?\d[\d,.]*[ \t]*$/;
+// A table as recordToText writes it: "- NAME", then "  header | cells", then "  row | cells".
+const READ_TABLE = /(^|\n)(- [^\n]*)((?:\n {2}[^\n]*)+)/g;
+
+/** A read table's header cells, when its first line is one (two cells or more, none only a figure, one naming a price or a kept column). */
+function tableHead(body) {
+  const first = body.slice(1).split('\n')[0].slice(2);
+  const head = first.split(' | ');
+  if (head.length < 2 || head.some(h => FIGURE_CELL.test(h)) || !/[A-Za-z]/.test(first)) return null;
+  return head.some(h => isPriceHead(h) || isKeepHead(h)) ? head : null;
+}
+
+/** Prices out of a sheet's words: its read tables by their headers, then the rules for the rest. */
+function sheetPricesOut(st) {
+  const base = st.pos.length;
+  const money = new RegExp(`(?:US\\s?)?[$\\u20ac\\u00a3]?[ \\t]?${FIG}`, 'g');
+  const rules = t => sheetPriceRules({ t, pos: [] }, () => false).t;
+  rep(st, READ_TABLE, (m, lead, name, body) => {
+    const head = tableHead(body);
+    if (!head) return m;
+    const priced = head.map(isPriceHead);
+    const kept = head.map(isKeepHead);
+    const lines = body.slice(1).split('\n').map(l => l.slice(2));
+    const rows = lines.map((line, r) => {
+      if (r === 0) return rules(line);
+      const cells = line.split(' | ');
+      const shift = head.length - cells.length;
+      return cells.map((cell, j) => {
+        // A row with fewer or more cells than the header: a price column by
+        // either end counts.
+        if (priced[j] || (shift && priced[j + shift])) return cell.replace(money, PRICE_OUT);
+        if (!shift && kept[j]) return cell;
+        return rules(cell);
+      }).join(' | ');
+    });
+    return `${lead}${name}\n  ${rows.join('\n  ')}`;
+  });
+  // The rows of a table read by its header are done: the rules for the rest leave them alone.
+  const ranges = [];
+  READ_TABLE.lastIndex = 0;
+  let m;
+  while ((m = READ_TABLE.exec(st.t))) {
+    if (tableHead(m[3])) ranges.push(m.index + m[1].length, m.index + m[0].length);
+  }
+  st.pos = st.pos.concat(ranges);
+  const skip = off => {
+    for (let i = base; i + 1 < st.pos.length; i += 2) if (off >= st.pos[i] && off < st.pos[i + 1]) return true;
+    return false;
+  };
+  sheetPriceRules(st, skip);
+  st.pos = st.pos.slice(0, base);
+  return st;
+}
+
+/**
+ * A sheet's words as anyone is shown them, with positions in it followed
+ * into the cleaned text: { text, pos } (pos[i] is where positions[i] went;
+ * a position inside what was left out goes to where its marker starts).
+ */
+function sheetWordsAt(v, positions) {
+  const sheets = require('./mathis-plan-sheet');
+  const st = { t: String(v == null ? '' : v), pos: Array.isArray(positions) ? positions.slice() : [] };
+  rep(st, /[^\n]+/g, line => {
+    const out = sheets.scrubContacts(line).text;
+    if (!SEAL_LABEL.test(line) || SEAL_LABEL.test(out)) return out;
+    return out.replace(AFTER_MARK, (m, gap, words) => {
+      const ws = [];
+      const re = /[^ \t]+/g;
+      let w;
+      while ((w = re.exec(words)) && ws.length < SHEET_NAME_MAX) {
+        if (!isSheetName(w[0]) || AFTER_LICENCE_STOP.has(w[0].toUpperCase().replace(/\.$/, ''))) break;
+        ws.push(w.index + w[0].length);
+      }
+      return ws.length ? `${CONTACT_OUT}${gap}${NAME_OUT}${words.slice(ws[ws.length - 1])}` : m;
+    });
+  });
+  sheetNamesOut(st);
+  sheetPricesOut(st);
+  return { text: st.t, pos: st.pos };
+}
+
+/** A sheet's words as anyone is shown them (see above). */
+function sheetWords(v) {
+  return sheetWordsAt(v, []).text;
+}
+
 // ── The signature ─────────────────────────────────────────────────────────
 
 const ALIAS = /^[a-z]{1,8}$/;
@@ -1180,7 +1764,7 @@ async function requestReview(c, authz, id) {
 module.exports = {
   KIND, FORMAT, REVIEW_FIRST, REVIEW_END, QUIET, MAX_TOKENS, GROUP_CHARS, GROUP_SHEETS, SHEET_CHARS, PRICE_OUT,
   TITLES, FAIL, WAIT, PLAN_REVIEW_NEEDS, READ_FIRST, WHEN_DONE, UP_TO_DATE, SYSTEM_PROMPT, GROUP_SCHEMA,
-  dropMoney, dropMoneyDeep, scrubNames, clean, sheetSigSql, sheetsHashSql, setHashSql, hashOf,
+  dropMoney, dropMoneyDeep, scrubNames, clean, sheetWords, sheetWordsAt, sheetSigSql, sheetsHashSql, setHashSql, hashOf,
   sheetOf, codeSections, sheetText, planGroups, splitGroups, holdCents, expectedCents, estimateFromSizes,
   groupParams, callGroup, composeSections, bodyOf, chunksOf,
   loadSet, saveGroup, finish, upkeep, dropStale, armOnStart, armOnReread, reviewFor, getReview, requestReview,

@@ -8,7 +8,7 @@
  *                              what was read from one sheet, as the drawer's
  *                              "View what was read" shows it, with prices
  *                              and the names beside a contact or a title
- *                              left out as in the review (sheetForChat); the
+ *                              left out by the server (sheetRecord); the
  *                              sheet by its number (C-101), or its place in
  *                              the set (3); a number on several sheets lists
  *                              them; a sheet read from its text layer only
@@ -165,12 +165,12 @@ async function listSets(c) {
 const norm = v => String(v == null ? '' : v).toUpperCase().replace(/\s+/g, '').replace(/[‐-―]/g, '-');
 
 /*
- * A sheet's reading as Mathis is handed it: the prices written on it and the
- * names the review's scrubber can tell (./plan-review.js dropMoney,
- * scrubNames) left out, line breaks kept. The drawer's own record view is
- * not changed.
+ * A sheet's reading with the prices written on it, its contacts and the
+ * names beside them left out, line breaks kept (./plan-review.js
+ * sheetWords). The server's sheet record (sheetRecord) is already this text,
+ * so the drawer's "View what was read" and Mathis are handed the same words.
  */
-const sheetForChat = t => review().dropMoney(review().scrubNames(String(t == null ? '' : t)));
+const sheetForChat = t => review().sheetWords(t);
 
 async function readSheet(c, input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -199,7 +199,7 @@ async function readSheet(c, input) {
     digest: {
       kind: 'plans', mode: 'sheet', notice: lib.NOTICE, set, found: true,
       sheet: { seq: Number(rec.sheet.seq), page: Number(rec.sheet.page), number: rec.sheet.number || null, title: rec.sheet.title || null },
-      read: Boolean(rec.read), textOnly: !rec.read, scan: Boolean(sh.scan), text: rec.read ? sheetForChat(rec.text) : null,
+      read: Boolean(rec.read), textOnly: !rec.read, scan: Boolean(sh.scan), text: rec.read ? rec.text : null,
       verbatim: Boolean(rec.verbatim), cut: Boolean(rec.cut), readAt: rec.readAt || null,
       preview: Boolean(sh.reading && sh.reading.preview),
     },

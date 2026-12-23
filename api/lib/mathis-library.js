@@ -3336,6 +3336,117 @@ function snippetOf(v) {
   return s.length > SNIPPET_CHARS ? s.slice(0, SNIPPET_CHARS - 1) + '…' : s;
 }
 
+// ── A plan set's passages as anyone is shown them ───────────────────────
+// A plan set's passages are stored as read, so search finds a sheet by
+// what is written on it. What is shown of one (a search snippet, the set's
+// text) leaves out prices, contacts and the names beside them, as the
+// sheet's own "View what was read" does (./plan-review.js sheetWords). A
+// sheet's passages were cut with no overlap (doc-text.js chunkPages), so a
+// name, a price or a table's header can sit across a cut: the sheet is
+// cleaned whole, from all its stored passages in order, and each passage is
+// shown as its own part of the cleaned whole (sheetWordsAt follows where each
+// one starts). What a cut split goes to the passage after it. Every passage
+// after a sheet's first opens with its "continued" header line, which is
+// put back, cleaned. A cut inside a line (chunkPages cuts a line longer than
+// a passage at a space) is joined back with a space, a cut between lines
+// with a line break; where it could be either, a space. The index and the
+// review (no page) are cleaned a passage at a time. Works on both chunk
+// numberings (by chunk order on the page).
+
+/**
+ * One sheet's stored passages ([{ chunk_no, body }], all of one page, in
+ * chunk order) as shown → Map(chunk_no → text).
+ */
+function planPassages(rows) {
+  const out = new Map();
+  const parts = (rows || []).map((r, i) => {
+    const lines = String(r.body == null ? '' : r.body).split('\n');
+    const header = i > 0 && lines.length > 1 ? lines.shift() : null;
+    return { chunkNo: Number(r.chunk_no), header, body: lines.join('\n') };
+  });
+  if (!parts.length) return out;
+  // The room chunkPages left for a passage's text: a line longer than it was cut at a space.
+  const cont = parts.find(x => x.header != null);
+  const room = cont ? CHUNK_CHARS - cont.header.length - 1 : CHUNK_CHARS;
+  let whole = '';
+  const starts = [];
+  parts.forEach((x, i) => {
+    if (i) {
+      const prev = parts[i - 1].body;
+      const last = prev.slice(prev.lastIndexOf('\n') + 1);
+      const first = x.body.split('\n', 1)[0];
+      whole += last.length + 1 + first.length > room ? ' ' : '\n';
+      starts.push(whole.length);
+    }
+    whole += x.body;
+  });
+  const { text, pos } = planReview.sheetWordsAt(whole, starts);
+  const at = [0, ...pos, text.length];
+  parts.forEach((x, i) => {
+    const own = text.slice(at[i], Math.max(at[i], at[i + 1])).replace(/\s+$/, '');
+    out.set(x.chunkNo, x.header == null ? own : `${planReview.sheetWords(x.header)}\n${own}`);
+  });
+  return out;
+}
+
+/**
+ * Plan-set passages as shown (planPassages): hits [{ doc_id, chunk_no, page,
+ * body }] → their cleaned texts, in order. Every passage of each sheet hit
+ * is read in one statement; none for a hit with no page (the index, the
+ * review), which is cleaned alone.
+ */
+async function planShown(sql, s, hits) {
+  const pages = new Map();
+  for (const h of hits) if (h.page != null) pages.set(`${Number(h.doc_id)}|${Number(h.page)}`, [Number(h.doc_id), Number(h.page)]);
+  const shown = new Map();
+  if (pages.size) {
+    const list = [...pages.values()];
+    const rows = await sql`SELECT c.doc_id, c.chunk_no, c.page, c.body FROM mathis_library_chunks c
+      JOIN unnest(${list.map(x => x[0])}::bigint[], ${list.map(x => x[1])}::int[]) AS w(d, p) ON c.doc_id = w.d AND c.page = w.p
+      WHERE c.company_code = ${s.companyCode}
+      ORDER BY c.doc_id, c.page, c.chunk_no`;
+    const byPage = new Map();
+    for (const r of rows || []) {
+      const k = `${Number(r.doc_id)}|${Number(r.page)}`;
+      if (!byPage.has(k)) byPage.set(k, []);
+      byPage.get(k).push(r);
+    }
+    for (const [k, list2] of byPage) {
+      const doc = k.split('|')[0];
+      for (const [no, t] of planPassages(list2)) shown.set(`${doc}|${no}`, t);
+    }
+  }
+  return hits.map(h => {
+    const k = `${Number(h.doc_id)}|${Number(h.chunk_no)}`;
+    return h.page != null && shown.has(k) ? shown.get(k) : planReview.sheetWords(String(h.body == null ? '' : h.body));
+  });
+}
+
+/**
+ * Plan-set hits as shown: { snippet, hit } each, in order. The snippet is cut
+ * from the cleaned passage (planShown), never from the stored one: ranked
+ * hits (words null) by ts_headline over it, with the options every other
+ * document's snippet has; the fallback's by windowAround with its own words.
+ * hit is whether the cleaned passage still matches the search, so a search
+ * never finds a sheet by a price or a name it does not show. Two statements
+ * at most; none for no hits.
+ */
+async function planSnippets(sql, s, hits, q, words) {
+  if (!hits.length) return [];
+  const cleaned = await planShown(sql, s, hits);
+  if (words) {
+    return cleaned.map(t => ({ snippet: windowAround(t, words), hit: words.some(w => t.toLowerCase().includes(w)) }));
+  }
+  const heads = await sql`SELECT t.i::int AS i, ts_headline('english', t.b, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
+      (to_tsvector('english', t.b) @@ websearch_to_tsquery('english', ${q})) AS hit
+    FROM unnest(${cleaned}::text[]) WITH ORDINALITY AS t(b, i)`;
+  const byI = new Map((heads || []).map(x => [Number(x.i), x]));
+  return cleaned.map((t, k) => {
+    const x = byI.get(k + 1);
+    return { snippet: snippetOf(x ? x.snippet : ''), hit: Boolean(x && truthy(x.hit)) };
+  });
+}
+
 function resultOf(r, snippet) {
   const out = {
     documentId: Number(r.doc_id),
@@ -3446,6 +3557,7 @@ async function searchPassages(sql, s, q, n) {
   const ranked = rechecked(await run(sql, F`SELECT r.doc_id, r.chunk_no, r.page, r.title, r.kind, r.content_type, r.ocr,
            r.division, r.visibility, r.rank, r.company_code, r.owner_id, r.status, r.min_level, r.folder_id,
            ts_headline('english', r.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
+           CASE WHEN r.kind = ${PLAN_KIND} THEN r.body END AS body,
            ${folderChainOf('r.folder_id', 'r.company_code')} AS folder_chain
     FROM (
       SELECT p.*, row_number() OVER (PARTITION BY p.doc_id ORDER BY p.rank DESC, p.chunk_no) AS nth
@@ -3469,7 +3581,14 @@ async function searchPassages(sql, s, q, n) {
     ORDER BY r.rank DESC, r.created_at DESC, r.doc_id DESC, r.chunk_no
     LIMIT ${n}`));
   if (ranked.length) {
-    return { ...out, matchedBy: 'text', results: ranked.map(r => resultOf(r, snippetOf(r.snippet))) };
+    // A plan set's snippet is cut from its cleaned passage, and a passage
+    // that matched only by what is left out of it is no hit (planSnippets).
+    const plans = ranked.filter(isPlanRow);
+    const got = await planSnippets(sql, s, plans, q, null);
+    const planOf = new Map(plans.map((r, i) => [r, got[i]]));
+    const results = ranked.filter(r => !planOf.has(r) || planOf.get(r).hit)
+      .map(r => resultOf(r, planOf.has(r) ? planOf.get(r).snippet : snippetOf(r.snippet)));
+    if (results.length) return { ...out, matchedBy: 'text', results };
   }
 
   const words = fallbackWords(q);
@@ -3489,12 +3608,18 @@ async function searchPassages(sql, s, q, n) {
     return { r, i, hits: words.filter(w => lc.includes(w)).length };
   });
   scored.sort((a, b) => b.hits - a.hits || a.i - b.i);
+  // A plan set's snippet is cut from its cleaned passage, and a passage that
+  // holds the words only in what is left out of it is no hit (planSnippets).
+  const plans = scored.map(x => x.r).filter(isPlanRow);
+  const got = await planSnippets(sql, s, plans, q, words);
+  const planOf = new Map(plans.map((r, i) => [r, got[i]]));
   const perDoc = new Map();
   const perSheet = new Map();
   const results = [];
   for (const { r } of scored) {
     const k = String(r.doc_id);
     const plan = r.kind === PLAN_KIND;
+    if (plan && !(planOf.get(r) || {}).hit) continue;
     if ((perDoc.get(k) || 0) >= (plan ? PLAN_SEARCH_PER_SET : SEARCH_PER_DOC)) continue;
     if (plan) {
       // A sheet, the index, or the review (chunks 500..999, no page): a slot each.
@@ -3504,7 +3629,7 @@ async function searchPassages(sql, s, q, n) {
       perSheet.set(ks, (perSheet.get(ks) || 0) + 1);
     }
     perDoc.set(k, (perDoc.get(k) || 0) + 1);
-    results.push(resultOf(r, windowAround(r.body, words)));
+    results.push(resultOf(r, plan ? planOf.get(r).snippet : windowAround(r.body, words)));
     if (results.length >= n) break;
   }
   return { ...out, matchedBy: results.length ? 'words' : null, results };
@@ -3662,9 +3787,10 @@ async function findInLibrary(c, authz, query) {
   // passage is made for it.
   const ranked = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.named AS hit_named,
          CASE WHEN b.named THEN NULL
-              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text
+              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text,
+         b.chunk_no AS hit_chunk, CASE WHEN d.kind = ${PLAN_KIND} AND NOT b.named THEN b.body END AS hit_body
     FROM (
-      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named
+      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named, x.chunk_no
       FROM (
         SELECT c.doc_id, c.chunk_no, c.page, c.body, d.created_at, (d.id = ANY(${named}::bigint[])) AS named,
                ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
@@ -3700,9 +3826,10 @@ async function findInLibrary(c, authz, query) {
     // that step whole), so the passages are read one document at a time,
     // newest first, only until enough are found, whatever the planner
     // thinks of a small library.
-    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count,
+             b.chunk_no AS hit_chunk
       FROM (
-        SELECT k.id, k.created_at, p.page, p.body, p.hits
+        SELECT k.id, k.created_at, p.page, p.body, p.hits, p.chunk_no
         FROM (
           SELECT d.id, d.company_code, d.created_at FROM mathis_library_docs d
           WHERE ${readableFilter(s)}
@@ -3712,7 +3839,7 @@ async function findInLibrary(c, authz, query) {
           OFFSET 0
         ) k
         CROSS JOIN LATERAL (
-          SELECT c.page, c.body, h.hits
+          SELECT c.page, c.body, h.hits, c.chunk_no
           FROM mathis_library_chunks c
           CROSS JOIN LATERAL (SELECT count(*)::int AS hits FROM unnest(${wpats}::text[]) AS w(p) WHERE c.body ILIKE w.p) h
           WHERE c.doc_id = k.id AND c.company_code = k.company_code
@@ -3730,7 +3857,21 @@ async function findInLibrary(c, authz, query) {
     insideRows = confirmNow(s, recheck(s, rows)).sort((x, y) => Number(y.hit_count) - Number(x.hit_count));
     snippet = r => windowAround(r.hit_text, words);
   }
-  insideRows = keep(insideRows, FIND_INSIDE, 'inside');
+  // A plan set's snippet is cut from its cleaned passage (planSnippets),
+  // never from the stored one, and a set whose passage matched only by what
+  // is left out of it is no hit. Read in turn until there are enough.
+  const planSnip = new Map();
+  const shownRows = [];
+  for (let i = 0; i < insideRows.length && shownRows.length <= FIND_INSIDE;) {
+    const batch = insideRows.slice(i, i + FIND_INSIDE + 1 - shownRows.length);
+    i += batch.length;
+    const plans = batch.filter(isPlanRow);
+    const got = await planSnippets(sql, s, plans.map(r => ({ doc_id: r.id, chunk_no: r.hit_chunk, page: r.hit_page,
+      body: words.length ? r.hit_text : r.hit_body })), q, words.length ? words : null);
+    plans.forEach((r, k) => planSnip.set(r, got[k]));
+    for (const r of batch) if (!planSnip.has(r) || planSnip.get(r).hit) shownRows.push(r);
+  }
+  insideRows = keep(shownRows, FIND_INSIDE, 'inside');
 
   // Places: every folder on every path named in one statement, and only
   // folders this login may read (pathFrom). Each is read with its chain in
@@ -3749,7 +3890,7 @@ async function findInLibrary(c, authz, query) {
   out.inside = insideRows.map(r => ({
     ...metaFor(r, s),
     path: pathOf(folderOf(r)),
-    match: { snippet: snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
+    match: { snippet: planSnip.has(r) ? planSnip.get(r).snippet : snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
   }));
   return out;
 }
@@ -4096,15 +4237,30 @@ async function readDocument(c, authz, id, { fromChunk, maxChars } = {}) {
   let lastPage;
   let at = from;
   let nextChunk = null;
+  // A plan set's passages are given cleaned, each sheet's cleaned whole
+  // (planPassages): every passage of the sheets a batch reaches is read for
+  // that in one statement, once a sheet.
+  const plan = isPlanRow(row);
+  const sheetsShown = new Map();
+  const shownOf = r => {
+    const got = r.page == null ? null : (sheetsShown.get(Number(r.page)) || new Map()).get(Number(r.chunk_no));
+    return got == null ? planReview.sheetWords(String(r.body == null ? '' : r.body)) : got;
+  };
   for (;;) {
     const rows = await sql`SELECT chunk_no, page, body FROM mathis_library_chunks
       WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND chunk_no >= ${at}
       ORDER BY chunk_no LIMIT ${batch}`;
+    const need = plan ? [...new Set(rows.filter(r => r.page != null).map(r => Number(r.page)))].filter(pg => !sheetsShown.has(pg)) : [];
+    if (need.length) {
+      const all = await sql`SELECT chunk_no, page, body FROM mathis_library_chunks
+        WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND page = ANY(${need}::int[]) ORDER BY page, chunk_no`;
+      for (const pg of need) sheetsShown.set(pg, planPassages((all || []).filter(r => Number(r.page) === pg)));
+    }
     let stopped = false;
     for (const r of rows) {
       const page = num(r.page);
       const marker = page != null && page !== lastPage ? `${text ? '\n\n' : ''}[${label} ${page}]\n` : (text ? '\n\n' : '');
-      const piece = marker + cleanText(r.body);
+      const piece = marker + cleanText(plan ? shownOf(r) : r.body);
       if (text && text.length + piece.length > cap) { nextChunk = Number(r.chunk_no); stopped = true; break; }
       text += piece;
       lastPage = page;
@@ -4177,6 +4333,6 @@ module.exports = {
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
-    findWords, stemOf, nameStems, nameQuery, readableRow,
+    findWords, stemOf, nameStems, nameQuery, readableRow, planPassages,
   },
 };

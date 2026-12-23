@@ -1845,7 +1845,14 @@
         const wrap = el('div', 'mpv-text');
         wrap.dataset.key = String(s.seq);
         wrap.appendChild(el('h3', null, sheetName(s)));
-        wrap.appendChild(el('div', 'mpv-prose', j && j.text != null ? String(j.text) : ''));
+        // Prices and contact names are left out by the server, said once above the text.
+        const left = j && typeof j.leftOut === 'string' ? j.leftOut : '';
+        let text = j && j.text != null ? String(j.text) : '';
+        if (left) {
+          wrap.appendChild(el('p', 'mpv-note', left));
+          if (text.endsWith(left)) text = text.slice(0, -left.length).trimEnd();
+        }
+        wrap.appendChild(el('div', 'mpv-prose', text));
         return wrap;
       });
     };

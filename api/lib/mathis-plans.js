@@ -145,6 +145,8 @@ const NOT_READING      = 'This plan set isn\'t being read just now.';
 const PLATFORM_ONLY    = 'Only a platform admin can turn the plan reader on or off.';
 const PICTURES = 'read from the sheet\'s pictures and text layer. Quantities are as written on the sheet; none are measured.';
 const PICTURES_SHORT = 'read from the sheet\'s pictures and text layer.';
+// Said under every sheet's reading as it is shown ("View what was read", Mathis).
+const LEFT_OUT = 'Prices and contact names are left out.';
 
 // ── Small helpers ─────────────────────────────────────────────────────────
 
@@ -1296,11 +1298,12 @@ async function planSheets(c, authz, id) {
     sheets: rows.map((r, i) => ({
       seq: Number(r.seq),
       page: i + 1,
-      number: r.sheet_number || null,
-      title: r.sheet_title || null,
-      revision: r.revision || null,
+      // Read off the sheet: prices and contact names left out, as in the review's index.
+      number: r.sheet_number ? review.sheetWords(r.sheet_number) : null,
+      title: r.sheet_title ? review.sheetWords(r.sheet_title) : null,
+      revision: r.revision ? review.sheetWords(r.revision) : null,
       revisionDate: r.revision_date || null,
-      project: r.project_title || null,
+      project: r.project_title ? review.sheetWords(r.project_title) : null,
       words: Number(r.text_words) || 0,
       sizeBytes: Number(r.size_bytes),
       scan: Boolean(r.scan),
@@ -1685,8 +1688,12 @@ async function sheetPreview(c, authz, id, seq) {
 /**
  * What was read from one sheet's pictures, as the text Mathis searches (the
  * header and the record, as in its chunks), under the read rule: { notice,
- * sheet: { seq, page, number, title }, read, text, verbatim, cut, readAt }.
- * read false (text null) for a sheet not read from its pictures yet.
+ * sheet: { seq, page, number, title }, read, text, verbatim, cut, readAt,
+ * leftOut }. read false (text null) for a sheet not read from its pictures
+ * yet. Prices, contacts and the names beside them are left out of the text
+ * and the sheet's number and title, and the text ends with LEFT_OUT (also
+ * given as leftOut, for a page to show it once), so a page open from before
+ * says it too.
  */
 async function sheetRecord(c, authz, id, seq) {
   const { s, sql, docId, row, seq: k } = await readableSheet(c, authz, id, seq);
@@ -1697,11 +1704,16 @@ async function sheetRecord(c, authz, id, seq) {
   if (!sh) throw new LibraryError(404, NO_SHEET);
   const record = parseJson(sh.record_json);
   const sheet = { seq: k, page: Number(sh.page), number: sh.sheet_number || tbValue(record, 'sheet_number'), title: sh.sheet_title || tbValue(record, 'sheet_title') };
+  // Prices and contact names left out on the server (plan-review.js
+  // sheetWords), the same text Mathis is handed; the picture is unchanged.
+  if (sheet.number) sheet.number = review.sheetWords(sheet.number);
+  if (sheet.title) sheet.title = review.sheetWords(sheet.title);
   if (!record) return { notice: lib.NOTICE, sheet, read: false, text: null, verbatim: false, cut: false, readAt: null };
   const r = recordText(titleOf(row.title) || DEFAULT_TITLE, sh, Number(sh.page), record);
   return {
-    notice: lib.NOTICE, sheet, read: true, text: P.cleanText(r.text), verbatim: recordVerbatim(record, sh), cut: r.cut,
+    notice: lib.NOTICE, sheet, read: true, text: `${review.sheetWords(P.cleanText(r.text))}\n\n${LEFT_OUT}`, verbatim: recordVerbatim(record, sh), cut: r.cut,
     readAt: sh.read_at == null ? null : new Date(sh.read_at).toISOString(),
+    leftOut: LEFT_OUT,
   };
 }
 
