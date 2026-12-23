@@ -14187,7 +14187,7 @@ function _crmDateInp(o, field) {
 const _CRM_OPP_COLS = [
   { f: 'tag',               label: 'Tag',               w: 5.5, cell: o => _crmTagSel(o) },
   { f: 'lead_contact',      label: 'Lead Contact',      w: 6,   cell: o => _crmListSel(o, 'lead_contact', 'crm_lead_contacts', 'who') },
-  { f: 'name',              label: 'Name',              w: 7,   cell: o => _crmInp(o, 'name',              'Opportunity name') },
+  { f: 'name',              label: 'Job Type',          w: 7,   cell: o => _crmInp(o, 'name',              'Job type') },
   { f: 'company',           label: 'Company',           w: 7.5, cell: o => _crmInp(o, 'company',           'Company') },
   { f: '_last_touch',       label: 'Last Touch',        w: 5,   filter: false,
     cell: o => _crmTouchCell(_crmTouchForOpp(o)),
@@ -18387,6 +18387,8 @@ function _crmShowUploadModal(type, file) {
       email: 'work_email', phone: 'work_phone', website: 'work_website' };
     const headers = raw[0].map(h => {
       const n = _normHdr(h);
+      // The Opportunities tab shows (and exports) its name column as "Job Type".
+      if (type === 'opportunities' && n === 'job_type') return 'name';
       return (type === 'schools' && _CRM_SCHOOL_HDR_ALIAS[n]) || _HDR_ALIAS[n] || n;
     });
     const fields  = _CRM_UPLOAD_FIELDS[type];
