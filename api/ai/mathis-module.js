@@ -11,7 +11,26 @@
  *   DELETE ?id=N        forget one of them
  *   POST   { action: 'pin' | 'unpin', id }
  *                       pin or unpin one of them for the caller (idempotent;
- *                       at most PIN_LIMIT pinned)
+ *                       at most PIN_LIMIT pinned), or one shared with them
+ *
+ * Sharing one of them with people in the company (../lib/mathis-share.js
+ * explains who sees what; every call below answers the one NOT_AVAILABLE
+ * 404 for anything the caller may not open or change):
+ *   POST   { action: 'share' | 'update' | 'advance' | 'unshare', id, ... }
+ *                       the owner's: share it, change who can read it,
+ *                       Share the rest, stop sharing it
+ *   POST   { action: 'hide' | 'seen', id[, endId] }
+ *                       the reader's: remove it from their list, mark it read
+ *   GET    ?shared=N    one conversation shared with the caller, as they may
+ *                       see it now
+ *   GET    ?shared=count
+ *                       how many shared with them by name are New
+ *   GET    ?people=1&q= names in the company, for the share form
+ *   GET    ?shareTargets=1
+ *                       where the caller may share (as the library files)
+ *   GET                 also lists the conversations shared with the caller
+ *                       (sharedWithMe, sharedUnseen) and, on the caller's
+ *                       own shared ones, who can read them (share)
  *   GET    ?catalog=1   what this login can ask about, and at which level
  *                       (per division, and per dataset as bestTier)
  *   GET    ?pulse=1     a few live figures per division this login holds, at
@@ -150,12 +169,31 @@ function titleOf(first) {
 //
 // Which conversations a caller can open, for a pin: their own from this page
 // (company, user and division 'all' — exactly the list's rule, so only a
-// conversation the drawer lists can be pinned). A conversation shared with
-// them joins this rule when sharing does: each statement below (and the
-// list's `pins`) checks it with the same three columns, the one place in
-// each statement to widen.
+// conversation the drawer lists can be pinned), or one shared with them
+// whose share they are in the audience of, of which they can see a question
+// and answer now (sharedWith, and share.openableShared before the statement),
+// and that they have not removed from their list. The count against
+// PIN_LIMIT leaves out shared ones they cannot open now or removed from
+// their list (share.pinsNotCounted, read before the statement: one pinned
+// meanwhile from another tab is counted). On a preview the shared half is
+// off: own conversations only.
 
-const MARK_ACTIONS = new Set(['pin', 'unpin']);
+const MARK_ACTIONS = new Set(['pin', 'unpin', 'hide', 'seen']);
+const SHARE_ACTIONS = new Set(share.SHARE_ACTIONS);
+
+/**
+ * A conversation shared with the caller, as SQL over a mathis_threads alias:
+ * from the Mathis page, its share row there, the caller in its audience.
+ * FALSE when `on` is false.
+ */
+function sharedWith(authz, alias, on) {
+  const { F } = share._share;
+  if (!on) return F`FALSE`;
+  return F`(${alias}.division = 'all' AND EXISTS (
+      SELECT 1 FROM mathis_thread_shares sh
+      WHERE sh.thread_id = ${alias}.id AND sh.company_code = ${alias}.company_code AND sh.owner_id = ${alias}.user_id
+        AND ${share.audienceSql(authz)}))`;
+}
 
 /** A body's JSON object; {} for none; null for anything that is not one. */
 function bodyOf(req) {
@@ -188,21 +226,29 @@ function bodyIdFrom(raw) {
  * insertUnderLimit in api/lib/mathis-library.js). Pinning one already pinned
  * keeps its first pinned_at and does not count itself.
  */
-async function pinThread(sql, authz, id) {
+async function pinThread(sql, authz, id, shared = false) {
   const c = authz.companyCode, u = authz.userId;
+  const { F, runF } = share._share;
+  const skip = share.sharingHere() ? await share.pinsNotCounted(sql, authz) : [];
   const [, rows] = await sql.transaction([
     sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-pins:${c}:${u}`})) IS NULL AS n`,
-    sql`
+    runF(sql, F`
       WITH t AS (
         SELECT id FROM mathis_threads
-        WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+        WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+                              OR (${sharedWith(authz, F`mathis_threads`, shared)} AND NOT EXISTS (
+                                    SELECT 1 FROM mathis_thread_marks h
+                                    WHERE h.thread_id = mathis_threads.id AND h.user_id = ${u} AND h.company_code = ${c}
+                                      AND h.hidden_at IS NOT NULL)))
       ), n AS (
         SELECT COUNT(*)::int AS pins
         FROM mathis_thread_marks k
         JOIN mathis_threads o ON o.id = k.thread_id
         WHERE k.company_code = ${c} AND k.user_id = ${u} AND k.pinned_at IS NOT NULL
           AND k.thread_id <> ${id}
-          AND o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all'
+          AND ((o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all')
+               OR (${sharedWith(authz, F`o`, share.sharingHere())} AND k.hidden_at IS NULL
+                   AND NOT (k.thread_id = ANY(${skip}::bigint[]))))
       ), put AS (
         INSERT INTO mathis_thread_marks (user_id, thread_id, company_code, pinned_at)
         SELECT ${u}::int, t.id, ${c}::text, NOW() FROM t, n WHERE n.pins < ${PIN_LIMIT}::int
@@ -211,7 +257,7 @@ async function pinThread(sql, authz, id) {
         RETURNING thread_id
       )
       SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM put)::int AS pinned
-    `,
+    `),
   ], { isolationLevel: 'ReadCommitted' });
   const r = (rows && rows[0]) || {};
   if (!Number(r.found)) return 'gone';
@@ -223,12 +269,14 @@ async function pinThread(sql, authz, id) {
  * not pinned) or 'gone'. Only pinned_at is cleared: the mark row stays for
  * whatever else it will hold for this person.
  */
-async function unpinThread(sql, authz, id) {
+async function unpinThread(sql, authz, id, shared = false) {
   const c = authz.companyCode, u = authz.userId;
-  const rows = await sql`
+  const { F, runF } = share._share;
+  const rows = await runF(sql, F`
     WITH t AS (
       SELECT id FROM mathis_threads
-      WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+      WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+                            OR ${sharedWith(authz, F`mathis_threads`, shared)})
     ), off AS (
       UPDATE mathis_thread_marks k SET pinned_at = NULL
       FROM t
@@ -236,7 +284,7 @@ async function unpinThread(sql, authz, id) {
       RETURNING k.thread_id
     )
     SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM off)::int AS unpinned
-  `;
+  `);
   return Number(((rows && rows[0]) || {}).found) ? 'unpinned' : 'gone';
 }
 
@@ -887,7 +935,7 @@ module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  // POST is the pin and unpin only. The catalog and the site plan's figures
+  // POST is the marks and sharing only. The catalog and the site plan's figures
   // are reads, GET only, as they were before pins made POST a method here.
   if (req.method === 'POST' && req.query && (req.query.pulse || req.query.catalog)) {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -946,23 +994,51 @@ module.exports = async (req, res) => {
 
   const sql = neon(process.env.DATABASE_URL);
 
-  // ── Pin or unpin one conversation ─────────────────────────────────────────
+  // ── Pin, unpin, remove from my list, mark read; share ─────────────────────
   // Checked when written: the caller must be able to open it at that moment.
   // Anything they cannot open is the one NOT_AVAILABLE answer.
   if (req.method === 'POST') {
     const b = bodyOf(req);
     if (!b) return res.status(400).json({ error: 'The request body must be a JSON object.' });
-    if (!MARK_ACTIONS.has(b.action)) return res.status(400).json({ error: 'Unknown action.' });
+    if (!MARK_ACTIONS.has(b.action) && !SHARE_ACTIONS.has(b.action)) return res.status(400).json({ error: 'Unknown action.' });
     const tid = bodyIdFrom(b.id);
     if (!tid) return res.status(400).json({ error: 'id is required' });
+    if (SHARE_ACTIONS.has(b.action)) {
+      try {
+        const out = await share.shareAction(sql, authz, b, tid);
+        if (out.status === 404) return res.status(404).json({ error: NOT_AVAILABLE });
+        if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+        return res.status(200).json(out.body);
+      } catch (err) {
+        console.error('[mathis-module] ' + b.action + ' failed:', err.message);
+        return res.status(503).json({ error: 'Could not change sharing just now.' });
+      }
+    }
+    // seen: up to the end the server shows them now, or the lower end the
+    // page says it showed (endId, optional).
+    const endId = b.action === 'seen' && b.endId != null ? bodyIdFrom(b.endId) : null;
+    if (b.action === 'seen' && b.endId != null && !endId) return res.status(400).json({ error: 'endId must be a message id' });
     try {
-      const out = b.action === 'pin' ? await pinThread(sql, authz, tid) : await unpinThread(sql, authz, tid);
+      if (b.action === 'hide') {
+        if (!(await share.hideShared(sql, authz, tid))) return res.status(404).json({ error: NOT_AVAILABLE });
+        return res.status(200).json({ ok: true, id: tid, hidden: true, pinned: false });
+      }
+      if (b.action === 'seen') {
+        const seen = await share.markSeen(sql, authz, tid, endId);
+        if (seen == null) return res.status(404).json({ error: NOT_AVAILABLE });
+        return res.status(200).json({ ok: true, id: tid, seenThrough: seen });
+      }
+      const act = b.action === 'pin' ? pinThread : unpinThread;
+      let out = await act(sql, authz, tid);
+      // Not one of the caller's own: one shared with them, if they can open it now.
+      if (out === 'gone' && share.sharingHere() && await share.openableShared(sql, authz, tid)) out = await act(sql, authz, tid, true);
       if (out === 'gone') return res.status(404).json({ error: NOT_AVAILABLE });
       if (out === 'full') return res.status(409).json({ error: PIN_FULL });
       return res.status(200).json({ ok: true, id: tid, pinned: out === 'pinned' });
     } catch (err) {
       console.error('[mathis-module] ' + b.action + ' failed:', err.message);
-      return res.status(503).json({ error: b.action === 'pin' ? 'Could not pin that just now.' : 'Could not unpin that just now.' });
+      return res.status(503).json({ error: b.action === 'pin' ? 'Could not pin that just now.'
+        : b.action === 'unpin' ? 'Could not unpin that just now.' : 'Could not change that just now.' });
     }
   }
 
@@ -973,18 +1049,82 @@ module.exports = async (req, res) => {
     if (!id) return res.status(400).json({ error: 'id is required' });
     try {
       // Ownership is part of the WHERE: a thread that is not theirs is
-      // indistinguishable from one that does not exist.
-      const gone = await sql`
-        DELETE FROM mathis_threads
-        WHERE id = ${id} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
-        RETURNING id
-      `;
+      // indistinguishable from one that does not exist. A shared one also
+      // writes one audit row that its share ended (ids and counts, no
+      // words), in the same statement; its share and people go with it.
+      // Behind the owner's sharing lock (share.ownerLock): a Share in flight
+      // finishes first, so the share it wrote is the one audited as ended.
+      const [, gone] = await sql.transaction([share.ownerLock(sql, authz.companyCode, authz.userId), sql`
+        WITH sh AS (
+          SELECT s.id, s.thread_id, s.visibility, s.division, s.min_level, s.through_turn,
+                 (SELECT COUNT(*)::int FROM mathis_thread_people p WHERE p.share_id = s.id) AS people
+          FROM mathis_thread_shares s
+          WHERE s.thread_id = ${id} AND s.company_code = ${authz.companyCode} AND s.owner_id = ${authz.userId}
+        ), gone AS (
+          DELETE FROM mathis_threads
+          WHERE id = ${id} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
+          RETURNING id
+        ), aud AS (
+          INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+          SELECT ${authz.companyCode}, sh.thread_id, ${authz.userId}, 'forgotten',
+                 jsonb_build_object('shareId', sh.id, 'visibility', sh.visibility, 'division', sh.division,
+                                    'minLevel', sh.min_level, 'throughTurn', sh.through_turn, 'people', sh.people)
+          FROM sh, gone
+        )
+        SELECT id FROM gone
+      `], { isolationLevel: 'ReadCommitted' });
       if (!gone.length) return res.status(404).json({ error: 'Conversation not found.' });
       return res.status(200).json({ ok: true, id });
     } catch (err) {
       console.error('[mathis-module] delete failed:', err.message);
       return res.status(503).json({ error: 'Could not delete that just now.' });
     }
+  }
+
+  // ── A conversation shared with the caller ─────────────────────────────────
+  // Read in two phases (../lib/mathis-share.js readShared, contentFor): the
+  // keys first, the words only of what this caller is cleared for now.
+  if (req.method === 'GET' && req.query && req.query.shared != null && req.query.shared !== '') {
+    if (req.query.shared === 'count') {
+      try {
+        return res.status(200).json({ conversations: share.sharingHere() ? await share.sharedCount(sql, authz) : 0 });
+      } catch (err) {
+        console.error('[mathis-module] shared count failed:', err.message);
+        return res.status(503).json({ error: 'Could not read that just now.' });
+      }
+    }
+    const sid = bodyIdFrom(String(req.query.shared));
+    if (!sid) return res.status(400).json({ error: 'id is required' });
+    try {
+      const v = await share.readSharedThread(sql, authz, sid);
+      if (!v) return res.status(404).json({ error: NOT_AVAILABLE });
+      return res.status(200).json(Object.assign({
+        thread: { id: v.threadId, title: titleOf((v.messages.find(m => m.role === 'user') || {}).content), owner: v.owner, sharedAt: v.sharedAt },
+        messages: v.messages.map(m => ({ role: m.role, content: m.content, createdAt: m.createdAt })),
+        cut: v.cut,
+        pinned: v.pinned,
+        endId: v.endId,
+      }, v.truncated ? { truncated: true } : {}));
+    } catch (err) {
+      console.error('[mathis-module] shared read failed:', err.message);
+      return res.status(503).json({ error: 'Could not read that conversation just now.' });
+    }
+  }
+
+  // ── Names for the share form ──────────────────────────────────────────────
+  if (req.method === 'GET' && req.query && req.query.people) {
+    try {
+      const out = await share.peopleSearch(sql, authz, req.query.q);
+      return out.status === 200 ? res.status(200).json(out.body) : res.status(out.status).json({ error: out.error });
+    } catch (err) {
+      console.error('[mathis-module] name search failed:', err.message);
+      return res.status(503).json({ error: 'Could not search names just now.' });
+    }
+  }
+
+  // ── Where the caller may share ────────────────────────────────────────────
+  if (req.method === 'GET' && req.query && req.query.shareTargets) {
+    return res.status(200).json(Object.assign(share.shareTargets(authz), { sharing: share.sharingHere() }));
   }
 
   // ── One conversation's words ──────────────────────────────────────────────
@@ -1000,7 +1140,7 @@ module.exports = async (req, res) => {
       // so this statement can never return another user's words even if the
       // one above were removed.
       const msgs = await sql`
-        SELECT m.id, m.role, m.content, m.created_at
+        SELECT m.id, m.role, m.content, m.created_at, m.turn_no
         FROM mathis_messages m
         JOIN mathis_threads t ON t.id = m.thread_id
         WHERE m.thread_id = ${id}
@@ -1017,8 +1157,19 @@ module.exports = async (req, res) => {
       const verdict = msgs.some(m => m.role === 'assistant') ? await share.ownerVerdict(sql, authz, id) : null;
       const states = msgs.map(m => (verdict && m.role === 'assistant' ? share.answerState(verdict, m.id) : 'shown'));
       if (states.includes('unchecked')) throw new Error('an answer was not in the keys read');
+      // Its turn count (what Share sends back) and, when it is shared, who
+      // can read it and how far: one more statement joined back to the owner
+      // check, never a word. If it fails the conversation still opens,
+      // without them, and a Share pressed then is refused and reloads.
+      let mine = null;
+      try {
+        mine = await share.ownShareRead(sql, authz, id);
+      } catch (err) {
+        console.error('[mathis-module] share read failed:', err.message);
+      }
       const t = own[0];
-      return res.status(200).json({
+      const window = msgs.slice().reverse();
+      return res.status(200).json(Object.assign({
         thread: { id: Number(t.id), division: t.division, createdAt: t.created_at, updatedAt: t.updated_at },
         messages: msgs.map((m, i) => (states[i] === 'withheld'
           ? { role: 'assistant', content: share.WITHHELD_TEXT, createdAt: m.created_at, withheld: true }
@@ -1028,7 +1179,10 @@ module.exports = async (req, res) => {
             createdAt: m.created_at,
           })).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,
-      });
+      }, mine ? { turns: mine.turns } : {}, mine && mine.share ? {
+        share: share.ownShareView(mine.share, window, mine.turns, msgs.length >= MESSAGE_LIMIT),
+        pinned: mine.share.pinned === true,
+      } : {}));
     } catch (err) {
       console.error('[mathis-module] thread read failed:', err.message);
       return res.status(503).json({ error: 'Could not read that conversation just now.' });
@@ -1079,21 +1233,37 @@ module.exports = async (req, res) => {
         AND (t.id IN (SELECT id FROM newest) OR p.id IS NOT NULL)
       ORDER BY t.updated_at DESC, t.id DESC
     `;
-    return res.status(200).json({
-      threads: rows
-        // A thread whose first turn failed has no words; there is nothing to
-        // reopen and nothing to name it by.
-        .filter(r => Number(r.questions) > 0)
-        .map(r => ({
-          id: Number(r.id),
-          title: titleOf(r.first_question),
-          questions: Number(r.questions),
-          updatedAt: r.updated_at,
-          // Always a boolean: its presence is how the page knows this server
-          // keeps pins.
-          pinned: r.pinned === true,
-        })),
-    });
+    const threads = rows
+      // A thread whose first turn failed has no words; there is nothing to
+      // reopen and nothing to name it by.
+      .filter(r => Number(r.questions) > 0)
+      .map(r => ({
+        id: Number(r.id),
+        title: titleOf(r.first_question),
+        questions: Number(r.questions),
+        updatedAt: r.updated_at,
+        // Always a boolean: its presence is how the page knows this server
+        // keeps pins.
+        pinned: r.pinned === true,
+      }));
+    // Sharing, beside the list and never in it: who can read each of the
+    // caller's own shared ones (one statement, the owner's own rows), and
+    // the conversations shared with them (../lib/mathis-share.js
+    // sharedList). If any of it cannot be read, the list answers as it did
+    // before sharing and the page shows no sharing.
+    const out = { threads };
+    try {
+      const mine = await share.ownShares(sql, authz, threads.map(t => t.id));
+      const theirs = share.sharingHere() ? await share.sharedList(sql, authz) : { list: [], unseen: 0 };
+      for (const t of threads) if (mine.has(t.id)) t.share = mine.get(t.id);
+      out.sharedWithMe = theirs.list.map(x => ({
+        id: x.id, title: titleOf(x.firstQuestion), owner: x.owner, sharedAt: x.sharedAt, pinned: x.pinned, isNew: x.isNew,
+      }));
+      out.sharedUnseen = theirs.unseen;
+    } catch (err) {
+      console.error('[mathis-module] sharing read failed:', err.message);
+    }
+    return res.status(200).json(out);
   } catch (err) {
     console.error('[mathis-module] list failed:', err.message);
     return res.status(503).json({ error: 'Could not read your conversations just now.' });

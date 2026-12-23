@@ -456,7 +456,8 @@ const W = (threadId, o = {}) => Object.assign({
       ok('its answer names the earlier answer it was given (inh, by id)', keysOn(k2, m2[1].id).includes(`inh|inhref:${m1[1].id}`), keysOn(k2, m2[1].id));
       ok('its tool call\'s keys are under d1 (a non-job roll-up is owner-only, and keyed to its division)',
         keysOn(k2, m2[1].id).includes(`d1|only:${IDS['ld-owner']}`) && keysOn(k2, m2[1].id).includes('d1|n:quarry'), keysOn(k2, m2[1].id));
-      ok('the question names the quarry it asks about', keysOn(k2, m2[0].id).includes('scan|n:quarry'), keysOn(k2, m2[0].id));
+      ok('the question naming the quarry is not scanned: the asker\'s words, not Mathis\'s (PM-PLR-5)',
+        !keysOn(k2, m2[0].id).some(k => k.startsWith('scan|')), keysOn(k2, m2[0].id));
 
       // A preview deploy keeps its turns untracked.
       process.env.VERCEL_ENV = 'preview';

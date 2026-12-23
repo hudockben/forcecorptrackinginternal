@@ -2234,8 +2234,9 @@ CREATE INDEX IF NOT EXISTS idx_mathis_turn_sources_thread
 -- kept but neither listed nor counted. A mark goes with its conversation or
 -- its person (ON DELETE CASCADE), never otherwise.
 --
--- hidden_at and seen_through_id are for conversations shared with the person
--- (a later change): nothing writes them yet.
+-- hidden_at and seen_through_id are written for conversations shared with
+-- the person (MATHIS SHARES, below): Remove from my list, and how far they
+-- have read.
 --
 -- idx_mathis_thread_marks_thread backs the cascade from mathis_threads, so
 -- forgetting a conversation does not scan this table. The partial index is
@@ -2467,6 +2468,91 @@ CREATE TABLE IF NOT EXISTS mathis_usage (
     turns         INTEGER       NOT NULL DEFAULT 0,
     PRIMARY KEY (company_code, user_id, day)
 );
+
+-- ─────────────────────────────────────────────────
+-- MATHIS SHARES — a Mathis-page conversation shared with people in the
+-- company (sharing, PR 4: api/ai/mathis-module.js, api/lib/mathis-share.js)
+--
+-- One mathis_thread_shares row per shared conversation, written only by its
+-- owner: who it reaches (named people in mathis_thread_people, a division
+-- from a level, or the whole company from a level, which only a company
+-- admin may choose) and how far it is shared. through_turn is the
+-- conversation's turn count when Share (or Share the rest) was pressed, so
+-- a later question stays private, and through_message_id is the newest
+-- message then. version is bumped by every change, so a change sent from a
+-- stale tab is refused. A share never decides what anyone sees: each
+-- question and answer is checked against the reader's own access on every
+-- request. Shares and people go with the conversation, the owner or the
+-- person (ON DELETE CASCADE).
+--
+-- mathis_share_audit keeps one row per share, change, Share the rest,
+-- unshare and forget of a shared conversation: ids, levels, divisions,
+-- counts and turn numbers, never words or names. It also counts the
+-- hourly limit on sharing changes. It is append-only: the REVOKE makes an
+-- UPDATE, DELETE or TRUNCATE by the app's own role an error, and the two
+-- rules turn an UPDATE or DELETE that gets past it into nothing. It has no
+-- foreign key, so no cascade can take a row away.
+--
+-- mathis_usage.people_lookups counts a person's name searches in the share
+-- form per day (at most 200).
+--
+-- This text is frozen once pushed: a later change is an ADD COLUMN IF NOT
+-- EXISTS or a new CREATE INDEX IF NOT EXISTS below it, never an edit of a
+-- CREATE above (scripts/test-mathis-share-sql.js keeps a copy).
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS mathis_thread_shares (
+    id                  BIGSERIAL     PRIMARY KEY,
+    thread_id           BIGINT        NOT NULL UNIQUE REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    company_code        TEXT          NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    owner_id            INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    visibility          TEXT          NOT NULL DEFAULT 'people',
+    division            TEXT,
+    min_level           TEXT          NOT NULL DEFAULT 'basic',
+    through_turn        INTEGER       NOT NULL,
+    through_message_id  BIGINT        NOT NULL,
+    version             INTEGER       NOT NULL DEFAULT 1,
+    shared_at           TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_shares_audience
+    ON mathis_thread_shares (company_code, visibility, division);
+
+CREATE TABLE IF NOT EXISTS mathis_thread_people (
+    share_id      BIGINT        NOT NULL REFERENCES mathis_thread_shares(id) ON DELETE CASCADE,
+    thread_id     BIGINT        NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    user_id       INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    company_code  TEXT          NOT NULL,
+    added_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (share_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_people_user
+    ON mathis_thread_people (company_code, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_people_thread
+    ON mathis_thread_people (thread_id);
+
+CREATE TABLE IF NOT EXISTS mathis_share_audit (
+    id            BIGSERIAL     PRIMARY KEY,
+    company_code  TEXT          NOT NULL,
+    thread_id     BIGINT,
+    actor_id      INTEGER,
+    action        TEXT          NOT NULL,
+    detail        JSONB,
+    created_at    TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_share_audit_actor
+    ON mathis_share_audit (company_code, actor_id, created_at DESC);
+
+REVOKE UPDATE, DELETE, TRUNCATE ON mathis_share_audit FROM CURRENT_USER;
+
+CREATE OR REPLACE RULE mathis_share_audit_no_update AS ON UPDATE TO mathis_share_audit DO INSTEAD NOTHING;
+
+CREATE OR REPLACE RULE mathis_share_audit_no_delete AS ON DELETE TO mathis_share_audit DO INSTEAD NOTHING;
+
+ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS people_lookups INTEGER NOT NULL DEFAULT 0;
 
 -- ─────────────────────────────────────────────────
 -- MATHIS GAPS — the questions it could not answer

@@ -860,8 +860,8 @@ async function askSeen(L, body, o) {
       { tools: [{ name: 'get_division_figures', input: { division: 'paving' } }], stop: 'tool_use' },
       { text: 'Paving is not a division I can see for you.', stop: 'end_turn' },
     ] });
-    assert('a Turf-only owner asking how Paving is doing: nn:paving from the question\'s scan, never n:paving',
-      r.keys('q').includes('scan|nn:paving') && !r.records.some(x => x.key === 'n:paving'), r.keys());
+    assert('a Turf-only owner asking how Paving is doing: never n:paving, and the question is not scanned (the asker\'s words, PM-PLR-5)',
+      !r.keys('q').some(k => k.startsWith('scan|')) && !r.records.some(x => x.key === 'n:paving'), r.keys());
     assert('  …and from the refusal, under the call\'s own ref (d1)', r.keys('a').includes('d1|nn:paving'), r.keys('a'));
     assert('  …and from the answer\'s scan', r.keys('a').includes('scan|nn:paving'), r.keys('a'));
     const noLib = login({ timesheet: 'level1' });
@@ -956,7 +956,7 @@ async function askSeen(L, body, o) {
         want: r => JSON.stringify(r.keys('a').filter(k => k.startsWith('d1|'))) === JSON.stringify([`d1|${ONLY(TURF)}`]) },
       { name: 'scanDivisions', L: TURF, message: 'How is Turf doing?', tool: null,
         patch: () => { const real = share.scanDivisions; share.scanDivisions = () => { throw new Error('forced'); }; return () => { share.scanDivisions = real; }; },
-        want: r => r.keys('q').includes(`scan|${ONLY(TURF)}`) && r.keys('a').includes(`scan|${ONLY(TURF)}`) && !r.records.some(x => x.key === 'n:turf') },
+        want: r => !r.keys('q').some(k => k.startsWith('scan|')) && r.keys('a').includes(`scan|${ONLY(TURF)}`) && !r.records.some(x => x.key === 'n:turf') },
       { name: 'mergeKeys', L: TURF, message: 'How is Turf doing?', tool: null,
         patch: () => { const real = share.mergeKeys; share.mergeKeys = () => { throw new Error('forced'); }; return () => { share.mergeKeys = real; }; },
         want: r => r.keys('q').includes(`err|${ONLY(TURF)}`) && r.keys('a').includes(`err|${ONLY(TURF)}`) && r.keys('a').includes('ver|ver:1') },
@@ -1379,6 +1379,92 @@ async function askSeen(L, body, o) {
     const r = await askSeen(ALL3, { message: 'hello', division: 'all' }, { script: [{ text: 'Hi! I can help with Turf Management, Trucking and the Quarry.', stop: 'end_turn' }] });
     assert('a greeting naming Turf, Trucking and Quarry from an owner holding all three: n:turf, n:trucking, n:quarry, and no tool keys',
       ['scan|n:turf', 'scan|n:trucking', 'scan|n:quarry'].every(k => r.keys('a').includes(k)) && !r.records.some(x => /^d\d/.test(x.ref)), r.keys('a'));
+  });
+
+  // ── 9b. Mathis's own sentences (PM-PLR-5) ───────────────────────────────
+  // The scan reads only what Mathis wrote in its own words: not the question
+  // (the asker's), and not what the answer quoted from a document or a plan
+  // sheet it read (share.ownWords). Keys stored before are never worked out
+  // again.
+  section('Mathis\'s own sentences: the division-word scan (PM-PLR-5)');
+  await part('own sentences', async () => {
+    assert('share.ownWords is there', typeof share.ownWords === 'function');
+    const SPEC = 'All asphalt paving shall be 3 in. thick over the base course. Turf areas get 4 in. of topsoil.';
+    const lib = { digest: { kind: 'library', mode: 'search', query: 'paving', results: [
+      { documentId: 41, title: 'Sample Spec', page: 2, pageLabel: 'page', chunkNo: 1, snippet: SPEC }] },
+    used: [{ key: 'lib' }, { key: 'doc:41', doc: 41 }] };
+    const sheet = { digest: { kind: 'plans', mode: 'sheet', set: { id: 42, title: 'Sample Plans' }, found: true, read: true,
+      sheet: { seq: 1, page: 1, number: 'C-101', title: 'Sample Notes' }, text: 'Note 4: Dust control by watering twice a day during grading.' },
+    used: [{ key: 'doc:42', doc: 42 }] };
+    const realRun = tools_.runTool;
+    const turn = async (out, tool, message, text, renders) => {
+      tools_.runTool = async () => out;
+      try {
+        return await askSeen(TURF, Object.assign({ message, division: 'all' }, renders ? { renders } : {}), { script: [
+          { tools: [tool], stop: 'tool_use' }, { text, stop: 'end_turn' }] });
+      } finally { tools_.runTool = realRun; }
+    };
+    const scans = (r, m) => r.keys(m).filter(k => k.startsWith('scan|')).sort();
+    const search = { name: 'search_library', input: { query: 'paving' } };
+    let r = await turn(lib, search, 'What does the spec say about paving and Turf areas?',
+      'The spec says “All asphalt paving shall be 3 in. thick over the base course.” (Sample Spec, page 2)\n> Turf areas get 4 in. of topsoil.\n\nThat is all it says on this.');
+    assert('a quote from a document the answer read, in quotation marks or a blockquote: not scanned (no n:turf, no nn:paving)',
+      r.tracked === true && scans(r, 'a').length === 0, scans(r, 'a'));
+    assert('…the question naming Paving and Turf is not scanned either', scans(r, 'q').length === 0, scans(r, 'q'));
+    assert('…and the document read is still keyed, so a reader must be able to read it', r.keys('a').includes('d1|doc:41'), r.keys('a'));
+    r = await turn(lib, search, 'and the spec?', '| Item | Spec |\n|---|---|\n| C-101 | All asphalt paving shall be 3 in. thick over the base course |\n\nNothing else.');
+    assert('a table cell quoting the document: not scanned', scans(r, 'a').length === 0, scans(r, 'a'));
+    r = await turn(lib, search, 'and the spec?', 'Paving is not a division you hold here; the spec says “All asphalt paving shall be 3 in. thick over the base course.”');
+    assert('Mathis\'s own sentence naming Paving beside the quote: nn:paving', JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    r = await turn(lib, search, 'and the spec?', 'It says “Paving crews start on Monday.”');
+    assert('a quote found in nothing this turn read is Mathis\'s own: nn:paving', JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    r = await turn(lib, search, 'and the spec?', 'The word “Paving” is in the spec, and so is “Turf”.');
+    assert('a single quoted word is Mathis\'s own, though the document has it: nn:paving and n:turf',
+      JSON.stringify(scans(r, 'a')) === '["scan|n:turf","scan|nn:paving"]', scans(r, 'a'));
+    r = await turn(lib, search, 'and the spec?', 'The spec calls for asphalt paving three inches thick.');
+    assert('a paraphrase of the document is Mathis\'s own sentence: nn:paving', JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    r = await turn(sheet, { name: 'read_plan_sheet', input: { set: 42, sheet: 'C-101' } }, 'what does C-101 say about dust?',
+      'Sheet C-101, note 4: “Dust control by watering twice a day during grading.”',
+      ['query', 'library', 'browse', 'preview', 'open', 'plans']);
+    assert('a quote from a plan sheet the answer read: not scanned (no nn:dust)', r.keys('a').includes('d1|doc:42') && scans(r, 'a').length === 0, r.keys('a'));
+    // A quote is taken out only where it stands: the same words written again
+    // in a sentence of Mathis's own are scanned, and a piece is found in the
+    // material only as whole words.
+    r = await turn(lib, search, 'and the spec?', 'The spec says “asphalt paving”. Separately, our asphalt paving crew is two weeks behind.');
+    assert('the quoted words again in a sentence of Mathis\'s own: that sentence is scanned (nn:paving)',
+      JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    r = await turn(lib, search, 'and the spec?', '| Item | Spec |\n|---|---|\n| Surface | asphalt paving |\n\nOur asphalt paving crew is two weeks behind.');
+    assert('…and after a table cell quoting them: nn:paving', JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    const lib2 = { digest: { kind: 'library', mode: 'search', query: 'division', results: [
+      { documentId: 41, title: 'Sample Spec', page: 3, pageLabel: 'page', chunkNo: 2, snippet: 'The repaving division of the work is by area.' }] },
+    used: [{ key: 'lib' }, { key: 'doc:41', doc: 41 }] };
+    r = await turn(lib2, search, 'and the spec?', 'The spec splits the “paving division” of the work by area.');
+    assert('a quote the material has only inside a longer word ("repaving division") is Mathis\'s own: nn:paving',
+      JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    // A document attached to the question is quoted material too.
+    const realLoad = tools_.loadAttachments;
+    tools_.loadAttachments = async () => [{ id: 41, title: 'Sample Spec', kind: 'PDF', pages: 1, ocr: false, contentType: 'application/pdf', text: SPEC }];
+    const attachedQuote = 'It says “All asphalt paving shall be 3 in. thick over the base course.”';
+    try {
+      r = await askSeen(TURF, { message: 'what does it say?', division: 'all', attachments: [41], threadId: 77 },
+        { threadOwned: true, script: [{ text: attachedQuote, stop: 'end_turn' }] });
+    } finally { tools_.loadAttachments = realLoad; }
+    assert('a quote from a document attached to the question: not scanned, and the attachment is keyed',
+      r.tracked === true && scans(r, 'a').length === 0 && (r.records || []).some(x => x.key === 'doc:41'), r.keys());
+    r = await askSeen(TURF, { message: 'what does it say?', division: 'all' }, { script: [{ text: attachedQuote, stop: 'end_turn' }] });
+    assert('…the same words with nothing attached or read are Mathis\'s own: nn:paving', JSON.stringify(scans(r, 'a')) === '["scan|nn:paving"]', scans(r, 'a'));
+    // Unit: what is material, and what is not.
+    const mat = ['<<<OUTSIDE MATERIAL x>>>\nSample\n\nAsphalt paving, 3 in.\n<<<END OUTSIDE MATERIAL x>>>'];
+    assert('ownWords: a piece found whole in the material is taken out; with no material nothing is',
+      share.divisionsNamed(share.ownWords('Sheet note: “Asphalt paving, 3 in.”', mat)).length === 0
+        && JSON.stringify(share.divisionsNamed(share.ownWords('Sheet note: “Asphalt paving, 3 in.”', []))) === '["paving"]');
+    // Nothing that reads the ledger back works keys out again from words:
+    // an answer stored before keeps the keys it was given.
+    const shareSrc = fs.readFileSync(root('api/lib/mathis-share.js'), 'utf8');
+    const callers = name => (shareSrc.match(new RegExp(`\\b(?:self\\.)?${name}\\(`, 'g')) || []).length;
+    assert('scanDivisions and ownWords are called only by the ledger\'s scan (a stored row\'s keys are never worked out again)',
+      callers('scanDivisions') === 2 && callers('ownWords') === 2 && /scan\(m, text, quoted\) \{ guarded\(m, 'scan', \(\) => self\.scanDivisions\(self\.ownWords\(text, quoted\), authz\)\); \}/.test(shareSrc),
+      [callers('scanDivisions'), callers('ownWords')]);
   });
 
   // ── 10. Writes only, and previews ────────────────────────────────────────

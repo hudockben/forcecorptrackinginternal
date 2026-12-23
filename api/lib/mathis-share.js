@@ -33,6 +33,7 @@
  *   dsr:<dataset>                    a dataset named in a refusal
  *   fld:<dataset>:<field>            a field named in a refusal
  *   n:<d> / nn:<d>                   a division held / not held when the turn ran
+ *                                    (ref scan: named in Mathis's own words, ownWords)
  *   tab:<d>:bid|cost                 the Bid Items view or Cost Tracking was open
  *   tier:<d>:<tier>                  the asker held division d at that tier or
  *                                    above (engine tierIn): a records area whose
@@ -220,6 +221,111 @@ function divisionsNamed(text) {
 /** `n:<d>` for every division the text names that the owner held then, `nn:<d>` for the rest. */
 function scanDivisions(text, ownerAuthz) {
   return divisionsNamed(text).map(d => ({ key: heldThen(ownerAuthz, d) ? `n:${d}` : `nn:${d}` }));
+}
+
+/*
+ * Mathis's own sentences (the owner's call on 23 December): the scan reads
+ * only what Mathis wrote in its own words. The question is the asker's
+ * words, not Mathis's, and is not scanned (api/ai/mathis.js). In the
+ * answer, a piece Mathis quoted from a document or a plan sheet this answer
+ * read is not scanned either: a specification's "asphalt paving" or a
+ * sheet's "turf area" names no division of the company, and anyone shown
+ * the answer must be able to read that document anyway (its doc: or v: key
+ * is on the answer).
+ *
+ * Exactly what is left out of the scan, and nothing else:
+ *   - the quoted material is the text of the OUTSIDE MATERIAL blocks the
+ *     turn handed the model for a library search or read, a job file read
+ *     and a plan tool, and for the documents attached to the question
+ *     (api/ai/mathis.js collects them). Never the facts beside a fence,
+ *     folder or file names from browsing, an earlier answer, or a shared
+ *     conversation's words;
+ *   - a piece of the answer is a span between quotation marks (“…”, "…",
+ *     ‘…’ or `…`, each part on its own where an ellipsis cuts it), a
+ *     blockquote line (> …), a table cell, a line (its list mark left out),
+ *     or a sentence of a line;
+ *   - a piece is quoted when it has at least two words and, compared
+ *     without case, spacing, quotation marks, the markdown marks * _ ` # >
+ *     | ~ and its opening and closing punctuation, appears whole in the
+ *     quoted material, as whole words ("paving division" is not found in
+ *     "repaving division"). A piece quoted is taken out of the answer only
+ *     where it stands as that piece (that quotation, that cell, that line or
+ *     sentence), before the scan.
+ * Everything else in the answer is Mathis's own sentence and is scanned: a
+ * sentence that paraphrases a document, a single quoted word ("Paving"), a
+ * quote found in no material this turn read, whatever stands around a
+ * quote, and the same words as a quote where Mathis writes them again in a
+ * sentence of its own. Keys already stored are never worked out again: an answer stored
+ * before this keeps the keys it was given, the question's included.
+ */
+const QUOTE_SPANS = /“([^”\n]+)”|"([^"\n]+)"|‘([^’\n]+)’|`([^`\n]+)`/g;
+function quotedForm(s) {
+  return String(s == null ? '' : s).normalize('NFKC').toLowerCase()
+    .replace(/["'“”„«»‘’‚`*_#>|~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.,;:!?()\[\]-]+|[\s.,;:!?()\[\]-]+$/g, '');
+}
+/** `str` cut where `re` (global) matches: each part with where it starts in the answer (`base` + its offset). */
+function partsAt(str, re, base) {
+  const out = [];
+  let from = 0;
+  for (const m of str.matchAll(re)) {
+    out.push({ start: base + from, text: str.slice(from, m.index) });
+    from = m.index + m[0].length;
+  }
+  out.push({ start: base + from, text: str.slice(from) });
+  return out;
+}
+/** The answer's pieces, each with where it stands: { start, text }. */
+function answerPieces(text) {
+  const s = String(text);
+  const out = [];
+  for (const m of s.matchAll(QUOTE_SPANS)) {
+    // Each quotation mark is one character: the words start right after it.
+    out.push(...partsAt(m[1] || m[2] || m[3] || m[4] || '', /\.\.\.|…/g, m.index + 1));
+  }
+  for (const { start, text: line } of partsAt(s, /\n/g, 0)) {
+    const bq = /^\s*>+\s?(.*)$/.exec(line);
+    if (bq) out.push({ start: start + line.length - bq[1].length, text: bq[1] });
+    if (line.includes('|')) out.push(...partsAt(line, /\|/g, start));
+    const mark = /^\s*(?:[-*+]|\d{1,3}[.)])\s+/.exec(line);
+    const lead = mark ? mark[0].length : 0;
+    out.push({ start: start + lead, text: line.slice(lead) });
+    out.push(...partsAt(line, /(?<=[.!?])\s+/g, start));
+  }
+  return out;
+}
+/** Whether `form` stands in `material` as whole words: no letter or digit runs on at either end. */
+function wholeIn(material, form) {
+  const W = /[\p{L}\p{N}]/u;
+  for (let i = material.indexOf(form); i !== -1; i = material.indexOf(form, i + 1)) {
+    const before = i > 0 ? material[i - 1] : '', after = material[i + form.length] || '';
+    if (W.test(form[0]) && before && W.test(before)) continue;
+    if (W.test(form[form.length - 1]) && after && W.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+/** The answer as Mathis wrote it in its own words: `quoted` (strings) is this turn's quoted material. */
+function ownWords(text, quoted) {
+  const own = String(text == null ? '' : text);
+  const material = (Array.isArray(quoted) ? quoted : []).map(quotedForm).filter(Boolean).join('\n');
+  if (!own || !material) return own;
+  // Taken out only where the piece stands: the same words elsewhere stay.
+  const out = new Uint8Array(own.length);
+  for (const p of answerPieces(own)) {
+    if (!p.text || !divisionsNamed(p.text).length) continue;
+    const form = quotedForm(p.text);
+    if (form.split(' ').length < 2 || !wholeIn(material, form)) continue;
+    out.fill(1, p.start, p.start + p.text.length);
+  }
+  let kept = '';
+  for (let i = 0; i < own.length;) {
+    if (!out[i]) { kept += own[i++]; continue; }
+    kept += ' ';
+    while (i < own.length && out[i]) i++;
+  }
+  return kept;
 }
 
 // ── Digest parts ──────────────────────────────────────────────────────────
@@ -930,8 +1036,12 @@ function newLedger({ ownerId, authz } = {}) {
         return { key: `doc:${id}`, doc: id };
       }));
     },
-    /** Division names in the stored question ('q') or the answer ('a'), ref scan. */
-    scan(m, text) { guarded(m, 'scan', () => self.scanDivisions(text, authz)); },
+    /**
+     * Division names in Mathis's own words ('a', the answer), ref scan:
+     * what it quoted from `quoted`, the turn's documents and plan sheets,
+     * left out (ownWords). The question is not scanned.
+     */
+    scan(m, text, quoted) { guarded(m, 'scan', () => self.scanDivisions(self.ownWords(text, quoted), authz)); },
     /**
      * The change cards' status lines or the open question were in the
      * context: owner-only, and each card's own keys (cardKeys), so an answer
@@ -1280,8 +1390,8 @@ const inSet = (set, x) => Boolean(set) && typeof set.has === 'function' && set.h
  * marker, a malformed key: not met. A check that cannot be made throws, and
  * the caller says so rather than calling it lost access. The company is not
  * judged here, nor in judgeThread: the owner's reads are scoped to their own
- * conversations, and a reader other than the owner (sharing, a later step)
- * must be checked to be in the conversation's company first.
+ * conversations, and a reader other than the owner is checked to be in the
+ * conversation's company first (cutFor, sameCompany).
  */
 function meets(rec, R, { owner = false, live = null } = {}) {
   const key = typeof rec === 'string' ? rec : rec && rec.key;
@@ -1480,15 +1590,22 @@ function judgeThread(messages, R, checks = {}) {
  * The live checks a set of messages needs, batched: one statement for the
  * library's folders, one for its documents, one for which of them are gone
  * (the owner's exemption). None at all when no key names a library document
- * or folder. Job files need no statement for the owner (meets, v:).
- * → { docs: { readable, gone }, folders: { readable, gone } }
+ * or folder. Job files need no statement for the owner (meets, v:); for
+ * anyone else, one statement per division they may open job files in, for
+ * the files still there and not in the trash (files: '<d>:<id>').
+ * → { docs: { readable, gone }, folders: { readable, gone }, files }
  */
 async function liveChecks(sql, R, messages, { owner = false } = {}) {
   const docs = new Set(), folders = new Set();
+  const files = new Map();
   for (const m of messages || []) {
     if (!isTracked(m)) continue;
     for (const k of m.keys) {
       const p = k.key.split(':');
+      if (!owner && p[0] === 'v' && p.length >= 3 && isDivisionKey(p[1]) && p.slice(2).join(':')) {
+        if (!files.has(p[1])) files.set(p[1], new Set());
+        files.get(p[1]).add(p.slice(2).join(':'));
+      }
       if (p.length !== 2) continue;
       const id = idOf(p[1]);
       if (id == null) continue;
@@ -1497,6 +1614,16 @@ async function liveChecks(sql, R, messages, { owner = false } = {}) {
     }
   }
   const out = { docs: { readable: new Set(), gone: new Set() }, folders: { readable: new Set(), gone: new Set() } };
+  if (!owner) {
+    out.files = new Set();
+    const co = String((R && R.companyCode) || '').toUpperCase();
+    for (const [d, ids] of files) {
+      if (!co || !vaultOf().divisionsFor(R, [d]).length) continue;
+      const rows = await sql`SELECT id FROM project_documents
+        WHERE company_code = ${co} AND division = ${d} AND id = ANY(${[...ids]}::text[]) AND deleted_at IS NULL`;
+      for (const r of rows || []) out.files.add(`${d}:${r.id}`);
+    }
+  }
   if (!docs.size && !folders.size) return out;
   const library = libraryOf();
   const s0 = library.libraryScope(R);
@@ -1557,6 +1684,1050 @@ function answerState(verdict, id) {
   return verdict.tracked ? 'unchecked' : 'shown';
 }
 
+// ── Sharing a conversation with other people (PR 4) ──────────────────────
+
+/*
+ * The owner of a Mathis-page conversation shares it with any mix of named
+ * people in their company, a division they hold from a level up to their
+ * own there, and the whole company from a level (a company admin only, by
+ * the library's own rule). That audience decides who can FIND it. What each
+ * of them is shown is decided per question and answer, as that person, on
+ * every request:
+ *
+ *   - pairs are shown in order up to the first one that is not cleared
+ *     (cutFor): a question goes only with its answer, the title only with
+ *     the first answer, nothing after an answer stored without its keys;
+ *   - every key on both messages of a pair is judged with owner: false
+ *     (meets): the share floor for crew rosters, a private library document
+ *     (pasted and dropped files included), a division named, an Executive
+ *     roll-up or anything else owner-only;
+ *   - a share is a snapshot: the turns committed when Share (or Share the
+ *     rest) was pressed (through_turn), nothing later.
+ *
+ * Reads keep the rule that no other person's words are in memory before
+ * access is decided: phase 1 (readShared) reads the share, the audience and
+ * the keys of the messages in its range, never content; phase 2 (contentFor,
+ * the list's titles) reads words only for the messages phase 1 cleared,
+ * with the share, the range and the audience repeated in its own WHERE.
+ *
+ * Writes (shareAction) are the owner's alone, on their own 'all'
+ * conversation, each one statement behind a lock on the owner's shares;
+ * every change that widens carries (shareId, version) and is refused from a
+ * stale tab. On a preview deploy sharing is off: nothing is shared and
+ * nothing of anybody else's conversation is read.
+ */
+
+const SHARE_LIMITS = Object.freeze({
+  PEOPLE_MAX: 50,          // people on one conversation
+  PEOPLE_PER_CALL: 25,     // people added in one call
+  CHANGES_PER_HOUR: 30,    // share, update and Share the rest, per owner
+  LOOKUPS_PER_DAY: 200,    // name searches per person per day
+  LOOKUP_MIN: 3,           // characters before a name search runs
+  LOOKUP_MAX: 60,
+  LOOKUP_RESULTS: 8,
+  LIST_LIMIT: 60,          // newest shares in "Shared with me" (that the reader can see)
+  LIST_WINDOW: 120,        // shares read at a time to find them (first pairs only)
+  LIST_WINDOWS: 5,         // and at most this many windows
+  PIN_LIMIT: 20,           // and the pinned ones beside them
+  PINS_READ: 200,          // pinned shares read (a pin the reader cannot open is kept)
+  PAIRS_SHOWN: 200,        // questions and answers one view shows
+});
+
+const SHARE_WORDS = Object.freeze({
+  STALE: 'This changed in another tab — reopen it.',
+  NO_PERSON: 'No such person in your company.',
+  NO_COMPANY: 'You can\'t share with everyone in the company. Choose who can read it again.',
+  NO_DIVISION: 'You can\'t share with that division at that level. Choose who can read it again.',
+  OFF: 'Sharing is off on a test copy.',
+  PEOPLE_MAX: `You can share a conversation with at most ${SHARE_LIMITS.PEOPLE_MAX} people.`,
+  PER_CALL: `Add at most ${SHARE_LIMITS.PEOPLE_PER_CALL} people at a time.`,
+  CHANGES: 'Too many sharing changes in the last hour. Try again later.',
+  LOOKUPS: 'Too many name searches today. Try again tomorrow.',
+  LOOKUP_SHORT: `Type at least ${SHARE_LIMITS.LOOKUP_MIN} letters of a name.`,
+  TRUNCATED: `Only the first ${SHARE_LIMITS.PAIRS_SHOWN} questions and answers are shown here.`,
+});
+
+const SHARE_VISIBILITIES = Object.freeze(['people', 'division', 'company']);
+const SHARE_LEVELS = Object.freeze(['sales', 'basic', 'full']);
+const SHARE_ACTIONS = Object.freeze(['share', 'update', 'advance', 'unshare']);
+
+/** Sharing is on where turns are tracked: never on a preview deploy. */
+function sharingHere() {
+  return tracksHere();
+}
+
+/**
+ * A statement put together from fixed text and bound values, as the
+ * library's (mathis-library.js F): a fragment passed as a value is spliced
+ * in as text with its own values, so the audience rule is written once.
+ * The driver sends every bound value untyped, so two bound values compared
+ * with each other are compared as text ('3' <= '25' is false): cast them.
+ */
+const FRAG = Symbol('shareFragment');
+function F(strings, ...values) {
+  const out = { strings: [strings[0]], values: [], [FRAG]: true };
+  values.forEach((v, i) => {
+    if (v && v[FRAG]) {
+      out.strings[out.strings.length - 1] += v.strings[0];
+      v.values.forEach((vv, j) => { out.values.push(vv); out.strings.push(v.strings[j + 1]); });
+      out.strings[out.strings.length - 1] += strings[i + 1];
+    } else {
+      out.values.push(v);
+      out.strings.push(strings[i + 1]);
+    }
+  });
+  return out;
+}
+const runF = (sql, f) => sql(f.strings, ...f.values);
+
+/**
+ * What one reader brings to an audience: their company and id, and their
+ * level in each division they hold by the library's rule (libraryScope:
+ * tierIn, so a payroll coder's grant and a sales setting outside Turf and
+ * Paving count for nothing). A field-only login has no levels and is
+ * reached only by name.
+ */
+function audienceFor(R) {
+  const companyCode = R && R.companyCode != null ? String(R.companyCode).toUpperCase() : '';
+  const userId = Number(R && R.userId);
+  const s = libraryOf().libraryScope(R);
+  const tiers = s ? s.tiers : {};
+  const best = s ? s.best : null;
+  const at = need => Object.keys(tiers).filter(d => tierAtLeast(tiers[d], need)).sort();
+  return {
+    ok: Boolean(companyCode) && Number.isSafeInteger(userId) && userId > 0,
+    companyCode, userId, tiers, best,
+    companyAdmin: Boolean(s && s.companyAdmin),
+    divisions: { sales: at('sales'), basic: at('basic'), full: at('full') },
+    companyLevels: SHARE_LEVELS.filter(l => tierAtLeast(best, l)),
+  };
+}
+
+/**
+ * THE AUDIENCE RULE, in JavaScript. Its SQL twin is audienceSql; keep them
+ * together. `sh` is a share row; `people` the user ids named on it. In the
+ * owner's company, never the owner, and then: named on it, or (division) a
+ * level at least min_level in its division, or (company) a best level at
+ * least min_level.
+ */
+function inAudience(sh, people, R) {
+  const a = audienceFor(R);
+  if (!a.ok || !sh) return false;
+  if (String(sh.company_code) !== a.companyCode || Number(sh.owner_id) === a.userId) return false;
+  if ((people || []).some(p => Number(p) === a.userId)) return true;
+  if (sh.visibility === 'division') return Boolean(sh.division) && tierAtLeast(a.tiers[sh.division], sh.min_level);
+  if (sh.visibility === 'company') return tierAtLeast(a.best, sh.min_level);
+  return false;
+}
+
+/** THE AUDIENCE RULE, as SQL over `mathis_thread_shares sh`. Its twin is inAudience. */
+function audienceSql(R) {
+  const a = audienceFor(R);
+  if (!a.ok) return F`FALSE`;
+  return F`(sh.company_code = ${a.companyCode} AND sh.owner_id <> ${a.userId} AND (
+         EXISTS (SELECT 1 FROM mathis_thread_people ap
+                  WHERE ap.share_id = sh.id AND ap.user_id = ${a.userId} AND ap.company_code = ${a.companyCode})
+      OR (sh.visibility = 'division' AND (
+              (sh.min_level = 'sales' AND sh.division = ANY(${a.divisions.sales}::text[]))
+           OR (sh.min_level = 'basic' AND sh.division = ANY(${a.divisions.basic}::text[]))
+           OR (sh.min_level = 'full'  AND sh.division = ANY(${a.divisions.full}::text[]))))
+      OR (sh.visibility = 'company' AND sh.min_level = ANY(${a.companyLevels}::text[]))))`;
+}
+
+// The messages a share covers: the turns committed when it was marked
+// (turn_no <= through_turn), and untracked messages up to its newest message
+// then (turn_no IS NULL AND id <= through_message_id), which a reader is
+// never shown past. Written as a CASE so that NOT of it is never NULL.
+const rangeOf = m => F`(CASE WHEN ${m}.turn_no IS NULL THEN ${m}.id <= sh.through_message_id ELSE ${m}.turn_no <= sh.through_turn END)`;
+const IN_RANGE = rangeOf(F`m`);
+const inRange = (sh, m) => (m.turnNo != null ? m.turnNo <= Number(sh.through_turn) : m.id <= Number(sh.through_message_id));
+
+/*
+ * The company first (PM-F5). meets weighs a key against what a reader holds
+ * and never asks which company the conversation is in, so nothing of a
+ * shared conversation may reach it for a reader of another company. Every
+ * path a reader takes to one (the two phases, Shared with me, the count,
+ * opening it, marking it seen, removing or pinning it, a follow-up's seed
+ * and the thr: check behind it) goes through readShared or threadsOpen,
+ * whose statements bind the reader's company (audienceSql) and where
+ * readShared's inAudience refuses another company again before the live
+ * checks and the cut; and cutFor, the one place meets is called for anyone
+ * but the owner, checks it itself first, so no caller can skip it.
+ */
+function sameCompany(sh, R) {
+  const co = R && R.companyCode != null ? String(R.companyCode).toUpperCase() : '';
+  return Boolean(co) && Boolean(sh) && sh.company_code != null && String(sh.company_code) === co;
+}
+
+/**
+ * The pairs one reader (not the owner) is shown of the messages of a
+ * share's range: in id order, a question and its answer (one turn_no, both
+ * tracked), up to the first pair with any key on either message that the
+ * reader does not meet now. It stops at the first untracked message, the
+ * first question with no answer, and anything out of order. Markers
+ * (ver:, inhref:) are not keys; every other ref counts (a, scan, err, d*,
+ * act, ctx, inh's markers aside). `sh`: the share (its company_code); a
+ * reader of another company, or no share, is shown nothing and no key is
+ * weighed (sameCompany). Throws when a check cannot be made.
+ * → { visibleIds, endId, pairs, cut }
+ */
+function cutFor(messages, R, live, sh) {
+  const msgs = (messages || []).slice().sort((a, b) => a.id - b.id);
+  const visibleIds = [];
+  let pairs = 0;
+  if (!sameCompany(sh, R)) return { visibleIds, endId: null, pairs, cut: msgs.length > 0 };
+  for (let i = 0; i + 1 < msgs.length; i += 2) {
+    const q = msgs[i], a = msgs[i + 1];
+    if (q.role !== 'user' || a.role !== 'assistant') break;
+    if (!isTracked(q) || !isTracked(a) || q.turnNo == null || q.turnNo !== a.turnNo) break;
+    const keys = q.keys.concat(a.keys).filter(k => !isMarker(k.key));
+    if (!keys.every(k => meets(k, R, { owner: false, live }))) break;
+    visibleIds.push(q.id, a.id);
+    pairs++;
+  }
+  return { visibleIds, endId: visibleIds.length ? visibleIds[visibleIds.length - 1] : null, pairs, cut: visibleIds.length < msgs.length };
+}
+
+/**
+ * Phase 1: the shares this reader is in the audience of, with the keys of
+ * the messages in each one's range (never content, never detail whole,
+ * never the access mark), in ONE statement for any number of them; then
+ * the batched live checks and the cut, per share.
+ *   { ids }          these conversations (by thread id)
+ *   { list: true }   a window of the LIST_WINDOW newest shares not removed
+ *                    from the reader's list and not pinned by them, older
+ *                    than the share `before` (its id) when given; with
+ *                    `pins`, also the ones they pinned and did not remove
+ *                    (the PINS_READ most recently pinned)
+ *   { pinned: true } the ones they pinned, removed or not (PINS_READ)
+ *   through: 'all'   every message in each range
+ *   through: 'shown' the first PAIRS_SHOWN pairs' worth of messages of each
+ *                    range: enough for where a view ends (shownEnd), not
+ *                    for whether anything is hidden past it (cut.cut)
+ *   through: 'first' the first pair of each; and, in a list, of each share
+ *                    marked past what the reader last saw (seen before),
+ *                    the two messages after what they saw and how many
+ *                    come before it, so whether it may be New is decided
+ *                    from the next pair alone (`next`: 'no' or 'check')
+ * Nothing at all on a preview deploy. → [{ share, named, seenThrough,
+ * pinned, hidden, whole, messages, cut, shownEnd, next? }], newest first.
+ */
+async function readShared(sql, R, { ids = null, list = false, pinned = false, pins = false, before = null, through = 'all' } = {}) {
+  const a = audienceFor(R);
+  if (!sharingHere() || !a.ok) return [];
+  const want = list || pinned ? null : [...new Set((ids || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  if (!list && !pinned && !want.length) return [];
+  const first = through === 'first';
+  const whole = !first;
+  const marks = F`LEFT JOIN mathis_thread_marks k
+      ON k.thread_id = sh.thread_id AND k.user_id = ${a.userId} AND k.company_code = ${a.companyCode}`;
+  const older = before == null ? F`TRUE`
+    : F`(sh.shared_at, sh.id) < (SELECT b.shared_at, b.id FROM mathis_thread_shares b
+                                  WHERE b.id = ${Number(before)}::bigint AND b.company_code = ${a.companyCode})`;
+  const window = F`(SELECT sh.id FROM mathis_thread_shares sh ${marks}
+          WHERE ${audienceSql(R)} AND k.hidden_at IS NULL AND k.pinned_at IS NULL AND ${older}
+          ORDER BY sh.shared_at DESC, sh.id DESC LIMIT ${SHARE_LIMITS.LIST_WINDOW})`;
+  const pinnedOnes = hiddenToo => F`(SELECT sh.id FROM mathis_thread_shares sh ${marks}
+          WHERE ${audienceSql(R)} AND k.pinned_at IS NOT NULL ${hiddenToo ? F`` : F`AND k.hidden_at IS NULL`}
+          ORDER BY k.pinned_at DESC, sh.id DESC LIMIT ${SHARE_LIMITS.PINS_READ})`;
+  const pick = list ? (pins ? F`sh.id IN (${window} UNION ${pinnedOnes(false)})` : F`sh.id IN ${window}`)
+    : pinned ? F`sh.id IN ${pinnedOnes(true)}`
+    : F`sh.thread_id = ANY(${want}::bigint[])`;
+  // In a list, a share marked past what the reader last saw: where that
+  // stands in the range (at most 2 * PAIRS_SHOWN counted), and the pair after it.
+  const seenBefore = list && first ? F`(k.seen_through_id IS NOT NULL AND sh.through_message_id > k.seen_through_id)` : F`FALSE`;
+  // Which messages of each range: all of them, or the few picked once per
+  // share (LATERAL) and then read by id.
+  const firstOf = (n, more = F``) => F`(SELECT f.id FROM mathis_messages f
+          WHERE f.thread_id = sh.thread_id AND ${rangeOf(F`f`)} ${more}
+          ORDER BY f.id LIMIT ${n})`;
+  const messages = through === 'all'
+    ? F`LEFT JOIN mathis_messages m ON m.thread_id = sh.thread_id AND ${IN_RANGE}`
+    : F`LEFT JOIN LATERAL (${through === 'shown' ? firstOf(SHARE_LIMITS.PAIRS_SHOWN * 2)
+          : F`${firstOf(2)} UNION ${firstOf(2, F`AND ${seenBefore} AND f.id > k.seen_through_id`)}`}) w ON TRUE
+    LEFT JOIN mathis_messages m ON m.id = w.id AND m.thread_id = sh.thread_id AND ${IN_RANGE}`;
+  const rows = await runF(sql, F`
+    SELECT sh.id AS share_id, sh.thread_id, sh.company_code, sh.owner_id, sh.visibility, sh.division, sh.min_level,
+           sh.through_turn, sh.through_message_id, sh.version, sh.shared_at,
+           (EXTRACT(EPOCH FROM sh.shared_at) * 1000000)::bigint AS shared_us,
+           k.seen_through_id, (k.pinned_at IS NOT NULL) AS pinned, (k.hidden_at IS NOT NULL) AS hidden,
+           EXISTS (SELECT 1 FROM mathis_thread_people np
+                    WHERE np.share_id = sh.id AND np.user_id = ${a.userId} AND np.company_code = ${a.companyCode}) AS named,
+           sp.n AS seen_at,
+           m.id, m.role, m.turn_no, m.sources_recorded,
+           s.ref, s.source_key, s.detail->'fields' AS fields, s.detail->'parts' AS parts
+    FROM mathis_thread_shares sh
+    JOIN mathis_threads t
+      ON t.id = sh.thread_id AND t.company_code = sh.company_code AND t.user_id = sh.owner_id AND t.division = 'all'
+    ${marks}
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::int AS n FROM (
+        SELECT 1 FROM mathis_messages f
+        WHERE ${seenBefore} AND f.thread_id = sh.thread_id AND ${rangeOf(F`f`)} AND f.id <= k.seen_through_id
+        ORDER BY f.id LIMIT ${SHARE_LIMITS.PAIRS_SHOWN * 2}) c) sp ON TRUE
+    ${messages}
+    LEFT JOIN mathis_turn_sources s ON s.message_id = m.id
+    WHERE ${pick} AND ${audienceSql(R)}
+    ORDER BY sh.shared_at DESC, sh.id DESC, m.id, s.ref, s.source_key`);
+  const by = new Map();
+  for (const r of rows || []) {
+    const sid = idOf(r.share_id);
+    if (sid == null) continue;
+    if (!by.has(sid)) {
+      const seen = r.seen_through_id == null ? null : idOf(r.seen_through_id);
+      by.set(sid, {
+        share: {
+          id: sid, threadId: idOf(r.thread_id), company_code: r.company_code, owner_id: Number(r.owner_id),
+          visibility: r.visibility, division: r.division || null, min_level: r.min_level,
+          through_turn: Number(r.through_turn), through_message_id: Number(r.through_message_id),
+          version: Number(r.version), sharedAt: r.shared_at, sharedUs: Number(r.shared_us) || 0,
+        },
+        named: r.named === true, seenThrough: seen, pinned: r.pinned === true, hidden: r.hidden === true,
+        whole,
+        seenBefore: list && first && seen != null && Number(r.through_message_id) > seen,
+        seenAt: r.seen_at == null ? null : Number(r.seen_at),
+        rows: [],
+      });
+    }
+    by.get(sid).rows.push(r);
+  }
+  const out = [];
+  for (const e of by.values()) {
+    // Belt and braces: the JavaScript rule agrees with the statement's (they
+    // are tested to agree), so a share dropped here is a bug, said loudly.
+    if (!inAudience(e.share, e.named ? [a.userId] : [], R)) {
+      console.error(`[mathis-share] the audience statement let through share ${e.share.id} the JavaScript rule refuses (company ${a.companyCode}, user ${a.userId}). It was not served.`);
+      continue;
+    }
+    e.messages = groupRows(e.rows).filter(m => inRange(e.share, m));
+    delete e.rows;
+    out.push(e);
+  }
+  const live = await liveChecks(sql, R, [].concat(...out.map(e => e.messages)), { owner: false });
+  for (const e of out) {
+    let after = [];
+    if (first) {
+      // The first pair, and apart from it the two messages after what the
+      // reader last saw (read only for a share seen before).
+      after = e.seenBefore ? e.messages.filter(m => m.id > e.seenThrough).slice(0, 2) : [];
+      e.messages = e.messages.slice(0, 2);
+    }
+    e.cut = cutFor(e.messages, R, live, e.share);
+    // The end of what one view shows (the first PAIRS_SHOWN pairs): what
+    // New and seen are measured against.
+    const shown = e.cut.visibleIds.slice(0, SHARE_LIMITS.PAIRS_SHOWN * 2);
+    e.shownEnd = shown.length ? shown[shown.length - 1] : null;
+    if (e.seenBefore) e.next = nextPair(e, after, R, live);
+  }
+  return out;
+}
+
+/*
+ * Whether a share the reader saw before may be New now, from the pair after
+ * what they last saw alone. 'no' when that pair is not cleared for them,
+ * when there is none, or when what they saw is already at the end of the
+ * first PAIRS_SHOWN pairs: their view now ends at or before what they saw,
+ * so it is not New (this is what keeps a share they can only ever see part
+ * of from being read whole on every load). 'check' when that pair is
+ * cleared, or when what they saw is not the end of a pair: only then is the
+ * start of the conversation read (through 'shown'), since everything before
+ * the pair must still be cleared for it to be shown.
+ */
+function nextPair(e, after, R, live) {
+  const at = e.seenAt;
+  if (!Number.isSafeInteger(at) || at % 2) return 'check';
+  if (at >= SHARE_LIMITS.PAIRS_SHOWN * 2) return 'no';
+  return cutFor(after, R, live, e.share).pairs ? 'check' : 'no';
+}
+
+/**
+ * Phase 2: the words of the messages phase 1 cleared (ids), with the share
+ * (by its own id), the range and the audience repeated in this statement's
+ * WHERE, so a share removed or narrowed between the two reads gives nothing.
+ * → rows { id, role, content, created_at, owner_name, shared_at }
+ */
+async function contentFor(sql, R, sh, ids) {
+  const list = [...new Set((ids || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  if (!sh || !list.length) return [];
+  const again = audienceSql(R);
+  return runF(sql, F`
+    SELECT m.id, m.role, m.content, m.created_at, u.username AS owner_name, sh.shared_at
+    FROM mathis_thread_shares sh
+    JOIN mathis_threads t
+      ON t.id = sh.thread_id AND t.company_code = sh.company_code AND t.user_id = sh.owner_id AND t.division = 'all'
+    JOIN mathis_messages m ON m.thread_id = sh.thread_id AND ${IN_RANGE}
+    LEFT JOIN users u ON u.id = sh.owner_id AND u.company_code = sh.company_code
+    WHERE sh.id = ${sh.id} AND sh.thread_id = ${sh.threadId} AND m.id = ANY(${list}::bigint[])
+      AND ${again}
+    ORDER BY m.id`);
+}
+
+/**
+ * One conversation shared with this reader, as they may see it now: phase 1
+ * over its whole range, then the words of the first PAIRS_SHOWN cleared
+ * pairs. Null when it cannot be opened (not shared, not in the audience,
+ * the owner's own, no pair cleared, forgotten, changed between the reads,
+ * or a preview deploy): the caller answers the one 404.
+ * → { threadId, owner, sharedAt, pinned, messages: [{ id, role, content,
+ *     createdAt }], cut, endId, truncated }
+ */
+async function readSharedThread(sql, R, threadId) {
+  const [e] = await readShared(sql, R, { ids: [threadId], through: 'all' });
+  if (!e || !e.cut.pairs) return null;
+  const truncated = e.cut.pairs > SHARE_LIMITS.PAIRS_SHOWN;
+  const ids = e.cut.visibleIds.slice(0, SHARE_LIMITS.PAIRS_SHOWN * 2);
+  const rows = await contentFor(sql, R, e.share, ids);
+  if ((rows || []).length !== ids.length || rows.some((r, i) => idOf(r.id) !== ids[i])) return null;
+  return {
+    threadId: e.share.threadId,
+    owner: String(rows[0].owner_name || ''),
+    sharedAt: e.share.sharedAt,
+    pinned: e.pinned,
+    messages: rows.map(r => ({ id: idOf(r.id), role: r.role === 'user' ? 'user' : 'assistant', content: String(r.content == null ? '' : r.content), createdAt: r.created_at })),
+    cut: e.cut.cut,
+    endId: ids[ids.length - 1],
+    truncated,
+  };
+}
+
+/**
+ * The conversations shared with this reader that they pinned and that do not
+ * count against PIN_LIMIT now: ones they can see no pair of (kept, so the pin
+ * is back when they can) and ones they removed from their list. Neither is
+ * listed, and neither can be unpinned until it can be opened. → [thread ids]
+ */
+async function pinsNotCounted(sql, R) {
+  return (await readShared(sql, R, { pinned: true, through: 'first' }))
+    .filter(e => !e.cut.pairs || e.hidden).map(e => e.share.threadId);
+}
+
+/**
+ * The owner's sharing lock, for the start of a transaction: share, update,
+ * advance and unshare take it, and so does forgetting a conversation, so a
+ * Share in flight finishes before its conversation goes (and is audited as
+ * ended) and one sent after finds nothing to share.
+ */
+function ownerLock(sql, companyCode, userId) {
+  return sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-shares:${String(companyCode).toUpperCase()}:${Number(userId)}`})) IS NULL AS n`;
+}
+
+/** Whether this reader may open this conversation as shared with them now (a pair cleared): pins, hide. */
+async function openableShared(sql, R, threadId) {
+  const [e] = await readShared(sql, R, { ids: [threadId], through: 'first' });
+  return Boolean(e && e.cut.pairs);
+}
+
+/*
+ * New: a listed share whose end as this reader sees it now is past what
+ * they were last shown (seen_through_id), or that they have never opened
+ * (decided from its first pair). A share marked no further than what they
+ * saw cannot be New and is read only for its first pair; one marked further
+ * is decided from the pair after what they saw (readShared, nextPair), and
+ * read from its start only when that pair is cleared for them. The count is
+ * the New ones that named the reader (a division or company share without
+ * their name shows New and does not count).
+ */
+function newOf(e) {
+  if (!e.cut.pairs) return false;
+  if (e.seenThrough == null) return true;
+  return e.whole && e.shownEnd != null && e.shownEnd > e.seenThrough;
+}
+
+/**
+ * The shares "Shared with me" and the badge cover, from phase 1 alone (keys,
+ * never words): the LIST_LIMIT newest whose first pair this reader may see
+ * now, and the pinned ones they may see, newest first. Shares they can see
+ * nothing of take no place: windows of LIST_WINDOW newest shares are read
+ * (first pairs only) until LIST_LIMIT are found, at most LIST_WINDOWS of
+ * them. A share seen before whose next pair is cleared is then read from its
+ * start, its first PAIRS_SHOWN pairs only (one statement for all of them),
+ * to decide whether it is New.
+ */
+async function sharedRows(sql, R) {
+  const L = SHARE_LIMITS;
+  const kept = [];
+  let before = null, unpinned = 0;
+  for (let w = 0; w < L.LIST_WINDOWS; w++) {
+    const batch = await readShared(sql, R, { list: true, pins: w === 0, before, through: 'first' });
+    const win = batch.filter(e => !e.pinned);
+    for (const e of batch) {
+      if (!e.cut.pairs) continue;
+      if (e.pinned) kept.push(e);
+      else if (unpinned < L.LIST_LIMIT) { kept.push(e); unpinned++; }
+    }
+    if (win.length < L.LIST_WINDOW || unpinned >= L.LIST_LIMIT) break;
+    before = win[win.length - 1].share.id;
+  }
+  const check = kept.filter(e => e.next === 'check');
+  let out = kept;
+  if (check.length) {
+    const again = new Map((await readShared(sql, R, { ids: check.map(e => e.share.threadId), through: 'shown' }))
+      .map(e => [e.share.threadId, e]));
+    // Read again from its start: kept only if it is the same share and its
+    // first pair is still cleared; New from where its view ends now.
+    out = kept.filter(e => {
+      if (e.next !== 'check') return true;
+      const n = again.get(e.share.threadId);
+      if (!n || n.share.id !== e.share.id || !n.cut.pairs) return false;
+      Object.assign(e, { cut: n.cut, shownEnd: n.shownEnd, whole: true, seenThrough: n.seenThrough });
+      return true;
+    });
+  }
+  return out.sort((x, y) => (y.share.sharedUs - x.share.sharedUs) || (y.share.id - x.share.id));
+}
+
+/** The count for the badge, from phase 1 alone (keys, no words). → number */
+async function sharedCount(sql, R) {
+  const list = await sharedRows(sql, R);
+  return list.filter(e => newOf(e) && e.named).length;
+}
+
+/**
+ * "Shared with me": phase 1 decides which shares are listed (a first pair
+ * cleared), which are New and the count, from the same rows; phase 2 reads
+ * the first question of the listed ones only, with the share, the range
+ * and the audience repeated. → { list: [{ id, firstQuestion, owner,
+ * sharedAt, pinned, isNew }], unseen }
+ */
+async function sharedList(sql, R) {
+  const rows = await sharedRows(sql, R);
+  if (!rows.length) return { list: [], unseen: 0 };
+  const titlesAgain = audienceSql(R);
+  const firsts = await runF(sql, F`
+    SELECT sh.id AS share_id, m.content AS first_question, u.username AS owner_name
+    FROM mathis_thread_shares sh
+    JOIN mathis_threads t
+      ON t.id = sh.thread_id AND t.company_code = sh.company_code AND t.user_id = sh.owner_id AND t.division = 'all'
+    JOIN mathis_messages m ON m.thread_id = sh.thread_id AND m.role = 'user' AND ${IN_RANGE}
+    LEFT JOIN users u ON u.id = sh.owner_id AND u.company_code = sh.company_code
+    WHERE sh.id = ANY(${rows.map(e => e.share.id)}::bigint[]) AND m.id = ANY(${rows.map(e => e.cut.visibleIds[0])}::bigint[])
+      AND ${titlesAgain}`);
+  const got = new Map((firsts || []).map(r => [idOf(r.share_id), r]));
+  const list = [];
+  let unseen = 0;
+  for (const e of rows) {
+    const r = got.get(e.share.id);
+    if (!r) continue;
+    const isNew = newOf(e);
+    if (isNew && e.named) unseen++;
+    list.push({ id: e.share.threadId, firstQuestion: String(r.first_question == null ? '' : r.first_question),
+      owner: String(r.owner_name || ''), sharedAt: e.share.sharedAt, pinned: e.pinned, isNew });
+  }
+  return { list, unseen };
+}
+
+/**
+ * Mark how far this reader has read: the end a view shows them now, or the
+ * lower end the page says it was shown (endId, when given), never lower than
+ * before, so it never goes back and never marks past what may be shown. →
+ * the stored value, or null (the one 404).
+ */
+async function markSeen(sql, R, threadId, endId) {
+  const [e] = await readShared(sql, R, { ids: [threadId], through: 'all' });
+  if (!e || !e.cut.pairs) return null;
+  const a = audienceFor(R);
+  const upTo = endId == null ? e.shownEnd : Math.min(Number(endId), e.shownEnd);
+  const rows = await runF(sql, F`
+    WITH sh AS (
+      SELECT sh.thread_id FROM mathis_thread_shares sh
+      WHERE sh.id = ${e.share.id} AND sh.thread_id = ${threadId} AND ${audienceSql(R)}
+    )
+    INSERT INTO mathis_thread_marks (user_id, thread_id, company_code, seen_through_id)
+    SELECT ${a.userId}::int, sh.thread_id, ${a.companyCode}::text, ${upTo}::bigint FROM sh
+    ON CONFLICT (user_id, thread_id)
+      DO UPDATE SET seen_through_id = GREATEST(COALESCE(mathis_thread_marks.seen_through_id, 0), EXCLUDED.seen_through_id)
+    RETURNING seen_through_id`);
+  return rows && rows[0] ? Number(rows[0].seen_through_id) : null;
+}
+
+/** Remove a shared conversation from this reader's list (and unpin it): only being named again brings it back. → true, or false (the one 404). */
+async function hideShared(sql, R, threadId) {
+  if (!(await openableShared(sql, R, threadId))) return false;
+  const a = audienceFor(R);
+  const rows = await runF(sql, F`
+    WITH sh AS (
+      SELECT sh.thread_id FROM mathis_thread_shares sh
+      WHERE sh.thread_id = ${threadId} AND ${audienceSql(R)}
+    )
+    INSERT INTO mathis_thread_marks (user_id, thread_id, company_code, hidden_at)
+    SELECT ${a.userId}::int, sh.thread_id, ${a.companyCode}::text, NOW() FROM sh
+    ON CONFLICT (user_id, thread_id) DO UPDATE SET hidden_at = NOW(), pinned_at = NULL
+    RETURNING thread_id`);
+  return Boolean(rows && rows.length);
+}
+
+// ── The owner's share, as their own views carry it ────────────────────────
+
+/** The people on a share, for its owner: [{ id, name }] by name. SQL over `sh`. */
+const PEOPLE_JSON = F`(SELECT COALESCE(json_agg(json_build_object('id', pu.id, 'name', pu.username) ORDER BY lower(pu.username), pu.id), '[]'::json)
+      FROM mathis_thread_people pp JOIN users pu ON pu.id = pp.user_id
+     WHERE pp.share_id = sh.id AND pp.company_code = sh.company_code)`;
+
+const peopleOf = v => {
+  let list = v;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+  return (Array.isArray(list) ? list : []).map(p => ({ id: Number(p.id), name: String(p.name || '') }));
+};
+
+/** A share row as its owner is shown it (list and GET ?id). */
+function ownShareOf(r) {
+  return {
+    shareId: Number(r.share_id),
+    version: Number(r.version),
+    visibility: r.visibility,
+    division: r.division || null,
+    minLevel: r.min_level,
+    people: peopleOf(r.people),
+  };
+}
+
+/**
+ * GET ?id's own read: the conversation's turn count, and its share if it
+ * has one (the people on it, whether the owner pinned it), joined back to
+ * the owner check like every statement of that call. Never content.
+ * → { turns, share: null | row }
+ */
+async function ownShareRead(sql, authz, threadId) {
+  const rows = await runF(sql, F`
+    SELECT t.turns, sh.id AS share_id, sh.version, sh.visibility, sh.division, sh.min_level,
+           sh.through_turn, sh.through_message_id,
+           (SELECT k.pinned_at IS NOT NULL FROM mathis_thread_marks k
+             WHERE k.thread_id = t.id AND k.user_id = t.user_id AND k.company_code = t.company_code) AS pinned,
+           ${PEOPLE_JSON} AS people
+    FROM mathis_threads t
+    LEFT JOIN mathis_thread_shares sh ON sh.thread_id = t.id AND sh.owner_id = t.user_id AND sh.company_code = t.company_code
+    WHERE t.id = ${threadId} AND t.company_code = ${authz.companyCode} AND t.user_id = ${authz.userId}`);
+  const r = rows && rows[0];
+  if (!r) return null;
+  return { turns: Number(r.turns) || 0, share: r.share_id == null ? null : r };
+}
+
+/**
+ * The share fields GET ?id adds for a shared conversation, worked out
+ * against the window of messages it returns (oldest first, each with id and
+ * turn_no): sharedThrough is the index of the last message in the share's
+ * range, or null — with sharedBeforeWindow when that message is older than
+ * the window (older messages not returned, and something was shared), and
+ * without it when nothing is shared yet (shared before its first turn).
+ * hasUnshared: a later turn, or a later untracked message, is not shared.
+ */
+function ownShareView(r, window, turns, olderNotShown) {
+  const sh = { through_turn: Number(r.through_turn), through_message_id: Number(r.through_message_id) };
+  const msgs = (window || []).map(m => ({ id: Number(m.id), turnNo: m.turn_no == null ? null : Number(m.turn_no) }));
+  let last = -1;
+  msgs.forEach((m, i) => { if (inRange(sh, m)) last = i; });
+  const anyShared = sh.through_turn > 0 || sh.through_message_id > 0;
+  return Object.assign(ownShareOf(r), {
+    sharedThrough: last >= 0 ? last : null,
+    sharedBeforeWindow: last < 0 && anyShared && Boolean(olderNotShown),
+    hasUnshared: Number(turns) > sh.through_turn || msgs.some(m => !inRange(sh, m)),
+  });
+}
+
+/**
+ * The list's own shared rows, in one statement scoped to the owner (never
+ * content): their share, and whether anything later is not shared yet.
+ * → Map threadId → share fields
+ */
+async function ownShares(sql, authz, threadIds) {
+  const ids = [...new Set((threadIds || []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = await runF(sql, F`
+    SELECT sh.thread_id, sh.id AS share_id, sh.version, sh.visibility, sh.division, sh.min_level,
+           (t.turns > sh.through_turn OR EXISTS (
+              SELECT 1 FROM mathis_messages m WHERE m.thread_id = t.id AND NOT ${IN_RANGE})) AS has_unshared,
+           ${PEOPLE_JSON} AS people
+    FROM mathis_thread_shares sh
+    JOIN mathis_threads t ON t.id = sh.thread_id AND t.company_code = sh.company_code AND t.user_id = sh.owner_id
+    WHERE sh.owner_id = ${authz.userId} AND sh.company_code = ${authz.companyCode}
+      AND t.user_id = ${authz.userId} AND t.company_code = ${authz.companyCode}
+      AND sh.thread_id = ANY(${ids}::bigint[])`);
+  for (const r of rows || []) out.set(Number(r.thread_id), Object.assign(ownShareOf(r), { hasUnshared: r.has_unshared === true }));
+  return out;
+}
+
+// ── The owner's writes ────────────────────────────────────────────────────
+
+/** A list of person ids from a body: whole numbers above 0, each once; null for anything else. */
+function peopleFrom(v) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > 1000) return null;
+  const out = [];
+  for (const x of v) {
+    if (typeof x === 'string' && !/^\d{1,9}$/.test(x)) return null;
+    if (typeof x !== 'number' && typeof x !== 'string') return null;
+    const n = Number(x);
+    if (!Number.isSafeInteger(n) || n <= 0 || n > 2147483647) return null;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+const wholeFrom = (v, min) => {
+  if (typeof v === 'string' && !/^\d{1,9}$/.test(v)) return null;
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= min && n <= 2147483647 ? n : null;
+};
+
+/**
+ * Where this owner may share now: every (visibility, division, level) the
+ * library's own filing check (resolveTarget over libraryScope, the rule a
+ * document is filed by) accepts from them today — a division they hold, for
+ * levels up to their own there; the whole company only for a company admin,
+ * up to their best level. As two lists, so the writing statement checks the
+ * RESULTING audience (the share's, changed by the body) against them.
+ */
+function targetLists(authz) {
+  const lib = libraryOf();
+  const s = lib.libraryScope(authz);
+  const pairs = [], company = [];
+  if (!s) return { pairs, company };
+  const ok = target => { try { lib._plans.resolveTarget(s, target, 'conversation'); return true; } catch { return false; } };
+  for (const d of auth.ALL_DIVISIONS) {
+    for (const l of SHARE_LEVELS) if (ok({ visibility: 'division', division: d, minLevel: l })) pairs.push(`${d}:${l}`);
+  }
+  for (const l of SHARE_LEVELS) if (ok({ visibility: 'company', minLevel: l })) company.push(l);
+  return { pairs, company };
+}
+
+/** The share targets for the form: the library's, without "Only me", and whether the company is one. */
+function shareTargets(authz) {
+  const s = libraryOf().libraryScope(authz);
+  return {
+    targets: libraryOf().uploadTargets(authz).filter(t => t.visibility !== 'private')
+      .map(t => ({ visibility: t.visibility, division: t.division, name: t.name, maxLevel: t.maxLevel })),
+    canShareCompany: Boolean(s && s.companyAdmin),
+  };
+}
+
+/**
+ * The level a division or company share gets when none is sent: level 1,
+ * or the owner's own there if lower (resolveTarget's own default). Level 1
+ * when the owner may not choose it at all: the statement refuses that.
+ */
+function defaultLevel(authz, visibility, division) {
+  const s = libraryOf().libraryScope(authz);
+  try { return libraryOf()._plans.resolveTarget(s, { visibility, division, minLevel: null }, 'conversation').minLevel; } catch { return 'basic'; }
+}
+
+/**
+ * A body's shape, before anything is read: a 400 for no id, an unknown
+ * visibility, a bad level or a bad list, saying nothing about any thread.
+ * → { ok: true, ... } or { ok: false, error }
+ */
+function shareBody(action, b, authz) {
+  const bad = error => ({ ok: false, error });
+  const out = { ok: true };
+  if (action === 'unshare') return out;
+  if (action === 'update' || action === 'advance') {
+    out.shareId = wholeFrom(b.shareId, 1);
+    out.version = wholeFrom(b.version, 1);
+    if (!out.shareId || !out.version) return bad('shareId and version are required.');
+  }
+  if (action === 'share' || action === 'advance') {
+    out.turns = wholeFrom(b.turns, 0);
+    if (out.turns == null) return bad('turns is required.');
+  }
+  if (action === 'advance') return out;
+  const vis = b.visibility == null || b.visibility === '' ? null : String(b.visibility).toLowerCase().trim();
+  if (action === 'share' && vis == null) return bad('visibility must be people, division or company.');
+  if (vis != null && !SHARE_VISIBILITIES.includes(vis)) return bad('visibility must be people, division or company.');
+  out.visibility = vis;
+  out.division = null;
+  if (vis === 'division') {
+    const d = auth.normalizeDivision(b.division);
+    if (!d || d !== String(b.division).trim().toLowerCase()) return bad('Choose a division to share with.');
+    out.division = d;
+  } else if (vis == null && b.division != null && b.division !== '') {
+    return bad('Choose who can read it as well as the division.');
+  }
+  if (b.minLevel != null && b.minLevel !== '') {
+    const l = String(b.minLevel).toLowerCase().trim();
+    if (!SHARE_LEVELS.includes(l)) return bad('minLevel must be sales, basic or full.');
+    out.minLevel = l;
+  } else out.minLevel = null;
+  if (action === 'share' && !out.minLevel) out.minLevel = vis === 'people' ? 'basic' : defaultLevel(authz, vis, out.division);
+  out.add = peopleFrom(b.addPeople);
+  out.remove = action === 'update' ? peopleFrom(b.removePeople) : [];
+  if (!out.add || !out.remove) return bad('People must be a list of people.');
+  if (out.add.some(id => out.remove.includes(id))) return bad('A person cannot be added and removed at once.');
+  return out;
+}
+
+// The hourly count: share, update and Share the rest by this owner, read
+// after the lock, so two tabs cannot both pass at the limit.
+const changesLastHour = (co, me) => F`(SELECT COUNT(*)::int FROM mathis_share_audit
+      WHERE company_code = ${co} AND actor_id = ${me} AND action IN ('share', 'update', 'advance')
+        AND created_at > NOW() - INTERVAL '1 hour')`;
+// The resulting audience may be chosen by this owner now (targetLists): named people always.
+const targetOk = (vis, div, lvl, tl) => F`(${vis} = 'people'
+      OR (${vis} = 'division' AND (${div} || ':' || ${lvl}) = ANY(${tl.pairs}::text[]))
+      OR (${vis} = 'company' AND ${lvl} = ANY(${tl.company}::text[])))`;
+const rankOf = col => F`(CASE ${col} WHEN 'sales' THEN 1 WHEN 'basic' THEN 2 WHEN 'full' THEN 3 ELSE 0 END)`;
+
+/**
+ * The owner's sharing writes: share, update, advance (Share the rest) and
+ * unshare, each in a READ COMMITTED transaction behind a lock on this
+ * owner's shares, then ONE statement that reads what it decides on, writes
+ * only when every check passes, and says which failed. Answers in this
+ * order: not the caller's own conversation from this page → 404 (decided
+ * first, so nothing else tells another person it exists); a person not in
+ * the company (or the owner) → 400; an audience the owner may no longer
+ * choose → 403; a stale tab (another share, a changed version, a different
+ * turn count) → 409; a limit → 429. On a preview deploy share, update and
+ * advance answer 403 before anything is read; unshare only narrows and
+ * still works. Every change writes one audit row: ids, levels, divisions,
+ * counts and turn numbers, never words.
+ * → { status, body? , error? } (404 carries no body: the caller's one).
+ */
+async function shareAction(sql, authz, b, threadId) {
+  const action = b && b.action;
+  if (!SHARE_ACTIONS.includes(action)) return { status: 400, error: 'Unknown action.' };
+  const body = shareBody(action, b, authz);
+  if (!body.ok) return { status: 400, error: body.error };
+  if (action !== 'unshare' && !sharingHere()) return { status: 403, error: SHARE_WORDS.OFF };
+  const co = String(authz.companyCode).toUpperCase(), me = Number(authz.userId);
+  const lock = ownerLock(sql, co, me);
+  const own = F`SELECT id, turns FROM mathis_threads
+        WHERE id = ${threadId} AND company_code = ${co} AND user_id = ${me} AND division = 'all'`;
+  const tl = targetLists(authz);
+  let stmt;
+  if (action === 'unshare') {
+    stmt = runF(sql, F`
+      WITH t AS (${own}),
+      del AS (
+        DELETE FROM mathis_thread_shares sh USING t
+        WHERE sh.thread_id = t.id AND sh.owner_id = ${me} AND sh.company_code = ${co}
+        RETURNING sh.id, sh.thread_id, sh.visibility, sh.division, sh.min_level, sh.through_turn,
+                  (SELECT COUNT(*)::int FROM mathis_thread_people p WHERE p.share_id = sh.id) AS people
+      ), aud AS (
+        INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+        SELECT ${co}, del.thread_id, ${me}, 'unshare', jsonb_build_object('shareId', del.id, 'visibility', del.visibility,
+               'division', del.division, 'minLevel', del.min_level, 'throughTurn', del.through_turn, 'people', del.people)
+        FROM del
+      )
+      SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM del)::int AS removed`);
+  } else if (action === 'share') {
+    const vis = body.visibility, div = vis === 'division' ? body.division : null, lvl = body.minLevel;
+    stmt = runF(sql, F`
+      WITH t AS (${own}),
+      ex AS (SELECT id FROM mathis_thread_shares WHERE thread_id = ${threadId} AND company_code = ${co}),
+      pv AS (SELECT id, username FROM users WHERE id = ANY(${body.add}::int[]) AND company_code = ${co} AND id <> ${me}),
+      hr AS (SELECT ${changesLastHour(co, me)} AS n),
+      ok AS (
+        SELECT t.id, t.turns FROM t, hr
+        WHERE NOT EXISTS (SELECT 1 FROM ex)
+          AND (SELECT COUNT(*) FROM pv) = ${body.add.length}
+          AND ${targetOk(F`${vis}::text`, F`${div}::text`, F`${lvl}::text`, tl)}
+          AND t.turns = ${body.turns}
+          AND ${body.add.length}::int <= ${SHARE_LIMITS.PEOPLE_PER_CALL}::int
+          AND ${body.add.length}::int <= ${SHARE_LIMITS.PEOPLE_MAX}::int
+          AND hr.n < ${SHARE_LIMITS.CHANGES_PER_HOUR}
+      ), ins AS (
+        INSERT INTO mathis_thread_shares (thread_id, company_code, owner_id, visibility, division, min_level, through_turn, through_message_id)
+        SELECT ok.id, ${co}, ${me}, ${vis}, ${div}, ${lvl}, ok.turns,
+               COALESCE((SELECT MAX(m.id) FROM mathis_messages m WHERE m.thread_id = ok.id), 0)
+        FROM ok
+        ON CONFLICT (thread_id) DO NOTHING
+        RETURNING id, version, visibility, division, min_level, through_turn, through_message_id
+      ), ppl AS (
+        INSERT INTO mathis_thread_people (share_id, thread_id, user_id, company_code)
+        SELECT ins.id, ${threadId}, pv.id, ${co} FROM ins, pv
+        ON CONFLICT (share_id, user_id) DO NOTHING
+        RETURNING user_id
+      ), unhide AS (
+        UPDATE mathis_thread_marks k SET hidden_at = NULL
+        FROM ins
+        WHERE k.thread_id = ${threadId} AND k.company_code = ${co} AND k.user_id IN (SELECT id FROM pv) AND k.hidden_at IS NOT NULL
+        RETURNING k.user_id
+      ), aud AS (
+        INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+        SELECT ${co}, ${threadId}, ${me}, 'share', jsonb_build_object('shareId', ins.id, 'visibility', ins.visibility,
+               'division', ins.division, 'minLevel', ins.min_level, 'throughTurn', ins.through_turn, 'people', ${body.add.length}::int)
+        FROM ins
+      )
+      SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT turns FROM t) AS turns, (SELECT COUNT(*) FROM ex)::int AS existing,
+             (SELECT COUNT(*) FROM pv)::int AS people_ok,
+             ${targetOk(F`${vis}::text`, F`${div}::text`, F`${lvl}::text`, tl)} AS target_ok,
+             (SELECT n FROM hr) AS changes, ${body.add.length}::int AS people_after, TRUE AS widening,
+             (SELECT id FROM ins) AS share_id, (SELECT version FROM ins) AS version,
+             (SELECT visibility FROM ins) AS visibility, (SELECT division FROM ins) AS division, (SELECT min_level FROM ins) AS min_level,
+             (SELECT COALESCE(json_agg(json_build_object('id', pv.id, 'name', pv.username) ORDER BY lower(pv.username), pv.id), '[]'::json) FROM pv) AS people`);
+  } else if (action === 'update') {
+    // The resulting audience: the body's where it says, the share's where
+    // it does not. Narrowing only (nobody added, and the level raised or
+    // kept, or the audience back to named people) is never refused at a
+    // limit and never re-checked against the owner.
+    const vis = body.visibility, div = body.division, lvl = body.minLevel;
+    // A new audience with no level sent gets the default level there; the
+    // same audience keeps its level.
+    const dflt = vis && vis !== 'people' ? defaultLevel(authz, vis, div) : null;
+    stmt = runF(sql, F`
+      WITH t AS (${own}),
+      cur AS (
+        SELECT sh.* FROM mathis_thread_shares sh JOIN t ON t.id = sh.thread_id
+        WHERE sh.id = ${body.shareId} AND sh.owner_id = ${me} AND sh.company_code = ${co}
+      ), r AS (
+        SELECT cur.id, x.vis AS visibility, x.div AS division,
+               COALESCE(${lvl}::text, CASE WHEN x.vis IS DISTINCT FROM cur.visibility OR x.div IS DISTINCT FROM cur.division
+                                           THEN COALESCE(${dflt}::text, cur.min_level) ELSE cur.min_level END) AS min_level
+        FROM cur, LATERAL (SELECT COALESCE(${vis}::text, cur.visibility) AS vis) v,
+             LATERAL (SELECT v.vis, CASE WHEN v.vis = 'division' THEN COALESCE(${div}::text, cur.division) END AS div) x
+      ), had AS (
+        SELECT p.user_id FROM mathis_thread_people p, cur WHERE p.share_id = cur.id
+      ), pv AS (SELECT id, username FROM users WHERE id = ANY(${body.add}::int[]) AND company_code = ${co} AND id <> ${me}),
+      hr AS (SELECT ${changesLastHour(co, me)} AS n),
+      d AS (
+        SELECT r.*, cur.version AS cur_version,
+               (${body.add.length} > 0
+                  OR (r.visibility <> 'people' AND (r.visibility <> cur.visibility OR r.division IS DISTINCT FROM cur.division
+                      OR ${rankOf(F`r.min_level`)} < ${rankOf(F`cur.min_level`)}))) AS widening,
+               ${targetOk(F`r.visibility`, F`r.division`, F`r.min_level`, tl)} AS target_ok,
+               ((SELECT COUNT(*) FROM had WHERE NOT (had.user_id = ANY(${body.remove}::int[])))
+                 + (SELECT COUNT(*) FROM pv WHERE pv.id NOT IN (SELECT user_id FROM had)))::int AS people_after
+        FROM r, cur
+      ), ok AS (
+        SELECT d.id FROM d, hr
+        WHERE d.cur_version = ${body.version}
+          AND (SELECT COUNT(*) FROM pv) = ${body.add.length}
+          AND (NOT d.widening OR (d.target_ok
+               AND d.people_after <= ${SHARE_LIMITS.PEOPLE_MAX}
+               AND ${body.add.length}::int <= ${SHARE_LIMITS.PEOPLE_PER_CALL}::int
+               AND hr.n < ${SHARE_LIMITS.CHANGES_PER_HOUR}))
+      ), upd AS (
+        UPDATE mathis_thread_shares sh
+           SET visibility = d.visibility, division = d.division, min_level = d.min_level,
+               version = sh.version + 1, updated_at = NOW()
+          FROM d, ok
+         WHERE sh.id = ok.id AND d.id = ok.id AND sh.version = ${body.version}
+        RETURNING sh.id, sh.version, sh.visibility, sh.division, sh.min_level, sh.through_turn
+      ), gone AS (
+        DELETE FROM mathis_thread_people p USING upd
+        WHERE p.share_id = upd.id AND p.user_id = ANY(${body.remove}::int[])
+        RETURNING p.user_id
+      ), ppl AS (
+        INSERT INTO mathis_thread_people (share_id, thread_id, user_id, company_code)
+        SELECT upd.id, ${threadId}, pv.id, ${co} FROM upd, pv
+        ON CONFLICT (share_id, user_id) DO NOTHING
+        RETURNING user_id
+      ), unhide AS (
+        UPDATE mathis_thread_marks k SET hidden_at = NULL
+        FROM upd
+        WHERE k.thread_id = ${threadId} AND k.company_code = ${co} AND k.user_id IN (SELECT id FROM pv) AND k.hidden_at IS NOT NULL
+        RETURNING k.user_id
+      ), aud AS (
+        INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+        SELECT ${co}, ${threadId}, ${me}, 'update', jsonb_build_object('shareId', upd.id, 'visibility', upd.visibility,
+               'division', upd.division, 'minLevel', upd.min_level, 'throughTurn', upd.through_turn,
+               'added', (SELECT COUNT(*) FROM ppl)::int, 'removed', (SELECT COUNT(*) FROM gone)::int, 'widening', (SELECT widening FROM d))
+        FROM upd
+      )
+      SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM cur)::int AS existing,
+             (SELECT cur_version FROM d) AS cur_version,
+             (SELECT COUNT(*) FROM pv)::int AS people_ok, (SELECT target_ok FROM d) AS target_ok,
+             (SELECT widening FROM d) AS widening, (SELECT visibility FROM d) AS result_visibility,
+             (SELECT people_after FROM d) AS people_after, (SELECT n FROM hr) AS changes,
+             (SELECT id FROM upd) AS share_id, (SELECT version FROM upd) AS version,
+             (SELECT visibility FROM upd) AS visibility, (SELECT division FROM upd) AS division, (SELECT min_level FROM upd) AS min_level,
+             (SELECT COALESCE(json_agg(json_build_object('id', x.id, 'name', x.username) ORDER BY lower(x.username), x.id), '[]'::json)
+                FROM (SELECT u.id, u.username FROM had JOIN users u ON u.id = had.user_id
+                       WHERE NOT (had.user_id = ANY(${body.remove}::int[]))
+                      UNION SELECT pv.id, pv.username FROM pv) x) AS people`);
+  } else {
+    stmt = runF(sql, F`
+      WITH t AS (${own}),
+      cur AS (
+        SELECT sh.* FROM mathis_thread_shares sh JOIN t ON t.id = sh.thread_id
+        WHERE sh.id = ${body.shareId} AND sh.owner_id = ${me} AND sh.company_code = ${co}
+      ), hr AS (SELECT ${changesLastHour(co, me)} AS n),
+      d AS (
+        SELECT cur.id, cur.version AS cur_version, cur.visibility,
+               ${targetOk(F`cur.visibility`, F`cur.division`, F`cur.min_level`, tl)} AS target_ok
+        FROM cur
+      ), ok AS (
+        SELECT d.id, t.turns FROM d, t, hr
+        WHERE d.cur_version = ${body.version} AND t.turns = ${body.turns} AND d.target_ok
+          AND hr.n < ${SHARE_LIMITS.CHANGES_PER_HOUR}
+      ), upd AS (
+        UPDATE mathis_thread_shares sh
+           SET through_turn = ok.turns,
+               through_message_id = GREATEST(sh.through_message_id,
+                 COALESCE((SELECT MAX(m.id) FROM mathis_messages m WHERE m.thread_id = sh.thread_id), 0)),
+               version = sh.version + 1, updated_at = NOW()
+          FROM ok
+         WHERE sh.id = ok.id AND sh.version = ${body.version}
+        RETURNING sh.id, sh.version, sh.visibility, sh.division, sh.min_level, sh.through_turn
+      ), aud AS (
+        INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+        SELECT ${co}, ${threadId}, ${me}, 'advance', jsonb_build_object('shareId', upd.id, 'visibility', upd.visibility,
+               'division', upd.division, 'minLevel', upd.min_level, 'throughTurn', upd.through_turn)
+        FROM upd
+      )
+      SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT turns FROM t) AS turns, (SELECT COUNT(*) FROM cur)::int AS existing,
+             (SELECT cur_version FROM d) AS cur_version, TRUE AS widening, 0 AS people_ok,
+             (SELECT target_ok FROM d) AS target_ok, (SELECT visibility FROM d) AS result_visibility,
+             (SELECT n FROM hr) AS changes,
+             (SELECT id FROM upd) AS share_id, (SELECT version FROM upd) AS version,
+             (SELECT visibility FROM upd) AS visibility, (SELECT division FROM upd) AS division, (SELECT min_level FROM upd) AS min_level,
+             (SELECT ${PEOPLE_JSON} FROM mathis_thread_shares sh WHERE sh.id = (SELECT id FROM cur)) AS people`);
+  }
+  const [, rows] = await sql.transaction([lock, stmt], { isolationLevel: 'ReadCommitted' });
+  const r = (rows && rows[0]) || {};
+  if (!Number(r.found)) return { status: 404 };
+  if (action === 'unshare') return { status: 200, body: { ok: true, id: threadId, shared: false } };
+  // The statement decides: when it wrote, the change was made, and that is
+  // the answer. Everything below only says why it wrote nothing.
+  if (r.share_id != null) return { status: 200, body: { ok: true, id: threadId, share: ownShareOf(r) } };
+  const added = action === 'advance' ? 0 : body.add.length;
+  if (Number(r.people_ok) !== added) return { status: 400, error: SHARE_WORDS.NO_PERSON };
+  const resultVis = action === 'share' ? body.visibility : r.result_visibility;
+  const widening = r.widening === true || r.widening === 't';
+  const exists = action === 'share' ? true : Number(r.existing) > 0;
+  if (exists && widening && !(r.target_ok === true || r.target_ok === 't')) {
+    return { status: 403, error: resultVis === 'company' ? SHARE_WORDS.NO_COMPANY : SHARE_WORDS.NO_DIVISION };
+  }
+  if (action === 'share' && (Number(r.existing) > 0 || Number(r.turns) !== body.turns)) return { status: 409, error: SHARE_WORDS.STALE };
+  if (action !== 'share' && (!exists || Number(r.cur_version) !== body.version)) return { status: 409, error: SHARE_WORDS.STALE };
+  if (action === 'advance' && Number(r.turns) !== body.turns) return { status: 409, error: SHARE_WORDS.STALE };
+  if (widening) {
+    if (added > SHARE_LIMITS.PEOPLE_PER_CALL) return { status: 429, error: SHARE_WORDS.PER_CALL };
+    if (action !== 'advance' && Number(r.people_after) > SHARE_LIMITS.PEOPLE_MAX) return { status: 429, error: SHARE_WORDS.PEOPLE_MAX };
+    if (Number(r.changes) >= SHARE_LIMITS.CHANGES_PER_HOUR) return { status: 429, error: SHARE_WORDS.CHANGES };
+  }
+  return { status: 409, error: SHARE_WORDS.STALE };
+}
+
+/**
+ * Names for the share form: at most LOOKUP_RESULTS people in the caller's
+ * company whose username starts with q (any case, % and _ taken as
+ * themselves), never the caller; q needs LOOKUP_MIN characters and is not
+ * counted when shorter. LOOKUPS_PER_DAY a day per person, counted
+ * atomically before the search (mathis_usage.people_lookups).
+ * → { status, body | error }
+ */
+async function peopleSearch(sql, authz, q) {
+  const text = String(q == null ? '' : q).trim().slice(0, SHARE_LIMITS.LOOKUP_MAX);
+  if ([...text].length < SHARE_LIMITS.LOOKUP_MIN) return { status: 400, error: SHARE_WORDS.LOOKUP_SHORT };
+  const co = String(authz.companyCode).toUpperCase(), me = Number(authz.userId);
+  const counted = await sql`
+    INSERT INTO mathis_usage (company_code, user_id, day, people_lookups)
+    VALUES (${co}, ${me}, CURRENT_DATE, 1)
+    ON CONFLICT (company_code, user_id, day)
+    DO UPDATE SET people_lookups = mathis_usage.people_lookups + 1
+    WHERE mathis_usage.people_lookups < ${SHARE_LIMITS.LOOKUPS_PER_DAY}
+    RETURNING people_lookups`;
+  if (!counted || !counted.length) return { status: 429, error: SHARE_WORDS.LOOKUPS };
+  // likeEscape: a backslash before % and _ (and itself), LIKE's own escape.
+  const like = libraryOf().likeEscape(text.toLowerCase()) + '%';
+  const rows = await sql`
+    SELECT id, username FROM users
+    WHERE company_code = ${co} AND id <> ${me} AND lower(username) LIKE ${like}
+    ORDER BY lower(username), id
+    LIMIT ${SHARE_LIMITS.LOOKUP_RESULTS}`;
+  return { status: 200, body: { people: (rows || []).map(r => ({ id: Number(r.id), name: String(r.username || '') })) } };
+}
+
 module.exports = {
   LEDGER_VERSION,
   LEDGER_VERSIONS,
@@ -1576,6 +2747,7 @@ module.exports = {
   mergeKeys,
   divisionsNamed,
   scanDivisions,
+  ownWords,
   partsOf,
   slicePartsOf,
   partRuleMet,
@@ -1614,5 +2786,31 @@ module.exports = {
   liveChecks,
   ownerVerdict,
   answerState,
+  // sharing a conversation (PR 4)
+  SHARE_LIMITS,
+  SHARE_WORDS,
+  SHARE_ACTIONS,
+  sharingHere,
+  audienceFor,
+  inAudience,
+  audienceSql,
+  cutFor,
+  readShared,
+  contentFor,
+  readSharedThread,
+  openableShared,
+  pinsNotCounted,
+  ownerLock,
+  sharedCount,
+  sharedList,
+  markSeen,
+  hideShared,
+  ownShareRead,
+  ownShareView,
+  ownShares,
+  shareTargets,
+  shareAction,
+  peopleSearch,
+  _share: { F, runF, rangeOf, targetLists, shareBody, newOf, peopleFrom, sharedRows, nextPair },
   _test,
 };

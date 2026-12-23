@@ -62,15 +62,27 @@ function makeSql() {
     }
     // Pins (mathis_thread_marks): the lock, the pin, the unpin.
     if (/pg_advisory_xact_lock/.test(text)) return Promise.resolve([{ n: false }]);
-    if (/INSERT INTO mathis_thread_marks/.test(text)) {
+    if (/INSERT INTO mathis_thread_marks/.test(text) && /pinned_at/.test(text)) {
       return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, pinned: o.pinOpenable && !o.pinsFull ? 1 : 0 }]);
     }
-    if (/UPDATE mathis_thread_marks/.test(text)) {
+    if (/UPDATE mathis_thread_marks/.test(text) && /SET pinned_at = NULL/.test(text)) {
       return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, unpinned: o.pinOpenable ? 1 : 0 }]);
     }
     if (/DELETE FROM mathis_threads/.test(text)) {
       return Promise.resolve(o.deleteHits ? [{ id: values[0] }] : []);
     }
+    // Sharing (PR 4): its statements are told apart by its tables and
+    // answered from their own fixtures, never from the own-thread ones.
+    if (/mathis_thread_shares|mathis_thread_people/.test(text)) {
+      if (/SELECT t\.turns/.test(text)) return Promise.resolve(o.ownShare || [{ turns: o.turns === undefined ? 2 : o.turns, share_id: null }]);
+      if (/AS has_unshared/.test(text)) return Promise.resolve((o.ownShares || []).slice());
+      if (/AS first_question/.test(text)) return Promise.resolve((o.sharedTitles || []).slice());
+      if (/AS owner_name/.test(text)) return Promise.resolve((o.sharedWords || []).slice());
+      if (/mathis_turn_sources/.test(text)) return Promise.resolve((o.sharedKeys || []).slice());
+      return Promise.resolve((o.shareWrite || []).slice());
+    }
+    if (/people_lookups/.test(text)) return Promise.resolve(o.lookupsFull ? [] : [{ people_lookups: 1 }]);
+    if (/SELECT id, username FROM users/.test(text)) return Promise.resolve((o.people || []).slice());
     if (/SELECT id, division, created_at, updated_at FROM mathis_threads/.test(text)) {
       return Promise.resolve(o.owned
         ? [{ id: String(values[0]), division: 'all', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-02T10:00:00Z' }]
@@ -183,7 +195,11 @@ async function call(fn, { method = 'GET', query = {}, body, token = tokenFor(), 
   try { await fn(req, res); } finally { console.error = realError; }
   return res;
 }
-const threadStatements = () => statements.filter(s => /mathis_threads|mathis_messages/.test(s.text));
+// The caller's own conversations: sharing's statements (which name the
+// shares or the people on them) are counted apart, by shareStatements.
+const threadStatements = () => statements.filter(s => /mathis_threads|mathis_messages/.test(s.text)
+  && !/mathis_thread_shares|mathis_thread_people/.test(s.text));
+const shareStatements = () => statements.filter(s => /mathis_thread_shares|mathis_thread_people/.test(s.text));
 const scopedToCaller = s => /company_code/.test(s.text) && /user_id/.test(s.text)
   && s.values.includes(COMPANY) && s.values.includes(USER_ID);
 
@@ -248,6 +264,9 @@ console.log('\n══════════ the list of conversations ══�
     t.length === 2 && t.every(x => x.pinned === false), JSON.stringify(t));
   assert('  and the fields an older page reads are exactly as they were',
     t.every(x => Object.keys(x).sort().join() === 'id,pinned,questions,title,updatedAt'), JSON.stringify(t[0]));
+  assert('  with sharing beside them, never in them: sharedWithMe and sharedUnseen (none here)',
+    Array.isArray(res.body.sharedWithMe) && res.body.sharedWithMe.length === 0 && res.body.sharedUnseen === 0
+      && Object.keys(res.body).sort().join() === 'sharedUnseen,sharedWithMe,threads', JSON.stringify(Object.keys(res.body)));
   assert('  the pinned ones are read in the same statement, the caller\'s own marks only, bounded by the pin limit',
     st[0] && /mathis_thread_marks k/.test(st[0].text) && /k\.user_id/.test(st[0].text) && /k\.company_code/.test(st[0].text)
       && /pinned_at IS NOT NULL/.test(st[0].text) && st[0].values.includes(handler.PIN_LIMIT)
@@ -285,9 +304,16 @@ console.log('\n══════════ reading one conversation ═══
   const st = threadStatements();
   // Three since sharing PR 3: the owner check, the window of words, and the
   // keys of what each answer drew on (never a word of content), so an answer
-  // the owner can no longer open is held back from them.
-  assert('all three statements (owner check, words, keys) carry the caller\'s company and user id',
-    st.length === 3 && st.every(scopedToCaller), JSON.stringify(st.map(s => s.values)));
+  // the owner can no longer open is held back from them. Four since PR 4:
+  // the conversation's turn count and its share, if any.
+  const own4 = statements.filter(s => /mathis_threads|mathis_messages/.test(s.text));
+  assert('all four statements (owner check, words, keys, share) carry the caller\'s company and user id',
+    own4.length === 4 && own4.every(scopedToCaller) && st.length === 3, JSON.stringify(own4.map(s => s.values)));
+  assert('  the fourth reads the turn count and the share, joined to the owner check, never a word',
+    own4[3] && /SELECT t\.turns/.test(own4[3].text) && /mathis_thread_shares/.test(own4[3].text) && /t\.user_id = \?/.test(own4[3].text)
+      && !/\bcontent\b/.test(own4[3].text), own4[3] && own4[3].text);
+  assert('  an unshared conversation: turns added, and nothing else new',
+    res.body && res.body.turns === 2 && Object.keys(res.body).sort().join() === 'messages,olderNotShown,thread,turns', JSON.stringify(Object.keys(res.body || {})));
   assert('  the messages are joined back to the owner check, not read by thread id alone',
     st[1] && /JOIN mathis_threads t/.test(st[1].text) && /t\.user_id/.test(st[1].text));
   assert('  …and so are the keys, which read no content',
@@ -329,6 +355,11 @@ console.log('\n══════════ deleting one ═══════
   assert('  because ownership is in the DELETE\'s own WHERE', st.length === 1 && scopedToCaller(st[0]));
   const mine = await call(handler, { method: 'DELETE', query: { id: '12' }, db: { deleteHits: true } });
   assert('the caller\'s own goes', mine.statusCode === 200 && mine.body.ok === true && mine.body.id === 12);
+  const lockAt = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.text));
+  const delAt = statements.findIndex(s => /DELETE FROM mathis_threads/.test(s.text));
+  assert('  in one transaction, behind the owner\'s sharing lock (a Share in flight finishes first)',
+    lockAt >= 0 && lockAt === delAt - 1 && statements[lockAt].values[0] === `mathis-shares:${COMPANY}:${USER_ID}`
+      && statements.some(s => s.text === 'TRANSACTION' && s.values[0] === 'ReadCommitted'), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
   assert('  and nothing but a mathis_threads row is ever deleted',
     statements.filter(s => /DELETE/.test(s.text)).every(s => /DELETE FROM mathis_threads/.test(s.text)));
   const broken = await call(handler, { method: 'DELETE', query: { id: '12' }, db: { fail: /DELETE FROM mathis_threads/ } });
@@ -358,6 +389,10 @@ console.log('\n══════════ pinning one ═══════�
     put && scopedToCaller(put) && /division = 'all'/.test(put.text) && /FROM mathis_threads\s+WHERE id = \?/.test(put.text) && put.values.includes(12));
   assert('  counts only the caller\'s other pins they can open, against the limit',
     put && /k\.thread_id <> \?/.test(put.text) && /o\.user_id = \?/.test(put.text) && /n\.pins < \?/.test(put.text) && put.values.includes(handler.PIN_LIMIT));
+  const pinsRead = statements.findIndex(s => /mathis_thread_shares/.test(s.text) && /k\.pinned_at IS NOT NULL/.test(s.text) && /mathis_turn_sources/.test(s.text));
+  assert('  leaving out shared pins they cannot open now (read first, keys only) or removed from their list',
+    put && pinsRead >= 0 && pinsRead < lock && /k\.hidden_at IS NULL\s+AND NOT \(k\.thread_id = ANY\(\?::bigint\[\]\)\)/.test(put.text)
+      && /h\.hidden_at IS NOT NULL/.test(put.text), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
   assert('  and pinning one already pinned keeps it (ON CONFLICT keeps the first pinned time)',
     put && /ON CONFLICT \(user_id, thread_id\)\s+DO UPDATE SET pinned_at = COALESCE\(mathis_thread_marks\.pinned_at/.test(put.text));
   const asStr = await call(handler, { method: 'POST', body: JSON.stringify({ action: 'pin', id: '12' }), db: { pinOpenable: true } });
@@ -381,7 +416,7 @@ console.log('\n══════════ pinning one ═══════�
   }
   assert('  byte for byte the same for both', bodies.size === 1);
 
-  for (const [label, body] of [['no action', { id: 12 }], ['an unknown action', { action: 'share', id: 12 }], ['a body that is not JSON', '{pin'], ['a list', [1]]]) {
+  for (const [label, body] of [['no action', { id: 12 }], ['an unknown action', { action: 'publish', id: 12 }], ['a body that is not JSON', '{pin'], ['a list', [1]]]) {
     const r = await call(handler, { method: 'POST', body, db: { pinOpenable: true } });
     assert(`${label} is 400, and nothing is read or written`, r.statusCode === 400 && !threadStatements().length && !statements.some(s => /mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
   }
@@ -395,6 +430,117 @@ console.log('\n══════════ pinning one ═══════�
   assert('a pin that could not be written says so (503), never that it was', broken.statusCode === 503 && !(broken.body && broken.body.ok), JSON.stringify(broken.body));
   const broken2 = await call(handler, { method: 'POST', body: { action: 'unpin', id: 12 }, db: { pinOpenable: true, fail: /mathis_thread_marks/ } });
   assert('  and so does an unpin', broken2.statusCode === 503 && !(broken2.body && broken2.body.ok));
+}
+
+// ── 4c. Sharing (PR 4) ────────────────────────────────────────────────────
+console.log('\n══════════ sharing ══════════');
+{
+  const NOT_AVAILABLE = JSON.stringify({ error: 'This conversation isn\'t available.' });
+  // Another person's conversation shared with the caller by name: its share
+  // and the keys of its one pair (tracked, nothing to clear), as phase 1
+  // reads them; then its words, as phase 2 does.
+  const shareCols = { share_id: '5', thread_id: '40', company_code: COMPANY, owner_id: 9, visibility: 'people', division: null,
+    min_level: 'basic', through_turn: 1, through_message_id: '402', version: 1, shared_at: '2026-12-10T10:00:00Z',
+    seen_through_id: null, pinned: false, hidden: false, named: true };
+  const keyRows = [
+    Object.assign({}, shareCols, { id: '401', role: 'user', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+    Object.assign({}, shareCols, { id: '402', role: 'assistant', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+  ];
+  const wordRows = [
+    { id: '401', role: 'user', content: 'Sample shared question', created_at: '2026-12-10T09:00:00Z', owner_name: 'sample-owner', shared_at: shareCols.shared_at },
+    { id: '402', role: 'assistant', content: 'Sample shared answer', created_at: '2026-12-10T09:01:00Z', owner_name: 'sample-owner', shared_at: shareCols.shared_at },
+  ];
+  const ownRow = { id: '12', updated_at: '2026-12-10T15:00:00Z', first_question: 'Sample own question', questions: '1', pinned: false };
+  const ownShare = { thread_id: '12', share_id: '3', version: 2, visibility: 'division', division: 'paving', min_level: 'basic',
+    has_unshared: true, people: [{ id: 8, name: 'sample-person' }] };
+
+  const res = await call(handler, { db: { threads: [ownRow], ownShares: [ownShare], sharedKeys: keyRows,
+    sharedTitles: [{ share_id: '5', first_question: 'Sample shared question', owner_name: 'sample-owner' }] } });
+  const b = res.body || {};
+  assert('the list: the caller\'s own shared row carries who can read it',
+    res.statusCode === 200 && b.threads.length === 1 && JSON.stringify(b.threads[0].share) === JSON.stringify({ shareId: 3, version: 2,
+      visibility: 'division', division: 'paving', minLevel: 'basic', people: [{ id: 8, name: 'sample-person' }], hasUnshared: true }), JSON.stringify(b));
+  assert('  and the one shared with them is beside the list, never in it, New and counted (named)',
+    JSON.stringify(b.sharedWithMe) === JSON.stringify([{ id: 40, title: 'Sample shared question', owner: 'sample-owner', sharedAt: shareCols.shared_at,
+      pinned: false, isNew: true }]) && b.sharedUnseen === 1 && !b.threads.some(t => t.id === 40), JSON.stringify(b));
+  const own = threadStatements();
+  assert('  the caller\'s own list is still exactly one statement, scoped to them', own.length === 1 && scopedToCaller(own[0]), JSON.stringify(own.map(s => s.text.slice(0, 40))));
+  const none = { text: '', values: [] };
+  const sh = shareStatements().concat([none, none, none]).slice(0, Math.max(3, shareStatements().length));
+  const byOwner = s => /sh\.owner_id = \?/.test(s.text) && s.values.includes(USER_ID);
+  const byAudience = s => /mathis_thread_people ap/.test(s.text) && /sh\.owner_id <> \?/.test(s.text) && s.values.includes(USER_ID);
+  assert('  every sharing statement binds the caller\'s company, and is scoped by owner (their own shares) or by audience (shared with them)',
+    shareStatements().length === 3 && sh.every(s => s.values.includes(COMPANY) && /company_code = \?/.test(s.text) && (byOwner(s) || byAudience(s)))
+      && sh.filter(byOwner).length === 1, JSON.stringify(sh.map(s => s.text.slice(0, 50))));
+  assert('  the reads of others\' conversations read words only after their keys, and the audience again with them',
+    /mathis_turn_sources/.test(sh[1].text) && !/\bcontent\b/.test(sh[1].text) && /first_question/.test(sh[2].text) && byAudience(sh[2]),
+    JSON.stringify(sh.map(s => s.text.slice(0, 50))));
+
+  const broken = await call(handler, { db: { threads: [ownRow], ownShares: [ownShare], fail: /mathis_thread_shares/ } });
+  assert('when sharing cannot be read the list still answers, as it did before sharing',
+    broken.statusCode === 200 && broken.body.threads.length === 1 && !('share' in broken.body.threads[0])
+      && Object.keys(broken.body).join() === 'threads', JSON.stringify(broken.body));
+
+  const one = await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: wordRows } });
+  assert('GET ?shared=N: the conversation as the caller may see it',
+    one.statusCode === 200 && JSON.stringify(one.body) === JSON.stringify({
+      thread: { id: 40, title: 'Sample shared question', owner: 'sample-owner', sharedAt: shareCols.shared_at },
+      messages: [{ role: 'user', content: 'Sample shared question', createdAt: wordRows[0].created_at },
+        { role: 'assistant', content: 'Sample shared answer', createdAt: wordRows[1].created_at }],
+      cut: false, pinned: false, endId: 402 }), JSON.stringify(one.body));
+  const two = shareStatements().concat([none, none]);
+  assert('  in two statements: keys, then words with the audience repeated',
+    shareStatements().length === 2 && byAudience(two[0]) && byAudience(two[1]) && /m\.content/.test(two[1].text));
+  const notShared = await call(handler, { query: { shared: '41' }, db: {} });
+  assert('  one not shared with them: the one 404, and no words read', notShared.statusCode === 404 && JSON.stringify(notShared.body) === NOT_AVAILABLE
+    && !statements.some(s => /\bcontent\b/.test(s.text)), JSON.stringify(notShared.body));
+  const cnt = await call(handler, { query: { shared: 'count' }, db: { sharedKeys: keyRows } });
+  assert('GET ?shared=count: { conversations }, from the keys alone', cnt.statusCode === 200 && JSON.stringify(cnt.body) === '{"conversations":1}'
+    && !statements.some(s => /\bcontent\b/.test(s.text)), JSON.stringify(cnt.body));
+
+  for (const action of ['hide', 'seen']) {
+    const r = await call(handler, { method: 'POST', body: { action, id: 41, endId: 9 }, db: {} });
+    assert(`${action} on one not shared with them: the one 404, no mark written`, r.statusCode === 404 && JSON.stringify(r.body) === NOT_AVAILABLE
+      && !statements.some(s => /INSERT INTO mathis_thread_marks|UPDATE mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
+  }
+  const write = [{ found: 1, turns: 2, existing: 0, people_ok: 0, target_ok: true, changes: 0, people_after: 0, widening: true,
+    share_id: '5', version: 1, visibility: 'people', division: null, min_level: 'basic', people: [] }];
+  const made = await call(handler, { method: 'POST', body: { action: 'share', id: 12, turns: 2, visibility: 'people' }, db: { shareWrite: write } });
+  const tx = statements.findIndex(s => s.text === 'TRANSACTION');
+  const lock = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.text));
+  assert('POST share: 200 with the share, written in one READ COMMITTED transaction behind a lock on the owner\'s shares',
+    made.statusCode === 200 && JSON.stringify(made.body) === JSON.stringify({ ok: true, id: 12, share: { shareId: 5, version: 1, visibility: 'people',
+      division: null, minLevel: 'basic', people: [] } }) && tx >= 0 && statements[tx].values[0] === 'ReadCommitted' && lock === tx - 2
+      && statements[lock].values.includes(`mathis-shares:${COMPANY}:${USER_ID}`), JSON.stringify(made.body));
+  assert('  the write checks the conversation is the caller\'s own from this page in the same statement',
+    tx > 0 && statements[tx - 1] && scopedToCaller(statements[tx - 1]) && /division = 'all'/.test(statements[tx - 1].text) && /INSERT INTO mathis_thread_shares/.test(statements[tx - 1].text));
+  const notOwn = await call(handler, { method: 'POST', body: { action: 'share', id: 13, turns: 2, visibility: 'people' }, db: { shareWrite: [{ found: 0 }] } });
+  assert('  not the caller\'s own: the one 404', notOwn.statusCode === 404 && JSON.stringify(notOwn.body) === NOT_AVAILABLE);
+
+  const ownShareRow = [{ turns: 3, share_id: '3', version: 2, visibility: 'people', division: null, min_level: 'basic',
+    through_turn: 1, through_message_id: '402', pinned: true, people: [{ id: 8, name: 'sample-person' }] }];
+  const opened = await call(handler, { query: { id: '12' }, db: { owned: true, ownShare: ownShareRow, messages: [
+    { id: '403', role: 'user', content: 'Sample later question', created_at: '2026-12-11T10:00:00Z', turn_no: 2 },
+    { id: '402', role: 'assistant', content: 'Sample answer', created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+  ] } });
+  assert('GET ?id of the caller\'s own shared conversation: turns, the share (shared through its second message, a later one not yet), pinned',
+    opened.statusCode === 200 && opened.body.turns === 3 && opened.body.pinned === true && JSON.stringify(opened.body.share) === JSON.stringify({
+      shareId: 3, version: 2, visibility: 'people', division: null, minLevel: 'basic', people: [{ id: 8, name: 'sample-person' }],
+      sharedThrough: 1, sharedBeforeWindow: false, hasUnshared: true }), JSON.stringify(opened.body));
+  assert('  its words unchanged', opened.body.messages.map(m => m.content).join('|') === 'Sample question|Sample answer|Sample later question');
+  const shareFails = await call(handler, { query: { id: '12' }, db: { owned: true, fail: /mathis_thread_shares/, messages: [
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 }] } });
+  assert('  if the share cannot be read the conversation still opens, without it', shareFails.statusCode === 200 && !('share' in shareFails.body)
+    && !('turns' in shareFails.body) && shareFails.body.messages.length === 1, JSON.stringify(shareFails.body));
+
+  const shortQ = await call(handler, { query: { people: '1', q: 'ab' } });
+  const people = await call(handler, { query: { people: '1', q: 'sam' }, db: { people: [{ id: 8, username: 'sample-person' }] } });
+  assert('GET ?people: at least 3 letters; then { people: [{ id, name }] }', shortQ.statusCode === 400 && people.statusCode === 200
+    && JSON.stringify(people.body) === '{"people":[{"id":8,"name":"sample-person"}]}', JSON.stringify([shortQ.body, people.body]));
+  const tg = await call(handler, { query: { shareTargets: '1' } });
+  assert('GET ?shareTargets: where the caller may share, as the library files', tg.statusCode === 200 && tg.body.canShareCompany === false
+    && tg.body.targets.length === 1 && tg.body.targets[0].division === 'paving' && tg.body.sharing === true, JSON.stringify(tg.body));
 }
 
 // ── 5. What this login can read ───────────────────────────────────────────

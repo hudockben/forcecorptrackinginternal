@@ -856,6 +856,20 @@ module.exports = async (req, res) => {
   let cardsMade = 0;
   let actionCalls = 0;
   const seenLibraryIds = new Set();
+  // The text of the OUTSIDE MATERIAL blocks of the documents and plan sheets
+  // this answer read (a library search or read, a job file, a plan tool) and
+  // of the documents attached to the question: what Mathis may quote from
+  // them is not its own words, so the division-word scan leaves it out
+  // (share_.ownWords). Folder and file names, earlier answers and a shared
+  // conversation are never in it.
+  const quotable = [];
+  const fenceOpen = `<<<OUTSIDE MATERIAL ${outsideCode}>>>`;
+  const keepQuotable = blocks => {
+    for (const b of Array.isArray(blocks) ? blocks : []) {
+      if (b && b.type === 'text' && typeof b.text === 'string' && b.text.startsWith(fenceOpen)) quotable.push(b.text);
+    }
+  };
+  if (Array.isArray(questionContent)) keepQuotable(questionContent);
   let answer = '';
   let refused = false;
   let answerTruncated = false;
@@ -1074,15 +1088,16 @@ module.exports = async (req, res) => {
           // A folder's listing or a find by name the same way: every folder,
           // file and job name, every path and uploader inside the fence
           // (browseForModel), the facts beside it.
-          results.push({ type: 'tool_result', tool_use_id: t.id,
-            content: out.digest.kind === 'library'
-              ? tools_.libraryForModel(out.digest, outsideCode)
-              : out.digest.kind === 'browse'
-                ? tools_.browseForModel(out.digest, outsideCode)
-                // A plan set's titles, sheet text and review: inside the fence (plansForModel).
-                : out.digest.kind === 'plans'
-                  ? tools_.plansForModel(out.digest, outsideCode)
-                  : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles })) });
+          const content = out.digest.kind === 'library'
+            ? tools_.libraryForModel(out.digest, outsideCode)
+            : out.digest.kind === 'browse'
+              ? tools_.browseForModel(out.digest, outsideCode)
+              // A plan set's titles, sheet text and review: inside the fence (plansForModel).
+              : out.digest.kind === 'plans'
+                ? tools_.plansForModel(out.digest, outsideCode)
+                : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
+          if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
+          results.push({ type: 'tool_result', tool_use_id: t.id, content });
         } else {
           const why = String((out && out.error) || 'No data.');
           // A job name typed a little wrong (the data engine's correction,
@@ -1134,12 +1149,14 @@ module.exports = async (req, res) => {
     : message;
   if (threadId && threadOwned) {
     // The rest of the turn's keys (../lib/mathis-share.js): the question's
-    // attachments (ref a), division names in the question and the answer
-    // (scan), the change cards' lines in the context (act), the focus and
-    // the page's job (ctx), and the earlier answers it was given (inh).
+    // attachments (ref a), division names in Mathis's own words in the
+    // answer (scan: the question is the asker's words and is not scanned,
+    // and what the answer quoted from its documents and plan sheets is left
+    // out, share_.ownWords), the change cards' lines in the context (act),
+    // the focus and the page's job (ctx), and the earlier answers it was
+    // given (inh).
     ledger.attachments(attachments);
-    ledger.scan('q', storedQuestion);
-    ledger.scan('a', answer);
+    ledger.scan('a', answer, quotable);
     const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
     ledger.act(Boolean(actionStatus.length || needsSent),
       (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));

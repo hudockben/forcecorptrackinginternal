@@ -35,6 +35,10 @@
  *     check, the tab: check, the tier: check, the share floor, the records
  *     area's own gate) are each caught by the oracle.
  *
+ * Sharing, PR 4: the same differential through cutFor (the pairs a reader is
+ * shown of a whole conversation), the question's own keys in the cut, and
+ * v: met through liveChecks' job-file statement.
+ *
  * Logins (plan §10): platform admin; company admin; Turf admin, level 3, 2,
  * 1 and sales; Paving level 2 alone and with Executive; Kiewit sales; payroll
  * approver and coder; central purchasing; field-only; holders of one other
@@ -502,7 +506,7 @@ async function sweep(meetsFn) {
  * found exactly once), compiled at its own path so its requires resolve as
  * the real one's do.
  */
-function mutant(name, ...edits) {
+function mutantModule(name, ...edits) {
   let src = fs.readFileSync(SHARE_PATH, 'utf8');
   for (const [from, to] of edits) {
     if (src.split(from).length !== 2) return { name, error: `the rule to take out was not found once: ${from}` };
@@ -512,7 +516,11 @@ function mutant(name, ...edits) {
   m.filename = SHARE_PATH;
   m.paths = Module._nodeModulePaths(path.dirname(SHARE_PATH));
   m._compile(src, SHARE_PATH);
-  return { name, meets: m.exports.meets };
+  return { name, exports: m.exports };
+}
+function mutant(name, ...edits) {
+  const m = mutantModule(name, ...edits);
+  return m.error ? m : { name, meets: m.exports.meets };
 }
 const MUTANTS = () => [
   mutant('the holder check on a job division\'s figures (f:)',
@@ -687,6 +695,115 @@ function pinsMissed(meetsFn) {
     assert('a Trucking level 2\'s answer (no money) records no level and reaches every level 3 of the three',
       JSON.stringify(keysOf(levels2)) === '["q:intercompany_billing:intercompany:basic"]'
         && [D3, T3, I3, TD].every(R => metAll(share.meets, levels2, R)), keysOf(levels2));
+  });
+
+  section('the cut (sharing, PR 4): the pairs a reader is shown of a shared conversation');
+  await part('cut', async () => {
+    const P4 = typeof share.cutFor === 'function';
+    assert('api/lib/mathis-share.js has cutFor (sharing, PR 4)', P4, Object.keys(share).join(', '));
+    if (!P4) return;
+    const VER = { ref: 'ver', key: `ver:${share.LEDGER_VERSION}`, detail: {} };
+    // The share's company: every login here is in COMPANY (a reader of another company is below).
+    const SH = { company_code: COMPANY };
+    const asKeys = keys => keys.map(k => ({ ref: 'd0', key: k.key, detail: k.detail || {} }));
+    // A conversation as phase 1 groups it: each pair one tracked turn.
+    const convOf = pairs => {
+      let id = 0;
+      const out = [];
+      pairs.forEach((p, i) => {
+        out.push({ id: ++id, role: 'user', turnNo: i + 1, sourcesRecorded: true, keys: [VER, ...(p.q || [])] });
+        out.push({ id: ++id, role: 'assistant', turnNo: i + 1, sourcesRecorded: true, keys: [VER, ...(p.a || [])] });
+      });
+      return out;
+    };
+    let viaMeets = 0, viaCut = 0;
+    const leaksCut = [], disagree = [];
+    for (const O of LOGINS) {
+      for (const r of READS) {
+        const run = await runOf(O, r);
+        const conv = convOf([{ a: asKeys(run.keys) }]);
+        for (const R of LOGINS) {
+          if (R === O) continue;
+          // Every key met (an answer that drew on nothing has none to meet).
+          const m = run.keys.filter(k => !isMarker(k.key)).every(k => share.meets(k, R, { owner: false, live: null }));
+          const c = share.cutFor(conv, R, null, SH).pairs === 1;
+          if (m) viaMeets++;
+          if (m !== c) disagree.push({ owner: O.name, reader: R.name, read: label(r), meets: m, cut: c });
+          if (!c) continue;
+          viaCut++;
+          const bad = leaks(run, await runOf(R, r), R, r);
+          if (bad.length) leaksCut.push({ owner: O.name, reader: R.name, read: label(r), bad: bad.slice(0, 4) });
+        }
+      }
+    }
+    assert(`for every owner × reader × read, cutFor shows the pair exactly when every key is met (${viaCut} shown)`,
+      disagree.length === 0 && viaCut === viaMeets && viaCut > 5000, disagree.slice(0, 4));
+    assert('…and no reader it shows a pair to is given anything their own run of that read does not show them', leaksCut.length === 0, leaksCut.slice(0, 4));
+
+    const T1 = byName('Turf level 1'), PV = byName('Paving level 2'), CA = byName('company admin');
+    const clean = { a: [] };
+    const named = convOf([clean, { q: [{ ref: 'scan', key: 'n:paving', detail: {} }], a: [] }, clean]);
+    const forT = share.cutFor(named, T1, null, SH), forA = share.cutFor(named, CA, null, SH);
+    assert('a question naming Paving stops a Turf reader at pair 1 though its answer is clean, and nothing after it is shown',
+      forT.pairs === 1 && forT.cut === true && forT.endId === 2 && JSON.stringify(forT.visibleIds) === '[1,2]' && forA.pairs === 3, [forT, forA]);
+    const untracked = convOf([clean, clean, clean]);
+    untracked[2].sourcesRecorded = false; untracked[3].sourcesRecorded = false;
+    assert('an untracked pair 2 stops everyone else at pair 1, a company admin included', share.cutFor(untracked, CA, null, SH).pairs === 1);
+    const lone = convOf([clean]).concat([{ id: 3, role: 'user', turnNo: 2, sourcesRecorded: true, keys: [VER] }]);
+    assert('a question with no answer is not shown', JSON.stringify(share.cutFor(lone, CA, null, SH).visibleIds) === '[1,2]');
+    const onlyOwner = convOf([clean, { a: [{ key: `only:${PV.userId}`, detail: {} }] }]);
+    assert('an Executive roll-up or an action turn (only:<owner>) is never shown to anyone else',
+      LOGINS.filter(R => R !== PV).every(R => share.cutFor(onlyOwner, R, null, SH).pairs === 1));
+    const roster = convOf([clean, { a: [{ key: 'f:turf:sales', detail: { parts: ['jobs.identity', 'crew.names'] } }] }]);
+    assert('a crew roster read at the sales level: Turf sales stops at pair 1, Turf level 1 reads both',
+      share.cutFor(roster, byName('Turf sales'), null, SH).pairs === 1 && share.cutFor(roster, T1, null, SH).pairs === 2);
+    // PM-F5: the company comes first. meets never asks which company a
+    // conversation is in, so a reader of another company (here the company
+    // admin's roles in an invented second company) meets every key; the cut
+    // must refuse them before a single key is weighed.
+    const far = Object.assign({}, CA, { name: 'company admin of another company', userId: CA.userId + 7000, companyCode: 'ZZOTHER' });
+    let weighed = 0;
+    const spied = () => convOf([clean, { a: [{ ref: 'd1', get key() { weighed++; return 'n:turf'; }, detail: {} }] }]);
+    assert('(meets itself has no company check: the other company\'s admin meets n:turf)', share.meets('n:turf', far, { owner: false, live: null }));
+    const farCut = share.cutFor(spied(), far, null, SH);
+    assert('a reader of another company is shown no pair of a conversation every key of which they meet, and no key is weighed for them',
+      farCut.pairs === 0 && farCut.cut === true && farCut.endId === null && weighed === 0, [farCut, weighed]);
+    weighed = 0;
+    const noShare = share.cutFor(spied(), CA, null);
+    assert('…nor anyone, without the share whose company it is', noShare.pairs === 0 && weighed === 0, [noShare, weighed]);
+    assert('…while the same company\'s admin is shown both pairs', share.cutFor(spied(), CA, null, SH).pairs === 2 && weighed > 0, weighed);
+    const m = mutantModule('the question\'s keys in the cut',
+      ['const keys = q.keys.concat(a.keys).filter(k => !isMarker(k.key));', 'const keys = a.keys.filter(k => !isMarker(k.key));']);
+    assert('mutation: without the question\'s keys in the cut, the Paving question is shown to a Turf reader (caught)',
+      !m.error && m.exports.cutFor(named, T1, null, SH).pairs === 3, m.error);
+
+    // v: for anyone but the owner: the file still there and not in the
+    // trash, from liveChecks' own statement.
+    const asked = [];
+    const fakeSql = (strings, ...values) => {
+      asked.push({ text: strings.join('?'), values });
+      const ids = values.find(Array.isArray) || [];
+      return Promise.resolve(ids.filter(id => /there/.test(id)).map(id => ({ id })));
+    };
+    const files = convOf([{ a: [{ key: 'v:turf:file-there', detail: {} }, { key: 'v:turf:file-trashed', detail: {} }, { key: 'v:paving:file-there-p', detail: {} }] }]);
+    const liveT = await share.liveChecks(fakeSql, T1, files, { owner: false });
+    assert('liveChecks for anyone but the owner: one statement per division they may open job files in, for the files there and not in the trash',
+      asked.length === 1 && /FROM project_documents/.test(asked[0].text) && /deleted_at IS NULL/.test(asked[0].text)
+        && asked[0].values.includes('turf') && asked[0].values.includes(COMPANY) && liveT.files instanceof Set
+        && liveT.files.has('turf:file-there') && !liveT.files.has('turf:file-trashed'), [asked.map(a => a.values), liveT.files && [...liveT.files]]);
+    assert('v: is met by a reader holding the division only for a file still there, and never without the check',
+      share.meets('v:turf:file-there', T1, { owner: false, live: liveT }) && !share.meets('v:turf:file-trashed', T1, { owner: false, live: liveT })
+        && !share.meets('v:paving:file-there-p', T1, { owner: false, live: liveT }) && !share.meets('v:turf:file-there', T1, { owner: false, live: null }));
+    assert('…so the cut shows that pair only while every file it used is there', share.cutFor(files, T1, liveT, SH).pairs === 0
+      && share.cutFor(convOf([{ a: [{ key: 'v:turf:file-there', detail: {} }] }]), T1, liveT, SH).pairs === 1);
+    asked.length = 0;
+    const liveO = await share.liveChecks(fakeSql, T1, files, { owner: true });
+    assert('the owner\'s own judgement is unchanged: no statement, v: met by holding the division', asked.length === 0 && !liveO.files
+      && share.meets('v:turf:file-trashed', T1, { owner: true, live: liveO }));
+    asked.length = 0;
+    await share.liveChecks(fakeSql, PV, files, { owner: false });
+    assert('a Paving reader: Paving\'s files are asked about, never Turf\'s', asked.length === 1 && asked[0].values.includes('paving') && !asked[0].values.includes('turf'),
+      asked.map(a => a.values));
   });
 
   section('mutation: each rule taken out is caught');
