@@ -32811,11 +32811,16 @@ const _bootReady = (async () => {
   // on the Construction Schedule tab again (_csRecordsRead), and the bid's
   // completion of the job the bid view shows.
   //
+  // The Financials bonus figures ('fin-settings', PR 4 G5) are read again as
+  // the tab reads them on a visit (_finLoadBonus), once this page has read
+  // them: a change of this page's still waiting to save is not read over,
+  // and goes on the figures read (its Conflict, then the re-apply).
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule', 'fin-settings']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -32828,6 +32833,10 @@ const _bootReady = (async () => {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'job') {
       _fctJobRead(Date.now());
+    } else if (kind === 'fin-settings') {
+      if (typeof _finLoadBonus === 'function' && typeof _finBonusFromServer !== 'undefined' && _finBonusFromServer) {
+        Promise.resolve(_finLoadBonus()).catch(() => {});
+      }
     } else if (kind === 'conschedule') {
       if (typeof _csRecordsRead === 'function') _csRecordsRead().catch(() => {});
     } else if (kind === 'lists') {

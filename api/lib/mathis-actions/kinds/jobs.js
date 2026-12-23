@@ -1047,3 +1047,455 @@ const BUILDERS = {
 
 module.exports = { TOOLS, KINDS, BUILDERS, FIELDS, FIELD_KEYS, fieldsPolicy, homeYearPolicy, plannerPolicy, jobTier, homeTier, askedTier,
   _test: { blankOf, shown, namesChange, fieldsPrint, homePrint, plannerPrint, withDay, blankDay, dayOf, biKeyOf, divOfKey, L3_LINE, L2_LINE, FIELDS_AFTER } };
+
+// ── PR 4 G5: a new job; a Turf job archived, or brought back ─────────────────
+// Appended after G2's kinds, which read nothing of it.
+//
+//   job.create   PUT /api/data/fct_project_<new id>  { value }, with the
+//                create knob (api/lib/mathis-knobs.js createJob): the record
+//                "+ Add Project" makes (addProject's blank boxes) with the
+//                card's fields, made and listed in its division's index in
+//                one statement
+//   job.archive  PUT /api/data/fct_project_<id>  { value: the record as
+//                read, archived, with archivedAt and archivedBy; baseVersion }
+//   job.restore  the same, not archived, with restoredAt and restoredBy
+//                (tracker.html archiveProject and restoreProject)
+//
+// Who: a new job, level 3 and admin in all four divisions (the Projects
+// tab's "+ Add Project": perm.canDeleteProject); an archive or a restore,
+// Turf level 3 and admin (Archive Job and Restore are Turf's alone). Never
+// the sales level, level 1 or level 2. An archive or a restore is refused
+// while the job carries a share of a combined invoice or the marks of
+// combined invoices deleted: the page's archive dialog says what becomes of
+// them, and carries the marks to the jobs left (_invComboCarryMarks).
+//
+// Cards: a new job's Job and Division rows, then one row per field it is
+// given (level 1 and up; the sales level the Job and Division rows); its
+// Afterwards, to level 3 and admin, says how it is taken off again: no Undo
+// for a new job (D8). An archive's or a restore's Job, Division and State,
+// its Afterwards to level 3 and admin. Undo: an archive's is its restore and
+// a restore's its archive, for 24 hours while no one archives or restores it
+// again. Neither takes a Field Type or a Scope of Work: a new job has
+// neither (addProject's blanks), and an archive keeps both as stored.
+
+const crypto = require('crypto');
+
+// The fields a new job's card takes, in the job card's order.
+const CREATE_KEYS = ['project-name', 'job-number', 'status', 'contract-type', 'client', 'gc', 'pm', 'super', 'estimator',
+  'start-date', 'end-date', 'contract-value'];
+// The record "+ Add Project" makes (addProject on the four job pages), as it
+// is stored (_projBlob: no dailyRows, which are Daily Tracking's own).
+const NEW_JOB_BLANKS = Object.freeze({
+  bidItems: [],
+  'project-name': '', 'job-number': '', status: '', 'contract-type': '',
+  client: '', gc: '', pm: '', super: '', estimator: '', 'client-contact': '',
+  address: '', 'city-state': '', 'start-date': '', 'end-date': '', 'contract-days': '',
+  'contract-amount': '', 'revised-amount': '', retention: '', scope: '', notes: '',
+  sqft: '', invoiced: '',
+  prevailing_wage: false, assigned_employees: [], assigned_equipment: [],
+});
+/** A new job's record: its id, addProject's blanks, the card's fields. */
+const newJobRecord = (id, fields) => Object.assign({ id }, clone(NEW_JOB_BLANKS), clone(fields || {}));
+/** A new job's id, as the pages make one (letters and digits, time first). */
+const newJobId = () => Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
+
+function createSchema() {
+  const props = { division: S(40, 'The division the new job is in, as the user named it: Turf Management, Paving, Kiewit Pinetree or Kiewit Mansio.') };
+  for (const k of CREATE_KEYS) {
+    const f = FIELDS[k];
+    if (f.type === 'number') props[f.arg] = { type: ['string', 'number'], description: `${f.label}, as the user gave it.` };
+    else if (f.type === 'date') props[f.arg] = S(10, `${f.label} as YYYY-MM-DD.`);
+    else if (f.type === 'choice') props[f.arg] = S(40, `${f.label}: one of ${f.choices.join(', ')}.`);
+    else props[f.arg] = S(f.max, `${f.label}, exactly as the user typed it.`);
+  }
+  return { type: 'object', additionalProperties: false, properties: props, required: ['project_name'] };
+}
+
+const G5_TOOLS = [
+  {
+    name: 'propose_job_create', kind: 'job.create', family: 'job', verb: 'create', danger: false, ledger: 'only:owner', homes: DIVS.slice(),
+    description: 'Prepare a new job (what "+ Add Project" on the Projects tab does), with its name and, where the user gave them, its job number, status, contract type, client, general contractor, project manager, superintendent, estimator, start date, projected completion and contract value, for the user to confirm. One job per card. Level 3 and admin. Its other boxes (bid lines, Field Type, Scope of Work, the people assigned) are set afterwards. No Undo: a job made by mistake is deleted on the Projects tab.',
+    schema: () => createSchema(),
+  },
+  {
+    name: 'propose_job_archive', kind: 'job.archive', family: 'job', verb: 'archive', danger: false, ledger: 'only:owner', homes: ['turf'],
+    description: 'Prepare archiving a Turf job (Archive Job on its card): it comes off the job list, Home, Financials, the schedules and the job pickers, and its bid and daily entries are kept, so its production rates still count in Cost Tracking. Not a delete. For the user to confirm. One job per card. Turf only; level 3 and admin.',
+    schema: () => ({ type: 'object', additionalProperties: false, properties: { division: DIVISION_ARG, job: JOB_ARG }, required: ['job'] }),
+  },
+  {
+    name: 'propose_job_restore', kind: 'job.restore', family: 'job', verb: 'restore', danger: false, ledger: 'only:owner', homes: ['turf'],
+    description: 'Prepare bringing an archived Turf job back on the job list (Restore, under Archived jobs), with its bid and daily entries, for the user to confirm. One job per card. Turf only; level 3 and admin. A deleted job is not brought back.',
+    schema: () => ({ type: 'object', additionalProperties: false, properties: { division: DIVISION_ARG, job: S(160, 'The archived job, as the user named it (its name or job number), or a choice\'s text from an earlier question.') }, required: ['job'] }),
+  },
+];
+
+/** job.create: level 3 and admin in every job division (the Projects tab's "+ Add Project"). */
+function createPolicy(authz, d) {
+  const p = basePolicy(authz, d, 'the job list');
+  if (!p.ok) return p;
+  if (!tiers.L3_UP.includes(p.tier)) return { ok: false, tier: p.tier, reason: `Your level in ${label(d)} cannot add a job: that is level 3 and admin.` };
+  return p;
+}
+
+/** job.archive and job.restore: Turf level 3 and admin (Archive Job and Restore are Turf's alone). */
+function archivePolicy(authz, d) {
+  const p = basePolicy(authz, d, 'a job\'s archive');
+  if (!p.ok && p.tier === 'none') return p;
+  if (d !== 'turf') return { ok: false, tier: p.tier, reason: `Only Turf jobs are archived: ${label(d)}'s job cards have no Archive Job.` };
+  if (!p.ok) return p;
+  if (!tiers.L3_UP.includes(p.tier)) return { ok: false, tier: p.tier, reason: 'A Turf job is archived or restored by level 3 and admin.' };
+  return p;
+}
+
+/**
+ * The name of a job in the division (listed, archived, any record) whose
+ * number is `num`, other than `exceptId`; null for none, undefined where the
+ * read failed. Best-effort: two new jobs of one number at the same moment
+ * can both land, as two pages' "+ Add Project" can.
+ */
+async function numberHeld(sql, co, d, num, exceptId) {
+  const prefix = `${co}:${W.jobKeyOf(d, '')}`;
+  try {
+    const r = await sql`
+      SELECT value->>'project-name' AS name FROM app_data
+      WHERE left(key, ${prefix.length}::int) = ${prefix} AND jsonb_typeof(value) = 'object'
+        AND lower(btrim(COALESCE(value->>'job-number', ''))) = lower(btrim(${txt(num)}::text))
+        AND key <> ${prefix + txt(exceptId)}
+      LIMIT 1`;
+    const rows = Array.isArray(r) ? r : (r && r.rows) || [];
+    return rows.length ? (txt(rows[0].name).trim() || 'Untitled') : null;
+  } catch (err) {
+    console.error('[mathis-actions] job numbers unread:', err.message);
+    return undefined;
+  }
+}
+
+const CREATE_AFTER = 'Listed on every job page within a minute. Its other boxes are blank until set on the job card.';
+const CREATE_PICKS = 'Field Type and Scope of Work can be set on the job card or through Mathis (level 2 and up).';
+const NO_UNDO_CREATE = 'No Undo for a new job: to take it off again, delete it on the Projects tab (its name typed to confirm).';
+
+async function buildCreate(b, input) {
+  const kind = 'job.create';
+  const P = C.preview();
+  const given = input || {};
+  const pick = await pickDivision(b, given, kind, createPolicy, DIVS, []);
+  if (!pick.division) return pick.out;
+  const d = pick.division;
+  const fields = {};
+  for (const k of CREATE_KEYS) {
+    const f = FIELDS[k];
+    const raw = given[f.arg];
+    if (raw === undefined || raw === null) continue;
+    const r = await valueFor(b, d, f, raw);
+    if (r.error) return { error: r.error };
+    if (r.value !== '') fields[k] = r.value;
+  }
+  const name = txt(fields['project-name']).trim();
+  if (!name) return { error: 'Name the new job, in the user\'s words.' };
+  const num = txt(fields['job-number']).trim();
+  if (num) {
+    const held = await numberHeld(b.sql, b.co, d, num, null);
+    if (held === undefined) return { error: 'The job list could not be read just now. Try again.' };
+    if (held) return { refused: `Job ${num} already exists: ${held}.`, kind, division: d };
+  }
+  const job = { id: newJobId() };
+  const id = job.id;
+  const lbl = R.jobLabel({ name, jobNumber: num });
+  const card = P.baseCard(b, { kind, division: d, title: `New job \u00b7 ${lbl}`, record: lbl, summary: `${lbl} \u00b7 ${label(d)}` });
+  const rows = [P.row('job', 'Job', lbl), P.row('division', 'Division', label(d))];
+  for (const k of CREATE_KEYS) {
+    if (k === 'project-name' || k === 'job-number' || !has(fields, k)) continue;
+    rows.push(P.row(k, FIELDS[k].label, shown(k, fields[k])));
+  }
+  card.blocks.push({ heading: lbl, rows });
+  P.section(card, 'afterwards', 'Afterwards', [CREATE_AFTER, HOME_DIVS.includes(d) ? CREATE_PICKS : null, NO_UNDO_CREATE]);
+  const key = W.jobKeyOf(d, job.id);
+  const value = newJobRecord(id, fields);
+  return {
+    kind, verb: 'create', division: d, record: lbl, card,
+    items: [{ kind, division: d, recordId: key, basePrint: createPrint(id, false, null),
+      before: { id, name: lbl }, after: { fields },
+      request: { key, id, number: num, call: { handler: 'data/[key]', method: 'PUT', query: { key, versions: '1' }, body: { value } } } }],
+  };
+}
+
+/** job.create: whether its key holds anything yet, and the job holding its number. */
+const createPrint = (id, exists, holder) => C.printOf({ id: String(id), exists: Boolean(exists), holder: holder || null });
+
+// ── job.archive and job.restore ─────────────────────────────────────────────
+
+/** Does a job carry a share of a combined invoice, or the marks of combined invoices deleted? (tracker.html _invComboOf, invoiceCombosGone) */
+function combosOf(v) {
+  if (!isObj(v)) return false;
+  const shares = (Array.isArray(v.invoices) ? v.invoices : []).some(l => isObj(l) && isObj(l.combo) && l.combo.id != null && String(l.combo.id) !== '');
+  const gone = isObj(v.invoiceCombosGone) && Object.keys(v.invoiceCombosGone).length > 0;
+  return shares || gone;
+}
+
+/** job.archive and job.restore: the job's state and what it carries of combined invoices. */
+function archivePrint(id, read) {
+  const st = W.stateOf(read);
+  const v = read && read.exists && isObj(read.value) ? read.value : null;
+  return C.printOf({ id: String(id), deleted: st.deleted, archived: st.archived, archivedAt: st.archivedAt,
+    restoredAt: v && v.restoredAt != null ? v.restoredAt : null, combos: combosOf(v) });
+}
+
+/** A listed Turf job the user named, read now: { job, read } | { out }. One archived already is said so. */
+async function resolveListed(b, text, kind) {
+  const d = 'turf';
+  const jobText = txt(text).replace(/\s+/g, ' ').trim();
+  if (jobText && !R.matchJob(await b.projects(d), jobText).job) {
+    let arc = null;
+    try { arc = R.matchJob(await archivedJobs(b, d), jobText).job || null; } catch (err) { arc = null; }
+    if (arc && (b.inTyped(jobText) || b.inTyped(arc.name) || (arc.jobNumber && b.inTyped(arc.jobNumber)))) {
+      return { out: { refused: `${R.jobLabel(arc)} is archived already.`, kind, division: d } };
+    }
+  }
+  return resolveJob(b, d, jobText, kind);
+}
+
+/** An archived Turf job the user named, read now: { job, read } | { out }. */
+async function resolveArchived(b, text, kind) {
+  const P = C.preview();
+  const d = 'turf';
+  const jobText = txt(text).replace(/\s+/g, ' ').trim();
+  let list;
+  try { list = await archivedJobs(b, d); } catch (err) { return { out: { error: 'The archived jobs could not be read just now. Try again.' } }; }
+  const none = { out: { refused: 'There are no archived jobs in Turf Management.', kind, division: d } };
+  const question = 'Which archived job is this for?';
+  if (!jobText) return list.length ? { out: withKind(P.needs('job', question, P.jobChoices(list)), kind, d) } : none;
+  const m = R.matchJob(list, jobText);
+  if (!m.job) {
+    const listed = R.matchJob(await b.projects(d), jobText).job;
+    if (listed && (b.inTyped(jobText) || b.inTyped(listed.name))) return { out: { refused: `${R.jobLabel(listed)} is on the job list, not archived.`, kind, division: d } };
+    if (!list.length) return none;
+    const q = m.choices && m.choices.length && !m.none ? `"${jobText.slice(0, 60)}" matches more than one archived job. Which one?`
+      : `No archived Turf job matches "${jobText.slice(0, 60)}". Which one?`;
+    return { out: withKind(P.needs('job', q, P.jobChoices(m.choices && m.choices.length ? m.choices : list)), kind, d) };
+  }
+  if (!b.inTyped(jobText) && !b.inTyped(m.job.name) && !(m.job.jobNumber && b.inTyped(m.job.jobNumber))) {
+    return { out: withKind(P.needs('job', question, P.jobChoices([m.job])), kind, d) };
+  }
+  const read = await W.readJob(b.sql, b.co, d, m.job.id);
+  if (!read.job) return { out: { refused: `${R.jobLabel(m.job)} is no longer in the archive.`, kind, division: d } };
+  return { job: { id: String(m.job.id), label: R.jobLabel(m.job) }, read };
+}
+
+const ARCHIVE_AFTER = 'Off every job list; its rates still count in Cost Tracking. Its bid, daily entries, documents and Procurement rows are kept.';
+const RESTORE_AFTER = 'Back on every job list within a minute, with its bid and daily entries.';
+const stateText = archived => (archived ? 'Archived' : 'On the job list');
+
+/**
+ * An archive's card (restoring false) or a restore's. `preset` (an Undo, a
+ * stale card made again): { id, label }.
+ */
+async function buildArchive(b, input, preset, restoring) {
+  const kind = restoring ? 'job.restore' : 'job.archive';
+  const P = C.preview();
+  const d = 'turf';
+  let job, read;
+  if (preset) {
+    const pol = archivePolicy(b.authz, d);
+    if (!pol.ok) return { refused: pol.reason, kind, division: d };
+    read = await W.readJob(b.sql, b.co, d, preset.id);
+    if (!read.job) return { error: 'That job is no longer on the job list or in the archive.' };
+    job = { id: String(preset.id), label: R.jobLabel({ name: txt(read.job['project-name']) || preset.label || 'Untitled', jobNumber: txt(read.job['job-number']) }) };
+  } else {
+    const given = input || {};
+    const jobText = txt(given.job).replace(/\s+/g, ' ').trim();
+    const pick = await pickDivision(b, given, kind, archivePolicy, [d], [jobText]);
+    if (!pick.division) return pick.out;
+    const r = restoring ? await resolveArchived(b, jobText, kind) : await resolveListed(b, jobText, kind);
+    if (r.out) return r.out;
+    ({ job, read } = r);
+  }
+  const v = read.job;
+  if (restoring && v.archived !== true) return { refused: `${job.label} is on the job list, not archived.`, kind, division: d };
+  if (!restoring && v.archived === true) return { refused: `${job.label} is archived already.`, kind, division: d };
+  if (combosOf(v)) {
+    return { refused: restoring ? `${job.label} carries combined invoices. Restore it from Archived jobs on the Projects tab.`
+      : `${job.label} carries combined invoices. Archive it on the Projects tab: its combined invoices need the archive dialog.`, kind, division: d };
+  }
+  const card = P.baseCard(b, { kind, division: d, title: `${restoring ? 'Restore' : 'Archive'} a job \u00b7 ${job.label}`, record: job.label, summary: `${job.label} \u00b7 ${label(d)}` });
+  card.blocks.push({ heading: job.label, rows: [P.row('job', 'Job', job.label), P.row('division', 'Division', label(d)),
+    P.row('state', 'State', stateText(!restoring), { before: stateText(restoring) })] });
+  P.section(card, 'afterwards', 'Afterwards', [restoring ? RESTORE_AFTER : ARCHIVE_AFTER,
+    'Undo for 24 hours, while no one archives or restores it again.']);
+  const key = W.jobKeyOf(d, job.id);
+  return {
+    kind, verb: restoring ? 'restore' : 'archive', division: d, record: job.label, card,
+    items: [{ kind, division: d, recordId: key, basePrint: archivePrint(job.id, read),
+      before: { id: job.id, name: job.label, archived: v.archived === true, archivedAt: v.archivedAt == null ? null : txt(v.archivedAt),
+        restoredAt: v.restoredAt == null ? null : txt(v.restoredAt) },
+      after: { archived: !restoring },
+      // The change log's call: the record goes whole, as read, with only these set.
+      request: { key, id: job.id, call: { handler: 'data/[key]', method: 'PUT', query: { key, versions: '1' },
+        body: { value: restoring ? { archived: false, restoredAt: '(at confirm)', restoredBy: '(the confirming login)' }
+          : { archived: true, archivedAt: '(at confirm)', archivedBy: '(the confirming login)' } } },
+        // The name the write sets (the login that may confirm it, only:owner),
+        // so a confirm whose answer was lost is told from a page's archive or
+        // restore made meanwhile (archiveHolds).
+        by: who({ authz: b.authz }) } }],
+  };
+}
+
+// ── Execution (G5) ──────────────────────────────────────────────────────────
+
+const who = ctx => txt(ctx && ctx.authz && (ctx.authz.name || ctx.authz.username));
+
+/** Does the record hold the new job the item made? */
+function createHolds(item, read) {
+  const v = read && read.exists && isObj(read.value) ? read.value : null;
+  const f = (item.after && item.after.fields) || {};
+  return Boolean(v) && String(v.id) === keyParts(item).id && txt(v['project-name']) === txt(f['project-name'])
+    && txt(v['job-number']) === txt(f['job-number']);
+}
+
+/**
+ * Does the record show the archive (or the restore) the item made? A new
+ * archive (or restore) stamp, under the confirming login's name where the
+ * card kept it: one a page made meanwhile under another name is not this
+ * card's.
+ */
+function archiveHolds(item, read) {
+  const v = read && read.exists && isObj(read.value) ? read.value : null;
+  if (!v) return false;
+  const bf = item.before || {};
+  const by = txt(item.request && item.request.by);
+  if (item.kind === 'job.archive') return v.archived === true && txt(v.archivedAt) !== txt(bf.archivedAt) && (!by || txt(v.archivedBy) === by);
+  return v.archived !== true && txt(v.restoredAt) !== txt(bf.restoredAt) && (!by || txt(v.restoredBy) === by);
+}
+
+const createRun = {
+  async preflight(ctx, row, item) {
+    const { key, id } = keyParts(item);
+    const read = await W.readKey(ctx.sql, ctx.authz.companyCode, key);
+    if (read.exists) return { stale: true, why: 'A record under this new job\'s id appeared meanwhile. Nothing was made.' };
+    const num = txt(item.request && item.request.number);
+    if (num) {
+      const held = await numberHeld(ctx.sql, ctx.authz.companyCode, row.division, num, id);
+      if (held === undefined) return { error: 'The job list could not be read just now.', status: 500 };
+      if (held) return { error: `Job ${num} already exists: ${held}. Nothing was made.`, status: 403 };
+    }
+    return { ok: true, current: null };
+  },
+  async run(ctx, row, item) {
+    const call = item.request.call;
+    const a = await C.runCall(ctx, call, { mathis: { create: true } });
+    const { key } = keyParts(item);
+    if (a && a.status === 200 && a.body && a.body.ok) {
+      return { outcome: 'landed', answer: a, after: clone(item.after), afterPrint: createPrint(keyParts(item).id, true, null), message: `${nameOf(item)} is added.` };
+    }
+    // Made by an earlier attempt whose answer was lost: its record is there.
+    if (a && a.status === 409 && a.body && a.body.error === 'Exists') {
+      const read = await W.readKey(ctx.sql, ctx.authz.companyCode, key);
+      if (createHolds(item, read)) return { outcome: 'landed', answer: a, after: clone(item.after), afterPrint: createPrint(keyParts(item).id, true, null), message: `${nameOf(item)} is added.` };
+      return { outcome: 'refused', answer: a, message: 'A record under this new job\'s id is there already, so nothing was made.' };
+    }
+    return C.failure(a);
+  },
+  async landed(sql, row, item) {
+    const read = await W.readKey(sql, row.company_code, keyParts(item).key);
+    if (!createHolds(item, read)) return { landed: false };
+    return { landed: true, after: clone(item.after), afterPrint: createPrint(keyParts(item).id, true, null), message: `${nameOf(item)} is added.` };
+  },
+  goneMessage: () => 'Nothing was made.',
+};
+
+function archiveRun(restoring) {
+  const kindKey = restoring ? 'job.restore' : 'job.archive';
+  const done = item => (restoring ? `${nameOf(item)} is back on the job list.` : `${nameOf(item)} is archived.`);
+  return {
+    async preflight(ctx, row, item) {
+      const { key, id } = keyParts(item);
+      const read = await W.readKey(ctx.sql, ctx.authz.companyCode, key);
+      if (W.stateOf(read).deleted) return { gone: true };
+      if (archivePrint(id, read) !== item.base_print) {
+        return { stale: true, why: `${nameOf(item)} was archived, restored or given combined invoices since this card was made. Nothing was changed.` };
+      }
+      return { ok: true, current: { value: read.value, version: read.version } };
+    },
+    async run(ctx, row, item, current) {
+      const { key, id } = keyParts(item);
+      const at = await W.baseFor(ctx, key, current);
+      if (at.stale || !isObj(at.value)) return { outcome: 'stale', why: `${nameOf(item)} changed while this card was being confirmed. Nothing more was changed.` };
+      const stamp = new Date().toISOString();
+      const value = restoring ? Object.assign({}, at.value, { archived: false, restoredAt: stamp, restoredBy: who(ctx) })
+        : Object.assign({}, at.value, { archived: true, archivedAt: stamp, archivedBy: who(ctx) });
+      const call = { handler: 'data/[key]', method: 'PUT', query: { key, versions: '1' }, body: { value, baseVersion: at.base } };
+      const a = await C.runCall(ctx, call);
+      if (a && a.status === 200 && a.body && a.body.ok) {
+        W.noteWrite(ctx, key, current, at, a.body.version || null);
+        const read = await W.readKey(ctx.sql, ctx.authz.companyCode, key);
+        return { outcome: 'landed', answer: a, after: clone(item.after), afterPrint: archivePrint(id, read), message: done(item) };
+      }
+      const c = W.conflictOf(a);
+      if (c === 'Deleted' || (a && a.status === 404)) return { outcome: 'gone', answer: a };
+      if (c === 'Archived' || c === 'Conflict') return { outcome: 'stale', answer: a, why: `${nameOf(item)} changed since this card was made. Nothing was changed.` };
+      return C.failure(a);
+    },
+    async landed(sql, row, item) {
+      const { key, id } = keyParts(item);
+      const read = await W.readKey(sql, row.company_code, key);
+      if (!archiveHolds(Object.assign({ kind: kindKey }, item), read)) return { landed: false };
+      return { landed: true, after: clone(item.after), afterPrint: archivePrint(id, read), message: done(item) };
+    },
+    goneMessage: (row, item) => `${nameOf(item)} is no longer on the job list or in the archive. Nothing was changed.`,
+  };
+}
+
+async function archiveUndoCheck(ctx, row, item) {
+  const { key, id } = keyParts(item);
+  const read = await W.readKey(ctx.sql, ctx.authz.companyCode, key);
+  if (W.stateOf(read).deleted) return { reason: `${nameOf(item)} is no longer on the job list, so Undo is no longer offered.` };
+  if (archivePrint(id, read) !== item.after_print) return { reason: `${nameOf(item)} was archived or restored again since, so Undo is no longer offered.` };
+  return { ok: true, current: read };
+}
+
+// A G5 card's reader tier (job.create, job.archive, job.restore, and
+// fin.bonus by way of the export) is G2's askedTier: the division question
+// is read at the asker's level in the first division where the kind lets
+// them; a reader the kind lets nowhere reads the hidden card.
+
+const ARCHIVE_SEES = { rows: ['job', 'division', 'state'], sections: [] };
+const ARCHIVE_L3 = { rows: ['job', 'division', 'state'], sections: ['afterwards'] };
+const ARCHIVE_CARD = C.cardFields({ sales: ID, level1: ARCHIVE_SEES, level2: ARCHIVE_SEES, level3: ARCHIVE_L3, admin: ARCHIVE_L3, platform: ARCHIVE_L3 });
+const CREATE_ROWS = ['job', 'division'].concat(CREATE_KEYS.filter(k => k !== 'project-name' && k !== 'job-number'));
+const CREATE_SEES = { rows: CREATE_ROWS, sections: [] };
+const CREATE_L3 = { rows: CREATE_ROWS, sections: ['afterwards'] };
+const CREATE_CARD = C.cardFields({ sales: ID, level1: CREATE_SEES, level2: CREATE_SEES, level3: CREATE_L3, admin: CREATE_L3, platform: CREATE_L3 });
+
+function g5Spec(kindKey, o) {
+  return Object.assign({
+    key: kindKey, family: 'job', records: 'job', verb: o.verb, danger: false, tool: o.tool,
+    policy: o.policy, cardTier: askedTier(o.policy), cardFields: o.cardFields, confirmText: null,
+    touched: (row, item) => ({ kind: 'job', divisions: [row.division], ids: [keyParts(item).id].filter(Boolean) }),
+    inverse: () => o.inverse || null,
+    noUndoAtLevel: () => o.noUndo,
+    undoCheck: o.inverse ? archiveUndoCheck : async () => ({ reason: NO_UNDO_CREATE }),
+    buildUndo: o.inverse ? (b, row, item) => buildArchive(b, null, { id: keyParts(item).id, label: nameOf(item) }, o.inverse === 'job.restore')
+      : async () => ({ error: NO_UNDO_CREATE }),
+    readerSees: (row, authz) => !['none', 'sales'].includes(jobTier(authz, row.division)),
+    label: item => nameOf(item),
+  }, o.inverse ? {} : { noUndoNote: () => NO_UNDO_CREATE }, o.run);
+}
+
+TOOLS.push(...G5_TOOLS);
+Object.assign(KINDS, {
+  'job.create': g5Spec('job.create', { verb: 'create', tool: 'propose_job_create', policy: createPolicy, cardFields: CREATE_CARD, run: createRun,
+    noUndo: NO_UNDO_CREATE }),
+  'job.archive': g5Spec('job.archive', { verb: 'archive', tool: 'propose_job_archive', policy: archivePolicy, cardFields: ARCHIVE_CARD,
+    run: archiveRun(false), inverse: 'job.restore',
+    noUndo: 'Undo is not available at your level. A level 3 or admin can restore it from Archived jobs on the Projects tab.' }),
+  'job.restore': g5Spec('job.restore', { verb: 'restore', tool: 'propose_job_restore', policy: archivePolicy, cardFields: ARCHIVE_CARD,
+    run: archiveRun(true), inverse: 'job.archive',
+    noUndo: 'Undo is not available at your level. A level 3 or admin can archive it again with Archive Job on its card.' }),
+});
+Object.assign(BUILDERS, {
+  propose_job_create: buildCreate,
+  propose_job_archive: (b, input) => buildArchive(b, input, null, false),
+  propose_job_restore: (b, input) => buildArchive(b, input, null, true),
+});
+Object.assign(module.exports, { createPolicy, archivePolicy, pickDivision,
+  _g5: { NEW_JOB_BLANKS, CREATE_KEYS, newJobRecord, combosOf, archivePrint, createPrint, numberHeld,
+    NO_UNDO_CREATE, CREATE_AFTER, CREATE_PICKS, ARCHIVE_AFTER, RESTORE_AFTER } });

@@ -390,6 +390,9 @@ ROW_ALL.push(...PR4_G3_KINDS);
 // PR 4 G6: a job's Construction Schedule (kinds/conschedule.js).
 const PR4_G6_KINDS = ['conschedule.row', 'conschedule.row.add', 'conschedule.row.delete', 'conschedule.header'];
 ROW_ALL.push(...PR4_G6_KINDS);
+// PR 4 G5: a new job, a Turf job archived or brought back (kinds/jobs.js), a division's bonus figures (kinds/fin-settings.js).
+const PR4_G5_KINDS = ['job.create', 'job.archive', 'job.restore', 'fin.bonus'];
+ROW_ALL.push(...PR4_G5_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -751,7 +754,8 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule',
+  'fin-settings'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -2493,6 +2497,77 @@ for (const p of nextPhrases.map(x => x.replace(/\bWire Mesh\b/, 'Order nets for 
   const tool = del ? 'propose_procurement_row_delete' : 'propose_procurement_row_change';
   ok(`"${p}": the panel on tracker.html and the console are offered ${tool}`, /backstop/.test(p) && P(p, 'tracker.html').includes(tool) && C(p).includes(tool),
     [P(p, 'tracker.html'), C(p)]);
+}
+
+section('PR 4 G5: a new job, an archive or a restore, the bonus figures: which messages open them, and who');
+{
+  // Each check reads code G5 adds: on the code before it, each fails on its own.
+  const g5Tools = (who, m) => safe(() => C(m, who)) || [];
+  const L3 = authzOf({ turf: 'level3', paving: 'level3', kiewit: 'level3', mansio: 'level3' });
+  const opens = (m, fam) => safe(() => intent.readIntent(m).families.includes(fam));
+  for (const m of ['create a new job called Elm Park', 'add a project in Paving named Lot 4', 'make a new job for Turf called North Field',
+    'set up a new project in Kiewit Pinetree called Bridge Deck']) {
+    ok(`"${m}": opens the job family, and a level 3 is offered propose_job_create`, opens(m, 'job') && g5Tools(L3, m).includes('propose_job_create'), g5Tools(L3, m));
+  }
+  for (const [m, tool] of [['archive the Elm Park job', 'propose_job_archive'], ['unarchive job 24-118', 'propose_job_restore'],
+    ['restore the Maple project', 'propose_job_restore'], ['bring the Maple job back', 'propose_job_restore']]) {
+    ok(`"${m}": opens the job family, and a Turf level 3 is offered ${tool}`, opens(m, 'job') && g5Tools(L3, m).includes(tool), g5Tools(L3, m));
+  }
+  for (const m of ['set the bonus overhead to 8%', 'change the bonus share to 40 percent', 'set overhead to 7 on Financials', 'lower the bonus target to 12']) {
+    ok(`"${m}": opens the bonus family, and a level 3 is offered propose_bonus_figures`, opens(m, 'bonus') && g5Tools(L3, m).includes('propose_bonus_figures'), g5Tools(L3, m));
+  }
+  // Collisions: another record's words, a question, a person's bonus pay.
+  // (A turn that opens the job family for a job's field, G2's, is offered
+  // every job tool, as G2's fields and home year are offered together: the
+  // card takes only what the user typed.)
+  for (const m of ['put PO 12 on the Elm job', 'my hours on job 24-118', 'what\'s the status of job 24-118', 'is the Elm job archived?', 'show archived jobs',
+    'add a new job class called Infill', 'start the Elm job on Monday', 'make a table of archived jobs',
+    'archive the Fall Protection document', 'add a 5% bonus to my timesheet', 'what is the bonus share on Financials?']) {
+    const t = g5Tools(L3, m);
+    const there = ['propose_job_create', 'propose_job_archive', 'propose_job_restore', 'propose_bonus_figures'].every(n => registry.ROW_TOOLS.some(x => x.name === n));
+    ok(`"${m}": offers none of G5's tools (each a tool a level 3 has)`, there && !t.some(n => /^propose_(?:job_create|job_archive|job_restore|bonus_figures)$/.test(n)), t);
+  }
+  // Who: a new job, level 3 and admin in all four divisions; an archive or a restore, Turf level 3 and admin; the bonus figures, level 3 and admin.
+  const pol = (k, roles, d) => safe(() => rowKinds.spec(k).policy(authzOf(roles), d).ok);
+  for (const d of ['turf', 'paving', 'kiewit', 'mansio']) {
+    ok(`job.create in ${d}: level 3 and admin only`, pol('job.create', { [d]: 'level3' }, d) && pol('job.create', { [d]: 'admin' }, d)
+      && !pol('job.create', { [d]: 'level2' }, d) && !pol('job.create', { [d]: 'level1' }, d) && !pol('job.create', { [d]: 'sales' }, d));
+    ok(`fin.bonus in ${d}: level 3 and admin only`, pol('fin.bonus', { [d]: 'level3' }, d) && pol('fin.bonus', { [d]: 'admin' }, d)
+      && !pol('fin.bonus', { [d]: 'level2' }, d) && !pol('fin.bonus', { [d]: 'level1' }, d) && !pol('fin.bonus', { [d]: 'sales' }, d));
+  }
+  for (const k of ['job.archive', 'job.restore']) {
+    ok(`${k}: Turf level 3 and admin only; never Paving, Kiewit or Mansio`, pol(k, { turf: 'level3' }, 'turf') && pol(k, { turf: 'admin' }, 'turf')
+      && !pol(k, { turf: 'level2' }, 'turf') && !pol(k, { turf: 'sales' }, 'turf')
+      && ['paving', 'kiewit', 'mansio'].every(d => !pol(k, { [d]: 'admin' }, d)));
+  }
+  ok('a level 2 is offered none of them (each a tool a level 3 has)', ['create a new job called Elm Park', 'archive the Elm Park job', 'set the bonus overhead to 8%']
+    .every(m => g5Tools(L3, m).some(n => /job_create|job_archive|job_restore|bonus_figures/.test(n)))
+    && ['create a new job called Elm Park', 'archive the Elm Park job', 'set the bonus overhead to 8%']
+    .every(m => !g5Tools(authzOf({ turf: 'level2', paving: 'level2' }), m).some(n => /job_create|job_archive|job_restore|bonus_figures/.test(n))));
+  // Cards: sales the job's identity; the bonus figures to level 3 and admin alone.
+  const cf = k => safe(() => rowKinds.spec(k).cardFields) || {};
+  ok('job.create: level 1 and 2 see every field row, Afterwards only from level 3', ['level1', 'level2'].every(t => (cf('job.create')[t] || {}).rows
+    && cf('job.create')[t].rows.includes('contract-value') && cf('job.create')[t].sections.length === 0)
+    && ['level3', 'admin'].every(t => (cf('job.create')[t] || { sections: [] }).sections.includes('afterwards')));
+  ok('job.archive and job.restore: the State from level 1, Afterwards only from level 3', ['job.archive', 'job.restore'].every(k =>
+    ['level1', 'level2'].every(t => (cf(k)[t] || { rows: [] }).rows.includes('state') && !cf(k)[t].sections.length)
+    && (cf(k).level3 || { sections: [] }).sections.includes('afterwards')));
+  ok('fin.bonus: nothing below level 3 (the hidden card)', ['sales', 'level1', 'level2'].every(t => cf('fin.bonus')[t] && !cf('fin.bonus')[t].rows.length
+    && !cf('fin.bonus')[t].sections.length) && (cf('fin.bonus').level3 || { rows: [] }).rows.includes('overhead'));
+  ok('…and a bonus card is hidden from a reader below level 3, never from level 3', safe(() =>
+    preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'level2' })) && preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'sales' }))
+    && !preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'level3' }))));
+  // Undo: none for a new job (D8: the card says how to take it off); an archive's is its restore, and back; the bonus figures set back.
+  ok('job.create: no Undo, and the note says how to take it off', safe(() => rowKinds.spec('job.create').inverse({}) === null
+    && /delete it on the Projects tab/.test(rowKinds.spec('job.create').noUndoNote({}))));
+  ok('job.archive <-> job.restore, fin.bonus -> fin.bonus', safe(() => rowKinds.spec('job.archive').inverse({}) === 'job.restore'
+    && rowKinds.spec('job.restore').inverse({}) === 'job.archive' && rowKinds.spec('fin.bonus').inverse({}) === 'fin.bonus'));
+  ok('none of them red, none multi; their records kinds job and fin-settings', safe(() => PR4_G5_KINDS.every(k => !rowKinds.spec(k).danger && !rowKinds.spec(k).multi)
+    && ['job.create', 'job.archive', 'job.restore'].every(k => rowKinds.spec(k).records === 'job') && rowKinds.spec('fin.bonus').records === 'fin-settings'));
+  ok('the create tool takes no Field Type, no Scope of Work, no bid line', safe(() => {
+    const keys = Object.keys(registry.ROW_TOOLS.find(t => t.name === 'propose_job_create').schema().properties);
+    return keys.includes('project_name') && !keys.some(k => /field_type|scope|bid|line|invoice|retention|daily/.test(k));
+  }));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

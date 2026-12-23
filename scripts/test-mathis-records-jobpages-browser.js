@@ -154,6 +154,7 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
       return send(200, { values });
     }
     if (m === 'GET' && /^\/api\/data\/[^/]*_lists$/.test(p)) W.listGets = (W.listGets || 0) + 1;
+    if (m === 'GET' && /^\/api\/data\/fct_(?:[a-z]+_)?fin_settings$/.test(p)) W.finGets = (W.finGets || 0) + 1;
     if (m === 'GET' && /^\/api\/data\/fct_(?:paving_)?crm_people$/.test(p)) W.crmGets = (W.crmGets || 0) + 1;
     if (p.startsWith('/api/data/')) return send(200, m === 'GET' ? { value: value(p.slice('/api/data/'.length)), updated_at: '2026-12-01T00:00:00.000Z' } : { ok: true });
     if (p === '/api/documents') return send(200, { documents: [], folders: [], counts: {} });
@@ -209,7 +210,9 @@ async function pageChecks(browser, file, division) {
       // 'job' (PR 4 G2): a job record Mathis changed reads the jobs again.
       ['job'],
       // 'conschedule' (PR 4 G6): a Construction Schedule Mathis changed reads the open one again.
-      hasTemplates ? ['conschedule'] : []);
+      hasTemplates ? ['conschedule'] : [],
+      // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed, read again by the Financials tab.
+      ['fin-settings']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
@@ -387,6 +390,22 @@ async function pageChecks(browser, file, division) {
     await post(page, { kind: 'crm', division, ids: ['p1'] });
     ok('a CRM message of this division reads its CRM again', await until(() => (W.crmGets || 0) > cn), (W.crmGets || 0) - cn);
   }
+  // ── PR 4 G5: the bonus figures (read again only once Financials has read them) ──
+  await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+  let fg = W.finGets || 0;
+  await post(page, { kind: 'fin-settings', division, ids: [] });
+  await sleep(700);
+  const unopened = (W.finGets || 0) - fg;
+  await page.evaluate(() => analyticsSwitchTab('financials'));
+  const opened = await until(() => page.evaluate(() => _finBonusFromServer === true), 6000) && (W.finGets || 0) > fg;
+  await sleep(300);
+  fg = W.finGets || 0;
+  await post(page, { kind: 'fin-settings', division: other, ids: [] });
+  await sleep(700);
+  const elsewhere = (W.finGets || 0) - fg;
+  await post(page, { kind: 'fin-settings', division, ids: [] });
+  ok('a bonus-figures message of this division reads them again; another division\'s reads nothing, nor one before Financials read them',
+    opened && await until(() => (W.finGets || 0) > fg + elsewhere) && elsewhere === 0 && unopened === 0, { opened, unopened, elsewhere, now: (W.finGets || 0) - fg });
   ok('no page errors', !errors.length, errors);
   await ctx.close();
 }

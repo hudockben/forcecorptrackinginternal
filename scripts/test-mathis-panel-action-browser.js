@@ -195,7 +195,9 @@ const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadli
   // 'job' (PR 4 G2): a job record Mathis changed reads the jobs again.
   'job',
   // 'conschedule' (PR 4 G6): a Construction Schedule Mathis changed reads the open one again.
-  'conschedule'];
+  'conschedule',
+  // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed are read again by the Financials tab.
+  'fin-settings'];
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);

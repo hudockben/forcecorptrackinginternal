@@ -944,6 +944,12 @@ async function guard() {
     const base = summaryOf(reqBase('api/lib/mathis-actions/registry.js'), reqBase('api/lib/mathis-actions/kinds'));
     const now = summaryOf(registry, rowKinds);
     const later = laterModules();
+    // PR 4 G5's kinds in the job family (a new job, an archive, a restore),
+    // in kinds/jobs.js before ./bid-lines, are its suite's to hold too
+    // (test-mathis-job-lifecycle-sql).
+    const G5_JOB = ['job.create', 'job.archive', 'job.restore'];
+    later.kinds.push(...G5_JOB);
+    later.tools.push(...registry.ROW_TOOLS.filter(t => G5_JOB.includes(t.kind)).map(t => t.name));
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
     const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds) && !later.kinds.includes(k));
     ok('every kind before G4 unchanged (family, records, verb, red, tool, multi, card fields), and G4\'s six kinds added, no other',
@@ -975,13 +981,17 @@ async function guard() {
     // A phrase a later lane's family now reads (PR 4 G6's Construction
     // Schedule header, say, once read as G2's job) is that lane's suites' to hold.
     const laterReads = r => r.families.concat(r.delFamilies).some(f => later.families.includes(f));
+    // So is one PR 4 G5's wider job family (a new job, an archive, a
+    // restore) reads and nothing else changes.
+    const onlyGainsJob = (a, r) => !a.families.includes('job') && r.families.includes('job')
+      && flat(a) === flat(strip(Object.assign({}, r, { families: r.families.filter(f => f !== 'job') })));
     let setAside = 0;
     for (const str of corpus) {
       let a;
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
       const r = intent.readIntent(str);
       if (flat(a) !== flat(strip(r))) {
-        if (laterReads(r)) setAside++;
+        if (laterReads(r) || onlyGainsJob(a, r)) setAside++;
         else diff.push(str);
       }
     }
@@ -998,7 +1008,7 @@ async function guard() {
       opened++;
       if (!named(str)) gained.push(str);
     }
-    ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, bid-line aside (and ${setAside} a later lane's family reads); none opens bid-line unless it names`
+    ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, bid-line aside (and ${setAside} a later lane reads); none opens bid-line unless it names`
       + ` a bid line, a sub code, a change order, Plan / Day, or a line's field with its job (${opened} open it)`,
     corpus.size > 5000 && !diff.length && opened > 5 && !gained.length, [diff.slice(0, 5), gained.slice(0, 5)]);
   } catch (err) {

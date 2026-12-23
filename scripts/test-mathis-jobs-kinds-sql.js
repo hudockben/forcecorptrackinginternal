@@ -359,7 +359,9 @@ async function wiring() {
   ok('…CONSCHEDULE_TIERS for G6: Turf level 3, admin and platform; Kiewit and Mansio level 2 and up; Paving none', Boolean(TIERS_T)
     && same(TIERS_T.CONSCHEDULE_TIERS, { turf: ['level3', 'admin', 'platform'], paving: [], kiewit: TIERS_T.L2_UP, mansio: TIERS_T.L2_UP }));
   // The lanes after G2 name their own knobs (PR 4 G4: bidLine, markComplete; G3: keepYears, remove, undoAction); G2's kinds send none.
-  const sendsKnob = rel => /\bmathis\s*:/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1'));
+  // (PR 4 G5's `create`, sent by its new job in kinds/jobs.js, is its own suite's to hold: test-mathis-job-lifecycle-sql.)
+  const sendsKnob = rel => /\bmathis\s*:/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+    .replace(/\{\s*mathis\s*:\s*\{\s*create\s*:\s*true\s*\}\s*\}/g, '{}'));
   ok('…mathis-knobs.js: no loosening knob of G2\'s own', Boolean(MK) && Array.isArray(MK.KNOBS) && Object.isFrozen(MK.KNOBS)
     && !['api/lib/mathis-actions/kinds/jobs.js', 'api/lib/mathis-actions/kinds/job-write.js'].some(sendsKnob), MK && MK.KNOBS);
 }
@@ -1399,6 +1401,11 @@ async function guard() {
     const later = laterModules();
     // The groups after G2 (PR 4 G6 on) put their records kinds after job; those
     // are their own suites' to hold, set aside here.
+    // PR 4 G5's kinds in the job family (a new job, an archive, a restore) are
+    // its suite's to hold too (test-mathis-job-lifecycle-sql).
+    const G5_JOB = ['job.create', 'job.archive', 'job.restore'];
+    later.kinds.push(...G5_JOB);
+    later.tools.push(...registry.ROW_TOOLS.filter(t => G5_JOB.includes(t.kind)).map(t => t.name));
     if (now.records) now.records = now.records.slice(0, now.records.indexOf('job') + 1);
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
     const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds) && !later.kinds.includes(k));

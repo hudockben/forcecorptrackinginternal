@@ -13,7 +13,8 @@
  *   (invoke.js sets it only when a kind passes one): each loosens a check
  *   exactly to what the page lets the confirming login's level do there.
  *   A body or query that carries `mathis` gets nothing. Only the names in
- *   KNOBS are read; G2 has none of its own (G3, G4 and G5 add theirs).
+ *   KNOBS are read; G2 has none of its own (G3, G4 and G5 add theirs: G5's
+ *   `create`, createJob below).
  *
  * Both apply only to the versioned keys (job records, Construction
  * Schedules, the bonus settings: api/lib/job-version.js).
@@ -26,7 +27,7 @@ const { keepYears } = require('./job-money-keep');
 
 const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
-// The loosening knobs a handler may read, by name.
+// The loosening knobs a handler may read, by name. One name per line.
 const KNOBS = Object.freeze([
   // G4 (api/bid-items.js): a bid line taken out (bidLine: 'remove'), and a
   // line marked complete by a level the Schedule tab lets mark it.
@@ -37,6 +38,9 @@ const KNOBS = Object.freeze([
   'keepYears',
   'remove',
   'undoAction',
+  // G5: a new job's record made, and listed in its division's index, in one
+  // statement (createJob below): level 3 and admin in the key's division.
+  'create',
 ]);
 
 /** Is this request one of Mathis's (invoke.js marked it)? */
@@ -173,4 +177,92 @@ function schedulePatchRefusal(req, key) {
   return 'A Construction Schedule is changed from chat by a whole save.';
 }
 
-module.exports = { MATHIS_CALL, KNOBS, isMathisCall, knob, patchRefusal, patchKnobs, scheduleRefusal, schedulePatchRefusal, isScheduleKeyAny };
+// ── G5: a new job (the create knob), and a Turf job archived or restored ────
+
+// The fields a job's archive and its restore set (tracker.html archiveProject,
+// restoreProject): the only ones a Mathis whole save of a job may change.
+const ARCHIVE_FIELDS = Object.freeze(['archived', 'archivedAt', 'archivedBy', 'restoredAt', 'restoredBy']);
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** A value as text, its objects' keys in order: two records alike whatever order their keys were written in. */
+function canonical(v) {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (isObj(v)) return `{${Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  return JSON.stringify(v === undefined ? null : v);
+}
+const withoutArchive = v => {
+  const out = Object.assign({}, v);
+  for (const k of ARCHIVE_FIELDS) delete out[k];
+  return out;
+};
+const EXISTS = Object.freeze({
+  error: 'Exists',
+  detail: 'There is a job record under this id already (or a deleted one\'s), so nothing was made.',
+});
+
+/**
+ * Loosening (G5), the `create` knob: a new job's record made from chat, as
+ * "+ Add Project" makes one (addProject), and listed in its division's index
+ * in the same statement (api/lib/job-index.js createJobListed), so every
+ * open page and the server's readers of the index have it at once. Only by
+ * level 3 and admin in the key's division (auth.mayPriceBid, never the sales
+ * level): the handler's own check, which today lets a new job's record be
+ * made below level 3. A job made empty only: its own id, no bid line, no
+ * daily row, no invoice, not archived. Where the key holds anything at all
+ * (a record, or a deleted job's null) nothing is made: 409 Exists. Answers
+ * the request itself; `sync` is the handler's mirror into the normalized
+ * tables.
+ */
+async function createJob(sql, req, res, payload, key, value, sync) {
+  const { mayPriceBid, isSalesIn } = require('./auth');
+  const { jobOfKey, createJobListed } = require('./job-index');
+  const job = jobOfKey(key);
+  const d = job ? job.division : (divisionForKey(key) || 'turf');
+  if (!mayPriceBid(payload, d) || isSalesIn(payload, d)) {
+    return res.status(403).json({ error: 'Refused', detail: 'A new job is made from chat by level 3 and admin only.' });
+  }
+  const emptyList = k => value[k] === undefined || (Array.isArray(value[k]) && value[k].length === 0);
+  if (!job || !isObj(value) || String(value.id) !== job.id || value.archived === true || value.archivedAt
+      || !['bidItems', 'dailyRows', 'invoices'].every(emptyList)) {
+    return res.status(400).json({ error: 'A new job from chat is made empty, under its own id: its bid lines, daily rows and invoices come after.' });
+  }
+  const made = await createJobListed(sql, payload.companyCode, key, value);
+  if (!made.version) return res.status(409).json(EXISTS);
+  try { if (typeof sync === 'function') await sync(sql, payload.companyCode, key, value); }
+  catch (err) { console.error('[sync-normalized] Mathis create', key, err.message); }
+  return res.json(Object.assign({ ok: true, listed: made.listed > 0 }, JV.wantsVersions(req) ? { version: made.version } : {}));
+}
+
+/**
+ * Tightening (G5): a Mathis whole save of a job's record. No kind sends one
+ * but a Turf job's archive or restore (kinds/jobs.js), so any other is
+ * refused, with or without a `mathis` object: a Paving, Kiewit or Mansio
+ * job's (their archive is the page's alone); one below level 3 or admin in
+ * Turf (the page's Archive Job is theirs); one that names no version (it
+ * would make a record: a new job is the create knob's); and one that
+ * changes anything but the archive's fields (ARCHIVE_FIELDS) of the record
+ * at the version it names. Weighed with both sides renamed: the handler
+ * renames old machine names in what is sent (equipment-rename.js
+ * renameForSave), and the stored record may still hold them. A record that
+ * is not there at that version is left to the write, which is told what the
+ * record now is (Deleted, Archived, Conflict). Its words, or null.
+ */
+async function wholeSaveRefusal(sql, req, payload, key, value, baseVersion) {
+  if (!isMathisCall(req) || !JV.isJobRecordKey(key) || value === null || value === undefined) return null;
+  const { mayPriceBid } = require('./auth');
+  const d = divisionForKey(key) || 'turf';
+  if (d !== 'turf') return 'From chat, a job\'s record is saved whole only to archive or restore a Turf job.';
+  if (!mayPriceBid(payload, d)) return 'A Turf job is archived or restored from chat by level 3 and admin only.';
+  if (baseVersion === null || baseVersion === undefined) return 'From chat, a job is archived or restored on the version it was read at.';
+  if (!isObj(value)) return 'From chat, a job\'s record changes only by its archive or its restore.';
+  const row = await JV.readVersioned(sql, `${payload.companyCode}:${key}`);
+  if (!row.exists || !isObj(row.value) || row.version !== baseVersion) return null;
+  const { renameForSave } = require('./equipment-rename');
+  const stored = await renameForSave(sql, payload.companyCode, key, row.value);
+  if (canonical(withoutArchive(stored)) !== canonical(withoutArchive(value))) {
+    return 'From chat, a job\'s record changes only by its archive or its restore.';
+  }
+  return null;
+}
+
+module.exports = { MATHIS_CALL, KNOBS, isMathisCall, knob, patchRefusal, patchKnobs, scheduleRefusal, schedulePatchRefusal, isScheduleKeyAny,
+  ARCHIVE_FIELDS, canonical, createJob, wholeSaveRefusal };

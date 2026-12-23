@@ -1191,6 +1191,65 @@ function csRowDeletes(o) {
   return ['from', 'off', 'out', 'in', 'on'].includes(w[p]) && CONTAINER_RE.conschedule.test(w.slice(p + 1).join(' '));
 }
 
+// ── PR 4 G5: a new job, a job archived or brought back; the bonus figures ──
+// Added after the families before them: every phrase that names none of
+// these reads exactly as before. G2's job test is widened, never narrowed.
+//
+// job: a new job or project made ("create a new job called Elm Park", "add
+// a project in Paving named Lot 4", "set up a new job"), or one archived or
+// brought back ("archive the Elm Park job", "unarchive job 24-118", "restore
+// the Maple project", "bring the Maple job back"). Never a job's number,
+// name, class or other part added ("add a job number to PO-0043", "add a new
+// job class"), never a read ("a table of archived jobs"), and never with
+// another record named (an order, a timesheet, a document, a planner day),
+// nor the Scheduler ("add a new job to the scheduler": its board's). A job's
+// other things are none either: "a new job estimate", "a new job safety
+// analysis", "a new job board post", "a new job description".
+const JOB_PART_AFTER = '(?![\\s-]+(?:numbers?|names?|class(?:es)?|types?|codes?|cards?|notes?|status|sites?|folders?|files?|documents?|costs?|schedules?|lists?|templates?|reports?|fields?'
+  + '|estimates?|safety|boards?|posts?|postings?|openings?|listings?|descriptions?|applications?|applicants?|offers?|titles?|sheets?|tickets?|photos?'
+  + '|budgets?|quotes?|bids?|hazards?|walks?|binders?|packets?|logs?|meetings?|briefings?|orders?|analys[ie]s|plans?|summar(?:y|ies)|overviews?)\\b)';
+const JOB_NEW = new RegExp('\\b(?:creat(?:e|es|ing)|add(?:s|ing)?|mak(?:e|es|ing))\\s+(?:(?:a|an|another|one)\\s+(?:new\\s+)?|new\\s+)(?:job|project)\\b' + JOB_PART_AFTER
+  + '|\\b(?:set(?:s|ting)?\\s+up|start(?:s|ing)?|open(?:s|ing)?)\\s+(?:(?:a|an|another)\\s+)?new\\s+(?:job|project)\\b' + JOB_PART_AFTER, 'i');
+const JOB_ARCHIVING = /\b(?:un-?)?archiv(?:e|es|ing)\b|\brestor(?:e|es|ing)\b/i;
+// "bring … back" brings a job back only where the thing brought back is one:
+// the words between ("bring the Maple job back", "bring Maple Run Fields
+// back"), or, where there are none, those after "back" to their first
+// preposition ("bring back job 24-118"), hold a job or project word or a job
+// number, or are a capitalised name. Never "bring the truck back to the yard
+// for the Elm Park job".
+const BRING_BACK = /\bbring(?:s|ing)?\s+((?:[^.?!]|\.(?=\S)){0,60}?)\s*\bback\b\s*((?:[^.?!]|\.(?=\S)){0,80})/gi;
+const BRING_STOP = /\s+(?:to|on|onto|in|into|from|for|at|with|by|off|out|as|and|so)\b[\s\S]*$/i;
+const BRING_NAME = new RegExp(`^(?:the\\s+)?${JOB_NAME_CAP}$`);
+function jobBroughtBack(t) {
+  for (const m of t.matchAll(BRING_BACK)) {
+    const obj = (m[1] || '').trim() || (m[2] || '').replace(BRING_STOP, '').trim();
+    if (obj && (JOB_WORD.test(obj) || JOB_NUMBER.test(obj) || BRING_NAME.test(obj))) return true;
+  }
+  return false;
+}
+// The Scheduler's board and crew are its own ("add a new job to the scheduler").
+const JOB_LIFE_NOT = /\bscheduler\b/i;
+function jobLifeNamed(t) {
+  if (JOB_READ_ASK.test(t) || otherNamed(t) || JOB_LIFE_NOT.test(t)) return false;
+  return JOB_NEW.test(t) || ((JOB_ARCHIVING.test(t) || jobBroughtBack(t)) && jobPointed(t));
+}
+const JOB_NOUNS_BEFORE_G5 = FAMILY_NOUNS.job;
+FAMILY_NOUNS.job = { test: t => JOB_NOUNS_BEFORE_G5.test(t) || jobLifeNamed(t) };
+// An archive word is a change asked for (CHANGE_VERBS has no archive): so
+// is "bring … back".
+const JOB_VERBS_BEFORE_G5 = FAMILY_VERBS.job;
+const JOB_ARCHIVE_VERB = /\b(?:un-?)?archiv(?:e|es|ing)\b|\bbring(?:s|ing)?\b(?:[^.?!]|\.(?=\S)){0,60}?\bback\b/i;
+FAMILY_VERBS.job = { test: t => JOB_VERBS_BEFORE_G5.test(t) || JOB_ARCHIVE_VERB.test(t) };
+// bonus: the Financials tab's bonus figures ("set the bonus overhead to 8%",
+// "change the bonus share to 40 percent", "set overhead to 7 on Financials").
+// Never a person's bonus pay (a timesheet's, payroll's, a crew's), and never
+// a figure with no bonus or Financials word ("the share of the invoice").
+const BONUS_NAMED = /\bbonus(?:es)?\b(?=(?:[^.?!]|\.(?=\S))*?(?:\b(?:percent(?:ages?)?|figures?|settings?|overhead|target|share|split)\b|%))|\b(?:overhead|target|share)\b(?:[^.?!]|\.(?=\S)){0,60}?\bbonus\b|\bfinancials?\b(?=(?:[^.?!]|\.(?=\S))*?\b(?:overhead|target|share)\b)|\b(?:overhead|target|share)\b(?:[^.?!]|\.(?=\S)){0,60}?\bfinancials?\b/i;
+const BONUS_NOT = /\b(?:pay(?:check|roll|stubs?)?|timesheets?|crew|employees?|wages?|hourly|signing)\b/i;
+FAMILY_NOUNS.bonus = { test: t => BONUS_NAMED.test(t) && !BONUS_NOT.test(t) && !JOB_READ_ASK.test(t) };
+FAMILY_VERBS.bonus = /\b(?:lower(?:s|ing)?|bump(?:s|ing)?|increas(?:e|es|ing)|decreas(?:e|es|ing))\b/i;
+FAMILY_KINDS.bonus = [];
+
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of
 // files on this turn, never a file's text. A turn is a filing request when it

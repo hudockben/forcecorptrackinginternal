@@ -360,13 +360,15 @@ async function wiring() {
   ok(`a call through invoke carries X-FCT-Page-Rev ${Math.max(PR.MIN_PAGE_REV, PR.MIN_LIST_REV)} (before: ${PR.MIN_PAGE_REV}, which the list endpoint refuses)`,
     seen[0] === String(Math.max(PR.MIN_PAGE_REV, PR.MIN_LIST_REV)) && seen[0] === '8', seen);
   // A job's save through invoke directly (the job floor is 5): taken at 8.
+  // (PR 4 G5: a Mathis whole save of a job is a Turf job's archive or
+  // restore alone, so the save is an archive.)
   await seedKey('fct_projects_index', ['g6j1']);
   await seedKey('fct_project_g6j1', { id: 'g6j1', name: 'Northfield Fields', status: 'In Progress', division: 'turf', notes: 'a' });
   const jv = (await q(`SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS v FROM app_data WHERE key = $1`, [S('fct_project_g6j1')]))[0].v;
   const jr = await quiet(() => invokeM.invoke('data/[key]', { method: 'PUT', query: { key: 'fct_project_g6j1', versions: '1' },
-    body: { value: { id: 'g6j1', name: 'Northfield Fields', status: 'In Progress', division: 'turf', notes: 'b' }, baseVersion: jv },
+    body: { value: { id: 'g6j1', name: 'Northfield Fields', status: 'In Progress', division: 'turf', notes: 'a', archived: true, archivedAt: '2026-01-01T00:00:00.000Z', archivedBy: 'Test' }, baseVersion: jv },
     authorization: 'Bearer ' + TOKENS['turf.admin'] }));
-  ok('a job\'s save made through invoke at build 8 lands (the job floor is 5)', jr.status === 200 && ((await blob('fct_project_g6j1')) || {}).notes === 'b',
+  ok('a job\'s save made through invoke at build 8 lands (the job floor is 5)', jr.status === 200 && ((await blob('fct_project_g6j1')) || {}).archived === true,
     [jr.status, jr.body]);
   // A PR 3 kind's write: a purchase order's change, confirmed from a card.
   const po = await poCardLands();

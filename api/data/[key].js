@@ -19,7 +19,7 @@ const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/
 const { renameForSave, loadAliasMaps } = require('../lib/equipment-rename');
 // Mathis's calls (PR 4): its checks on a job record, and the index stamp after one lands.
 const MK = require('../lib/mathis-knobs');
-const { bumpJobIndex } = require('../lib/job-index');
+const { bumpJobIndex, jobOfKey, refileJobIndex } = require('../lib/job-index');
 const {
   requireAuth,
   hasDivisionAccess,
@@ -1083,6 +1083,15 @@ module.exports = async (req, res) => {
     // write's own statement. One that names none runs as before.
     const { base: listBase, error: listBaseError } = LE.readListBase(req.body, key);
     if (listBaseError) return res.status(400).json({ error: listBaseError });
+    // A Mathis save of a job's whole record (api/lib/mathis-knobs.js): a new
+    // job (the create knob: level 3 and admin, its record made and listed in
+    // one statement); else only a Turf job's archive or restore, on the
+    // version it read. A page's own save never meets either.
+    if (PROJECT_BLOB_RE.test(key) && value !== null && MK.isMathisCall(req)) {
+      if (MK.knob(req, key, 'create') === true) return MK.createJob(sql, req, res, payload, key, value, syncForKey);
+      const mathisWhole = await MK.wholeSaveRefusal(sql, req, payload, key, value, baseVersion);
+      if (mathisWhole) return res.status(403).json({ error: 'Refused', detail: mathisWhole });
+    }
     const answerVersion = (versionedKey || listBase !== null) && JV.wantsVersions(req);
     let writtenVersion = null;
 
@@ -1754,6 +1763,15 @@ module.exports = async (req, res) => {
     // payroll rows the guard just kept.
     try { await syncForKey(sql, payload.companyCode, key, stored); }
     catch (err) { console.error('[sync-normalized] PUT', key, err.message); }
+    // A Mathis archive or restore of a Turf job (the one whole save of a job
+    // a Mathis call makes: MK.wholeSaveRefusal above): the job refiled in its
+    // index where its record now files it, and the stamp moved, as the page's
+    // own archive and restore save it (api/lib/job-index.js). The change
+    // stands if the index cannot move.
+    if (PROJECT_BLOB_RE.test(key) && MK.isMathisCall(req) && stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      try { await refileJobIndex(sql, payload.companyCode, divisionForKey(key) || 'turf', (jobOfKey(key) || {}).id, stored.archived === true); }
+      catch (err) { console.error('[data] PUT index refile', key, err.message); }
+    }
 
     // A row whose link was kept above and that was deleted meanwhile: its
     // entries let go of it now (api/lib/row-links.js).

@@ -964,7 +964,7 @@ async function testMathis() {
   // and Mathis tier table hold for it (pinned below). `cs` is the templates'
   // alone: a Construction Schedule kind is `conschedule.*` (G6), never `cs.*`.
   // A job's bid lines (PR 4 G4: bid.*) through the pages' line save (pinned below).
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule)\./;
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin)\./;
   const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
   assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record or bid line one',
     kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
@@ -1055,6 +1055,25 @@ async function testMathis() {
     // ...and the copy its cards record of it, keyed the same way.
     { file: KS + 'conschedule.js', line: /^const callOf = \(key, what\) => \(\{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ change: what \} \}\);$/,
       keys: s => (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,') },
+    // A new job (PR 4 G5): the record made under a new job record key
+    // (jobKeyOf, the same rule as G2's row above), sent with the create knob
+    // and nothing else...
+    { file: KS + 'jobs.js', line: /^request: \{ key, id, number: num, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value \} \} \} \}\],$/,
+      keys: s => (s.match(/\bC\.runCall\([^)]*\{ mathis: [^)]*\)/g) || []).join() === 'C.runCall(ctx, call, { mathis: { create: true } })' && require(path.join(ROOT, 'api/lib/mathis-knobs.js')).KNOBS.includes('create') },
+    // ...and a Turf job's archive or restore: the record read, its archive
+    // fields set, a whole save on the version read, into the same key.
+    { file: KS + 'jobs.js', line: /^request: \{ key, id: job\.id, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \},$/,
+      keys: s => /\nfunction archivePolicy\(authz, d\) \{\n[^]*?if \(d !== 'turf'\) return \{ ok: false/.test(s) },
+    { file: KS + 'jobs.js', line: /^const call = \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \};$/,
+      keys: s => /const \{ key, id \} = keyParts\(item\);\n\s+const at = await W\.baseFor\(ctx, key, current\);/.test(s) },
+    // A division's bonus figures (PR 4 G5): the Financials tab's whole save
+    // of them on the version read, into the division's bonus key alone.
+    { file: KS + 'fin-settings.js', line: /^request: \{ key, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value: after \} \} \} \}\],$/,
+      keys: s => /\nconst keyOf = d => `\$\{W\.PREFIX\[d\]\}fin_settings`;\n/.test(s)
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => x === 'const key = keyOf(d);' || x === 'const key = keyOfItem(item);')
+        && Boolean(JW) && JW.JOB_DIVISIONS.every(d => JV.isBonusKey(`${JW.PREFIX[d]}fin_settings`)) },
+    { file: KS + 'fin-settings.js', line: /^const a = await C\.runCall\(ctx, \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \}\);$/,
+      keys: s => /\n\s+const key = keyOfItem\(item\);\n\s+const at = await W\.baseFor\(ctx, key, current\);/.test(s) },
   ];
   // Every use is exactly one row's line in that row's file, each row has its
   // one line, and each row's keys hold.
@@ -1119,7 +1138,10 @@ async function testMathis() {
     cur.bidItems[0].unit_cost = 432.17;
     v = await versionNow(job.key);
     r = await quiet(() => invoke.invoke('data', { method: 'PUT', query: { key: job.key }, body: { value: cur, baseVersion: v }, authorization: 'Bearer ' + U.T_L2.token }));
-    assert('…a level 2\'s job save with a new price: 409, nothing changed', r.status === 409 && r.body.error === 'Reload'
+    // (PR 4 G5: a marked whole save of a job record is an archive or a
+    // restore of a Turf job at level 3 and admin, so a level 2's is refused
+    // there, before the money rule's 409 Reload.)
+    assert('…a level 2\'s job save with a new price: refused (403), nothing changed', r.status === 403 && r.body.error === 'Refused'
       && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
     v = await versionNow(job.key);
     r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
