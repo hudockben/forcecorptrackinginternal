@@ -342,12 +342,20 @@ async function cleanUp() {
     assert('a stale base is still answered Conflict', stale.code === 409 && stale.body.error === 'Conflict', JSON.stringify(stale));
 
     console.log('\n[a merge that would wipe is refused]');
+    // The crew Scheduler's bookings take no partial update at all
+    // (api/lib/scheduler-entries.js): refused before any merge.
     await seed('fct_scheduler_assignments', schedule(30));
     const merge = await patch('fct_scheduler_assignments', { assignments: {} });
-    assert('PATCH { assignments: {} } over 30 bookings: refused', isWipe(merge), JSON.stringify(merge));
+    assert('PATCH { assignments: {} } over 30 bookings: refused', merge.code === 400 || isWipe(merge), JSON.stringify(merge));
     assert('the bookings are as they were', same(await stored('fct_scheduler_assignments'), schedule(30)));
-    const harmless = await patch('fct_scheduler_assignments', { version: 2 });
-    assert('a merge that leaves the bookings: saved', ok(harmless), JSON.stringify(harmless));
+    // The merge's own wipe check, on a guarded list that is patched.
+    const months = n => Object.fromEntries(Array.from({ length: n }, (_, i) => [`2026-${String(i + 1).padStart(2, '0')}`, 1000 * (i + 1)]));
+    await seed('fct_quarry_monthly_fixed', { 'North Pit': months(8) });
+    const fixedWipe = await patch('fct_quarry_monthly_fixed', { 'North Pit': {} });
+    assert('PATCH emptying 8 monthly fixed costs: refused', isWipe(fixedWipe), JSON.stringify(fixedWipe));
+    assert('the monthly fixed costs are as they were', same(await stored('fct_quarry_monthly_fixed'), { 'North Pit': months(8) }));
+    const harmless = await patch('fct_quarry_monthly_fixed', { 'River Pit': { '2026-01': 7000 } });
+    assert('a merge that leaves them: saved', ok(harmless), JSON.stringify(harmless));
 
     console.log('\n[the trucking endpoint]');
     const trucking = Array.from({ length: 14 }, (_, i) => tr(i + 1));

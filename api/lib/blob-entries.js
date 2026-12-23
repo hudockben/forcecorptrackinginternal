@@ -207,6 +207,9 @@ const RESERVED_KINDS = Object.freeze([
 const STORES = Object.freeze({
   driver_login: 'fct_trucking_driver_logins',
   dispatch_haul: 'fct_trucking_schedule, fct_trucking_labor_schedule',
+  sched_booking: 'fct_scheduler_assignments',
+  sched_crew: 'fct_scheduler_crews',
+  sched_time: 'fct_scheduler_assignments',
 });
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
@@ -1037,13 +1040,20 @@ function runOp(sql, scopedKey, store, req, opts = {}) {
  *     lower bound: the copy could hold the id only once it was added). Not
  *     `_r`: a restore keeps `_c`, so a copy read before the remove still
  *     dates its read where it did.
+ * A store's caller may add `read`, the version the copy says it was read at
+ * (as an `_l` it holds: a page whose copy no longer holds an entry of that
+ * read), and `own`, the login sending the copy: then an `_a` of that login
+ * is no lower bound, since the copy may hold the entry because it added it,
+ * not because it read anything since (the Scheduler's saves; without `own`,
+ * as before).
  * { at, kind: 'exact' | 'lower' | 'none' }; 'none' is older than every stamp.
  */
-function markerOf(store, storedList, copyList, { base, readVersion } = {}) {
-  let exact = newest(copyList.map(x => (isObj(x.entry) ? x.entry._l : null)));
+function markerOf(store, storedList, copyList, { base, readVersion, read, own } = {}) {
+  let exact = newest(copyList.map(x => (isObj(x.entry) ? x.entry._l : null)).concat([read === undefined ? null : read]));
   if (base !== undefined && base !== null && readVersion && sameVersion(base, readVersion) && later(readVersion, exact)) exact = canonVersion(readVersion);
   const byId = new Map(storedList.map(x => [x.id, x.entry]));
-  const lower = newest(copyList.filter(x => byId.has(x.id)).flatMap(x => [byId.get(x.id)._c, byId.get(x.id)._a]));
+  const mine = e => own !== undefined && own !== null && e._ab === own;
+  const lower = newest(copyList.filter(x => byId.has(x.id)).flatMap(x => [byId.get(x.id)._c, mine(byId.get(x.id)) ? null : byId.get(x.id)._a]));
   if (exact && !later(lower, exact)) return { at: exact, kind: 'exact' };
   if (lower) return { at: lower, kind: 'lower' };
   return { at: null, kind: 'none' };
@@ -1055,17 +1065,19 @@ const endpointNote = n => n.via !== VIA.whole;
 
 /**
  * A whole save of an entry store merged onto the stored value. ctx: { who,
- * tier, tombs, notes, horizon, base, readVersion, marker? }: `marker`, a
- * markerOf answer the store worked out itself (one that knows which of the
- * copy's entries it never read back), in place of markerOf's on the whole
- * copy. Returns { value, tombs, lifts, notes, rejects, deleted, changed,
- * marker }.
+ * tier, tombs, notes, horizon, base, readVersion, read?, ownAddsUnread?,
+ * marker? } (read and ownAddsUnread as markerOf's `read` and `own`;
+ * `marker`, a markerOf answer the store worked out itself, one that knows
+ * which of the copy's entries it never read back, in place of markerOf's on
+ * the whole copy). Returns { value, tombs, lifts, notes, rejects, deleted,
+ * changed, marker }.
  */
 function mergeEntries(store, stored, copy, ctx) {
   const S = listEntries(store, stored);
   const C = listEntries(store, copy);
   const who = ctx.who === undefined ? null : ctx.who;
-  const marker = ctx.marker || markerOf(store, S.list, C.list, { base: ctx.base, readVersion: ctx.readVersion });
+  const marker = ctx.marker || markerOf(store, S.list, C.list, { base: ctx.base, readVersion: ctx.readVersion, read: ctx.read,
+    own: ctx.ownAddsUnread ? who : undefined });
   const storedBy = new Map(S.list.map(x => [x.id, x]));
   const copyIds = new Set(C.list.map(x => x.id));
   const notesFor = new Map();

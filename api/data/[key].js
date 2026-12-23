@@ -525,6 +525,10 @@ module.exports = async (req, res) => {
         ages[k] = hidden ? null : r.age;
       }
     });
+    // The crew Scheduler's bookings and crews: without who added each and
+    // when (api/lib/scheduler-entries.js forReader), as the single read.
+    keys.filter(k => (k === 'fct_scheduler_assignments' || k === 'fct_scheduler_crews') && Object.prototype.hasOwnProperty.call(result, k))
+      .forEach(k => { result[k] = require('../lib/scheduler-entries').forReader(k, result[k]); });
     // Cost Tracking's rows below level 3: id, codes and status (above), and
     // the keys so sent named under `moneyHidden`.
     const moneyHidden = keys.filter(k => COST_ROWS_RE.test(k) && belowLevel3For(k, payload));
@@ -651,6 +655,13 @@ module.exports = async (req, res) => {
   const scopedKey = `${payload.companyCode}:${key}`;
   if (req.method === 'PATCH' && /^fct_trucking_(?:labor_)?schedule$/.test(key)) return require('../lib/dispatch-entries').refusePatch(res);
 
+  // The crew Scheduler's bookings, site times and notes, and its crews
+  // (api/lib/scheduler-entries.js): changed one at a time on the version read
+  // (POST), and merged by id when the page saves them whole (the PUT handler,
+  // after the wipe check). Never by a partial update, which no page sends.
+  const SE = key === 'fct_scheduler_assignments' || key === 'fct_scheduler_crews' ? require('../lib/scheduler-entries') : null;
+  if (SE && req.method === 'POST') return SE.handlePost(sql, req, res, payload, key, scopedKey);
+  if (SE && req.method === 'PATCH') return SE.refusePatch(res);
   // A list changed one entry at a time, on the version read
   // (api/lib/list-entries.js): no page sends one yet. Every other method is
   // answered as before.
@@ -763,6 +774,10 @@ module.exports = async (req, res) => {
 
     // Cost Tracking's rows: below level 3, each row's id, codes and status,
     // and the answer says so (COST_ROWS_RE above). Not kept by the browser.
+    // The crew Scheduler's bookings and crews: without who added each and
+    // when, which no page shows (scheduler-entries.js forReader).
+    if (SE) value = SE.forReader(key, value);
+
     let moneyHidden = false;
     if (COST_ROWS_RE.test(key)) {
       noStore(res);
@@ -1159,6 +1174,8 @@ module.exports = async (req, res) => {
       const refusal = checkWipe(key, prev, value, false);
       if (refusal) return refuseWipe(res, req, payload, key, refusal);
     }
+    // The Scheduler's bookings and crews: merged onto what is stored, by id.
+    if (SE) return SE.saveWhole(sql, req, res, payload, key, scopedKey, value);
 
     // The inventory, saved at level 3 or admin from a job page that is out of
     // date (below level 3 its stored entries are kept whole, above): an entry

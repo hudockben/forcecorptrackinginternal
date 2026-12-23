@@ -620,6 +620,43 @@ async function readTimeOff(sql, companyCode, todayStr, unreadable) {
   }
 }
 
+// A login's days off brought to the person it is, as buildBoard explains where
+// it calls this: every login, an approved day winning over a request, the
+// login's own entry kept. In place, on readTimeOff's map with readEmployees'
+// roster, so the board and the booking rules (readBookingFacts) fold alike.
+function foldLoginTimeOff(timeOff, roster) {
+  const loginToPerson = new Map(Object.entries(roster.loginNames).map(([l, p]) => [l.toLowerCase(), p]));
+  for (const [l, p] of Object.entries(roster.loginPeople || {})) loginToPerson.set(l, p);
+  for (const login of Object.keys(timeOff)) {
+    const person = loginToPerson.get(login.toLowerCase());
+    if (!person || person === login) continue;
+    const into = timeOff[person] || (timeOff[person] = {});
+    for (const [ds, off] of Object.entries(timeOff[login])) {
+      if (!into[ds] || (off.status === 'approved' && into[ds].status !== 'approved')) into[ds] = off;
+    }
+  }
+  return timeOff;
+}
+
+/**
+ * What the booking rules of a change made one at a time are weighed on
+ * (api/lib/scheduler-entries.js): time off from `todayStr` on, folded onto
+ * people as the board folds it; the people on the Scheduler and those kept
+ * off it, as the board sends them; and what of it could not be read, in the board's own
+ * words ('time off', 'crew roster', 'part of the crew roster', 'the
+ * off-scheduler list'). The same readers as buildBoard, so a rule never
+ * disagrees with what the page was shown.
+ */
+async function readBookingFacts(sql, companyCode, todayStr) {
+  const unreadable = [];
+  const [roster, timeOff] = await Promise.all([
+    readEmployees(sql, companyCode, unreadable),
+    readTimeOff(sql, companyCode, todayStr, unreadable),
+  ]);
+  foldLoginTimeOff(timeOff, roster);
+  return { timeOff, people: roster.list, offScheduler: roster.offScheduler, unreadable };
+}
+
 /**
  * Build the whole board. Lifted out of the handler when api/ai/mathis.js became
  * a second caller: the assistant has to say what the Scheduler page says about
@@ -698,16 +735,7 @@ async function buildBoard(sql, companyCode, todayStr) {
   // vacation invisible here while Payroll showed it. Where both have the day,
   // an approved one wins over a request. The login's own entry stays, for any
   // booking still made under that name.
-  const loginToPerson = new Map(Object.entries(roster.loginNames).map(([l, p]) => [l.toLowerCase(), p]));
-  for (const [l, p] of Object.entries(roster.loginPeople || {})) loginToPerson.set(l, p);
-  for (const login of Object.keys(timeOff)) {
-    const person = loginToPerson.get(login.toLowerCase());
-    if (!person || person === login) continue;
-    const into = timeOff[person] || (timeOff[person] = {});
-    for (const [ds, off] of Object.entries(timeOff[login])) {
-      if (!into[ds] || (off.status === 'approved' && into[ds].status !== 'approved')) into[ds] = off;
-    }
-  }
+  foldLoginTimeOff(timeOff, roster);
 
   return {
     today: todayStr,
@@ -754,6 +782,38 @@ async function buildBoard(sql, companyCode, todayStr) {
   };
 }
 
+// What the page is sent of a job's bid: no dollars, which no Scheduler page
+// shows. The page uses a sub code's bidValue only to weigh it against the
+// job's other sub codes for "% complete" (weightedPct, dispatchJobSummary),
+// so each is sent as its share of the job's bid, and the job's as 1 (0 with
+// no bid): every page build draws the same percentages. buildBoard keeps the
+// dollars for the assistant's digest, which reads them itself.
+function bidShares(jobs) {
+  return (Array.isArray(jobs) ? jobs : []).map(j => {
+    if (!j || !Array.isArray(j.subCodes)) return j;
+    const total = j.subCodes.reduce((t, c) => t + (Number(c && c.bidValue) || 0), 0);
+    return Object.assign({}, j, {
+      bidValue: total > 0 ? 1 : 0,
+      subCodes: j.subCodes.map(c => (c && typeof c === 'object' ? Object.assign({}, c, { bidValue: total > 0 ? (Number(c.bidValue) || 0) / total : 0 }) : c)),
+    });
+  });
+}
+
+// The bookings and crews deleted in the last 30 days and the site times and
+// notes cleared one at a time in the last 48 hours (scheduler-entries.js
+// readGone). A failed read leaves them out, as every read of the board fails
+// soft, and says so: the page then replays as it always has, and the save's
+// merge still sets aside what was deleted.
+async function readGoneLists(sql, companyCode, unreadable) {
+  try {
+    return await require('../lib/scheduler-entries').readGone(sql, companyCode);
+  } catch (err) {
+    console.warn('[scheduler/board] deleted bookings read failed:', err.message);
+    noteUnreadable(unreadable, 'deleted bookings');
+    return {};
+  }
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -774,7 +834,10 @@ module.exports = async (req, res) => {
 
   try {
     const board = await buildBoard(sql, companyCode, todayStr);
-    return res.json({ generatedAt: new Date().toISOString(), ...board });
+    // What was deleted, for the page's replay of its unsaved cache. Read here,
+    // not in buildBoard, which the assistant's digest also runs.
+    const gone = await readGoneLists(sql, companyCode, board.unreadable);
+    return res.json({ generatedAt: new Date().toISOString(), ...board, jobs: bidShares(board.jobs), ...gone });
   } catch (err) {
     console.error('[scheduler/board]', err.message);
     return res.status(500).json({ error: 'Failed to build schedule board', detail: err.message });
@@ -791,3 +854,7 @@ module.exports.schedStatus = schedStatus;
 // full-day rule against api/lib/payroll-metrics.js's.
 module.exports.offShape = offShape;
 module.exports.FULL_DAY_HOURS = FULL_DAY_HOURS;
+// The booking rules' facts, for api/lib/scheduler-entries.js.
+module.exports.readBookingFacts = readBookingFacts;
+module.exports.bidShares = bidShares;
+module.exports.foldLoginTimeOff = foldLoginTimeOff;

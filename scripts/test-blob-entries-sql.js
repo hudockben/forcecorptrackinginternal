@@ -753,7 +753,7 @@ async function testSweep() {
   await q(`INSERT INTO blob_write_leases (key, holder, until) VALUES ($1, 'gone', clock_timestamp() - interval '1 minute'), ($2, 'live', clock_timestamp() + interval '1 minute')`,
     [S('fct_test_blob_entries_lapsed'), S('fct_test_blob_entries_live')]);
   let out = await quiet(() => E.sweepBlobEntries(sqlTag));
-  assert('T10 the sweep with no stores declared (STORES is empty): only the lease past its time', same(out, { blobReceiptsSwept: 0, blobNotesSwept: 0, blobLeasesSwept: 1 })
+  assert('T10 the sweep with no kinds named (the declared stores\' only, none of them here): only the lease past its time', same(out, { blobReceiptsSwept: 0, blobNotesSwept: 0, blobLeasesSwept: 1 })
     && (await rowsOf('tbe_sweep_req')).length === 3, JSON.stringify(out));
   out = await quiet(() => E.sweepBlobEntries(sqlTag, { kinds: ['tbe_sweep', 'list'] }));
   const left = await q(`SELECT kind, record_id FROM record_tombstones WHERE company_code = $1 ORDER BY kind, record_id`, [CO]);
@@ -1089,7 +1089,10 @@ function testKinds() {
   const refused = k => { try { E.defineStore({ kind: k, key: 'fct_test_blob_entries_kinds', shape: 'array', id: 'id' }); return false; } catch { return true; } };
   assert('kinds: the reserved list is pinned', same(E.RESERVED_KINDS, ['po', 'po_line', 'daily_row', 'list_entry', 'list_req', 'unit_was',
     'daily_req', 'trucking_req', 'trucking_was', 'inventory_req', 'inventory_was', 'rate_was', 'payroll_req', 'qsales_req'])
-    && Object.isFrozen(E.RESERVED_KINDS) && Object.isFrozen(E.STORES) && Object.entries(E.STORES).every(([k, key]) => E.kindRefusal(k) === null && typeof key === 'string' && key !== ''), JSON.stringify(E.RESERVED_KINDS));
+    && Object.isFrozen(E.RESERVED_KINDS) && Object.isFrozen(E.STORES), JSON.stringify(E.RESERVED_KINDS));
+  // The stores the groups have declared so far: each a kind defineStore takes, on a key of the app's.
+  const storeKinds = Object.entries(E.STORES).filter(([k, key]) => E.kindRefusal(k) !== null || typeof key !== 'string' || !/^fct_/.test(key));
+  assert('kinds: every declared store is a kind defineStore takes, on an fct_ key', storeKinds.length === 0, JSON.stringify(E.STORES));
   const bad = ['list_req', 'unit_was', 'foo_req', 'foo_was', 'list', 'trucking', 'payroll', 'daily', 'inventory', 'rate', 'qsales', 'unit', 'po', 'Bad Kind'];
   const notRefused = bad.filter(k => !refused(k));
   assert('kinds: defineStore refuses list_req, unit_was, foo_req, foo_was, list, trucking, payroll and the rest', notRefused.length === 0, notRefused.join(','));
