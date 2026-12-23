@@ -897,12 +897,15 @@ const ORDER = () => ({
       const tab = await tabRead();
       const pageA = JSON.parse(JSON.stringify(await stored('rx25')));
       pageA.sub_code = 'O1b';
+      let raisedAt = null;
       const { fired } = await during(
         () => post({ purchaseOrder: pageA, editedFields: ['sub_code'], editedLineFields: {} }),
         async () => {
           await tabRaise('tab-wD', 'ja', 4, 5, 'PO-0225', 'OWN', 'O1');
           Object.assign(lineOf(tab.list.find(x => x.id === 'rx25'), 'wD'), { qty: '4', unit_cost: '5', po_row_id: 'tab-wD' });
           await put({ purchaseOrders: tab.list, baseUpdatedAt: tab.base, editedLineFields: { rx25: { wD: ['qty', 'unit_cost'] } } });
+          const r = await rowOf('tab-wD');
+          raisedAt = r && r.updated_at;
         });
       po = await stored('rx25');
       const wD = lineOf(po, 'wD');
@@ -910,6 +913,10 @@ const ORDER = () => ({
       ok('(the tab saved inside the re-code)', fired);
       ok('the delivery\'s row takes the order\'s new sub code', wDrow && wDrow.sub_code === 'O1b' && (await charged('PO-0225')) === 70,
         [wD, await rowsFor('PO-0225')]);
+      // Adopted, its row is changed: the change is dated, so a reader of what
+      // changed since a time sees it.
+      ok('  and the change to the adopted row is dated (updated_at moves)', wDrow && raisedAt
+        && new Date(wDrow.updated_at).getTime() > new Date(raisedAt).getTime(), [raisedAt, wDrow && wDrow.updated_at]);
     }
 
     console.log('\n[purchasing approves while another save adds a job and moves a delivery onto it]');

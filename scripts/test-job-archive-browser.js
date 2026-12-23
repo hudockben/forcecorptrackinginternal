@@ -142,6 +142,8 @@ async function cleanUp() {
   await pool.query('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
   await pool.query('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
   await pool.query('DELETE FROM projects WHERE company_code = $1', [CO]).catch(() => {});
+  // The company's row goes too, and its tombstones with it (ON DELETE CASCADE).
+  await pool.query('DELETE FROM companies WHERE code = $1', [CO]);
 }
 const putKey = (key, value) => pool.query(
   `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
@@ -150,6 +152,9 @@ const getKey = async key => { const r = await pool.query('SELECT value FROM app_
 const rowsOf = async id => (await pool.query('SELECT row_id FROM daily_tracking WHERE company_code = $1 AND project_id = $2 ORDER BY row_id', [CO, id])).rows.map(r => r.row_id);
 async function seed() {
   await cleanUp();
+  // Every deleted daily entry is tombstoned, and a tombstone names its
+  // company (record_tombstones.company_code references companies).
+  await pool.query(`INSERT INTO companies (code, name) VALUES ($1, 'Job archive page test') ON CONFLICT (code) DO NOTHING`, [CO]);
   for (const j of Object.values(JOBS)) await putKey('fct_project_' + j.id, j);
   await putKey('fct_projects_index', { ids: ['ua', 'pc'], archived: ['cm'], _ts: 1000 });
   await putKey('fct_lists', { equipment: [], employees: [{ name: 'Dale' }], suppliers: [] });

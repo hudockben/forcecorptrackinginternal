@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision, mayPriceBid, isSalesIn, PO_JOB_DIVISIONS } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn, levelFor, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -48,13 +48,19 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
 
 // ── Deleted stays deleted ──────────────────────────────────────────────────
-// A cost row removed with its purchase order or delivery — or deleted here
-// while it named one — is tombstoned (record_tombstones, kind daily_row,
-// scope its division: "Deleted stays deleted" in api/lib/po-sync.js). A job
-// page replays its own queued writes for a week, and a tab opened before the
-// delete still holds the row: either would otherwise put it back, the job
-// charged for a delivery its order no longer has. Answered 409 { removed },
-// which every job page build answers by dropping the row.
+// Every cost row deleted, by any path, is tombstoned in the statement that
+// deletes it (record_tombstones, kind daily_row, scope its division:
+// "Deleted stays deleted" in api/lib/po-sync.js): here one row at a time or a
+// job's or a code's rows, with its job (api/projects.js), by payroll
+// (api/timesheet-entries.js removeSplitRows) and with its purchase order or
+// delivery. A job page replays its own queued writes for a week, and a tab
+// opened before the delete still holds the row: either would otherwise put it
+// back, the job charged again for work or a delivery somebody took off.
+// Answered 409 { removed }, which every job page build answers by dropping
+// the row; what that write carried is kept in the reject log
+// (record_tombstone_rejects, logRowRejects below). A delete of an id that
+// was deleted before and came back renews its tombstone (who, how, when, and
+// the row as it was this time): see ON CONFLICT in each delete below.
 
 /** The tombstones standing among `ids` in this division: Map id → row. */
 async function rowTombstones(sql, companyCode, division, ids) {
@@ -62,7 +68,7 @@ async function rowTombstones(sql, companyCode, division, ids) {
   if (!want.length) return new Map();
   try {
     const found = await sql`
-      SELECT record_id, po_number, deleted_by, deleted_at FROM record_tombstones
+      SELECT record_id, po_number, deleted_by, deleted_at, via FROM record_tombstones
       WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division}
         AND record_id = ANY(${want})
     `;
@@ -83,20 +89,47 @@ async function sweepRemoved(sql, companyCode, division, ids) {
   const want = [...new Set((ids || []).map(String).filter(id => id && !isInjectedRowId(id)))];
   if (!want.length) return new Set();
   try {
+    // The tombstone of each row deleted again is dated now, in the same
+    // statement: the row was back for a moment, and whoever read it then
+    // learns it is gone again.
     const gone = await sql`
-      DELETE FROM daily_tracking d
-      WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
-        AND  d.timesheet_entry_id IS NULL
-        AND  EXISTS (SELECT 1 FROM record_tombstones t
-                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
-                       AND t.scope = d.division AND t.record_id = d.row_id)
-      RETURNING d.row_id
+      WITH gone AS (
+        DELETE FROM daily_tracking d
+        WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
+          AND  d.timesheet_entry_id IS NULL
+          AND  EXISTS (SELECT 1 FROM record_tombstones t
+                       WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                         AND t.scope = d.division AND t.record_id = d.row_id)
+        RETURNING d.row_id, d.division
+      ), moved AS (
+        UPDATE record_tombstones rt SET deleted_at = NOW()
+        FROM   gone
+        WHERE  rt.company_code = ${companyCode} AND rt.kind = 'daily_row'
+          AND  rt.scope = gone.division AND rt.record_id = gone.row_id
+        RETURNING rt.record_id
+      )
+      SELECT row_id FROM gone
     `;
     return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
   } catch (err) {
     if (!tombTableMissing(err)) console.error('[daily-rows] could not sweep removed cost rows:', err.message);
     return new Set();
   }
+}
+
+/**
+ * The deletes that take the row itself, by a person (one row, a job's or a
+ * code's rows, the job) or by payroll taking its rows back: no order took the
+ * row, so its 409 names none, whatever PO # the row carried. Any other path's
+ * tombstone (an order's delete, a delivery's, a re-code, a release) is an
+ * order's doing, and its words name the order.
+ */
+const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete',
+  'payroll-unapprove', 'payroll-resplit', 'payroll-entry-delete']);
+/** The order number a tombstone's 409 names, or '' (ROW_OWN_VIAS). */
+function removedWithOrder(t) {
+  if (!t || ROW_OWN_VIAS.has(String(t.via || ''))) return '';
+  return t.po_number ? String(t.po_number).trim() : '';
 }
 
 /**
@@ -107,7 +140,7 @@ async function sweepRemoved(sql, companyCode, division, ids) {
  * it words.
  */
 async function rowsDelivery(sql, companyCode, division, rowId, t) {
-  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const num = removedWithOrder(t);
   if (!num || rowId == null) return null;
   try {
     const hit = await sql`
@@ -129,10 +162,12 @@ async function rowsDelivery(sql, companyCode, division, rowId, t) {
  * The 409 a write of a tombstoned row gets: "removed with PO-0301" for a row
  * that went with its order, "removed with the 12/8 delivery (KC-200) on
  * PO-0301" for one that went with a delivery (`line`, rowsDelivery) — the
- * order itself is still there.
+ * order itself is still there — and "This cost row was removed" for a row a
+ * person or payroll deleted (ROW_OWN_VIAS), PO # or not.
  */
 function removedAnswer(res, t, line) {
-  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const num = removedWithOrder(t);
+  if (!num) line = null;
   const m = line ? /^\d{4}-(\d{2})-(\d{2})/.exec(String(line.date || '')) : null;
   const what = line
     ? 'the ' + (m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '') + 'delivery'
@@ -141,12 +176,57 @@ function removedAnswer(res, t, line) {
   return res.status(409).json({
     error: what ? `This cost row was removed with ${what}` : 'This cost row was removed',
     removed: true,
-    // Removed with its purchase order or delivery, not by a payroll
-    // un-approve (whose 409 also says removed): the job pages show `error`
-    // for this one, and their payroll wording for that one.
+    // Not a payroll un-approve's 409 (which also says removed): the job
+    // pages show `error` for this one, and their payroll wording for that
+    // one. ('po' from when only an order's delete left a tombstone.)
     removedWith: 'po',
   });
 }
+
+/**
+ * A copy of what a request sent, before anything here changes it (a machine
+ * renamed, who worked filled in from the stored row): the reject log keeps
+ * that and nothing else. null where it cannot be copied.
+ */
+function sentCopy(v) {
+  try { return v === undefined ? null : JSON.parse(JSON.stringify(v)); }
+  catch { return null; }
+}
+
+/**
+ * The reject log's entry for writes of deleted rows (record_tombstone_rejects,
+ * through po-sync's logRejects): what each sent, as its sender may see it.
+ * Below level 3 without the money keys and the "no price on file" flags,
+ * which that sender is not sent; the sales level without who worked either
+ * (DAILY_PEOPLE_KEYS). After the answer is decided, never in its way:
+ * nothing here throws.
+ */
+async function logRowRejects(sql, payload, companyCode, division, sent, via) {
+  try {
+    const belowL3 = !mayPriceBid(payload, division);
+    const sales = isSalesIn(payload, division);
+    const shown = row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+      const out = Object.assign({}, row);
+      if (belowL3) { for (const k of ROW_PRICE_KEYS) delete out[k]; delete out.noPrice; }
+      if (sales) for (const k of DAILY_PEOPLE_KEYS) delete out[k];
+      return out;
+    };
+    const rejects = (sent || []).filter(x => x && x.id != null && String(x.id) !== '').map(x => ({
+      kind: 'daily_row', scope: division, division, record_id: String(x.id), answer: 'deleted',
+      userId: payload && payload.userId, username: payload && payload.username, via,
+      payload: shown(x.row),
+    }));
+    if (rejects.length) await poSync.logRejects(sql, companyCode, rejects);
+  } catch (err) {
+    console.error('[daily-rows] could not keep what was sent for a deleted cost row:', err && err.message);
+  }
+}
+
+// Test hooks (scripts/test-daily-row-tombstones-sql.js); nothing in
+// production sets them. _beforeWrite runs between the PUT's read of the
+// stored row and its write.
+const hooks = { _beforeWrite: null };
 
 /**
  * A cost row an order raised is coded as its delivery's row on the order is:
@@ -743,6 +823,12 @@ module.exports = async (req, res) => {
 
       const toInsert = rows || (row ? [row] : []);
       if (!toInsert.length) return res.status(400).json({ error: 'row or rows required' });
+      // Each row as it was sent, by id, for the reject log (a row skipped
+      // below as deleted): before a machine's rename or anything else here.
+      const sentById = new Map();
+      for (const r of toInsert) {
+        if (r && r.id != null && !sentById.has(String(r.id))) sentById.set(String(r.id), sentCopy(r));
+      }
 
       // Not from a job page that is out of date (api/lib/page-rev.js), for a
       // job with no record. A job made on such a page is refused, and the
@@ -762,13 +848,13 @@ module.exports = async (req, res) => {
       if (injected) {
         console.warn(`[daily-rows] refused ${injected} payroll-injected row(s) on POST — approve/un-approve owns these`);
       }
-      // ...nor a cost row removed with its purchase order or delivery: skipped
-      // the same way, so the rest of a replayed batch still lands.
+      // ...nor a cost row that was deleted (its tombstone stands): skipped the
+      // same way, so the rest of a replayed batch still lands.
       const tombs = await rowTombstones(sql, companyCode, division, named.map(r => r && r.id));
       const clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
       const removedIds = named.filter(r => r && r.id != null && tombs.has(String(r.id))).map(r => String(r.id));
       if (removedIds.length) {
-        console.warn(`[daily-rows] skipped ${removedIds.length} cost row(s) removed with their purchase order on POST`);
+        console.warn(`[daily-rows] skipped ${removedIds.length} deleted cost row(s) on POST`);
       }
       // A keeper's rows: their money is the server's (dailyMoney.priceNewRow).
       let toWrite = clean;
@@ -808,6 +894,11 @@ module.exports = async (req, res) => {
       // A keeper's rows are priced here: which of them have no price on file.
       const noPrice = await noPriceOf(sql, companyCode, division,
         landed.filter(r => keepers.includes(r)).map(r => String(r.id)));
+      // What was sent for each deleted row is kept (the reject log).
+      if (removedIds.length) {
+        await logRowRejects(sql, payload, companyCode, division,
+          [...new Set(removedIds)].map(rid => ({ id: rid, row: sentById.get(rid) })), 'daily-post');
+      }
       return res.json({ ok: true, inserted: landed.length, skipped,
         ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}) });
     }
@@ -819,6 +910,9 @@ module.exports = async (req, res) => {
 
       const { projectId } = req.body;
       if (!req.body.row) return res.status(400).json({ error: 'row required in body' });
+      // The row as it was sent, for the reject log: before a machine's rename
+      // and before who worked is filled in from the stored row (below).
+      const sentRow = sentCopy(req.body.row);
       const [row] = await renameRecords(sql, companyCode, division, [req.body.row], 'equipment',
         projectId != null && projectId !== '' ? String(projectId) : null);
 
@@ -881,11 +975,15 @@ module.exports = async (req, res) => {
         });
       }
 
-      // Nor a cost row removed with its purchase order or delivery since this
-      // tab read it (see "Deleted stays deleted" above): 409, the row dropped.
+      // Nor a cost row deleted since this tab read it (see "Deleted stays
+      // deleted" above): 409, the row dropped, what was sent kept.
       if (!existingDt) {
         const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-        if (t) return removedAnswer(res, t, await rowsDelivery(sql, companyCode, division, id, t));
+        if (t) {
+          const line = await rowsDelivery(sql, companyCode, division, id, t);
+          await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+          return removedAnswer(res, t, line);
+        }
       }
 
       // Nor is a row added here for a job with no record, by a page that is
@@ -959,6 +1057,8 @@ module.exports = async (req, res) => {
       const sentNoPrice = parseFloatOrZero(row.equip_unit_cost) === 0;
       const followsEntry = keep || (has('equip_unit_cost') && sentNoPrice);
       const sentTruck = dailyMoney.isTruckRow(row);
+
+      if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ id: String(id), companyCode, division, existing: existingDt || null });
 
       // The keeper's test of "changed" is made in the write itself, against
       // the row as stored then: a stale copy cannot put back a price a level 3
@@ -1061,7 +1161,7 @@ module.exports = async (req, res) => {
         // only a stored row changes. The same money rules, the new values
         // as sent here, the stored ones as the row has them.
         const units = parseFloatOrZero(row.units_purchased);
-        await sql`
+        const changed = await sql`
           WITH link AS (
             SELECT te->>'project_id' AS project_id, 0 AS pref,
                    round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
@@ -1128,17 +1228,33 @@ module.exports = async (req, res) => {
             updated_at      = NOW()
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
+          RETURNING row_id
         `;
+        // The row was there when read and is not now: deleted in between, so
+        // this changed nothing. As for a write that put a row back (below):
+        // the tab is told it is gone, and what it sent is kept. Without a
+        // tombstone it goes on as it always did.
+        if (!(Array.isArray(changed) && changed.length)) {
+          const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+          if (t) {
+            const line = await rowsDelivery(sql, companyCode, division, id, t);
+            await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+            return removedAnswer(res, t, line);
+          }
+        }
       }
-      // A delete with its order landing between the check above and this
-      // write: the row is deleted again, and the tab told it is gone. Only a
-      // row that can be one of an order's: new here, or naming a PO, or a
-      // material row.
-      if (!existingDt || namesPO(existingDt.po_num) || namesPO(row.po_num) || row.field_type === 'Material') {
+      // A delete landing between the read above and this write (the row was
+      // there when read, and this write put it back): the row is deleted
+      // again, and the tab told it is gone, what it sent kept. After every
+      // write: any row can be deleted meanwhile, by a colleague's tab, its
+      // job's or its code's delete, or its order.
+      {
         const swept = await sweepRemoved(sql, companyCode, division, [String(id)]);
         if (swept.has(String(id))) {
           const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-          return removedAnswer(res, t || null, t ? await rowsDelivery(sql, companyCode, division, id, t) : null);
+          const line = t ? await rowsDelivery(sql, companyCode, division, id, t) : null;
+          await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+          return removedAnswer(res, t || null, line);
         }
       }
       // A row that named an order before this write, or does now, may have
@@ -1173,6 +1289,15 @@ module.exports = async (req, res) => {
         try { await unlinkTruckingRows(sql, companyCode, division, ids); }
         catch (err) { console.error('[row-links] daily-rows DELETE', division, err.message); }
       };
+      // A bulk delete with its tombstones (`withTombs`), or, where the
+      // tombstone table is not there yet, the plain delete it always was.
+      // Any other failure deletes nothing: the delete and its tombstones are
+      // one statement.
+      const bulkGone = async (withTombs, plain) => {
+        try { return await withTombs(); }
+        catch (err) { if (!tombTableMissing(err)) throw err; }
+        return plain();
+      };
 
       // One row at a time is all a job page that is out of date deletes
       // (api/lib/page-rev.js). A whole job's rows go with the job, and a sub
@@ -1183,6 +1308,23 @@ module.exports = async (req, res) => {
         return refuseOldPage(res, req, payload, projectId
           ? `a delete of every daily entry of job ${projectId}`
           : `a delete of the daily entries under a sub code (${subCode})`);
+      }
+
+      // A job's or a code's rows (the three bulk deletes below) go only in a
+      // division that keeps jobs, and only for level 3 and admin there: the
+      // job pages are the only pages that send one, from Delete Project (level
+      // 3 and admin, perm.canDeleteProject) and from Cost Tracking's sub code
+      // delete (level 3 and admin), so no page sends one in trucking, dust,
+      // intercompany or quarry, nor below level 3. Each row they delete is
+      // tombstoned for good. The division first, then the level (levelFor in
+      // this division, whose access requireDivision has checked).
+      if (!id && (projectId || subCode !== undefined)) {
+        if (!(PO_JOB_DIVISIONS || []).includes(division)) {
+          return res.status(400).json({ error: 'Not a job division' });
+        }
+        if (!['admin', 'level3'].includes(levelFor(payload, division))) {
+          return res.status(403).json({ error: 'Deleting a job\'s or a code\'s rows takes level 3 or above in that division.' });
+        }
       }
 
       if (id) {
@@ -1199,10 +1341,11 @@ module.exports = async (req, res) => {
             timesheet_entry_id: String(existingDt.timesheet_entry_id),
           });
         }
-        // A row that named a purchase order is tombstoned in the statement
-        // that deletes it: it was a delivery on that order (raised by it, or
-        // recorded from Daily Tracking), and a write of it still queued in
-        // another tab must not put it back on the job and the order.
+        // The row is tombstoned in the statement that deletes it, whatever it
+        // is: a write of it still queued in another tab, or a tab that read
+        // it before the delete, must not put it back on the job (nor, for a
+        // row that named an order, on the order). A row deleted before that
+        // came back renews its tombstone.
         let deleted = false;
         let gone = [];
         try {
@@ -1217,8 +1360,10 @@ module.exports = async (req, res) => {
               SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
                      d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete'
               FROM d
-              WHERE COALESCE(TRIM(d.po_num), '') <> ''
-              ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+              ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+                deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+                po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+                deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
               RETURNING record_tombstones.record_id
             )
             SELECT row_id FROM d
@@ -1240,12 +1385,34 @@ module.exports = async (req, res) => {
         const po = await syncOrders(sql, companyCode, division, [], [String(id)]);
         return res.json({ ok: true, ...(po ? { po } : {}) });
       } else if (projectId) {
-        const gone = await sql`
+        // Every row of the job in this division, a payroll row's too (as
+        // before): each tombstoned in the statement (bulkGone).
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking
+            WHERE project_id = ${projectId} AND company_code = ${companyCode}
+              AND division = ${division}
+            RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking
           WHERE project_id = ${projectId} AND company_code = ${companyCode}
             AND division = ${division}
           RETURNING row_id, po_num
-        `;
+        `);
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1259,7 +1426,31 @@ module.exports = async (req, res) => {
         // visible in cost tracking (locked + badged) and can still be
         // managed via payroll.html.
         // An archived job's rows are kept too (see archivedJobKey).
-        const gone = await sql`
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking dt
+            WHERE dt.cost_code = ${costCode} AND dt.sub_code = ${subCode}
+              AND dt.company_code = ${companyCode} AND dt.division = ${division}
+              AND dt.timesheet_entry_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM app_data a
+                              WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                                AND a.value->'archived' = 'true'::jsonb)
+            RETURNING dt.row_id, dt.division, dt.po_num, to_jsonb(dt.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking dt
           WHERE dt.cost_code = ${costCode} AND dt.sub_code = ${subCode}
             AND dt.company_code = ${companyCode} AND dt.division = ${division}
@@ -1268,7 +1459,7 @@ module.exports = async (req, res) => {
                             WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
-        `;
+        `);
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1277,7 +1468,31 @@ module.exports = async (req, res) => {
         // Same preservation rule for bulk-by-subCode (delete a sub code
         // across all cost codes). Injected rows survive, and so do the rows
         // of an archived job (archivedJobKey).
-        const gone = await sql`
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking dt
+            WHERE dt.sub_code = ${subCode} AND dt.company_code = ${companyCode}
+              AND dt.division = ${division}
+              AND dt.timesheet_entry_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM app_data a
+                              WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                                AND a.value->'archived' = 'true'::jsonb)
+            RETURNING dt.row_id, dt.division, dt.po_num, to_jsonb(dt.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking dt
           WHERE dt.sub_code = ${subCode} AND dt.company_code = ${companyCode}
             AND dt.division = ${division}
@@ -1286,7 +1501,7 @@ module.exports = async (req, res) => {
                             WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
-        `;
+        `);
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1309,3 +1524,4 @@ module.exports = async (req, res) => {
 // scripts/test-trucking-payroll-view.js).
 // Not part of the HTTP contract — do not depend on these from other endpoints.
 module.exports._test = { isInjectedRowId, isPayrollTruckingRow, isTruckName };
+module.exports.hooks = hooks;

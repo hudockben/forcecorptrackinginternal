@@ -1505,13 +1505,52 @@ async function insertSplitRows(sql, splitRows, entry, division, companyCode, emp
 // The row_id encodes the entry id either way ("ts<entryId>-…" from
 // insertSplitRows), so matching on both makes removal self-healing.
 // The trailing dash keeps entry 42 from matching entry 421's rows.
-async function removeSplitRows(sql, companyCode, entryId) {
+//
+// With `tomb` ({ reason, via, by }: an un-approve, a resplit, an entry
+// delete), each row removed is tombstoned in the statement that removes it
+// (record_tombstones, kind daily_row, scope the row's own division: "Deleted
+// stays deleted" in api/daily-rows.js), so a job page still holding it cannot
+// put it back and anyone reading what changed learns it went. Without — the
+// approve's rollback of rows the same call just wrote — none, and the two
+// statements are as they always were. Answers how many rows there were.
+async function removeSplitRows(sql, companyCode, entryId, tomb) {
   const like = `ts${entryId}-%`;
   const [{ cnt }] = await sql`
     SELECT COUNT(*)::int AS cnt FROM daily_tracking
     WHERE company_code = ${companyCode}
       AND (timesheet_entry_id = ${entryId} OR row_id LIKE ${like})
   `;
+  if (tomb) {
+    try {
+      await sql`
+        WITH d AS (
+          DELETE FROM daily_tracking
+          WHERE company_code = ${companyCode}
+            AND (timesheet_entry_id = ${entryId} OR row_id LIKE ${like})
+          RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+        ), t AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                         po_number, snapshot, deleted_by, via)
+          SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.reason || 'deleted'}::text,
+                 d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
+          FROM d
+          WHERE d.row_id IS NOT NULL
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+            deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+          RETURNING record_tombstones.record_id
+        )
+        SELECT row_id FROM d
+      `;
+      return cnt;
+    } catch (err) {
+      // The tombstone table not there yet: the plain delete below. Anything
+      // else removed nothing, and fails the caller as a failed delete did.
+      const msg = String((err && err.message) || '');
+      if (!(err && (err.code === '42P01' || /relation "record_tombstone/i.test(msg)))) throw err;
+    }
+  }
   await sql`
     DELETE FROM daily_tracking
     WHERE company_code = ${companyCode}
@@ -6981,7 +7020,7 @@ module.exports = async (req, res) => {
       // limited multi-statement transaction support) — the delete is safe
       // to retry because it's keyed on the entry, and the insert is
       // idempotent on row_id.
-      await removeSplitRows(sql, companyCode, id);
+      await removeSplitRows(sql, companyCode, id, { reason: 'resplit', via: 'payroll-resplit', by: payload && payload.username });
       // A prior save may have routed rows into trucking, dust or quarry. Those
       // live in their own blobs, so removeSplitRows above — which only knows
       // daily_tracking — cannot see them, and re-injecting without clearing
@@ -7094,7 +7133,7 @@ module.exports = async (req, res) => {
       }
 
       // Counts as it deletes, so the audit log captures how much cost went away.
-      const cnt = await removeSplitRows(sql, companyCode, id);
+      const cnt = await removeSplitRows(sql, companyCode, id, { reason: 'unapproved', via: 'payroll-unapprove', by: payload && payload.username });
       // Everything below used to be gated on the entry's OWN division: a turf
       // day could only have posted into daily_tracking, so there was nothing
       // else to look for. The division override broke that assumption — a turf
@@ -8022,7 +8061,7 @@ module.exports = async (req, res) => {
       // them on the way to deleting the only record that they exist. Every
       // remover is keyed on this entry's id, so looking where there is nothing
       // costs a few blob reads and can never match another entry's rows.
-      let removedSplitRows = await removeSplitRows(sql, companyCode, id);
+      let removedSplitRows = await removeSplitRows(sql, companyCode, id, { reason: 'entry-deleted', via: 'payroll-entry-delete', by: payload && payload.username });
       removedSplitRows += await removeSplitDestinationRows(sql, companyCode, existing);
       await sql`DELETE FROM timesheet_entries WHERE id = ${id} AND company_code = ${companyCode}`;
       await writeAudit(

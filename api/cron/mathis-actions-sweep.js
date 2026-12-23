@@ -17,8 +17,14 @@
  * And it tidies what a list's change one entry at a time leaves
  * (api/lib/list-entries.js sweepListRows): an entry's tombstone after 30
  * days, a request's receipt after 2 (a Mathis card's while the card is
- * interrupted or executing, and for 2 days after it finished). Each part
- * runs whether or not the other finished.
+ * interrupted or executing, and for 2 days after it finished).
+ *
+ * And what a deleted Daily Tracking row leaves (api/lib/daily-row-ops.js
+ * sweepDailyRows): its tombstone after 90 days where it named no purchase
+ * order and is no longer in its job's stored record, and what open tabs sent
+ * for it afterwards (the reject log) after 90 days.
+ *
+ * Each part runs whether or not the others finished.
  *
  * Vercel's scheduler calls it with `Authorization: Bearer $CRON_SECRET`.
  * Without the secret set it refuses rather than running open.
@@ -26,6 +32,7 @@
 const { neon } = require('@neondatabase/serverless');
 const { execute } = require('../lib/mathis-actions');
 const { sweepListRows } = require('../lib/list-entries');
+const { sweepDailyRows } = require('../lib/daily-row-ops');
 
 module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -79,5 +86,13 @@ module.exports = async (req, res) => {
     console.error('[mathis-actions-sweep] lists', err.message);
     lists = { listSweep: 'not finished' };
   }
-  return res.status(answer.status).json({ ...answer.body, ...lists });
+  let daily;
+  try {
+    daily = await sweepDailyRows(sql);
+    console.log('[mathis-actions-sweep] daily rows', JSON.stringify(daily));
+  } catch (err) {
+    console.error('[mathis-actions-sweep] daily rows', err.message);
+    daily = { dailySweep: 'not finished' };
+  }
+  return res.status(answer.status).json({ ...answer.body, ...lists, ...daily });
 };

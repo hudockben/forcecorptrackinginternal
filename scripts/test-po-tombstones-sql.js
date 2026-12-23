@@ -28,7 +28,7 @@
  *  - a pre-protocol PUT (no version, no editedLineFields) no longer wipes an
  *    order it never saw, and is logged;
  *  - /api/daily-rows: a PUT of a tombstoned cost row is 409 removed, a POST
- *    skips it, and a row deleted there while naming a PO is tombstoned;
+ *    skips it, and a row deleted there is tombstoned, a PO named or not;
  *  - the next PO number skips retired numbers (server and page);
  *  - a change confirmed from a card (req.mathis) that the order no longer
  *    matches: refused, and the rows it wrote are undone; derived row ids
@@ -409,10 +409,11 @@ async function section(title, fn) {
     ok('  and tombstoned, by whom', Boolean(ft) && ft.via === 'daily-delete' && ft.deleted_by === 'alex.r', ft);
     const again = await rows('PUT', '/api/daily-rows?division=turf&id=fld-1', { projectId: 'nf2', row: f });
     ok('  a queued write of it is 409 removed', again.statusCode === 409 && again.body.removed === true, again.body);
-    // A row that named no PO is not: it can be written again, as before.
+    // So is a row that named no PO: every deleted row stays deleted.
     await rows('PUT', '/api/daily-rows?division=turf&id=lab-2', { projectId: 'nf2', row: { ...labor, id: 'lab-2' } });
     await rows('DELETE', '/api/daily-rows?division=turf&id=lab-2');
-    ok('a row naming no PO leaves no tombstone', !(await tombOf('daily_row', 'turf', 'lab-2')));
+    const lt = await tombOf('daily_row', 'turf', 'lab-2');
+    ok('a row naming no PO is tombstoned too, by whom', Boolean(lt) && lt.via === 'daily-delete' && lt.deleted_by === 'alex.r', lt);
   });
 
   // ── 8. Retired numbers ─────────────────────────────────────────────────────
@@ -656,6 +657,60 @@ async function section(title, fn) {
     const now = lineOf(await inBlob('rs1'), 'rs1-l1');
     ok('  its cost row raised again as a new row', now && now.po_row_id && String(now.po_row_id) !== oldRow
       && (await rowsFor('PO-0130')).length === 1, now);
+  });
+
+  // ── 14. An older tombstone of the same row, renewed by each order path ───
+  await section('\n[an order\'s, a release\'s and a job-page save\'s delete renew an older tombstone of the row]', async () => {
+    await wipe();
+    if (!schemaHasTombs) { ok('record_tombstones is there', false); return; }
+    // An earlier delete's tombstone for the same id: the row put back since,
+    // by a write that raced it. The next delete's tombstone replaces it.
+    const old = id => q(`INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_by, via, deleted_at)
+                         VALUES ($1, 'daily_row', 'turf', $2, 'turf', 'deleted', '{}'::jsonb, 'test.old', 'daily-delete', NOW() - interval '3 days')
+                         ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at,
+                           deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via`, [CO, String(id)]);
+    const renewed = t => Boolean(t) && t.deleted_by === 'alex.r' && t.via !== 'daily-delete'
+      && Date.now() - new Date(t.deleted_at).getTime() < 60 * 60 * 1000;
+
+    const a = (await post({ purchaseOrder: ORDER('rn1', 'PO-0140') })).body.purchaseOrder;
+    const rowA = String(lineOf(a, 'rn1-l1').po_row_id);
+    await old(rowA);
+    const d = await del('rn1');
+    const ta = await tombOf('daily_row', 'turf', rowA);
+    ok('the order\'s delete: the row gone, its tombstone renewed', d.statusCode === 200 && !(await rowById(rowA)) && renewed(ta), ta);
+
+    await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, cost_code, sub_code,
+                                         units_purchased, unit_cost, material_cost, po_num, updated_at)
+             VALUES ('rn-rel', 'nf2', $1, 'turf', '2026-12-02', 'Material', 'MAT', 'Sand', 10, 50, 500, 'PO-0141', NOW())`, [CO]);
+    await old('rn-rel');
+    const rel = await post({}, 'turf', null, { mathis: { release: { orderId: 'c-rn', rowIds: ['rn-rel'] } } });
+    const tr = await tombOf('daily_row', 'turf', 'rn-rel');
+    ok('a card\'s release: the row gone, its tombstone renewed', rel.statusCode === 200 && rel.body.released === 1 && renewed(tr), [rel.body, tr]);
+
+    // A job page's save that drops an order (up to date, so it deletes it).
+    const b = (await post({ purchaseOrder: ORDER('rn2', 'PO-0142') })).body.purchaseOrder;
+    await post({ purchaseOrder: ORDER('rn3', 'PO-0143') });
+    const rowB = String(lineOf(b, 'rn2-l1').po_row_id);
+    await old(rowB);
+    const base = await versionOf('turf');
+    const keep = clone(await blob('turf')).filter(p => p.id !== 'rn2');
+    const r = await put({ purchaseOrders: keep, baseUpdatedAt: base });
+    const tb = await tombOf('daily_row', 'turf', rowB);
+    ok('a job page\'s save dropping the order: the row gone, its tombstone renewed', r.statusCode === 200 && !(await inBlob('rn2'))
+      && !(await rowById(rowB)) && renewed(tb), [r.body, tb]);
+
+    // A job page's save deleting a delivery.
+    const c = await inBlob('rn3');
+    const rowC = String(lineOf(c, 'rn3-l1').po_row_id);
+    await old(rowC);
+    const base2 = await versionOf('turf');
+    const tab = clone(await blob('turf'));
+    tab.find(p => p.id === 'rn3').lines = [];
+    const r2 = await put({ purchaseOrders: tab, baseUpdatedAt: base2, editedFields: {}, editedLineFields: {},
+      deletedLineIds: { rn3: ['rn3-l1'] }, deletedOrderIds: [] });
+    const tc = await tombOf('daily_row', 'turf', rowC);
+    ok('a job page\'s save deleting a delivery: the row gone, its tombstone renewed', r2.statusCode === 200
+      && !(await rowById(rowC)) && renewed(tc), [r2.body, tc]);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

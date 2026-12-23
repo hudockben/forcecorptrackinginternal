@@ -501,7 +501,9 @@ async function testProjects() {
   assert('the table still reads (200)', r.statusCode === 200 && Array.isArray(r.body.projects)
     && ['tgown1', 'tgown2'].every(id => r.body.projects.some(p => p.id === id)), show(r));
 
-  // DELETE ?id= — the job's daily entries go with it (every division).
+  // DELETE ?id= — the job's daily entries go with it, in each job division
+  // where the caller may delete a job (admin or level 3 there); a job's rows
+  // are in its own division, and each job page deletes its own beside this.
   const seedJobRows = async id => {
     await q(`INSERT INTO projects (id, company_code, name) VALUES ($1, $2, 'Delete me')`, [id, CO]);
     await q(`INSERT INTO daily_tracking (date, project_id, company_code, division, row_id) VALUES
@@ -524,12 +526,22 @@ async function testProjects() {
     assert(`${who} cannot delete a job (plain 403)`, r.statusCode === 403 && typeof r.body.error === 'string', show(r));
     assert(`${who}: the job and its daily entries are still there`, (await left(id)) === '1 job, 2 rows', await left(id));
   }
+  // The divisions whose rows stay, per login: Turf's row and Paving's are seeded.
+  const rowsStay = {
+    T_ADMIN: 'paving', T_L3: 'paving', P_ADMIN: 'turf', P_L3: 'turf',
+    K_ADMIN: 'paving turf', K_L3: 'paving turf', M_ADMIN: 'paving turf', M_L3: 'paving turf',
+    TL2_PA: 'turf', TA_PL3: '', TL3_PL2: 'paving', PLAT: '',
+  };
+  const divsLeft = async id => (await q(`SELECT division FROM daily_tracking WHERE project_id = $1 AND company_code = $2 ORDER BY division`, [id, CO]))
+    .map(x => x.division).join(' ');
   for (const who of ok) {
     const id = 'tgdel-' + who.toLowerCase();
     await seedJobRows(id);
     r = await call(H.projects, 'DELETE', { id }, null, U[who]);
     assert(`${who} deletes a job (200)`, r.statusCode === 200 && r.body.ok === true, show(r));
-    assert(`${who}: the job and its daily entries are gone`, (await left(id)) === '0 job, 0 rows', await left(id));
+    const stay = rowsStay[who];
+    assert(`${who}: the job goes, and its daily entries in the divisions where ${who} may delete a job (${stay ? stay + ' stays' : 'none stays'})`,
+      (await left(id)).startsWith('0 job') && (await divsLeft(id)) === stay, `${await left(id)} / ${await divsLeft(id)}`);
   }
   r = await call(H.projects, 'DELETE', { id: 'tgdel-t_l2' }, null, U.T_ADMIN, { 'x-fct-page-rev': '1' });
   assert('an out-of-date page\'s delete is still told to reload (409)', r.statusCode === 409 && r.body.error === 'Reload', show(r));

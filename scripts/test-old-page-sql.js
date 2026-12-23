@@ -596,6 +596,8 @@ async function cleanUp() {
     console.log('\n[daily entries from builds 2 to 5: one at a time as before; a whole job\'s only from build 5]');
     {
       await cleanUp();
+      // A deleted daily entry is tombstoned, and a tombstone names its company.
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
       await seed('fct_project_j1', JOB('j1', 'Job one'));
       await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
       const B = rev => ({ referer: SITE + '/tracker.html', 'x-fct-page-rev': rev });
@@ -945,6 +947,8 @@ async function cleanUp() {
 
     console.log('\n[what an out-of-date job page reads]');
     await cleanUp();
+    // A deleted daily entry is tombstoned, and a tombstone names its company.
+    await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
     const live = JOB('live', 'On the list');
     const arch = JOB('arch', 'Archived', { archived: true, archivedAt: '2026-12-03T23:40:00.000Z', archivedBy: 'office' });
     const back = JOB('back', 'Restored', { archived: false, archivedAt: '2026-12-03T23:41:00.000Z', restoredAt: '2026-12-04T01:00:00.000Z' });
@@ -1361,6 +1365,8 @@ async function cleanUp() {
     console.log('\n[every refusal is logged: what was refused, and whose tab it was]');
     {
       await cleanUp();
+      // A deleted daily entry is tombstoned, and a tombstone names its company.
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
       const job = JOB('j1', 'Job one');
       await seed('fct_project_j1', job);
       await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });

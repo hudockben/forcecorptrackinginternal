@@ -452,6 +452,12 @@ CREATE INDEX IF NOT EXISTS idx_trucking_division ON trucking_entries(company_cod
 -- daily_tracking: add division column
 ALTER TABLE daily_tracking ADD COLUMN IF NOT EXISTS division TEXT NOT NULL DEFAULT 'turf';
 CREATE INDEX IF NOT EXISTS idx_dt_division ON daily_tracking(company_code, division);
+-- The rows of a division changed since a time (the change feed open job pages
+-- and Mathis read). scripts/run-schema.js builds it without holding writes up
+-- (CREATE INDEX CONCURRENTLY) before this file runs, so on a live database
+-- this line finds it there. Plain here: a CONCURRENTLY line cannot run inside
+-- a script sent as one string.
+CREATE INDEX IF NOT EXISTS idx_dt_company_division_updated ON daily_tracking (company_code, division, updated_at);
 
 -- company_board: add division column so each division has its own board
 ALTER TABLE company_board ADD COLUMN IF NOT EXISTS division TEXT NOT NULL DEFAULT 'turf';
@@ -2265,6 +2271,8 @@ CREATE INDEX IF NOT EXISTS idx_mathis_thread_marks_pins
 --              Never written for a Daily Tracking line (id 'dr-<row>'), which
 --              is re-derived from its row.
 --   daily_row  a job cost row (daily_tracking.row_id), scope = its division.
+--              Written for every row deleted, by any path. Those that named
+--              no order are swept after 90 days (api/lib/daily-row-ops.js).
 --
 -- reason is 'deleted' or 'moved' (moved_to then names the division the order
 -- went to). snapshot is the record as removed, which is what a restore puts
@@ -2303,16 +2311,22 @@ CREATE TABLE IF NOT EXISTS record_tombstones (
 CREATE INDEX IF NOT EXISTS idx_record_tombstones_num
     ON record_tombstones (company_code, kind, division, po_number);
 
+-- The records of a kind removed from a division since a time, and the age
+-- sweep of daily_row tombstones (api/lib/daily-row-ops.js).
+CREATE INDEX IF NOT EXISTS idx_record_tombstones_kind_scope_at
+    ON record_tombstones (company_code, kind, scope, deleted_at);
+
 -- ─────────────────────────────────────────────────
 -- RECORD TOMBSTONE REJECTS — what open tabs sent after a delete or a move
 --
 -- Append-only. A save from a tab opened before a delete or a move is answered
 -- "deleted" or "moved" and its record is not stored again. What it carried is
 -- kept here instead (capped at 64 KB), with who sent it and when, so the
--- restore card and the division's change log can show it. answer is 'deleted'
--- or 'moved'. The same payload from the same person for the same record is
--- stored once (a tab re-sends its list on every save). No foreign key to
--- users, so a deleted login keeps its history.
+-- restore card and the division's change log can show it. answer is
+-- 'deleted', 'moved' or 'stale'. The same payload from the same person for
+-- the same record is stored once (a tab re-sends its list on every save). No
+-- foreign key to users, so a deleted login keeps its history. Those of kind
+-- daily_row are swept after 90 days (api/lib/daily-row-ops.js).
 -- ─────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS record_tombstone_rejects (
     id            BIGSERIAL    PRIMARY KEY,

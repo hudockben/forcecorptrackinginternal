@@ -244,6 +244,31 @@ async function removeSplitRowsTests() {
     const { sql } = makeTable({});
     assert('un-approve on an entry with no rows returns 0', (await removeSplitRows(sql, 'FCT', 7)) === 0);
   }
+
+  // With who and why (an un-approve, a resplit, an entry delete), each row
+  // removed is tombstoned in the statement that removes it: one statement
+  // beginning WITH that names record_tombstones, and the count as before.
+  // Without (the approve's rollback), the two statements above, unchanged.
+  {
+    const sent = [];
+    const { sql: inner } = makeTable({
+      'ts42-a-0-1': { company_code: 'FCT', timesheet_entry_id: 42 },
+      'ts42-b-0-2': { company_code: 'FCT', timesheet_entry_id: null },
+    });
+    const sql = (strings, ...values) => { sent.push(strings.join(' ').replace(/\s+/g, ' ').trim()); return inner(strings, ...values); };
+    const removed = await removeSplitRows(sql, 'FCT', 42, { reason: 'unapproved', via: 'payroll-unapprove', by: 'test.user' });
+    assert('un-approve with a reason still answers the count', removed === 2, `removed ${removed}`);
+    const del = sent.filter(q => !q.startsWith('SELECT COUNT(*)'));
+    assert('  and removes the rows in one statement that writes their tombstones',
+      del.length === 1 && /^WITH /.test(del[0]) && /record_tombstones/.test(del[0]) && /DELETE FROM daily_tracking/.test(del[0]), JSON.stringify(del));
+    sent.length = 0;
+    const { sql: plainInner } = makeTable({ 'ts43-a-0-1': { company_code: 'FCT', timesheet_entry_id: 43 } });
+    const plain = (strings, ...values) => { sent.push(strings.join(' ').replace(/\s+/g, ' ').trim()); return plainInner(strings, ...values); };
+    await removeSplitRows(plain, 'FCT', 43);
+    assert('  without one (the approve\'s rollback) the two statements are as before, no tombstone',
+      sent.length === 2 && sent[0].startsWith('SELECT COUNT(*)') && sent[1].startsWith('DELETE FROM daily_tracking')
+        && !sent.some(q => /record_tombstones/.test(q)), JSON.stringify(sent));
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────

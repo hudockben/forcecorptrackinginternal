@@ -2126,7 +2126,7 @@ async function logRejects(sql, companyCode, rejects) {
     const row = {
       kind: String(r.kind), scope: r.scope == null ? '' : String(r.scope), record_id: String(r.record_id),
       division: r.division == null ? null : String(r.division),
-      answer: r.answer === 'moved' ? 'moved' : 'deleted',
+      answer: ['moved', 'stale'].includes(r.answer) ? r.answer : 'deleted',
       user_id: userId, username: r.username == null ? null : String(r.username),
       via: r.via == null ? null : String(r.via), payload: _capPayload(r.payload),
     };
@@ -2168,13 +2168,25 @@ async function sweepTombstonedRows(sql, companyCode, rowIds) {
   const ids = [...new Set((rowIds || []).map(String).filter(id => id && !isInjectedRowId(id)))];
   if (!ids.length) return new Set();
   try {
+    // Each tombstone of a row deleted again is dated now, in the statement:
+    // the row was back for a moment, and whoever read it then learns it is
+    // gone again.
     const gone = await sql`
-      DELETE FROM daily_tracking d
-      WHERE  d.company_code = ${companyCode} AND d.row_id = ANY(${ids}) AND d.timesheet_entry_id IS NULL
-        AND  EXISTS (SELECT 1 FROM record_tombstones t
-                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
-                       AND t.scope = d.division AND t.record_id = d.row_id)
-      RETURNING d.row_id
+      WITH gone AS (
+        DELETE FROM daily_tracking d
+        WHERE  d.company_code = ${companyCode} AND d.row_id = ANY(${ids}) AND d.timesheet_entry_id IS NULL
+          AND  EXISTS (SELECT 1 FROM record_tombstones t
+                       WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                         AND t.scope = d.division AND t.record_id = d.row_id)
+        RETURNING d.row_id, d.division
+      ), moved AS (
+        UPDATE record_tombstones rt SET deleted_at = NOW()
+        FROM   gone
+        WHERE  rt.company_code = ${companyCode} AND rt.kind = 'daily_row'
+          AND  rt.scope = gone.division AND rt.record_id = gone.row_id
+        RETURNING rt.record_id
+      )
+      SELECT row_id FROM gone
     `;
     return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
   } catch (err) {
@@ -2430,7 +2442,10 @@ async function deletePORows(sql, companyCode, rowIds, divisions, tomb) {
           SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.parentId || null}::text,
                  'deleted', d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
           FROM d
-          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+            deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
           RETURNING record_tombstones.record_id
         )
         SELECT row_id FROM d
@@ -2477,7 +2492,10 @@ async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNum
           SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.parentId || null}::text,
                  'deleted', d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
           FROM d
-          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+            deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
           RETURNING record_tombstones.record_id
         )
         SELECT row_id FROM d
@@ -2529,7 +2547,10 @@ async function releaseActionRows(sql, { companyCode, division, orderId, rowIds, 
           SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${orderId || null}::text,
                  'deleted', d.po_num, d.snap, ${username || null}::text, ${via || 'mathis-release'}::text
           FROM d
-          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+            deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
           RETURNING record_tombstones.record_id
         )
         SELECT row_id FROM d
@@ -3579,7 +3600,8 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
         UPDATE daily_tracking
            SET material = ${po.title || null}, supplier = ${po.supplier || null}, po_num = ${po.po_number || null},
                cost_code = CASE WHEN ${codes} THEN ${job.cost_code || null} ELSE cost_code END,
-               sub_code  = CASE WHEN ${codes} THEN ${job.sub_code || null} ELSE sub_code END
+               sub_code  = CASE WHEN ${codes} THEN ${job.sub_code || null} ELSE sub_code END,
+               updated_at = NOW()
          WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ${a.rowId}
            AND project_id = ${job.project_id} AND timesheet_entry_id IS NULL`;
     } catch (err) {

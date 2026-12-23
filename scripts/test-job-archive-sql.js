@@ -137,12 +137,17 @@ const is409 = (r, error, re) => r.code === 409 && r.body && r.body.error === err
 async function cleanUp() {
   await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
   await db.query(`DELETE FROM daily_tracking WHERE company_code = $1`, [CO]);
+  // The company's row goes too, and its tombstones with it (ON DELETE CASCADE).
+  await db.query(`DELETE FROM companies WHERE code = $1`, [CO]);
 }
 
 (async () => {
   await db.connect();
   try {
     await cleanUp();
+    // Every deleted daily entry is tombstoned, and a tombstone names its
+    // company (record_tombstones.company_code references companies).
+    await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Job archive test') ON CONFLICT (code) DO NOTHING`, [CO]);
 
     console.log('\n[a job archived: a page that read it before cannot put it back]');
     const key = 'fct_project_arc';
