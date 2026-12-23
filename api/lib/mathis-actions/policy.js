@@ -213,6 +213,7 @@ function seesProcurement(authz, division) {
  * opts.target: the division a move goes to.
  */
 function allowed(authz, kind, division, opts) {
+  if (COMPOSITE_PARTS[kind]) return compositeAllowed(authz, kind, division, opts);
   if (FILE_KINDS.includes(kind)) return fileAllowed(authz, kind, division, opts);
   const need = NEED[kind];
   if (!need) return { ok: false, reason: 'Mathis cannot make that kind of change.' };
@@ -249,6 +250,25 @@ function allowed(authz, kind, division, opts) {
     }
   }
   return { ok: true };
+}
+
+// Lane G: a card that makes an order (or a delivery) and attaches its file
+// needs both halves: the order's own rule (NEED, never skipped) and the
+// file's (fileAllowed), on the roles read for this request.
+const COMPOSITE_PARTS = {
+  'po.create.files': ['po.create', 'po.attach'],
+  'po.delivery.files': ['po.delivery', 'po.delivery.attach'],
+};
+
+/** May this login make the order (or delivery) and attach its file? { ok, reason, via }. */
+function compositeAllowed(authz, kind, division, opts) {
+  const parts = COMPOSITE_PARTS[kind];
+  if (!parts) return { ok: false, reason: 'Mathis cannot make that kind of change.' };
+  const order = allowed(authz, parts[0], division, opts);
+  if (!order.ok) return order;
+  const file = fileAllowed(authz, parts[1], division, opts);
+  if (!file.ok) return file;
+  return { ok: true, via: file.via };
 }
 
 /** A status as the page stores it, or null when the page has no such status. */
@@ -312,6 +332,7 @@ module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
   allowed, statusValue, divisionLabel,
+  COMPOSITE_PARTS, compositeAllowed,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,
 };

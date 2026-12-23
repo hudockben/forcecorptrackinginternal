@@ -63,6 +63,9 @@ class Build {
     this.today = ctx.today;
     this.typed = [ctx.message].concat(Array.isArray(ctx.chain) ? ctx.chain : []).filter(Boolean).map(String);
     this.docs = (ctx.attachments || []).filter(a => a && typeof a.text === 'string' && a.text);
+    // Lane G (./composite.js): a picture's stored read and a document from an
+    // earlier message, read only for a card that attaches that document.
+    this.poDocs = [];
     this._lists = {};
     this._catalog = null;
   }
@@ -342,6 +345,9 @@ function filterCard(card, authz) {
         ...(l.name ? { name: txt(l.name) } : {}),
       })) } : {}),
       ...(Array.isArray(r.files) ? { files: r.files.map(fileResultOut).filter(Boolean) } : {}),
+      // Lane G: a card whose order was saved, and its "Attach the file again".
+      ...(r.orderLanded ? { orderLanded: true } : {}),
+      ...(r.again && r.again.message ? { again: { message: txt(r.again.message) } } : {}),
       // retry (G6): a partial card of several records offers Retry undo.
       undo: r.undo ? { offered: Boolean(r.undo.offered), ...(r.undo.until ? { until: r.undo.until } : {}), ...(r.undo.retry ? { retry: true } : {}),
         note: txt(r.undo.note) }
@@ -365,7 +371,8 @@ function touchedOut(t) {
   if (t && t.kind === 'doc') {
     // also: the other records the change touched (a row's Detach: the
     // Procurement sheet), each its own message (m18 and later announce them).
-    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && ROW_RECORDS.includes(x.kind))
+    // Lane G: the order a card made with its file ({ kind: 'po' }).
+    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && (ROW_RECORDS.includes(x.kind) || x.kind === 'po'))
       .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
     return { kind: 'doc', divisions: list(t.divisions), ids: list(t.ids), poIds: list(t.poIds), poLineIds: list(t.poLineIds),
       projectIds: list(t.projectIds), documentIds: list(t.documentIds), ...(also.length ? { also } : {}) };
@@ -755,6 +762,13 @@ async function locateOrder(b, input, kind) {
   if (!ref) return { error: 'Say which purchase order: its number or its description.' };
   const n = R.poNumberOf(ref);
   if (n != null ? !R.anchoredNumber(n, b.typed) : !b.inTyped(ref)) {
+    // Lane G: a PO number printed on the document the card reads is only
+    // ever offered, as a button; it is never taken from the document.
+    const fold = v => String(v == null ? '' : v).toLowerCase().replace(/[\s#:-]+/g, '');
+    if (b.poFile && n != null && fold(ref) && b.docs.some(d => fold(d.text).includes(fold(ref)))) {
+      const shown = ref.slice(0, 40);
+      return needs('po', `The file prints ${shown}. Is that the order it goes on? Pick it, or type the order's number.`, [{ label: shown, value: shown }]);
+    }
     return { error: `"${ref.slice(0, 60)}" is not how the user named the order. Use the PO number or description they typed, or ask them.` };
   }
   const readable = policy.readableDivisions(b.authz);

@@ -141,6 +141,9 @@ async function call(h, method, url, body, extra) {
   return res;
 }
 // The console that drew it: every claim it makes today.
+// A cancel comes from a console that draws these cards (lane G refuses an
+// older tab's); before lane G the claim is not read.
+const CANCEL_CAPS = ['files', 'multi', 'po-file'];
 const act = (method, url, body) => call(actHandler, method, url, body && Object.assign({ caps: ['files', 'multi'] }, body));
 async function authzOf() {
   const payload = await auth.requireAuth({ headers: { authorization: 'Bearer ' + TOKENS['demo.admin'] } }, fakeRes());
@@ -249,19 +252,23 @@ async function suite() {
 
   section('Cancel of an interrupted composite');
   const c = await leftComposite('stone for field 3', { status: 'interrupted', ago: '1 minute', saved: false });
-  const cx = await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: c.card.id, thread: c.card.thread });
+  const cx = await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: c.card.id, thread: c.card.thread, caps: CANCEL_CAPS });
   ok('cancelled: its cost row came off, nothing saved', cx.statusCode === 200 && cx.body.card && cx.body.card.status === 'cancelled'
     && /Cancelled: 1 cost row the interrupted attempt had raised came off\. Nothing was saved\./.test(cx.body.card.result && cx.body.card.result.message || '')
     && await rowGone(c.rowId), [cx.statusCode, cx.body]);
   const d = await leftComposite('stone for field 4', { status: 'interrupted', ago: '1 minute', saved: true });
-  const dx = await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: d.card.id, thread: d.card.thread });
+  const dx = await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: d.card.id, thread: d.card.thread, caps: CANCEL_CAPS });
   ok('one whose order was saved is left partial: never "it is done", never cancelled', dx.body.card && dx.body.card.status === 'partial'
     && !/had landed|it is done/.test(JSON.stringify(dx.body)) && (await actionRow(d.card.id)).status === 'partial'
     && (await list('turf')).some(o => o.id === d.po.id), [dx.statusCode, dx.body]);
-  // Its Undo: never "a move".
+  // Its Undo: never "a move". An older tab is told in plain words; a tab
+  // that knows these cards gets the order's own Undo.
   const ux = await act('POST', '/api/ai/mathis-actions', { op: 'undo', id: d.card.id, thread: d.card.thread, today: TODAY });
-  ok('its Undo is refused in plain words, never "No Undo for a move"', ux.statusCode !== 200 && !/move/i.test(ux.body.error || '')
-    && /Undo is not (offered|available)/.test(ux.body.error || ''), [ux.statusCode, ux.body.error]);
+  ok('its Undo from an older tab is refused in plain words, never "No Undo for a move"', ux.statusCode !== 200 && !/move/i.test(ux.body.error || '')
+    && /Undo is not (offered|available)|out of date/.test(ux.body.error || ''), [ux.statusCode, ux.body.error]);
+  const un = await act('POST', '/api/ai/mathis-actions', { op: 'undo', id: d.card.id, thread: d.card.thread, today: TODAY, caps: CANCEL_CAPS, mode: 'order' });
+  ok('  and from a current tab it opens the order\'s delete card', un.statusCode === 200 && un.body.card && un.body.card.kind === 'po.delete'
+    && !/move/i.test(JSON.stringify(un.body)), [un.statusCode, un.body.error, un.body.card && un.body.card.kind]);
 
   section('Confirm of a composite is refused, with nothing written');
   const thread = await newThread();

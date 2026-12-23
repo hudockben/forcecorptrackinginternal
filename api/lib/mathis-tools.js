@@ -136,7 +136,7 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // is offered those tools, and only it may confirm or undo their cards.
 // 'make': a made document's card (C, api/lib/doc-make.js): only a console
 // that claims it is offered make_document (none does until F1).
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make'];
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make', 'po-file'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -861,6 +861,11 @@ function fileOnlyStub(base, meta) {
 
 async function loadAttachments(c, authz, ids, opts) {
   const files = Boolean(opts && opts.files);
+  // Lane G: a console that makes an order from a picture claims 'po-file'.
+  // A picture sent to the model as itself then also carries its stored read
+  // text as `anchorText`, server-only: the change layer checks the figures
+  // the model read off the picture against it. It is never sent to the model.
+  const poFile = Boolean(opts && opts.poFile);
   const out = [];
   for (const id of ids) {
     const meta = await library.getDocument(c, authz, id);
@@ -915,7 +920,12 @@ async function loadAttachments(c, authz, ids, opts) {
         }
         continue;
       }
-      out.push({ ...base, image: { mediaType: String(meta.contentType).toLowerCase(), data: buf.toString('base64') }, truncated: false, nextChunk: null });
+      const pic = { ...base, image: { mediaType: String(meta.contentType).toLowerCase(), data: buf.toString('base64') }, truncated: false, nextChunk: null };
+      if (poFile) {
+        const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
+        if (t && String(t.text || '').trim()) pic.anchorText = String(t.text);
+      }
+      out.push(pic);
       continue;
     }
     const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);

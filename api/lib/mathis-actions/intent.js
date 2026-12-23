@@ -1287,7 +1287,7 @@ FAMILY_KINDS.bonus = [];
 // a third word; and it does not name the library as the place without a vault
 // destination. "attach" or "upload" with a file on this turn needs no
 // destination: the tool asks where, with buttons.
-const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post'];
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post', 'po.create.files', 'po.delivery.files'];
 // "file" is a verb only when no determiner or question word comes before it.
 const FILE_NOT_VERB_BEFORE = new Set(['this', 'that', 'the', 'a', 'an', 'my', 'your', 'which', 'what', 'these', 'those', 'any',
   'each', 'every', 'one', 'our', 'their', 'his', 'her', 'its', 'whose', 'same', 'new', 'old', 'last', 'first', 'next']);
@@ -2047,7 +2047,24 @@ function readMake(message) {
   return { make: false };
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake };
+
+// ── A document given with a named order (lane G) ─────────────────────────────
+// "enter this invoice on PO-0120" books a delivery from it, with the file on
+// it; "attach this to PO-0120" only attaches; "add this invoice to PO-0120"
+// says neither, and is asked with two buttons. Only the typed words count.
+const PO_FILE_DELIVERY_RE = /\b(?:receiv(?:e|es|ed|ing)|deliver(?:y|ies|ed)|tickets?|quantit(?:y|ies)|qty|enter(?:s|ed|ing)?|book(?:s|ed|ing)?)\b/i;
+const PO_FILE_ATTACH_RE = /\battach(?:es|ed|ing)?\b|\badd\s+(?:the|this|that|my)\s+(?:file|pdf|picture|photo|document|scan)\b/i;
+
+/** 'delivery', 'attach' or 'unclear', from the typed words alone. */
+function readPoFile(message) {
+  const t = textOf(message);
+  if (PO_FILE_DELIVERY_RE.test(t)) return 'delivery';
+  if (PO_FILE_ATTACH_RE.test(t)) return 'attach';
+  return 'unclear';
+}
+
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake,
+  readPoFile };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

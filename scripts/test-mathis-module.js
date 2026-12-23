@@ -1193,11 +1193,12 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // sharedUnseen passed to onTurn). m25: held marks (a dash for a figure
   // this login's level does not show says "Not shown at your level").
   // docs8 B, m26: the console also claims 'places' (the library's folders,
-  // the Safety Center, the report logo) and sends it in its caps.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, and the places, by its own URL (v=m26)',
+  // the Safety Center, the report logo) and, lane G, 'po-file' (an order and
+  // its file on one card), and sends both in its caps.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, by its own URL (v=m26)',
     /<script src="mathis\.js\?v=m26" defer><\/script>/.test(pageHtml) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
-      && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places'\] : \['multi'\]/.test(widget)
+      && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file'\] : \['multi'\]/.test(widget)
       && /function hostListens\(\)/.test(widget) && /o\.listens = hostListens\(\)/.test(widget)
       && /\['partial', 'refused', 'cancelled'\]\.indexOf\(st\) >= 0 && card\.result && card\.result\.touched/.test(widget)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)

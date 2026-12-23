@@ -204,8 +204,9 @@ const kindsOf = g => (Array.isArray(g.placeKinds) ? g.placeKinds : []);
 
   section('The two sides of the claim, read from their source');
   const widget = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
-  ok('the console claims \'places\' in its renders', /if \(inConsole\(\)\) return RENDERS\.concat\(\[[^\]]*'places'\]\)/.test(widget));
-  ok('  and in the caps it sends with Confirm, Cancel and Undo', /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places'\] : \['multi'\]/.test(widget));
+  // Lane G's 'po-file' may follow it in both lists.
+  ok('the console claims \'places\' in its renders', /if \(inConsole\(\)\) return RENDERS\.concat\(\[[^\]]*'places'(?:, '[a-z-]+')*\]\)/.test(widget));
+  ok('  and in the caps it sends with Confirm, Cancel and Undo', /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places'(?:, '[a-z-]+')*\] : \['multi'\]/.test(widget));
   ok('  and draws a Safety Center post as a file card', /var FILING = \{[^}]*'safety\.document\.post': true/.test(widget));
   ok('the floating panel claims neither', !/canAct\(\) \? RENDERS\.concat\(\[[^\]]*'places'/.test(widget));
   const api = fs.readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8');

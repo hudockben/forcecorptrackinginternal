@@ -2481,4 +2481,6 @@ module.exports = {
   buildSafety, placeSource, placeAudience, placeRoute, libraryOffer, weekFrom, readBytes, withKind, needsMany, fileOf, reqOf,
   NO_SUCH_FILE, LIB_ANSWER, DOCS_ANSWER,
   dropMintedKeys,
+  // Lane G (./composite.js): the file half of a card that also makes the order.
+  fileRow, fileItems, afterwards, fileOf, reqOf, queryFor, dropKey, readBytes, targetStale, filedParts, stashOf, sourcePrint,
 };

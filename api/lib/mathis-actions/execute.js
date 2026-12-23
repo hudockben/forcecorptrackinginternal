@@ -76,6 +76,9 @@ const OLD_CONSOLE = 'This card files documents. This Mathis tab is out of date: 
 const NEEDS_CAP = {
   'po.attach': 'files', 'po.delivery.attach': 'files', 'docs.file': 'files', 'po.attach.unlink': 'files', 'docs.trash': 'files',
   'library.file': 'places', 'safety.document.post': 'places', 'branding.logo': 'places',
+  // Lane G: an order made with its file. Its runner (./composite.js) checks
+  // the claim itself at Confirm, Cancel and Undo, before these sites.
+  'po.create.files': 'po-file', 'po.delivery.files': 'po-file',
 };
 const OLD_PLACES = 'This card files a document where this Mathis tab cannot show it. This Mathis tab is out of date: reload the page, then try again.';
 function capFor(row, items) {
@@ -127,6 +130,22 @@ const composite = {
   view: (card, row, authz) => files.viewFor(card, row, authz),
   undo: (c, row) => ({ status: 409, body: { ok: false, error: COMPOSITE_NO_UNDO, card: clientCard(row, c.authz) } }),
 };
+// Lane G's runner (./composite.js) replaces the defaults above at the same
+// sites, and adds the order's Undo. Required when first used: it requires
+// this module back.
+const compositeG = () => require('./composite');
+Object.assign(composite, {
+  guard: (row, items, o) => compositeG().guard(row, items, o),
+  run: (sql, authz, authorization, row, items, o) => compositeG().run(sql, authz, authorization, row, items, o),
+  settle: (sql, row, actor) => compositeG().settle(sql, row, actor),
+  sweep: (sql, row) => compositeG().sweep(sql, row),
+  cancel: (c, row, threadId) => compositeG().cancel(c, row, threadId),
+  view: (card, row, authz) => compositeG().view(card, row, authz),
+  undo: (c, row, o) => compositeG().undo(c, row, o),
+  // A plain order card that read a library file, or left one off: its name
+  // is the asker's alone (the change log masks it).
+  privateView: (card, row, authz) => compositeG().privateView(card, row, authz),
+});
 
 function clientCard(row, authz) {
   if (!row) return null;
@@ -134,6 +153,7 @@ function clientCard(row, authz) {
   // A file card is redacted for every reader but its asker (PR 1F, 3.7).
   if (registry.isComposite(row.kind)) card = composite.view(card, row, authz);
   else if (registry.FILE_KINDS.has(row.kind)) card = files.viewFor(card, row, authz);
+  else if (Array.isArray(card._fileNames) && composite.privateView) card = composite.privateView(card, row, authz);
   // So is a row card that names a library file (docs8 B: the report logo).
   const K = rowKinds.isRowKind(row.kind) ? rowKinds.KINDS[row.kind] : null;
   if (K && typeof K.viewFor === 'function') card = K.viewFor(card, row, authz);
@@ -341,11 +361,13 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   // the library (rule D) needs its tick box: refused before the claim, with
   // nothing written, so the card stays open to tick and confirm.
   if (registry.isComposite(row.kind) && ['proposed', 'interrupted'].includes(row.status)) {
-    const no = await composite.guard(row, items, { sql, authz, acks, caps });
-    if (no) return { status: no.status, body: { ok: false, error: no.error, card: clientCard(row, authz) } };
+    const no = await composite.guard(row, items, { sql, authz, authorization, acks, caps });
+    if (no) return { status: no.status, body: { ok: false, error: no.error, card: clientCard(no.row || row, authz) } };
   }
   const fileCard = registry.isFileCard(row.kind, items);
-  if (fileCard && ['proposed', 'interrupted'].includes(row.status)) {
+  // A composite's guard above made these checks on its file items alone (the
+  // order is no file to count against the hourly budget).
+  if (fileCard && !registry.isComposite(row.kind) && ['proposed', 'interrupted'].includes(row.status)) {
     if (oldConsoleFor(row, items, caps)) return oldConsoleConfirm(row, items, authz);
     const ack = files.ackProblem(items, acks);
     if (ack) return { status: 400, body: { ok: false, error: ack, card: clientCard(row, authz) } };
@@ -2123,4 +2145,6 @@ module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
   undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
   NEEDS_CAP, OLD_CONSOLE, OLD_PLACES,
+  // Lane G's runner (./composite.js) reads these.
+  landed, currentOrder, linkFor, buildRevert, unclaimRelease, compositeDefault,
 };

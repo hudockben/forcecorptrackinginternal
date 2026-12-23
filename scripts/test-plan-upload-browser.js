@@ -596,8 +596,8 @@ async function main(chromium) {
     // of a page that lists what it reads again) and m20 (the panel fits a
     // card; a file's own tab is noopener), m21 (folders and files listed
     // under the answer), m22 (a plan set's review), m23 (plan and bid,
-    // revisions), m24 (sharing), m25 (held marks) and m26 (the places)
-    // keep m8's plan sets.
+    // revisions), m24 (sharing), m25 (held marks) and m26 (the places, and
+    // an order and its file on one card) keep m8's plan sets.
     ok('the page loads widget m26, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m26" defer><\/script>/.test(String(srcOr('mathis.html'))));
     ok('plan-upload.js and pdf-lib are not fetched with the page', !S.served['/plan-upload.js'] && !S.served['/vendor/pdf-lib.min.js'],
       JSON.stringify(S.served));

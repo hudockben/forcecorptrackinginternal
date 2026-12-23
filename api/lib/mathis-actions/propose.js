@@ -50,7 +50,7 @@ async function propose(ctx, toolName, input) {
   if (!tool) return { error: 'There is no such tool.' };
   if (!ctx.threadId || !ctx.turnId) return { error: 'Changes can only be prepared in your own conversation in the Mathis console.' };
   const inp = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const bad = registry.checkInput(toolName, inp, ctx.authz);
+  const bad = registry.checkInput(toolName, inp, ctx.authz, ctx.caps);
   if (bad) return { error: `The request was not in the right shape: ${bad}` };
   const { sql, authz } = ctx;
   const co = authz.companyCode;
@@ -84,9 +84,21 @@ async function propose(ctx, toolName, input) {
     // report logo (it claims 'places').
     places: Boolean(ctx.places),
   });
+  // Lane G: the order (or delivery) and the document it was read from, on
+  // one card, for a console that draws it ('po-file').
+  const composite = require('./composite');
+  const both = composite.wanted(ctx, toolName, inp);
   let out;
   try {
-    out = await preview.BUILDERS[toolName](b, inp);
+    // A login that may not make the order is refused before any question about its file.
+    const first = both ? composite.levelFirst(b, toolName, inp) : null;
+    const prep = both && !first ? await composite.prepare(b, ctx, inp) : (first ? { stop: first } : null);
+    if (prep && prep.stop) out = prep.stop.needs ? Object.assign(prep.stop, { kind: tool.kind, stash: require('./files').stashOf(b, prep.stop.seen) }) : prep.stop;
+    else {
+      out = await preview.BUILDERS[toolName](b, inp);
+      if (both) out = await composite.wrap(b, ctx, toolName, inp, out, prep);
+      else if (out && !out.needs && !out.refused && !out.error) await composite.plainAlready(b, out);
+    }
   } catch (err) {
     console.error('[mathis-actions] preview failed:', err.message);
     return { error: 'The card could not be prepared just now. Try again.' };
@@ -162,9 +174,11 @@ async function afterNewCard(sql, authz, row, out) {
   const co = authz.companyCode;
   // A create card replaces the thread's earlier unconfirmed card of its kind
   // (the purchase-order creates, and a row kind's create, PR 3).
-  const isCreate = ['po.create', 'po.create.from_daily'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
+  const isCreate = ['po.create', 'po.create.from_daily', 'po.create.files'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
+  // A new order with its file and one without are one purchase: each replaces the other.
+  const PO_CREATES = ['po.create', 'po.create.files'];
   const gone = await store.supersede(sql, {
-    companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind,
+    companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind, kinds: PO_CREATES.includes(out.kind) ? PO_CREATES : null,
     recordId: out.items[0] && out.items[0].recordId, recordIds: (out.items || []).map(i => i.recordId), isCreate, exceptId: row.id,
   });
   for (const g of gone) {

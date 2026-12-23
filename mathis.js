@@ -6023,7 +6023,8 @@
   // the console draws the cards that file a chat file in the library's
   // folders, the Safety Center or the report logo.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places']);
+    // 'po-file' (lane G): a card that makes an order and attaches its file.
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file']);
     return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
@@ -6057,8 +6058,9 @@
       // (m18): the server refuses such a card's confirm, cancel and undo
       // from a tab that does not say so. The floating panel (m19) draws
       // cards of several records, never file cards. The console draws the
-      // library, Safety Center and logo cards too (docs8 B: 'places').
-      payload.caps = inConsole() ? ['files', 'multi', 'places'] : ['multi'];
+      // library, Safety Center and logo cards too (docs8 B: 'places'), and
+      // the cards that make an order and attach its file (lane G: 'po-file').
+      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -6275,6 +6277,9 @@
       if (needsAck(c)) {
         paintAck(e, box, busy, function () { yes.disabled = Boolean(e.busy) || !ackOk(e) || (c.danger && !typedOk(c, e.typed)); });
       }
+      if (needsAgain(c)) {
+        paintAgain(e, box, busy, function () { yes.disabled = Boolean(e.busy) || !ackOk(e) || (c.danger && !typedOk(c, e.typed)); });
+      }
       if (c.danger && typedWant(c)) {
         // The record's number, typed, before Delete does anything.
         var fid = 'mathis-typed-' + c.id;
@@ -6327,7 +6332,7 @@
         var u = r.undo && typeof r.undo === 'object' ? r.undo : null;
         if (undoLive(e)) {
           var urow = node('div', 'mathis-card-undo');
-          var ub = cbtn(e.busy === 'undo' ? 'Working\u2026' : 'Undo', '', 'undo', function () { undoCard(e); });
+          var ub = cbtn(e.busy === 'undo' ? 'Working\u2026' : (isPoFile(c) ? poUndoLabel(c) : 'Undo'), '', 'undo', function () { undoCard(e); });
           ub.disabled = busy;
           urow.appendChild(ub);
           if (u.note) urow.appendChild(node('span', 'mathis-card-un', str(u.note)));
@@ -6370,6 +6375,10 @@
           paintAck(e, res, busy, function () { again.disabled = Boolean(e.busy) || !ackOk(e); });
           again.disabled = busy || !ackOk(e);
         }
+        if (needsAgain(c)) {
+          paintAgain(e, res, busy, function () { again.disabled = Boolean(e.busy) || !ackOk(e); });
+          again.disabled = busy || !ackOk(e);
+        }
         ig.appendChild(again);
         ig.appendChild(stop);
         res.appendChild(ig);
@@ -6381,6 +6390,23 @@
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || (isFiling(c) ? 'Some of the files were filed and some were not.' : 'Part of this change is still saved.')));
         listOf(r && r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
         if (isFiling(c) && r) paintFileResult(e, res, busy);
+        // Lane G: the order stands; its file can be attached again, and the
+        // order's own Undo is offered as on a done card.
+        if (isPoFile(c) && r && r.again && r.again.message) {
+          var ag = node('div', 'mathis-card-go');
+          var agb = cbtn('Attach the file again', 'pri', 'attach-again', function () { askAgain(e, str(r.again.message)); });
+          agb.disabled = busy;
+          ag.appendChild(agb);
+          res.appendChild(ag);
+        }
+        if (isPoFile(c) && undoLive(e)) {
+          var orow = node('div', 'mathis-card-undo');
+          var ob2 = cbtn(e.busy === 'undo' ? 'Working\u2026' : poUndoLabel(c), '', 'undo', function () { undoCard(e); });
+          ob2.disabled = busy;
+          orow.appendChild(ob2);
+          if (r.undo.note) orow.appendChild(node('span', 'mathis-card-un', str(r.undo.note)));
+          res.appendChild(orow);
+        }
         var ru = !isFiling(c) && r && r.undo && typeof r.undo === 'object' ? r.undo : null;
         if (ru && ru.retry && ru.offered && !(ru.until && isPast(ru.until))) {
           var rrow = node('div', 'mathis-card-undo');
@@ -6495,10 +6521,48 @@
    * and a picture's thumbnail are read now, from the library, as this login
    * (the asker: the console shows only the asker's own cards), and are never
    * part of the card. */
-  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true, 'safety.document.post': true };
+  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true, 'safety.document.post': true, 'po.create.files': true, 'po.delivery.files': true };
   function isFiling(c) { return Boolean(c && FILING[c.kind] && Array.isArray(c.files)); }
+  // Lane G: a card that makes the order (or a delivery) and attaches its file.
+  var PO_FILE = { 'po.create.files': true, 'po.delivery.files': true };
+  function isPoFile(c) { return Boolean(c && PO_FILE[c.kind]); }
+  // Its Undo takes back what it made: the new order, or the new delivery.
+  function poUndoLabel(c) { return c && c.kind === 'po.delivery.files' ? 'Undo delivery' : 'Undo order'; }
   function needsAck(c) { return Boolean(c && c.ack && typeof c.ack === 'object' && c.ack.key === 'audience'); }
-  function ackOk(e) { return !needsAck(e.card) || Boolean(e.acked); }
+  // An invoice already on an order: "Book it again anyway", ticked before Confirm.
+  function needsAgain(c) { return Boolean(c && c.again && typeof c.again === 'object' && c.again.key === 'again'); }
+  function ackOk(e) { return (!needsAck(e.card) || Boolean(e.acked)) && (!needsAgain(e.card) || Boolean(e.againAck)); }
+  function paintAgain(e, holder, busy, onChange) {
+    var c = e.card;
+    var row = node('div', 'mathis-card-ack');
+    var cb = node('input');
+    cb.type = 'checkbox';
+    cb.id = 'mathis-again-' + c.id;
+    cb.checked = Boolean(e.againAck);
+    cb.disabled = busy;
+    cb.setAttribute('data-k', 'again-ack');
+    cb.onchange = function () { e.againAck = cb.checked; onChange(); };
+    var lb = node('label', null, str(c.again.label) || 'Book it again anyway');
+    lb.htmlFor = cb.id;
+    row.appendChild(cb);
+    row.appendChild(lb);
+    holder.appendChild(row);
+  }
+  /* "Attach the file again" (lane G): the order stands; the next question
+   * makes a card that attaches the stored file. Sent as if typed. */
+  function askAgain(e, text) {
+    if (!text) return;
+    if (state.busy || attachState.uploading) {
+      e.err = 'Wait for the answer to finish, then try again.';
+      paintCard(e);
+      return;
+    }
+    e.err = '';
+    var draft = input.value;
+    input.value = str(text).slice(0, MAX_CHARS);
+    send();
+    if (draft && !input.value) input.value = draft;
+  }
   /* A done file card's line that only says again where the message says the
    * files went ("receipt.png is on PO-0120" under "receipt.png is on
    * PO-0120."): each file has its own row below, so it is left out. A line
@@ -6891,11 +6955,19 @@
       var t = card.result && card.result.touched;
       var docs = listOf(t && t.documentIds).map(String);
       var fresh = docs.filter(function (d) { return !(e.announcedDocs && e.announcedDocs[d]); });
+      // Lane G: the order a card made is news once, files or not (one left
+      // part done, or stopped after its order, saved it all the same).
+      var orderNews = isPoFile(card) && card.result && card.result.orderLanded && !e.announcedOrder;
       if (fresh.length) {
         e.announcedDocs = e.announcedDocs || {};
         fresh.forEach(function (d) { e.announcedDocs[d] = true; });
         e.announced = true;
+        if (orderNews) e.announcedOrder = true;
         announce(card);
+      } else if (orderNews && t) {
+        e.announcedOrder = true;
+        e.announced = true;
+        announce(t.kind === 'po' ? card : { result: { touched: listOf(t.also).filter(function (a) { return a && a.kind === 'po'; })[0] || t } });
       } else if (!t && st === 'partial' && !e.announced) {
         // A server that sends no touched list: the division re-reads.
         e.announced = true;
@@ -7086,6 +7158,7 @@
     var payload = { op: 'confirm', id: c.id, thread: c.thread };
     if (c.danger) payload.confirmText = e.typed || '';
     if (needsAck(c)) payload.acks = ['audience'];
+    if (needsAgain(c) && e.againAck) payload.acks = (payload.acks || []).concat(['again']);
     actFetch('POST', '', payload).then(function (r) {
       e.busy = false;
       var b = r.body;
@@ -7143,7 +7216,9 @@
     e.busy = 'undo';
     e.err = '';
     paintCard(e);
-    actFetch('POST', '', { op: 'undo', id: c.id, thread: c.thread, today: localDay() }).then(function (r) {
+    var up = { op: 'undo', id: c.id, thread: c.thread, today: localDay() };
+    if (isPoFile(c)) up.mode = 'order';
+    actFetch('POST', '', up).then(function (r) {
       e.busy = false;
       var b = r.body;
       if (r.status === 200 && cardOk(b.card) && b.card.id !== e.id) {

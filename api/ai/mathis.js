@@ -561,7 +561,8 @@ module.exports = async (req, res) => {
   const claimsFiles = tools_.rendersFrom(body.renders).includes('files');
   if (attachIds.length) {
     try {
-      attachments = await tools_.loadAttachments({ sql, companyCode: authz.companyCode, authz }, authz, attachIds, { files: claimsFiles });
+      attachments = await tools_.loadAttachments({ sql, companyCode: authz.companyCode, authz }, authz, attachIds,
+        { files: claimsFiles, poFile: tools_.rendersFrom(body.renders).includes('po-file') });
     } catch (err) {
       if (err instanceof tools_.AttachmentError) return res.status(err.status).json({ error: err.message });
       console.error('[mathis] attachment read failed:', err.message);
@@ -874,7 +875,7 @@ module.exports = async (req, res) => {
   const fileTools = actionGate.files && turnId && !panelTurn
     ? actions_.registry.fileToolsFor(authz, { kinds: actionGate.fileKinds }) : [];
   const gateTools = { del: actionGate.del, kinds: actionGate.kinds, families: actionGate.families,
-    delFamilies: actionGate.delFamilies, delKinds: actionGate.delKinds, po: actionGate.po, multi: renders.includes('multi') };
+    delFamilies: actionGate.delFamilies, delKinds: actionGate.delKinds, po: actionGate.po, multi: renders.includes('multi'), renders };
   // docs8 B: the other places a chat file can go (the library's folders, the
   // Safety Center, the report logo), each by its page's own gate, only for a
   // console that claims 'places' (the gate reads the place words only then).
@@ -1296,6 +1297,8 @@ module.exports = async (req, res) => {
               multi: renders.includes('multi'),
               // docs8 B: the library, the Safety Center and the logo only for a console that draws their cards.
               places: renders.includes('places'),
+              // Lane G: what this console draws (a 'po-file' card, among others).
+              caps: renders,
             }, t.name, t.input);
           } catch (err) {
             console.error(`[mathis] change card ${t.name} failed:`, err.message);
