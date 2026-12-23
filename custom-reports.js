@@ -192,10 +192,14 @@
   const tracksPW = () => !!(E && typeof E.tracksPrevailingWage === 'function' && E.tracksPrevailingWage(cfg.division));
   const isPW = p => !!p && p.prevailing_wage === true;
   // Turf's and Paving's job cards carry a Field Type (football, running
-  // track…, picked from Manage Lists' Project Field Types). Elsewhere there
+  // track…, picked from Manage Lists' Field Types). Elsewhere there
   // is none, so it is never shown, offered or sent to the AI builder.
   const tracksFT = () => !!(E && typeof E.tracksFieldType === 'function' && E.tracksFieldType(cfg.division));
   const fieldTypeOf = p => txt(p && p['field-type']);
+  // And a Scope of Work (tear out & replace, full conversion…, picked from
+  // Manage Lists' Scope of Work), the same way.
+  const tracksSOW = () => !!(E && typeof E.tracksScopeOfWork === 'function' && E.tracksScopeOfWork(cfg.division));
+  const scopeOfWorkOf = p => txt(p && p['scope-of-work']);
   const projectById = id => projects().find(p => sameId(p.id, id)) || null;
   // The server's client key: lower(btrim(client)).
   const clientKey = c => txt(c).toLowerCase();
@@ -1490,6 +1494,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     // The field types the division's jobs carry (none offered where no job has one).
     const fieldTypes = tracksFT() ? [...new Set(projects().map(fieldTypeOf).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })) : [];
+    const scopes = tracksSOW() ? [...new Set(projects().map(scopeOfWorkOf).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })) : [];
     const askForJobs = !d.saveJobs && !d.picked.length && (d.id || d.starterId);
     return `
       <div class="cr-field">
@@ -1511,6 +1517,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
             <option value="">Prevailing wage…</option>${PW_PICKS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>` : ''}
           ${fieldTypes.length ? `<select class="cr-input cr-sm" data-bind="jobs-ftype" data-fk="jobs-ftype" aria-label="Select every job of one field type, as set on its job card (replaces the current selection)">
             <option value="">Field type…</option>${fieldTypes.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('')}</select>` : ''}
+          ${scopes.length ? `<select class="cr-input cr-sm" data-bind="jobs-sow" data-fk="jobs-sow" aria-label="Select every job of one scope of work, as set on its job card (replaces the current selection)">
+            <option value="">Scope of work…</option>${scopes.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="cr-joblist" role="group" aria-labelledby="cr-jobs-label">${jobListHtml()}</div>
       </div>
@@ -1633,7 +1641,7 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
   function matchJob(p, q) {
     if (!q) return true;
     return [p['project-name'], p['job-number'], p.client, p.status, tracksPW() && isPW(p) ? 'Prevailing wage' : '',
-      tracksFT() ? fieldTypeOf(p) : '']
+      tracksFT() ? fieldTypeOf(p) : '', tracksSOW() ? scopeOfWorkOf(p) : '']
       .some(v => txt(v).toLowerCase().includes(q));
   }
   // The Prevailing wage… picker: [value, label, which jobs, what was
@@ -1661,10 +1669,10 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     if (!shown.length) return `<p class="cr-empty" style="padding:.7rem">No jobs match “${esc(S.jobSearch.trim())}”.</p>`;
     const counts = contactCounts();
     const pw = tracksPW();
-    const ft = tracksFT();
+    const ft = tracksFT(), sow = tracksSOW();
     return shown.map(p => {
       const id = String(p.id), on = picked.has(id);
-      const meta = [txt(p['job-number']) ? '#' + txt(p['job-number']) : '', txt(p.status), ft ? fieldTypeOf(p) : '', txt(p.client)].filter(Boolean).join(' · ');
+      const meta = [txt(p['job-number']) ? '#' + txt(p['job-number']) : '', txt(p.status), ft ? fieldTypeOf(p) : '', sow ? scopeOfWorkOf(p) : '', txt(p.client)].filter(Boolean).join(' · ');
       const nc = counts(p);
       return `<label class="cr-job${on ? ' on' : ''}">
         <input type="checkbox" data-bind="job" value="${esc(id)}"${on ? ' checked' : ''}>
@@ -4518,14 +4526,15 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       // a job carries — and ask, rather than guess, when it lacks the work named.
       // On turf, each job's Prevailing Wage setting from its job card, as
       // true or false, so "the prevailing wage jobs" can be picked. On turf
-      // and paving, its Field Type ('' where none is set), so "our football
-      // fields" can be.
+      // and paving, its Field Type and Scope of Work ('' where none is set),
+      // so "our football fields" or "the full conversions" can be.
       getJobs: () => {
         const pw = tracksPW();
-        const ft = tracksFT();
+        const ft = tracksFT(), sow = tracksSOW();
         return projects().map(p => Object.assign({ id: String(p.id), name: jobName(p), number: txt(p['job-number']), client: txt(p.client), status: txt(p.status) },
           pw ? { prevailingWage: isPW(p) } : {},
           ft ? { fieldType: fieldTypeOf(p) } : {},
+          sow ? { scopeOfWork: scopeOfWorkOf(p) } : {},
           { costCodes: E.costCodesFor([p]), subCodes: subCodesFor([p]).map(x => txt(x.code)) }));
       },
       getCodes: () => {
@@ -5130,6 +5139,15 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
         const list = projects().filter(p => fieldTypeOf(p) === f);
         if (!list.length) { toast(`No jobs have the field type ${f} on their job card.`, 'error'); break; }
         replaceJobs(list, `Selected ${plural(list.length, 'job')} with the field type ${f}.`);
+        break;
+      }
+      case 'jobs-sow': {
+        const f = el.value;
+        el.value = '';
+        if (!f || !tracksSOW()) break;
+        const list = projects().filter(p => scopeOfWorkOf(p) === f);
+        if (!list.length) { toast(`No jobs have the scope of work ${f} on their job card.`, 'error'); break; }
+        replaceJobs(list, `Selected ${plural(list.length, 'job')} with the scope of work ${f}.`);
         break;
       }
       case 'preset': {

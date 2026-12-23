@@ -179,11 +179,6 @@ const LISTS = () => ({
   suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' },
               { name: 'Bolt Bros', state: 'OH', address: '9 Dock St', phone: '555-0200', website: 'bolt.test' }],
   field_types: ['Soccer'], job_classes: ['Laborer', 'Operator'], infill_types: [], cost_codes: [{ value: '100', description: 'Base' }],
-  // Made already, as on any live Turf company after its first level 3 or
-  // admin page load: otherwise the page adds the sports to Project Field
-  // Types first (tracker.html _seedProjectFieldTypes), and those writes
-  // would be taken for the page's own change below.
-  project_field_types: [],
   _crm_lists_seeded: true,
 });
 

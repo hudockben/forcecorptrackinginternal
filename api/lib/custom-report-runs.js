@@ -37,9 +37,10 @@ const RUN_KINDS            = ['user', 'schedule', 'send_now', 'resend'];
 const USER_RUN_KINDS       = ['user', 'resend'];
 // The definition shapes a saved report may have: the builder writes v2, v3
 // when the report uses a roll-up section or the job card's Prevailing Wage
-// column, or v4 when it uses the job card's Field Type column; v1 reports
-// saved before v2 are still read (and upgraded on their next save).
-const DEFINITION_VERSIONS  = [1, 2, 3, 4];
+// column, v4 when it uses the job card's Field Type column, or v5 when it
+// uses its Scope of Work column; v1 reports saved before v2 are still read
+// (and upgraded on their next save).
+const DEFINITION_VERSIONS  = [1, 2, 3, 4, 5];
 const MAX_RUN_JOBS         = 500;
 // One email from the modal carries at most 50 addresses (api/lib/email.js), but
 // a scheduled send's groups, extra addresses and job contacts can add up to
@@ -108,7 +109,7 @@ const isPlainObject = v => Boolean(v) && typeof v === 'object' && !Array.isArray
 
 /**
  * A report definition fit to store, as { value, json }, or { status, error }.
- * Saved reports must be v1 to v4 — the shapes the builder reads; the run
+ * Saved reports must be v1 to v5 — the shapes the builder reads; the run
  * log keeps whatever snapshot it was given (requireV false).
  */
 function readDefinition(raw, { requireV = true } = {}) {
@@ -121,7 +122,7 @@ function readDefinition(raw, { requireV = true } = {}) {
   const c = cleanJson(raw);
   if (c.tooDeep) return { status: 400, error: 'definition is nested too deeply' };
   if (requireV && !DEFINITION_VERSIONS.includes(c.value.v)) {
-    return { status: 400, error: 'Unsupported report definition version (expected v: 1, 2, 3 or 4)' };
+    return { status: 400, error: 'Unsupported report definition version (expected v: 1, 2, 3, 4 or 5)' };
   }
   return { value: c.value, json: JSON.stringify(c.value) };
 }

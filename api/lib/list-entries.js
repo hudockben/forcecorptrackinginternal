@@ -107,10 +107,13 @@ const TEXT = 'text', RATE = 'rate', STATE = 'state';
 const strings = title => ({ kind: 'strings', title, noun: 'entries' });
 const LIST_SHAPES = Object.freeze({
   field_types:  strings('Field Types'),
-  // The Field Type picked on a job's card (Project Details, Turf and Paving):
-  // what kind of field the job built, for reports and Mathis. Not the daily
-  // entries' Field Types above, which also hold Material, Travel and hauls.
+  // Was the job card's own Field Type list (2026-12-22, one day). The card
+  // reads Field Types above now; kept so a tab opened before then can still
+  // save what it sends. No page offers it.
   project_field_types: strings('Project Field Types'),
+  // The Scope of Work picked on a job's card (Project Details, Turf and
+  // Paving): tear out & replace, full conversion…, for reports and Mathis.
+  scope_of_work: strings('Scope of Work'),
   job_classes:  strings('Job Classes'),
   infill_types: strings('Infill Types'),
   employees: { kind: 'named', title: 'Employees', noun: 'entries',
@@ -171,7 +174,7 @@ function keyInfo(key) {
 
 /**
  * The lists of a key, closed: Map(list name → shape). A lists record holds
- * the eight lists, and Turf's the seven CRM pick lists too; every other key
+ * the nine lists, and Turf's the seven CRM pick lists too; every other key
  * is one list, named ''.
  */
 function shapesFor(key) {
@@ -275,7 +278,7 @@ const belowLevel3For = (key, payload) => !mayPriceBid(payload, divisionForKey(ke
 // but a change to a CRM the division does not have.
 const L3 = ['level3', 'admin'];
 const ANY = 'any';
-const BASE_LISTS = Object.freeze(['employees', 'equipment', 'cost_codes', 'field_types', 'project_field_types', 'job_classes', 'infill_types']);
+const BASE_LISTS = Object.freeze(['employees', 'equipment', 'cost_codes', 'field_types', 'project_field_types', 'scope_of_work', 'job_classes', 'infill_types']);
 const NO_CRM = 'This division has no CRM.';
 const LIST_LEVELS = Object.freeze([
   { name: 'no CRM', when: (i) => i.group === 'crm' && (i.division === 'kiewit' || i.division === 'mansio'),

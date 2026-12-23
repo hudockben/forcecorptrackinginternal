@@ -336,7 +336,7 @@ function makeServer(opts) {
     }
     if (method === 'POST') {
       if (!body || !body.name || !String(body.name).trim()) return res(400, { error: 'Give the report a name.' });
-      if (!body.definition || ![1, 2, 3, 4].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1, 2, 3 or 4)' });
+      if (!body.definition || ![1, 2, 3, 4, 5].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1, 2, 3, 4 or 5)' });
       const vis = body.visibility || 'private';
       if (vis === 'shared' && !srv.canShare) return res(403, { error: 'Only an admin or level 3 user can share a report with the division.' });
       if (clash(body.name, vis, srv.me.userId)) return res(409, { error: 'name_taken' });
@@ -737,8 +737,8 @@ function seed(srv) {
     m.querySelector('[data-m="ok"]').click();
     await tick();
     const post = h.srv.calls('POST', e => !e.q.action).pop();
-    assert('it POSTs the name and a v2 definition (nothing in it is of v3 or v4, the engine VERSION)', post && post.body.name === 'Route 30 weekly'
-      && post.body.definition.v === 2 && h.window.FCTReportEngine.VERSION === 4);
+    assert('it POSTs the name and a v2 definition (nothing in it is of v3, v4 or v5, the engine VERSION)', post && post.body.name === 'Route 30 weekly'
+      && post.body.definition.v === 2 && h.window.FCTReportEngine.VERSION === 5);
     assert('…private by default', post.body.visibility === 'private');
     assert('…with every section, in order', post.body.definition.sections.map(s => s.type).join() === h.S().doc.def.sections.map(s => s.type).join());
     assert('…the edits made above', post.body.definition.title === 'Route 30 — Week 44'
@@ -798,8 +798,8 @@ function seed(srv) {
       em.customReport && em.customReport.report_id === h.S().doc.id && JSON.stringify(em.customReport.project_ids) === '["p1","p2"]'
         && em.customReport.date_from === '2026-10-01' && em.customReport.definition.v === 2 && em.customReport.included_internal === false
         && !('recipients' in em.customReport) && !('action' in em.customReport), JSON.stringify(em.customReport && Object.keys(em.customReport)));
-    assert('…and which builder built it (4), so the server can tell an out-of-date tab from a report that is simply v2',
-      em.customReport && em.customReport.builder === 4, em.customReport && em.customReport.builder);
+    assert('…and which builder built it (5), so the server can tell an out-of-date tab from a report that is simply v2',
+      em.customReport && em.customReport.builder === 5, em.customReport && em.customReport.builder);
     assert('…subject "<title> — <jobs>"', em.defaultSubject === 'Route 30 — Week 44 — 2 jobs', em.defaultSubject);
     assert('…and the report HTML on demand, branded', typeof em.getHTML === 'function' && /data-dw-brand/.test(em.getHTML()));
     const runsBefore = h.srv.calls('POST', e => e.q.action === 'run').length;
@@ -3890,11 +3890,12 @@ function seed(srv) {
     // The codes on a job's bid items let the AI tell what work a job has, and
     // ask rather than guess when it lacks the work named. Codes only: no
     // quantity, unit cost or anything else off a bid item.
-    // Paving's job card has a Field Type: '' on a job with none set.
-    assert('getJobs gives id, name, number, client, status, the Field Type and the codes on its bid items — and nothing else (no contract, quantities or money)', jobs.length === 3
-      && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","fieldType","costCodes","subCodes"]')
+    // Paving's job card has a Field Type and a Scope of Work: '' on a job
+    // with none set.
+    assert('getJobs gives id, name, number, client, status, the Field Type, the Scope of Work and the codes on its bid items — and nothing else (no contract, quantities or money)', jobs.length === 3
+      && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","fieldType","scopeOfWork","costCodes","subCodes"]')
       && JSON.stringify(jobs[0]) === '{"id":"p1","name":"Route 30 Resurfacing","number":"26101","client":"Acme Township","status":"In Progress",'
-        + '"fieldType":"","costCodes":["Milling","Paving"],"subCodes":["Base Course","Mill 2in","Surface Course"]}'
+        + '"fieldType":"","scopeOfWork":"","costCodes":["Milling","Paving"],"subCodes":["Base Course","Mill 2in","Surface Course"]}'
       && !/250000|80000|contract|85\.57|92\.25|Aggregate base/.test(JSON.stringify(jobs)), JSON.stringify(jobs[0]));
     const codes = a.getCodes();
     assert('getCodes gives the division\'s cost codes and sub codes', codes.costCodes.includes('Paving') && codes.costCodes.includes('Sealcoat')
@@ -4157,7 +4158,7 @@ function seed(srv) {
     h2.click(h2.act('save'));
     await tick(6);
     const put2 = h2.srv.calls('PUT').pop();
-    assert('…and saves as v2 this time, saying it is builder 4', put2 && put2.body.definition.v === 2 && put2.body.builder === 4
+    assert('…and saves as v2 this time, saying it is builder 5', put2 && put2.body.definition.v === 2 && put2.body.builder === 5
       && put2.body.definition.title === 'Edited in a stale tab' && h2.$('.cr-dirty').hidden);
     h.close(); h2.close();
   }
@@ -4212,7 +4213,7 @@ function seed(srv) {
     h.click(h.act('save'));
     await tick(6);
     put = h.srv.calls('PUT').pop();
-    assert('this builder saves it back down to v2 (builder 4), and the server takes it', put && put.body.definition.v === 2 && put.body.builder === 4
+    assert('this builder saves it back down to v2 (builder 5), and the server takes it', put && put.body.definition.v === 2 && put.body.builder === 5
       && srv.find(40).version === 2 && srv.find(40).definition.v === 2 && !srv.find(40).definition.sections.some(s => s.type === 'employee_hours')
       && h.$('.cr-dirty').hidden, JSON.stringify(put && { v: put.body.definition.v, builder: put.body.builder }));
     h.close();
@@ -4330,7 +4331,7 @@ function seed(srv) {
     h.click(h.act('ai-toggle'));
     const jobs = mounts.length ? mounts[0].getJobs() : [];
     assert('the AI builder is told each job\'s setting, true or false, and nothing more of it',
-      jobs.length === 3 && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","prevailingWage","fieldType","costCodes","subCodes"]')
+      jobs.length === 3 && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","prevailingWage","fieldType","scopeOfWork","costCodes","subCodes"]')
         && JSON.stringify(jobs.map(j => j.prevailingWage)) === '[true,false,true]', JSON.stringify(jobs[0]));
     h.close();
 
@@ -4426,6 +4427,77 @@ function seed(srv) {
     hk.click(hk.act('ai-toggle'));
     const kj = mounts.length ? mounts[0].getJobs() : [{}];
     assert('…and the AI builder is told nothing of it', kj.length === 3 && kj.every(j => !('fieldType' in j)), JSON.stringify(kj[0]));
+    hk.close();
+  }
+
+  section('v5 · Scope of Work — the job card\'s scope picks jobs, on turf and paving');
+  {
+    const HOSTILE_SW = '<img src=x onerror=alert(2)>';
+    const scoped = () => {
+      const d = fixture();
+      d.projects[0]['scope-of-work'] = 'Mill & Overlay';        // Route 30, In Progress
+      d.projects[0]['field-type'] = 'Running Track';
+      d.projects[1]['scope-of-work'] = ' Full Depth Reconstruction ';   // Elm Street Lot, typed long ago
+      d.projects[1].scope = 'Overlay the lot and restripe';    // the free-text scope: not a Scope of Work
+      d.projects[2]['scope-of-work'] = HOSTILE_SW;             // the markup job, Complete
+      return d;
+    };
+    const mounts = [];
+    const stubAI = w => { w.FCTReportAI = { mount(el, adapter) { mounts.push(adapter); return { destroy() {} }; } }; };
+    const h = boot({ server: makeServer(), data: scoped() });
+    stubAI(h.window);
+    await h.render();
+    h.click(h.$('.cr-card[data-starter="customer_progress"]'));
+    await tick();
+    const sw = () => h.$('[data-bind="jobs-sow"]');
+    assert('paving: a Scope of work… picker offers the scopes the jobs carry, trimmed, each once',
+      sw() && JSON.stringify([...sw().options].map(o => o.value)) === JSON.stringify(['', HOSTILE_SW, 'Full Depth Reconstruction', 'Mill & Overlay']), sw() && sw().innerHTML);
+    assert('…beside the Field type… picker, which still offers only types',
+      !!h.$('[data-bind="jobs-ftype"]') && JSON.stringify([...h.$('[data-bind="jobs-ftype"]').options].map(o => o.value)) === '["","Running Track"]');
+    assert('…a scope that looks like markup is an option\'s text, never an element',
+      !sw().querySelector('img') && !h.document.querySelector('.cr-joblist img') && [...sw().options].some(o => o.textContent === HOSTILE_SW));
+    assert('…and each job\'s line shows its scope', /Mill & Overlay/.test(h.$$('.cr-job')[0].textContent)
+      && /Full Depth Reconstruction/.test(h.$$('.cr-job')[1].textContent));
+    h.$$('.cr-job input')[2].click();   // the markup job, by hand: what Undo goes back to
+    h.change(sw(), 'Mill & Overlay');
+    assert('picking a scope selects exactly its jobs, says so, with Undo, and the picker resets',
+      JSON.stringify(h.S().doc.picked) === '["p1"]' && /Selected 1 job with the scope of work Mill & Overlay\./.test(h.toast())
+        && !!h.document.querySelector('.cr-toast button') && sw().value === '', h.toast());
+    h.document.querySelector('.cr-toast button').click();
+    assert('…and Undo puts back what it replaced', JSON.stringify(h.S().doc.picked) === '["p3"]');
+    h.change(sw(), 'Full Depth Reconstruction');
+    assert('a scope stored with spaces round it is still its scope', JSON.stringify(h.S().doc.picked) === '["p2"]', h.toast());
+    h.type(h.$('[data-bind="job-search"]'), 'reconstruction');
+    assert('searching "reconstruction" finds that job', JSON.stringify(h.$$('.cr-job input').map(i => i.value)) === '["p2"]');
+    h.type(h.$('[data-bind="job-search"]'), '');
+    h.click(h.act('ai-toggle'));
+    const jobs = mounts.length ? mounts[0].getJobs() : [];
+    assert('the AI builder is told each job\'s scope of work, trimmed, apart from its field type',
+      jobs.length === 3 && JSON.stringify(jobs.map(j => j.scopeOfWork)) === JSON.stringify(['Mill & Overlay', 'Full Depth Reconstruction', HOSTILE_SW])
+        && jobs[0].fieldType === 'Running Track' && jobs[1].fieldType === '', JSON.stringify(jobs.map(j => [j.fieldType, j.scopeOfWork])));
+    h.close();
+
+    const blank = boot({ server: makeServer(), data: fixture() });
+    await blank.render();
+    blank.click(blank.$('.cr-card[data-starter="customer_progress"]'));
+    assert('with no job scoped there is no Scope of work… picker to offer nothing from', !blank.$('[data-bind="jobs-sow"]'));
+    blank.close();
+
+    // Kiewit's job cards have no Scope of Work: a stray value is never shown,
+    // offered, searched or sent.
+    mounts.length = 0;
+    const hk = boot({ server: makeServer({ division: 'kiewit' }), data: scoped(), cfg: { division: 'kiewit', divisionLabel: 'Kiewit Pinetree' } });
+    stubAI(hk.window);
+    await hk.render();
+    hk.click(hk.$('.cr-card[data-starter="customer_progress"]'));
+    assert('kiewit: no Scope of work… picker and no scope on a job\'s line',
+      !hk.$('[data-bind="jobs-sow"]') && !hk.$$('.cr-job').some(j => /Mill & Overlay|Reconstruction/.test(j.textContent)));
+    hk.type(hk.$('[data-bind="job-search"]'), 'reconstruction');
+    assert('…"reconstruction" matches no job', hk.$$('.cr-job').length === 0);
+    hk.type(hk.$('[data-bind="job-search"]'), '');
+    hk.click(hk.act('ai-toggle'));
+    const kj = mounts.length ? mounts[0].getJobs() : [{}];
+    assert('…and the AI builder is told nothing of it', kj.length === 3 && kj.every(j => !('scopeOfWork' in j)), JSON.stringify(kj[0]));
     hk.close();
   }
 

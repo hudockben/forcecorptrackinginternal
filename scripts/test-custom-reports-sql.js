@@ -798,8 +798,10 @@ async function cleanUp() {
     r = await create(ALICE, { name: 'v4', definition: { v: 4 } });
     assert('v: 4 is a saved report too (201), stored as v4 (the job card\'s Field Type column)', r.statusCode === 201 && r.body.report.definition.v === 4, show(r));
     r = await create(ALICE, { name: 'v5', definition: { v: 5 } });
-    assert('v: 5 → 400, naming the versions it takes',
-      r.statusCode === 400 && /expected v: 1, 2, 3 or 4/.test(r.body.error), show(r));
+    assert('v: 5 is a saved report too (201), stored as v5 (the job card\'s Scope of Work column)', r.statusCode === 201 && r.body.report.definition.v === 5, show(r));
+    r = await create(ALICE, { name: 'v6', definition: { v: 6 } });
+    assert('v: 6 → 400, naming the versions it takes',
+      r.statusCode === 400 && /expected v: 1, 2, 3, 4 or 5/.test(r.body.error), show(r));
     r = await create(ALICE, { name: 'v string', definition: { v: '1' } });
     assert('v: "1" → 400', r.statusCode === 400, show(r));
     r = await create(ALICE, { name: 'v string 2', definition: { v: '2' } });
@@ -810,7 +812,7 @@ async function cleanUp() {
     r = await put(ALICE, tgt.id, { definition: { v: 1, pad: 'x'.repeat(70000) }, version: 1 });
     assert('a save over the cap → 413, and the report is unchanged',
       r.statusCode === 413 && (await dbRow(tgt.id)).version === 1, show(r));
-    r = await put(ALICE, tgt.id, { definition: { v: 5 }, version: 1 });
+    r = await put(ALICE, tgt.id, { definition: { v: 6 }, version: 1 });
     assert('a save with the wrong v → 400, and the report is unchanged', r.statusCode === 400 && (await dbRow(tgt.id)).version === 1, show(r));
   }
 
@@ -1497,6 +1499,34 @@ async function cleanUp() {
     // FOREMAN: ALICE has used up her run allowance above.
     r = await run(FOREMAN, { definition: V4(), report_name: 'v4 run', included_internal: false });
     assert('a v4 snapshot logs', r.statusCode === 201 && (await dbRun(r.body.run.id)).definition.v === 4, show(r));
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  console.log('\nDefinition v5: a v4 tab cannot strip the job card\'s Scope of Work column');
+  {
+    const V5 = (over = {}) => ({ ...DEF(), v: 5,
+      sections: [{ id: 's1', type: 'job_info', title: '', columns: ['project-name', 'field-type', 'scope-of-work'], labels: {}, options: {} }],
+      ...over });
+    const V4 = (over = {}) => ({ ...DEF(), v: 4,
+      sections: [{ id: 's1', type: 'job_info', title: '', columns: ['project-name', 'field-type'], labels: {}, options: {} }],
+      ...over });
+    let r = await create(ALICE, { name: 'Born v5', definition: V5() });
+    const born = r.body.report;
+    assert('a v5 report saves, its Scope of Work column kept', r.statusCode === 201 && born.definition.v === 5
+      && born.definition.sections[0].columns.includes('scope-of-work'), show(r));
+    r = await put(ALICE, born.id, { definition: V4({ title: 'v4 over v5' }), version: 1, builder: 4 });
+    assert('a save over it from a builder 4 tab → 409 client_outdated, saying to reload',
+      r.statusCode === 409 && r.body.error === 'client_outdated' && /reload/i.test(r.body.message), show(r));
+    r = await put(ALICE, born.id, { definition: V4(), version: 1 });
+    assert('…the same from a tab that sends v4 and no builder word', r.statusCode === 409 && r.body.error === 'client_outdated', show(r));
+    const row = await dbRow(born.id);
+    assert('…and nothing changed: still v5, still version 1, the column intact',
+      row.version === 1 && row.definition.v === 5 && row.definition.sections[0].columns.includes('scope-of-work'));
+    r = await put(ALICE, born.id, { definition: V5({ title: 'v5 again' }), version: 1, builder: 5 });
+    assert('builder 5 saving v5 over it goes through', r.statusCode === 200 && r.body.report.definition.title === 'v5 again'
+      && r.body.report.version === 2, show(r));
+    r = await put(ALICE, born.id, { definition: V4({ title: 'Down to v4' }), version: 2, builder: 5 });
+    assert('builder 5 may save it back down to v4 (the column taken off)', r.statusCode === 200 && (await dbRow(born.id)).definition.v === 4, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────

@@ -165,9 +165,6 @@ const LISTS = () => ({
   suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' },
               { name: 'Bolt Bros', state: 'OH', address: '9 Dock St', phone: '555-0200', website: 'bolt.test' }],
   field_types: ['Soccer'], job_classes: ['Laborer'], infill_types: [], cost_codes: [{ value: '100', description: 'Base' }],
-  // Made already, so Turf's first-run fill of it stays out of these
-  // scenarios (fieldTypeSeed has it).
-  project_field_types: [],
   _crm_lists_seeded: true,
 });
 async function seed(X) {
@@ -496,64 +493,6 @@ async function build5(X) {
   await T5.ctx.close();
 }
 
-// ── The job cards' Field Type list, filled on first run ──────────────────
-// Turf's Project Field Types start with the sports, added one by one by the
-// first level 3 or admin page to find the list never made. Two such tabs
-// opening at once add each sport once; a page below level 3 adds none; and
-// a list someone emptied stays empty.
-const SPORTS = ['Football', 'Soccer', 'Baseball', 'Softball', 'Lacrosse', 'Field Hockey', 'Multi-Sport', 'Practice', 'Track Infield', 'Other'];
-async function fieldTypeSeed(X) {
-  const P = PAGES[X];
-  console.log(`\n[${P.name}: the job cards' Field Type list on first run]`);
-  const unmade = async () => {
-    await seed(X);
-    const v = LISTS();
-    delete v.project_field_types;
-    await putKey(P.key, v);
-  };
-  const addsOf = tab => listWrites(tab).flatMap(e => { try { return (JSON.parse(e.body).ops || []).filter(o => o.list === 'project_field_types'); } catch { return []; } });
-
-  await unmade();
-  const L1 = await openTab(X, 'l1'), L2 = await openTab(X, 'l2');
-  assert(`${P.name}: levels 1 and 2 add none of it (Manage Lists is level 3's)`,
-    addsOf(L1).length === 0 && addsOf(L2).length === 0 && !('project_field_types' in (await stored(X))), J([addsOf(L1), addsOf(L2)]));
-  await L1.ctx.close(); await L2.ctx.close();
-
-  // Both open at once, so each may read the list before the other's adds land.
-  const [A, B] = await Promise.all([openTab(X, 'l3'), openTab(X, 'admin')]);
-  await quiet(A); await quiet(B);
-  const v = await stored(X);
-  if (X === 'T') {
-    assert('Turf: two tabs opening on a list never made leave each sport on it once, in order',
-      J(v.project_field_types) === J(SPORTS), J(v.project_field_types));
-    assert('  sent as adds, one sport each, never the whole lists',
-      addsOf(A).concat(addsOf(B)).every(o => o.op === 'add' && SPORTS.includes(o.entry)) && addsOf(A).length + addsOf(B).length >= SPORTS.length
-        && [...listWrites(A), ...listWrites(B)].every(e => e.m === 'POST'), J([addsOf(A).length, addsOf(B).length]));
-    console.log(`    (adds sent: level 3 tab ${addsOf(A).length}, admin tab ${addsOf(B).length})`);
-    assert('  the other lists untouched', J(v.field_types) === '["Soccer"]' && (v.suppliers || []).length === 2 && (v.employees || []).length === 1, J(v));
-    const said = [...await lines(A), ...await lines(B)];
-    assert('  no line, no save banner, no page error, in either tab', !said.length && (await saveError(A)) === '' && (await saveError(B)) === ''
-      && A.errors.length === 0 && B.errors.length === 0, J([said, A.errors, B.errors]));
-    await A.page.evaluate(id => { goToProject(id); const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, JOB);
-    await A.page.waitForSelector(`select[data-field-type-job="${JOB}"]`, { timeout: 10000 }).catch(() => {});
-    const shown = await A.page.evaluate(id => [...document.querySelectorAll(`select[data-field-type-job="${id}"] option`)].map(o => o.value).filter(Boolean), JOB);
-    assert('  and the job card offers them', J(shown) === J(SPORTS), J(shown));
-  } else {
-    assert(`${P.name}: the list is not filled (its kinds of work are the office's to name)`,
-      !('project_field_types' in v) && addsOf(A).length === 0 && addsOf(B).length === 0, J([v.project_field_types, addsOf(A), addsOf(B)]));
-  }
-  await A.ctx.close(); await B.ctx.close();
-
-  if (X === 'T') {
-    // Emptied by the office: made, so it stays empty.
-    await seed(X);
-    const C = await openTab(X, 'admin');
-    assert('Turf: a list someone emptied is not filled again', addsOf(C).length === 0 && J((await stored(X)).project_field_types) === '[]',
-      J([addsOf(C), (await stored(X)).project_field_types]));
-    await C.ctx.close();
-  }
-}
-
 // ── By level ─────────────────────────────────────────────────────────────
 async function levels(X) {
   const P = PAGES[X];
@@ -592,11 +531,9 @@ async function levels(X) {
     await step(twoTabs, 'T', { shots: true });
     await step(build5, 'T');
     await step(levels, 'T');
-    await step(fieldTypeSeed, 'T');
     await step(twoTabs, 'P');
     await step(build5, 'P');
     await step(levels, 'P');
-    await step(fieldTypeSeed, 'P');
     await step(twoTabs, 'K');
     await step(build5, 'K');
     await step(levels, 'K');
