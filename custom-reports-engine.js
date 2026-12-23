@@ -62,7 +62,11 @@
   // v4 adds the job card's Field Type (Job Information's field-type column,
   // Turf and Paving). Written the same way: a report without it stays v3 or
   // v2, and a v3 builder is refused a save over one that has it.
-  const VERSION = 4;
+  //
+  // v5 adds the job card's Scope of Work (Job Information's scope-of-work
+  // column, Turf and Paving), the same way: a v4 builder is refused a save
+  // over a report that has it.
+  const VERSION = 5;
 
   // ── Small utilities ────────────────────────────────────────────────────
   const isObj = v => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -366,6 +370,10 @@
   // picked from Manage Lists' Field Types, p['field-type']).
   const FIELD_TYPE_DIVISIONS = ['turf', 'paving'];
   const tracksFieldType = division => FIELD_TYPE_DIVISIONS.includes(division);
+  // And a Scope of Work (tear out & replace, full conversion…, picked from
+  // Manage Lists' Scope of Work, p['scope-of-work']): the same divisions.
+  const SCOPE_OF_WORK_DIVISIONS = ['turf', 'paving'];
+  const tracksScopeOfWork = division => SCOPE_OF_WORK_DIVISIONS.includes(division);
   // Group by for the roll-up sections: one row per person or machine, across
   // every job on the report — or within each job, sub code, week or month.
   const ROLLUP_GROUP = { key: 'groupBy', label: 'Group by', kind: 'select',
@@ -380,6 +388,9 @@
         col('status', 'Status', 'text'), col('contract-type', 'Contract Type', 'text'),
         // The job card's Field Type. Only turf's and paving's cards have it.
         col('field-type', 'Field Type', 'text', '', FIELD_TYPE_DIVISIONS),
+        // Its Scope of Work, picked from a list; not 'scope' (Project Scope /
+        // Description), the card's free text.
+        col('scope-of-work', 'Scope of Work', 'text', '', SCOPE_OF_WORK_DIVISIONS),
         col('client', 'Client', 'text', 'd'), col('gc', 'General Contractor', 'text', 'd'),
         col('pm', 'Project Manager', 'text'), col('super', 'Superintendent', 'text'),
         col('estimator', 'Estimator', 'text'), col('client-contact', 'Client Contact', 'text'),
@@ -631,10 +642,11 @@
     'materials', 'trucking', 'change_orders', 'schedule', 'plan_vs_actual', 'chart', 'rate_summary', 'notes'];
   // Sections printed once for the whole report, never once per job.
   const ROLLUP = new Set(SECTION_ORDER.filter(t => CATALOG[t].rollup));
-  // What makes a definition v3, and v4 (see VERSION).
+  // What makes a definition v3, v4 and v5 (see VERSION).
   const V3_TYPES = new Set(['employee_hours', 'equipment_hours']);
   const V3_COLS = { job_info: ['prevailing_wage'] };
   const V4_COLS = { job_info: ['field-type'] };
+  const V5_COLS = { job_info: ['scope-of-work'] };
   const COLS = {};
   Object.keys(CATALOG).forEach(t => {
     COLS[t] = {};
@@ -799,9 +811,10 @@
     out.v = definitionVersion(out);
     return out;
   }
-  /* The lowest version that holds a normalized definition: 4 once it has
-     the job card's Field Type among a section's columns or labels (a v3
-     builder would drop it on save); else 3 once it has a roll-up section,
+  /* The lowest version that holds a normalized definition: 5 once it has
+     the job card's Scope of Work among a section's columns or labels (a v4
+     builder would drop it on save); else 4 once it has the job card's Field
+     Type there (a v3 builder would drop it); else 3 once it has a roll-up section,
      or the job card's Prevailing Wage among its columns or labels (a v2
      builder would drop either on save); else 2. */
   function definitionVersion(d) {
@@ -811,6 +824,7 @@
       if (!keys) return false;
       return keys.some(k => (Array.isArray(s.columns) && s.columns.includes(k)) || (isObj(s.labels) && has(s.labels, k)));
     };
+    if (sections.some(s => !!s && usesCols(s, V5_COLS))) return 5;
     if (sections.some(s => !!s && usesCols(s, V4_COLS))) return 4;
     const v3 = sections.some(s => {
       if (!s || V3_TYPES.has(s.type)) return !!s;
@@ -1799,7 +1813,7 @@
   function jobInfoRecs(ctx, p) {
     const js = jobStats(ctx, p);
     const c = {};
-    ['project-name', 'job-number', 'status', 'contract-type', 'field-type', 'client', 'gc', 'pm', 'super', 'estimator',
+    ['project-name', 'job-number', 'status', 'contract-type', 'field-type', 'scope-of-work', 'client', 'gc', 'pm', 'super', 'estimator',
       'client-contact', 'address', 'city-state', 'scope', 'notes'].forEach(k => { c[k] = txt(p[k]) || null; });
     c['start-date'] = dayOf(p['start-date']) || txt(p['start-date']) || null;
     c['end-date'] = dayOf(p['end-date']) || txt(p['end-date']) || null;
@@ -4353,6 +4367,6 @@ figure.crc figcaption{font-size:8.5px;color:#555;margin-top:3px;line-height:1.35
     columnState, effectiveColumns, hiddenFinancialCount, hasInternal, printsAnything, costCodesFor, subCodesFor,
     makeContext, buildSectionData, buildReportHtml, buildXlsx, xlsxFileName, formatCell, escHtml,
     XLSX_MIME, countWorkdays, normUnit, startersFor, aiCatalog, definitionVersion, tracksPrevailingWage,
-    tracksFieldType,
+    tracksFieldType, tracksScopeOfWork,
   };
 })();

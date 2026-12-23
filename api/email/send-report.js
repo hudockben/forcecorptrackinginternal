@@ -97,7 +97,8 @@ const {
  * drops what it does not know (a v1 builder the code filters and the v2
  * sections; a v2 builder Hours by Employee, Equipment Hours and the job
  * card's Prevailing Wage column; a v3 builder the job card's Field Type
- * column) — and would email what is left. Saving that
+ * column; a v4 builder its Scope of Work column) — and would email what is
+ * left. Saving that
  * way is refused (api/custom-reports.js, 409 client_outdated); sending is
  * too, here, before anything goes out. Which builder sent it is read as the
  * save reads it (builderVersion): a current builder says so and is never

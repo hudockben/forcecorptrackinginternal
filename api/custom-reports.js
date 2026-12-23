@@ -480,7 +480,8 @@ module.exports = async (req, res) => {
       // what it does not know: a v1 builder the filters, branding and v2
       // sections; a v2 builder the roll-up sections (Hours by Employee,
       // Equipment Hours) and the job card's Prevailing Wage column; a v3
-      // builder the job card's Field Type column. A builder
+      // builder the job card's Field Type column; a v4 builder its Scope of
+      // Work column. A builder
       // since v3 says which version it is (`builder`), because it writes a
       // report down to v2 when it no longer uses anything of v3; one that
       // does not say is as old as the definition it sent. Asked before the

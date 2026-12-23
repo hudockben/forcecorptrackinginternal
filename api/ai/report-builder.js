@@ -13,10 +13,11 @@
  *               — the last 12, each ≤ 4000 characters
  *   definition  the report on screen now (≤ 64 KB of JSON), or nothing
  *   jobs        the division's jobs [{ id, name, number, client, status,
- *               prevailingWage?, fieldType?, costCodes?, subCodes? }] —
- *               prevailingWage only where the job card has the setting
- *               (turf), fieldType only where it has a Field Type (turf and
- *               paving; '' for a job with none set)
+ *               prevailingWage?, fieldType?, scopeOfWork?, costCodes?,
+ *               subCodes? }] — prevailingWage only where the job card has
+ *               the setting (turf), fieldType and scopeOfWork only where it
+ *               has a Field Type and Scope of Work (turf and paving; '' for a
+ *               job with none set)
  *   codes       { costCodes: [...], subCodes: [{ code, description, unit }] }
  *   today       the user's date, YYYY-MM-DD
  * → 200 { ok: true, reply, changes, needs_internal, clarifying_question,
@@ -30,7 +31,7 @@
  *   The model never sees a figure. It is told the catalog (section types and
  *   columns, each flagged internal / financial), the division's job list —
  *   id, name, number, client, status, whether the job card marks it
- *   Prevailing Wage, its Field Type, and the codes on each job's bid items, and nothing
+ *   Prevailing Wage, its Field Type and Scope of Work, and the codes on each job's bid items, and nothing
  *   else, whatever the browser sends — the code lists and the
  *   current definition. A report's
  *   numbers are worked out in the browser when it runs, so there is nothing
@@ -301,6 +302,11 @@ FIELD TYPE
 - When no job in JOBS carries fieldType, this division's job cards have no Field Type: say so, and ask which jobs to use instead of guessing. When none has the type asked for, say so and offer the field types the jobs do have as choices.
 - Job Information has a field-type column (Field Type) on turf and paving.
 
+SCOPE OF WORK
+- On turf and paving, each job in JOBS carries scopeOfWork: the Scope of Work picked on its job card (Tear Out & Replace, Full Conversion, Mill & Overlay…), or "" where none is set. "The tear-out jobs", "our full conversions" are the jobs whose scopeOfWork matches, compared without regard to case; a job with scopeOfWork "" is not one of them. It is not the card's Project Scope / Description (Job Information's scope column), which is free text.
+- When no job in JOBS carries scopeOfWork, this division's job cards have no Scope of Work: say so, and ask which jobs to use instead of guessing. When none has the scope asked for, say so and offer the scopes the jobs do have as choices.
+- Job Information has a scope-of-work column (Scope of Work) on turf and paving.
+
 CUSTOMER DATA COMES FIRST
 These reports go to customers. A report is customer-safe unless the user deliberately switches internal data on.
 - Internal columns (internal: true) are the company's own figures: labor hours, crew size, man-hours, crew-hours, equipment hours and costs, costs and unit costs, pay rates, employee and driver names, internal notes. Financial columns (financial: true) are contract value, change-order amounts, invoiced, retention and profit. Both print only when internal data is on.
@@ -311,7 +317,7 @@ These reports go to customers. A report is customer-safe unless the user deliber
 - Never write a figure, a cost or a rate of pay into a title, label, intro, footer or note unless the user typed it for you.
 
 PICKING JOBS
-- JOBS in the request is every job in this division you may use: id, job number, name, client, status, on turf whether it is a prevailing-wage job (prevailingWage), on turf and paving its Field Type (fieldType), and the codes on its bid items (costCodes, subCodes). Put ids from that list into definition.jobs.ids exactly as written. Never invent or guess an id.
+- JOBS in the request is every job in this division you may use: id, job number, name, client, status, on turf whether it is a prevailing-wage job (prevailingWage), on turf and paving its Field Type (fieldType) and Scope of Work (scopeOfWork), and the codes on its bid items (costCodes, subCodes). Put ids from that list into definition.jobs.ids exactly as written. Never invent or guess an id.
 - "Active", "in progress", "current", "running" or "open" jobs means every job whose status is In Progress; "finished", "complete" or "closed" means status Complete. Compare statuses without regard to case.
 - Match names, job numbers and clients loosely: "Maple" finds "Maple Ave Phase 2", "the Acme jobs" finds every job whose client is Acme Township, "26101" is a job number. When several jobs fit and you cannot tell which one the user meant, do not pick: ask which (ASKING INSTEAD OF GUESSING).
 - Nothing matches: keep the current jobs, say what you could not find, and ask, offering the closest jobs as choices.
@@ -408,6 +414,7 @@ function readJobs(raw) {
       client: line(j.client, MAX_FIELD), status: line(j.status, MAX_FIELD) };
     if (typeof j.prevailingWage === 'boolean') job.prevailingWage = j.prevailingWage;
     if (typeof j.fieldType === 'string') job.fieldType = line(j.fieldType, MAX_FIELD);
+    if (typeof j.scopeOfWork === 'string') job.scopeOfWork = line(j.scopeOfWork, MAX_FIELD);
     if (Array.isArray(j.costCodes) && Array.isArray(j.subCodes) && left > 0) {
       const costCodes = codesIn(j.costCodes, MAX_JOB_COST_CODES), subCodes = codesIn(j.subCodes, MAX_JOB_SUB_CODES);
       if (costCodes.length + subCodes.length <= left) {
@@ -505,6 +512,7 @@ function contextText({ today, division, jobs, codes }) {
     if (!pw.length) out.push('(No job came with prevailingWage: in this division a job card has no prevailing-wage setting.)');
     else if (pw.length < jobs.length) out.push(`(${jobs.length - pw.length} of these jobs came without prevailingWage: whether ${jobs.length - pw.length === 1 ? 'that job is' : 'those are'} prevailing-wage jobs is not known here.)`);
     if (!jobs.some(j => typeof j.fieldType === 'string')) out.push('(No job came with fieldType: in this division a job card has no Field Type.)');
+    if (!jobs.some(j => typeof j.scopeOfWork === 'string')) out.push('(No job came with scopeOfWork: in this division a job card has no Scope of Work.)');
     const without = jobs.filter(j => !j.subCodes).length;
     if (without === jobs.length) out.push('(No job came with its codes (costCodes, subCodes): which codes a job carries is not known here.)');
     else if (without) out.push(`(${without} of these jobs came without their codes (costCodes, subCodes): for ${without === 1 ? 'that job, which codes it carries' : 'those, which codes they carry'} is not known here.)`);

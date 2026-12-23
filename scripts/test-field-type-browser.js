@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * A job's Field Type, in a real browser: Turf's and Paving's Project Details
- * offer it from Manage Lists' Field Types, and the job keeps it.
+ * A job's Field Type and Scope of Work, in a real browser: Turf's and
+ * Paving's Project Details offer them from Manage Lists' Field Types and
+ * Scope of Work, and the job keeps them.
  *
  * Run: node scripts/test-field-type-browser.js
  *      (skips cleanly when playwright is not installed; PW_CHROMIUM picks the browser)
@@ -28,6 +29,13 @@
  * Turf, level 2: nothing is sent; the card offers the same Field Types.
  * Paving, as an admin: nothing is sent on load; a type added to Field Types
  *   is offered and saved.
+ *
+ * The job's Scope of Work (asked for the same day: "tear out & replace or
+ * full conversion, etc"), the same way from Manage Lists' own Scope of Work
+ * tab, kept as 'scope-of-work' — not the card's free-text Project Scope /
+ * Description ('scope'): Turf and Paving, a tab beside Field Types, a scope
+ * added there offered on the open card at once, one taken off kept on its
+ * jobs, level 2 refused by the server.
  *
  * The lists endpoint is the server's own rules (scripts/lib/list-stub.js over
  * api/lib/list-entries.js), with its level check (levelRefusal) in front.
@@ -300,6 +308,106 @@ async function addType(page, name) {
       await quiet(page);
       await until(() => (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Running Track');
       ok('picking it saves it on the job', (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Running Track');
+      ok('no page error', o.errors.length === 0, o.errors.join(' | '));
+      await o.ctx.close();
+    }
+
+    const swSel = `select[data-scope-of-work-job="${JOB.id}"]`;
+    const swOptions = page => page.evaluate(s => [...document.querySelector(s).options].map(o => o.textContent), swSel);
+    const swChosen = page => page.evaluate(s => document.querySelector(s).value, swSel);
+    async function openScopeTab(page) {
+      await page.evaluate(() => openModal());
+      await page.click('.modal-tab-btn[data-list="scope_of_work"]');
+      await page.waitForSelector('#panel-scope_of_work.active');
+    }
+    async function addScope(page, name) {
+      await page.fill('#new-scope_of_work', name);
+      await page.click('#panel-scope_of_work .add-item-row button');
+    }
+    for (const division of ['turf', 'paving']) {
+      console.log(`\n══════════ ${division === 'turf' ? 'Turf' : 'Paving'}, admin: Scope of Work ══════════`);
+      const o = await openPage(browser, division, ADMIN, { ...clone(BASE_LISTS), scope_of_work: ['Tear Out & Replace', 'Full Conversion'] });
+      const { page, S, store, P } = o;
+      await sleep(600);
+      ok('nothing is sent to the lists on load', S.posts.length === 0, JSON.stringify(S.posts.map(b => b.ops)));
+      const where = await page.evaluate(s => {
+        const f = document.querySelector(s).closest('.info-field');
+        return { label: f.querySelector('label').textContent.trim(), before: f.previousElementSibling.querySelector('label').textContent.trim() };
+      }, swSel);
+      ok('the card says Scope of Work, under Field Type', where.label === 'Scope of Work' && where.before === 'Field Type', JSON.stringify(where));
+      ok('…and offers "— Select —" and Manage Lists\' Scope of Work, nothing picked yet',
+        same(await swOptions(page), ['— Select —', 'Tear Out & Replace', 'Full Conversion']) && await swChosen(page) === '', JSON.stringify(await swOptions(page)));
+
+      await page.selectOption(swSel, 'Tear Out & Replace');
+      await quiet(page);
+      await until(() => (store.blobs[P.prefix + JOB.id] || {})['scope-of-work'] === 'Tear Out & Replace');
+      const saved = store.blobs[P.prefix + JOB.id] || {};
+      ok('picking Tear Out & Replace saves it on the job as scope-of-work, not in the free-text scope',
+        saved['scope-of-work'] === 'Tear Out & Replace' && !('scope' in saved) && saved['contract-value'] === '2152200.70', JSON.stringify(saved));
+
+      await openScopeTab(page);
+      const tabs = await page.evaluate(() => [...document.querySelectorAll('#modal-tabs .modal-tab-btn')].map(b => b.textContent.trim()));
+      ok('Manage Lists has a Scope of Work tab beside Field Types', tabs[0] === 'Field Types' && tabs[1] === 'Scope of Work', JSON.stringify(tabs));
+      const shown = await page.evaluate(() => [...document.querySelectorAll('#items-scope_of_work input')].map(i => i.value));
+      ok('…listing the scopes', same(shown, ['Tear Out & Replace', 'Full Conversion']), JSON.stringify(shown));
+      await addScope(page, 'New Build');
+      await listsSettled(page, P.listsKey);
+      ok('a scope added there is on the server list, as one add', same(S.value.scope_of_work, ['Tear Out & Replace', 'Full Conversion', 'New Build'])
+        && S.posts.length === 1 && same(S.posts[0].ops.map(op => [op.op, op.list]), [['add', 'scope_of_work']]), JSON.stringify(S.value.scope_of_work));
+      ok('…and offered on the open card at once, Tear Out & Replace still picked',
+        (await swOptions(page)).includes('New Build') && await swChosen(page) === 'Tear Out & Replace', JSON.stringify(await swOptions(page)));
+      ok('…and not among the Field Types', !(await options(page)).includes('New Build') && same(S.value.field_types, FIELD_TYPES));
+
+      const idx = (await page.evaluate(() => lists.scope_of_work.slice())).indexOf('Tear Out & Replace');
+      await page.click(`#items-scope_of_work .remove-item[data-idx="${idx}"]`);
+      await page.click('.del-confirm .dc-yes');
+      await listsSettled(page, P.listsKey);
+      ok('Tear Out & Replace is taken off the list', !S.value.scope_of_work.includes('Tear Out & Replace'), JSON.stringify(S.value.scope_of_work));
+      const putsBefore = store.puts.length;
+      ok('…the job keeps it, shown as "(not on the list)" and still picked',
+        (await swOptions(page)).includes('Tear Out & Replace (not on the list)') && await swChosen(page) === 'Tear Out & Replace', JSON.stringify(await swOptions(page)));
+      await page.evaluate(() => closeModal());
+      await page.evaluate(() => renderProjectsTab());
+      await page.evaluate(id => { const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, JOB.id);
+      await sleep(300);
+      ok('…drawn again, the card changes nothing on the job', store.puts.length === putsBefore
+        && (store.blobs[P.prefix + JOB.id] || {})['scope-of-work'] === 'Tear Out & Replace' && await swChosen(page) === 'Tear Out & Replace');
+
+      await openScopeTab(page);
+      await addScope(page, '<img src=x onerror="window.__sw=1">Mill & Fill');
+      await listsSettled(page, P.listsKey);
+      await page.evaluate(() => closeModal());
+      await sleep(200);
+      const marked = await page.evaluate(s => ({ imgs: document.querySelector(s).querySelectorAll('img').length, ran: !!window.__sw,
+        text: [...document.querySelector(s).options].map(o => o.textContent).find(t => /Mill & Fill/.test(t)) || '' }), swSel);
+      ok('a scope with markup is drawn as text, nothing run', marked.imgs === 0 && !marked.ran
+        && marked.text === '<img src=x onerror="window.__sw=1">Mill & Fill', JSON.stringify(marked));
+      ok('no page error', o.errors.length === 0, o.errors.join(' | '));
+      await o.ctx.close();
+    }
+
+    console.log('\n══════════ Turf, level 2: Scope of Work ══════════');
+    {
+      const o = await openPage(browser, 'turf', L2, { ...clone(BASE_LISTS), scope_of_work: ['Full Conversion'] });
+      await sleep(600);
+      ok('a level 2 page sends nothing to the lists, and its card offers the same scopes', o.S.posts.length === 0
+        && same(await swOptions(o.page), ['— Select —', 'Full Conversion']), JSON.stringify(await swOptions(o.page)));
+      ok('the server refuses a level 2 change to Scope of Work in words',
+        /level 3 and admin only/.test(LE.levelRefusal(L2, 'fct_lists', 'scope_of_work', { op: 'add', entry: 'New Build' }) || ''));
+      ok('no page error', o.errors.length === 0, o.errors.join(' | '));
+      await o.ctx.close();
+    }
+
+    console.log('\n══════════ Turf, a lists record from before Scope of Work ══════════');
+    {
+      const o = await openPage(browser, 'turf', ADMIN, clone(BASE_LISTS));
+      await sleep(600);
+      ok('the card says there are no scopes of work yet, and nothing is sent', same(await swOptions(o.page), ['— No scopes of work yet —'])
+        && o.S.posts.length === 0, JSON.stringify(await swOptions(o.page)));
+      await openScopeTab(o.page);
+      await addScope(o.page, 'Full Conversion');
+      await listsSettled(o.page, o.P.listsKey);
+      ok('the first scope added makes the list', same(o.S.value.scope_of_work, ['Full Conversion']), JSON.stringify(o.S.value));
       ok('no page error', o.errors.length === 0, o.errors.join(' | '));
       await o.ctx.close();
     }

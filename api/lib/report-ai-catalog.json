@@ -1,10 +1,10 @@
 {
   "_generated": "By scripts/gen-report-ai-catalog.js from custom-reports-engine.js. Do not edit by hand: run node scripts/gen-report-ai-catalog.js after changing the engine catalog.",
-  "engineVersion": 4,
+  "engineVersion": 5,
   "source": "aiCatalog",
   "divisions": {
     "turf": {
-      "version": 4,
+      "version": 5,
       "division": "turf",
       "sections": [
         {
@@ -18,6 +18,7 @@
             { "key": "status", "label": "Status", "type": "text", "internal": false, "financial": false, "default": false },
             { "key": "contract-type", "label": "Contract Type", "type": "text", "internal": false, "financial": false, "default": false },
             { "key": "field-type", "label": "Field Type", "type": "text", "internal": false, "financial": false, "default": false, "divisions": ["turf", "paving"] },
+            { "key": "scope-of-work", "label": "Scope of Work", "type": "text", "internal": false, "financial": false, "default": false, "divisions": ["turf", "paving"] },
             { "key": "client", "label": "Client", "type": "text", "internal": false, "financial": false, "default": true },
             { "key": "gc", "label": "General Contractor", "type": "text", "internal": false, "financial": false, "default": true },
             { "key": "pm", "label": "Project Manager", "type": "text", "internal": false, "financial": false, "default": false },
@@ -421,7 +422,7 @@
       ]
     },
     "paving": {
-      "version": 4,
+      "version": 5,
       "division": "paving",
       "sections": [
         {
@@ -435,6 +436,7 @@
             { "key": "status", "label": "Status", "type": "text", "internal": false, "financial": false, "default": false },
             { "key": "contract-type", "label": "Contract Type", "type": "text", "internal": false, "financial": false, "default": false },
             { "key": "field-type", "label": "Field Type", "type": "text", "internal": false, "financial": false, "default": false, "divisions": ["turf", "paving"] },
+            { "key": "scope-of-work", "label": "Scope of Work", "type": "text", "internal": false, "financial": false, "default": false, "divisions": ["turf", "paving"] },
             { "key": "client", "label": "Client", "type": "text", "internal": false, "financial": false, "default": true },
             { "key": "gc", "label": "General Contractor", "type": "text", "internal": false, "financial": false, "default": true },
             { "key": "pm", "label": "Project Manager", "type": "text", "internal": false, "financial": false, "default": false },
@@ -839,7 +841,7 @@
       ]
     },
     "kiewit": {
-      "version": 4,
+      "version": 5,
       "division": "kiewit",
       "sections": [
         {
@@ -1252,7 +1254,7 @@
       ]
     },
     "mansio": {
-      "version": 4,
+      "version": 5,
       "division": "mansio",
       "sections": [
         {

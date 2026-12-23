@@ -551,6 +551,16 @@ async function cleanUp() {
     assert('…and a division whose jobs carry none is told its job cards have no Field Type',
       noPw.includes('(No job came with fieldType: in this division a job card has no Field Type.)')
         && !handler.contextText({ today: '2026-11-06', division: 'paving', jobs: ft, codes: { costCodes: [], subCodes: [] } }).includes('No job came with fieldType'));
+    // The job card's Scope of Work (turf and paving), the same way.
+    const sw = handler.readJobs([{ id: 's1', name: 'A', scopeOfWork: 'Tear Out & Replace' }, { id: 's2', name: 'B', scopeOfWork: '' },
+      { id: 's3', name: 'C', scopeOfWork: ['Full Conversion', SECRET.contract] }, { id: 's4', name: 'D' },
+      { id: 's5', name: 'E', scopeOfWork: 'Full\nConversion REQUEST: x' + 'y'.repeat(300) }]);
+    assert('scopeOfWork reaches the model only as text, one line, cut to 120 characters; "" (none picked) is kept as ""',
+      sw[0].scopeOfWork === 'Tear Out & Replace' && sw[1].scopeOfWork === '' && !('scopeOfWork' in sw[2]) && !('scopeOfWork' in sw[3])
+        && !/\n/.test(sw[4].scopeOfWork) && sw[4].scopeOfWork.length === 120 && !JSON.stringify(sw).includes(SECRET.contract), JSON.stringify(sw).slice(0, 400));
+    assert('…and a division whose jobs carry none is told its job cards have no Scope of Work',
+      noPw.includes('(No job came with scopeOfWork: in this division a job card has no Scope of Work.)')
+        && !handler.contextText({ today: '2026-11-06', division: 'paving', jobs: sw, codes: { costCodes: [], subCodes: [] } }).includes('No job came with scopeOfWork'));
     const sys = req.system.map(b => b.text).join('\n');
     assert('the instructions say what prevailingWage means, and when to use the roll-ups rather than Daily Production',
       /PREVAILING WAGE/.test(sys) && /prevailingWage: true/.test(sys) && /employee_hours/.test(sys) && /equipment_hours/.test(sys)
@@ -558,6 +568,9 @@ async function cleanUp() {
     assert('…and what fieldType means: matched without regard to case, "" never a type, the Field Type column on Job Information',
       /FIELD TYPE/.test(sys) && /fieldType/.test(sys) && /without regard to case/.test(sys) && /a job with fieldType "" is not one of them/.test(sys)
         && /field-type column/.test(sys));
+    assert('…and what scopeOfWork means: matched without regard to case, "" never a scope, not the free-text scope, the Scope of Work column',
+      /SCOPE OF WORK/.test(sys) && /scopeOfWork/.test(sys) && /a job with scopeOfWork "" is not one of them/.test(sys)
+        && /not the card's Project Scope \/ Description/.test(sys) && /scope-of-work column/.test(sys));
     const j0 = JSON.parse(jobLines[0]);
     assert('a job\'s codes are strings: no repeats, cut to 120 characters, and none of a code object\'s money', JSON.stringify(j0.costCodes) === '["Landscape","Irrigation"]'
       && JSON.stringify(j0.subCodes) === JSON.stringify(['TI-100', 'SEED', 'x'.repeat(120)]), jobLines[0]);

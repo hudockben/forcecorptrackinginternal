@@ -1398,6 +1398,67 @@ console.log('\n══════════ the job card\'s field type ══�
   }
 }
 
+// ── The job card's Scope of Work ──────────────────────────────────────────
+// "What was our average contract for a full conversion": the job's own Scope
+// of Work (Project Details, Turf and Paving), read at level 1 and up, as its
+// Field Type is.
+console.log('\n══════════ the job card\'s scope of work ══════════');
+{
+  const t1 = PROJECTS.turf.find(p => p.id === 't1');
+  const p1 = PROJECTS.paving.find(p => p.id === 'p1');
+  t1['scope-of-work'] = 'Full Conversion';
+  t1['field-type'] = 'Football';
+  t1.scope = 'Free text: not a scope of work';
+  p1['scope-of-work'] = '  Full Conversion ';
+  try {
+    const basicJobs = data.catalogFor(BASIC).find(d => d.key === 'jobs');
+    assert('a level 2 login is told the jobs carry a scope of work',
+      basicJobs && basicJobs.fields.some(f => f.split(' ')[0] === 'scope_of_work'), basicJobs && basicJobs.fields.join(', '));
+    const salesJobs = data.catalogFor(SALES).find(d => d.key === 'jobs');
+    assert('  a sales login is not (it opens no job card)',
+      salesJobs && !salesJobs.fields.some(f => f.split(' ')[0] === 'scope_of_work'), salesJobs && salesJobs.fields.join(', '));
+
+    const avg = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'scope_of_work', op: 'eq', value: 'full conversion' }],
+      metrics: [{ fn: 'avg', field: 'contract' }, { fn: 'count' }] });
+    assert('the average contract of the full conversions is over those jobs alone, matched without regard to case',
+      avg.digest && near(avg.digest.totals.avg_contract, 175000) && avg.digest.totals.count === 2, JSON.stringify(avg.digest || avg));
+
+    const both = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'scope_of_work', op: 'eq', value: 'Full Conversion' },
+      { field: 'field_type', op: 'eq', value: 'Football' }], columns: ['job', 'field_type', 'scope_of_work'] });
+    assert('  and it combines with the field type: the football full conversions',
+      both.digest && both.digest.rows.length === 1 && both.digest.rows[0].job === 'Field House', JSON.stringify(both.digest && both.digest.rows));
+
+    const bySow = await q(ADMIN, { dataset: 'jobs', group_by: ['scope_of_work'], metrics: [{ fn: 'count' }] });
+    const fc = bySow.digest && bySow.digest.rows.find(r => r.scope_of_work === 'Full Conversion');
+    const none = bySow.digest && bySow.digest.rows.find(r => r.scope_of_work == null);
+    assert('grouped by scope of work, full conversion is its own group', fc && fc.count === 2, JSON.stringify(bySow.digest && bySow.digest.rows));
+    assert('  and the jobs with none picked are a group of their own', none && none.count === 3, JSON.stringify(bySow.digest && bySow.digest.rows));
+
+    const listed = await q(ADMIN, { dataset: 'jobs', columns: ['job', 'scope_of_work'], sort: { by: 'job', dir: 'asc' } });
+    const row = n => listed.digest && listed.digest.rows.find(r => r.job === n);
+    assert('a job\'s row carries its own scope of work, not the free-text scope',
+      row('Field House') && row('Field House').scope_of_work === 'Full Conversion', JSON.stringify(listed.digest && listed.digest.rows));
+    assert('  and a job with none is null, never an empty string', row('No Contract Yet') && row('No Contract Yet').scope_of_work === null);
+
+    const lvl1 = authzOf({ turf: 'level1', paving: 'level1' });
+    const l1 = await q(lvl1, { dataset: 'jobs', columns: ['job', 'scope_of_work'], filters: [{ field: 'scope_of_work', op: 'eq', value: 'Full Conversion' }] });
+    assert('a level 1 login can list jobs by scope of work',
+      l1.digest && l1.digest.rows.map(r => r.job).sort().join() === 'Field House,Route 9', JSON.stringify(l1).slice(0, 300));
+
+    const s1 = await q(SALES, { dataset: 'jobs', columns: ['job', 'scope_of_work'] });
+    assert('a sales login asking for the scope of work is refused', !!s1.error && /access level/.test(s1.error), JSON.stringify(s1).slice(0, 300));
+    assert('  and the refusal carries no job\'s scope', !JSON.stringify(s1).includes('Full Conversion'), JSON.stringify(s1).slice(0, 300));
+    const sList = await q(SALES, { dataset: 'jobs' });
+    assert('  and a sales login\'s plain list carries no scope of work, even blank',
+      sList.digest && sList.digest.rows.every(r => !('scope_of_work' in r)), JSON.stringify(sList.digest && sList.digest.rows));
+  } finally {
+    delete t1['scope-of-work'];
+    delete t1['field-type'];
+    delete t1.scope;
+    delete p1['scope-of-work'];
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 })().catch(err => { console.error(err); process.exit(1); });

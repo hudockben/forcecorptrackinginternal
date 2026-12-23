@@ -328,6 +328,9 @@ const jobs = {
     // Paving): what kind of field the job built. The card is the Project
     // Dashboard's, which the sales level does not open.
     field_type:   { type: 'text', need: 'basic', label: 'Field type', tabs: ['info'] },
+    // And its Scope of Work (tear out & replace, full conversion…), the same
+    // way.
+    scope_of_work: { type: 'text', need: 'basic', label: 'Scope of work', tabs: ['info'] },
     status:       { type: 'text', need: 'sales', label: 'Status' },
     complete:     { type: 'bool', need: 'sales', label: 'Complete' },
     client:       { type: 'text', need: 'sales', label: 'Client' },
@@ -401,6 +404,7 @@ const jobs = {
     'contract is the job page\'s own contract figure: where a job carries contract change orders, the original contract plus those change orders.',
     'bid_budget is null when the job has no priced bid lines (no line with a quantity and a unit cost). Such a job has no budget, so it can be neither over nor under budget: its variance and projected_overrun are null too — never count it as over budget, and never as on budget.',
     'field_type is the Field Type picked on the job\'s card, e.g. Football or Baseball; it is null where none is picked, and on every job of a division whose cards have no Field Type. It is picked from the same Field Types list as daily_entries\' field_type, but it is the job\'s own: a job\'s field_type says what the job is, an entry\'s says what that entry was, and the two need not agree. For "average contract for a football field" filter field_type eq that type (or group_by field_type) with metric avg of contract. A job with no field type set is null: never count it as a type, and say how many jobs had none where that changes the answer. A multi-sport job carries one type (e.g. Multi-Sport), so its contract covers every field it built.',
+    'scope_of_work is the Scope of Work picked on the job\'s card, e.g. Tear Out & Replace or Full Conversion; it is null where none is picked, and on every job of a division whose cards have no Scope of Work. It is not the card\'s free-text project scope / description. For "average contract for a full conversion" filter scope_of_work eq that scope (or group_by scope_of_work) with metric avg of contract; it combines with field_type (e.g. football fields that were tear out & replace). A job with no scope of work set is null: never count it as a scope, and say how many jobs had none where that changes the answer.',
     '"Projected to finish over budget" is projected_overrun gt 0 (projected_final_cost above bid_budget); projected_overrun is by how much. "Over budget to date" is variance lt 0 (cost to date above bid_budget). Answer such a question with the jobs that match and the columns that show it — filter for them rather than listing every job.',
     'A bid line settles at its actual cost once it is done — the Schedule tab marks it complete, or every Construction Schedule task on its sub code is Complete — exactly as the division pages project it. If a division\'s schedules could not be read, its jobs are in `unreadable` rather than projected without them.',
     'GP earned to date is the profit the work in place has earned so far (the WIP-schedule figure the pages label GP Earned to Date); it is not contract minus cost to date.',
@@ -498,7 +502,7 @@ const jobs = {
           job: report.projName(p),
           job_number: report.projJob(p) || null,
           // The card's, at level 1 and up (the sales level opens no card).
-          ...(tier !== 'sales' ? { field_type: str(p['field-type']) || null } : {}),
+          ...(tier !== 'sales' ? { field_type: str(p['field-type']) || null, scope_of_work: str(p['scope-of-work']) || null } : {}),
           status: report.projStatus(p) || null,
           complete: report.projIsComplete(p),
           client: str(p.client) || null,

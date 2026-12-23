@@ -309,9 +309,9 @@ function deepNear(a, b, at = '') {
     'normalizeDefinition', 'resolveDateRange', 'resolveJobs', 'columnState', 'effectiveColumns', 'hiddenFinancialCount',
     'hasInternal', 'costCodesFor', 'makeContext', 'buildSectionData', 'buildReportHtml', 'buildXlsx', 'xlsxFileName',
     'formatCell', 'escHtml', 'subCodesFor', 'countWorkdays', 'normUnit', 'startersFor', 'aiCatalog', 'definitionVersion',
-    'tracksPrevailingWage', 'tracksFieldType', 'printsAnything'];
+    'tracksPrevailingWage', 'tracksFieldType', 'tracksScopeOfWork', 'printsAnything'];
   assert('window.FCTReportEngine exposes every member of the contract', API.every(k => k in E), API.filter(k => !(k in E)).join(', '));
-  assert('VERSION is 4 (v3 adds the roll-up sections and the Prevailing Wage column, v4 the Field Type column)', E.VERSION === 4);
+  assert('VERSION is 5 (v3 adds the roll-up sections and the Prevailing Wage column, v4 the Field Type column, v5 the Scope of Work column)', E.VERSION === 5);
   assert('loads in a bare vm: no fetch, document, TextEncoder or Blob needed',
     typeof bare.document === 'undefined' && typeof bare.fetch === 'undefined' && typeof bare.TextEncoder === 'undefined');
   assert('engine source never reaches for the DOM or the network',
@@ -1805,7 +1805,7 @@ function deepNear(a, b, at = '') {
     const turfCat = V.aiCatalog('turf'), pavCat = V.aiCatalog('paving');
     const rs = c => c.sections.find(s => s.type === 'rate_summary').columns.map(x => x.key);
     assert('aiCatalog(division): every section type, no other division\'s columns, flags carried',
-      turfCat.version === 4 && turfCat.sections.length === 15 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
+      turfCat.version === 5 && turfCat.sections.length === 15 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
         && rs(pavCat).includes('tons_per_load') && pavCat.sections.find(s => s.type === 'job_info').columns.find(c => c.key === 'contract').financial === true
         && pavCat.sections.find(s => s.type === 'chart').columns.find(c => c.key === 'crew_hours').internal === true);
     assert('…options with their kinds and choices, presets, layouts, starters for the division; plain JSON, the same every call',
@@ -4418,6 +4418,66 @@ function deepNear(a, b, at = '') {
       N({ sections: [{ type: 'bid_progress', columns: ['field-type'] }] }).v === 2);
     assert('the AI catalog lists the Field Type on turf and paving, not on Kiewit', (() => {
       const has = d => V.aiCatalog(d).sections.find(x => x.type === 'job_info').columns.some(x => x.key === 'field-type');
+      return has('turf') && has('paving') && !has('kiewit') && !has('mansio');
+    })());
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  section('The job card\'s Scope of Work on Job Information (v5)');
+  {
+    const N = V.normalizeDefinition;
+    const jobs = [
+      { id: 's1', 'project-name': 'Franklin Regional', 'job-number': '26049', status: 'In Progress', 'field-type': 'Football',
+        'scope-of-work': 'Tear Out & Replace', scope: 'Remove the old carpet, regrade, new turf.', bidItems: [], dailyRows: [] },
+      { id: 's2', 'project-name': 'Kiski Area', 'job-number': '26050', status: 'In Progress', 'scope-of-work': '  Full Conversion ', bidItems: [], dailyRows: [] },
+      { id: 's3', 'project-name': 'No Scope Yet', 'job-number': '26051', status: 'Bidding', scope: 'Free text only', bidItems: [], dailyRows: [] },
+      { id: 's4', 'project-name': 'Hostile', 'job-number': '26052', status: 'Bidding', 'scope-of-work': '<img src=x onerror=alert(1)>', bidItems: [], dailyRows: [] },
+    ];
+    const def = N({ title: 'Scopes', sections: [{ type: 'job_info', columns: ['project-name', 'field-type', 'scope-of-work', 'scope'] }] });
+    const ctxFor = d => V.makeContext(def, vcfg({ projects: jobs }, { division: d, divisionLabel: DIVS[d][0], areaUnit: DIVS[d][1] }),
+      { pickedIds: ['s1', 's2', 's3', 's4'], today: TODAY, now: NOW });
+
+    assert('the Scope of Work column is on Job Information, labelled as on the card',
+      !!V.CATALOG.job_info.columns.find(c => c.key === 'scope-of-work' && c.label === 'Scope of Work'));
+    assert('turf and paving cards have a Scope of Work; the Kiewit cards do not',
+      V.tracksScopeOfWork('turf') && V.tracksScopeOfWork('paving') && !V.tracksScopeOfWork('kiewit') && !V.tracksScopeOfWork('mansio'));
+    assert('…so the column is offered on turf and paving and does not exist on either Kiewit page',
+      V.columnState('job_info', 'scope-of-work', def, ADMIN, 'turf') === 'available'
+        && V.columnState('job_info', 'scope-of-work', def, ADMIN, 'paving') === 'available'
+        && V.columnState('job_info', 'scope-of-work', def, ADMIN, 'kiewit') === 'hidden'
+        && V.columnState('job_info', 'scope-of-work', def, ADMIN, 'mansio') === 'hidden');
+    const LIMITED = { role: 'level1', canSeeCosts: false, canSeeFinancials: false, canShare: false };
+    assert('…and it is not a cost: a login without costs still gets it',
+      V.columnState('job_info', 'scope-of-work', def, LIMITED, 'turf') === 'available');
+
+    const sd = V.buildSectionData(def.sections[0], def, ctxFor('turf'));
+    const r0 = rowsOf(sd, 0)[0], r1 = rowsOf(sd, 1)[0], r2 = rowsOf(sd, 2)[0];
+    assert('each job\'s row carries its own scope of work, trimmed; a job with none is blank, never another job\'s',
+      r0['scope-of-work'] === 'Tear Out & Replace' && r1['scope-of-work'] === 'Full Conversion' && r2['scope-of-work'] == null,
+      JSON.stringify([r0, r1, r2]));
+    assert('…kept apart from the free-text Project Scope and from the Field Type',
+      r0.scope === 'Remove the old carpet, regrade, new turf.' && r0['field-type'] === 'Football' && r2.scope === 'Free text only');
+    const html = V.buildReportHtml(def, ctxFor('paving'));
+    assert('printed under its own heading, on paving too', /Scope of Work/.test(html) && /Tear Out &amp; Replace/.test(html) && /Full Conversion/.test(html));
+    assert('a scope of work is printed as text, never as markup', !/<img src=x/.test(html) && /&lt;img/.test(html));
+    const kHtml = V.buildReportHtml(def, ctxFor('kiewit'));
+    assert('on a Kiewit page a definition that ticks it prints no Scope of Work column',
+      !/Scope of Work/.test(kHtml) && !/Full Conversion/.test(kHtml));
+
+    assert('a definition with the Scope of Work column is v5',
+      def.v === 5 && V.definitionVersion(def) === 5);
+    assert('…and so is one that only relabels it (a v4 builder would drop the label)',
+      N({ sections: [{ type: 'job_info', columns: ['project-name'], labels: { 'scope-of-work': 'Work' } }] }).v === 5);
+    assert('…and v5 wins over the v4 and v3 things beside it',
+      N({ sections: [{ type: 'employee_hours' }, { type: 'job_info', columns: ['field-type', 'scope-of-work', 'prevailing_wage'] }] }).v === 5);
+    assert('without it a definition is written as before: v4 with the Field Type, v3 with a roll-up, v2 without',
+      N({ sections: [{ type: 'job_info', columns: ['field-type'] }] }).v === 4
+        && N({ sections: [{ type: 'employee_hours' }] }).v === 3
+        && N({ v: 5, sections: [{ type: 'job_info', columns: ['project-name', 'scope'] }] }).v === 2);
+    assert('a scope-of-work key on another section makes nothing v5 (the column is Job Information\'s)',
+      N({ sections: [{ type: 'bid_progress', columns: ['scope-of-work'] }] }).v === 2);
+    assert('the AI catalog lists the Scope of Work on turf and paving, not on Kiewit', (() => {
+      const has = d => V.aiCatalog(d).sections.find(x => x.type === 'job_info').columns.some(x => x.key === 'scope-of-work');
       return has('turf') && has('paving') && !has('kiewit') && !has('mansio');
     })());
   }
