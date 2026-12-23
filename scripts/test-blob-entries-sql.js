@@ -1089,7 +1089,7 @@ function testKinds() {
   const refused = k => { try { E.defineStore({ kind: k, key: 'fct_test_blob_entries_kinds', shape: 'array', id: 'id' }); return false; } catch { return true; } };
   assert('kinds: the reserved list is pinned', same(E.RESERVED_KINDS, ['po', 'po_line', 'daily_row', 'list_entry', 'list_req', 'unit_was',
     'daily_req', 'trucking_req', 'trucking_was', 'inventory_req', 'inventory_was', 'rate_was', 'payroll_req', 'qsales_req'])
-    && Object.isFrozen(E.RESERVED_KINDS) && Object.isFrozen(E.STORES) && Object.keys(E.STORES).length === 0, JSON.stringify(E.RESERVED_KINDS));
+    && Object.isFrozen(E.RESERVED_KINDS) && Object.isFrozen(E.STORES) && Object.entries(E.STORES).every(([k, key]) => E.kindRefusal(k) === null && typeof key === 'string' && key !== ''), JSON.stringify(E.RESERVED_KINDS));
   const bad = ['list_req', 'unit_was', 'foo_req', 'foo_was', 'list', 'trucking', 'payroll', 'daily', 'inventory', 'rate', 'qsales', 'unit', 'po', 'Bad Kind'];
   const notRefused = bad.filter(k => !refused(k));
   assert('kinds: defineStore refuses list_req, unit_was, foo_req, foo_was, list, trucking, payroll and the rest', notRefused.length === 0, notRefused.join(','));

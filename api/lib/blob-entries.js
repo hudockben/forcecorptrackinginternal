@@ -204,7 +204,9 @@ const RESERVED_KINDS = Object.freeze([
 // The stores later groups declare, by kind: each group adds its row here in
 // the commit that adds the store, so the sweep tidies every store's rows
 // whichever modules are loaded. Empty until the first store.
-const STORES = Object.freeze({});
+const STORES = Object.freeze({
+  driver_login: 'fct_trucking_driver_logins',
+});
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
 function kindRefusal(kind) {
