@@ -289,7 +289,11 @@ async function main(chromium) {
     }), L);
     ok('"Left out 3 system files such as .DS_Store."', L.includes('Left out 3 system files such as .DS_Store.'), L);
     ok('"1 hidden file and 1 hidden folder are skipped."', L.includes('1 hidden file and 1 hidden folder are skipped.'), L);
-    ok('the pictures line, with the one over 3.75 MB', L.includes('2 pictures will be read by the scan reader, which takes longer (scanned PDFs too). 1 of them is over 3.75 MB and will be kept but not read: save smaller copies to have them read.'), L);
+    // One of the two is over 3.75 MB: since the reader reads such a picture
+    // from a smaller copy (api/lib/doc-ocr.js), it is not said to go unread.
+    ok('the pictures line: both will be read, the one over 3.75 MB too (no "kept but not read")',
+      L.includes('2 pictures will be read by the scan reader, which takes longer (scanned PDFs too).') && !L.some(l => /not read|smaller cop/.test(l))
+        && await p.evaluate(() => !document.querySelector('#libDirLines [data-line="pictures"]').classList.contains('warn')), L);
     ok('"HEIC photos are not taken (1): export them as JPG."', L.includes('HEIC photos are not taken (1): export them as JPG.'), L);
     ok('"Files already in these folders are not sent again." and the box, unticked', L.includes('Files already in these folders are not sent again.')
       && await p.evaluate(() => !document.getElementById('libDirElse').checked && !document.getElementById('libDirElseRow').hidden));

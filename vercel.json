@@ -14,7 +14,7 @@
     },
     "api/ai/mathis.js": {
       "includeFiles": "api/**",
-      "memory": 1024,
+      "memory": 2048,
       "maxDuration": 300
     },
     "api/ai/mathis-module.js": {
@@ -39,7 +39,7 @@
     },
     "api/ai/mathis-library.js": {
       "includeFiles": "api/**",
-      "memory": 1024,
+      "memory": 2048,
       "maxDuration": 300
     },
     "api/ai/receipt-scan.js": {

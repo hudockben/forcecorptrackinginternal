@@ -50,6 +50,17 @@
  *     load): on the Mathis page the question is answered and the model gets
  *     the note, not the picture; on the panel the question is refused with
  *     the server's sentence, before the model is asked.
+ *   - read from smaller copies (the owner, 2026-12-23): since that change the
+ *     library's reader reads such a picture from temporary smaller copies
+ *     made in the server's Chromium (api/lib/picture-pieces.js). The
+ *     sections above run as when none can be made (the reader's Chromium
+ *     does not start), which keeps every line they check. With Chromium:
+ *     a 9,000 x 400 PNG dropped on the Mathis page and a 1,500 x 12,000 PNG
+ *     picked on a job page's panel are stored byte for byte and get their
+ *     text read (the reader handed only copies within its limits, four and
+ *     five of them, never the picture); each is a plain chip with the line
+ *     saying Mathis reads its text instead; the question hands the model
+ *     that text, not the picture; nothing but the text is stored.
  *
  * The stand-in model answers 400, as the API does, for any picture past
  * 8,000 px a side that it is handed; it knows the pictures by fingerprint
@@ -74,6 +85,9 @@ const ROOT = path.resolve(__dirname, '..');
 const CHROME = [process.env.PW_CHROMIUM, process.env.CHROME_EXECUTABLE_PATH, '/opt/pw-browsers/chromium', '/opt/pw-browsers/chromium-1194/chrome-linux/chrome']
   .find(p => p && fs.existsSync(p));
 if (!CHROME) { console.log('no Chrome/Chromium on this box — skipping'); process.exit(0); }
+// The library's reader makes a big picture's copies in the server's own
+// Chromium (api/lib/pdf.js launchBrowser): the same binary.
+if (!process.env.CHROME_EXECUTABLE_PATH) process.env.CHROME_EXECUTABLE_PATH = CHROME;
 
 const { Pool } = require('pg');
 const URL_ = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
@@ -267,6 +281,12 @@ OCR._deps.env = { ANTHROPIC_API_KEY: 'sk-ant-test-stub' };
 const READER = { text: false };
 const TEXT_READER = { ocrDocument: async () => ({ pages: [{ page: 1, text: 'Sample gate ticket zqlbigtok, 18 tons.' }] }) };
 LIB._deps.docOcr = () => (READER.text ? TEXT_READER : OCR);
+// Whether the reader can make a big picture's smaller copies: not in the
+// sections written before they could be made (its Chromium does not start,
+// so it refuses such a picture as it always did); yes in "Read from smaller
+// copies" (the server's real Chromium).
+const NO_CHROME = async () => { throw new Error('the reader\'s Chromium does not start in this section'); };
+OCR._deps.launch = NO_CHROME;
 
 // ── The company ─────────────────────────────────────────────────────────────
 const CO = 'BIGPIC';
@@ -738,6 +758,71 @@ async function sectionPanel() {
   await ctx.close();
 }
 
+// What the reader handed the model since read[] held n requests: each
+// request's pictures, by their sizes read from their own bytes.
+const PICS = require(path.join(ROOT, 'api/lib/picture-size.js'));
+const { resizedSize } = require(path.join(ROOT, 'api/lib/plan-render.js'));
+const readSince = n => read.slice(n).map(b => imagesIn(b).map(i => ({ data: i.source.data, size: PICS.pictureSize(Buffer.from(i.source.data, 'base64')) })));
+const keptSharp = sz => Boolean(sz) && sz.width <= 8000 && sz.height <= 8000 && resizedSize(sz.width, sz.height).join() === [sz.width, sz.height].join();
+const chunksOf = async id => (await q('SELECT body FROM mathis_library_chunks WHERE doc_id = $1 ORDER BY chunk_no', [id])).map(r => r.body);
+
+async function sectionCopies() {
+  OCR._deps.launch = null;   // the server's real Chromium
+  try {
+    // The Mathis page: a 9,000 x 400 PNG DROPPED.
+    const ctx = await newContext();
+    const page = await openConsole(ctx, 'pat.s');
+    const docs0 = Number((await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE company_code = $1', [CO]))[0].n);
+    const yard = png(9000, 400, 'copies yard');
+    await make(page, 'yard', yard, 'Sample yard ticket.png', 'image/png');
+    const r0 = read.length;
+    const d = await put(page, 'drop', 'yard');
+    const sd = await stored('Sample yard ticket.png');
+    const got = readSince(r0);
+    ok('the Mathis page: a 9,000 x 400 PNG DROPPED is stored byte for byte, and its text is read (ready, read from a scan)',
+      d.r.prevented && d.up.length === 1 && sd && sd.sha === sha(yard) && sd.doc.status === 'ready' && !sd.doc.error_code, [d.up.length, sd && sd.doc]);
+    ok('  the reader was handed four copies, each within its limits, never the picture itself',
+      got.length === 1 && got[0].length === 4 && got[0].every(x => keptSharp(x.size) && x.data !== yard.toString('base64')), got.map(g => g.map(x => x.size)));
+    ok('  never drawn or decoded on the page', d.decodes.length === 0, d.decodes);
+    ok('  a plain chip, and the line says Mathis reads the text in it instead (not a refusal)',
+      d.chips.length === 1 && d.chips[0].title === 'Sample yard ticket' && d.chips[0].tags.length === 0 && d.line && !d.line.err
+        && d.line.text === TEXT_LINE('9,000 \u00d7 400'), [d.chips, d.line]);
+    const a = await ask(page, 'What does this sample yard ticket say?');
+    ok('  the question is answered, and the model is handed the text read from it, not the picture',
+      a.status === 200 && a.errs.length === 0 && a.images.length === 0 && a.words.includes('zqlpictok')
+        && a.words.includes(MODEL_NOTE('9,000 \u00d7 400') + ', so the text read from it is here instead') && a.note === 'Attached: Sample yard ticket',
+      [a.status, a.errs, a.images.length, a.note]);
+    const ch = sd ? await chunksOf(sd.doc.id) : [];
+    const docs1 = Number((await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE company_code = $1', [CO]))[0].n);
+    ok('  only its text is stored: its one document, its text, and no copy kept anywhere',
+      docs1 === docs0 + 1 && ch.length >= 1 && ch.join('\n').includes('zqlpictok') && ch.every(b => !/[A-Za-z0-9+/]{200,}/.test(b)), [docs0, docs1, ch.length]);
+    ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+    await ctx.close();
+
+    // A job page's floating panel: a 1,500 x 12,000 PNG PICKED (a long screenshot).
+    const ctx2 = await newContext();
+    const page2 = await openTracker(ctx2, 'pat.s');
+    const long = png(1500, 12000, 'copies long');
+    await make(page2, 'long', long, 'Sample long screenshot.png', 'image/png');
+    const r1 = read.length;
+    const p = await put(page2, 'pick', 'long');
+    const sp = await stored('Sample long screenshot.png');
+    const got2 = readSince(r1);
+    ok('a job page\'s panel: a 1,500 x 12,000 PNG PICKED is stored byte for byte, and its text is read',
+      p.up.length === 1 && sp && sp.sha === sha(long) && sp.doc.status === 'ready', [p.up.length, sp && sp.doc]);
+    ok('  the reader was handed five copies top to bottom, each within its limits, never the picture itself',
+      got2.length === 1 && got2[0].length === 5 && got2[0].every(x => keptSharp(x.size) && x.size.width === 1500 && x.data !== long.toString('base64')), got2.map(g => g.map(x => x.size)));
+    ok('  a plain chip, and the line says Mathis reads the text in it instead (not a refusal)',
+      p.chips.length === 1 && p.chips[0].tags.length === 0 && p.line && !p.line.err && p.line.text === TEXT_LINE('1,500 \u00d7 12,000'), [p.chips, p.line]);
+    const a2 = await ask(page2, 'What does this sample screenshot say?');
+    ok('  the question is answered, and the model is handed the text read from it, not the picture',
+      a2.status === 200 && a2.errs.length === 0 && a2.images.length === 0 && a2.words.includes('zqlpictok')
+        && a2.words.includes(MODEL_NOTE('1,500 \u00d7 12,000') + ', so the text read from it is here instead'), [a2.status, a2.errs, a2.images.length]);
+    ok('no error from the widget on the page', widgetErrors(page2).length === 0, widgetErrors(page2));
+    await ctx2.close();
+  } finally { OCR._deps.launch = NO_CHROME; }
+}
+
 async function sectionOldTabs() {
   const before = widgetBefore();
   const old = before.src;
@@ -793,6 +878,7 @@ async function sectionOldTabs() {
     ['The Mathis page, and its Library drawer', sectionConsole],
     ['A job page\'s floating panel', sectionPanel],
     ['Pages opened before the change', sectionOldTabs],
+    ['Read from smaller copies', sectionCopies],
   ];
   for (const [name, fn] of sections) {
     if (ONLY && !name.toLowerCase().includes(ONLY)) continue;
