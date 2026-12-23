@@ -56,6 +56,22 @@
  *     the list's price, end at the entry's rate
  *   the SQL tests of a haul and of travel agree with the pages' over the
  *     same strings
+ *   a number too large for a daily entry: below level 3 units of 1,000,000
+ *     or more that add a row or change its units are refused, so a hidden
+ *     unit cost cannot be found from where units x unit cost stops fitting;
+ *     at every level a value or a worked-out cost past its column answers a
+ *     plain 400, never the database's words, with nothing written (PUT with
+ *     and without a job, the payroll arm, POST across its batches); a resend
+ *     of the stored units, level 3's large units and the tombstone's 409
+ *     answer as before; whether units change is weighed in the write, so a
+ *     change landing between a save's reads and its write is refused (the
+ *     answer the same whatever the hidden price), and a row deleted there
+ *     answers 409 with its reject log; a row its job's record carries is
+ *     moved in with the record's units; a row id another company stores is
+ *     left alone; every column is checked across a POST's batches; another
+ *     error keeps its own answer; the hold is the request's division's; units
+ *     with text after them are held; the old page's 404 and payroll's 409
+ *     come first
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/fct_test node scripts/test-daily-money-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -76,6 +92,8 @@ if (!/test/i.test(dbName)) {
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'daily-money-test-secret';
 
 const CO = 'R15DAYMONEY';
+// Another company's row, for a row id stored elsewhere (no company record: the table has no tie to one).
+const OTHER_CO = 'R15DMOTHER';
 const pool = new Pool({ connectionString: URL, max: 10 });
 
 // The driver the handlers get: each statement as the neon driver sends it,
@@ -127,9 +145,9 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
   };
 }
-async function call(handler, method, query, body, user) {
+async function call(handler, method, query, body, user, rev = PAGE_REV) {
   const res = fakeRes();
-  const headers = { 'x-fct-page-rev': PAGE_REV, authorization: 'Bearer ' + user.token };
+  const headers = { 'x-fct-page-rev': rev, authorization: 'Bearer ' + user.token };
   try {
     await quiet(() => handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
   } catch (err) {
@@ -163,6 +181,7 @@ async function setup() {
 }
 async function teardown() {
   await q(`DELETE FROM daily_tracking WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM daily_tracking WHERE company_code = $1`, [OTHER_CO]);
   await q(`DELETE FROM trucking_entries WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM timesheet_entries WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM record_tombstones WHERE company_code = $1`, [CO]).catch(() => {});
@@ -753,6 +772,343 @@ async function testCopyRace() {
   assert('the labour row: Ann\'s 31 from the list, not that row\'s 0', r.statusCode === 200 && m.rate === 31 && m.equip === 55.5 && m.hours === 4, show(r) + ' ' + J(m));
 }
 
+// ── A number too large for a daily entry ─────────────────────────────────
+// Invented, round figures: a hidden material price of 37.50, 2.00 or 20,000.
+const TOO_LARGE_TEXT = 'A number in this change is too large to store on a daily entry.';
+const DB_WORDS = /numeric|overflow|precision|10\^|database/i;
+/** A 400 in the plain words, and nothing of the database's. */
+const plainTooLarge = r => r.statusCode === 400 && Boolean(r.body) && r.body.detail === TOO_LARGE_TEXT
+  && !DB_WORDS.test(JSON.stringify(r.body));
+/** A Material row as stored, written an hour ago, its price hidden below level 3. */
+async function seedMaterial(id, units, unitCost, extra = {}) {
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, cost_code, sub_code,
+                                       material, units_purchased, unit_cost, material_cost, labor_hours, quantity, updated_at)
+           VALUES ($1, $2, $3, 'turf', '2026-12-10', 'Material', 'Materials', 'Sod', 'Test Sod', $4, $5, $6, $7, $8, NOW() - interval '1 hour')`,
+    [id, extra.project === undefined ? J1 : extra.project, CO, units, unitCost, Math.round(units * unitCost * 1e4) / 1e4,
+      extra.hours || 0, extra.quantity || 0]);
+}
+/** Everything a write could change on a row, and when it was written. */
+const rowNow = async id => {
+  const [r] = await q(`SELECT units_purchased::text AS units, unit_cost::text AS uc, material_cost::text AS mc, rate::text AS rate,
+                              labor_hours::text AS hours, quantity::text AS qty, employee, cost_code, updated_at
+                       FROM daily_tracking WHERE company_code = $1 AND row_id = $2`, [CO, String(id)]);
+  return r ? J(r) : null;
+};
+const countRows = async ids => (await q(`SELECT count(*)::int AS n FROM daily_tracking WHERE company_code = $1 AND row_id = ANY($2)`,
+  [CO, ids.map(String)]))[0].n;
+
+async function testTooLarge() {
+  await seed();
+  const statuses = [];
+  const seen = r => { statuses.push(r.statusCode); return r; };
+
+  console.log('\n[a number too large: finding a hidden unit cost from where units overflow]');
+  await seedMaterial('ov1', 10, 37.5);
+  let before = await rowNow('ov1');
+  let a = seen(await put(U.T_L2, 'ov1', await tabRow('ov1', Object.assign({ units_purchased: '300000000' }, noMoney)), J1));
+  let b = seen(await put(U.T_L2, 'ov1', await tabRow('ov1', Object.assign({ units_purchased: '200000000' }, noMoney)), J1));
+  assert('level 2, the job sent: units of 300,000,000 then 200,000,000 both answer the plain 400',
+    plainTooLarge(a) && plainTooLarge(b), show(a) + ' | ' + show(b));
+  assert('…the two answers are the same, so neither tells where the product stops fitting', J(a.body) === J(b.body) && a.statusCode === b.statusCode,
+    show(a) + ' | ' + show(b));
+  assert('…the row unchanged (units, material cost, when it was written)', (await rowNow('ov1')) === before, await rowNow('ov1'));
+
+  await seedMaterial('ov2', 10, 37.5);
+  before = await rowNow('ov2');
+  a = seen(await put(U.T_L2, 'ov2', await tabRow('ov2', Object.assign({ units_purchased: '300000000' }, noMoney)), null));
+  b = seen(await put(U.T_L2, 'ov2', await tabRow('ov2', Object.assign({ units_purchased: '200000000' }, noMoney)), null));
+  assert('level 2, no job sent (the plain update): the same plain 400 both times, the row unchanged',
+    plainTooLarge(a) && plainTooLarge(b) && J(a.body) === J(b.body) && (await rowNow('ov2')) === before, show(a) + ' | ' + show(b) + ' ' + await rowNow('ov2'));
+
+  console.log('\n[a number too large: level 2 units at the edge]');
+  await seedMaterial('ov3', 10, 2);
+  before = await rowNow('ov3');
+  a = seen(await put(U.T_L2, 'ov3', await tabRow('ov3', Object.assign({ units_purchased: '1000000' }, noMoney)), J1));
+  assert('level 2: exactly 1,000,000 units refused, plain 400, nothing written', plainTooLarge(a) && (await rowNow('ov3')) === before, show(a) + ' ' + await rowNow('ov3'));
+  a = seen(await put(U.T_L2, 'ov3', await tabRow('ov3', Object.assign({ units_purchased: '999999.99995' }, noMoney)), null));
+  assert('level 2: 999,999.99995 (stored as 1,000,000.0000) refused, nothing written', plainTooLarge(a) && (await rowNow('ov3')) === before, show(a) + ' ' + await rowNow('ov3'));
+  a = seen(await put(U.T_L2, 'ov3', await tabRow('ov3', Object.assign({ units_purchased: '999999.9999' }, noMoney)), J1));
+  let m = await money('ov3');
+  assert('(guard) level 2: 999,999.9999 stored, priced by the server', a.statusCode === 200 && m.units === 999999.9999 && m.mc === 1999999.9998,
+    show(a) + ' ' + J(m));
+
+  console.log('\n[a number too large: a hidden unit cost of $10,000 or more]');
+  await seedMaterial('ov4', 10, 20000);
+  before = await rowNow('ov4');
+  a = seen(await put(U.T_L2, 'ov4', await tabRow('ov4', Object.assign({ units_purchased: '999999' }, noMoney)), J1));
+  assert('level 2: 999,999 units at a hidden 20,000 (a cost past the column): plain 400, nothing written',
+    plainTooLarge(a) && (await rowNow('ov4')) === before, show(a) + ' ' + await rowNow('ov4'));
+
+  console.log('\n[a number too large: level 3 and the payroll arm]');
+  await seedMaterial('ov5', 0, 0, { hours: 8 });
+  before = await rowNow('ov5');
+  a = seen(await put(U.T_L3, 'ov5', await tabRow('ov5', { labor_hours: '10000000000' }), J1));
+  assert('level 3: labour hours of 10,000,000,000: plain 400, nothing written', plainTooLarge(a) && (await rowNow('ov5')) === before, show(a));
+  a = seen(await put(U.T_L3, 'ov5', await tabRow('ov5', { labor_hours: '-9999999999.99995' }), null));
+  assert('level 3: labour hours of -9,999,999,999.99995 (Postgres rounds it past the column): plain 400, nothing written',
+    plainTooLarge(a) && (await rowNow('ov5')) === before, show(a));
+  a = seen(await put(U.T_L3, 'ov5', await tabRow('ov5', { labor_hours: '9999999999.9999' }), J1));
+  assert('(guard) level 3: labour hours of 9,999,999,999.9999 stored', a.statusCode === 200 && (await money('ov5')).hours === 9999999999.9999, show(a));
+  const [ts] = await q(`INSERT INTO timesheet_entries (company_code, user_id, username, entry_type, work_date)
+                        VALUES ($1, $2, 'r15dm_t_l3', 'daily', '2026-12-10') RETURNING id`, [CO, U.T_L3.id]);
+  const tsRow = `ts${ts.id}-1-0-1`;
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, rate, labor_hours, timesheet_entry_id, updated_at)
+           VALUES ($3, $1, $2, 'turf', '2026-12-10', 'Ann', 29, 8, $4, NOW() - interval '1 hour')`, [J1, CO, tsRow, ts.id]);
+  before = await rowNow(tsRow);
+  a = seen(await put(U.T_L3, tsRow, await tabRow(tsRow, { quantity: '10000000000', cost_code: 'Grading' }), J1));
+  assert('a payroll row\'s quantity of 10,000,000,000 (level 3): plain 400, nothing written', plainTooLarge(a) && (await rowNow(tsRow)) === before, show(a));
+  a = seen(await put(U.T_L3, tsRow, await tabRow(tsRow, { quantity: '12', cost_code: 'Grading' }), J1));
+  assert('(guard) its quantity of 12: the partial update, as before', a.statusCode === 200 && a.body.partial === true
+    && JSON.parse(await rowNow(tsRow)).qty === '12.0000', show(a));
+
+  console.log('\n[a number too large: a POST across its batches]');
+  for (const bad of ['10000000000', '-9999999999.99995']) {
+    const ids = Array.from({ length: 60 }, (_, i) => `bt${bad.length}-${i + 1}`);
+    const rows = ids.map((id, i) => ROW(id, { quantity: i === 54 ? bad : String(i + 1) }));
+    a = seen(await post(U.T_L3, J1, rows));
+    assert(`level 3, 60 rows, the 55th with a quantity of ${bad}: plain 400, none of the 60 stored`,
+      plainTooLarge(a) && (await countRows(ids)) === 0, show(a) + ' stored ' + (await countRows(ids)));
+  }
+
+  console.log('\n[a number too large: new rows below level 3]');
+  a = seen(await post(U.T_L2, J1, [ROW('nw1', { material: 'Test Sod', units_purchased: '5' }), ROW('nw2', { material: 'Test Sod', units_purchased: '2000000' })]));
+  assert('level 2 posts two new rows, one of 2,000,000 units: plain 400, neither stored', plainTooLarge(a) && (await countRows(['nw1', 'nw2'])) === 0,
+    show(a) + ' stored ' + (await countRows(['nw1', 'nw2'])));
+  a = seen(await put(U.T_L2, 'nw3', ROW('nw3', { material: 'Test Sod', units_purchased: '2000000' }), J1));
+  b = seen(await post(U.T_L2, J1, [ROW('nw3', { material: 'Test Sod', units_purchased: '2000000' })]));
+  assert('level 2: a new row of 2,000,000 units by PUT, then by POST: plain 400 both, nothing stored',
+    plainTooLarge(a) && plainTooLarge(b) && (await countRows(['nw3'])) === 0, show(a) + ' | ' + show(b));
+  a = seen(await put(U.T_L3, 'nw4', ROW('nw4', { material: 'Test Sod', units_purchased: '2000000' }), J1));
+  b = seen(await post(U.T_L3, J1, [ROW('nw5', { material: 'Test Sod', units_purchased: '2000000' })]));
+  assert('(guard) level 3: the same by PUT and by POST, both stored', a.statusCode === 200 && b.statusCode === 200
+    && (await money('nw4')).units === 2000000 && (await money('nw5')).units === 2000000, show(a) + ' | ' + show(b));
+
+  console.log('\n[a number too large: a resend of the stored units]');
+  await seedMaterial('ov10', 10, 2);
+  a = seen(await put(U.T_L3, 'ov10', await tabRow('ov10', { units_purchased: '-2000000', material_cost: '-4000000' }), J1));
+  assert('(control) level 3 stores -2,000,000 units', a.statusCode === 200 && (await money('ov10')).units === -2000000, show(a));
+  before = await rowNow('ov10');
+  a = seen(await put(U.T_L2, 'ov10', await tabRow('ov10', Object.assign({ units_purchased: '-2000000.00005', labor_hours: '3' }, noMoney)), J1));
+  assert('level 2 resends it as -2000000.00005 (stored as -2,000,000.0001, a change): plain 400, nothing written',
+    plainTooLarge(a) && (await rowNow('ov10')) === before, show(a) + ' ' + await rowNow('ov10'));
+  a = seen(await put(U.T_L2, 'ov10', await tabRow('ov10', Object.assign({ units_purchased: '-2000000.00004', labor_hours: '3' }, noMoney)), J1));
+  m = await money('ov10');
+  assert('(guard) …as -2000000.00004 (stored as -2,000,000.0000, no change): 200, the hours stored, the units and price kept',
+    a.statusCode === 200 && m.hours === 3 && m.units === -2000000 && m.mc === -4000000, show(a) + ' ' + J(m));
+
+  console.log('\n[a number too large: ordinary saves and the refusals there were]');
+  await seedMaterial('ov11', 10, 37.5);
+  a = seen(await put(U.T_L2, 'ov11', await tabRow('ov11', Object.assign({ units_purchased: '999999' }, noMoney)), J1));
+  m = await money('ov11');
+  assert('(guard) level 2: 999,999 units stored, the server prices it at 37,499,962.50', a.statusCode === 200 && m.units === 999999 && m.mc === 37499962.5,
+    show(a) + ' ' + J(m));
+  await seedMaterial('ov12', 10, 37.5);
+  a = seen(await put(U.T_L3, 'ov12', await tabRow('ov12', { units_purchased: '2000000', material_cost: '75000000' }), J1));
+  b = seen(await put(U.T_L2, 'ov12', await tabRow('ov12', Object.assign({ labor_hours: '4' }, noMoney)), J1));
+  m = await money('ov12');
+  assert('(guard) level 3 sets 2,000,000 units, then level 2 sends the row back with hours changed: 200, the hours stored, the price kept',
+    a.statusCode === 200 && b.statusCode === 200 && m.hours === 4 && m.units === 2000000 && m.mc === 75000000, show(a) + ' | ' + show(b) + ' ' + J(m));
+  b = seen(await put(U.T_L2, 'ov12', await tabRow('ov12', Object.assign({ labor_hours: '5' }, noMoney)), null));
+  assert('(guard) …and with no job sent: 200, the hours stored', b.statusCode === 200 && (await money('ov12')).hours === 5, show(b));
+  await seedMaterial('ov13', 10, 2);
+  a = seen(await put(U.T_L3, 'ov13', await tabRow('ov13', { units_purchased: '1000000' }), J1));
+  assert('(guard) level 3: 1,000,000 units stored', a.statusCode === 200 && (await money('ov13')).units === 1000000, show(a));
+  a = seen(await put(U.T_L3, 'rp1', ROW('rp1', { material: 'Test Sod', units_purchased: '2000000' }), J1));
+  before = await rowNow('rp1');
+  b = seen(await post(U.T_L2, J1, [ROW('rp1', { material: 'Test Sod', units_purchased: '2000000' })]));
+  assert('(guard) a row level 3 stored with 2,000,000 units, posted again by level 2 (a replay): 200, the row unchanged',
+    a.statusCode === 200 && b.statusCode === 200 && (await rowNow('rp1')) === before, show(a) + ' | ' + show(b));
+  await q(`INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, deleted_by, via)
+           VALUES ($1, 'daily_row', 'turf', 'tb1', 'turf', 'deleted', 'r15dm_t_l3', 'daily-delete')`, [CO]);
+  a = seen(await put(U.T_L2, 'tb1', ROW('tb1', { material: 'Test Sod', units_purchased: '2000000' }), J1));
+  const rejects = await q(`SELECT count(*)::int AS n FROM record_tombstone_rejects WHERE company_code = $1 AND record_id = 'tb1'`, [CO]);
+  assert('(guard) level 2 sends 2,000,000 units for a row deleted since: 409 removed, as before, what it sent kept in the reject log',
+    a.statusCode === 409 && a.body.removed === true && rejects[0].n === 1 && (await countRows(['tb1'])) === 0, show(a) + ' rejects ' + J(rejects));
+  assert('(guard) the only 409 here is that deleted row\'s', statuses.filter(c => c === 409).length === 1, J(statuses));
+  assert('(guard) no answer here is a 500', !statuses.some(c => c === 500 || c === 'threw'), J(statuses));
+}
+
+// ── A number too large: the hold weighed in the write, and its edges ────
+async function testTooLargeWrite() {
+  await seed();
+  let before;
+  const plainSame = (a, b) => plainTooLarge(a) && plainTooLarge(b) && J(a.body) === J(b.body);
+
+  console.log('\n[a number too large: a change landing between a level 2 save\'s reads and its write]');
+  // The level 2's own second save (B: units 1, priced) lands just before its
+  // first (A: the stored 2,000,000 sent back, hours 6) writes. A must not
+  // re-price the row from 2,000,000 x the hidden unit cost: the answer would
+  // say whether that product fits, so give the price away.
+  const raced = {};
+  for (const [uc, job] of [[4000, J1], [6000, J1], [4000, null], [6000, null]]) {
+    const id = `rc${uc}${job ? 'j' : 'n'}`;
+    await seedMaterial(id, 10, uc);
+    await q(`UPDATE daily_tracking SET units_purchased = 2000000, material_cost = 1000 WHERE company_code = $1 AND row_id = $2`, [CO, id]);
+    const sentBack = await tabRow(id, Object.assign({ labor_hours: '6' }, noMoney));
+    hook = async text => {
+      if (/ON CONFLICT \(row_id\) DO UPDATE SET/.test(text) || /UPDATE daily_tracking SET\s+date\s+=/.test(text)) {
+        hook = null;
+        await q(`UPDATE daily_tracking SET units_purchased = 1, material_cost = $3, updated_at = NOW() WHERE company_code = $1 AND row_id = $2`, [CO, id, uc]);
+      }
+    };
+    raced[id] = await put(U.T_L2, id, sentBack, job);
+    hook = null;
+    const m = await money(id);
+    assert(`hidden unit cost ${uc}, ${job ? 'the job sent' : 'no job sent'}: the plain 400, the other save's 1 unit kept, the hours not written`,
+      plainTooLarge(raced[id]) && m.units === 1 && m.mc === uc && m.hours === 0, show(raced[id]) + ' ' + J(m));
+  }
+  assert('…the answer is the same at a hidden 4,000 and at 6,000, so it says nothing of the price',
+    plainSame(raced.rc4000j, raced.rc6000j) && plainSame(raced.rc4000n, raced.rc6000n), Object.values(raced).map(show).join(' | '));
+  {
+    // A level 3 sets 5 units in the same moment as a level 2's stale resend of 2,000,000.
+    await seedMaterial('rc3', 10, 37.5);
+    await q(`UPDATE daily_tracking SET units_purchased = 2000000, material_cost = 75000000 WHERE company_code = $1 AND row_id = 'rc3'`, [CO]);
+    const stale = await tabRow('rc3', Object.assign({ labor_hours: '2' }, noMoney));
+    hook = async text => {
+      if (/ON CONFLICT \(row_id\) DO UPDATE SET/.test(text)) {
+        hook = null;
+        await q(`UPDATE daily_tracking SET units_purchased = 5, material_cost = 187.5, updated_at = NOW() WHERE company_code = $1 AND row_id = 'rc3'`, [CO]);
+      }
+    };
+    const r = await put(U.T_L2, 'rc3', stale, J1);
+    hook = null;
+    const m = await money('rc3');
+    assert('a level 3\'s 5 units landing as a level 2 sends back the 2,000,000 it read: the plain 400, the level 3\'s 5 units and 187.50 kept',
+      plainTooLarge(r) && m.units === 5 && m.mc === 187.5, show(r) + ' ' + J(m));
+  }
+  {
+    // (guard) The same resend with nothing in between: stored, the price kept.
+    await seedMaterial('rc4', 10, 37.5);
+    await q(`UPDATE daily_tracking SET units_purchased = 2000000, material_cost = 75000000 WHERE company_code = $1 AND row_id = 'rc4'`, [CO]);
+    const r = await put(U.T_L2, 'rc4', await tabRow('rc4', Object.assign({ labor_hours: '2' }, noMoney)), J1);
+    const m = await money('rc4');
+    assert('(guard) with nothing in between: 200, the hours stored, 2,000,000 units and 75,000,000 kept',
+      r.statusCode === 200 && m.hours === 2 && m.units === 2000000 && m.mc === 75000000, show(r) + ' ' + J(m));
+  }
+
+  console.log('\n[a number too large: a row deleted between a level 2 save\'s first read and its write]');
+  // dl5 and dl6: at a hidden unit cost of 6,000, where 2,000,000 units would
+  // not fit once priced: the same 409, so a delete racing the save tells
+  // nothing of the price either.
+  for (const [id, change, job, uc] of [['dl1', true, J1, 2], ['dl2', false, J1, 2], ['dl3', true, null, 2], ['dl4', false, null, 2],
+    ['dl5', true, J1, 6000], ['dl6', true, null, 6000]]) {
+    await seedMaterial(id, change ? 10 : 2000000, uc);
+    const sent = await tabRow(id, Object.assign(change ? { units_purchased: '2000000' } : { labor_hours: '3' }, noMoney));
+    let armed = false;
+    hook = async text => {
+      if (armed) {
+        hook = null;
+        await q(`DELETE FROM daily_tracking WHERE company_code = $1 AND row_id = $2`, [CO, id]);
+        await q(`INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, deleted_by, via)
+                 VALUES ($1, 'daily_row', 'turf', $2, 'turf', 'deleted', 'r15dm_t_l3', 'daily-delete')`, [CO, id]);
+      } else if (/SELECT timesheet_entry_id, po_num FROM daily_tracking/.test(text)) armed = true;
+    };
+    const r = await put(U.T_L2, id, sent, job);
+    hook = null;
+    const rejects = await q(`SELECT count(*)::int AS n FROM record_tombstone_rejects WHERE company_code = $1 AND record_id = $2`, [CO, id]);
+    assert(`${change ? 'units changed to 2,000,000' : 'the stored 2,000,000 units sent back, hours 3'}, ${job ? 'the job sent' : 'no job sent'}`
+      + `${uc === 2 ? '' : `, hidden unit cost ${uc}`}: `
+      + '409 removed, as for any row deleted meanwhile, what it sent kept in the reject log, the row not put back',
+      r.statusCode === 409 && r.body && r.body.removed === true && rejects[0].n === 1 && (await countRows([id])) === 0,
+      show(r) + ' rejects ' + J(rejects));
+  }
+
+  console.log('\n[a number too large: rows a job\'s record still carries, moved in below level 3]');
+  const J4 = 'dmjob4carry';
+  const carried = (id, units, mc) => ({ id, date: '2026-12-09', field_type: 'Material', cost_code: 'Materials', sub_code: 'Sod',
+    material: 'Test Sod', units_purchased: units, unit_cost: '2', material_cost: mc, labor_hours: '', quantity: '' });
+  await putKey('fct_project_' + J4, { id: J4, 'project-name': 'Carry Job', prevailing_wage: false,
+    dailyRows: [carried('cb1', '5', '10'), carried('cb2', '2000000', '4000000'), carried('cb3', '2000000', '4000000'), carried('cb4', '2000000', '4000000')] });
+  // As the page sends them below level 3 (_drOut): no money, costFree.
+  const asSent = (id, units) => ROW(id, { date: '2026-12-09', field_type: 'Material', cost_code: 'Materials', sub_code: 'Sod',
+    material: 'Test Sod', units_purchased: units, rate: undefined, equip_unit_cost: undefined, unit_cost: undefined, material_cost: undefined, costFree: true });
+  let r = await post(U.T_L2, J4, [asSent('cb1', '5'), asSent('cb2', '2000000')]);
+  let m = await money('cb2');
+  assert('level 2 moves in the record\'s rows, one of 2,000,000 units: 200, both stored, that one\'s money the record\'s (2.00, 4,000,000)',
+    r.statusCode === 200 && r.body.inserted === 2 && (await countRows(['cb1', 'cb2'])) === 2 && m && m.units === 2000000 && m.uc === 2 && m.mc === 4000000,
+    show(r) + ' ' + J(m));
+  r = await post(U.T_L2, J4, [asSent('cb3', '3000000')]);
+  assert('…a carried row sent with other units (3,000,000, not the record\'s): the plain 400, not stored',
+    plainTooLarge(r) && (await countRows(['cb3'])) === 0, show(r));
+  r = await put(U.T_L2, 'cb4', asSent('cb4', '2000000'), J4);
+  m = await money('cb4');
+  assert('…a carried row edited before its move (a PUT, the record\'s 2,000,000 units): 200, stored with the record\'s money',
+    r.statusCode === 200 && m && m.units === 2000000 && m.mc === 4000000, show(r) + ' ' + J(m));
+  r = await put(U.T_L2, 'cb3', asSent('cb3', '3000000'), J4);
+  assert('…the same with other units (3,000,000): the plain 400, not stored', plainTooLarge(r) && (await countRows(['cb3'])) === 0, show(r));
+
+  console.log('\n[a number too large: a row id another company stores]');
+  await q(`DELETE FROM daily_tracking WHERE row_id = 'xco1'`);
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, units_purchased) VALUES ('xco1', 'zz', $1, 'turf', '2026-12-10', 7)`, [OTHER_CO]);
+  r = await post(U.T_L2, J1, [ROW('xco1', { material: 'Test Sod', units_purchased: '2000000' }), ROW('xgood1', { material: 'Test Sod', units_purchased: '5' })]);
+  const [other] = await q(`SELECT company_code, units_purchased::float8 AS u FROM daily_tracking WHERE row_id = 'xco1'`);
+  assert('level 2 posts a row whose id another company stores (2,000,000 units) beside a good row: 200 as before, the good row stored, the other company\'s row untouched',
+    r.statusCode === 200 && (await countRows(['xgood1'])) === 1 && other && other.company_code === OTHER_CO && other.u === 7, show(r) + ' ' + J(other));
+  await q(`DELETE FROM daily_tracking WHERE row_id = 'xco1'`);
+
+  console.log('\n[a number too large: every column, across a POST\'s batches]');
+  const keys = ['rate', 'labor_hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'material_cost', 'quantity',
+    'equip_total_override', 'total_cost', 'num_laborers'];
+  const leaked = [];
+  for (const k of keys) {
+    const ids = Array.from({ length: 60 }, (_, i) => `col-${k}-${i + 1}`);
+    const rows = ids.map((id, i) => ROW(id, i === 54 ? { [k]: '10000000000' } : {}));
+    const a = await post(U.T_L3, J1, rows);
+    const n = await countRows(ids);
+    if (!plainTooLarge(a) || n !== 0) leaked.push(`${k}: ${show(a)} stored ${n}`);
+  }
+  assert(`level 3, 60 rows, the 55th with 10,000,000,000 in each of the ${keys.length} number columns in turn: the plain 400, none stored`,
+    leaked.length === 0, leaked.join(' | '));
+
+  console.log('\n[a number too large: another failure keeps its own answer]');
+  await seedMaterial('ot1', 10, 2);
+  before = await rowNow('ot1');
+  const long = 'x'.repeat(300);
+  const others = [
+    ['the job sent', await put(U.T_L3, 'ot1', await tabRow('ot1', { employee: long }), J1)],
+    ['no job sent', await put(U.T_L3, 'ot1', await tabRow('ot1', { employee: long }), null)],
+    ['a new row by POST', await post(U.T_L3, J1, [ROW('ot2', { employee: long })])],
+  ];
+  const [tsE] = await q(`INSERT INTO timesheet_entries (company_code, user_id, username, entry_type, work_date)
+                         VALUES ($1, $2, 'r15dm_t_l3', 'daily', '2026-12-10') RETURNING id`, [CO, U.T_L3.id]);
+  const tsOt = `ts${tsE.id}-1-0-1`;
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, rate, labor_hours, timesheet_entry_id, updated_at)
+           VALUES ($1, $2, $3, 'turf', '2026-12-10', 'Ann', 29, 8, $4, NOW())`, [tsOt, J1, CO, tsE.id]);
+  others.push(['the payroll arm', await put(U.T_L3, tsOt, await tabRow(tsOt, { cost_code: long }), J1)]);
+  assert('a text past its column (an employee, a code of 300 letters) is not answered as a number too large: the PUT with and without a job, POST, the payroll arm',
+    others.every(([, x]) => !(x.body && x.body.detail === TOO_LARGE_TEXT)) && (await rowNow('ot1')) === before && (await countRows(['ot2'])) === 0,
+    others.map(([w, x]) => w + ': ' + show(x)).join(' | '));
+
+  console.log('\n[a number too large: the hold is the request\'s division\'s]');
+  r = await put(U.T_L3_P_L2, 'dv1', ROW('dv1', { material: 'Test Sod', units_purchased: '2000000' }), 'pj1', 'paving');
+  let r2 = await post(U.T_L3_P_L2, 'pj1', [ROW('dv2', { material: 'Test Sod', units_purchased: '2000000' })], 'paving');
+  assert('level 3 in Turf, level 2 in Paving: a new Paving row of 2,000,000 units by PUT and by POST, the plain 400, not stored',
+    plainTooLarge(r) && plainTooLarge(r2) && (await countRows(['dv1', 'dv2'])) === 0, show(r) + ' | ' + show(r2));
+  r = await put(U.T_L3_P_L2, 'dv3', ROW('dv3', { material: 'Test Sod', units_purchased: '2000000' }), J1, 'turf');
+  r2 = await post(U.T_L3_P_L2, J1, [ROW('dv4', { material: 'Test Sod', units_purchased: '2000000' })], 'turf');
+  assert('(guard) …the same login in Turf: both stored', r.statusCode === 200 && r2.statusCode === 200 && (await countRows(['dv3', 'dv4'])) === 2,
+    show(r) + ' | ' + show(r2));
+
+  console.log('\n[a number too large: units read as the write reads them]');
+  await seedMaterial('jx1', 10, 37.5);
+  before = await rowNow('jx1');
+  r = await put(U.T_L2, 'jx1', await tabRow('jx1', Object.assign({ units_purchased: '2000000x' }, noMoney)), J1);
+  r2 = await put(U.T_L2, 'jx2', ROW('jx2', { material: 'Test Sod', units_purchased: '2000000 units' }), J1);
+  const r3 = await post(U.T_L2, J1, [ROW('jx3', { material: 'Test Sod', units_purchased: '2000000x' })]);
+  assert('level 2: units of "2000000x" (stored as 2,000,000) on a stored row, a new row by PUT and by POST: the plain 400 each, nothing written',
+    plainTooLarge(r) && plainTooLarge(r2) && plainTooLarge(r3) && (await rowNow('jx1')) === before && (await countRows(['jx2', 'jx3'])) === 0,
+    [r, r2, r3].map(show).join(' | '));
+
+  console.log('\n[a number too large: the refusals there were come first]');
+  r = await call(H.rows, 'PUT', { division: 'turf', id: 'op1' }, { row: ROW('op1', { material: 'Test Sod', units_purchased: '2000000' }), projectId: 'dmnorecord' },
+    U.T_L2, '4');
+  assert('an out-of-date page (build 4) adds a row of 2,000,000 units to a job with no record: its 404 (reload), as before',
+    r.statusCode === 404 && !plainTooLarge(r) && (await countRows(['op1'])) === 0, show(r));
+  r = await put(U.T_L2, 'ts999999-1-0-1', ROW('ts999999-1-0-1', { material: 'Test Sod', units_purchased: '2000000' }), J1);
+  assert('a payroll row un-approved since, sent with 2,000,000 units: payroll\'s 409 (removed), as before',
+    r.statusCode === 409 && r.body && r.body.removed === true && !plainTooLarge(r) && (await countRows(['ts999999-1-0-1'])) === 0, show(r));
+}
+
 // ── The SQL tests of a haul and of travel ────────────────────────────────
 async function testSqlTests() {
   console.log('\n[the SQL tests of a haul and of travel agree with the pages\']');
@@ -788,6 +1144,8 @@ async function testSqlTests() {
     await testLinks();
     await testCopyRace();
     await testSqlTests();
+    await testTooLarge();
+    await testTooLargeWrite();
   } catch (err) {
     failed++;
     console.error('  ✗ crashed:', err && err.stack || err);

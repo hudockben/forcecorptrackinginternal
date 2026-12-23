@@ -602,6 +602,50 @@ const carriesNoPrice = row => Boolean(row) && typeof row === 'object' && !Array.
 const keeperRow = (mayPrice, row, body) =>
   dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
 
+// ── A number too large for a daily entry ──────────────────────────────────
+// Answered 400 in the field edit's plain words (rowOps.TOO_LARGE_TEXT), with
+// nothing written, never the database's 500 and its text. Every job page
+// build drops a 400 from its write-ahead log (a bulk save sends its rows
+// again one by one, so only the row refused is dropped), where a 500 was
+// sent again and again for a week.
+//   - A value past its column (NUMERIC(14,4)), or a cost the server works out
+//     from one, at every level: the PUT's writes are one statement each, and
+//     an overflow (22003) is caught at that statement; the POST checks every
+//     value before its first batch, as Postgres rounds it (fitsColumn).
+//   - Below level 3, units stored as 1,000,000 or more on a row not stored
+//     yet, or changing a stored row's (rowOps.unitsHeld): a units change
+//     prices the row from the stored unit cost, which the login is not sent,
+//     and where the product stops fitting would give that price away. A
+//     resend of the stored units is not held: the pages send the whole row,
+//     and units unchanged are never multiplied. Whether they change is
+//     weighed inside the write itself, against the row as it stands then
+//     (the write changes nothing where they do), so a change landing between
+//     this save's reads and its write (a level 3's, or the same login's other
+//     save) cannot slip a units change past it, and a row deleted meanwhile
+//     is answered as deleted. A row the job's record still carries, sent with
+//     the record's own units, is not held either: its money is the record's
+//     (dailyMoney.priceNewRow), nothing is multiplied, and the pages move
+//     such rows into the table at every load (carriedAsSent).
+//   - "Below level 3" is the money rules' own test (mayPriceBid): admin and
+//     level 3 in Turf, Paving, Kiewit Pinetree and Kiewit Mansio. In any other
+//     division nobody prices a daily row, admin included, and nobody's units
+//     go past the hold there (no page writes daily rows there).
+const TOO_LARGE = Symbol('too large');
+const overflowed = err => (err && err.code === '22003' ? TOO_LARGE : Promise.reject(err));
+const tooLarge = res => res.status(400).json({ error: 'Invalid', detail: rowOps.TOO_LARGE_TEXT });
+/** Does `n` (null for none) fit a NUMERIC(14,4) column, its text rounded as Postgres rounds it? */
+const fitsColumn = n => n == null || (Number.isFinite(n) && Math.abs(n) < 9999999999.99995);
+// The NUMERIC(14,4) columns among _rowToValues's: rate, labour hours, machine
+// price, machine hours, units, unit cost, material cost, quantity, the two
+// overrides and the crew size.
+const NUMERIC_VALUES = [10, 11, 13, 14, 18, 19, 20, 21, 22, 23, 24];
+const rowFits = r => { const v = _rowToValues(r, null, null, null); return NUMERIC_VALUES.every(i => fitsColumn(v[i])); };
+/** Is `row`, not stored yet, one its job's record carries (ctx.embedded), sent with the record's own units? */
+const carriedAsSent = (ctx, row) => {
+  const was = ctx && ctx.embedded ? ctx.embedded.get(String(row && row.id)) : undefined;
+  return Boolean(was) && parseFloatOrZero(was.units_purchased) === parseFloatOrZero(row.units_purchased);
+};
+
 /**
  * Who worked a row its job's record still carries (ctx.embedded, read by
  * dailyMoney.readKeeperContext), where the row sent leaves a key of it out
@@ -895,8 +939,8 @@ module.exports = async (req, res) => {
       let toWrite = clean;
       const mayPrice = mayPriceBid(payload, division);
       const keepers = clean.filter(r => keeperRow(mayPrice, r, req.body));
+      let ctx = null;
       if (keepers.length) {
-        let ctx;
         try {
           ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: String(projectId), rows: keepers, newRows: true });
         } catch (err) { return refusePriceRead(res, err); }
@@ -906,7 +950,25 @@ module.exports = async (req, res) => {
         const kept = new Set(keepers);
         toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
       }
-      if (toWrite.length) await insertRows(sql, projectId, companyCode, division, toWrite);
+      // A number too large for a daily entry (above): the whole request 400,
+      // before anything is written. Every value, as Postgres rounds it; below
+      // level 3 a new row's units of 1,000,000 or more. Not a row already
+      // stored, under any company (the insert adds nothing for it: its row id
+      // is taken), nor one its job's record carries with those units (its
+      // money is the record's: carriedAsSent).
+      if (!toWrite.every(rowFits)) return tooLarge(res);
+      if (!mayPrice) {
+        const big = toWrite.filter(r => rowOps.unitsHeld(parseFloatOrZero(r.units_purchased)) && !carriedAsSent(ctx, r))
+          .map(r => String(r.id));
+        if (big.length) {
+          const have = new Set((await sql`
+            SELECT row_id FROM daily_tracking WHERE row_id = ANY(${big})
+          `).map(s => String(s.row_id)));
+          if (big.some(rid => !have.has(rid))) return tooLarge(res);
+        }
+      }
+      const inserted = toWrite.length ? await insertRows(sql, projectId, companyCode, division, toWrite).catch(overflowed) : null;
+      if (inserted === TOO_LARGE) return tooLarge(res);
       // A keeper's truck's row takes its entry's rate, read again now the
       // row is in: a trucking save linking it may have landed after the read
       // above, and found no row to give its rate to (settleTruckRows). So
@@ -983,7 +1045,7 @@ module.exports = async (req, res) => {
         // applied. Other fields in the body are silently ignored even if
         // the client sends them, so a tampered request can't overwrite
         // payroll-approved data.
-        await sql`
+        const partial = await sql`
           UPDATE daily_tracking SET
             cost_code  = ${row.cost_code || null},
             sub_code   = ${row.sub_code  || null},
@@ -993,7 +1055,8 @@ module.exports = async (req, res) => {
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
             AND timesheet_entry_id IS NOT NULL
-        `;
+        `.catch(overflowed);
+        if (partial === TOO_LARGE) return tooLarge(res);
         return res.json({ ok: true, partial: true });
       }
 
@@ -1027,6 +1090,14 @@ module.exports = async (req, res) => {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
+      // Below level 3, units of 1,000,000 or more ("A number too large for a
+      // daily entry" above): 400, nothing written, for a row not stored yet
+      // (below, once its job's record is read: one the record carries with
+      // these units is not held), and for a change of a stored row's units,
+      // which the write itself weighs (it changes nothing then). After the
+      // three refusals above, which keep their answers.
+      const heldUnits = !mayPriceBid(payload, division) && rowOps.unitsHeld(parseFloatOrZero(row.units_purchased));
+
       // Below level 3 the money is the server's (dailyMoney): a keeper's row
       // keeps what is stored, or is priced where an input that sets a price
       // changed; a row not stored yet is priced as a new one.
@@ -1053,6 +1124,7 @@ module.exports = async (req, res) => {
         equip_total_override: null, total_cost: null,
       };
       let cand = { candRate: null, empOnList: false, eqOnList: false, eqPrice: 0 };
+      let carriedRow = false;
       if (keep) {
         try {
           // The job a stored row is stored under (the write does not move it),
@@ -1072,8 +1144,10 @@ module.exports = async (req, res) => {
           if (!existingDt) { const carried = carriedPeople(asNew, ctx); Object.assign(row, carried); Object.assign(asNew, carried); }
           fresh = dailyMoney.priceNewRow(asNew, ctx);
           cand = dailyMoney.putCandidates(row, ctx);
+          carriedRow = !existingDt && carriedAsSent(ctx, asNew);
         } catch (err) { return refusePriceRead(res, err); }
       }
+      if (heldUnits && !existingDt && !carriedRow) return tooLarge(res);
       const truckKey = `${companyCode}:fct_trucking:${division}`;
       const { SQL_HAUL_RE: HAUL_RE, SQL_TRAVEL_RE: TRAVEL_RE, SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
       // A truck's own row (job class Trucking, no labour hours) that an entry
@@ -1099,7 +1173,7 @@ module.exports = async (req, res) => {
       // the row as stored then: a stale copy cannot put back a price a level 3
       // set meanwhile. A truck's row is never re-priced here.
       if (projectId) {
-        await sql`
+        const upserted = await sql`
           WITH link AS (
             SELECT te->>'project_id' AS project_id, 0 AS pref,
                    round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
@@ -1190,7 +1264,13 @@ module.exports = async (req, res) => {
             updated_at      = NOW()
           WHERE daily_tracking.company_code = ${companyCode}
             AND daily_tracking.division     = ${division}
-        `;
+            AND NOT (${heldUnits}::boolean AND daily_tracking.units_purchased IS DISTINCT FROM EXCLUDED.units_purchased)
+          RETURNING daily_tracking.row_id
+        `.catch(overflowed);
+        if (upserted === TOO_LARGE) return tooLarge(res);
+        // Held units that change the stored row's, as it stands now: nothing
+        // was written.
+        if (heldUnits && !(Array.isArray(upserted) && upserted.length)) return tooLarge(res);
       } else {
         // No job sent (a row added on the phone form, edited before a reload):
         // only a stored row changes. The same money rules, the new values
@@ -1263,8 +1343,10 @@ module.exports = async (req, res) => {
             updated_at      = NOW()
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
+            AND NOT (${heldUnits}::boolean AND units_purchased IS DISTINCT FROM ${units}::numeric(14,4))
           RETURNING row_id
-        `;
+        `.catch(overflowed);
+        if (changed === TOO_LARGE) return tooLarge(res);
         // The row was there when read and is not now: deleted in between, so
         // this changed nothing. As for a write that put a row back (below):
         // the tab is told it is gone, and what it sent is kept. Without a
@@ -1276,6 +1358,8 @@ module.exports = async (req, res) => {
             await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
             return removedAnswer(res, t, line);
           }
+          // Held units that change the stored row's, as it stands now.
+          if (heldUnits) return tooLarge(res);
         }
       }
       // A delete landing between the read above and this write (the row was

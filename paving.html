@@ -3930,6 +3930,24 @@ function _drSaveFail(msg) {
   _drInflight = Math.max(0, _drInflight - 1);
   _drShowSave('error', msg || 'Save failed');
 }
+/**
+ * A daily entry's save the server refused as it was sent: a 400 that says why
+ * in plain words ("A number in this change is too large to store on a daily
+ * entry."). Said in a line of its own beside the save banner that stays until
+ * closed (_jobNotice), as a job save's refusal is: the indicator's "Update
+ * failed" is replaced by the next save's "Saved", and a replay's by its count.
+ * One line per entry; a later refusal of the same entry replaces it.
+ */
+function _drSayRefused(r, rowId, projectId, isNew) {
+  if (!r || r.status !== 400 || typeof r.json !== 'function') return Promise.resolve();
+  return r.json().catch(() => null).then(j => {
+    const why = j && typeof j.detail === 'string' ? j.detail.trim() : '';
+    if (!why) return;
+    const on = projectId ? ` on ${_jobNameOf(projectId)}` : '';
+    _jobNotice('dr-refused:' + rowId,
+      `${isNew ? 'A new daily entry' : 'Your change to a daily entry'}${on} was not saved: ${why.slice(0, 200)}`);
+  });
+}
 
 async function _fetchRetry(url, opts, retries) {
   if (retries === undefined) retries = 3;
@@ -4060,7 +4078,7 @@ async function _walReplay() {
     const ids = Object.keys(_walRead());
     if (!ids.length) return;
     const now = Date.now();
-    let replayed = 0, expired = 0;
+    let replayed = 0, expired = 0, refused = 0;
     for (const id of ids) {
       const entry = _walRead()[id];
       // A write of a row deleted since is not replayed: it would put the row back.
@@ -4094,7 +4112,10 @@ async function _walReplay() {
         // row is gone for good, so retire the entry and drop the local copy.
         if (r.status === 409) _drDropRowLocally(entry.rowId);
         if (r.ok || r.status === 409) { _walRemove(id); _drSaveOk(); replayed++; }
-        else if (r.status >= 400 && r.status < 500) { _walRemove(id); _drSaveFail('Rejected by server'); }
+        else if (r.status >= 400 && r.status < 500) {
+          _walRemove(id); _drSaveFail('Rejected by server'); refused++;
+          await _drSayRefused(r, entry.rowId, entry.projectId, entry.method === 'POST');
+        }
         else { _drSaveFail('Replay failed'); }
       } catch (err) {
         console.warn('[WAL] replay entry failed:', id, err.message);
@@ -4106,6 +4127,9 @@ async function _walReplay() {
     const remaining = Object.keys(_walRead()).length;
     if (remaining > 0) {
       _drShowSave('error', `${remaining} unsaved row(s) — will retry`);
+    } else if (refused) {
+      // Not "Recovered": a row of it was refused, and is not saved.
+      _drShowSave('error', `${refused} row(s) not saved`);
     } else if (replayed) {
       _drShowSave('saved', `Recovered ${replayed} row(s)`);
     }
@@ -4284,6 +4308,7 @@ function drPost(projectId, row) {
       console.warn('[daily-rows] POST failed:', r.status);
       if (r.status >= 400 && r.status < 500) _walRemove(walId);
       _drSaveFail('Row not saved');
+      return _drSayRefused(r, row.id, projectId, true);
     }
   }).catch(err => {
     console.warn('[daily-rows] POST error:', err.message);
@@ -4484,6 +4509,7 @@ function _drPutNow(rowId, row) {
         });
       }
       _drSaveFail('Update failed');
+      return _drSayRefused(r, rowId, row._projectId || null, false);
     } else {
       _walRemove(walId);
       _drSaveOk();
@@ -4518,6 +4544,8 @@ function _drFlushPending() {
         keepalive: Boolean(release),
       });
       if (release) sent.then(release, release);
+      // Refused as sent (400): said, for when the tab is back (_drSayRefused).
+      sent.then(r => _drSayRefused(r, rowId, row._projectId || null, false)).catch(() => {});
     } catch (_) {}
   });
   // Clear after flushing

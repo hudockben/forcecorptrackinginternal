@@ -90,6 +90,7 @@ const MONEY = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_t
 const PEOPLE_KEYS = ['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers'];
 const hasAny = (o, keys) => Boolean(o) && keys.some(k => Object.prototype.hasOwnProperty.call(o, k));
 const PAYROLL_EDIT = 'This row comes from payroll; un-approve it in payroll to change it.';
+const TOO_LARGE_TEXT = 'A number in this change is too large to store on a daily entry.';
 const PAYROLL_DELETE = 'This row was auto-injected from a payroll-approved timesheet and cannot be deleted from the division tab. Un-approve the timesheet entry in payroll.html instead.';
 
 // ── Who signs in ─────────────────────────────────────────────────────────
@@ -1286,8 +1287,14 @@ const quietly = async fn => {
     // A unit cost level 2 is not sent is not found from where units overflow.
     await sqlRow('ov-1', { type: 'Material', cost: 'Materials', sub: 'Sod', units: 10, unitCost: 37.5, matCost: 375 });
     const big = await patch('ov-1', { units_purchased: 1000000 }, { as: 't_l2' });
-    ok('level 2: units of 1,000,000 or more refused, 400, nothing written', big.statusCode === 400 && /less than 1,000,000/.test(big.body.detail)
-      && num((await rowById('ov-1')).units_purchased) === 10, big.body);
+    ok('level 2: units of 1,000,000 or more refused, 400 in the plain too-large words, nothing written', big.statusCode === 400
+      && big.body.detail === TOO_LARGE_TEXT && num((await rowById('ov-1')).units_purchased) === 10, big.body);
+    const huge = await patch('ov-1', { units_purchased: 1e10 }, { as: 't_l2' });
+    ok('level 2: units of 10,000,000,000: the same words, not "must be a number"', huge.statusCode === 400 && huge.body.detail === TOO_LARGE_TEXT
+      && num((await rowById('ov-1')).units_purchased) === 10, huge.body);
+    const edge = await patch('ov-1', { units_purchased: 999999.99995 }, { as: 't_l2' });
+    ok('level 2: 999,999.99995 (stored as 1,000,000.0000) refused the same way, nothing written', edge.statusCode === 400
+      && edge.body.detail === TOO_LARGE_TEXT && num((await rowById('ov-1')).units_purchased) === 10, edge.body);
     const fine = await patch('ov-1', { units_purchased: 999999 }, { as: 't_l2' });
     ok('…999,999: written, priced by the server', fine.statusCode === 200 && num((await rowById('ov-1')).material_cost) === 37499962.5, fine.body);
     await sqlRow('ov-2', { type: 'Material', cost: 'Materials', sub: 'Sod', units: 10, unitCost: 20000, matCost: 200000 });
@@ -1362,7 +1369,9 @@ const quietly = async fn => {
       late.statusCode === 409 && late.body.error === 'This cost row was removed' && !(await anyRow('gd-6')), late.body);
     await sqlRow('gd-5');
     const hb = await patch('gd-5', { labor_hours: 5e10 });
-    ok('a number at the column\'s limit: 400 in words, not the database\'s 500', hb.statusCode === 400 && hb.body.detail === 'labor_hours must be a number.', hb.body);
+    ok('a number at the column\'s limit: 400 in the plain too-large words, not the database\'s 500', hb.statusCode === 400 && hb.body.detail === TOO_LARGE_TEXT, hb.body);
+    const nn = await patch('gd-5', { labor_hours: 'abc' });
+    ok('(guard) a value that is not a number: "labor_hours must be a number."', nn.statusCode === 400 && nn.body.detail === 'labor_hours must be a number.', nn.body);
   });
 
   await section('[25] receipts kept: a finished card\'s within 2 days, and a remove that finished a part left', async () => {

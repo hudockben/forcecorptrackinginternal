@@ -146,6 +146,16 @@ const PRICE_KEYS = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'eq
 // product stops fitting: only one of $10,000 a unit or more could still
 // overflow, and that is answered as any number too large (400).
 const UNITS_MAX_BELOW_L3 = 1e6;
+// The one answer to a number too large for a daily entry, whichever it was
+// and on every path that writes one (here and api/daily-rows.js): a value
+// past its column (NUMERIC(14,4)), a cost the server works out from one, or
+// units below level 3 that would be stored as 1,000,000 or more. Never the
+// database's own words.
+const TOO_LARGE_TEXT = 'A number in this change is too large to store on a daily entry.';
+// Units held below level 3, for the number as the driver sends it (its text,
+// which Postgres rounds half away from zero to 4 places): from 999,999.99995,
+// stored as 1,000,000 or more.
+const unitsHeld = n => Math.abs(n) >= UNITS_MAX_BELOW_L3 - 0.00005;
 
 const WORDS = {
   division: 'division query param is required',
@@ -493,11 +503,11 @@ function checkFields(fields, { mayPrice }) {
     } else if (NUM_FIELDS.includes(k)) {
       if (v === null || v === '') { out[k] = 0; continue; }
       const f = typeof v === 'number' ? v : (typeof v === 'string' ? Number(v.trim()) : NaN);
-      if (!Number.isFinite(f) || Math.abs(f) >= 1e10) {
+      if (!Number.isFinite(f)) {
         return { status: 400, body: { error: 'Invalid', detail: `${k} must be a number.` } };
       }
-      if (!mayPrice && k === 'units_purchased' && Math.abs(f) >= UNITS_MAX_BELOW_L3) {
-        return { status: 400, body: { error: 'Invalid', detail: `${k} must be less than 1,000,000.` } };
+      if (Math.abs(f) >= 1e10 || (!mayPrice && k === 'units_purchased' && unitsHeld(f))) {
+        return { status: 400, body: { error: 'Invalid', detail: TOO_LARGE_TEXT } };
       }
       out[k] = f;
     }
@@ -700,7 +710,7 @@ async function patchRow(ctx) {
     FROM (SELECT 1) one LEFT JOIN u ON true
   `.catch(err => { if (err && err.code === '22003') return TOO_LARGE; throw err; });
   if (wrote === TOO_LARGE) {
-    return res.status(400).json({ error: 'Invalid', detail: 'A number in this change is too large to store on a daily entry.' });
+    return res.status(400).json({ error: 'Invalid', detail: TOO_LARGE_TEXT });
   }
   const out = wrote[0] || {};
   if (out.row_id == null) {
@@ -1499,3 +1509,7 @@ module.exports = {
   readFeed, readRowsAsOf, patchRow, removeRow, restoreRow, postAction, sweepDailyReceipts,
   PATCH_FIELDS, RECEIPT_KIND, CODE_KIND, codeMarkerId, hooks,
 };
+// The plain too-large answer and the units hold, for the old save as well
+// (api/daily-rows.js).
+module.exports.TOO_LARGE_TEXT = TOO_LARGE_TEXT;
+module.exports.unitsHeld = unitsHeld;
