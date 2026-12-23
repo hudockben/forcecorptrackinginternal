@@ -649,6 +649,7 @@ module.exports = async (req, res) => {
 
   // Namespace the DB key by company so each company's data is isolated
   const scopedKey = `${payload.companyCode}:${key}`;
+  if (req.method === 'PATCH' && /^fct_trucking_(?:labor_)?schedule$/.test(key)) return require('../lib/dispatch-entries').refusePatch(res);
 
   // A list changed one entry at a time, on the version read
   // (api/lib/list-entries.js): no page sends one yet. Every other method is
@@ -972,6 +973,7 @@ module.exports = async (req, res) => {
     // does not take its old names for entries it dropped. A no-op for every
     // other key, and for a company that has renamed nothing.
     value = await renameForSave(sql, payload.companyCode, key, value);
+    if (/^fct_trucking_(?:labor_)?schedule$/.test(key)) return require('../lib/dispatch-entries').saveWhole(sql, req, res, payload, key, scopedKey, value);
 
     // The version the save was read at (api/lib/job-version.js), for a key
     // that carries one: written only over the record at that version, in the

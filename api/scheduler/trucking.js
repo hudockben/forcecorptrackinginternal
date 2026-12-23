@@ -24,11 +24,22 @@
  * trucking holds in the past is in neither side of the diff and cannot be
  * touched. And a removal here leaves a tombstone in `deleted`, the same record
  * trucking's own Delete button writes, so Records still shows the work.
+ *
+ * The replay is api/lib/dispatch-entries.js callMutate, on the version read
+ * (api/lib/blob-entries.js casBlob): a dispatcher's save that lands between
+ * its read and its write sends it round again, and nothing of theirs is lost.
+ * An edit takes only the fields the Scheduler changed; a haul someone deleted
+ * is not put back (answered in `deleted`), except the same login's own Ctrl+Z
+ * within 24 hours; the stamps a row carries are the server's.
+ *
+ * The same POST with an `op` changes one haul (add, set, remove, restore) on
+ * the board as stored, at the levels dispatch-entries.js handleOp names. No
+ * page sends one yet.
  */
 
 const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('../lib/auth');
-const { syncForKey } = require('../lib/sync-normalized');
+const DE = require('../lib/dispatch-entries');
 
 // The only two keys this endpoint will touch. Mirrors SCHED_BOARDS in
 // trucking.html and TRUCKING_BOARDS in board.js.
@@ -72,25 +83,23 @@ function merge3(base, ours, theirs) {
 
 /** The record a removed haul leaves behind — the row as it stood, the day it
  *  was on, when it went and who took it. Same shape as schedArchiveRemoval in
- *  trucking.html, because Records reads both without knowing which wrote it. */
-function tombstone(row, date, username) {
-  const lean = {};
-  Object.keys(row).forEach(k => { const v = row[k]; if (v !== '' && v != null && k !== '_d') lean[k] = v; });
-  lean._d = date;
-  lean.removedAt = new Date().toISOString();
-  lean.removedBy = username || '';
-  return lean;
-}
+ *  trucking.html, because Records reads both without knowing which wrote it.
+ *  (dispatch-entries.js writes it, for this call and for an op's remove.) */
+const tombstone = DE.archiveEntry;
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+  // One haul at a time: its own levels, in Truck Tracking or the Scheduler.
+  if (req.body && typeof req.body === 'object' && req.body.op !== undefined) {
+    return DE.handleOp(neon(process.env.DATABASE_URL), req, res, payload);
+  }
   if (!hasDivisionAccess(payload, 'scheduler')) {
     return res.status(403).json({ error: 'Scheduler access required' });
   }
@@ -105,44 +114,13 @@ module.exports = async (req, res) => {
   const base = baseR.map, ours = oursR.map;
 
   const sql = neon(process.env.DATABASE_URL);
-  const scopedKey = payload.companyCode + ':' + key;
 
   try {
-    const got = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
-    const value = got.length && got[0].value && typeof got[0].value === 'object' && !Array.isArray(got[0].value)
-      ? got[0].value : {};
-    const theirs = (value.assignments && typeof value.assignments === 'object' && !Array.isArray(value.assignments))
-      ? value.assignments : {};
-
-    const assignments = merge3(base, ours, theirs);
-
-    // Rows the board took off. Only ids the caller actually read can be
-    // removed, so this can never reach a haul the scheduler never saw.
-    const live = new Set();
-    for (const d in ours) (ours[d] || []).forEach(r => live.add(r.id));
-    const deleted = (value.deleted && typeof value.deleted === 'object' && !Array.isArray(value.deleted))
-      ? { ...value.deleted } : {};
-    for (const d in base) (base[d] || []).forEach(r => { if (!live.has(r.id)) deleted[r.id] = tombstone(r, d, payload.username); });
-
-    // hidden is trucking's own display setting and is written straight back
-    // untouched — this board has no opinion about which drivers it shows.
-    const next = {
-      version: 1,
-      assignments,
-      hidden: Array.isArray(value.hidden) ? value.hidden : [],
-      deleted,
-    };
-
-    await sql`
-      INSERT INTO app_data (key, value, updated_at)
-      VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
-      ON CONFLICT (key)
-      DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-    `;
-    try { await syncForKey(sql, payload.companyCode, key, next); }
-    catch (err) { console.error('[sync-normalized] scheduler/trucking', key, err.message); }
-
-    return res.json({ ok: true, assignments });
+    // The difference replayed by id onto the board as it now is (each
+    // attempt reads it again), never Busy: answered { ok, assignments } as
+    // before, plus `deleted` where it set a haul aside.
+    const out = await DE.saveCall(sql, payload, key, base, ours);
+    return res.status(out.status).json(out.body);
   } catch (err) {
     console.error('[scheduler/trucking]', err.message);
     return res.status(500).json({ error: 'Failed to save to the trucking schedule', detail: err.message });

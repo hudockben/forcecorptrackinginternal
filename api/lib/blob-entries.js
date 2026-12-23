@@ -206,6 +206,7 @@ const RESERVED_KINDS = Object.freeze([
 // whichever modules are loaded. Empty until the first store.
 const STORES = Object.freeze({
   driver_login: 'fct_trucking_driver_logins',
+  dispatch_haul: 'fct_trucking_schedule, fct_trucking_labor_schedule',
 });
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
@@ -1054,14 +1055,17 @@ const endpointNote = n => n.via !== VIA.whole;
 
 /**
  * A whole save of an entry store merged onto the stored value. ctx: { who,
- * tier, tombs, notes, horizon, base, readVersion }. Returns { value, tombs,
- * lifts, notes, rejects, deleted, changed, marker }.
+ * tier, tombs, notes, horizon, base, readVersion, marker? }: `marker`, a
+ * markerOf answer the store worked out itself (one that knows which of the
+ * copy's entries it never read back), in place of markerOf's on the whole
+ * copy. Returns { value, tombs, lifts, notes, rejects, deleted, changed,
+ * marker }.
  */
 function mergeEntries(store, stored, copy, ctx) {
   const S = listEntries(store, stored);
   const C = listEntries(store, copy);
   const who = ctx.who === undefined ? null : ctx.who;
-  const marker = markerOf(store, S.list, C.list, { base: ctx.base, readVersion: ctx.readVersion });
+  const marker = ctx.marker || markerOf(store, S.list, C.list, { base: ctx.base, readVersion: ctx.readVersion });
   const storedBy = new Map(S.list.map(x => [x.id, x]));
   const copyIds = new Set(C.list.map(x => x.id));
   const notesFor = new Map();
