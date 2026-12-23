@@ -1397,6 +1397,9 @@ async function guard() {
     const base = summaryOf(reqBase('api/lib/mathis-actions/registry.js'), reqBase('api/lib/mathis-actions/kinds'));
     const now = summaryOf(registry, rowKinds);
     const later = laterModules();
+    // The groups after G2 (PR 4 G6 on) put their records kinds after job; those
+    // are their own suites' to hold, set aside here.
+    if (now.records) now.records = now.records.slice(0, now.records.indexOf('job') + 1);
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
     const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds) && !later.kinds.includes(k));
     ok('every kind before G2 unchanged (family, records, verb, red, tool, multi, card fields)', !changedK.length, changedK);
@@ -1432,7 +1435,7 @@ async function guard() {
       if (flat(a) !== flat(strip(intent.readIntent(str)))) diff.push(str);
     }
     ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, the families added since aside`, corpus.size > 5000 && !diff.length, diff.slice(0, 5));
-    ok('…the delete kinds unchanged (G2 adds none)', same(baseIntent.DELETE_KINDS, intent.DELETE_KINDS.filter(k => !later.kinds.includes(k))));
+    ok('…the delete kinds unchanged (G2 adds none; the later groups\' own aside)', same(baseIntent.DELETE_KINDS, intent.DELETE_KINDS.filter(k => !later.kinds.includes(k))));
     // The design note, written here on its own: no phrase gains the job
     // family unless it names a job (the word job or project), a job number,
     // or a record phrase (a capitalised name right after a word only a job

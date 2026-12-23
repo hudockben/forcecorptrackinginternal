@@ -387,6 +387,9 @@ ROW_ALL.push(...PR4_G4_KINDS);
 // PR 4 G3: a job's invoices, Turf's combined invoices and contract by year (kinds/invoices.js).
 const PR4_G3_KINDS = ['job.invoice', 'job.invoice.add', 'job.invoice.delete', 'job.combo', 'job.combo.delete', 'job.contractYears'];
 ROW_ALL.push(...PR4_G3_KINDS);
+// PR 4 G6: a job's Construction Schedule (kinds/conschedule.js).
+const PR4_G6_KINDS = ['conschedule.row', 'conschedule.row.add', 'conschedule.row.delete', 'conschedule.header'];
+ROW_ALL.push(...PR4_G6_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -417,6 +420,9 @@ for (const k of ROW_ALL) {
   // A job's bid lines (PR 4 G4): the same, and nothing of a change order (sales is never sent them).
   else if (/^bid\./.test(k)) ok(`${k}: sales sees the job's identity only, or nothing of a change order`, K.cardFields.sales.sections.length === 0
     && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(/^bid\.co\./.test(k) ? [] : ['job', 'division']), K.cardFields.sales);
+  // A job's Construction Schedule (PR 4 G6): Turf's sales tab shows the schedule; its card, the job's identity only.
+  else if (/^conschedule\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
   else ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
     && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
 }
@@ -745,7 +751,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -2128,6 +2134,8 @@ MULTI_KINDS.push('job.fields', 'job.homeYear');
 MULTI_KINDS.push('bid.line', 'bid.complete');
 // PR 4 G3: the same change to several invoices of one job.
 MULTI_KINDS.push('job.invoice');
+// PR 4 G6: the same change on several rows of one Construction Schedule.
+MULTI_KINDS.push('conschedule.row');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

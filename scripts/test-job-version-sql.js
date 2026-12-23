@@ -393,7 +393,8 @@ const figureText = body => JSON.stringify(withoutTimes(body === undefined ? null
 // names, a weighing basis, a year's bid budget, a daily row's money, or any
 // of the figures the record holds.
 function moneyIn(body) {
-  const text = JSON.stringify(body === undefined ? null : body);
+  // A version stamp's own digits ("…T17:01:38.880147Z") are no figure.
+  const text = JSON.stringify(body === undefined ? null : body).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, '(stamp)');
   const found = [];
   for (const k of ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost', 'pctBasis', 'bid', 'rate', 'equip_unit_cost',
     'material_cost', 'total_cost', 'equip_total_override']) {
@@ -839,6 +840,11 @@ async function testWipe() {
 // ── T10: no money below level 3 ───────────────────────────────────────────
 async function testNoMoney() {
   console.log('\n[T10] no money in any answer below level 3');
+  // The check itself: a figure the record holds is found; a version stamp
+  // whose digits happen to hold one ("…38.880147Z") is not.
+  assert('(the check) a stamp\'s digits are no figure: "…38.880147Z" reads clean, "8.88" in a box does not',
+    !moneyIn({ ok: true, version: '2026-12-23T17:01:38.880147Z' }).length && moneyIn({ ok: true, amount: '8.88' }).includes('8.88'),
+    [moneyIn({ ok: true, version: '2026-12-23T17:01:38.880147Z' }), moneyIn({ ok: true, amount: '8.88' })]);
   for (const [who, user] of [['level 1', U.T_L1], ['level 2', U.T_L2]]) {
     const job = await seed('turf', RICH());
     let r = await get(user, job.key, V1);
@@ -956,8 +962,18 @@ async function testBetween() {
   await seedKey(cs, { rows: [row('r1'), row('r2')], header: { pm: 'Ann' } });
   read = await get(U.T_L3, cs, V1);
   read0 = { value: read.body.value, version: read.body.version || await dbVersion(cs) };
-  m = await mathisPatch(cs, { header: { pm: 'Bea' } });
-  assert('Mathis\'s partial update of the schedule lands between', m.status === 200, JSON.stringify(m));
+  // Mathis changes a schedule by a whole save on the version it read
+  // (kinds/conschedule.js); its partial update of one is refused (G6).
+  m = await mathisPatch(cs, { header: { pm: 'Zed' } });
+  assert('Mathis\'s partial update of a schedule: 403, nothing merged (G6)', m.status === 403 && (await blob(cs)).header.pm === 'Ann', JSON.stringify(m));
+  const mathisSave = async (key, change) => {
+    const baseVersion = await dbVersion(key);
+    const value = change(clone(await blob(key)));
+    return quiet(() => invoke('data/[key]', {
+      method: 'PUT', query: { key, versions: '1' }, body: { value, baseVersion }, authorization: 'Bearer ' + U.T_L3.token }));
+  };
+  m = await mathisSave(cs, v => Object.assign(v, { header: Object.assign({}, v.header, { pm: 'Bea' }) }));
+  assert('Mathis\'s whole save of the schedule, on the version it read, lands between', m.status === 200, JSON.stringify(m));
   const mine = clone(read0.value);
   mine.rows[1].description = 'Edited';
   r = await put(U.T_L3, cs, mine, on(read0.version), V1);

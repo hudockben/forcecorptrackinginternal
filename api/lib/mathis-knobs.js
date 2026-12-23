@@ -135,4 +135,42 @@ async function patchKnobs(sql, req, key, scopedKey, fields, onBase) {
   return { fields: out, remove: off, kept: false };
 }
 
-module.exports = { MATHIS_CALL, KNOBS, isMathisCall, knob, patchRefusal, patchKnobs };
+// Paving has no Construction Schedule (job-field-tiers.js CONSCHEDULE_TIERS
+// paving: none; job-version.js SCHEDULE_RE leaves its keys out): no kind
+// writes one, and a Mathis save of one under Paving's prefix is refused.
+const PAVING_SCHEDULE_RE = /^fct_paving_conschedule_(?!templates$)[a-zA-Z0-9_-]+$/;
+/** A Construction Schedule's key, Paving's prefix included (the Mathis gates below). */
+const isScheduleKeyAny = key => JV.isScheduleKey(key) || PAVING_SCHEDULE_RE.test(String(key || ''));
+
+/**
+ * Tightening (G6): a Mathis save of a job's Construction Schedule, only by
+ * whom may change one from chat (job-field-tiers.js CONSCHEDULE_TIERS: Turf
+ * level 3, admin and platform; Kiewit and Mansio level 2 and up; never
+ * sales, level 1 or Turf level 2). No card deletes a schedule, so a Mathis
+ * delete of one is refused at every level. Its words, or null (not a Mathis
+ * call, not a schedule, or allowed). The handler asks it before it reads the
+ * base version, so a login the tiers refuse is told so, never Conflict.
+ */
+function scheduleRefusal(req, key, payload, deleting) {
+  if (!isMathisCall(req) || !isScheduleKeyAny(key)) return null;
+  if (PAVING_SCHEDULE_RE.test(String(key))) return 'Paving has no Construction Schedule.';
+  if (deleting) return 'A Construction Schedule is never deleted from chat.';
+  // A Turf key names no division (auth.divisionForKey answers null for it).
+  const d = divisionForKey(key) || 'turf';
+  if (tiers.conscheduleAllowed(payload, d)) return null;
+  return d === 'turf' ? 'A Turf Construction Schedule is changed from chat by level 3 and admin only.'
+    : 'A Construction Schedule is changed from chat by level 2 and up only.';
+}
+
+/**
+ * Tightening (G6): no Mathis merge into a Construction Schedule. Every card
+ * sends the whole stored schedule with its one change (kinds/conschedule.js),
+ * so a marked PATCH of one is refused at every level. Its words, or null.
+ */
+function schedulePatchRefusal(req, key) {
+  if (!isMathisCall(req) || !isScheduleKeyAny(key)) return null;
+  if (PAVING_SCHEDULE_RE.test(String(key))) return 'Paving has no Construction Schedule.';
+  return 'A Construction Schedule is changed from chat by a whole save.';
+}
+
+module.exports = { MATHIS_CALL, KNOBS, isMathisCall, knob, patchRefusal, patchKnobs, scheduleRefusal, schedulePatchRefusal, isScheduleKeyAny };

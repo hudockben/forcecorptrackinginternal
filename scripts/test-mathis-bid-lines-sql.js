@@ -972,10 +972,18 @@ async function guard() {
       delKinds: Object.fromEntries(Object.entries(r.delKinds || {}).filter(([f]) => OLDF.has(f))),
       change: r.poChange || r.families.filter(f => OLDF.has(f)).length > 0 });
     const diff = [];
+    // A phrase a later lane's family now reads (PR 4 G6's Construction
+    // Schedule header, say, once read as G2's job) is that lane's suites' to hold.
+    const laterReads = r => r.families.concat(r.delFamilies).some(f => later.families.includes(f));
+    let setAside = 0;
     for (const str of corpus) {
       let a;
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
-      if (flat(a) !== flat(strip(intent.readIntent(str)))) diff.push(str);
+      const r = intent.readIntent(str);
+      if (flat(a) !== flat(strip(r))) {
+        if (laterReads(r)) setAside++;
+        else diff.push(str);
+      }
     }
     // No phrase gains bid-line unless it names a bid line's own word, or a
     // line's field with its line or job named.
@@ -990,7 +998,7 @@ async function guard() {
       opened++;
       if (!named(str)) gained.push(str);
     }
-    ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, bid-line aside; none opens bid-line unless it names`
+    ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, bid-line aside (and ${setAside} a later lane's family reads); none opens bid-line unless it names`
       + ` a bid line, a sub code, a change order, Plan / Day, or a line's field with its job (${opened} open it)`,
     corpus.size > 5000 && !diff.length && opened > 5 && !gained.length, [diff.slice(0, 5), gained.slice(0, 5)]);
   } catch (err) {

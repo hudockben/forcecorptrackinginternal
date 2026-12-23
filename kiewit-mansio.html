@@ -32808,11 +32808,15 @@ const _bootReady = (async () => {
   // a tick after the saves have landed). The message's ids are not needed:
   // the read is of every job the index lists.
   //
+  // A job's Construction Schedule ('conschedule', PR 4 G6) reads the one open
+  // on the Construction Schedule tab again (_csRecordsRead), and the bid's
+  // completion of the job the bid view shows.
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -32825,6 +32829,8 @@ const _bootReady = (async () => {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'job') {
       _fctJobRead(Date.now());
+    } else if (kind === 'conschedule') {
+      if (typeof _csRecordsRead === 'function') _csRecordsRead().catch(() => {});
     } else if (kind === 'lists') {
       _listReadSoon(LISTS_KEY).catch(() => {});
     } else if (kind === 'cs-template') {
@@ -38666,6 +38672,39 @@ function _csPickJob() {
     || projectsList.find(x => (x['project-name'] || '').trim().toLowerCase() === val.toLowerCase());
   if (!p) { alert('No job matches “' + val + '”. Pick one from the list.'); return; }
   _csLoadJob(p.id);
+}
+// A change to a job's Construction Schedule saved elsewhere ('fct-records',
+// kind 'conschedule': a Mathis card confirmed in this browser). The schedule
+// open here is read again and drawn: not at the version it holds, not while
+// it holds a change of its own not yet saved (that save meets Conflict and
+// puts its change on the one stored), not while one of its boxes has the
+// cursor (read again once it is left), and never older than the version it
+// holds (versions are UTC times to the microsecond: they compare as text).
+// A read never saves: the one-time cleanups of the load are the next
+// change's to save. The bid's completion is read again for the job open
+// here and the one the bid view shows.
+async function _csRecordsRead() {
+  const projId = _csProjId;
+  if (typeof bidViewProjId !== 'undefined' && bidViewProjId && bidViewProjId !== projId) _loadBidCsCompletion(bidViewProjId).catch(() => {});
+  if (!projId || !_csData) return;
+  const got = await apiGetChecked(_csKey(projId), { versions: true });
+  if (_csProjId !== projId || !_csData || !got.ok) return;   // another job, or a failed read: the schedule as it is
+  if (_csBase && got.version && got.version === _csBase.v) return;
+  // Older than what this page holds: its own save (or a Conflict's read)
+  // landed while this read was out. Never taken back to it.
+  if (_csBase && _csBase.v && got.version && got.version < _csBase.v) return;
+  if (_csIsDirty()) return;
+  const root = document.getElementById('construction-root');
+  const el = document.activeElement;
+  if (root && el && root.contains(el) && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+    el.addEventListener('focusout', () => setTimeout(() => { _csRecordsRead().catch(() => {}); }, 0), { once: true });
+    return;
+  }
+  const { data } = _csLoadSteps(got.value, getProj(projId));
+  _csData = data;
+  _csBase = { v: got.version || null, copy: JSON.parse(JSON.stringify(data)) };
+  _csRedraw();
+  _loadBidCsCompletion(projId).catch(() => {});
 }
 // The data let go only once the save out has settled. With a change that
 // cannot land yet (parked), asked first: Cancel keeps the job open and the

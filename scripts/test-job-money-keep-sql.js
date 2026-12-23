@@ -964,7 +964,7 @@ async function testMathis() {
   // and Mathis tier table hold for it (pinned below). `cs` is the templates'
   // alone: a Construction Schedule kind is `conschedule.*` (G6), never `cs.*`.
   // A job's bid lines (PR 4 G4: bid.*) through the pages' line save (pinned below).
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid)\./;
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule)\./;
   const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
   assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record or bid line one',
     kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
@@ -1045,6 +1045,16 @@ async function testMathis() {
         && /\nconst keyParts = item => \{\n\s+const req = item\.request \|\| \{\};\n\s+return \{ key: txt\(req\.key\)/.test(s)
         && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(w.key,')
         && (s.match(/\bC\.runCall\([^)]*/g) || []).every(x => /^C\.runCall\(ctx, call\b/.test(x)) },
+    // A job's Construction Schedule (PR 4 G6): the tab's whole save on the
+    // version read, asking for the version written, into a schedule key alone
+    // (scheduleKeyOf), whatever the division or id...
+    { file: KS + 'conschedule.js', line: /^const call = \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \};$/,
+      keys: s => /\nconst keyFor = s => W\.scheduleKeyOf\(s\.d, s\.job\.id\);\n/.test(s) && /\nconst baseRequest = s => \(\{ key: keyFor\(s\), /.test(s)
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => x === 'const key = keyFor(s);' || x === 'const key = item.request.key;')
+        && Boolean(JW) && ['turf', 'kiewit', 'mansio'].every(d => ['j1', 'a-2_b', String(Date.now())].every(id => JV.isScheduleKey(JW.scheduleKeyOf(d, id)))) },
+    // ...and the copy its cards record of it, keyed the same way.
+    { file: KS + 'conschedule.js', line: /^const callOf = \(key, what\) => \(\{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ change: what \} \}\);$/,
+      keys: s => (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,') },
   ];
   // Every use is exactly one row's line in that row's file, each row has its
   // one line, and each row's keys hold.

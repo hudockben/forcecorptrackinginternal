@@ -978,6 +978,13 @@ module.exports = async (req, res) => {
         return res.status(403).json({ error: words });
       }
     }
+    // A Mathis save of a schedule (api/lib/mathis-knobs.js): only by whom may
+    // change one from chat, before its base version is read, so a login the
+    // tiers refuse is told so, never Conflict. A page's own save never meets it.
+    if (MK.isScheduleKeyAny(key)) {
+      const mathisWords = MK.scheduleRefusal(req, key, payload, value === null);
+      if (mathisWords) return res.status(403).json({ error: 'Refused', detail: mathisWords });
+    }
     // Its save of the job index moves the stamp alone. Every daily entry
     // saves the index, so refusing it would tell a foreman on an open tab
     // that an entry which was saved was not; and the stamp is what has the
@@ -1827,6 +1834,10 @@ module.exports = async (req, res) => {
     // save never meets it.
     const mathisRefusal = MK.patchRefusal(req, key, fields, payload);
     if (mathisRefusal) return res.status(403).json({ error: 'Refused', detail: mathisRefusal });
+    // …and never a Mathis merge into a Construction Schedule: its cards send
+    // the whole schedule with their one change (kinds/conschedule.js).
+    const mathisSchedule = MK.schedulePatchRefusal(req, key);
+    if (mathisSchedule) return res.status(403).json({ error: 'Refused', detail: mathisSchedule });
     // Old machine names renamed, as on a whole save (see the PUT handler).
     fields = await renameForSave(sql, payload.companyCode, key, fields);
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {

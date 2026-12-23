@@ -684,6 +684,8 @@ function deleteTargets(text, families) {
       // G8: a construction template's or a Scale of Economy entry's delete (g8Deletes).
       if (G8_FAMILIES.has(f)) { if (g8Deletes(f, o)) add(f, o); continue; }
       if (f === 'scheduler-booking') { if (sbDeleteKind(o)) { add(f, o); kinds[f] = sbKinds(o, kinds[f]); } continue; }
+      // PR 4 G6: a Construction Schedule row's delete (csRowDeletes).
+      if (f === 'conschedule') { if (csRowDeletes(o)) add(f, o); continue; }
       if (f === 'pick-list' && families.includes('scale') && g8Deletes('scale', o)) continue;
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
@@ -1145,6 +1147,49 @@ function splitNamed(t) {
 FAMILY_NOUNS['contract-split'] = { test: t => splitNamed(t) };
 FAMILY_VERBS['contract-split'] = /\bsplit(?:s|ting)?\b|\bstart(?:s|ing)?\b|\bdrop(?:s|ping)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bspread(?:s|ing)?\b|\bdivid(?:e|es|ing)\b/i;
 FAMILY_KINDS['contract-split'] = [];
+
+// ── PR 4 G6: a job's Construction Schedule (its rows and its header) ───────
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names no Construction Schedule reads exactly as before.
+//
+// conschedule: a construction schedule, or a Gantt chart, named. Never with
+// a template named (G8's: a template saved from a schedule, or one applied to
+// it, which is done on the Construction Schedule tab), nor the Scheduler (the
+// crew board): those name no schedule's change here.
+const CS_NAMED = /\bconstruction\s+schedules?\b|\bgantt(?:\s+charts?)?\b/i;
+const CS_NOT = /\btemplates?\b|\bscheduler\b/i;
+FAMILY_NOUNS.conschedule = { test: t => CS_NAMED.test(t) && !CS_NOT.test(t) };
+// A row pushed out, flagged as off-field work, or a box of it cleared.
+FAMILY_VERBS.conschedule = /\bpush(?:es|ed|ing)?\b|\bflag(?:s|ged|ging)?\b|\bclear(?:s|ed|ing)?\b|\bcomplete\s+(?:the|this|that|row|task)\b/i;
+RECORD_NOUNS.conschedule = new Set(['row', 'rows', 'task', 'tasks', 'milestone', 'milestones', 'divider', 'dividers']);
+CONTAINER_RE.conschedule = /\bconstruction\s+schedules?\b|\bgantt\b/;
+FAMILY_KINDS.conschedule = ['conschedule.row.delete'];
+DELETE_KINDS.push('conschedule.row.delete');
+// A box of a row ("the deliverable", "the end date", "the subcode"), or of
+// the header ("the PM", "the heading"): cleared, the row stays.
+const CS_FIELD_HEADS = new Set(['status', 'priority', 'start', 'end', 'date', 'dates', 'duration', 'durations', 'timing', 'code', 'codes', 'subcode',
+  'subcodes', 'sub', 'description', 'descriptions', 'deliverable', 'deliverables', 'done', 'pct', 'percent', 'percentage', 'flag', 'off-field',
+  'header', 'heading', 'title', 'pm', 'manager', 'company', 'name', 'dependency', 'dependencies', 'link', 'links']);
+/** Is a delete word's object a row of a Construction Schedule (G6)? Never the schedule itself, never a box of a row. */
+function csRowDeletes(o) {
+  const { obj, head, w, p, containerHead } = o;
+  if (o.neg) return false;
+  const nouns = RECORD_NOUNS.conschedule;
+  if (CS_FIELD_HEADS.has(head)) return false;
+  // A box taken off one row ("the deliverable from the Sod install task").
+  if (PART_OFF.includes(w[p]) && nouns.has(containerHead) && !nouns.has(head)) return false;
+  // The schedule itself is no row. A backstop only: "delete the construction
+  // schedule" reads as the report family's schedule delete before it gets
+  // here (headOfAnother), and the server refuses a schedule's delete from
+  // chat at every level (mathis-knobs.js scheduleRefusal).
+  if (/^schedules?$/.test(head) && obj.includes('construction')) return false;
+  if (nouns.has(head)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  if (obj.some(x => nouns.has(x))) return true;
+  // A row named and taken off (or deleted in) the schedule: "remove Sod
+  // install from the construction schedule".
+  return ['from', 'off', 'out', 'in', 'on'].includes(w[p]) && CONTAINER_RE.conschedule.test(w.slice(p + 1).join(' '));
+}
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of
