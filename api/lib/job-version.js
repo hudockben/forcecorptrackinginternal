@@ -46,8 +46,13 @@ const VERSIONED_KEY_RES = Object.freeze([JOB_RECORD_RE, SCHEDULE_RE, BONUS_RE]);
 
 const isJobRecordKey = key => JOB_RECORD_RE.test(String(key || ''));
 // The schedule templates' key reads as a schedule's (api/lib/wipe-guard.js
-// tells them apart the same way).
-const isScheduleKey = key => SCHEDULE_RE.test(String(key || '')) && !/_templates$/.test(String(key || ''));
+// tells them apart the same way). Only that key, a division's one list of
+// templates (api/lib/list-entries.js): a job whose id merely ends in
+// "_templates" has a schedule like any other, under every rule a schedule
+// has (who saves, merges and deletes it, its version, the PM kept from the
+// sales level).
+const TEMPLATES_RE = /^fct_(?:kiewit_|mansio_)?conschedule_templates$/;
+const isScheduleKey = key => SCHEDULE_RE.test(String(key || '')) && !TEMPLATES_RE.test(String(key || ''));
 const isBonusKey = key => BONUS_RE.test(String(key || ''));
 const isVersionedKey = key => isJobRecordKey(key) || isScheduleKey(key) || isBonusKey(key);
 

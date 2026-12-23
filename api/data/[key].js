@@ -349,17 +349,30 @@ const listsForCaller = (key, value, payload) => {
 // reads it as stored.
 const scheduleForCaller = (key, value, payload) => (JV.isScheduleKey(key) && salesFor(key, payload) ? scheduleShownToSales(recordOrNone(value)) : value);
 
-// Who changes a job's construction schedule: those whose page edits it. Level
-// 1 edits nothing on the job pages (perm.canEdit) and is shown no
-// Construction tab on any of them (perm.visibleTabs): its save or merge of a
-// schedule is refused. A schedule's delete (its null), which no page sends,
-// is admin and level 3's alone, as a job's is: refused to the sales level and
-// level 1 and 2. Everyone else saves as before (the sales level keeping the
-// stored PM, below). The caller's access to the division is checked above.
+// Who changes a job's construction schedule: those whose page edits it, the
+// levels each division's page shows the Construction tab to
+// (perm.visibleTabs). Level 1 edits nothing on the job pages (perm.canEdit)
+// and is shown no Construction tab on any of them. Turf's page shows level 2
+// none either (its tabs: Project Dashboard, Schedule, Purchase Orders,
+// Procurement, Trucking, Documents), while Kiewit Pinetree's and Kiewit
+// Mansio's show level 2 the tab, where it edits the schedule. A save or merge
+// of a schedule by a level shown no tab is refused (SCHEDULE_NO_TAB). No Turf
+// level 2 page sends one: the tab is the only place a Turf schedule is saved
+// from (tracker.html _csSend), and the reads elsewhere (the bid's completion
+// badges, the job summary, the auto report) save nothing. A schedule's delete
+// (its null), which no page sends, is admin and level 3's alone, as a job's
+// is: refused to the sales level and level 1 and 2. Everyone else saves as
+// before (the sales level, Turf's, keeping the stored PM, below). The
+// caller's access to the division is checked above.
+const SCHEDULE_NO_TAB = Object.freeze({
+  turf:   Object.freeze(['level1', 'level2']),
+  kiewit: Object.freeze(['level1']),
+  mansio: Object.freeze(['level1']),
+});
 function scheduleWriteRefusal(key, deleting, payload) {
   const division = divisionForKey(key) || 'turf';
   if (deleting && !mayPriceBid(payload, division)) return 'Your level in this division cannot delete a construction schedule.';
-  if (levelFor(payload, division) === 'level1') return 'Your level in this division cannot change a construction schedule.';
+  if ((SCHEDULE_NO_TAB[division] || ['level1']).includes(levelFor(payload, division))) return 'Your level in this division cannot change a construction schedule.';
   return null;
 }
 
@@ -1650,6 +1663,13 @@ module.exports = async (req, res) => {
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }
+    // Nor by a level whose page shows no Construction tab: level 1, and
+    // Turf's level 2 (scheduleWriteRefusal). Before the version is asked
+    // for, so that such a merge is told in the same words whatever it sends.
+    if (JV.isScheduleKey(key)) {
+      const words = scheduleWriteRefusal(key, false, payload);
+      if (words) return res.status(403).json({ error: words });
+    }
     // The version it was read at, for a key that carries one
     // (api/lib/job-version.js): merged only into the record at that version,
     // in the merge's own statement. A merge changes a record that is there,
@@ -1755,11 +1775,6 @@ module.exports = async (req, res) => {
     }
     if (JV.isScheduleKey(key) && Object.prototype.hasOwnProperty.call(fields, 'header') && salesFor(key, payload)) {
       return res.status(403).json({ error: 'Your level in this division cannot change a construction schedule\'s header by a partial update.' });
-    }
-    // Nor by level 1, whose pages edit no schedule (scheduleWriteRefusal).
-    if (JV.isScheduleKey(key)) {
-      const words = scheduleWriteRefusal(key, false, payload);
-      if (words) return res.status(403).json({ error: words });
     }
     // A merge can wipe a list as a whole save can — `{ assignments: {} }`
     // into the scheduler's bookings — so the wipe check weighs what the merge

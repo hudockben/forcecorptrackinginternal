@@ -18,7 +18,7 @@
  *                               types one; its other changes land; the mark
  *                               never stored. A copy read by the sales level
  *                               saved by a login moved up since: the PM as
- *                               stored. Level 2's own save changes it
+ *                               stored. Level 3's own save changes it
  *                               (control).
  *   PATCH                       the mark, by anyone: 400; the header, by the
  *                               sales level: 403; nothing stored.
@@ -75,7 +75,9 @@
  *                               stored; level 3: deleted.
  *   PUT or PATCH of a schedule  level 1 (no Construction tab, edits nothing):
  *                               403, nothing stored; Kiewit level 2 saves
- *                               (control).
+ *                               (control). Turf level 2, whose page has no
+ *                               Construction tab either: see
+ *                               test-turf-l2-schedule-sql.js.
  *
  * Every starred check fails on the code before: the sales level read the
  * schedule's PM, every change order and the pin, its saves stored them, and
@@ -182,7 +184,7 @@ const PEOPLE = {
   T_SALES: { turf: 'sales' }, P_SALES: { paving: 'sales' },
   T_L1: { turf: 'level1' }, T_L2: { turf: 'level2' }, T_L3: { turf: 'level3' }, T_ADMIN: { turf: 'admin' },
   P_L1: { paving: 'level1' }, P_L2: { paving: 'level2' }, P_L3: { paving: 'level3' },
-  // Sales in Turf, moved up to level 2 later on (UP below).
+  // Sales in Turf, moved up later on (UP below).
   T_UP: { turf: 'sales' },
   // Each division by its own level: level 1 in Turf, sales in Paving.
   TL1_PS: { turf: 'level1', paving: 'sales' },
@@ -302,26 +304,27 @@ async function testScheduleSaves() {
   after = await stored(SCHED_KEY);
   assert('* none stored: a sales save that types one stores none', r.statusCode === 200 && !('pm' in after.header), `${show(r)} ${J(after)}`);
 
-  // A copy read by the sales level, saved by its login moved up to level 2
-  // since (a tab open across the change): the PM as stored, no mark.
+  // A copy read by the sales level, saved by its login moved up to level 3
+  // since (a tab open across the change): the PM as stored, no mark. (Turf
+  // level 2 changes no schedule: its page has no Construction tab.)
   await put(SCHED_KEY, SCHED());
   const salesCopy = (await get(SCHED_KEY, 'T_UP')).body.value;
-  await setRoles('T_UP', { turf: 'level2' });
+  await setRoles('T_UP', { turf: 'level3' });
   const upSent = clone(salesCopy); upSent.header.notes = 'Gate on Pine';
   r = await call(H.data, 'PUT', { key: SCHED_KEY }, { value: upSent }, U.T_UP);
   after = await stored(SCHED_KEY);
-  assert('a sales copy (pmHidden) saved by its login moved up to level 2: 200, the PM as stored, its change taken, no mark stored',
+  assert('a sales copy (pmHidden) saved by its login moved up to level 3: 200, the PM as stored, its change taken, no mark stored',
     r.statusCode === 200 && after.header.pm === PM_NAME && after.header.notes === 'Gate on Pine' && !('pmHidden' in after), `${show(r)} ${J(after)}`);
   await setRoles('T_UP', { turf: 'sales' });
 
-  // Level 2's own save changes it (control), and a mark sent by no page is
+  // Level 3's own save changes it (control), and a mark sent by no page is
   // not stored.
   await put(SCHED_KEY, SCHED());
-  const l2 = (await get(SCHED_KEY, 'T_L2')).body.value;
-  l2.header.pm = 'New PM';
-  r = await call(H.data, 'PUT', { key: SCHED_KEY }, { value: l2 }, U.T_L2);
+  const l3 = (await get(SCHED_KEY, 'T_L3')).body.value;
+  l3.header.pm = 'New PM';
+  r = await call(H.data, 'PUT', { key: SCHED_KEY }, { value: l3 }, U.T_L3);
   after = await stored(SCHED_KEY);
-  assert('T_L2 changes the PM: 200, taken (control)', r.statusCode === 200 && after.header.pm === 'New PM' && !('pmHidden' in after), `${show(r)} ${J(after)}`);
+  assert('T_L3 changes the PM: 200, taken (control)', r.statusCode === 200 && after.header.pm === 'New PM' && !('pmHidden' in after), `${show(r)} ${J(after)}`);
 
   console.log('\n[a partial update of a schedule\'s header or its mark]');
   await put(SCHED_KEY, SCHED());

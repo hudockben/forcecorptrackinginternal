@@ -1624,9 +1624,10 @@ async function testBuildGate() {
       && (await blob(job.key)).notes === 'build 5 patch ' + who, `${show(jp)} | ${show(pp)}`);
     assert(`build 5, ${who}: the bid line ${mayLine ? 'lands' : 'is 403, as level 1 edits no line (guard)'}`,
       mayLine ? lp.statusCode === 200 && (await lineOf(job.key, 'a')).quantity === 50 : lp.statusCode === 403, show(lp));
-    // Level 1 edits no schedule (no Construction tab on any page): 403.
-    const maySched = who !== 'level 1';
-    assert(`build 5, ${who}: the schedule save ${maySched ? 'lands' : 'is 403, as level 1 edits no schedule (guard)'}, no cookie`,
+    // Level 1 edits no schedule (no Construction tab on any page), nor does
+    // Turf's level 2 (no Construction tab on the Turf page): 403.
+    const maySched = who !== 'level 1' && who !== 'level 2';
+    assert(`build 5, ${who}: the schedule save ${maySched ? 'lands' : `is 403, as Turf ${who} edits no schedule (guard)`}, no cookie`,
       (maySched ? sp.statusCode === 200 && (await blob(cs)).rows[0].description === 'build 5 ' + who : sp.statusCode === 403)
       && !cookieOf(sp), `${show(sp)} ${cookieOf(sp)}`);
     assert(`build 5, ${who}: the bonus settings ${mayFin ? 'land' : '403, as always'}`, mayFin ? fp.statusCode === 200 : fp.statusCode === 403, show(fp));
