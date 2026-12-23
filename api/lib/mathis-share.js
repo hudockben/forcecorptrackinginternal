@@ -1,13 +1,14 @@
 'use strict';
 /**
- * The turn ledger: what each Mathis answer drew on (sharing, PR 2).
+ * The turn ledger: what each Mathis answer drew on (sharing, PR 2), and
+ * reading it back (PR 3).
  *
  * Every turn of a conversation is written with the keys of what it read: a
  * dataset per division and level, a digest's parts, a division named, a
- * library document, a job file, and the like. Nothing reads them yet. A later
- * change holds an answer back from the person it was shared with (and from
- * its own owner, once they have lost the access it used) by checking each key
- * against what that person may open now.
+ * library document, a job file, and the like. Reading them back, an answer
+ * is held back from its own owner once they have lost access it used (PR 3,
+ * meets and judgeThread below), and later from the person it was shared
+ * with, by checking each key against what that person may open now.
  *
  * Rules every key here keeps:
  *   - A key records only access the owner HAD when the turn ran. A division
@@ -875,7 +876,7 @@ function newLedger({ ownerId, authz } = {}) {
 
 // ── The write ─────────────────────────────────────────────────────────────
 
-const _test = { breakKeys: false };
+const _test = { breakKeys: false, aliases: null };
 
 /*
  * The owner's access when a message was written, as one short mark: the
@@ -1010,6 +1011,445 @@ async function writeTurn(sql, o) {
   }
 }
 
+// ── Reading the ledger back: the owner's own conversations (PR 3) ─────────
+
+/*
+ * An answer is held back from its own owner once they have lost something
+ * it drew on: a division, a level, a tab, a records area's own gate, the
+ * Executive division, central purchasing, a library document or folder
+ * re-filed beyond them, a job division's files. Their questions always stay.
+ * Deleted sources do not count (the plan's decision 11), and a renamed
+ * records area, field or digest part is read under its new name (ALIASES).
+ * Everything here judges keys as one reader, now; P4 uses the same `meets`
+ * for the people a conversation is shared with (owner: false).
+ */
+
+// What a withheld answer reads, in the conversation and in the replay, and
+// what a replayed answer reads while its check cannot be made. The words
+// never say what was lost.
+const WITHHELD_TEXT = 'This answer used information you can no longer open.';
+const REPLAY_WITHHELD = '(An earlier answer here used data you can no longer open.)';
+const REPLAY_UNCHECKED = '(An earlier answer here could not be checked just now.)';
+
+/*
+ * Old names of records areas (datasets), their fields and digest parts,
+ * mapped to the names they have now, so a rename never holds back an
+ * owner's answers. Looked up before a name counts as gone.
+ * scripts/test-mathis-owner-withhold.js keeps a snapshot of every name and
+ * fails when one disappears without an entry here.
+ *   datasets: { oldKey: newKey }
+ *   fields:   { currentDatasetKey: { oldField: newField } }
+ *   parts:    { oldPart: newPart }
+ */
+const ALIASES = Object.freeze({
+  datasets: Object.freeze({}),
+  fields: Object.freeze({}),
+  parts: Object.freeze({}),
+});
+
+/*
+ * The documented sales tier is job identity only, though Mathis gives the
+ * sales level each division's crew roster by name today. So anyone but the
+ * owner needs level 1 for a roster an answer carried: the job digest's crew
+ * names and the employees records area at the sales level (default 22).
+ * Never applied to the owner.
+ */
+const SHARE_FLOOR = Object.freeze({
+  parts: Object.freeze({ 'crew.names': 'basic' }),
+  datasets: Object.freeze({ employees: 'basic' }),
+});
+
+// The parts of an executive slice of a job division, and the roll-up view
+// each needs (execSlice in mathis-digests.js). A slice at the sales view
+// carries no figures at all (jobTotals reads none for sales), whatever keys
+// it has, so there every part needs only the sales view.
+const SLICE_PARTS = Object.freeze({ 'jobs.identity': 'sales', 'jobs.contract': 'basic', 'jobs.money': 'full' });
+
+const TIERS = { sales: 1, basic: 2, full: 3 };
+const tierAtLeast = (have, need) => Boolean(have) && Boolean(TIERS[need]) && TIERS[have] >= TIERS[need];
+const higher = (a, b) => (TIERS[b] > TIERS[a] ? b : a);
+
+// Read when first needed: these load the data engine, which loads this file.
+const lazy = {};
+const engineOf  = () => lazy.engine  || (lazy.engine  = require('./mathis-data/engine'));
+const datasets  = () => lazy.data    || (lazy.data    = require('./mathis-data').registry);
+const libraryOf = () => lazy.library || (lazy.library = require('./mathis-library'));
+const vaultOf   = () => lazy.vault   || (lazy.vault   = require('./mathis-vault'));
+const digestsOf = () => lazy.digests || (lazy.digests = require('./mathis-digests'));
+const cardRuleOf = () => lazy.cards   || (lazy.cards   = require('./mathis-actions/preview'));
+const cardTagsOf = () => lazy.tags    || (lazy.tags    = require('./mathis-actions/registry'));
+
+/** A name through ALIASES, following a chain of renames (a bounded walk). */
+function aliasOf(map, name) {
+  let cur = name;
+  for (let i = 0; i < 8 && map && Object.prototype.hasOwnProperty.call(map, cur); i++) cur = map[cur];
+  return cur;
+}
+// The table in use: ALIASES, or a test's own (scripts/test-mathis-owner-withhold.js).
+const aliases = () => _test.aliases || ALIASES;
+/** The records area a key names, under its current name, or null when it is gone. */
+function datasetOf(key) {
+  return datasets().get(aliasOf(aliases().datasets, key)) || null;
+}
+const fieldOf = (ds, f) => aliasOf((aliases().fields || {})[ds.key], f);
+const partOf = p => aliasOf(aliases().parts, p);
+const listOf = v => (Array.isArray(v) ? v.filter(isStr) : []);
+
+/** Holds division d now, by Mathis's rule (a payroll coder, a sales setting outside Turf and Paving: no). */
+const holds = (R, d) => heldThen(R, d);
+/** Holds division d now at the recorded tier or above (engine tierIn). */
+const holdsAt = (R, d, tier) => isDivisionKey(d) && tierAtLeast(engineOf().tierIn(R, d), tier);
+
+/**
+ * q:<dataset>:<division|*>:<tier> — met through the records area's own gate
+ * (engine reachOf: holding for most; central purchasing's orders and the
+ * Executive division's machines through their own), at the recorded tier or
+ * above, with every field it touched open there today, level and tab.
+ */
+function metQuery(dsKey, d, tier, detail, R, owner) {
+  if (!TIERS[tier]) return false;
+  const ds = datasetOf(dsKey);
+  // Gone, with no alias: the owner keeps it only by still holding the
+  // division at that tier; a company-wide area has no division to check.
+  if (!ds) return owner && d !== '*' && holdsAt(R, d, tier);
+  const engine = engineOf();
+  const have = engine.reachOf(ds, R).get(d);
+  const need = owner ? tier : higher(tier, SHARE_FLOOR.datasets[ds.key] || 'sales');
+  if (!tierAtLeast(have, need)) return false;
+  for (const f of listOf(detail && detail.fields)) {
+    const name = fieldOf(ds, f);
+    if (ds.fields[name]) {
+      if (!engine.fieldOpen(ds, R, d, have, name)) return false;
+    } else if (!(owner && d !== '*' && holdsAt(R, d, tier))) return false;
+  }
+  return true;
+}
+
+/**
+ * f:<division>:<view> — a job division's figures: holding the division
+ * first, then its view (jobView) at the recorded one or above, then every
+ * digest part under today's DIGEST_PARTS rule (the share floor too, for
+ * anyone but the owner). A part no rule knows is met only by the owner.
+ */
+function metFigures(d, view, detail, R, owner) {
+  if (!VIEW_RANK[view] || !holds(R, d)) return false;
+  if (VIEW_RANK[viewOf(R, d)] < VIEW_RANK[view]) return false;
+  for (const p of listOf(detail && detail.parts)) {
+    const part = partOf(p);
+    if (!DIGEST_PARTS[part]) { if (owner) continue; return false; }
+    if (!partRuleMet(part, R, d)) return false;
+    const floor = owner ? null : SHARE_FLOOR.parts[part];
+    if (floor && VIEW_RANK[viewOf(R, d)] < VIEW_RANK[floor]) return false;
+  }
+  return true;
+}
+
+/**
+ * x:<division>:<view> — one job division's slice of the executive roll-up:
+ * the division in the reader's own roll-up (held, and in EXEC_DIVISIONS),
+ * its roll-up view at the recorded one or above, and every slice part.
+ */
+function metSlice(d, view, detail, R, owner) {
+  if (!VIEW_RANK[view] || !holds(R, d) || !digestsOf().EXEC_DIVISIONS.includes(d)) return false;
+  const have = rollupViewOf(R, d);
+  if (VIEW_RANK[have] < VIEW_RANK[view]) return false;
+  for (const p of listOf(detail && detail.parts)) {
+    const part = partOf(p);
+    if (!SLICE_PARTS[part]) { if (owner) continue; return false; }
+    const need = view === 'sales' ? 'sales' : SLICE_PARTS[part];
+    if (VIEW_RANK[have] < VIEW_RANK[need]) return false;
+  }
+  return true;
+}
+
+const idOf = s => (/^\d{1,18}$/.test(String(s)) ? Number(s) : null);
+const inSet = (set, x) => Boolean(set) && typeof set.has === 'function' && set.has(x);
+
+/**
+ * Does reader R meet one key, now? `rec` is a key string or { key, detail }.
+ * `owner`: R owns the conversation (the exemptions apply, the share floor
+ * does not). `live`: the batched checks (liveChecks) for library documents
+ * and folders; without them those keys are not met. An unknown prefix, a
+ * marker, a malformed key: not met. A check that cannot be made throws, and
+ * the caller says so rather than calling it lost access. The company is not
+ * judged here, nor in judgeThread: the owner's reads are scoped to their own
+ * conversations, and a reader other than the owner (sharing, a later step)
+ * must be checked to be in the conversation's company first.
+ */
+function meets(rec, R, { owner = false, live = null } = {}) {
+  const key = typeof rec === 'string' ? rec : rec && rec.key;
+  const detail = rec && typeof rec === 'object' && rec.detail && typeof rec.detail === 'object' ? rec.detail : {};
+  if (!isStr(key) || !R || typeof R !== 'object') return false;
+  const p = key.split(':');
+  switch (p[0]) {
+    case 'q':
+      return p.length === 4 && metQuery(p[1], p[2], p[3], detail, R, owner);
+    case 'n':
+      return p.length === 2 && holds(R, p[1]);
+    case 'nn':
+      // Not held when the turn ran, so the answer cannot carry its data: the
+      // owner always; anyone else by holding it.
+      return p.length === 2 && isDivisionKey(p[1]) && (owner || holds(R, p[1]));
+    case 'dsr': {
+      // A records area named in a list or a refusal: a name, never figures.
+      // Anyone else needs it in their own catalogue; the owner keeps it
+      // while it exists ("not at your level" names an area they could not
+      // open, and the figures are under q: keys). Gone: held back.
+      if (p.length !== 2) return false;
+      const ds = datasetOf(p[1]);
+      return Boolean(ds) && (owner || engineOf().reachOf(ds, R).size > 0);
+    }
+    case 'fld': {
+      // A field named in a refusal: open to R, level and tab, in some
+      // division of the area R reaches. Gone: held back.
+      if (p.length !== 3) return false;
+      const ds = datasetOf(p[1]);
+      if (!ds) return false;
+      const f = fieldOf(ds, p[2]);
+      if (!ds.fields[f]) return false;
+      const engine = engineOf();
+      for (const [d, t] of engine.reachOf(ds, R)) if (engine.fieldOpen(ds, R, d, t, f)) return true;
+      return false;
+    }
+    case 'tab':
+      return p.length === 3 && holds(R, p[1]) && ctx.tabVisible(R, p[1], p[2].split('|').filter(Boolean));
+    case 'tier':
+      // A level held in a division when the turn ran (a records area whose
+      // rows turned on it: the intercompany list, each entry's money by the
+      // division it came from; the level the intercompany and dust figures
+      // were read at): R holds that division at that tier or above now
+      // (engine tierIn), owner or not. A sales setting outside Turf and
+      // Paving, a lower level or the division gone: not met.
+      return p.length === 3 && Boolean(TIERS[p[2]]) && holdsAt(R, p[1], p[2]);
+    case 'f':
+      if (p[1] === 'executive') return p.length === 2 && holds(R, 'executive');
+      if (p[1] === 'purchase_orders') return p.length === 3 && holds(R, 'purchase_orders')
+        && tierAtLeast(engineOf().tierIn(R, 'purchase_orders'), p[2]);
+      return p.length === 3 && metFigures(p[1], p[2], detail, R, owner);
+    case 'x':
+      return p.length === 3 && metSlice(p[1], p[2], detail, R, owner);
+    case 'pod':
+      return p.length === 2 && isDivisionKey(p[1]) && auth.canAccessPODivision(R, p[1]);
+    case 'card': {
+      // A change card at the level it was shown (cardKeys). Met while the
+      // card's own rule (preview.cardAllow) still gives R every row, section
+      // and tag that level gave, and R still sees each tagged line it showed
+      // (detail.parts). Off the card's kind, or seeing less: not met.
+      if (p.length !== 4) return false;
+      const registry = cardTagsOf();
+      const then = (registry.CARD_FIELDS[p[1]] || {})[p[3]];
+      if (!then) return false;
+      const { tier, allow } = cardRuleOf().cardAllow({ kind: p[1], division: p[2] }, R);
+      if (!tier || tier === 'none' || !allow) return false;
+      for (const part of ['rows', 'sections', 'tags']) {
+        const now = new Set(allow[part] || []);
+        if ((then[part] || []).some(x => !now.has(x))) return false;
+      }
+      return listOf(detail.parts).every(tag => registry.tierSeesTag(R, p[2], tier, tag));
+    }
+    case 'only':
+      return p.length === 2 && idOf(p[1]) != null && R.userId != null && String(R.userId) === p[1];
+    case 'lib':
+      return p.length === 1 && Boolean(libraryOf().libraryScope(R));
+    case 'doc': {
+      const id = p.length === 2 ? idOf(p[1]) : null;
+      if (id == null || !live || !live.docs) return false;
+      return inSet(live.docs.readable, id) || (owner && inSet(live.docs.gone, id));
+    }
+    case 'lfold': {
+      const id = p.length === 2 ? idOf(p[1]) : null;
+      if (id == null || !live || !live.folders) return false;
+      return inSet(live.folders.readable, id) || (owner && inSet(live.folders.gone, id));
+    }
+    case 'v': {
+      // A job file. Its owner: while they hold the division (the vault's
+      // gate is holding it, and inside it a file is readable, gone or in the
+      // trash, and gone counts as met). Anyone else: also the file still
+      // there and not in the trash, which only P4's check gives.
+      // A job file's id is text and may itself hold a colon.
+      const fileId = p.slice(2).join(':');
+      if (p.length < 3 || !isDivisionKey(p[1]) || !fileId) return false;
+      if (!vaultOf().divisionsFor(R, [p[1]]).length) return false;
+      return owner || inSet(live && live.files, `${p[1]}:${fileId}`);
+    }
+    default:
+      // thr:, seed:, file: (written later), the markers, anything unknown.
+      return false;
+  }
+}
+
+/** Whether a message's key list makes it tracked: sources_recorded, and a ledger version on LEDGER_VERSIONS. */
+function isTracked(m) {
+  if (!m || m.sourcesRecorded !== true) return false;
+  return (m.keys || []).some(k => k && k.ref === 'ver' && /^ver:\d{1,6}$/.test(k.key)
+    && LEDGER_VERSIONS.includes(Number(k.key.slice(MARKERS.ver.length))));
+}
+const isMarker = key => key.startsWith(MARKERS.inhref) || key.startsWith(MARKERS.ver);
+
+/**
+ * The keys statement's rows (one per message and key, a message with no key
+ * once with a NULL key) as messages in id order: { id, role, turnNo,
+ * sourcesRecorded, accessMark, keys: [{ ref, key, detail: { fields, parts } }] }.
+ * A row without a whole-number id is skipped.
+ */
+function groupRows(rows) {
+  const by = new Map();
+  for (const r of rows || []) {
+    const id = r && r.id != null ? idOf(r.id) : null;
+    if (id == null) continue;
+    if (!by.has(id)) {
+      const turn = r.turn_no == null ? null : Number(r.turn_no);
+      by.set(id, { id, role: r.role === 'user' ? 'user' : r.role === 'assistant' ? 'assistant' : String(r.role || ''),
+        turnNo: Number.isSafeInteger(turn) ? turn : null, sourcesRecorded: r.sources_recorded === true,
+        accessMark: isStr(r.access_mark) ? r.access_mark : null, keys: [] });
+    }
+    if (isStr(r.source_key) && isStr(r.ref)) {
+      const detail = {};
+      for (const k of ['fields', 'parts']) {
+        let v = r[k];
+        if (typeof v === 'string') { try { v = JSON.parse(v); } catch { v = null; } }
+        if (Array.isArray(v)) detail[k] = v;
+      }
+      by.get(id).keys.push({ ref: r.ref, key: r.source_key, detail });
+    }
+  }
+  return [...by.values()].sort((a, b) => a.id - b.id);
+}
+
+/**
+ * The walk over a whole conversation, in id order, as one reader now:
+ *   - questions are never withheld from their owner;
+ *   - a tracked answer is withheld when one of its own keys, or one of its
+ *     question's attachments (ref a), is not met; or when an earlier answer
+ *     it was given (inhref:) is withheld or is not there;
+ *   - an untracked answer is withheld when any answer before it is: it may
+ *     repeat anything it was given (one from before the ledger, before any
+ *     answer is withheld, is shown);
+ *   - for its owner, an untracked answer that carries an access mark (a
+ *     preview, the one fallback write, a version no longer trusted) is also
+ *     withheld unless the owner's access mark now (`checks.mark`) is the
+ *     same as then: it may hold anything that access gave, and the mark
+ *     cannot tell a loss from a gain;
+ *   - for anyone else, an untracked answer is always withheld.
+ * `checks`: { owner, live, mark } for meets and the marks. Throws when a
+ * check cannot be made.
+ * → { withheld: Set, ids: Set, tracked }
+ */
+function judgeThread(messages, R, checks = {}) {
+  const msgs = (messages || []).slice().sort((a, b) => a.id - b.id);
+  const opts = { owner: Boolean(checks.owner), live: checks.live || null };
+  const ids = new Set(msgs.map(m => m.id));
+  const withheld = new Set();
+  const firstTracked = msgs.findIndex(isTracked);
+  const answers = new Set(msgs.filter(m => m.role === 'assistant').map(m => m.id));
+  const questionByTurn = new Map();
+  for (const m of msgs) if (m.role === 'user' && m.turnNo != null && !questionByTurn.has(m.turnNo)) questionByTurn.set(m.turnNo, m);
+  let anyWithheld = false;
+  let lastQuestion = null;
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === 'user') { lastQuestion = m; continue; }
+    if (m.role !== 'assistant') continue;
+    let out = false;
+    if (!isTracked(m)) {
+      if (!opts.owner) out = true;
+      else if (m.accessMark != null) out = anyWithheld || !isStr(checks.mark) || m.accessMark !== checks.mark;
+      else out = anyWithheld;
+    } else {
+      const q = (m.turnNo != null && questionByTurn.get(m.turnNo)) || lastQuestion;
+      const own = m.keys.filter(k => !isMarker(k.key));
+      const attached = q && isTracked(q) ? q.keys.filter(k => k.ref === 'a' && !isMarker(k.key)) : [];
+      const refs = m.keys.filter(k => k.key.startsWith(MARKERS.inhref)).map(k => idOf(k.key.slice(MARKERS.inhref.length)));
+      out = refs.some(id => id == null || id >= m.id || !answers.has(id) || withheld.has(id))
+        || own.some(k => !meets(k, R, opts))
+        || attached.some(k => !meets(k, R, opts));
+    }
+    if (out) { withheld.add(m.id); anyWithheld = true; }
+  }
+  return { withheld, ids, tracked: firstTracked >= 0 || msgs.some(m => m.accessMark != null) };
+}
+
+/**
+ * The live checks a set of messages needs, batched: one statement for the
+ * library's folders, one for its documents, one for which of them are gone
+ * (the owner's exemption). None at all when no key names a library document
+ * or folder. Job files need no statement for the owner (meets, v:).
+ * → { docs: { readable, gone }, folders: { readable, gone } }
+ */
+async function liveChecks(sql, R, messages, { owner = false } = {}) {
+  const docs = new Set(), folders = new Set();
+  for (const m of messages || []) {
+    if (!isTracked(m)) continue;
+    for (const k of m.keys) {
+      const p = k.key.split(':');
+      if (p.length !== 2) continue;
+      const id = idOf(p[1]);
+      if (id == null) continue;
+      if (p[0] === 'doc') docs.add(id);
+      else if (p[0] === 'lfold') folders.add(id);
+    }
+  }
+  const out = { docs: { readable: new Set(), gone: new Set() }, folders: { readable: new Set(), gone: new Set() } };
+  if (!docs.size && !folders.size) return out;
+  const library = libraryOf();
+  const s0 = library.libraryScope(R);
+  if (s0) {
+    const s = await library.withFolders(sql, s0);
+    for (const id of folders) if (s.folders.readable.has(id)) out.folders.readable.add(id);
+    if (docs.size) for (const row of await library.readableRows(sql, s, [...docs])) out.docs.readable.add(Number(row.id));
+  }
+  if (owner) {
+    const ask = { docs: [...docs].filter(id => !out.docs.readable.has(id)), folders: [...folders].filter(id => !out.folders.readable.has(id)) };
+    if (ask.docs.length || ask.folders.length) {
+      // A login with no library now still learns which of its ids are gone.
+      const gone = await library.goneIds(sql, s0 || { companyCode: String(R.companyCode || '').toUpperCase() }, ask);
+      for (const id of gone.docs) out.docs.gone.add(id);
+      for (const id of gone.folders) out.folders.gone.add(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * One owner's conversation, judged as they are now: ONE statement reads the
+ * keys and access mark of every message (never a word of content), joined
+ * back to the owner check, then the batched live checks (none when no key
+ * names the library), then the walk, with the owner's access mark now.
+ * Throws when any of it cannot be done; the caller says the conversation
+ * could not be checked, never that access was lost.
+ * → { withheld: Set, ids: Set, tracked }
+ */
+async function ownerVerdict(sql, authz, threadId) {
+  const rows = await sql`
+    SELECT m.id, m.role, m.turn_no, m.sources_recorded, m.access_mark,
+           s.ref, s.source_key, s.detail->'fields' AS fields, s.detail->'parts' AS parts
+    FROM mathis_messages m
+    JOIN mathis_threads t ON t.id = m.thread_id
+    LEFT JOIN mathis_turn_sources s ON s.message_id = m.id
+    WHERE m.thread_id = ${threadId}
+      AND t.company_code = ${authz.companyCode} AND t.user_id = ${authz.userId}
+    ORDER BY m.id, s.ref, s.source_key
+  `;
+  const messages = groupRows(rows);
+  const live = await liveChecks(sql, authz, messages, { owner: true });
+  return judgeThread(messages, authz, { owner: true, live, mark: accessMark(authz) });
+}
+
+/**
+ * How one answer of a judged conversation is shown to its owner:
+ * 'withheld', 'shown', or 'unchecked': an answer the keys statement did not
+ * see (stored or removed between the two reads), never shown unjudged.
+ * Only an answer with no id at all (none was read) follows the
+ * conversation: unchecked once it has tracked messages.
+ */
+function answerState(verdict, id) {
+  const n = idOf(id);
+  if (n != null && verdict.withheld.has(n)) return 'withheld';
+  if (n != null && verdict.ids.has(n)) return 'shown';
+  if (n != null) return 'unchecked';
+  return verdict.tracked ? 'unchecked' : 'shown';
+}
+
 module.exports = {
   LEDGER_VERSION,
   LEDGER_VERSIONS,
@@ -1049,5 +1489,19 @@ module.exports = {
   refusedByDatabase,
   cardKeys,
   writeTurn,
+  // reading it back (PR 3)
+  WITHHELD_TEXT,
+  REPLAY_WITHHELD,
+  REPLAY_UNCHECKED,
+  ALIASES,
+  SHARE_FLOOR,
+  SLICE_PARTS,
+  meets,
+  isTracked,
+  groupRows,
+  judgeThread,
+  liveChecks,
+  ownerVerdict,
+  answerState,
   _test,
 };

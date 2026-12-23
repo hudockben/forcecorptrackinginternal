@@ -280,6 +280,14 @@ function endpointSql() {
     if (/SELECT (id, )?role, content FROM mathis_messages/.test(text)) {
       return Promise.resolve(ep.history.slice().reverse().map(m => Object.assign({}, m)));
     }
+    // The keys of a conversation, read back since sharing PR 3 (the owner's
+    // earlier answers checked before they are replayed): the history's
+    // messages, each as a server from before the ledger wrote it (no turn
+    // number, no keys, no mark), so each is shown and replayed in full.
+    if (/^\s*SELECT\b/.test(text) && /mathis_turn_sources/.test(text)) {
+      return Promise.resolve(ep.history.filter(m => m.id != null).map(m => ({ id: String(m.id), role: m.role, turn_no: null,
+        sources_recorded: false, access_mark: null, ref: null, source_key: null, fields: null, parts: null })));
+    }
     if (/mathis_turn_sources/.test(text) || (/WITH t AS/.test(text) && /mathis_messages/.test(text))) {
       ep.writes.push({ text, values });
       return Promise.resolve([{ question_id: '9001', answer_id: '9002' }]);

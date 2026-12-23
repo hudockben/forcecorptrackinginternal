@@ -283,10 +283,16 @@ console.log('\n══════════ reading one conversation ═══
     m[1] && m[1].content === '<img src=x onerror=alert(1)>');
   assert('  with no table in sight: only words are kept', m.every(x => Object.keys(x).sort().join() === 'content,createdAt,role'));
   const st = threadStatements();
-  assert('both statements carry the caller\'s company and user id',
-    st.length === 2 && st.every(scopedToCaller), JSON.stringify(st.map(s => s.values)));
+  // Three since sharing PR 3: the owner check, the window of words, and the
+  // keys of what each answer drew on (never a word of content), so an answer
+  // the owner can no longer open is held back from them.
+  assert('all three statements (owner check, words, keys) carry the caller\'s company and user id',
+    st.length === 3 && st.every(scopedToCaller), JSON.stringify(st.map(s => s.values)));
   assert('  the messages are joined back to the owner check, not read by thread id alone',
     st[1] && /JOIN mathis_threads t/.test(st[1].text) && /t\.user_id/.test(st[1].text));
+  assert('  …and so are the keys, which read no content',
+    st[2] && /mathis_turn_sources/.test(st[2].text) && /JOIN mathis_threads t/.test(st[2].text) && /t\.user_id/.test(st[2].text)
+      && !/content/.test(st[2].text), st[2] && st[2].text);
   assert('olderNotShown is false for a short conversation', res.body && res.body.olderNotShown === false);
 
   const many = Array.from({ length: handler.MESSAGE_LIMIT }, (_, i) => ({ role: 'user', content: 'q' + i, created_at: null }));

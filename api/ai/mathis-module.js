@@ -5,7 +5,9 @@
  *   GET                 the caller's own Mathis-page conversations, newest first;
  *                       each says whether the caller pinned it, and every
  *                       pinned one is listed even when older than the newest 60
- *   GET    ?id=N        one of them: the words of each turn
+ *   GET    ?id=N        one of them: the words of each turn (an answer that
+ *                       used something the caller can no longer open reads
+ *                       share.WITHHELD_TEXT, with withheld: true)
  *   DELETE ?id=N        forget one of them
  *   POST   { action: 'pin' | 'unpin', id }
  *                       pin or unpin one of them for the caller (idempotent;
@@ -45,6 +47,9 @@ const { requireAuth, payrollAccess } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const tools_ = require('../lib/mathis-tools');
 const data   = require('../lib/mathis-data');
+// The turn ledger read back: an answer that drew on something the owner has
+// since lost is held back from them (sharing, PR 3).
+const share  = require('../lib/mathis-share');
 
 const LIST_LIMIT     = 60;    // conversations in the sidebar
 const MESSAGE_LIMIT  = 200;   // turns replayed when one is opened
@@ -995,7 +1000,7 @@ module.exports = async (req, res) => {
       // so this statement can never return another user's words even if the
       // one above were removed.
       const msgs = await sql`
-        SELECT m.role, m.content, m.created_at
+        SELECT m.id, m.role, m.content, m.created_at
         FROM mathis_messages m
         JOIN mathis_threads t ON t.id = m.thread_id
         WHERE m.thread_id = ${id}
@@ -1003,14 +1008,25 @@ module.exports = async (req, res) => {
         ORDER BY m.id DESC
         LIMIT ${MESSAGE_LIMIT}
       `;
+      // Each answer judged by what it drew on, against this login's access
+      // now (../lib/mathis-share.js ownerVerdict): one more statement, the
+      // keys of the whole conversation and never a word of it, joined back to
+      // the owner check like the two above, plus the library's batched checks
+      // when an answer quoted a document. Questions are always shown. A check
+      // that cannot be made is the same 503 as a failed read, never "lost".
+      const verdict = msgs.some(m => m.role === 'assistant') ? await share.ownerVerdict(sql, authz, id) : null;
+      const states = msgs.map(m => (verdict && m.role === 'assistant' ? share.answerState(verdict, m.id) : 'shown'));
+      if (states.includes('unchecked')) throw new Error('an answer was not in the keys read');
       const t = own[0];
       return res.status(200).json({
         thread: { id: Number(t.id), division: t.division, createdAt: t.created_at, updatedAt: t.updated_at },
-        messages: msgs.reverse().map(m => ({
-          role: m.role === 'user' ? 'user' : 'assistant',
-          content: String(m.content == null ? '' : m.content),
-          createdAt: m.created_at,
-        })),
+        messages: msgs.map((m, i) => (states[i] === 'withheld'
+          ? { role: 'assistant', content: share.WITHHELD_TEXT, createdAt: m.created_at, withheld: true }
+          : {
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content: String(m.content == null ? '' : m.content),
+            createdAt: m.created_at,
+          })).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,
       });
     } catch (err) {

@@ -440,9 +440,11 @@ module.exports = async (req, res) => {
   let threadId = Number.isFinite(Number(body.threadId)) ? Number(body.threadId) : null;
   let threadOwned = false;
   let history = [];
-  // The ids of the earlier answers replayed to the model (all of them, in
-  // full), recorded with this answer by reference (ledger ref inh).
+  // The ids of the earlier answers replayed to the model in full, recorded
+  // with this answer by reference (ledger ref inh).
   let replayedAnswerIds = [];
+  // Each replayed message's id, beside `history` (sharing, PR 3).
+  let historyIds = [];
   // Set when the client claimed a thread that is not there (deleted, perhaps
   // in another tab) and this turn therefore starts with no history. Said in
   // the done frame so the widget can say the earlier conversation is gone,
@@ -485,8 +487,11 @@ module.exports = async (req, res) => {
       // results are not: a tool_use block whose tool_result is missing from the
       // same history is a malformed conversation, and a stored result would be
       // figures from an earlier day presented as today's.
-      history = prior.reverse().map(m => ({ role: m.role, content: String(m.content || '') }));
-      replayedAnswerIds = prior.filter(m => m.role === 'assistant' && m.id != null && m.id !== '')
+      // Oldest first; each message's id stays beside its words.
+      const ordered = prior.slice().reverse();
+      history = ordered.map(m => ({ role: m.role, content: String(m.content || '') }));
+      historyIds = ordered.map(m => m.id);
+      replayedAnswerIds = ordered.filter(m => m.role === 'assistant' && m.id != null && m.id !== '')
         .map(m => Number(m.id)).filter(n => Number.isSafeInteger(n) && n > 0);
     }
   } catch (err) {
@@ -498,7 +503,37 @@ module.exports = async (req, res) => {
     threadId = null;
     threadOwned = false;
     history = [];
+    historyIds = [];
     replayedAnswerIds = [];
+  }
+
+  // ── The owner's earlier answers, as they may open them now ───────────────
+  // (sharing, PR 3; ../lib/mathis-share.js ownerVerdict). An earlier answer
+  // that drew on something this login has since lost (a division, a level, a
+  // tab, a library document re-filed beyond them) is replayed as a short
+  // placeholder, so the model cannot repeat it; their questions stay. Its
+  // own try: a check that cannot be made keeps the conversation and this
+  // turn in it, and replays every earlier answer as "could not be checked"
+  // for this one request, never as lost access. Only the answers sent in
+  // full are recorded as given to this one (inhref).
+  if (threadId && threadOwned && history.length) {
+    try {
+      const verdict = await share_.ownerVerdict(sql, authz, threadId);
+      const inFull = new Set();
+      history = history.map((m, i) => {
+        if (m.role !== 'assistant') return m;
+        const state = share_.answerState(verdict, historyIds[i]);
+        if (state === 'withheld') return { role: 'assistant', content: share_.REPLAY_WITHHELD };
+        if (state === 'unchecked') return { role: 'assistant', content: share_.REPLAY_UNCHECKED };
+        inFull.add(Number(historyIds[i]));
+        return m;
+      });
+      replayedAnswerIds = replayedAnswerIds.filter(id => inFull.has(id));
+    } catch (err) {
+      console.error('[mathis] earlier answers could not be checked:', err.message);
+      history = history.map(m => (m.role === 'assistant' ? { role: 'assistant', content: share_.REPLAY_UNCHECKED } : m));
+      replayedAnswerIds = [];
+    }
   }
 
   // ── Everything below streams; every guard above has already answered ─────

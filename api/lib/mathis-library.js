@@ -1227,6 +1227,43 @@ async function readableRow(sql, s, id) {
   return confirmNow(s, recheck(s, rows || []))[0] || null;
 }
 
+/**
+ * The documents among `ids` this caller may read, in ONE statement: the same
+ * filter, recheck and folder chain as readableRow, for many ids at once (the
+ * turn ledger's live check, ./mathis-share.js). The scope must carry its
+ * folders (withFolders); without them a document in a folder is not
+ * readable. → rows, by id.
+ */
+async function readableRows(sql, s, ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  if (!s || !list.length) return [];
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE d.id = ANY(${list}::bigint[]) AND ${readableFilter(s)}
+    ORDER BY d.id`);
+  return confirmNow(s, recheck(s, rows || []));
+}
+
+/**
+ * The documents and folders among the ids given that no longer exist at
+ * all in this caller's company, in one statement. The library has no trash:
+ * a deleted document or folder has no row. One that exists but this caller
+ * may not read is NOT gone. Only which ids exist is read, never a name.
+ * → { docs: [ids], folders: [ids] }
+ */
+async function goneIds(sql, s, { docs = [], folders = [] } = {}) {
+  const clean = v => [...new Set((Array.isArray(v) ? v : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  const d = clean(docs), f = clean(folders);
+  if (!s || (!d.length && !f.length)) return { docs: [], folders: [] };
+  const rows = await run(sql, F`SELECT 'doc' AS kind, d.id FROM mathis_library_docs d
+    WHERE d.id = ANY(${d}::bigint[]) AND d.company_code = ${s.companyCode}
+    UNION ALL
+    SELECT 'folder' AS kind, f.id FROM mathis_library_folders f
+    WHERE f.id = ANY(${f}::bigint[]) AND f.company_code = ${s.companyCode}`);
+  const there = { doc: new Set(), folder: new Set() };
+  for (const r of rows || []) if (there[r.kind]) there[r.kind].add(Number(r.id));
+  return { docs: d.filter(id => !there.doc.has(id)), folders: f.filter(id => !there.folder.has(id)) };
+}
+
 /** One of this caller's OWN documents, whatever its state, or null. Its folder chain comes with it (readableNow). */
 async function ownRow(sql, s, id) {
   const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
@@ -3985,6 +4022,8 @@ module.exports = {
   // folders: the rule
   FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
   withFolders, folderScope, folderReadable, folderManageable,
+  // the turn ledger's live checks (./mathis-share.js)
+  readableRows, goneIds,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
   // the drawer's search box
@@ -4016,6 +4055,6 @@ module.exports = {
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
-    findWords, stemOf, nameStems, nameQuery,
+    findWords, stemOf, nameStems, nameQuery, readableRow,
   },
 };
