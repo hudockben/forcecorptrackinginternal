@@ -120,7 +120,9 @@
 
   var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false,
                 /* A conversation shared with this person, shown read-only
-                 * (openShared): { id }, or null. */
+                 * (openShared): { id, followUp, hint }, or null. With
+                 * followUp the prompt asks a follow-up: the reader's own
+                 * new conversation (sent with seedFrom, never a threadId). */
                 shared: null };
 
   /* window.Mathis, once built. Declared here so rememberThread can reach the
@@ -2349,7 +2351,10 @@
        * onShareRest } draws "Shared up to here · Share the rest" after
        * message dividerAt (-1: above the first), or "Shared up to an earlier
        * point · Share the rest" above the first with beforeWindow; Share
-       * the rest calls onShareRest(button). Without opts, exactly as before. */
+       * the rest calls onShareRest(button). Without opts, exactly as before.
+       * opts.onOpenSeed (a follow-up whose shared conversation this person
+       * can still open): a muted "Follows a shared conversation · Open it"
+       * above the first message; Open it calls onOpenSeed(). */
       openThread: function (id, messages, opts) {
         id = Number(id);
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
@@ -2359,6 +2364,7 @@
         setShared(null);
         rememberThread(id);
         var o = opts && typeof opts === 'object' ? opts : null;
+        if (o && typeof o.onOpenSeed === 'function') seedLine(o.onOpenSeed);
         var at = o && o.dividerAt != null && isFinite(Number(o.dividerAt)) ? Number(o.dividerAt) : null;
         if (o && o.beforeWindow) sharedMark('Shared up to an earlier point', o.onShareRest);
         else if (o && at === -1) sharedMark('Shared up to here', o.onShareRest);
@@ -2394,33 +2400,85 @@
         dropCards();
         clearLog();
         forgetThread();
-        setShared({ id: Number(view.id) || null });
+        // view.followUp (the server said a follow-up may be asked under it):
+        // the prompt stays on, and what is typed starts a new conversation.
+        setShared({ id: Number(view.id) || null, followUp: view.followUp === true && !view.unavailable,
+          hint: typeof view.followUpHint === 'string' ? view.followUpHint.slice(0, 120) : '' });
         if (view.unavailable) {
           add('it', 'This conversation isn\'t available.').classList.add('mathis-note');
           return true;
         }
-        if (view.header) sharedLine('mathis-shared-head', String(view.header));
-        (Array.isArray(view.messages) ? view.messages : []).forEach(function (m) {
-          if (!m || typeof m.content !== 'string') return;
-          add(m.role === 'user' ? 'me' : 'it', m.content);
-        });
-        if (view.truncated) sharedLine('mathis-shared-cut', 'Only the first 200 questions and answers are shown here.');
-        if (view.cut) {
-          var cut = sharedLine('mathis-shared-cut', 'The rest of this conversation isn\'t shown to you.');
-          var why = document.createElement('details');
-          var sum = document.createElement('summary');
-          sum.textContent = 'Why?';
-          var para = document.createElement('p');
-          para.textContent = SHARED_WHY;
-          why.appendChild(sum);
-          why.appendChild(para);
-          cut.appendChild(why);
-        }
-        add('it', 'Tables from earlier answers aren\'t kept.').classList.add('mathis-note');
+        seedPart = sharedViewEls(view);
+        seedPart.forEach(function (el) { log.appendChild(el); });
+        log.scrollTop = log.scrollHeight;
+        readerAt.top = log.scrollTop;
+        return true;
+      },
+      /* The shared conversation's words still above a follow-up of this
+       * person's own (sharing PR 6, the Mathis page), drawn again as the
+       * server clears them for this person now: view as for openShared, or
+       * { unavailable: true } for "This conversation isn't available." in
+       * their place. Only those words change; the follow-up's own turns
+       * under them stay exactly as they are. True when done. */
+      redrawSeed: function (view) {
+        if (state.busy || state.shared || !view || !log || !seedPart.length || seedPart[0].parentNode !== log) return false;
+        var anchor = seedPart[seedPart.length - 1].nextSibling;
+        var fromFoot = log.scrollHeight - log.scrollTop;
+        var fresh;
+        if (view.unavailable) {
+          var gone = document.createElement('div');
+          gone.className = 'mathis-msg it mathis-note';
+          gone.textContent = 'This conversation isn\'t available.';
+          fresh = [gone];
+        } else fresh = sharedViewEls(view);
+        fresh.forEach(function (el) { log.insertBefore(el, anchor); });
+        seedPart.forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); });
+        seedPart = view.unavailable ? [] : fresh;
+        // What the reader was looking at (the follow-up, under these words)
+        // stays where it was.
+        log.scrollTop = Math.max(0, log.scrollHeight - fromFoot);
+        readerAt.top = log.scrollTop;
         return true;
       }
     };
   }
+
+  /* A shared view's elements, in order, not yet on the page: the header,
+   * the questions and answers as text, where the view stops, and the
+   * tables note (openShared, redrawSeed). */
+  function sharedViewEls(view) {
+    var out = [];
+    function line(cls, text) {
+      var el = document.createElement('div');
+      el.className = cls;
+      el.textContent = text;
+      out.push(el);
+      return el;
+    }
+    if (view.header) line('mathis-msg it mathis-note mathis-shared-head', String(view.header));
+    (Array.isArray(view.messages) ? view.messages : []).forEach(function (m) {
+      if (!m || typeof m.content !== 'string') return;
+      line('mathis-msg ' + (m.role === 'user' ? 'me' : 'it'), m.content);
+    });
+    if (view.truncated) line('mathis-msg it mathis-note mathis-shared-cut', 'Only the first 200 questions and answers are shown here.');
+    if (view.cut) {
+      var cut = line('mathis-msg it mathis-note mathis-shared-cut', 'The rest of this conversation isn\'t shown to you.');
+      var why = document.createElement('details');
+      var sum = document.createElement('summary');
+      sum.textContent = 'Why?';
+      var para = document.createElement('p');
+      para.textContent = SHARED_WHY;
+      why.appendChild(sum);
+      why.appendChild(para);
+      cut.appendChild(why);
+    }
+    line('mathis-msg it mathis-note', 'Tables from earlier answers aren\'t kept.');
+    return out;
+  }
+  /* The elements openShared drew for the shared view, while they are still
+   * on screen (above a follow-up's turns, PR 6); none once the log is
+   * cleared. */
+  var seedPart = [];
 
   /* ── A conversation shared with this person (m24) ──────────────────────
    * Read-only while it is shown: the prompt, Ask and the paperclip are
@@ -2430,24 +2488,36 @@
     'access doesn\'t open, or that Mathis gave before it kept track of what it read. Later answers can repeat ' +
     'earlier ones, so nothing after that point is shown.';
   var promptWords = null;
+  var FOLLOW_UP_HINT = 'Ask a follow-up \u2014 it starts a new conversation of your own.';
   function setShared(v) {
     var was = Boolean(state.shared);
     state.shared = v || null;
     var on = Boolean(state.shared);
-    if (panel) panel.classList.toggle('mathis-readonly', on);
+    // Paused unless the server said a follow-up may be asked under it.
+    var paused = on && !state.shared.followUp;
+    if (panel) panel.classList.toggle('mathis-readonly', paused);
     if (input) {
       if (on && !was) promptWords = input.placeholder;
-      input.disabled = on;
-      if (on) input.placeholder = 'Read-only \u2014 press New to ask a question of your own.';
+      input.disabled = paused;
+      if (paused) input.placeholder = 'Read-only \u2014 press New to ask a question of your own.';
+      else if (on) input.placeholder = state.shared.hint || FOLLOW_UP_HINT;
       else if (was && promptWords != null) { input.placeholder = promptWords; promptWords = null; }
     }
-    if (sendBtn) sendBtn.disabled = on || state.busy;
+    if (sendBtn) sendBtn.disabled = paused || state.busy;
     drawClip();
   }
-  function sharedLine(cls, text) {
+  /* A follow-up of the reader's own: where it came from, muted, and a way
+   * back to it (the page's onOpenSeed). */
+  function seedLine(onOpen) {
     var el = document.createElement('div');
-    el.className = 'mathis-msg it mathis-note ' + cls;
-    el.textContent = text;
+    el.className = 'mathis-msg it mathis-note mathis-seed-line';
+    el.appendChild(document.createTextNode('Follows a shared conversation \u00b7 '));
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-seed-open';
+    b.textContent = 'Open it';
+    b.onclick = function () { if (!state.busy) { try { onOpen(); } catch (e) {} } };
+    el.appendChild(b);
     log.appendChild(el);
     return el;
   }
@@ -3910,6 +3980,7 @@
     var m = window.MathisPreview;
     if (m && m.api >= 1 && typeof m.close === 'function') { try { m.close({ inline: true }); } catch (e) {} }
     if (log) log.innerHTML = '';
+    seedPart = [];
   }
   /* The first file of this answer that Mathis was asked to show is drawn
    * under it; a later one is its caption row (rule 1.2). */
@@ -7152,8 +7223,10 @@
    * been shown yet: falling back after half an answer has been painted would
    * print it twice. */
   function send() {
-    // A conversation shared with this person is read-only (openShared).
-    if (state.busy || state.shared) return;
+    // A conversation shared with this person is read-only (openShared),
+    // unless a follow-up may be asked under it: that goes out as the
+    // reader's own new conversation (body: seedFrom).
+    if (state.busy || (state.shared && !state.shared.followUp)) return;
     var q = (input.value || '').trim();
     if (!q) return;
     if (!token()) { add('err', 'You are signed out. Reload the page and sign in again.'); return; }
@@ -7288,10 +7361,12 @@
   var RENDERS = ['query', 'library', 'open', 'preview'];
 
   function body(q) {
+    // A follow-up under a shared conversation: seedFrom, and no threadId.
+    var seedFrom = state.shared && state.shared.followUp && state.shared.id ? state.shared.id : null;
     var o = {
       message: q,
       division: division() || undefined,
-      threadId: state.threadId,
+      threadId: seedFrom ? undefined : state.threadId,
       pageContext: pageContext(),
       // 'action' (change cards) in the console, and in the floating panel
       // on a page that lists what it reads again: see rendersNow.
@@ -7299,6 +7374,7 @@
       // Absent (undefined, so not sent) unless the module page's map narrowed it.
       focus: turnFocus
     };
+    if (seedFrom) o.seedFrom = seedFrom;
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
     // The floating panel that claims 'action' (m19) says which records the
@@ -7427,6 +7503,9 @@
     // the done frame carries the id it started with, and remembering it again
     // would send the next question to a thread that is no longer there.
     if (payload.threadId && droppedThreads.indexOf(Number(payload.threadId)) < 0) {
+      // A follow-up's first answer: the shared one is let go of, and the
+      // next question goes to the new conversation of the reader's own.
+      if (state.shared && state.shared.followUp) setShared(null);
       rememberThread(payload.threadId);
     }
     state.turnsRemaining = payload.turnsRemaining;

@@ -33,7 +33,13 @@
  *     read again on coming back to the tab and on the 10-minute poll;
  *   - Remove from my list asks first, and Cancel sends nothing;
  *   - the badge from the list, the count and a done frame;
- *   - old copies both ways; a phone; no purple anywhere.
+ *   - old copies both ways; a phone; no purple anywhere;
+ *   - a follow-up (sharing plan PR 6): under a shared view whose answer
+ *     says followUp the prompt is on with the hint, the question goes with
+ *     seedFrom and no threadId, so it starts a new conversation and never
+ *     writes to the one open before; the next question goes to the new one;
+ *     reopened, it links back to the shared one ("Follows a shared
+ *     conversation · Open it"); without followUp the prompt stays paused.
  *
  * Harness: a stub server serving the repository's own page, widget and map,
  * answering /api/ai/mathis-module per the sharing contract (S4) with
@@ -56,6 +62,20 @@ const BEFORE = 'e62aa17b534051d77e3f6796b50dbe0d583dccc3';
 function gitShow(spec) {
   try { return execFileSync('git', ['show', spec], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }); }
   catch { return null; }
+}
+// The page and widget from before follow-ups (sharing PR 5), for a tab
+// still open on them: the newest commit in this history whose widget shows
+// a shared conversation but knows no follow-up. Found by what the files
+// hold, not by an id, so it is the same after a rebase or a merge.
+function beforeFollowUps() {
+  let log = '';
+  try { log = execFileSync('git', ['log', '--format=%H', '-n', '40', 'HEAD', '--', 'mathis.js'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch { return null; }
+  for (const c of log.split('\n').filter(Boolean)) {
+    const w = gitShow(c + ':mathis.js');
+    if (w && /openShared/.test(w) && !/seedFrom/.test(w)) return c;
+  }
+  return null;
 }
 
 // ── The server's words (api/lib/mathis-share.js SHARE_WORDS) ───────────────
@@ -158,6 +178,10 @@ function startStub() {
   const OLD_PAGE = gitShow(BEFORE + ':mathis.html');
   const OLD_WIDGET = gitShow(BEFORE + ':mathis.js');
   S.oldAvailable = Boolean(OLD_PAGE && OLD_WIDGET && !/openShared/.test(OLD_WIDGET));
+  const S5 = beforeFollowUps();
+  const S5_PAGE = S5 && gitShow(S5 + ':mathis.html'), S5_WIDGET = S5 && gitShow(S5 + ':mathis.js');
+  S.s5Available = Boolean(S5_PAGE && S5_WIDGET);
+  S.s5 = S5;
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const file = (res, body, type) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   const readBody = req => new Promise(r => { let raw = ''; req.on('data', c => { raw += c; }); req.on('end', () => { try { r(JSON.parse(raw)); } catch { r(null); } }); });
@@ -197,6 +221,8 @@ function startStub() {
     };
     if (S.oldServer || S.noTurns) return out;
     out.turns = t.turns;
+    // A follow-up (PR 6) links back while the shared one can be opened.
+    if (t.seedFrom && S.theirs.some(r => r.id === t.seedFrom && !S.gone.has(r.id))) out.seed = { id: t.seedFrom };
     if (t.share) {
       let last = -1;
       win.forEach((m, i) => { if (inRange(t.share, m)) last = i; });
@@ -212,7 +238,7 @@ function startStub() {
   function sharedView(r) {
     return Object.assign({ thread: { id: r.id, title: r.title, owner: r.owner, sharedAt: r.sharedAt },
       messages: r.messages.map(m => ({ role: m.role, content: m.content, createdAt: r.sharedAt })),
-      cut: r.cut, pinned: r.pinned, endId: r.endId }, r.truncated ? { truncated: true } : {});
+      cut: r.cut, pinned: r.pinned, endId: r.endId }, r.truncated ? { truncated: true } : {}, S.followUp ? { followUp: true } : {});
   }
   const people = ids => ids.map(id => PEOPLE.find(p => p.id === id)).filter(Boolean);
 
@@ -312,9 +338,17 @@ function startStub() {
   async function answer(req, res) {
     const b = (await readBody(req)) || {};
     S.asks.push(b);
+    // A follow-up (PR 6) is always a new conversation, as the server says.
+    if (b.seedFrom != null && b.threadId) return json(res, 400, { error: 'A follow-up starts a new conversation.' });
+    // …refused with the one 404 when the shared one cannot be opened now,
+    // on its first turn or a later one, before anything is made.
+    const openable = sid => S.theirs.some(r => r.id === Number(sid) && !S.gone.has(r.id));
+    if (b.seedFrom != null && !openable(b.seedFrom)) return json(res, 404, { error: NOT_AVAILABLE });
     let t = b.threadId ? own(Number(b.threadId)) : null;
+    if (t && t.seedFrom && !openable(t.seedFrom)) return json(res, 404, { error: NOT_AVAILABLE });
     if (!t) {
       t = conv(S.nextThread++, String(b.message || 'Stand-in question'), 17, 0);
+      if (b.seedFrom != null) t.seedFrom = Number(b.seedFrom);
       S.own.push(t);
     }
     t.turns++;
@@ -345,8 +379,8 @@ function startStub() {
       if (S.library && req.method === 'GET' && u.searchParams.get('probe')) return json(res, 200, { library: true });
       return json(res, 403, { error: 'No library for this login.' });
     }
-    if (p === '/mathis.html') return file(res, S.page === 'old' ? OLD_PAGE : src('mathis.html'), 'text/html; charset=utf-8');
-    if (p === '/mathis.js') return file(res, S.widget === 'old' ? OLD_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
+    if (p === '/mathis.html') return file(res, S.page === 'old' ? OLD_PAGE : S.page === 's5' ? S5_PAGE : src('mathis.html'), 'text/html; charset=utf-8');
+    if (p === '/mathis.js') return file(res, S.widget === 'old' ? OLD_WIDGET : S.widget === 's5' ? S5_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/mathis-neurons.js') return file(res, MAP(), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
@@ -388,6 +422,7 @@ async function main(chromium) {
     S.refuse = null; S.noTurns = false; S.listFails = false;
     S.countFails = false; S.countIs = null; S.listUnseen = null; S.doneUnseen = null;
     S.library = Boolean(o.library); S.companyTarget = Boolean(o.companyTarget); S.lib = [];
+    S.followUp = Boolean(o.followUp);
   }
   async function tab(o = {}) {
     const ctx = o.ctx || await browser.newContext(Object.assign({ viewport: o.viewport || { width: 1280, height: 900 }, deviceScaleFactor: 1 },
@@ -970,6 +1005,162 @@ async function main(chromium) {
     await close(L);
   });
 
+  // ── 8b. A follow-up (sharing plan PR 6) ───────────────────────────────────
+  await section('a follow-up under a shared conversation', async () => {
+    const p = await open({ followUp: true });
+    await openOwn(p, 204);
+    const x = JSON.stringify(S.own.find(t => t.id === 204));
+    await openTheirs(p, 302);
+    const v = await p.evaluate(() => ({
+      inputOff: document.getElementById('mathis-input').disabled, sendOff: document.getElementById('mathis-send').disabled,
+      placeholder: document.getElementById('mathis-input').placeholder, threadId: window.Mathis.threadId(),
+      readonly: Boolean(document.querySelector('#mathis-module.mathis-readonly, #mathis-module .mathis-readonly')),
+    }));
+    ok('under a shared view that says followUp, the prompt is on', !v.inputOff && !v.sendOff && !v.readonly, JSON.stringify(v));
+    ok('…with the hint: "Ask a follow-up — it starts a new conversation of your own."',
+      v.placeholder === 'Ask a follow-up \u2014 it starts a new conversation of your own.', v.placeholder);
+    ok('…and the conversation open before is let go of', v.threadId === null);
+    await ask(p, 'Sample follow-up question');
+    const sent = S.asks[S.asks.length - 1] || {};
+    ok('the question goes with seedFrom (the shared one) and no threadId', sent.seedFrom === 302 && !('threadId' in sent) && sent.division === 'all', JSON.stringify(sent));
+    const made = S.own.find(t => t.seedFrom === 302) || {};
+    const fid = made.id;
+    ok('…so it starts a new conversation, and never writes to the one open before', JSON.stringify(S.own.find(t => t.id === 204)) === x
+      && fid >= 220 && made.turns === 1, JSON.stringify([fid, made.turns]));
+    const after = await p.evaluate(() => ({ threadId: window.Mathis.threadId(), sharedId: window.Mathis.sharedId(),
+      placeholder: document.getElementById('mathis-input').placeholder }));
+    ok('after its answer the new conversation is the open one, and the shared one is let go of',
+      after.threadId === fid && after.sharedId === null && !/follow-up/.test(after.placeholder), JSON.stringify(after));
+    await until(p, () => shown(p, '#shareThread'));
+    ok('it is the reader\'s own: Share is in the bar', await shown(p, '#shareThread'));
+    await ask(p, 'Sample second follow-up');
+    const next = S.asks[S.asks.length - 1] || {};
+    ok('the next question goes to the new conversation, with no seedFrom', next.threadId === fid && !('seedFrom' in next), JSON.stringify(next));
+    ok('…as its second turn', made.turns === 2);
+    await openOwn(p, 204);
+    await openOwn(p, fid);
+    const line = await p.evaluate(() => { const e = document.querySelector('#mathis-log .mathis-seed-line'); return e ? { t: e.textContent, top: e === document.querySelector('#mathis-log').firstElementChild } : null; });
+    ok('reopened, it says where it came from: "Follows a shared conversation · Open it", above its first message',
+      line && line.t === 'Follows a shared conversation \u00b7 Open it' && line.top, JSON.stringify(line));
+    await shot(p, 'share-followup-1280');
+    await p.click('#mathis-log .mathis-seed-open');
+    await p.waitForFunction(() => window.Mathis.sharedId && window.Mathis.sharedId() === 302, null, { timeout: 4000 });
+    ok('Open it opens the shared conversation', reads(/[?&]shared=302\b/).length >= 2);
+    const bad = (await colours(p)).filter(c => purple(c[2]));
+    ok('no purple in it (computed colours)', bad.length === 0, JSON.stringify(bad.slice(0, 5)));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+    // Gone: no link.
+    const p2 = await open({ followUp: true, setup: s => { s.own.push(Object.assign(conv(230, 'Sample follow-up kept', 16, 1), { seedFrom: 399 })); } });
+    await openOwn(p2, 230);
+    ok('a follow-up whose shared conversation they can no longer open has no link back', !(await p2.$('#mathis-log .mathis-seed-line')));
+    await close(p2);
+    // Without followUp the prompt stays paused.
+    const p3 = await open();
+    await openTheirs(p3, 302);
+    const w = await p3.evaluate(() => ({ off: document.getElementById('mathis-input').disabled, ph: document.getElementById('mathis-input').placeholder }));
+    ok('when the server does not say followUp, the prompt stays paused (read-only)', w.off && /^Read-only/.test(w.ph), JSON.stringify(w));
+    await close(p3);
+  });
+
+  // ── 8c. A follow-up's shared words kept current (sharing plan PR 6) ───────
+  await section('a follow-up kept current: the shared words above it', async () => {
+    const hide = pg => pg.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    const show = pg => pg.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    const p = await open({ followUp: true });
+    await openTheirs(p, 302);
+    await ask(p, 'Sample first follow-up');
+    const fid = (S.own.find(t => t.seedFrom === 302) || {}).id;
+    ok('after the follow-up\'s answer the shared words stay above it', fid && /And the week after\?/.test(await logText(p)) && /Sample first follow-up/.test(await logText(p)),
+      String(fid));
+    const reads0 = reads(/[?&]shared=302\b/).length;
+    await hide(p); await p.waitForTimeout(5200); await show(p);
+    await until(p, () => reads(/[?&]shared=302\b/).length > reads0, 3000);
+    await p.waitForTimeout(300);
+    ok('back on the tab, the shared one is read again; still shared, the words stay',
+      reads(/[?&]shared=302\b/).length > reads0 && /And the week after\?/.test(await logText(p)) && (await p.evaluate(() => window.Mathis.threadId())) === fid);
+    // The owner stops sharing it, with History open beside the follow-up.
+    await drawer(p);
+    ok('(History open: the shared one is listed)', Boolean(await p.$('#threadLists li[data-id="302"]')));
+    S.gone.add(302);
+    const idReads = reads(new RegExp('[?&]id=' + fid + '\\b')).length;
+    await hide(p); await p.waitForTimeout(5200); await show(p);
+    await until(p, async () => !/And the week after\?/.test(await logText(p)), 3000);
+    const t = await logText(p);
+    ok('unshared: back on the tab, the shared words go, "This conversation isn\'t available." in their place',
+      !/And the week after\?|Schedule slips|Stand-in second answer|Shared by sh-riley/.test(t) && t.startsWith(NOT_AVAILABLE), t.slice(0, 300));
+    ok('…and the follow-up\'s own turns stay as they are, still the open conversation (not read again)',
+      /Sample first follow-up/.test(t) && /Stand-in answer to "Sample first follow-up"/.test(t)
+        && (await p.evaluate(() => window.Mathis.threadId())) === fid && reads(new RegExp('[?&]id=' + fid + '\\b')).length === idReads, t.slice(0, 300));
+    ok('…and the shared one leaves the open list at once', !(await p.$('#threadLists li[data-id="302"]')),
+      JSON.stringify(reads(/mathis-module/).slice(-4).map(c => c.url)));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+
+    // A narrower view (a lower level): the words it no longer shows go too.
+    const p2 = await open({ followUp: true });
+    await openTheirs(p2, 302);
+    await ask(p2, 'Sample follow-up two');
+    const r = S.theirs.find(x => x.id === 302);
+    r.messages = r.messages.slice(0, 2); r.endId = 3102;
+    await hide(p2); await p2.waitForTimeout(5200); await show(p2);
+    await until(p2, async () => !/And the week after\?/.test(await logText(p2)), 3000);
+    const t2 = await logText(p2);
+    ok('a narrower view: the words it no longer shows go, the rest is drawn again above the follow-up\'s own turns',
+      !/And the week after\?|Stand-in second answer/.test(t2) && t2.startsWith('Shared by sh-riley') && /Schedule slips this week/.test(t2)
+        && t2.indexOf('Schedule slips this week') < t2.indexOf('Sample follow-up two') && /Stand-in answer to "Sample follow-up two"/.test(t2), t2.slice(0, 300));
+    ok('no page errors', p2.errors.length === 0, p2.errors.join(' | '));
+    await close(p2);
+
+    // The 10-minute read, with the tab left in view (a fake clock).
+    reset({ followUp: true });
+    const q = await tab({ clock: true });
+    await openTheirs(q, 301);
+    await ask(q, 'Sample follow-up three');
+    ok('(the shared words above the follow-up)', /Stand-in rates, invented\./.test(await logText(q)));
+    S.gone.add(301);
+    await q.clock.fastForward('10:00');
+    await until(q, async () => !/Stand-in rates, invented\./.test(await logText(q)), 4000);
+    const tq = await logText(q);
+    ok('left in view, the 10-minute read takes the shared words away once it is unshared; the follow-up stays',
+      !/Stand-in rates, invented\.|Production by cost code/.test(tq) && tq.startsWith(NOT_AVAILABLE) && /Stand-in answer to "Sample follow-up three"/.test(tq), tq.slice(0, 300));
+    ok('no page errors', q.errors.length === 0, q.errors.join(' | '));
+    await close(q);
+  });
+
+  await section('a follow-up refused once sharing stopped', async () => {
+    const p = await open({ followUp: true });
+    await openTheirs(p, 302);
+    S.gone.add(302);
+    const before = S.asks.length;
+    await ask(p, 'Sample follow-up after the unshare');
+    await until(p, async () => (await logText(p)) === NOT_AVAILABLE, 3000);
+    const v = await p.evaluate(() => ({ off: document.getElementById('mathis-input').disabled, ph: document.getElementById('mathis-input').placeholder }));
+    ok('the refused follow-up: at once, "This conversation isn\'t available." in place of its words', (await logText(p)) === NOT_AVAILABLE, await logText(p));
+    ok('…the prompt is paused again, and offers no follow-up', v.off && /^Read-only/.test(v.ph), JSON.stringify(v));
+    ok('…one question went, and nothing was made', S.asks.length === before + 1 && !S.own.some(t => t.seedFrom === 302), String(S.asks.length - before));
+    await drawer(p);
+    ok('…and it leaves the list', !(await p.$('#threadLists li[data-id="302"]')));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+
+    // A later question in the follow-up, refused the same way: the shared
+    // words above it go at once; the follow-up's own turns stay.
+    const q = await open({ followUp: true });
+    await openTheirs(q, 301);
+    await ask(q, 'Sample first follow-up');
+    const fid = (S.own.find(t => t.seedFrom === 301) || {}).id;
+    S.gone.add(301);
+    await ask(q, 'Sample second follow-up');
+    await until(q, async () => !/Stand-in rates, invented\./.test(await logText(q)), 3000);
+    const t = await logText(q);
+    ok('a later question refused: the shared words go at once, and the follow-up\'s own turns stay',
+      !/Stand-in rates, invented\.|Production by cost code/.test(t) && t.startsWith(NOT_AVAILABLE)
+        && /Stand-in answer to "Sample first follow-up"/.test(t) && (await q.evaluate(() => window.Mathis.threadId())) === fid, t.slice(0, 300));
+    ok('no page errors', q.errors.length === 0, q.errors.join(' | '));
+    await close(q);
+  });
+
   // ── 9. Kept current ──────────────────────────────────────────────────────
   await section('the shared view kept current', async () => {
     const p = await open();
@@ -1106,6 +1297,23 @@ async function main(chromium) {
     await close(p);
   });
 
+  await section('the page and widget from before follow-ups, against this server', async () => {
+    if (!S.s5Available) { console.log('  ~ skipped: no commit before follow-ups in this history'); return; }
+    const p = await open({ followUp: true, page: 's5', widget: 's5',
+      setup: s => { s.own.push(Object.assign(conv(230, 'Sample follow-up kept', 16, 1), { seedFrom: 302 })); } });
+    await openTheirs(p, 302);
+    const w = await p.evaluate(() => ({ off: document.getElementById('mathis-input').disabled, ph: document.getElementById('mathis-input').placeholder }));
+    ok('a shared view the server says takes a follow-up stays paused there (read-only)', w.off && /^Read-only/.test(w.ph), JSON.stringify(w));
+    await openOwn(p, 230);
+    ok('…a follow-up of one\'s own opens, with no way back drawn', !(await p.$('#mathis-log .mathis-seed-line'))
+      && /Stand-in answer 230\.1/.test(await logText(p)));
+    await ask(p, 'Sample question in the follow-up');
+    const sent = S.asks[S.asks.length - 1] || {};
+    ok('…and its next question goes to it, with no seedFrom', sent.threadId === 230 && !('seedFrom' in sent), JSON.stringify(sent));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
   // ── 13. A phone, and the colours ─────────────────────────────────────────
   await section('a phone (390 × 844), and no purple anywhere', async () => {
     const p = await open({ viewport: { width: 390, height: 844 }, phone: true, companyAdmin: true });
@@ -1138,6 +1346,31 @@ async function main(chromium) {
     ok('no purple in the bar, the drawer, the form or the conversation (computed colours)', bad.length === 0, JSON.stringify(bad.slice(0, 5)));
     ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
+
+    // The follow-up hint on a phone: words short enough to be shown whole
+    // (the long ones were cut before "a new conversation"), and the long
+    // ones again once the screen is wide.
+    const HINT = 'Ask a follow-up \u2014 it starts a new conversation of your own.';
+    for (const w of [390, 320]) {
+      const f = await open({ viewport: { width: w, height: 760 }, phone: true, followUp: true });
+      await openTheirs(f, 302);
+      const h = await f.evaluate(() => {
+        const input = document.getElementById('mathis-input'), cs = getComputedStyle(input);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = getComputedStyle(input, '::placeholder').font || cs.font;
+        return { text: input.placeholder, on: !input.disabled, width: Math.ceil(ctx.measureText(input.placeholder).width),
+          room: Math.floor(input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) };
+      });
+      ok(`${w} px: under a shared view the prompt is on, and the follow-up hint is short and shown whole`,
+        h.text === 'Ask in a new conversation' && h.on && h.width <= h.room, JSON.stringify(h));
+      if (w === 390) {
+        await f.setViewportSize({ width: 1280, height: 900 });
+        await until(f, async () => (await f.evaluate(() => document.getElementById('mathis-input').placeholder)) === HINT, 3000);
+        ok('…and the long words again once the screen is wide', (await f.evaluate(() => document.getElementById('mathis-input').placeholder)) === HINT);
+      }
+      ok('no page errors', f.errors.length === 0, f.errors.join(' | '));
+      await close(f);
+    }
 
     // Narrow screens with the bar at its fullest: Share, Changes (a division
     // admin), the synced dot (drawn as it is once the figures answer) and a

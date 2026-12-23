@@ -391,6 +391,11 @@
     #mathis-module .mathis-shared-cut summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
     #mathis-module .mathis-shared-cut p { margin-top: 4px; color: var(--muted); }
     #mathis-module.mathis-readonly #mathis-input, #mathis-module .mathis-readonly #mathis-input { background: #f7f9fb; }
+    /* A follow-up of this person's own (sharing PR 6): where it came from. */
+    #mathis-module .mathis-seed-line { color: var(--muted); font-size: 12.5px; }
+    #mathis-module .mathis-seed-open { border: none; background: none; padding: 2px 4px; border-radius: 5px; color: var(--link); font: inherit; font-weight: 600; cursor: pointer; }
+    #mathis-module .mathis-seed-open:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    #mathis-module .mathis-seed-open:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
     .access {
       border-top: 1px solid var(--border);
@@ -1564,14 +1569,19 @@
           questionsOf.set(tid, j.messages.filter(m => m && m.role === 'user').length + (j.olderNotShown ? 1 : 0));
         } else turnsOf.delete(tid);
         const sh = shareOn && known ? j.share : null;
-        const opts = sh && sh.hasUnshared && (sh.sharedBeforeWindow || Number.isInteger(sh.sharedThrough))
+        let opts = sh && sh.hasUnshared && (sh.sharedBeforeWindow || Number.isInteger(sh.sharedThrough))
           ? { dividerAt: sh.sharedBeforeWindow ? null : sh.sharedThrough, beforeWindow: sh.sharedBeforeWindow === true,
               onShareRest: btn => shareRest(tid, btn) }
           : undefined;
+        // A follow-up (sharing PR 6) whose shared conversation this person
+        // can still open (the server says so with seed): a way back to it.
+        const seedId = shareOn && j.seed && Number.isSafeInteger(j.seed.id) && j.seed.id > 0 ? j.seed.id : null;
+        if (seedId) opts = Object.assign(opts || {}, { onOpenSeed: () => { openSharedView(seedId); } });
         const drawn = opts ? window.Mathis.openThread(tid, j.messages, opts) : window.Mathis.openThread(tid, j.messages);
         if (drawn) {
           lastOpen = tid;
           sharedView = null;
+          followed = null;
           drawThreads();
           if (!quiet) setHistory(false);
         }
@@ -1598,7 +1608,11 @@
     let shareOn = false;
     let sharedRows = [];        // the list's sharedWithMe, in its order
     let sharedUnseen = 0;       // History's badge: New ones shared with this person by name
-    let sharedView = null;      // the shared conversation on screen: { id, sig }
+    let sharedView = null;      // the shared conversation on screen: { id, sig, msgs }
+    // A follow-up of this person's own, asked under a shared conversation
+    // whose words are still on screen above it (sharing PR 6): { origin,
+    // msgs, thread }, read again like the shared view itself (S-F14).
+    let followed = null;
     // This person's own conversations' sharing, as the server last said
     // (the list, GET ?id, or a write's answer): id → share, or null for
     // one that is not shared.
@@ -1752,19 +1766,29 @@
       bits.push('read-only');
       return bits.join(' · ');
     }
-    function drawShared(id, j) {
-      const M = window.Mathis;
-      const view = {
+    // Under a shared conversation the prompt asks a follow-up when the server
+    // says one may be asked (followUp, sharing PR 6): a new conversation of
+    // this person's own, at their own level.
+    const FOLLOW_UP_HINT = 'Ask a follow-up \u2014 it starts a new conversation of your own.';
+    function sharedViewOf(id, j) {
+      return {
         id,
         header: sharedHeader(j.thread),
         messages: (Array.isArray(j.messages) ? j.messages : []).map(m => ({ role: m && m.role, content: m && m.content })),
         cut: j.cut === true,
         truncated: j.truncated === true,
+        followUp: j.followUp === true,
+        followUpHint: FOLLOW_UP_HINT,
       };
-      const sig = JSON.stringify([view.header, view.messages, view.cut, view.truncated]);
+    }
+    function drawShared(id, j) {
+      const M = window.Mathis;
+      const view = sharedViewOf(id, j);
+      const sig = JSON.stringify([view.header, view.messages, view.cut, view.truncated, view.followUp]);
       if (sharedView && sharedView.id === id && sharedView.sig === sig && M.sharedId && M.sharedId() === id) return true;
       if (!M.openShared(view)) return false;
-      sharedView = { id, sig };
+      sharedView = { id, sig, msgs: view.messages.map(m => [m.role, m.content]) };
+      followed = null;
       lastOpen = null;
       const row = sharedRows.find(x => x.id === id);
       if (row && typeof j.pinned === 'boolean') row.pinned = j.pinned;
@@ -1812,7 +1836,8 @@
     // no longer be opened says so, and a read that fails leaves it as it is.
     function recheckShared() {
       const M = window.Mathis;
-      if (!sharedView || !M) return;
+      if (!M) return;
+      if (!sharedView) { recheckFollowed(); return; }
       const id = sharedView.id;
       if (!M.sharedId || M.sharedId() !== id) { sharedView = null; return; }
       if (sharedView.sig === 'gone' || M.busy()) return;
@@ -1820,6 +1845,34 @@
         if (sharedView && sharedView.id === id) drawShared(id, j);
       }).catch(err => {
         if (err && err.status === 404 && sharedView && sharedView.id === id) goneShared(id);
+      });
+    }
+
+    // A follow-up with the words of the shared conversation it follows still
+    // on screen above it: that conversation is read again, and those words
+    // are drawn again as the server clears them for this person now (a
+    // shorter view), or give way to "This conversation isn't available."
+    // once it can no longer be opened. The follow-up's own turns under them
+    // stay as they are: what an open page does with its own held-back
+    // answers is the open owner question, and nothing here depends on it.
+    function recheckFollowed() {
+      const M = window.Mathis;
+      const f = followed;
+      if (!f || !M) return;
+      if (M.threadId() !== f.thread || (M.sharedId && M.sharedId()) || typeof M.redrawSeed !== 'function') { followed = null; return; }
+      if (M.busy()) return;
+      moduleApi('?shared=' + encodeURIComponent(f.origin)).then(j => {
+        if (followed !== f || M.threadId() !== f.thread) return;
+        const view = sharedViewOf(f.origin, j || {});
+        const now = view.messages.map(m => [m.role, m.content]);
+        // Still showing every word drawn (more since is not drawn here).
+        if (f.msgs.every((m, i) => now[i] && now[i][0] === m[0] && now[i][1] === m[1])) return;
+        if (M.redrawSeed(view)) f.msgs = now;
+      }).catch(err => {
+        if (followed !== f || !err || err.status !== 404) return;
+        sharedRows = sharedRows.filter(x => x.id !== f.origin);
+        drawThreads();
+        if (M.threadId() === f.thread && M.redrawSeed({ unavailable: true })) followed = null;
       });
     }
 
@@ -7186,6 +7239,18 @@
       // came (an older widget passes neither, and nothing is counted).
       M.onTurn = (id, unseen, answered) => {
         toMap(m => m.done());
+        // A follow-up asked under a shared conversation is now this
+        // person's own (the widget let go of the shared one). The shared
+        // one's words stay on screen above it, so they are read again with
+        // the 10-minute read and on coming back to the tab (followed).
+        if (sharedView && M.sharedId && M.sharedId() !== sharedView.id) {
+          followed = answered === true && id ? { origin: sharedView.id, msgs: sharedView.msgs || [], thread: id } : null;
+          sharedView = null;
+        }
+        // A question there that came back without an answer may have been
+        // refused because the conversation is no longer shared: read it
+        // again now, so its words go at once, not at the next read.
+        if (answered === false && (sharedView || followed)) recheckShared();
         afterTurnShare(id, unseen, answered);
         if (freshAfterTurn && !M.busy()) {
           freshAfterTurn = false;
@@ -7195,7 +7260,7 @@
       };
 
       document.getElementById('newThread').onclick = () => {
-        if (M.newThread()) { lastOpen = null; sharedView = null; drawThreads(); }
+        if (M.newThread()) { lastOpen = null; sharedView = null; followed = null; drawThreads(); }
       };
       document.getElementById('shareThread').onclick = () => {
         if (!document.getElementById('sharePop').hidden) closeShareForm(true);
@@ -7427,16 +7492,21 @@
     // A phone's prompt says "Ask anything…": the long whole-company
     // placeholder was cut off at the paperclip. Only that one: what the
     // widget writes for a chosen division is already short on a phone.
+    // Under a shared conversation the follow-up hint is cut short the same
+    // way, before the words that matter: a phone says only that.
     function shortPrompt() {
       const input = document.getElementById('mathis-input');
       if (!input) return;
       const SHORT = 'Ask anything…';
+      const SHORT_FOLLOW_UP = 'Ask in a new conversation';
       let long = '';
       const fit = () => {
         if (/^Ask anything — /.test(input.placeholder)) long = input.placeholder;
         const narrow = window.innerWidth < 600;
         if (narrow && long && input.placeholder === long) input.placeholder = SHORT;
         else if (!narrow && long && input.placeholder === SHORT) input.placeholder = long;
+        else if (narrow && input.placeholder === FOLLOW_UP_HINT) input.placeholder = SHORT_FOLLOW_UP;
+        else if (!narrow && input.placeholder === SHORT_FOLLOW_UP) input.placeholder = FOLLOW_UP_HINT;
       };
       new MutationObserver(fit).observe(input, { attributes: true, attributeFilter: ['placeholder'] });
       window.addEventListener('resize', fit);

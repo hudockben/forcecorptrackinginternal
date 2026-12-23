@@ -484,12 +484,12 @@ console.log('\n══════════ sharing ════════�
       && Object.keys(broken.body).join() === 'threads', JSON.stringify(broken.body));
 
   const one = await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: wordRows } });
-  assert('GET ?shared=N: the conversation as the caller may see it',
+  assert('GET ?shared=N: the conversation as the caller may see it, and that a follow-up may be asked under it (sharing PR 6)',
     one.statusCode === 200 && JSON.stringify(one.body) === JSON.stringify({
       thread: { id: 40, title: 'Sample shared question', owner: 'sample-owner', sharedAt: shareCols.shared_at },
       messages: [{ role: 'user', content: 'Sample shared question', createdAt: wordRows[0].created_at },
         { role: 'assistant', content: 'Sample shared answer', createdAt: wordRows[1].created_at }],
-      cut: false, pinned: false, endId: 402 }), JSON.stringify(one.body));
+      cut: false, pinned: false, endId: 402, followUp: true }), JSON.stringify(one.body));
   const two = shareStatements().concat([none, none]);
   assert('  in two statements: keys, then words with the audience repeated',
     shareStatements().length === 2 && byAudience(two[0]) && byAudience(two[1]) && /m\.content/.test(two[1].text));

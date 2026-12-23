@@ -2554,6 +2554,15 @@ CREATE OR REPLACE RULE mathis_share_audit_no_delete AS ON DELETE TO mathis_share
 
 ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS people_lookups INTEGER NOT NULL DEFAULT 0;
 
+-- A follow-up (sharing PR 6): a reader's own new conversation, started from
+-- a conversation shared with them. seed_thread_id is the shared one and
+-- seed_through_turn how far it was shared when the follow-up started. Each
+-- turn re-reads only what the reader may see of it now, up to that turn.
+-- No foreign key: the shared one may be forgotten while the follow-up stays,
+-- and its answers are then held back (their thr: key).
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_thread_id BIGINT;
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_through_turn INTEGER;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS GAPS — the questions it could not answer
 --

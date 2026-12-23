@@ -1104,7 +1104,12 @@ module.exports = async (req, res) => {
         cut: v.cut,
         pinned: v.pinned,
         endId: v.endId,
-      }, v.truncated ? { truncated: true } : {}));
+      }, v.truncated ? { truncated: true } : {},
+      // A follow-up may be asked under it (PR 6): the reader's own new
+      // conversation, at their own level. Never on a preview, and never to
+      // a login the question endpoint answers no question for at all (no
+      // division it may ask about: it would refuse every one).
+      share.sharingHere() && scope.length ? { followUp: true } : {}));
     } catch (err) {
       console.error('[mathis-module] shared read failed:', err.message);
       return res.status(503).json({ error: 'Could not read that conversation just now.' });
@@ -1167,6 +1172,16 @@ module.exports = async (req, res) => {
       } catch (err) {
         console.error('[mathis-module] share read failed:', err.message);
       }
+      // A follow-up (PR 6) links to the conversation it follows only while
+      // this reader can still open it. Left out when that cannot be read.
+      let seedLink = null;
+      if (mine && mine.seedThreadId) {
+        try {
+          if (await share.openableShared(sql, authz, mine.seedThreadId)) seedLink = { id: mine.seedThreadId };
+        } catch (err) {
+          console.error('[mathis-module] follow-up link failed:', err.message);
+        }
+      }
       const t = own[0];
       const window = msgs.slice().reverse();
       return res.status(200).json(Object.assign({
@@ -1182,7 +1197,7 @@ module.exports = async (req, res) => {
       }, mine ? { turns: mine.turns } : {}, mine && mine.share ? {
         share: share.ownShareView(mine.share, window, mine.turns, msgs.length >= MESSAGE_LIMIT),
         pinned: mine.share.pinned === true,
-      } : {}));
+      } : {}, seedLink ? { seed: seedLink } : {}));
     } catch (err) {
       console.error('[mathis-module] thread read failed:', err.message);
       return res.status(503).json({ error: 'Could not read that conversation just now.' });
