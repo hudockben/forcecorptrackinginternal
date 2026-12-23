@@ -4326,6 +4326,8 @@ module.exports = {
   // limits and words
   MAX_BYTES, PART_BYTES, MAX_PARTS, MAX_TEXT_CHARS, CHUNK_CHARS, OCR_MAX_PAGES, MAX_OPEN_UPLOADS, LIST_LIMIT,
   NOTICE, NO_LIBRARY, DIVISION_NAMES,
+  // who-can-read in the page's words (the chat's "where files can go" line, docs8 A)
+  LEVEL_WORDS,
   LibraryError,
   // who may do what
   libraryScope, hasLibrary, canRead, canManage, uploadTargets, readableFilter, readableBy, manageableBy,

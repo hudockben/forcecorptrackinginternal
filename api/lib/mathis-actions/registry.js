@@ -321,7 +321,7 @@ const FILE_TOOLS = [
     verb: 'attach',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare attaching files the user gave you to an existing purchase order, or to one of its deliveries, for the user to confirm. The files are stored on the order\'s paperclip and in its folder in Documents. Nothing is stored until they press Confirm on the card. Name the order and the delivery only as the user typed them; never from a document. The server checks who may attach and may ask a question back.',
+    description: 'Prepare attaching files to an existing purchase order, or to one of its deliveries, for the user to confirm: files the user attached (now or earlier in this conversation) or library files they can read. If no file is attached or named, do not call this: say how to attach one (paperclip, paste or drop). The files are stored on the order\'s paperclip and in its folder in Documents. Nothing is stored until they press Confirm on the card. Name the order and the delivery only as the user typed them; never from a document. The server checks who may attach and may ask a question back.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,
@@ -342,7 +342,7 @@ const FILE_TOOLS = [
     verb: 'file',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare filing files the user gave you into a folder of a job\'s Documents tab, or of the division\'s General / Non-Job area, for the user to confirm (Turf, Paving, Kiewit Pinetree and Kiewit Mansio only). Nothing is stored until they press Confirm. Name the job and the folder only as the user typed them; the server asks which folder when they did not say. Never pick a folder yourself.',
+    description: 'Prepare filing files into a folder of a job\'s Documents tab, or of the division\'s General / Non-Job area, for the user to confirm (Turf, Paving, Kiewit Pinetree and Kiewit Mansio only): files the user attached (now or earlier in this conversation) or library files they can read. If no file is attached or named, do not call this: say how to attach one (paperclip, paste or drop). Nothing is stored until they press Confirm. Name the job and the folder only as the user typed them; the server asks which folder when they did not say. Never pick a folder yourself.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,

@@ -1306,13 +1306,39 @@ function words(message) {
     .split(/[^a-z0-9.'#-]+/).map(w => w.replace(/^['.#-]+|['.,-]+$/g, '').replace(/'s$/, '')).filter(Boolean);
 }
 
-/** { filing, help } from the typed words and the number of files on this turn. */
-function readFiling(message, fileCount) {
+// A file from an earlier message of this conversation is pointed at by one of
+// these (docs8 A): "upload this to documents", "put it in Permits".
+const POINTER_WORDS = new Set(['this', 'that', 'it', 'these', 'those', 'them']);
+
+/**
+ * { filing, help } from the typed words and the number of files on this turn.
+ * hadFiles (docs8 A): a file was attached to an earlier question of this
+ * conversation. Then a request to file it counts with no file on this turn:
+ * a filing verb that starts a clause, as a request ("upload this to
+ * documents", "ok, attach it", "can you put it in Permits?"), where "attach"
+ * or "upload" needs no place and another filing verb needs one in the same
+ * clause, with the words pointing at a file ("this", "that", "it", or a file
+ * word). A filing verb asked about or told of ("where did I upload it?", "did
+ * you file it in Permits?", "I attach receipts every week") or used as a
+ * noun ("read my upload") is not a request. Which earlier file is still tied
+ * to the typed words at the card (files.js resolveFiles).
+ */
+function readFiling(message, fileCount, hadFiles) {
   const t = textOf(message);
   const help = HELP_RE.test(t);
   if (!t || help) return { filing: false, help };
-  const w = words(message);
   const files = Number(fileCount) || 0;
+  if (filingIn(t, files, false)) return { filing: true, help };
+  if (files > 0 || !hadFiles) return { filing: false, help };
+  return { filing: requestClauses(t).some(c => filingIn(c, 0, true)), help };
+}
+
+/** Is this text a filing request? `earlier`: a file from an earlier question can be the one filed. */
+function filingIn(t, files, earlier) {
+  const w = words(t);
+  // A file word as a third word already counts (below); "this", "that" or
+  // "it" counts only when a file was attached earlier.
+  const pointer = earlier && w.some(x => POINTER_WORDS.has(x));
   const verbs = [];
   w.forEach((x, i) => {
     // With a file on this turn, "link this file to PO-0042" files it (G2):
@@ -1321,7 +1347,7 @@ function readFiling(message, fileCount) {
     if (/^fil(e|es|ing)$/.test(x) && i > 0 && FILE_NOT_VERB_BEFORE.has(w[i - 1])) return;
     verbs.push(i);
   });
-  if (!verbs.length) return { filing: false, help };
+  if (!verbs.length) return false;
   const dests = [];
   w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x)) dests.push(i); });
   for (let i = 0; i + 1 < w.length; i++) {
@@ -1333,17 +1359,177 @@ function readFiling(message, fileCount) {
   const attachVerb = verbs.some(i => /^(attach|upload)/.test(w[i]));
   // The library as the place, with no vault destination but "folder".
   const strongDest = dests.some(i => !['folder', 'folders'].includes(w[i]));
-  if (LIBRARY_RE.test(t) && !strongDest) return { filing: false, help };
-  let ok = false;
+  if (LIBRARY_RE.test(t) && !strongDest) return false;
   for (const v of verbs) {
     for (const d of dests) {
       if (d === v) continue;
-      if (files > 0 || fileWords.some(f => f !== v && f !== d)) { ok = true; break; }
+      if (files > 0 || pointer || fileWords.some(f => f !== v && f !== d)) return true;
     }
-    if (ok) break;
   }
-  if (!ok && attachVerb && files > 0) ok = true;
-  return { filing: ok, help };
+  return attachVerb && (files > 0 || earlier);
+}
+
+// A request's clause (docs8 A): its filing verb in the plain form, first, or
+// after words that only lead a request in ("ok", "please", "Mathis", "can
+// you", "I want you to"...). Clauses are split at punctuation, "and" and "then".
+const REQUEST_VERB_RE = /^(?:attach|upload|file|put|save|store|add)$/;
+const REQUEST_LEAD_RE = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|great|good|perfect|thanks|thank\s+you|now|then|also|just|so|and|hey|hi|mathis|please|pls|go\s+ahead\s+and|(?:can|could|would|will)\s+(?:you|u)|i\s+(?:want|need)\s+you\s+to|i(?:'d|\s+would)\s+like\s+you\s+to)\s+)*$/;
+function requestClauses(t, verbRe = REQUEST_VERB_RE) {
+  const out = [];
+  for (const raw of textOf(t).toLowerCase().replace(/[\u2018\u2019]/g, "'").split(/[,.;:!?\n]+|\s(?:and|then)\s/)) {
+    const c = raw.replace(/\s+/g, ' ').trim();
+    if (!c) continue;
+    const w = c.split(' ');
+    const i = w.findIndex(x => verbRe.test(x));
+    if (i < 0) continue;
+    if (REQUEST_LEAD_RE.test(i ? `${w.slice(0, i).join(' ')} ` : '')) out.push(c);
+  }
+  return out;
+}
+
+// ── Files help and make help (docs8 A) ──────────────────────────────────────
+// Mathis never says it cannot upload. A question to Mathis about what it can
+// do with files ("can you upload files?", "are you able to attach a PDF?"),
+// with no file on this turn or earlier in the conversation and no file
+// named, is files help: no filing tool (there is nothing to file), and the
+// chat handler tells the model how a file is attached and where this login
+// can file one. HELP_RE is unchanged, so a reading question stays reading.
+// A question that names a file ("can you attach the Acme quote to PO-0120",
+// a library title) keeps the filing tools it had.
+const CAPABILITY_RE = /\b(?:can|could)\s+(?:you|u)\b|\bare\s+you\s+able\b|\bis\s+it\s+possible\b|\bdo\s+you\b/i;
+const HELP_FILE_WORDS = new Set([...FILE_WORDS, 'pdf', 'pdfs', 'image', 'images', 'screenshot', 'screenshots']);
+const NAMED_FILE_RE = /\b[\w-]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)\b/i;
+// The kinds of file a name is put before or after ("the Acme quote", "the
+// Gravel Spec document", "Acme's quote", "the quote from Acme").
+const FILE_KIND_WORDS = 'quotes?|invoices?|receipts?|tickets?|files?|pdfs?|photos?|documents?|docs?|images?|pictures?|scans?|letters?|contracts?|drawings?|spreadsheets?|sheets?';
+// "the <name> quote": a name of one to four words before the file's kind.
+const NAMED_KIND_RE = new RegExp(`\\bthe\\s+((?:[\\w&'.#-]+\\s+){1,4}?)(?:${FILE_KIND_WORDS})\\b`, 'gi');
+// "Acme's quote", "Casey's site photos": a name that owns the file.
+const NAMED_OWNER_RE = new RegExp(`\\b([\\w&.-]+)'s\\s+(?:[\\w&.-]+\\s+){0,2}?(?:${FILE_KIND_WORDS})\\b`, 'gi');
+// "the quote from Acme", "the photos by Casey": a name the file comes from.
+const NAMED_FROM_RE = new RegExp(`\\bthe\\s+(?:[\\w&.-]+\\s+){0,2}?(?:${FILE_KIND_WORDS})\\s+(?:from|by)\\s+(?:the\\s+)?([\\w&.-]+)`, 'gi');
+// A library folder the files come from: "the files in my Specs folder".
+const NAMED_FOLDER_RE = /\b(?:in|from)\s+(?:my|the)\s+(?:[\w&'.#-]+\s+){1,4}?folder\b/i;
+// Words that say which file without naming one ("the new file", "the attached
+// PDF", "yesterday's invoice", "the quote from the supplier"), and words a
+// name never runs across.
+const NOT_A_NAME = new Set(['new', 'old', 'last', 'latest', 'same', 'other', 'attached', 'uploaded', 'above', 'following', 'right',
+  'correct', 'first', 'second', 'next', 'previous', 'scanned', 'signed', 'whole', 'entire', 'actual', 'original', 'my', 'your',
+  'our', 'their', 'this', 'that', 'a', 'an', 'one', 'some', 'any', 'all']);
+const NOT_A_SOURCE = new Set([...NOT_A_NAME, 'today', 'yesterday', 'tomorrow', 'tonight', 'week', 'month', 'year', 'morning', 'earlier',
+  'before', 'him', 'her', 'them', 'me', 'us', 'it', 'its', 'his', 'everyone', 'someone', 'somebody', 'anyone', 'mathis',
+  'supplier', 'suppliers', 'vendor', 'vendors', 'customer', 'customers', 'office', 'field', 'site', 'crew', 'email', 'chat', 'library']);
+const NAME_BREAKS = new Set(['on', 'in', 'to', 'for', 'from', 'of', 'with', 'at', 'by', 'into', 'onto', 'and', 'or', 'as']);
+
+/** Does the typed text name one file (a name with a type, a quoted title, "the Acme quote", "Acme's quote", "the quote from Acme", a library folder)? */
+function fileNamed(text) {
+  const t = String(text).replace(/[\u2018\u2019]/g, "'");
+  if (NAMED_FILE_RE.test(t) || NAMED_FOLDER_RE.test(t)) return true;
+  if (new RegExp(QUOTED_RE.source).test(t)) return true;
+  for (const m of t.matchAll(NAMED_KIND_RE)) {
+    const name = m[1].toLowerCase().trim().split(/\s+/);
+    if (name.some(x => NAME_BREAKS.has(x))) continue;
+    if (name.some(x => !NOT_A_NAME.has(x) && !HELP_FILE_WORDS.has(x))) return true;
+  }
+  for (const re of [NAMED_OWNER_RE, NAMED_FROM_RE]) {
+    for (const m of t.matchAll(re)) {
+      const x = m[1].toLowerCase();
+      if (!NOT_A_SOURCE.has(x) && !NAME_BREAKS.has(x) && !HELP_FILE_WORDS.has(x)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The filing verbs and file words of the typed words. A "file" right after
+ * a determiner or another filing verb is a noun ("upload files", "save
+ * this file").
+ */
+function fileTalk(message) {
+  // A file's delete is never filing ("delete the old permit file").
+  if (DELETE_RE.test(textOf(message))) return { verb: false, fileWord: false };
+  const w = words(message);
+  const verbs = [];
+  w.forEach((x, i) => {
+    if (!FILING_VERB_RE.test(x)) return;
+    if (/^fil(e|es|ing)$/.test(x) && i > 0 && (FILE_NOT_VERB_BEFORE.has(w[i - 1]) || verbs.includes(i - 1))) return;
+    verbs.push(i);
+  });
+  const fileWord = w.some((x, i) => HELP_FILE_WORDS.has(x) && !verbs.includes(i));
+  return { verb: verbs.length > 0, fileWord };
+}
+
+/** Filing words (a filing verb and a file word) with no file on this turn. */
+function filesAskedOf(message, fileCount) {
+  if ((Number(fileCount) || 0) > 0) return false;
+  const f = fileTalk(textOf(message));
+  return f.verb && f.fileWord;
+}
+
+/** Files help: a capability question about filing, with no file anywhere in the thread and none named. */
+function filesHelpOf(message, fileCount, hadFiles) {
+  if ((Number(fileCount) || 0) > 0 || hadFiles) return false;
+  const t = textOf(message);
+  if (!t || !CAPABILITY_RE.test(t) || fileNamed(t)) return false;
+  const f = fileTalk(t);
+  return f.verb && f.fileWord;
+}
+
+// Until Mathis makes files (docs8 C, which replaces this branch whole), the
+// make words with a file format as their object ("make me a spreadsheet of
+// the open POs", "create a document", "export last week's tickets to Excel")
+// are make help: no change tool of any kind, and the chat handler tells the
+// model it cannot make a file yet. Only a format word right after the make
+// verb counts ("me", "us", an article or a plain adjective may come between);
+// bare "list" and "report" are not formats, "a PDF report" is. "make a PO"
+// keeps the PO tools, and "make a document folder" keeps the doc family.
+// Never when another family's own nouns are typed (a custom report, a pick
+// list, the crew list, the CRM, a schedule template...).
+const MAKE_FILE_RE = /\b(?:create|creates|creating|make|makes|making|write|writes|writing|draft|drafts|drafting|build|builds|building|generate|generates|generating|export|exports|exporting)\s+(?:(?:me|us|a|an|the|some|one|new|quick|short|blank|simple|basic)\s+)*(?:documents?|docs?|files?|pdfs?|spreadsheets?|excel|csv|letters?|rfqs?|memos?|word(?=\s+(?:docs?|documents?|files?)\b|\s*[.,;:!?]|\s*$))\b(?!\s+folders?\b)/i;
+const MAKE_AS_RE = /\b(?:export|exports|exporting|save|saves|saving|download|downloads|downloading|turn|turns|turning|convert|converts|converting)\b[^.?!]{0,120}?\b(?:as|to|into)\s+(?:an?\s+)?(?:pdfs?|excel|spreadsheets?|csv|xlsx|docx|word(?=\s+(?:docs?|documents?|files?|format)\b|\s*[.,;:!?]|\s*$))\b/i;
+
+/** The make words: a file of a format asked to be made, whatever else is named. */
+function makeWordsOf(message) {
+  const t = unquoted(textOf(message));
+  return Boolean(t.trim()) && (MAKE_FILE_RE.test(t) || MAKE_AS_RE.test(t));
+}
+
+/** Make help: a file of a format asked to be made, and no other family named. */
+function makeHelpOf(message, records) {
+  if (!makeWordsOf(message)) return false;
+  const g0 = gateText(unquoted(textOf(message)));
+  return !Object.keys(FAMILY_NOUNS).some(f => f !== 'doc' && familyNamed(f, g0, records));
+}
+
+// A file asked to be made and filed in one message ("make a PDF of last
+// week's tickets and file it in General", "create a document and upload it to
+// my library"): "it" is the file asked for, never one attached earlier. With
+// no file on this turn, its filing words count only when a clause of their
+// own (no make words in it) names a file as the filing verb's object, before
+// the place: "... and attach invoice-4471.pdf to PO-0118", a quoted title,
+// "the Gravel Spec document". "it", "this", "them" or a bare "a file" names
+// none, and nor does the place ("in the Riverside Complex photos folder").
+const CLAUSE_BREAK_RE = /[,;:!?\n]+|\.(?=\s|$)|\s(?:and|then)\s/i;
+const FILING_VERB_AT_RE = /\b(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?)\b/i;
+const OBJECT_END_RE = /\s(?:to|in|into|onto|on|under|inside|for|at|as|with)\s/i;
+function filingNamesFile(message) {
+  // A quoted title is one word here: a comma, an "and" or a "to" inside it splits nothing.
+  const t = textOf(message).replace(new RegExp(QUOTED_RE.source, 'g'), '"quotedname"');
+  return t.split(CLAUSE_BREAK_RE).some(c => {
+    if (!c || !c.trim() || makeWordsOf(c)) return false;
+    const v = FILING_VERB_AT_RE.exec(c);
+    return Boolean(v) && fileNamed(c.slice(v.index + v[0].length).split(OBJECT_END_RE)[0]);
+  });
+}
+
+/**
+ * The words of a make-help message besides the file asked for: "approve
+ * PO-0120 and save it as a PDF" still asks for a PO change, and keeps the PO
+ * gate; "make me a spreadsheet of the open POs" asks for nothing else.
+ */
+function makeAlsoChangesPO(message, records) {
+  const rest = textOf(message).replace(new RegExp(MAKE_FILE_RE.source, 'gi'), ' ').replace(new RegExp(MAKE_AS_RE.source, 'gi'), ' ');
+  return Boolean(readIntent(rest, records).poChange);
 }
 
 function textOf(message) {
@@ -1567,17 +1753,32 @@ function isPOKind(kind) {
  *   threadOwned  the conversation is this user's own (checked by the server)
  *   shared       a shared or seeded conversation: never any tools
  *   needs        the open needs row for this user and thread, or null
+ *   fileCount    files attached to this question
+ *   hadFiles     a file was attached to an earlier question of this thread (docs8 A)
  * Returns { offer, del, kinds } — kinds null means every kind the registry
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs, fileCount, records }) {
-  const out = gatePO({ message, renders, threadOwned, shared, needs, records });
+function gate({ message, renders, threadOwned, shared, needs, fileCount, records, hadFiles }) {
+  // docs8 A: files help and make help offer no tool, for any widget; the chat
+  // handler adds what to say. A choice button's text sent back is neither.
+  const choice = Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
+  const makeHelp = !choice && makeHelpOf(message, records);
+  const filesHelp = !choice && filesHelpOf(message, fileCount, hadFiles);
+  // A PO change typed beside it keeps the PO gate; the line still says the
+  // file cannot be made.
+  const makeBlocks = makeHelp && !makeAlsoChangesPO(message, records);
+  const out = gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp: makeBlocks });
+  out.makeHelp = makeHelp;
+  out.filesHelp = filesHelp;
+  // Filing words with no file on this turn ("save this file", "how do I
+  // upload a file to documents?"): the handler says where files can go.
+  out.filesAsked = !choice && filesAskedOf(message, fileCount);
   // A file put somewhere ("file this in Permits", "attach the receipt to
   // PO-0043") is a filing request: the filing tools', never the Documents
   // family's (G2), whatever the console claims. A file's delete is never a
   // filing request.
-  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc') && readFiling(message, fileCount).filing) {
+  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc') && readFiling(message, fileCount, hadFiles).filing) {
     out.families = out.families.filter(f => f !== 'doc');
     out.delFamilies = (out.delFamilies || []).filter(f => f !== 'doc');
     if (!out.families.length && !out.po && Array.isArray(out.kinds) && !out.kinds.length) out.offer = false;
@@ -1589,14 +1790,25 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('files') || !threadOwned || shared) return out;
   const open = needs && typeof needs === 'object' && FILE_KINDS.includes(needs.kind) ? needs : null;
   const answer = Boolean(open && isChoiceAnswer(message, open));
-  const f = readFiling(message, fileCount);
-  out.intent = Object.assign({}, out.intent, { filing: f.filing && !answer });
-  if (f.filing && !answer) { out.files = true; return out; }
+  const f = readFiling(message, fileCount, hadFiles);
+  // Files help overrides a filing reading: there is nothing to file yet. So
+  // does a file asked to be made with no file on this turn or earlier ("create
+  // a document and upload it to my library"): that file cannot be made yet.
+  const nothingToFile = makeHelp && !(Number(fileCount) > 0) && !hadFiles;
+  // Nor does a file asked to be made and filed with an earlier file in the
+  // thread, unless the filing words name a file of their own: "it" is the
+  // file asked for (makeWordsOf reads past another family's nouns too).
+  const madeNotNamed = !choice && !(Number(fileCount) > 0) && makeWordsOf(message) && !filingNamesFile(message);
+  const filing = f.filing && !answer && !filesHelp && !nothingToFile && !madeNotNamed;
+  // ...and the model is told the file cannot be made.
+  if (f.filing && madeNotNamed) out.makeHelp = true;
+  out.intent = Object.assign({}, out.intent, { filing });
+  if (filing) { out.files = true; return out; }
   if (open) { out.files = true; out.fileKinds = [open.kind]; }
   return out;
 }
 
-function gatePO({ message, renders, threadOwned, shared, needs, records }) {
+function gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp }) {
   const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], delKinds: {}, po: false, intent: readIntent(message, records) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
@@ -1609,6 +1821,8 @@ function gatePO({ message, renders, threadOwned, shared, needs, records }) {
     ? Object.assign({}, none.intent, { change: false, poChange: false, del: false, cancelOnly: false, choice: true, families: [], delFamilies: [], delKinds: {} })
     : none.intent;
   const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [], delKinds: intent.delKinds || {} };
+  // docs8 A: a file asked to be made opens no PO and no family tool (until C).
+  if (makeHelp) return Object.assign({}, none, { intent });
   if (intent.poChange) {
     return Object.assign({ offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, po: true, intent }, fam);
   }

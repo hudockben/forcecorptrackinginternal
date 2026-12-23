@@ -258,6 +258,15 @@ async function earlierIds(b) {
   return out.slice(0, 20);
 }
 
+/**
+ * The same read for the chat handler (docs8 A), which has no builder: were
+ * files attached earlier in this thread? The read and its limits are
+ * earlierIds' own; a failed read gives no ids.
+ */
+function earlierIdsFor(sql, threadId) {
+  return earlierIds({ sql, ctx: { threadId } });
+}
+
 // The office's clock (America/New_York), as the library counts its days.
 const WHEN = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -2063,4 +2072,5 @@ module.exports = {
   run, ackProblem, budgetProblem, fileLanded, finishFiles, cancelFiles, settleFileRow, sweepFileRow, takeBack, redactCard, viewFor,
   readDoc, afterPrintOf, filedSoFar,
   __clientCard,
+  earlierIdsFor,
 };
