@@ -332,12 +332,16 @@ function redactJob(record) {
 // star on the Home and Jobs cards, tracker.html togglePin), which no sales
 // tab reads. Kept on a sales save as the money is. Payroll's split window,
 // which offers a job's machines, reads them from the payroll endpoint
-// (api/lib/payroll-machines.js).
+// (api/lib/payroll-machines.js). Nor the card's Field Type and Scope of
+// Work (`field-type`, `scope-of-work`: Turf's and Paving's Project Details,
+// picked from Manage Lists' Field Types and Scope of Work), which Mathis
+// gives from level 1 up (mathis-data/jobs.js) and Custom Reporting, which a
+// sales login cannot open, reads.
 const SALES_CARD_JOB_KEYS = Object.freeze([
   'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact',
   'contract-type', 'contract_type', 'prevailing_wage', 'contract-days', 'contract_days',
   'assigned_employees', 'assigned_equipment',
-  'address', 'scope', 'notes', 'sqft', 'site', 'home-year',
+  'address', 'scope', 'field-type', 'scope-of-work', 'notes', 'sqft', 'site', 'home-year',
   'exclude-from-executive', 'exclude_from_executive', 'exclude-from-scheduler',
   'ppSchedule', 'bid-group-measures', 'pinned',
 ]);

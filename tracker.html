@@ -11423,7 +11423,12 @@ const _JOB_SALES_HIDDEN = ['contract-amount', 'contract_amount', 'contract-value
   'gc', 'pm', 'super', 'superintendent', 'estimator', 'client-contact', 'contract-type', 'contract_type',
   'prevailing_wage', 'contract-days', 'contract_days', 'assigned_employees', 'assigned_equipment',
   'address', 'scope', 'notes', 'sqft', 'site', 'home-year', 'exclude-from-executive', 'exclude_from_executive',
-  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures', 'pinned'];
+  'exclude-from-scheduler', 'ppSchedule', 'bid-group-measures', 'pinned', 'field-type', 'scope-of-work'];
+// Of those, the job card's Field Type and Scope of Work (F0): a save of a
+// copy read as the sales level that sends them is kept as stored and not
+// named in the answer (api/lib/job-money-keep.js KEPT_WHEN_SENT), so a
+// re-apply on such a read says so itself (_jobReapplyCore).
+const _JOB_KEPT_QUIET = ['field-type', 'scope-of-work'];
 // The person's change, diff(base, page), put on `fresh`: { res, ops,
 // notKept }. `o`: since (stamps by change), at (when the read's answer came),
 // age (how long before the read the record was last written), renames, soft
@@ -11439,14 +11444,19 @@ function _jobReapplyCore(base, page, fresh, o) {
   // the read has no contract or invoices, so nothing shows anyone changed
   // them. The person's change to them goes on as made; the server keeps them
   // as stored and says so (the grey line), not "changed by someone else".
+  // But the Field Type and Scope of Work (_JOB_KEPT_QUIET), which the server
+  // keeps without a word on such a read: left as the read has them, and the
+  // person told here that theirs was not saved.
   const hidden = isJob && _jobIsObj(fresh) && fresh.contractHidden === true
     ? ops.filter(op => _JOB_SALES_HIDDEN.includes(op.p[0])) : [];
+  const quiet = hidden.filter(op => _JOB_KEPT_QUIET.includes(op.p[0]));
   const own = hidden.length ? ops.filter(op => !hidden.includes(op)) : ops;
   const touchesInvoices = isJob && ops.some(op => op.p[0] === 'invoices');
   if (touchesInvoices && !Array.isArray(res.invoices)) res.invoices = _invLines(res).map(({ legacy, ...l }) => l);
   const notKept = [];
   _jobApply(res, own, { shape, since: o.since, at: o.at, age: o.age, soft: o.soft, notKept });
-  new Set(hidden.map(op => op.p[0])).forEach(k => { if (pg[k] === undefined) delete res[k]; else res[k] = _jobClone(pg[k]); });
+  new Set(hidden.filter(op => !quiet.includes(op)).map(op => op.p[0])).forEach(k => { if (pg[k] === undefined) delete res[k]; else res[k] = _jobClone(pg[k]); });
+  new Set(quiet.map(op => op.p[0])).forEach(k => notKept.push({ kind: 'level', p: [k], v: _jobClone(pg[k]) }));
   if (touchesInvoices) _invSync(res);
   // A page that draws job money drops a line's pctBasis when its quantity or
   // change orders change (the line's weight follows them): so does a re-apply
@@ -11532,6 +11542,7 @@ function _jobNotKeptText(items, where, src) {
     // and changed by the colleague after.
     if (x.kind === 'field' && x.unsure) return `${field} was changed by someone else to ${_jobShown(x.now)}; your value ${_jobShown(x.v)} may have been saved before that, and is not the value now.`;
     if (x.kind === 'field') return `${field} was changed by someone else meanwhile; your value ${_jobShown(x.v)} was not saved.`;
+    if (x.kind === 'level') return `${field}: your value ${_jobShown(x.v)} was not saved, as your level in this division cannot change it now; it was kept as it was.`;
     if (x.kind === 'delete') return `Your delete of ${entry || 'an entry'} on ${where} was not saved: someone changed it meanwhile.`;
     if (x.kind === 'opaque') return `Your change to ${entry || 'an entry'} on ${where} was not kept: this line has no id of its own: change it again after the page reloads.`;
     if (x.kind === 'lostAdd') return `Your new ${_jobEntryFull(String(x.p[x.p.length - 2]), x.e).replace(/^(the|a|an) /, '')} on ${where} may have been saved and then deleted by someone else, so it was not added again.`;

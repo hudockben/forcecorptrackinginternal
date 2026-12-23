@@ -691,6 +691,8 @@ function deleteTargets(text, families) {
       if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (f === 'fuel' || f === 'fuel-admin' || f === 'quarry-sales') { if (g5Deletes(f, o)) add(f, o); continue; }
       if (G6_FAMILIES.has(f) && g6Field(o)) continue;
+      // F0: one job's own Field Type or Scope of Work is that job's box, never the list's entry (cardBoxDelete).
+      if (f === 'pick-list' && cardBoxDelete(o)) continue;
       if (f === 'crm') { if (crmDeletes(o)) add(f, o); continue; }
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
@@ -1331,3 +1333,69 @@ function openAllowsDelete(open) {
 }
 
 module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
+
+// ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
+// The Field Type on Turf's and Paving's job cards offers Manage Lists' Field
+// Types (the Daily Tracking rows' own list), and their Scope of Work Manage
+// Lists' Scope of Work. The pick-list family opens on "field type" as it did,
+// so the job or project field types and the Field Type dropdown on the job
+// card are Field Types. It opens on the Scope of Work list too: by a list
+// word ("the scope of work list, dropdown, choices or options"), as what a
+// value is added to ("add Full Conversion to the scope of work"), or by the
+// plural, "scopes of work", which is a list noun as "field types" is (a job
+// has one Scope of Work). Never by the singular alone, nor by a bare "scope":
+// a job's own Project Scope / Description, or its own Scope of Work ("set
+// the scope of work on the Maple job to Full Conversion"), is that job's.
+// A value taken off the Field Type dropdown on the job card, the job or
+// project field types by name, the Scope of Work list by a list word or the
+// scopes of work is the list's delete; one job's own Field Type ("remove
+// Lacrosse from the Maple job's field type") is not.
+const CARD_LIST_WORDS = 'drop[\\s-]?downs?|box(?:es)?|selects?|pickers?|menus?|lists?|options|choices';
+const SOW_LIST_WORDS = 'drop[\\s-]?downs?|lists?|choices|options|tabs?';
+const SOW_NAMED = new RegExp(`\\bscopes?\\s+of\\s+works?\\s+(?:${SOW_LIST_WORDS})\\b`
+  + '|\\b(?:add|put)\\b[^.?!]{0,60}?\\bto\\s+(?:the\\s+)?scopes?\\s+of\\s+works?\\b(?!\\s+(?:on|for|of)\\b)', 'i');
+const SOW_PLURAL = /\bscopes\s+of\s+works?\b/i;
+const PICK_LIST_BEFORE_F0 = FAMILY_NOUNS['pick-list'];
+FAMILY_NOUNS['pick-list'] = { test: t => PICK_LIST_BEFORE_F0.test(t) || SOW_NAMED.test(t)
+  || (SOW_PLURAL.test(t) && !PICK_LIST_NOT.test(t) && !payrollNamed(t)) };
+// A Field Type or a Scope of Work taken off one job is that job's own box,
+// never a value taken off the list, however it is said (deleteTargets): the
+// delete's clause names one job (its number, "job 24-118", or a word naming
+// it before "job" or "project": "the Maple job", "the Pinwheel Park Field
+// job", "this job"), or its object is the box itself, with no value ("remove
+// the field type from …", "delete the job's field type"); and it says no
+// list word (dropdown, list, choices, options, menu, picker, select, Manage
+// Lists, a pick list), nor the jobs' list as a whole ("the job or project
+// field types", "the field types for jobs", "… on the job card"). Such a
+// clause opens no list delete: "remove Hybrid from the field types", "delete
+// the Hybrid field type" and "remove Hybrid from the Field Type dropdown on
+// the job card" still do.
+const BOX_ABOUT = /\bfield[\s-]+types?\b|\bscopes?\s+of\s+works?\b/;
+const BOX_LIST_SAID = /\b(?:drop[\s-]?downs?|lists?|choices|options|menus?|pickers?|selects?|manage|pick)\b/;
+const BOX_ALL_JOBS = new RegExp('\\b(?:the|a|an|each|every|all|our|any)\\s+(?:jobs?|projects?)(?:\\s+(?:cards?|details))?\\s+(?:field[\\s-]+types|scopes\\s+of\\s+works?)\\b'
+  + '|\\b(?:field[\\s-]+types?|scopes?\\s+of\\s+works?)\\s+(?:for|of|on|in)\\s+(?:all\\s+|the\\s+|our\\s+)?(?:jobs|projects)\\b'
+  + '|\\b(?:on|in|of|for|from)\\s+(?:the\\s+|each\\s+|every\\s+|a\\s+|all\\s+|our\\s+)?(?:jobs?|projects?)(?:\'s|s\')?[\\s-]+(?:cards?|details)\\b');
+const BOX_ONE_JOB = new RegExp('(?:^|\\s)(?!po-)[a-z]{1,5}-\\d{2,}(?=\\s|$)|\\b(?:job|project)\\s*#?\\s*[a-z0-9][\\w-]*\\d'
+  + '|(?:^|\\s)(?!(?:the|a|an|each|every|all|our|any|your|my|their|from|on|of|for|in|to|off|at|by|with|and|or|remove|removes|removing|delete|deletes|deleting'
+  + '|erase|erases|erasing|clear|clears|clearing|take|takes|taking|get|rid)\\s)[a-z0-9][\\w\'&.-]*\\s+(?:job|project)(?=\\s|$)');
+const BOX_DET = new Set(['the', 'a', 'an', 'its', 'this', 'that', 'their', 'his', 'her', 'my', 'our', 'your', 'job', 'jobs', 'project', 'projects', 'card', 'cards']);
+/** Is this delete object (deleteObjects) one job's own Field Type or Scope of Work, not a value off the list? */
+function cardBoxDelete(o) {
+  const clause = o.w.join(' ');
+  if (!BOX_ABOUT.test(o.obj.concat(o.w.slice(o.p)).join(' ')) || BOX_LIST_SAID.test(clause) || BOX_ALL_JOBS.test(clause)) return false;
+  const bare = o.obj.filter(x => !BOX_DET.has(x)).join(' ') + (o.w[o.p] === 'of' && /^works?$/.test(o.w[o.p + 1] || '') ? ' of work' : '');
+  return /^(?:field[\s-]+type|scope of work)$/.test(bare) || BOX_ONE_JOB.test(clause);
+}
+// Named as what a value is taken off (a delete's container, read on the
+// gate's words, which drop a "'s"): Field Types by the job card's dropdown or
+// as the job or project field types, never one job's box ("the Maple job's
+// field type" reads "maple job field type"); the Scope of Work by a list
+// word or the plural.
+const CARD_PLACE = "(?:on|in|of|for|from)\\s+(?:the\\s+|each\\s+|every\\s+|a\\s+|all\\s+|our\\s+)?(?:jobs?|projects?)(?:'s|s')?[\\s-]+(?:cards?|details)\\b";
+const FT_BY_NAME = head => `\\b${head}(?:'s|s')?[\\s-]+field[\\s-]+types\\b`
+  + `|\\b${head}(?:'s|s')?[\\s-]+field[\\s-]+types?[\\s-]+(?:${CARD_LIST_WORDS})\\b`;
+const CARD_LISTS_CONTAINER = new RegExp([FT_BY_NAME('(?:jobs?|projects?)'), FT_BY_NAME('(?:jobs?|projects?)[\\s-]+(?:cards?|details)'),
+  `\\bfield[\\s-]+types?[\\s-]+(?:${CARD_LIST_WORDS})\\b(?:[^.?!]|\\.(?=\\S)){0,40}?\\b${CARD_PLACE}`,
+  `\\bscopes?\\s+of\\s+works?\\s+(?:${SOW_LIST_WORDS})\\b`, '\\bscopes\\s+of\\s+works?\\b'].join('|'), '');
+const PICK_LIST_CONTAINER_BEFORE_F0 = CONTAINER_RE['pick-list'];
+CONTAINER_RE['pick-list'] = { test: s => PICK_LIST_CONTAINER_BEFORE_F0.test(s) || CARD_LISTS_CONTAINER.test(s) };

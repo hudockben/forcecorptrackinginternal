@@ -8,7 +8,9 @@
  *
  *   list.entry.add / .edit / .delete / .restore   (family 'pick-list')
  *       employees (job class, both rates), equipment (unit cost), cost codes
- *       (description), field types, job classes, infill types
+ *       (description), field types, job classes, infill types; and, in Turf
+ *       and Paving only, the Scope of Work (F0: the choices for the Scope of
+ *       Work on a job's card, Project Details)
  *   supplier.add / .edit / .delete / .restore / .rename   (family 'supplier')
  *       name, state, address, phone, website; a rename carries the
  *       supplier's contacts, Procurement rows (Turf) and the division's
@@ -40,16 +42,27 @@ const C = require('./common');
 
 const { txt } = C;
 const DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
-const MANAGE = ['employees', 'equipment', 'cost_codes', 'field_types', 'job_classes', 'infill_types'];
+// Manage Lists' Scope of Work (F0): the choices for the Scope of Work on a
+// job's card (Project Details), which only Turf's and Paving's cards have
+// (tracker.html and paving.html _scopeOfWorkOptions). Kiewit Pinetree's and
+// Mansio's pages show no such list, so Mathis changes it in neither. Who may
+// change it is who may change the rest of Manage Lists (list-entries.js
+// LIST_LEVELS, its "Manage Lists" row): level 3, admin and platform. The
+// card's Field Type offers Field Types, the Daily Tracking rows' list
+// (tracker.html _fieldTypeOptions), in every division that has the box.
+const SOW = 'scope_of_work';
+const CARD_DIVISIONS = ['turf', 'paving'];
+const MANAGE = ['employees', 'equipment', 'cost_codes', 'field_types', SOW, 'job_classes', 'infill_types'];
 const SHAPES = LE.LIST_SHAPES;
+// Each list as Manage Lists' tab names it: a card's title says which list.
 const TITLE = { employees: 'Employees', equipment: 'Equipment', cost_codes: 'Cost Codes', field_types: 'Field Types',
-  job_classes: 'Job Classes', infill_types: 'Infill Types', suppliers: 'Suppliers' };
+  job_classes: 'Job Classes', infill_types: 'Infill Types', suppliers: 'Suppliers', [SOW]: 'Scope of Work' };
 const ONE = { employees: 'employee', equipment: 'machine', cost_codes: 'cost code', field_types: 'field type',
-  job_classes: 'job class', infill_types: 'infill type', suppliers: 'supplier' };
+  job_classes: 'job class', infill_types: 'infill type', suppliers: 'supplier', [SOW]: 'scope of work' };
 const ENTRY_LABEL = { employees: 'Employee', equipment: 'Machine', cost_codes: 'Cost code', field_types: 'Field type',
-  job_classes: 'Job class', infill_types: 'Infill type', suppliers: 'Supplier' };
+  job_classes: 'Job class', infill_types: 'Infill type', suppliers: 'Supplier', [SOW]: 'Scope of work' };
 const FIELDS = { employees: ['job_class', 'prevailing_rate', 'non_prevailing_rate'], equipment: ['unit_cost'], cost_codes: ['description'],
-  field_types: [], job_classes: [], infill_types: [], suppliers: ['state', 'address', 'phone', 'website'] };
+  field_types: [], job_classes: [], infill_types: [], suppliers: ['state', 'address', 'phone', 'website'], [SOW]: [] };
 const LABEL = { job_class: 'Job class', prevailing_rate: 'Prevailing rate', non_prevailing_rate: 'Non-prevailing rate',
   unit_cost: 'Unit cost', description: 'Description', state: 'State', address: 'Address', phone: 'Phone', website: 'Website' };
 const RATES = new Set(['prevailing_rate', 'non_prevailing_rate', 'unit_cost']);
@@ -58,13 +71,21 @@ const ELSEWHERE = 'Manage Lists and the supplier list are kept for Turf Manageme
 const MACHINE_RENAME = 'Mathis does not rename machines: a machine is renamed on the Equipment Rename page, which carries the new name to the equipment register and to every record that names the machine.';
 // What a rename refusal calls the list's entries ("employees", "cost codes").
 const MANY = { employees: 'employees', equipment: 'machines', cost_codes: 'cost codes', field_types: 'field types',
-  job_classes: 'job classes', infill_types: 'infill types', suppliers: 'suppliers' };
-const renameElsewhere = list => `Mathis does not rename ${MANY[list] || 'list entries'} from chat: daily rows, timesheets, bid lines and jobs keep them by name, and only the page renames them knowingly. Rename it in Manage Lists.`;
+  job_classes: 'job classes', infill_types: 'infill types', suppliers: 'suppliers', [SOW]: 'scopes of work' };
+// A scope of work is held by a job card's Scope of Work alone (F0).
+const renameElsewhere = list => `Mathis does not rename ${MANY[list] || 'list entries'} from chat: ${list === SOW ? 'jobs keep them by name, on their cards\' Scope of Work'
+  : 'daily rows, timesheets, bid lines and jobs keep them by name'}, and only the page renames them knowingly. Rename it in Manage Lists.`;
 
 const S = (max, description) => ({ type: 'string', maxLength: max, description });
 const NUM = description => ({ type: ['number', 'string'], maxLength: 20, description });
 const DIVISION_PROP = S(40, 'Only when the user named a division: Turf Management, Paving, Kiewit Pinetree or Kiewit Mansio.');
-const LIST_PROP = { type: 'string', enum: MANAGE, description: 'The Manage Lists list: employees, equipment (machines), cost_codes, field_types, job_classes or infill_types.' };
+// F0: the list's words name the job cards' two lists after the rest, so the
+// lists before read as they did.
+const SOW_WORDS = 'field_types is also the choices for a job card\'s Field Type (the job or project field types, the Field Type dropdown on the job card). '
+  + 'scope_of_work is Turf\'s and Paving\'s Scope of Work: the choices for a job card\'s Scope of Work, named as the scope of work list, dropdown, choices or options. '
+  + 'It is never a job\'s own Project Scope / Description.';
+const LIST_PROP = { type: 'string', enum: MANAGE, description: `The Manage Lists list: employees, equipment (machines), cost_codes, field_types, job_classes or infill_types. ${SOW_WORDS}` };
+const NAME_THE_LIST = 'Name the list: employees, equipment, cost_codes, field_types, job_classes, infill_types or scope_of_work.';
 const LIST_FIELDS_PROPS = {
   job_class: S(120, 'Employees: the job class, as given.'),
   prevailing_rate: NUM('Employees: the prevailing rate, as given.'),
@@ -226,6 +247,20 @@ function levelPolicy(what) {
 }
 const listPolicy = levelPolicy('Manage Lists is');
 const supplierPolicy = levelPolicy('The suppliers are');
+/**
+ * The Scope of Work (F0): as the rest of Manage Lists, in Turf and Paving
+ * only. In Kiewit Pinetree and Mansio, to a login with access there (at any
+ * level), it is said in words that the division has no such list; one
+ * without access is told that first, as for every other list.
+ */
+const noScopeOfWork = d => `${policy.divisionLabel(d)}'s job cards have no Scope of Work, so there is no Scope of Work list to change there.`;
+function scopeOfWorkPolicy(authz, division) {
+  const p = listPolicy(authz, division);
+  if (!DIVISIONS.includes(division) || CARD_DIVISIONS.includes(division) || (!p.ok && p.tier === 'none')) return p;
+  return { ok: false, tier: p.tier, reason: noScopeOfWork(division) };
+}
+/** Who may change `list`: the Scope of Work by its own policy, every other Manage Lists list by listPolicy. */
+const policyFor = list => (list === SOW ? scopeOfWorkPolicy : listPolicy);
 /** A supplier added (D3): as the rest of the Suppliers tab, and a Turf level 2 is told where it adds one itself. */
 const PROCUREMENT_ADD = 'At level 2 a new supplier is added by typing its name on the Procurement sheet.';
 function supplierAddPolicy(authz, division) {
@@ -532,6 +567,29 @@ function newEntryOf(list, name, fields) {
 }
 
 const undoLine = (list, what) => `Undo (level 3 and up, for 24 hours while no one changes it) ${what}`;
+// F0: where a job card's box offers an added entry. Field Types is also the
+// Field Type's on Turf's and Paving's job cards since the 22 December update
+// (a page opened before it offered another list until it is opened again).
+const SINCE = 'on pages opened since the 22 December update';
+function offeredBy(list, d) {
+  const where = policy.divisionLabel(d);
+  if (list === 'field_types') {
+    return [CARD_DIVISIONS.includes(d) ? `Daily Tracking rows in ${where} will offer it, and so will the job cards' Field Type ${SINCE}`
+      : `Daily Tracking rows in ${where} will offer it`];
+  }
+  if (list === SOW) return [`Job cards' Scope of Work in ${where} will offer it`];
+  return [];
+}
+/** …and who keeps a deleted one: '' for the other lists. */
+function keptBy(list, d, name) {
+  if (list === 'field_types') {
+    return CARD_DIVISIONS.includes(d)
+      ? `Jobs and Daily Tracking rows whose Field Type is ${name} keep it; job cards ${SINCE} show it as "${name} (not on the list)"`
+      : `Daily Tracking rows whose Field Type is ${name} keep it`;
+  }
+  if (list === SOW) return `Jobs whose Scope of Work is ${name} keep it; their job card shows it as "${name} (not on the list)"`;
+  return '';
+}
 
 // ── Builders: Manage Lists ──────────────────────────────────────────────────
 
@@ -541,8 +599,8 @@ async function buildAdd(b, input, o) {
   const kind = supplier ? 'supplier.add' : 'list.entry.add';
   const list = supplier ? 'suppliers' : txt(input.list);
   const P = C.preview();
-  if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: 'Name the list: employees, equipment, cost_codes, field_types, job_classes or infill_types.' };
-  const pick = await pickDivision(b, input, kind, supplier ? supplierAddPolicy : listPolicy, null);
+  if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: NAME_THE_LIST };
+  const pick = await pickDivision(b, input, kind, supplier ? supplierAddPolicy : policyFor(list), null);
   if (!pick.division) return pick.out;
   const d = pick.division;
   const name = txt(input.name).replace(/\s+/g, ' ').trim();
@@ -566,6 +624,7 @@ async function buildAdd(b, input, o) {
   card.blocks.push({ heading: supplier ? 'New supplier' : `New ${ONE[list]}`, rows: entryRows(list, LE.normEntry(shape, entry), { badge: 'new' }) });
   P.section(card, 'afterwards', 'Afterwards', [
     supplier ? `The Suppliers tab and the Procurement and purchase-order supplier pickers in ${policy.divisionLabel(d)} list it` : `Manage Lists in ${policy.divisionLabel(d)} lists it`,
+    ...offeredBy(list, d),
     undoLine(list, 'deletes it again'),
   ]);
   // Put at the end of the list, as the page adds one. The entry it follows
@@ -587,15 +646,15 @@ async function buildEdit(b, input, preset, o) {
   let d, list, key, it, set;
   if (preset) {
     ({ division: d, list, key, it, set } = preset);
-    const pol = (supplier ? supplierPolicy : listPolicy)(b.authz, d);
+    const pol = (supplier ? supplierPolicy : policyFor(list))(b.authz, d);
     if (!pol.ok) return { refused: pol.reason, kind, division: d };
   } else {
     list = supplier ? 'suppliers' : txt(input.list);
-    if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: 'Name the list: employees, equipment, cost_codes, field_types, job_classes or infill_types.' };
+    if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: NAME_THE_LIST };
     // D8: renames from chat are suppliers' only.
     if (!supplier && txt(input.new_name).trim()) return { refused: list === 'equipment' ? MACHINE_RENAME : renameElsewhere(list), kind, division: null };
     const ref = supplier ? input.supplier : input.entry;
-    const pick = await pickDivision(b, input, kind, supplier ? supplierPolicy : listPolicy, hasNamed(b, list, ref));
+    const pick = await pickDivision(b, input, kind, supplier ? supplierPolicy : policyFor(list), hasNamed(b, list, ref));
     if (!pick.division) return pick.out;
     d = pick.division;
     key = keyOf(d);
@@ -672,13 +731,13 @@ async function buildDelete(b, input, preset, o) {
   let d, list, key, it;
   if (preset) {
     ({ division: d, list, key, it } = preset);
-    const pol = (supplier ? supplierPolicy : listPolicy)(b.authz, d);
+    const pol = (supplier ? supplierPolicy : policyFor(list))(b.authz, d);
     if (!pol.ok) return { refused: pol.reason, kind, division: d };
   } else {
     list = supplier ? 'suppliers' : txt(input.list);
-    if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: 'Name the list: employees, equipment, cost_codes, field_types, job_classes or infill_types.' };
+    if (!SHAPES[list] || (!supplier && !MANAGE.includes(list))) return { error: NAME_THE_LIST };
     const ref = supplier ? input.supplier : input.entry;
-    const pick = await pickDivision(b, input, kind, supplier ? supplierPolicy : listPolicy, hasNamed(b, list, ref));
+    const pick = await pickDivision(b, input, kind, supplier ? supplierPolicy : policyFor(list), hasNamed(b, list, ref));
     if (!pick.division) return pick.out;
     d = pick.division;
     key = keyOf(d);
@@ -703,6 +762,10 @@ async function buildDelete(b, input, preset, o) {
           : `${n} saved contacts stay under this name; they come off the list of suppliers but not off the contacts`]);
     }
   }
+  // F0: the jobs and Daily Tracking rows that hold it keep it, as the pages
+  // leave them (tracker.html _cardPickOptions marks it on a job card).
+  const stays = disp(list, it) ? keptBy(list, d, disp(list, it)) : '';
+  if (stays) P.section(card, 'stays', 'Stays', [stays]);
   if (dup) {
     card.notes.push(`This is number ${it.nth} of ${it.of} entries named "${disp(list, it) || 'blank'}". Its delete has no Undo: the other one keeps the name on the list, so this one could not be put back.`);
   }
@@ -723,7 +786,7 @@ async function buildRestore(b, g, o) {
   const supplier = g.list === 'suppliers';
   const kind = supplier ? 'supplier.restore' : 'list.entry.restore';
   const P = C.preview();
-  const pol = (supplier ? supplierPolicy : listPolicy)(b.authz, g.division);
+  const pol = (supplier ? supplierPolicy : policyFor(g.list))(b.authz, g.division);
   if (!pol.ok) return { refused: pol.reason, kind, division: g.division };
   const shape = SHAPES[g.list];
   const norm = LE.normEntry(shape, g.entry);
@@ -1327,5 +1390,5 @@ const BUILDERS = {
 };
 
 module.exports = { DIVISIONS, MANAGE, TOOLS, KINDS, BUILDERS, listPolicy, supplierPolicy, supplierAddPolicy, supplierHint,
-  MACHINE_RENAME, renameElsewhere,
+  MACHINE_RENAME, renameElsewhere, SOW, CARD_DIVISIONS, SOW_WORDS, scopeOfWorkPolicy,
   _test: { itemsOf, labelOf, typedOf, printFor, ridOf, inverse, matchOf, tombIdOf, predState } };

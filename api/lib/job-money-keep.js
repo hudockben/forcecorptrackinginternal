@@ -512,18 +512,32 @@ function keepSalesHidden(sent, stored) {
   return out;
 }
 
+// A job's Field Type and Scope of Work (F0) are named whatever their value,
+// wherever a copy other than the sales level's own sends them, and never where
+// that copy does: weighed against the stored one, the answer would tell a
+// sales login whether a value it guessed (it reads Manage Lists' Field Types
+// and Scope of Work) is the job's, one save a guess. The sales level's own
+// copy (readAsSales) is read without them since F0; one that still carries
+// them is from a tab opened before, which has no such box. A tab opened at
+// level 1 or 2 whose login is sales since sends them on every save, and is
+// told each time that the card was kept: true, and nothing is lost. (The
+// other keys are weighed as before: the owner's to change.)
+const KEPT_WHEN_SENT = Object.freeze(['field-type', 'scope-of-work']);
 /**
  * The keys of SALES_HIDDEN_JOB_KEYS that `sent` carries other than as
  * `stored` holds them, in that list's order: what a sales save would have
  * changed of them, which keepSalesHidden keeps as stored. Blank, null and
  * left out count as the same. `sent` as keepBid gives it back: each year of
  * its split by year with its bid budget as stored, which a copy read below
- * level 3 holds none of. None where either is not a record.
+ * level 3 holds none of. None where either is not a record. KEPT_WHEN_SENT's
+ * keys by what was sent alone, never by the stored value.
  */
 function salesKeysChanged(sent, stored) {
   if (!isObj(sent) || !isObj(stored)) return [];
   const norm = v => (v === undefined || v === null || v === '' ? null : v);
-  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(stored[k])));
+  const own = readAsSales(sent);
+  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k)
+    && (KEPT_WHEN_SENT.includes(k) ? !own : stable(norm(sent[k])) !== stable(norm(stored[k]))));
 }
 
 // ── A bid line read by the sales level ──────────────────────────────────

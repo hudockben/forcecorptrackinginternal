@@ -1577,6 +1577,13 @@ async function guard() {
     const reqBase = p => require(path.join(dir, p));
     const base = summaryOf(reqBase('api/lib/mathis-actions/registry.js'), reqBase('api/lib/mathis-actions/kinds'));
     const now = summaryOf(registry, rowKinds);
+    // F0 gave the three Manage Lists tools Manage Lists' Scope of Work (their
+    // list's enum entry, and its words after the list's own sentence): as
+    // before G8 aside from exactly those.
+    const F0 = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/lists.js'));
+    for (const n of ['propose_list_entry', 'propose_list_entry_change', 'propose_list_entry_delete']) {
+      if (F0.SOW_WORDS && now.tools[n]) now.tools[n] = now.tools[n].split(JSON.stringify(' ' + F0.SOW_WORDS).slice(1, -1)).join('').split(',"scope_of_work"').join('');
+    }
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
     const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds));
     ok('every kind before G8 unchanged (family, records, verb, red, tool, multi, card fields)', !changedK.length, changedK);
@@ -1599,6 +1606,7 @@ async function guard() {
     const corpus = new Set();
     for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter(f => /^test-mathis/.test(f) && f.endsWith('.js') && f !== path.basename(__filename))) {
       const t = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
+      if (/^test-mathis-card-lists-/.test(f)) continue;   // F0's: they type its phrases on purpose (its own guard holds them)
       const re = /'((?:[^'\\\n]|\\.){6,200})'|"((?:[^"\\\n]|\\.){6,200})"|`((?:[^`\\$]|\\.){6,200})`/g;
       let x;
       while ((x = re.exec(t))) { const str = (x[1] || x[2] || x[3] || ''); if (/\s/.test(str) && /[a-z]/i.test(str)) corpus.add(str.replace(/\\'/g, '\'').replace(/\\"/g, '"')); }
