@@ -21,6 +21,9 @@ const { dailyRowShown, dailyNoPrice, payrollHaulShown, salesDailyRowShown, sales
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows } = require('./lib/inventory-links');
 const { unlinkTruckingRows } = require('./lib/row-links');
+// The change feed, the field edit and the delete that can be undone: paths
+// nothing sends yet (see api/lib/daily-row-ops.js).
+const rowOps = require('./lib/daily-row-ops');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -124,8 +127,27 @@ async function sweepRemoved(sql, companyCode, division, ids) {
  * tombstone (an order's delete, a delivery's, a re-code, a release) is an
  * order's doing, and its words name the order.
  */
-const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete',
+const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete', 'daily-remove',
   'payroll-unapprove', 'payroll-resplit', 'payroll-entry-delete']);
+/**
+ * A job's rows, or a code's, deleted whole: a marker (rowOps.CODE_KIND) that
+ * an Undo of a row removed before it reads, so the row does not come back into
+ * what the delete cleared. Best effort: without it an Undo is as before.
+ */
+async function markCleared(sql, payload, companyCode, division, recordId, snap) {
+  try {
+    await sql`
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_by, via)
+      VALUES (${companyCode}, ${rowOps.CODE_KIND}, ${division}, ${recordId}, ${division}, 'deleted',
+              ${JSON.stringify(snap)}::jsonb, ${(payload && payload.username) || null}, 'daily-delete-bulk')
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+        deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by, snapshot = EXCLUDED.snapshot
+    `;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not mark a bulk delete for the Undo:', err.message);
+  }
+}
+
 /** The order number a tombstone's 409 names, or '' (ROW_OWN_VIAS). */
 function removedWithOrder(t) {
   if (!t || ROW_OWN_VIAS.has(String(t.via || ''))) return '';
@@ -679,9 +701,12 @@ function refusePriceRead(res, err) {
   });
 }
 
+// What api/lib/daily-row-ops.js uses of this file's own helpers.
+const OPS_KIT = Object.freeze({ dbRowToFrontend, syncOrders, sweepRemoved, noPriceOf, namesPO, isInjectedRowId, refusePriceRead });
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
@@ -691,10 +716,13 @@ module.exports = async (req, res) => {
   const { payload, division } = guard;
   const companyCode = payload.companyCode;
   const sql = neon(process.env.DATABASE_URL);
+  const opsCtx = () => ({ req, res, sql, payload, division, companyCode, kit: OPS_KIT });
 
   try {
     // ── GET — fetch rows ───────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // The rows changed and deleted since a version (daily-row-ops.js).
+      if (req.query.changedSince !== undefined) return await rowOps.readFeed(opsCtx());
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
@@ -760,6 +788,11 @@ module.exports = async (req, res) => {
         return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT, true);
       }
 
+      // The same read with each row's version and the time of the read.
+      if (req.query.asOf === '1' || req.query.asOf === 'true') {
+        return await rowOps.readRowsAsOf(opsCtx(), { projectId, since, limitVal, offsetVal });
+      }
+
       let rows;
       if (projectId && since) {
         rows = await sql`
@@ -818,6 +851,8 @@ module.exports = async (req, res) => {
 
     // ── POST — insert one or many rows ────────────────────────────────────
     if (req.method === 'POST') {
+      // A delete with what goes with it, and its Undo (daily-row-ops.js).
+      if (req.query.action !== undefined) return await rowOps.postAction(opsCtx());
       const { projectId, row, rows } = req.body;
       if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
@@ -1413,6 +1448,7 @@ module.exports = async (req, res) => {
             AND division = ${division}
           RETURNING row_id, po_num
         `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.job(projectId), { project_id: String(projectId) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1460,6 +1496,8 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.code(costCode, subCode),
+          { cost_code: String(costCode), sub_code: String(subCode) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1502,6 +1540,7 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.sub(subCode), { sub_code: String(subCode) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1511,6 +1550,9 @@ module.exports = async (req, res) => {
       }
       return res.json({ ok: true });
     }
+
+    // ── PATCH — change the fields named on one row (daily-row-ops.js) ─────
+    if (req.method === 'PATCH') return await rowOps.patchRow(opsCtx());
 
     res.status(405).json({ error: 'Method not allowed' });
 

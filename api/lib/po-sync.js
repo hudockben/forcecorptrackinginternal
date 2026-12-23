@@ -745,9 +745,15 @@ function deriveDailyLines(list, rows, opts) {
  *  - any other row: recorded on the order its PO # names on its job, once,
  *    and on no other — moved there with its invoice # and tax if it was on
  *    another, removed when it names none or stops carrying material.
+ *
+ * opts.removeDeliveries  a raised line naming a deleted row is REMOVED from
+ *                        its order rather than detached: the delete
+ *                        composite (removeRowDeliveries below) takes the
+ *                        delivery with its row. Off, as every other caller.
  */
 function applyRowsToOrders(list, rowsById, rowIds, opts) {
   const deleted = (opts && opts.deleted) || new Set();
+  const removeDeliveries = Boolean(opts && opts.removeDeliveries);
   const changed = new Set();
   const take = (po, line) => {
     po.lines = (po.lines || []).filter(l => l !== line);
@@ -763,7 +769,8 @@ function applyRowsToOrders(list, rowsById, rowIds, opts) {
     if (raised.length) {
       daily.forEach(d => take(d.po, d.line));
       if (!row) {
-        if (deleted.has(rid)) raised.forEach(r => { r.line.po_row_id = null; changed.add(r.po.id); });
+        if (deleted.has(rid) && removeDeliveries) raised.forEach(r => take(r.po, r.line));
+        else if (deleted.has(rid)) raised.forEach(r => { r.line.po_row_id = null; changed.add(r.po.id); });
         continue;
       }
       raised.forEach(r => { if (applyRowToLine(r.line, row, false)) changed.add(r.po.id); });
@@ -854,9 +861,13 @@ async function fetchLinkRows(sql, companyCode, division, scope) {
  *
  * Only rows that could matter are worth the read: the caller passes those that
  * carry a PO # before or after the write, and every deleted one.
+ *
+ * `removeDeliveries` (the delete composite, api/lib/daily-row-ops.js; no
+ * other caller): see removeRowDeliveries. Without it, as it always was.
  */
-async function syncRowsToOrders(sql, { companyCode, division, rowIds, deletedIds }) {
+async function syncRowsToOrders(sql, { companyCode, division, rowIds, deletedIds, removeDeliveries, lines, by, via }) {
   if (!PO_JOB_DIVISIONS.includes(division)) return { ok: true, orders: [] };
+  if (removeDeliveries) return removeRowDeliveries(sql, { companyCode, division, rowIds, deletedIds, lines, by, via });
   const ids = [...new Set((rowIds || []).concat(deletedIds || []).map(String)
     .filter(id => id && !isInjectedRowId(id)))];
   if (!ids.length) return { ok: true, orders: [] };
@@ -877,6 +888,87 @@ async function syncRowsToOrders(sql, { companyCode, division, rowIds, deletedIds
     catch (err) { console.error('[po-sync] could not mirror an order after a row sync:', err.message); }
   }
   return { ok: true, orders: changedOrders, updatedAt: res.changed ? (res.updatedAt || null) : null };
+}
+
+/**
+ * A deleted job row's deliveries go WITH it (the delete composite,
+ * api/lib/daily-row-ops.js): where a row is deleted on its own (DELETE ?id) a
+ * delivery an order raised for it is only detached, since the delivery still
+ * happened; a delete that says the delivery goes too (Daily Tracking's ✕:
+ * "This also removes the delivery from PO-…") removes it here, under the
+ * order's compare-and-set, with the delivery's po_line tombstone in the same
+ * statement (removedLineTombs), so Mathis's delivery restore can bring it
+ * back and a tab still holding it cannot store it again.
+ *
+ *  - every raised line naming one of `deletedIds` is removed, and any Daily
+ *    Tracking line of those rows goes, as on any delete;
+ *  - every line named in `lines` ([{ orderId, lineId }]: the deliveries the
+ *    row had when it was deleted) is removed WHATEVER row it names by now: a
+ *    save of the order between a first attempt that could not finish and this
+ *    one moves the delivery off the deleted row (its sweep lets go of it) and
+ *    the next save raises a new row for it, so a match by row id would leave
+ *    the delivery, and its cost, on the job. A row such a line names that is
+ *    not one of `deletedIds` is deleted with its daily_row tombstone
+ *    (deletePORows, parent the order) once the order is stored.
+ *
+ * Then each order changed is mirrored (mirrorOnePO). Answers { ok, orders,
+ * updatedAt, rowsRemoved }; ok false where the compare-and-set lost
+ * CAS_ATTEMPTS times (nothing written: the caller sends it again).
+ */
+async function removeRowDeliveries(sql, { companyCode, division, rowIds, deletedIds, lines, by, via }) {
+  const ids = [...new Set((rowIds || []).concat(deletedIds || []).map(String)
+    .filter(id => id && !isInjectedRowId(id)))];
+  const named = [];
+  const seenNamed = new Set();
+  for (const l of (Array.isArray(lines) ? lines : [])) {
+    if (!l || l.orderId == null || l.lineId == null || String(l.orderId) === '' || String(l.lineId) === '') continue;
+    const k = `${l.orderId}\u0000${l.lineId}`;
+    if (seenNamed.has(k)) continue;
+    seenNamed.add(k);
+    named.push({ orderId: String(l.orderId), lineId: String(l.lineId) });
+  }
+  if (!ids.length && !named.length) return { ok: true, orders: [], rowsRemoved: 0 };
+  const rows = ids.length ? await fetchLinkRows(sql, companyCode, division, { rowIds: ids }) : [];
+  const byId = new Map(rows.map(r => [String(r.row_id), r]));
+  const deleted = new Set((deletedIds || []).map(String));
+  let changedOrders = [];
+  let strays = [];
+  const res = await mutatePOBlob(sql, blobKeyFor(companyCode, division), list => {
+    const next = JSON.parse(JSON.stringify(list));
+    const changed = applyRowsToOrders(next, byId, ids, { deleted, removeDeliveries: true });
+    strays = [];
+    for (const n of named) {
+      const po = next.find(p => p && String(p.id) === n.orderId);
+      const line = po && Array.isArray(po.lines)
+        ? po.lines.find(l => l && l.id != null && String(l.id) === n.lineId && !isDailyLine(l)) : null;
+      if (!line) continue;
+      po.lines = po.lines.filter(l => l !== line);
+      changed.add(po.id);
+      const rid = line.po_row_id != null ? String(line.po_row_id) : '';
+      if (rid && !deleted.has(rid) && !isInjectedRowId(rid)) strays.push({ rowId: rid, orderId: String(po.id) });
+    }
+    if (!changed.size) { changedOrders = []; return null; }
+    changedOrders = next.filter(po => po && changed.has(po.id));
+    const before = new Map((list || []).filter(p => p && changed.has(p.id)).map(p => [p.id, p]));
+    const put = [];
+    changedOrders.forEach(po => put.push(...removedLineTombs(before.get(po.id), po, { division, by, via })));
+    return put.length ? withTombstones(next, { companyCode, put }) : next;
+  });
+  if (!res.ok) return { ok: false, orders: [], rowsRemoved: 0 };
+  let rowsRemoved = 0;
+  const byOrder = new Map();
+  strays.forEach(s => { if (!byOrder.has(s.orderId)) byOrder.set(s.orderId, []); byOrder.get(s.orderId).push(s.rowId); });
+  for (const [orderId, rowIdsOf] of byOrder) {
+    try {
+      rowsRemoved += await deletePORows(sql, companyCode, rowIdsOf, [division],
+        { by: by || null, via: via || null, parentId: orderId });
+    } catch (err) { console.error('[po-sync] could not remove the row a removed delivery had moved to:', err.message); }
+  }
+  for (const po of changedOrders) {
+    try { await mirrorOnePO(sql, companyCode, division, po); }
+    catch (err) { console.error('[po-sync] could not mirror an order after a delivery removal:', err.message); }
+  }
+  return { ok: true, orders: changedOrders, updatedAt: res.changed ? (res.updatedAt || null) : null, rowsRemoved };
 }
 
 /**

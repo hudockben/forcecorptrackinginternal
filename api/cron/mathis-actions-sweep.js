@@ -24,6 +24,12 @@
  * order and is no longer in its job's stored record, and what open tabs sent
  * for it afterwards (the reject log) after 90 days.
  *
+ * And the receipts of Daily Tracking's field edits, deletes and their Undos
+ * (api/lib/daily-row-ops.js sweepDailyReceipts) by the lists' rule: after 2
+ * days, a Mathis card's while the card is interrupted or executing and for 2
+ * days after it finished; with them the markers of a job's or a code's rows
+ * deleted whole, after 2 days. They run before the 90-day sweep.
+ *
  * Each part runs whether or not the others finished.
  *
  * Vercel's scheduler calls it with `Authorization: Bearer $CRON_SECRET`.
@@ -32,7 +38,7 @@
 const { neon } = require('@neondatabase/serverless');
 const { execute } = require('../lib/mathis-actions');
 const { sweepListRows } = require('../lib/list-entries');
-const { sweepDailyRows } = require('../lib/daily-row-ops');
+const { sweepDailyRows, sweepDailyReceipts } = require('../lib/daily-row-ops');
 
 module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -86,6 +92,16 @@ module.exports = async (req, res) => {
     console.error('[mathis-actions-sweep] lists', err.message);
     lists = { listSweep: 'not finished' };
   }
+  // The receipts before the 90-day sweep: theirs is the short clock (2
+  // days), and the longer part should not keep it from running.
+  let receipts;
+  try {
+    receipts = await sweepDailyReceipts(sql);
+    console.log('[mathis-actions-sweep] daily receipts', JSON.stringify(receipts));
+  } catch (err) {
+    console.error('[mathis-actions-sweep] daily receipts', err.message);
+    receipts = { dailyReceiptSweep: 'not finished' };
+  }
   let daily;
   try {
     daily = await sweepDailyRows(sql);
@@ -94,5 +110,5 @@ module.exports = async (req, res) => {
     console.error('[mathis-actions-sweep] daily rows', err.message);
     daily = { dailySweep: 'not finished' };
   }
-  return res.status(answer.status).json({ ...answer.body, ...lists, ...daily });
+  return res.status(answer.status).json({ ...answer.body, ...lists, ...daily, ...receipts });
 };
