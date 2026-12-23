@@ -28,10 +28,16 @@
  *   4. Deleted sources do not count; renames go through ALIASES; a gone
  *      company-wide records area with no alias, and an unknown key, do. An
  *      intercompany answer is held back once its owner loses a level 3 that
- *      decided which entries' money it showed (tier:<division>:full), and
- *      only then: Intercompany's level 3 alone when they held it, so losing
- *      Trucking or Dust Control beside it holds nothing back; its keys are
- *      all of kinds meets() judges. The intercompany and dust figures, on
+ *      decided which entries' money it showed, and only then:
+ *      Intercompany's level 3 alone when they held it
+ *      (tier:intercompany:full), so losing Trucking or Dust Control beside
+ *      it holds nothing back; else Trucking's or Dust Control's
+ *      (icvia:<division>:full), which an Intercompany level 3 held now
+ *      also keeps (by a role in that division or Intercompany, never by
+ *      the account's own role); its keys are all of kinds meets() judges.
+ *      Old rows with tier:trucking:full or tier:dust:full keep their
+ *      stricter meaning.
+ *      The intercompany and dust figures, on
  *      their own and in the executive roll-up, are held back once their
  *      owner falls below the level they were read at; the other figures not
  *      yet audited, the same at every level, are not.
@@ -675,9 +681,11 @@ const SNAPSHOT = {
   // The intercompany list (the owner's decision 9): which entries' money a
   // level 3 answer showed turns on the divisions its owner was level 3 in
   // (Intercompany: every entry and the IC amount; Trucking or Dust Control:
-  // that division's own entries), recorded as tier:<division>:full beside the
-  // read's q: key. The owner keeps such an answer while they keep those
-  // levels, and loses it with any one of them.
+  // that division's own entries), recorded beside the read's q: key as
+  // tier:intercompany:full, or icvia:<division>:full for Trucking or Dust
+  // Control below Intercompany level 3. The owner keeps such an answer while
+  // they keep those levels (or, for icvia:, gain Intercompany level 3, which
+  // shows every entry's money), and loses it with any one of them.
   await part('intercompany answers', async () => {
     const IC = { dataset: 'intercompany_billing', columns: ['date', 'from_division', 'customer', 'hours', 'customer_total'] };
     const IC_AMT = { dataset: 'intercompany_billing', columns: ['date', 'company', 'customer_total', 'ic_amount'] };
@@ -691,6 +699,8 @@ const SNAPSHOT = {
         await keysOf({ intercompany: 'level3', trucking: 'level3' }, 'level3', 'query_data', IC)],
       'Intercompany level 1, Trucking level 3': [{ intercompany: 'level1', trucking: 'level3' },
         await keysOf({ intercompany: 'level1', trucking: 'level3' }, 'level3', 'query_data', IC)],
+      'Intercompany level 2, Dust Control level 3': [{ intercompany: 'level2', dust: 'level3' },
+        await keysOf({ intercompany: 'level2', dust: 'level3' }, 'level3', 'query_data', IC)],
       'admin in all three': [{ intercompany: 'admin', trucking: 'admin', dust: 'admin' },
         await keysOf({ intercompany: 'admin', trucking: 'admin', dust: 'admin' }, 'level3', 'query_data', IC)],
     };
@@ -702,7 +712,7 @@ const SNAPSHOT = {
       }
     }
     assert('every key an intercompany read records is of a kind meets() judges (its cases), and met by its owner as they were',
-      CASES.has('tier') && odd.length === 0 && Object.values(owners).every(([, keys]) => keys.some(k => k.key.startsWith('tier:'))),
+      CASES.has('tier') && CASES.has('icvia') && odd.length === 0 && Object.values(owners).every(([, keys]) => keys.some(k => /^(?:tier|icvia):/.test(k.key))),
       odd.length ? odd : Object.fromEntries(Object.entries(owners).map(([n, [, k]]) => [n, k.map(x => x.key)])));
     for (const [name, [roles, keys]] of Object.entries(owners)) {
       assert(`${name}, access unchanged: their intercompany answer is shown`, (await one(keys, roles, 'level3')) === 'shown', keys.map(k => k.key));
@@ -711,21 +721,29 @@ const SNAPSHOT = {
     const unmet = (keys, roles, role) => keys.filter(k => !share.meets(k, authzAs(roles, role), { owner: true })).map(k => k.key).sort();
     const drops = [
       ['Trucking level 3 dropped to level 2', 'Trucking level 3', { trucking: 'level2' }, 'level2',
-        ['q:intercompany_billing:intercompany:full', 'tier:trucking:full']],
+        ['icvia:trucking:full', 'q:intercompany_billing:intercompany:full']],
       ['Dust Control level 3 dropped to level 2', 'Dust Control level 3', { dust: 'level2' }, 'level2',
-        ['q:intercompany_billing:intercompany:full', 'tier:dust:full']],
+        ['icvia:dust:full', 'q:intercompany_billing:intercompany:full']],
       ['Intercompany access removed', 'Intercompany level 3', { turf: 'level3' }, 'level3',
         ['q:intercompany_billing:intercompany:full', 'tier:intercompany:full']],
       // Still level 3 through the other division, so the read's own key is
       // still met: only the level whose entries' money it showed is lost.
       ['Dust Control dropped to level 2, Trucking level 3 kept', 'Trucking and Dust Control level 3', { trucking: 'level3', dust: 'level2' }, 'level3',
-        ['tier:dust:full']],
+        ['icvia:dust:full']],
+      // Level 3 in the other one of the two does not stand in for it, and
+      // neither does Intercompany below level 3.
+      ['Trucking access removed, Dust Control level 3 given', 'Trucking level 3', { dust: 'level3' }, 'level3',
+        ['icvia:trucking:full']],
+      ['Trucking dropped to level 2, Intercompany level 2 given', 'Trucking level 3', { trucking: 'level2', intercompany: 'level2' }, 'level2',
+        ['icvia:trucking:full', 'q:intercompany_billing:intercompany:full']],
+      ['Dust Control dropped to level 2, Intercompany level 2 kept', 'Intercompany level 2, Dust Control level 3', { intercompany: 'level2', dust: 'level2' }, 'level2',
+        ['icvia:dust:full', 'q:intercompany_billing:intercompany:full']],
       ['Intercompany access removed, Trucking level 3 kept', 'Intercompany and Trucking level 3', { trucking: 'level3' }, 'level3',
         ['tier:intercompany:full']],
       ['Intercompany dropped to level 2, Trucking and Dust Control admin kept', 'admin in all three',
         { intercompany: 'level2', trucking: 'admin', dust: 'admin' }, 'level3', ['tier:intercompany:full']],
       ['Trucking level 3 set to sales (no access outside Turf and Paving)', 'Trucking level 3', { trucking: 'sales' }, 'level1',
-        ['q:intercompany_billing:intercompany:full', 'tier:trucking:full']],
+        ['icvia:trucking:full', 'q:intercompany_billing:intercompany:full']],
     ];
     for (const [label, who, now, role, lost] of drops) {
       const [roles, keys] = owners[who];
@@ -745,12 +763,72 @@ const SNAPSHOT = {
       ['Trucking dropped to level 2, Intercompany level 3 kept', 'Intercompany and Trucking level 3', { intercompany: 'level3', trucking: 'level2' }, 'level3'],
       ['Trucking access removed, Intercompany level 3 kept', 'Intercompany and Trucking level 3', { intercompany: 'level3' }, 'level3'],
       ['Dust Control dropped to level 2, Intercompany and Trucking admin kept', 'admin in all three', { intercompany: 'admin', trucking: 'admin', dust: 'level2' }, 'level3'],
+      // Intercompany's level 3 shows every entry's money, so it stands in
+      // for a Trucking or Dust Control level 3 lost beside it (the owner's
+      // call, 2026-12-23).
+      ['Trucking dropped to level 2, Intercompany level 3 given', 'Trucking level 3', { trucking: 'level2', intercompany: 'level3' }, 'level3'],
+      ['Trucking access removed, Intercompany level 3 given', 'Trucking level 3', { intercompany: 'level3' }, 'level3'],
+      ['Dust Control dropped to level 2, Intercompany level 3 given', 'Dust Control level 3', { dust: 'level2', intercompany: 'level3' }, 'level3'],
+      ['Dust Control dropped to level 1, Intercompany raised from level 2 to admin', 'Intercompany level 2, Dust Control level 3', { dust: 'level1', intercompany: 'admin' }, 'level3'],
+      ['both dropped to level 2, Intercompany level 3 given', 'Trucking and Dust Control level 3', { trucking: 'level2', dust: 'level2', intercompany: 'level3' }, 'level3'],
     ];
     for (const [label, who, now, role] of kept) {
       const [, keys] = owners[who];
       const after = await one(keys, now, role);
       assert(`${who}, ${label}: still shown`, after === 'shown' && unmet(keys, now, role).length === 0, [after, unmet(keys, now, role)]);
     }
+    // Rows written before icvia: (tier:trucking:full, tier:dust:full on an
+    // intercompany read) keep their stricter meaning: Intercompany level 3
+    // does not stand in for them, nor for the dust figures' own level
+    // (guards).
+    const oldRow = [{ ref: 'd1', key: 'q:intercompany_billing:intercompany:full', detail: { fields: ['date', 'customer_total'] } },
+      { ref: 'd1', key: 'tier:trucking:full', detail: {} }];
+    assert('an answer stored with the old tier:trucking:full, Trucking dropped to level 2 and Intercompany level 3 given: still withheld, by exactly tier:trucking:full (guard)',
+      (await one(oldRow, T3, 'level3')) === 'shown' && (await one(oldRow, { trucking: 'level2', intercompany: 'level3' }, 'level3')) === 'withheld'
+        && JSON.stringify(unmet(oldRow, { trucking: 'level2', intercompany: 'level3' }, 'level3')) === '["tier:trucking:full"]',
+      unmet(oldRow, { trucking: 'level2', intercompany: 'level3' }, 'level3'));
+    const oldDust = [{ ref: 'd1', key: 'q:intercompany_billing:intercompany:full', detail: { fields: ['date', 'customer_total'] } },
+      { ref: 'd1', key: 'tier:dust:full', detail: {} }];
+    assert('  …and the same with the old tier:dust:full, Dust Control dropped to level 2 and Intercompany level 3 given (guard)',
+      (await one(oldDust, D3, 'level3')) === 'shown' && (await one(oldDust, { dust: 'level2', intercompany: 'level3' }, 'level3')) === 'withheld');
+    const dustFigs3 = keysFrom(share.keysFor('get_division_figures', { division: 'dust' }, { digest: { kind: 'dust' } }, { authz: authzAs(D3, 'level3') }));
+    assert('the dust figures read at Dust Control level 3, Dust Control dropped to level 2 and Intercompany level 3 given: withheld, by exactly tier:dust:full (guard)',
+      (await one(dustFigs3, { dust: 'level2', intercompany: 'level3' }, 'level3')) === 'withheld'
+        && JSON.stringify(unmet(dustFigs3, { dust: 'level2', intercompany: 'level3' }, 'level3')) === '["tier:dust:full"]',
+      [dustFigs3.map(k => k.key), unmet(dustFigs3, { dust: 'level2', intercompany: 'level3' }, 'level3')]);
+    // icvia: fails closed on anything but icvia:trucking:full and
+    // icvia:dust:full, for the owner too.
+    const ALL3 = authzAs({ trucking: 'level3', dust: 'level3', intercompany: 'level3', turf: 'level3' }, 'level3');
+    const icviaOdd = ['icvia:intercompany:full', 'icvia:turf:full', 'icvia:moon:full', 'icvia:dust:basic', 'icvia:dust:sales', 'icvia:dust:level3',
+      'icvia:dust', 'icvia', 'icvia:dust:full:x', 'icvia::full', 'icvia:DUST:full', ' icvia:dust:full', 'xicvia:dust:full']
+      .filter(k => share.meets(k, ALL3, { owner: true }) || share.meets({ key: k, detail: {} }, ALL3, { owner: false }));
+    assert('icvia:<division>:full is met by level 3 or admin in that division or in Intercompany, and fails closed on any other division, level or shape',
+      share.meets('icvia:trucking:full', authzAs({ trucking: 'admin' }, 'level3'), { owner: false })
+        && share.meets('icvia:trucking:full', authzAs({ intercompany: 'level3' }, 'level3'), { owner: false })
+        && share.meets('icvia:dust:full', authzAs({ intercompany: 'admin', dust: 'level1' }, 'level3'), { owner: true })
+        && share.meets('icvia:dust:full', Object.assign(authzAs({}, 'admin'), { isPlatformAdmin: true }), { owner: false })
+        && !share.meets('icvia:trucking:full', authzAs({ trucking: 'level2', intercompany: 'level2' }, 'level2'), { owner: true })
+        && !share.meets('icvia:trucking:full', authzAs({ dust: 'level3' }, 'level3'), { owner: true })
+        && !share.meets('icvia:dust:full', authzAs({ trucking: 'level3' }, 'level3'), { owner: true })
+        && !share.meets('icvia:trucking:full', authzAs({ trucking: 'sales', intercompany: 'sales' }, 'level1'), { owner: true })
+        && icviaOdd.length === 0, icviaOdd);
+    // The account's own role is not a division level: an account whose role
+    // is admin, with a role list that gives it no Intercompany, Trucking or
+    // Dust Control role (Turf admin only, or none at all), meets no icvia:
+    // key, owner or not, as its pages show it nothing on the list. An older
+    // admin account with no role list at all takes its company's divisions,
+    // as its pages do, so it meets them (guard).
+    const roleAdmin = [authzAs({ turf: 'admin' }, 'admin'), authzAs({}, 'admin')];
+    const roleAdminMet = [];
+    for (const R of roleAdmin) {
+      for (const k of ['icvia:trucking:full', 'icvia:dust:full']) {
+        for (const owner of [true, false]) if (share.meets(k, R, { owner }) || share.meets({ key: k, detail: {} }, R, { owner })) roleAdminMet.push(`${JSON.stringify(R.divisionRoles)} ${k} owner:${owner}`);
+      }
+    }
+    const nullAdmin = Object.assign(authzAs(null, 'admin'), { allowedDivisions: ['intercompany', 'trucking', 'dust'] });
+    assert('an account whose role is admin but whose role list holds no Intercompany, Trucking or Dust Control meets no icvia: key, owner or not; one with no role list at all takes its company\'s divisions and meets them (guard)',
+      roleAdminMet.length === 0 && share.meets('icvia:trucking:full', nullAdmin, { owner: false }) && share.meets('icvia:dust:full', nullAdmin, { owner: true }),
+      roleAdminMet);
     // The intercompany and dust figures (get_division_figures): money at
     // level 3 and admin only since decision 9, and the quarry figures, whose
     // labor dollars are, so the level they were read at is recorded too, and
@@ -810,6 +888,10 @@ const SNAPSHOT = {
       ['Intercompany dropped to level 1', Object.assign({}, EXR, { intercompany: 'level1' }), ['tier:intercompany:full']],
       ['Dust Control dropped to level 1', Object.assign({}, EXR, { dust: 'level1' }), ['tier:dust:full']],
       ['Quarry dropped to level 2', Object.assign({}, EXR, { quarry: 'level2' }), ['tier:quarry:full']],
+      // Intercompany level 3 kept does not stand in for Dust Control's level
+      // on the roll-up's dust slice (its money includes lines not billed
+      // through Intercompany): only icvia: keys are met through it (guard).
+      ['Dust Control dropped to level 2, Intercompany level 3 kept', Object.assign({}, EXR, { dust: 'level2' }), ['tier:dust:full']],
       ['Trucking dropped to level 2', Object.assign({}, EXR, { trucking: 'level2' }), []],
     ]) {
       const got = await one(ex, now, 'level3');

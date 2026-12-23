@@ -36,13 +36,19 @@
  *                                    (ref scan: named in Mathis's own words, ownWords)
  *   tab:<d>:bid|cost                 the Bid Items view or Cost Tracking was open
  *   tier:<d>:<tier>                  the asker held division d at that tier or
- *                                    above (engine tierIn): a records area whose
- *                                    rows turn on the asker's level in a division
- *                                    other than the one it reads (the
- *                                    intercompany list: each entry's money by the
- *                                    division it came from), and the level the
+ *                                    above (engine tierIn): the level the
  *                                    figures whose money turns on it were read
- *                                    at (LEVEL_SHAPED_FIGURES)
+ *                                    at (LEVEL_SHAPED_FIGURES), on their own and
+ *                                    as executive roll-up slices; the
+ *                                    intercompany list read at Intercompany
+ *                                    level 3 (tier:intercompany:full); and, in
+ *                                    rows written before icvia:, the list read
+ *                                    at Trucking or Dust Control level 3
+ *   icvia:<d>:full                   the intercompany list read at level 3 in
+ *                                    Trucking or Dust Control (d), below
+ *                                    Intercompany level 3: each entry's money
+ *                                    by the division it came from; met by level
+ *                                    3 or admin in d or in Intercompany
  *   f:<d>:<view>                     a job division's figures (detail.parts)
  *   f:executive, x:<d>:<view>        the executive roll-up and its job slices
  *   f:purchase_orders:<tier>, pod:<d> central purchasing and the divisions it read
@@ -478,17 +484,23 @@ function normalisedInput(ds, plan) {
 /*
  * The keys a dataset may give for what shaped its rows for the asker
  * (shapedBy): a division held (n:<d>), a job-page tab open
- * (tab:<d>:<tabs>), a level held in a division (tier:<d>:<tier>). Anything
- * else (a bare division name, a key of another kind, a division that is not
- * one) is recorded as `only:<owner>` in its place: nobody else ever meets
- * it, and the owner keeps the answer by its other keys, never held back by
- * a key nothing can judge.
+ * (tab:<d>:<tabs>), a level held in a division (tier:<d>:<tier>), the
+ * intercompany list read at level 3 in Trucking or Dust Control (exactly
+ * icvia:trucking:full or icvia:dust:full, and only from that list's own
+ * dataset, intercompany_billing: Intercompany level 3 meets it because it
+ * is shown every entry of that list). Anything else (a bare division name,
+ * a key of another kind, a division that is not one, an icvia: key of any
+ * other division or level, or given by any other dataset) is recorded as
+ * `only:<owner>` in its place: nobody else ever meets it, and the owner
+ * keeps the answer by its other keys, never held back by a key nothing can
+ * judge.
  */
-const SHAPED_KEY = /^(?:n:([a-z_]+)|tab:([a-z_]+):[a-z|-]+|tier:([a-z_]+):(?:sales|basic|full))$/;
-function shapedKey(k, ownerId) {
+const SHAPED_KEY = /^(?:n:([a-z_]+)|tab:([a-z_]+):[a-z|-]+|tier:([a-z_]+):(?:sales|basic|full)|icvia:(trucking|dust):full)$/;
+function shapedKey(k, ownerId, dsKey) {
   const key = typeof k === 'string' ? k : (k && typeof k === 'object' ? k.key : null);
   const m = typeof key === 'string' ? SHAPED_KEY.exec(key) : null;
-  if (!m || !isDivisionKey(m[1] || m[2] || m[3])) return onlyKey(ownerId);
+  if (!m || !isDivisionKey(m[1] || m[2] || m[3] || m[4])) return onlyKey(ownerId);
+  if (m[4] && dsKey !== 'intercompany_billing') return onlyKey(ownerId);
   return typeof k === 'string' ? { key } : k;
 }
 
@@ -510,7 +522,7 @@ function queryKeys(ds, s) {
   if (ds.askerShaped) {
     const shaped = ds.shapedBy(s.authz, ds.divisions ? (s.allowed || []) : null);
     if (!Array.isArray(shaped)) throw new Error(`${ds.key}: shapedBy gave no list`);
-    for (const k of shaped) out.push(shapedKey(k, s.authz && s.authz.userId));
+    for (const k of shaped) out.push(shapedKey(k, s.authz && s.authz.userId, ds.key));
   }
   return out;
 }
@@ -1465,13 +1477,27 @@ function meets(rec, R, { owner = false, live = null } = {}) {
     case 'tab':
       return p.length === 3 && holds(R, p[1]) && ctx.tabVisible(R, p[1], p[2].split('|').filter(Boolean));
     case 'tier':
-      // A level held in a division when the turn ran (a records area whose
-      // rows turned on it: the intercompany list, each entry's money by the
-      // division it came from; the level the intercompany and dust figures
-      // were read at): R holds that division at that tier or above now
-      // (engine tierIn), owner or not. A sales setting outside Turf and
-      // Paving, a lower level or the division gone: not met.
+      // A level held in a division when the turn ran (the level the
+      // intercompany, dust and quarry figures were read at, on their own and
+      // as executive roll-up slices; the intercompany list read at Intercompany
+      // level 3; and, in rows written before icvia:, the list read at
+      // Trucking or Dust Control level 3, which keep this stricter meaning):
+      // R holds that division at that tier or above now (engine tierIn),
+      // owner or not. A sales setting outside Turf and Paving, a lower level
+      // or the division gone: not met.
       return p.length === 3 && Boolean(TIERS[p[2]]) && holdsAt(R, p[1], p[2]);
+    case 'icvia':
+      // The intercompany list read at level 3 in Trucking or Dust Control
+      // (its shapedBy; shapedKey takes it from no other dataset), below
+      // Intercompany level 3: it showed the money of that division's own
+      // entries. Met, owner or not, by level 3 or admin in that division
+      // now, or in Intercompany (whose level 3 shows every entry's money);
+      // a sales setting there is no access. Only icvia:trucking:full and
+      // icvia:dust:full: any other division, level or shape is not met. The
+      // dust figures' tier:dust:<tier> keys are not this kind and are never
+      // met through Intercompany.
+      return p.length === 3 && ['trucking', 'dust'].includes(p[1]) && p[2] === 'full'
+        && (holdsAt(R, p[1], 'full') || holdsAt(R, 'intercompany', 'full'));
     case 'f':
       if (p[1] === 'executive') return p.length === 2 && holds(R, 'executive');
       if (p[1] === 'purchase_orders') return p.length === 3 && holds(R, 'purchase_orders')

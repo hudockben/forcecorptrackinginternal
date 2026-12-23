@@ -662,17 +662,19 @@ const intercompanyBilling = {
   needWords: 'level 3 or admin in Intercompany or in the division the entry came from',
   // Two logins at the same tier can be shown different figures (a Trucking
   // level 3 sees its own entries' charges, a Dust Control level 3 its own):
-  // a shared answer may reach only a reader who is level 3 in every division
-  // shapedBy names for its asker. Read by Sharing; the engine ignores both.
-  // Each is named as the ledger's tier:<division>:full (../mathis-share.js),
-  // and only the levels that decide the rows (load() below): Intercompany's
-  // level 3 alone when the asker has it, since it shows every entry's money
-  // whatever their Trucking and Dust Control levels; otherwise each of
-  // Trucking and Dust Control the asker is level 3 in. Level 1 and 2 in all
-  // three are shown the same rows, so they name none.
+  // a shared answer may reach only a reader shown at least as much. Read by
+  // Sharing (../mathis-share.js); the engine ignores both. Only the levels
+  // that decide the rows (load() below) are named: Intercompany's level 3
+  // alone when the asker has it, since it shows every entry's money whatever
+  // their Trucking and Dust Control levels, as tier:intercompany:full;
+  // otherwise each of Trucking and Dust Control the asker is level 3 in, as
+  // icvia:<division>:full, which level 3 or admin in that division or in
+  // Intercompany meets (Intercompany's level 3 is shown that division's
+  // entries' money too). Level 1 and 2 in all three are shown the same rows,
+  // so they name none.
   askerShaped: true,
-  shapedBy: authz => (engine.tierIn(authz, 'intercompany') === 'full' ? ['intercompany']
-    : IC_VIA.filter(d => engine.tierIn(authz, d) === 'full')).map(d => ({ key: `tier:${d}:full` })),
+  shapedBy: authz => (engine.tierIn(authz, 'intercompany') === 'full' ? [{ key: 'tier:intercompany:full' }]
+    : IC_VIA.filter(d => engine.tierIn(authz, d) === 'full').map(d => ({ key: `icvia:${d}:full` }))),
   divisionLabel,
   minTier: 'basic',
   dateField: 'date',

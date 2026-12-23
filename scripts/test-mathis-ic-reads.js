@@ -380,14 +380,18 @@ const SHOWN = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status'
   {
     assert('the dataset says it is shaped by its asker', IC.askerShaped === true && typeof IC.shapedBy === 'function');
     // Each division named as the ledger's key for level 3 there (sharing,
-    // api/lib/mathis-share.js): tier:<division>:full. Intercompany's level 3
-    // shows every entry's money whatever the other two levels are, so it
-    // alone is named when held.
+    // api/lib/mathis-share.js). Intercompany's level 3 shows every entry's
+    // money whatever the other two levels are, so it alone is named when
+    // held, as tier:intercompany:full. Otherwise each of Trucking and Dust
+    // Control at level 3 is named as icvia:<division>:full, a key level 3 in
+    // that division or in Intercompany meets (the owner's call, 2026-12-23).
+    const keyOf = d => ({ key: d === 'intercompany' ? 'tier:intercompany:full' : `icvia:${d}:full` });
     const cases = [[trk3, ['trucking']], [dust3, ['dust']], [user({ intercompany: 'level3' }), ['intercompany']],
       [user({ intercompany: 'level1', trucking: 'level3' }), ['trucking']], [user({ intercompany: 'level1' }), []],
       [user({ intercompany: 'level2', dust: 'level3' }), ['dust']], [user({ trucking: 'level3', dust: 'level3' }), ['trucking', 'dust']],
-      [user({ intercompany: 'level3', trucking: 'level3', dust: 'admin' }), ['intercompany']], [user({ intercompany: 'admin', trucking: 'level1' }), ['intercompany']]]
-      .map(([a, ds]) => [a, ds.map(d => ({ key: `tier:${d}:full` }))]);
+      [user({ intercompany: 'level3', trucking: 'level3', dust: 'admin' }), ['intercompany']], [user({ intercompany: 'admin', trucking: 'level1' }), ['intercompany']],
+      [user({ trucking: 'admin' }), ['trucking']], [user({ trucking: 'level2', dust: 'level2' }), []]]
+      .map(([a, ds]) => [a, ds.map(keyOf)]);
     const shaped = a => (typeof IC.shapedBy === 'function' ? IC.shapedBy(a) : undefined);
     for (const [a, want] of cases) {
       assert(`shapedBy(${J(a.divisionRoles)}) is ${J(want)}`, J(shaped(a)) === J(want), J(shaped(a)));
@@ -397,6 +401,28 @@ const SHOWN = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status'
     assert('the same query for a Trucking and a Dust Control level 3 (both tier full) returns different rows',
       engine.reachOf(IC, trk3).get('intercompany') === 'full' && engine.reachOf(IC, dust3).get('intercompany') === 'full'
         && a.digest && b.digest && J(a.digest.rows) !== J(b.digest.rows), J([a.digest && a.digest.rows, b.digest && b.digest.rows]));
+    // Why Intercompany's level 3 meets those keys: for the same query it is
+    // shown every figure a Trucking or a Dust Control level 3 is shown, on
+    // the same entries (guard).
+    const FULL = ['date', 'from_division', 'driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status', 'invoice_sent', 'payment_received', 'aged'];
+    const qf = { dataset: 'intercompany_billing', columns: FULL, limit: 100 };
+    const ic3 = await run(user({ intercompany: 'level3' }), IC_DB(), qf);
+    const short = [];
+    let compared = 0;
+    for (const [name, who] of [['Trucking level 3', trk3], ['Dust Control level 3', dust3]]) {
+      const o = await run(who, IC_DB(), qf);
+      const mine = (o.digest && o.digest.rows) || [], all = (ic3.digest && ic3.digest.rows) || [];
+      if (!mine.length || mine.length !== all.length) { short.push(`${name}: ${mine.length} rows, Intercompany level 3 ${all.length}`); continue; }
+      mine.forEach((r, i) => {
+        for (const f of FULL) {
+          if (r[f] == null) continue;
+          compared++;
+          if (J(r[f]) !== J(all[i][f])) short.push(`${name} row ${i} ${f}`);
+        }
+      });
+    }
+    assert('Intercompany level 3 is shown every figure a Trucking or Dust Control level 3 is shown on the same entries (guard)',
+      compared > 20 && short.length === 0, J([compared, short]));
   }
 
   // ── T9: no IC rate or amount in any text a held reader is given ─────────

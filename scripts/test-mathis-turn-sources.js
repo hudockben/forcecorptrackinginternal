@@ -28,11 +28,13 @@
  *      every dataset except the three that say they are shaped by the asker
  *      (employee_directory, change_orders, intercompany_billing), and from
  *      those too when the keys they record for the asker are the same; no
- *      loader binds the asker. The intercompany list records
- *      tier:<division>:full for the levels that decided which entries'
- *      money it showed (Intercompany's level 3 alone when held), and the
- *      pool mixes levels across its three divisions. The figures record
- *      their level only where they differ by it (dust, intercompany).
+ *      loader binds the asker. The intercompany list records the levels
+ *      that decided which entries' money it showed: tier:intercompany:full
+ *      alone when Intercompany level 3 is held, else icvia:<division>:full
+ *      for each of Trucking and Dust Control held at level 3 (from any
+ *      other dataset an icvia: key is only:<owner>); the pool
+ *      mixes levels across its three divisions. The figures record their
+ *      level only where they differ by it (dust, intercompany).
  *   7. DIGEST_PARTS says exactly which parts each login's job digest has.
  *   8. DIVISION_WORDS names every division by every label the app uses.
  *   9. Writes only: the model and the browser never see a key, and a
@@ -1225,19 +1227,22 @@ async function askSeen(L, body, o) {
   // The intercompany list (the owner's decision 9): every login reaches it in
   // Intercompany alone, at level 3 when level 3 or admin in Intercompany,
   // Trucking or Dust Control; but which entries' money it is shown turns on
-  // which of those three it is level 3 in. Each is recorded as
-  // tier:<division>:full, a key the ledger judges, never a bare name.
+  // which of those three it is level 3 in. Intercompany's level 3 is
+  // recorded as tier:intercompany:full; Trucking's or Dust Control's, below
+  // it, as icvia:<division>:full (which Intercompany level 3 also meets):
+  // keys the ledger judges, never a bare name.
   await part('intercompany_billing', async () => {
     const Q = 'q:intercompany_billing:intercompany';
     const cases = [
       ['Trucking level 2', login({ trucking: 'level2' }), [`${Q}:basic`]],
-      ['Trucking level 3', login({ trucking: 'level3' }), [`${Q}:full`, 'tier:trucking:full']],
+      ['Trucking level 3', login({ trucking: 'level3' }), [`${Q}:full`, 'icvia:trucking:full']],
+      ['Trucking admin', login({ trucking: 'admin' }, { role: 'level3' }), [`${Q}:full`, 'icvia:trucking:full']],
       ['Dust Control level 2', login({ dust: 'level2' }), [`${Q}:basic`]],
-      ['Dust Control level 3', login({ dust: 'level3' }), [`${Q}:full`, 'tier:dust:full']],
+      ['Dust Control level 3', login({ dust: 'level3' }), [`${Q}:full`, 'icvia:dust:full']],
       ['Intercompany level 3', login({ intercompany: 'level3' }), [`${Q}:full`, 'tier:intercompany:full']],
-      ['Intercompany level 1, Trucking level 3', login({ intercompany: 'level1', trucking: 'level3' }), [`${Q}:full`, 'tier:trucking:full']],
-      ['Intercompany level 2, Dust Control level 3', login({ intercompany: 'level2', dust: 'level3' }), [`${Q}:full`, 'tier:dust:full']],
-      ['Trucking and Dust Control level 3', login({ trucking: 'level3', dust: 'level3' }), [`${Q}:full`, 'tier:dust:full', 'tier:trucking:full']],
+      ['Intercompany level 1, Trucking level 3', login({ intercompany: 'level1', trucking: 'level3' }), [`${Q}:full`, 'icvia:trucking:full']],
+      ['Intercompany level 2, Dust Control level 3', login({ intercompany: 'level2', dust: 'level3' }), [`${Q}:full`, 'icvia:dust:full']],
+      ['Trucking and Dust Control level 3', login({ trucking: 'level3', dust: 'level3' }), [`${Q}:full`, 'icvia:dust:full', 'icvia:trucking:full']],
       // Intercompany level 3 shows every entry's money whatever the other
       // two levels are, so it alone is named.
       ['Intercompany and Trucking level 3', login({ intercompany: 'level3', trucking: 'level3' }), [`${Q}:full`, 'tier:intercompany:full']],
@@ -1254,10 +1259,46 @@ async function askSeen(L, body, o) {
     }
     // The forms the ledger writes for this read: the read itself, and the
     // level held in each division whose entries' money it showed.
-    const FORMS = [/^q:intercompany_billing:intercompany:(?:basic|full)$/, /^tier:(?:intercompany|trucking|dust):full$/];
+    const FORMS = [/^q:intercompany_billing:intercompany:(?:basic|full)$/, /^tier:intercompany:full$/, /^icvia:(?:trucking|dust):full$/];
     const all = [].concat(...Object.values(got));
-    assert('every key an intercompany read records is a ledger key (q:<dataset>:<division>:<tier> or tier:<division>:full), never a bare division name',
+    assert('every key an intercompany read records is a ledger key (q:<dataset>:<division>:<tier>, tier:intercompany:full or icvia:<division>:full), never a bare division name',
       all.length > 0 && all.every(k => FORMS.some(re => re.test(k))), all.filter(k => !FORMS.some(re => re.test(k))));
+    assert('  …and never tier:trucking:full or tier:dust:full, which the list wrote only before icvia: (those old rows keep the stricter meaning) and Intercompany level 3 does not meet; tier:dust:<tier> is also the dust figures\' and the executive roll-up\'s key',
+      !all.some(k => /^tier:(?:trucking|dust):/.test(k)), all.filter(k => /^tier:(?:trucking|dust):/.test(k)));
+    // queryKeys itself, as the ledger calls it: the literal icvia keys, kept
+    // through the shapedBy gate (SHAPED_KEY and shapedKey), never turned
+    // into only:<owner>.
+    const ICDS = data.registry.get('intercompany_billing');
+    const qk = L => share.queryKeys(ICDS, { authz: L, allowed: ['intercompany'], reach: new Map([['intercompany', 'full']]), plan: null })
+      .map(k => k.key).sort();
+    const TQ = login({ trucking: 'level3' }), DQ3 = login({ dust: 'level3' }), BQ = login({ trucking: 'level3', dust: 'level3' });
+    assert('queryKeys gives a Trucking level 3 icvia:trucking:full, a Dust Control level 3 icvia:dust:full, and one level 3 in both each, never only:<owner>',
+      JSON.stringify(qk(TQ)) === JSON.stringify([`${Q}:full`, 'icvia:trucking:full'].sort())
+        && JSON.stringify(qk(DQ3)) === JSON.stringify([`${Q}:full`, 'icvia:dust:full'].sort())
+        && JSON.stringify(qk(BQ)) === JSON.stringify([`${Q}:full`, 'icvia:dust:full', 'icvia:trucking:full'].sort()),
+      [qk(TQ), qk(DQ3), qk(BQ)]);
+    // icvia: is the intercompany list's alone: Intercompany level 3 meets it
+    // because it is shown every entry of that list. Given by any other
+    // records area, even in its exact form, it is only:<owner> in its place,
+    // so no other answer is opened to Intercompany level 3 by mistake.
+    const viaOther = {};
+    const otherAreas = ['employee_directory', 'change_orders'].map(k => data.registry.get(k))
+      .concat([{ key: 'made_up_area', askerShaped: true, divisions: null, fields: {}, shapedBy: () => [] }]);
+    for (const ods of otherAreas) {
+      const realBy = ods.shapedBy;
+      try {
+        for (const key of ['icvia:trucking:full', 'icvia:dust:full']) {
+          for (const give of [[{ key }], [key]]) {
+            ods.shapedBy = () => give;
+            const got = share.queryKeys(ods, { authz: DQ3, allowed: ['dust'], reach: new Map([['dust', 'full'], ['*', 'full']]), plan: null })
+              .map(k => k.key).filter(k => !k.startsWith('q:'));
+            viaOther[`${ods.key} ${typeof give[0] === 'string' ? 'text' : 'key'} ${key}`] = got;
+          }
+        }
+      } finally { ods.shapedBy = realBy; }
+    }
+    assert('icvia:trucking:full or icvia:dust:full given by any records area but the intercompany list (the employee directory, change orders, a made-up one) is recorded as only:<owner>',
+      Object.keys(viaOther).length === 12 && Object.values(viaOther).every(k => JSON.stringify(k) === JSON.stringify([ONLY(DQ3)])), viaOther);
     // The same columns, the same reach, different rows: the keys tell them apart.
     const cols = ['date', 'from_division', 'customer', 'hours', 'customer_total', 'haul_fee', 'driver'];
     const T3 = login({ trucking: 'level3' }), D3 = login({ dust: 'level3' });
@@ -1281,7 +1322,12 @@ async function askSeen(L, body, o) {
         // Near misses of the kinds it does take: a level named as Manage
         // Users names it, a prefix before the kind, a part too many.
         ['a level that is not a tier', [{ key: 'tier:dust:level3' }]], ['a prefix before the kind', [{ key: 'xtier:dust:full' }]],
-        ['a part too many', [{ key: 'tier:dust:full:x' }]], ['a near miss given as text', ['tier:dust:admin']]]) {
+        ['a part too many', [{ key: 'tier:dust:full:x' }]], ['a near miss given as text', ['tier:dust:admin']],
+        // icvia: is taken for Trucking and Dust Control at level 3 only.
+        ['icvia: for Intercompany', [{ key: 'icvia:intercompany:full' }]], ['icvia: at level 2', [{ key: 'icvia:dust:basic' }]],
+        ['icvia: for a division that is not one', [{ key: 'icvia:moon:full' }]], ['icvia: for another division', [{ key: 'icvia:turf:full' }]],
+        ['a prefix before icvia', [{ key: 'xicvia:dust:full' }]], ['icvia: with a part too many', [{ key: 'icvia:dust:full:x' }]],
+        ['icvia: with a part too few', [{ key: 'icvia:dust' }]], ['icvia: a level named as Manage Users names it', ['icvia:trucking:level3']]]) {
         IC.shapedBy = () => give;
         const o = await quiet(() => data.runQuery(ctxOf(D3), { dataset: 'intercompany_billing' }));
         odd[name] = (keysOf(o) || []).slice().sort();
@@ -1289,6 +1335,19 @@ async function askSeen(L, body, o) {
     } finally { IC.shapedBy = real; }
     assert('a shapedBy key the ledger does not judge is recorded as only:<owner> in its place, beside the read\'s own q: key',
       Object.values(odd).every(k => JSON.stringify(k) === JSON.stringify([`${Q}:full`, ONLY(D3)].sort())), odd);
+    // Through the endpoint: a Trucking level 3's question that reads the
+    // list records icvia:trucking:full on its answer, and neither the model
+    // nor the browser is given it (the writes-only check below reads this
+    // turn too).
+    const TA = login({ trucking: 'level3' }, { role: 'level3' });
+    const turn = await askSeen(TA, { message: 'What was billed through the list this month?', division: 'all' }, { script: [
+      { tools: [{ name: 'query_data', input: { dataset: 'intercompany_billing', columns: ['date', 'from_division', 'customer_total'] } }], stop: 'tool_use' },
+      { text: 'Sample answer.', stop: 'end_turn' }] });
+    const icv = (turn.records || []).filter(x => x.m === 'a' && x.ref === 'd1').map(x => x.key).sort();
+    assert('through the endpoint, a Trucking level 3\'s intercompany read records q:…:full and icvia:trucking:full on the answer',
+      JSON.stringify(icv) === JSON.stringify([`${Q}:full`, 'icvia:trucking:full'].sort()), turn.records);
+    assert('  …and no model request or frame of that turn carries icvia:',
+      turn.calls.length === 2 && !turn.calls.some(c => /icvia:/.test(JSON.stringify(c))) && !/icvia:/.test(turn.sse), turn.calls.length);
   });
 
   // The figures not yet audited record the level they were read at only
@@ -1493,7 +1552,7 @@ async function askSeen(L, body, o) {
       on.calls.length === 2 && JSON.stringify(on.calls) === JSON.stringify(off.calls));
     assert('…and so is every frame sent to the browser', on.sse.length > 0 && on.sse === off.sse);
     assert('…a failed write is logged, and the answer was still shown', off.logged.some(l => /turn write failed/.test(l)) && /Turf Management has two jobs/.test(off.sse));
-    const KEY_RE = /"used":\[(?:\{|\])|source_key|\bonly:\d|\bnn?:(?:turf|paving|kiewit|mansio|quarry|trucking|dust)\b|\bq:[a-z_]+:[a-z_*]+:|\bdsr:|\bfld:|\btab:[a-z_]+:bid|\btier:[a-z_]+:(?:sales|basic|full)|\bf:[a-z_]+:(?:sales|basic|full)|\bx:[a-z_]+:|\bpod:|\blfold:|\bdoc:\d|\bv:[a-z_]+:\d|\binhref:|\bver:\d/;
+    const KEY_RE = /"used":\[(?:\{|\])|source_key|\bonly:\d|\bnn?:(?:turf|paving|kiewit|mansio|quarry|trucking|dust)\b|\bq:[a-z_]+:[a-z_*]+:|\bdsr:|\bfld:|\btab:[a-z_]+:bid|\btier:[a-z_]+:(?:sales|basic|full)|\bicvia:|\bf:[a-z_]+:(?:sales|basic|full)|\bx:[a-z_]+:|\bpod:|\blfold:|\bdoc:\d|\bv:[a-z_]+:\d|\binhref:|\bver:\d/;
     const leakCall = SEEN.calls.find(c => KEY_RE.test(c));
     const leakSse = SEEN.sse.find(s => KEY_RE.test(s));
     assert(`no model request (${SEEN.calls.length}) and no frame (${SEEN.sse.length} responses) in this file carries used, source_key or a key`,

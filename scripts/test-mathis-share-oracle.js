@@ -27,13 +27,16 @@
  *     through the same gate and by no one else.
  *   - The intercompany list: a level 3 answer is met only by a reader at
  *     level 3 or admin in every division whose level decided which entries'
- *     money it showed (tier:<division>:full: Intercompany alone when its
- *     owner held it there); a reader at level 2 there is not, even one at
- *     level 3 through another division (the same reach).
+ *     money it showed (tier:intercompany:full when its owner held
+ *     Intercompany level 3; otherwise icvia:<division>:full for Trucking or
+ *     Dust Control, which a reader at level 3 in Intercompany meets too,
+ *     since it shows every entry's money); a reader at level 2 there is not,
+ *     even one at level 3 through the other of the two (the same reach).
  *   - Mutation: copies of mathis-share.js with one rule taken out (the
  *     holder check, fieldOpen, the tier check, a digest part check, the n:
  *     check, the tab: check, the tier: check, the share floor, the records
- *     area's own gate) are each caught by the oracle.
+ *     area's own gate, and the icvia: check's parts) are each caught by the
+ *     oracle.
  *
  * Sharing, PR 4: the same differential through cutFor (the pairs a reader is
  * shown of a whole conversation), the question's own keys in the cut, and
@@ -543,6 +546,14 @@ const MUTANTS = () => [
     ['const floor = owner ? null : SHARE_FLOOR.parts[part];', 'const floor = null;']),
   mutant('the records area\'s own gate on q: (reachOf)',
     ['const have = engine.reachOf(ds, R).get(d);', 'const have = engineOf().tierIn(R, d);']),
+  mutant('the icvia: check\'s Intercompany level (level 2 accepted)',
+    ["|| holdsAt(R, 'intercompany', 'full'));", "|| holdsAt(R, 'intercompany', 'basic'));"]),
+  mutant('the icvia: check\'s division (either of the two at level 3 accepted)',
+    ["&& (holdsAt(R, p[1], 'full') ||", "&& (holdsAt(R, 'trucking', 'full') || holdsAt(R, 'dust', 'full') ||"]),
+  mutant('the icvia: check\'s division test (any division)',
+    ["return p.length === 3 && ['trucking', 'dust'].includes(p[1]) && p[2] === 'full'", "return p.length === 3 && p[2] === 'full'"]),
+  mutant('the icvia: check\'s level test (any level)',
+    ["return p.length === 3 && ['trucking', 'dust'].includes(p[1]) && p[2] === 'full'", "return p.length === 3 && ['trucking', 'dust'].includes(p[1])"]),
 ];
 
 /*
@@ -585,6 +596,20 @@ const PINS = [
     'level 3 in Trucking: not Trucking level 2, nor level 3 in Dust Control or Intercompany'],
   ['tier:intercompany:full', {}, ['platform admin', 'company admin', 'Intercompany level 3', 'Intercompany level 3 + Trucking level 1', 'Intercompany + Trucking level 3'],
     'level 3 in Intercompany: not level 3 in Trucking or Dust Control'],
+  // The intercompany list read at Trucking or Dust Control level 3, below
+  // Intercompany level 3 (the owner's call, 2026-12-23): Intercompany's
+  // level 3 shows every entry's money, so it meets them too. The dust
+  // figures' and old rows' tier:dust:full and tier:trucking:full above stay
+  // as they are.
+  ['icvia:trucking:full', {}, ['platform admin', 'company admin', 'Trucking level 3', 'Trucking level 3 + Dust Control level 2',
+    'Intercompany level 1 + Trucking level 3', 'Intercompany + Trucking level 3', 'Intercompany level 3', 'Intercompany level 3 + Trucking level 1'],
+    'the intercompany list read at Trucking level 3: level 3 in Trucking or in Intercompany; not Trucking level 2, Dust Control level 3 or Intercompany level 1 or 2'],
+  ['icvia:dust:full', {}, ['platform admin', 'company admin', 'Dust Control level 3', 'Intercompany level 2 + Dust Control level 3', 'Dust Control level 3 + Turf level 3',
+    'Intercompany level 3', 'Intercompany level 3 + Trucking level 1', 'Intercompany + Trucking level 3'],
+    'the intercompany list read at Dust Control level 3: level 3 in Dust Control or in Intercompany; not Dust Control level 1 or 2, Trucking level 3 or Intercompany level 1 or 2'],
+  ['icvia:intercompany:full', {}, [], 'icvia: names Trucking or Dust Control only: no one meets it for Intercompany'],
+  ['icvia:turf:full', {}, [], 'icvia: names Trucking or Dust Control only: no one meets it for another division'],
+  ['icvia:dust:basic', {}, [], 'icvia: is level 3 only: no one meets it at another level'],
 ];
 function pinsMissed(meetsFn) {
   const out = [];
@@ -662,25 +687,50 @@ function pinsMissed(meetsFn) {
     const TD = byName('Trucking level 3 + Dust Control level 2');
     const keysOf = run => run.keys.map(k => k.key).filter(k => !isMarker(k)).sort();
     const dust = await runOf(D3, read), truck = await runOf(T3, read), ic = await runOf(I3, read);
-    assert('each level 3\'s intercompany read records the read at level 3 and tier:<division>:full for its own division',
-      JSON.stringify(keysOf(dust)) === '["q:intercompany_billing:intercompany:full","tier:dust:full"]'
-        && JSON.stringify(keysOf(truck)) === '["q:intercompany_billing:intercompany:full","tier:trucking:full"]'
+    assert('each level 3\'s intercompany read records the read at level 3, and icvia:<division>:full for Trucking or Dust Control, tier:intercompany:full for Intercompany',
+      JSON.stringify(keysOf(dust)) === '["icvia:dust:full","q:intercompany_billing:intercompany:full"]'
+        && JSON.stringify(keysOf(truck)) === '["icvia:trucking:full","q:intercompany_billing:intercompany:full"]'
         && JSON.stringify(keysOf(ic)) === '["q:intercompany_billing:intercompany:full","tier:intercompany:full"]', [keysOf(dust), keysOf(truck), keysOf(ic)]);
     const metBy = run => LOGINS.filter(R => metAll(share.meets, run, R)).map(R => R.name);
-    assert('a Dust Control level 3\'s answer reaches Dust Control level 3 (beside any other level) and the admins, and no one else',
-      JSON.stringify(metBy(dust)) === JSON.stringify(['platform admin', 'company admin', 'Dust Control level 3',
-        'Intercompany level 2 + Dust Control level 3', 'Dust Control level 3 + Turf level 3']), metBy(dust));
+    const I3S = ['Intercompany level 3', 'Intercompany level 3 + Trucking level 1', 'Intercompany + Trucking level 3'];
+    assert('a Dust Control level 3\'s answer reaches Dust Control level 3 (beside any other level), Intercompany level 3 and the admins, and no one else',
+      JSON.stringify(metBy(dust)) === JSON.stringify(['platform admin', 'company admin', 'Dust Control level 3', 'Intercompany level 3',
+        'Intercompany level 2 + Dust Control level 3', 'Intercompany level 3 + Trucking level 1', 'Intercompany + Trucking level 3',
+        'Dust Control level 3 + Turf level 3']), metBy(dust));
     const notMet = (run, R) => run.keys.filter(k => !isMarker(k.key) && !share.meets(k, R, { owner: false, live: null })).map(k => k.key);
-    assert('  …a reader at level 2 in Dust Control is not cleared, even at level 3 through Trucking (the same reach): only tier:dust:full stops them',
-      !metAll(share.meets, dust, TD) && JSON.stringify(notMet(dust, TD)) === '["tier:dust:full"]', notMet(dust, TD));
+    assert('  …a reader at level 2 in Dust Control is not cleared, even at level 3 through Trucking (the same reach): only icvia:dust:full stops them',
+      !metAll(share.meets, dust, TD) && JSON.stringify(notMet(dust, TD)) === '["icvia:dust:full"]', notMet(dust, TD));
     assert('  …and would be given money their own run does not show them (Dust Control\'s charges)',
       leaks(dust, await runOf(TD, read), TD, read).some(t => /customer_total=2200|customer_total=3300/.test(t)), leaks(dust, await runOf(TD, read), TD, read));
-    assert('a Trucking level 3\'s answer reaches Trucking level 3 (beside any other level) and the admins, not Dust Control level 3',
-      JSON.stringify(metBy(truck)) === JSON.stringify(['platform admin', 'company admin', 'Trucking level 3', 'Trucking level 3 + Dust Control level 2',
-        'Intercompany level 1 + Trucking level 3', 'Intercompany + Trucking level 3']), metBy(truck));
-    // Stricter than needed, never looser: Intercompany level 3 is shown every
-    // entry's money, but is not level 3 in Trucking, so is not cleared.
-    assert('  …nor Intercompany level 3 (level 3 in every division whose money it showed is what clears a reader)', !metAll(share.meets, truck, I3));
+    assert('  …while each Intercompany level 3 reader\'s own run shows them all of it',
+      I3S.every(n => metAll(share.meets, dust, byName(n))) && (await Promise.all(I3S.map(async n => leaks(dust, await runOf(byName(n), read), byName(n), read)))).every(l => l.length === 0));
+    assert('a Trucking level 3\'s answer reaches Trucking level 3 (beside any other level), Intercompany level 3 and the admins, not Dust Control level 3',
+      JSON.stringify(metBy(truck)) === JSON.stringify(['platform admin', 'company admin', 'Trucking level 3', 'Intercompany level 3',
+        'Trucking level 3 + Dust Control level 2', 'Intercompany level 1 + Trucking level 3', 'Intercompany level 3 + Trucking level 1',
+        'Intercompany + Trucking level 3']), metBy(truck));
+    // Intercompany level 3 is shown every entry's money, so it is cleared
+    // for an answer read at Trucking level 3 (the owner's call, 2026-12-23);
+    // Intercompany level 1 or 2 is not.
+    assert('  …and Intercompany level 3, whose own run shows them all of it', metAll(share.meets, truck, I3) && leaks(truck, ic, I3, read).length === 0,
+      [notMet(truck, I3), leaks(truck, ic, I3, read)]);
+    assert('  …but not a reader at Intercompany level 2 and Dust Control level 3: only icvia:trucking:full stops them',
+      JSON.stringify(notMet(truck, byName('Intercompany level 2 + Dust Control level 3'))) === '["icvia:trucking:full"]',
+      notMet(truck, byName('Intercompany level 2 + Dust Control level 3')));
+    // An owner at level 3 in both Trucking and Dust Control records both
+    // keys: a reader needs level 3 in each, or Intercompany level 3. (Two
+    // logins outside the grid, so the pins above stay as they are.)
+    const TD3 = login('Trucking and Dust Control level 3', { trucking: 'level3', dust: 'level3' }, { role: 'level3' });
+    const TD3R = login('Trucking and Dust Control level 3, a second login', { trucking: 'level3', dust: 'level3' }, { role: 'level3' });
+    const both3 = await runOf(TD3, read);
+    const readers = [TD3R, ...I3S.map(byName)];
+    const bothOk = readers.map(R => [R.name, metAll(share.meets, both3, R)]);
+    const bothLeaks = [];
+    for (const R of readers) { const l = leaks(both3, await runOf(R, read), R, read); if (l.length) bothLeaks.push([R.name, l.slice(0, 3)]); }
+    assert('a Trucking and Dust Control level 3\'s answer records icvia:dust:full and icvia:trucking:full, and reaches level 3 in both or Intercompany level 3, with nothing their own run does not show',
+      JSON.stringify(keysOf(both3)) === '["icvia:dust:full","icvia:trucking:full","q:intercompany_billing:intercompany:full"]'
+        && bothOk.every(([, met]) => met) && bothLeaks.length === 0, [keysOf(both3), bothOk.map(([n, m]) => `${n}: ${m}`), bothLeaks]);
+    assert('  …and not Trucking level 3 or Dust Control level 3 alone, nor level 3 in one beside level 2 in the other',
+      [T3, D3, TD, byName('Intercompany level 2 + Dust Control level 3'), byName('Intercompany level 1 + Trucking level 3')].every(R => !metAll(share.meets, both3, R)));
     // Intercompany's level 3 decides every row whatever the other two levels
     // are, so an owner who held it beside Trucking's records it alone: such
     // an answer reaches an Intercompany level 3 reader, who is shown the same.
