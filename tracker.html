@@ -50637,8 +50637,9 @@ const _CS_WORKWEEKS = [
 const _csKey = id => 'fct_conschedule_' + id;
 // The schedule's project manager is not shown to the sales level: its read
 // comes without it, marked pmHidden (api/lib/money-redact.js
-// scheduleShownToSales), and a save keeps the stored one. The screen, the
-// PDF and the email say "Not shown at your level" in its place.
+// scheduleShownToSales), and a save keeps the stored one. The screen and the
+// PDF say "Not shown at your level" in its place; the emailed report leaves
+// the PM's line out (_csBuildEmailReportHtml).
 const _CS_PM_HIDDEN_TEXT = 'Not shown at your level';
 const _csPmHidden = () => !!(perm && perm.isSales) || !!(_csData && _csData.pmHidden === true);
 
@@ -51778,10 +51779,12 @@ function _csBuildEmailReportHtml(png) {
   const pmHidden = _csPmHidden();
   const info = ['Project Title', 'Project Manager', 'Company', 'Date'].map((l, i) => {
     const v = [h.projectTitle, h.pm, h.company, h.date][i];
-    // The PM, where this level is not sent it: said so, in grey.
-    if (i === 1 && pmHidden) {
-      return `<td style="padding:0 22px 0 0;vertical-align:top"><div style="font-size:8px;text-transform:uppercase;letter-spacing:.05em;color:#888;font-weight:700">${l}</div><div style="font-size:11px;color:#888;font-weight:400">${_CS_PM_HIDDEN_TEXT}</div></td>`;
-    }
+    // The PM, where this level is not sent it: left out of the email
+    // altogether, label and all. "Not shown at your level" speaks to the
+    // person at the screen, not to whoever the email goes to; the tab, the
+    // header above the Gantt and the PDF still say it. A sales tab opened
+    // before this sends that line, and the server takes it out as it sends.
+    if (i === 1 && pmHidden) return '';
     return `<td style="padding:0 22px 0 0;vertical-align:top"><div style="font-size:8px;text-transform:uppercase;letter-spacing:.05em;color:#888;font-weight:700">${l}</div><div style="font-size:11px;color:#111;font-weight:600">${esc(v) || '—'}</div></td>`;
   }).join('');
 

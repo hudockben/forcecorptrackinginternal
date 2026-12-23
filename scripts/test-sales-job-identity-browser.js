@@ -50,8 +50,9 @@
  *
  * And this checkout's Turf page, sales (the owner's call of 2026-12-22): the
  * Construction Schedule tab shows "Not shown at your level" where the PM
- * goes, on screen, in the emailed report and in the PDF, never the name, and
- * offers no PM to type; its save keeps the stored PM. The Schedule tab shows
+ * goes, on screen and in the PDF, never the name, and offers no PM to type;
+ * the emailed report leaves the PM's line out (the owner's call of
+ * 2026-12-23); its save keeps the stored PM. The Schedule tab shows
  * a line's change orders as their net ("CO +200"); the tab holds one net
  * change order a line and no pin, and its job save keeps every change order
  * and the pin as stored. Level 1 (the control) holds the PM and every change
@@ -538,9 +539,15 @@ async function checkStored(label, prefix) {
       String(cs.gantt).slice(0, 400));
     assert('* schedule, Turf sales: the tab holds the copy read without the PM (pmHidden), and offers no PM to type', cs.hidden && !cs.pm
       && !/_csHeaderEdit\('pm'/.test(cs.html), JSON.stringify({ hidden: cs.hidden, pm: cs.pm }));
-    assert('* schedule, Turf sales: the emailed report and the PDF name no PM, each saying "Not shown at your level"',
-      !cs.email.includes('Pat Example') && cs.email.includes('Not shown at your level') && !cs.pdf.includes('Pat Example') && cs.pdf.includes('Not shown at your level'),
-      JSON.stringify({ email: (cs.email.match(/.{0,80}Project Manager.{0,200}/) || [''])[0], pdf: (cs.pdf.match(/.{0,40}Project Manager.{0,160}/) || [''])[0] }));
+    assert('* schedule, Turf sales: the PDF names no PM, saying "Not shown at your level"',
+      !cs.pdf.includes('Pat Example') && cs.pdf.includes('Not shown at your level'),
+      (cs.pdf.match(/.{0,40}Project Manager.{0,160}/) || [''])[0]);
+    // The emailed report leaves the PM's line out altogether (the owner's
+    // call of 2026-12-23): no label, no "Not shown at your level".
+    assert('* schedule, Turf sales: the emailed report has no Project Manager line, no "Not shown at your level", no name',
+      !cs.email.includes('Pat Example') && !cs.email.includes('Not shown at your level') && !/Project Manager/.test(cs.email)
+        && /Project Title/.test(cs.email) && /Company/.test(cs.email),
+      (cs.email.match(/.{0,80}Project (Manager|Title).{0,300}/) || [''])[0]);
     let before2 = tab.log.length;
     await tab.page.evaluate(() => { _csHeaderEdit('pm', 'Someone Else'); _csHeaderEdit('notes', 'Gate on Oak'); _csSaveNow(); });
     await sleep(400);
@@ -574,8 +581,13 @@ async function checkStored(label, prefix) {
     tab = await openTab(4, 'l1', TURF);
     await tab.page.evaluate(job => _csLoadJob(job), JOB);
     await until(() => tab.page.evaluate(() => typeof _csData !== 'undefined' && !!_csData && Array.isArray(_csData.rows)));
-    cs = await tab.page.evaluate(() => ({ pm: (_csData.header || {}).pm, hidden: _csData.pmHidden === true, cos: projectsList.find(x => x.id === 'salesbrjob').bidItems[0].change_orders }));
-    assert('schedule, Turf level 1 (the control): the PM as stored, every change order', cs.pm === 'Pat Example' && !cs.hidden && J(cs.cos) === J(COS), JSON.stringify(cs));
+    cs = await tab.page.evaluate(() => ({ pm: (_csData.header || {}).pm, hidden: _csData.pmHidden === true, cos: projectsList.find(x => x.id === 'salesbrjob').bidItems[0].change_orders,
+      email: _csBuildEmailReportHtml() }));
+    assert('schedule, Turf level 1 (the control): the PM as stored, every change order', cs.pm === 'Pat Example' && !cs.hidden && J(cs.cos) === J(COS),
+      JSON.stringify(Object.assign({}, cs, { email: undefined })));
+    assert('schedule, Turf level 1 (the control): the emailed report names the PM under Project Manager',
+      /Project Manager<\/div><div [^>]*>Pat Example</.test(cs.email) && !cs.email.includes('Not shown at your level'),
+      (cs.email.match(/.{0,80}Project Manager.{0,200}/) || [''])[0]);
     await tab.ctx.close();
 
     console.log('\n[build 4, Turf level 1 (the control): the contract and invoices still sent]');

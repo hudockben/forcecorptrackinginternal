@@ -371,12 +371,17 @@ const ACCT = {
     trucking: 'admin', scheduler: 'admin', executive: 'admin', safety: 'level3' },
 };
 
-async function build(browser, baseUrl, type, extra = {}) {
+// An admin of Paving who is a sales login in Turf: Auto Reports lets any
+// division's admin set a schedule up, and it runs with that login's access.
+const ACCT_TURF_SALES = Object.assign({}, ACCT, { userId: 8, username: 'robot-sales', isPlatformAdmin: false, role: 'level1',
+  divisionRoles: { turf: 'sales', paving: 'admin' } });
+
+async function build(browser, baseUrl, type, extra = {}, acct = ACCT) {
   const def = SCHEDULABLE[type];
   const spec = Object.assign({ type, projectId: null, options: {}, timezone: 'America/New_York', today: ymd(today) }, extra);
   writes.length = 0;
   try {
-    const out = await buildInBrowser(browser, { baseUrl, def, acct: ACCT, spec });
+    const out = await buildInBrowser(browser, { baseUrl, def, acct, spec });
     return { out, writes: writes.slice() };
   } catch (err) {
     return { error: err.message, writes: writes.slice() };
@@ -492,8 +497,24 @@ function pngSize(dataUrl) {
         ok('…with its Gantt attached as an inline image',
           cs && cs.attachments.length === 1 && cs.attachments[0].contentId === 'cs-gantt' && has(cs, 'cid:cs-gantt'),
           cs && JSON.stringify(cs.attachments.map(a => a.filename)));
+        ok('…naming the PM under Project Manager', has(cs, '>Project Manager</div>') && has(cs, '>Pat</div>'));
         ok('…and nothing written', r.writes.length === 0, r.writes.join(', '));
       }
+    }
+
+    // The same Turf schedule set up by a sales login in Turf (the owner's
+    // call of 2026-12-23): its email leaves the PM's line out, label and
+    // all, as the tab's Email button does, and names nobody.
+    if (!process.env.ONLY_OTHERS) {
+      console.log('\nTurf — a Construction Schedule that runs as a sales login');
+      const r = await build(browser, baseUrl, 'turf_construction_schedule', { projectId: 'p1' }, ACCT_TURF_SALES);
+      const cs = r.out && r.out.items[0];
+      ok('Construction Schedule, as Turf sales: built for the job', !r.error && r.out.items.length === 1 && cs.projectId === 'p1' && has(cs, 'Turf Maple Ave'),
+        r.error || JSON.stringify({ items: r.out.items.map(i => i.subject), skipped: r.out.skipped, errors: r.out.errors }));
+      ok('* …with no Project Manager line and no "Not shown at your level"', cs && !has(cs, 'Project Manager') && !has(cs, 'Not shown at your level')
+        && !has(cs, '>Pat</div>') && has(cs, '>Project Title</div>') && has(cs, '>Company</div>') && has(cs, '>Date</div>'),
+        cs && (cs.html.match(/.{0,80}Project (Manager|Title).{0,300}/) || [''])[0]);
+      ok('…and nothing written', r.writes.length === 0, r.writes.join(', '));
     }
 
     console.log('\nOne run leaves nothing for the next');
