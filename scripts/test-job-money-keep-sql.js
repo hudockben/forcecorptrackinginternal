@@ -981,7 +981,7 @@ async function testMathis() {
   const crmSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js'), 'utf8'));
   const CRM_KEYS = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js')).KEYS;
   assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows), a division\'s lists and the CRM\'s keys alone, never a job\'s key',
-    dataUses.filter(u => !/^api\/lib\/mathis-actions\/kinds\/templates\.js: /.test(u)).length === 5
+    dataUses.filter(u => !/^api\/lib\/mathis-actions\/kinds\/(templates|sched-bookings)\.js: /.test(u)).length === 5
       && dataUses.some(u => /^api\/lib\/mathis-actions\/invoke\.js: 'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/.test(u))
       && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/scheduler\.js: .*handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/.test(u))
       && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/lists\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
@@ -1007,6 +1007,19 @@ async function testMathis() {
       && T8.TPL_DIVS.every(d => /^fct_([a-z]+_)?conschedule_templates$/.test(T8.tplKeyOf(d)))
       && T8.SCALE_DIVS.every(d => /^fct_([a-z]+_)?scale_manual$/.test(T8.scaleKeyOf(d))),
     tplUses.join(' | '));
+  // PR 7E G3's crew Scheduler kinds POST one booking, time, note or crew op to
+  // the Scheduler's bookings or crews key (scheduler-entries.js), never a job's.
+  const SB_FILE = path.join(ROOT, 'api/lib/mathis-actions/kinds/sched-bookings.js');
+  const sbSrc = fs.existsSync(SB_FILE) ? strip(fs.readFileSync(SB_FILE, 'utf8')) : '';
+  const sbUses = dataUses.filter(u => /^api\/lib\/mathis-actions\/kinds\/sched-bookings\.js: /.test(u));
+  const SEK = require(path.join(ROOT, 'api/lib/scheduler-entries.js'));
+  assert('…and for the Scheduler\'s bookings, site times, notes and crews, by those two keys alone (PR 7E G3)',
+    Boolean(sbSrc) && sbUses.length === 1
+      && /^api\/lib\/mathis-actions\/kinds\/sched-bookings\.js: const call = \(key, body\) => \(\{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}, body \}\);$/.test(sbUses[0])
+      && /\nconst ASSIGN_KEY = SE\.ASSIGN_KEY;\nconst CREWS_KEY = SE\.CREWS_KEY;\n/.test(sbSrc)
+      && (sbSrc.match(/(?<![.\w])call\([^,)]*,/g) || []).every(x => x === 'call(ASSIGN_KEY,' || x === 'call(CREWS_KEY,')
+      && SEK.ASSIGN_KEY === 'fct_scheduler_assignments' && SEK.CREWS_KEY === 'fct_scheduler_crews',
+    sbUses.join(' | '));
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',

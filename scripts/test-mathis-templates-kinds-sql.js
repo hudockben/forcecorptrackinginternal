@@ -1605,6 +1605,7 @@ async function guard() {
     }
     const OLDF = new Set(base.families.concat(Object.keys(baseIntent.FAMILY_NOUNS || {})));
     const strip = r => Object.assign({}, r, { families: r.families.filter(f => OLDF.has(f)), delFamilies: r.delFamilies.filter(f => OLDF.has(f)),
+      ...(r.delKinds ? { delKinds: Object.fromEntries(Object.entries(r.delKinds).filter(([f]) => OLDF.has(f))) } : {}),
       change: r.poChange || r.families.filter(f => OLDF.has(f)).length > 0 });
     const diff = [];
     for (const str of corpus) {

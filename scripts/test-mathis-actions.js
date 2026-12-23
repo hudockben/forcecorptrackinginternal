@@ -374,6 +374,10 @@ const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS
 // PR 5 G7: the CRM (kinds/crm.js).
 ROW_ALL.push(...['person', 'company', 'opportunity', 'field'].flatMap(t => ['add', 'edit', 'delete', 'restore'].map(v => `crm.${t}.${v}`)),
   'crm.list.add', 'crm.list.delete', 'crm.list.restore');
+// PR 7E G3: the crew Scheduler's bookings, site times, notes and crews (kinds/sched-bookings.js).
+const PR7E_G3_KINDS = ['sched.booking.create-edit', 'sched.booking.delete', 'sched.booking.restore', 'sched.sitetimes.notes',
+  'sched.crews.create-edit', 'sched.crews.delete', 'sched.crews.restore'];
+ROW_ALL.push(...PR7E_G3_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -723,7 +727,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1649,6 +1653,7 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     crm: /The CRM: a contact, a company or school, an opportunity, or a field on the Fields list is a record/,
     'schedule-template': /a division's construction schedule templates \(save a job's saved Construction Schedule as a new template, or delete one\)/,
     scale: /a division's Scale of Economy entries \(delete one\)/,
+    'scheduler-booking': /Crew bookings: a person or machine booked on a job and day, a change to a booking .*a saved crew made, changed or deleted/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
@@ -2072,6 +2077,8 @@ const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fue
   'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours', 'list.entry.edit'];
 // PR 5 G7: a CRM record's change, of each type.
 MULTI_KINDS.push('crm.person.edit', 'crm.company.edit', 'crm.opportunity.edit', 'crm.field.edit');
+// PR 7E G3: one person or machine on up to 25 days, or up to 25 on one job and day.
+MULTI_KINDS.push('sched.booking.create-edit');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

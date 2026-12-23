@@ -683,6 +683,7 @@ function deleteTargets(text, families) {
       if (headOfAnother(f, o, families)) continue;
       // G8: a construction template's or a Scale of Economy entry's delete (g8Deletes).
       if (G8_FAMILIES.has(f)) { if (g8Deletes(f, o)) add(f, o); continue; }
+      if (f === 'scheduler-booking') { if (sbDeleteKind(o)) { add(f, o); kinds[f] = sbKinds(o, kinds[f]); } continue; }
       if (f === 'pick-list' && families.includes('scale') && g8Deletes('scale', o)) continue;
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
@@ -898,6 +899,73 @@ function g8Deletes(f, o) {
   // "remove Sod install from (or in) the SOE".
   return ['from', 'off', 'out', 'in'].includes(w[p]) && CONTAINER_RE[f].test(w.slice(p + 1).join(' '));
 }
+
+// ── PR 7E G3: the crew Scheduler's bookings, site times, notes and crews ────
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names none of these reads exactly as before.
+//
+// scheduler-booking: a booking named ("Pat's booking", "rebook"), a job's
+// site or shop time, a note line on the Scheduler, a saved crew; or a person
+// or machine put, scheduled, assigned, sent, booked or taken onto or off a
+// job on a day the user names ("put Pat on Test Job 100 tomorrow", "remove
+// Pat from Test Job 100 on Monday"). Never a question (HELP_RE), and never
+// another family's request: time sheets and time off, hauls and dispatch,
+// templates and the construction schedule, the crew list and who is on or off
+// the Scheduler (people), a job's row on the board (scheduler-board), fuel,
+// orders and reports. A person or machine put on a job, or a crew, is read
+// only where no other family's record is named.
+const SB_DAY = /\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekdays?|(?:this|next)\s+week|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)\b/i;
+const SB_BOOKING = /\b(?:re-?)?bookings?\b/i;
+const SB_TIMES = /\b(?:site|shop)\s+times?\b/i;
+const SB_NOTE = /\bnote\s+lines?\b|\bscheduler\s+notes?\b|\bnotes?\b(?=(?:[^.?!]|\.(?=\S))*\bscheduler\b(?!(?:'s)?\s+board))/i;
+const SB_CREW = /\bcrews?\b(?!\s*(?:'s\s+)?(?:lists?|rosters?|time\s*-?\s*sheets?|hours|entr(?:y|ies)|pay|rates?|lunch|leads?|leaders?|foreman|foremen|size|costs?)\b)/i;
+const SB_ON = /\b(?:(?:re-?)?book(?:s|ing)?|put|puts|putting|schedul(?:e|es|ing)|assign(?:s|ing)?|send|sends|sending)\s+(?!me\b|us\b|in\b|it\s+in\b|out\b|a\s+(?:meeting|call|room|flight|hotel|trip)\b)(?:[^.?!]|\.(?=\S)){1,80}?\b(?:on|onto|to|at|for)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
+const SB_MOVE = /\bmov(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){1,80}?\bfrom\b(?:[^.?!]|\.(?=\S)){1,80}?\bto\b/i;
+const SB_OFF = /\b(?:take|takes|taking|pull|pulls|pulling|remove|removes|removing|delete|deletes|deleting)\s+(?!me\b|us\b|a\s+look\b)(?:[^.?!]|\.(?=\S)){1,60}?\b(?:off|from)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
+const SB_NOT = /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bhaul(?:s|ing|ed)?\b|\bdispatch(?:es|ing)?\b|\btons?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\bvacations?\b|\bpto\b|\bsick\b|\bconstruction\s+schedules?\b|\btemplates?\b|\bcrew\s+lists?\b|\bmeetings?\b/i;
+const SB_OTHER = t => NOUN_RE.test(t) || FUEL_NOUN.test(t)
+  || Object.keys(FAMILY_NOUNS).some(f => f !== 'scheduler-booking' && FAMILY_NOUNS[f].test(t));
+// "cost code 100" in a booking is its code, not the pick list of codes.
+const SB_CODE = /\b(?:cost|sub)[\s-]*codes?\s*(?:#\s*)?\d[\w.-]*/gi;
+function bookingNamed(t) {
+  if (SB_NOT.test(t)) return false;
+  if (SB_BOOKING.test(t) || SB_TIMES.test(t) || SB_NOTE.test(t)) return !FAMILY_NOUNS['scheduler-board'].test(t);
+  const u = t.replace(SB_CODE, ' ');
+  // A list is a pick list's, never the board's.
+  if (SB_OTHER(u) || /\blists?\b/i.test(u)) return false;
+  return SB_CREW.test(u) || (SB_DAY.test(u) && (SB_ON.test(u) || SB_MOVE.test(u) || SB_OFF.test(u)));
+}
+FAMILY_NOUNS['scheduler-booking'] = { test: t => bookingNamed(String(t == null ? '' : t)) };
+// Its own verbs, each with its object: booked, put, scheduled, assigned or
+// sent on or to something; taken or pulled off; moved from one to another; a
+// time or note cleared. "Take a look at the bookings" changes nothing.
+FAMILY_VERBS['scheduler-booking'] = { test: t => SB_ON.test(t) || SB_MOVE.test(t) || SB_OFF.test(t)
+  || /\b(?:re-?)?book(?:s|ing)?\s+(?!me\b|us\b)\w/i.test(t) || /\bclear(?:s|ing)?\s+(?!up\b|my\s+head\b)\w/i.test(t) };
+RECORD_NOUNS['scheduler-booking'] = new Set(['booking', 'bookings', 'crew', 'crews']);
+CONTAINER_RE['scheduler-booking'] = /\bbookings\b|\bcrews\b/;
+FAMILY_KINDS['scheduler-booking'] = ['sched.booking.delete', 'sched.crews.delete'];
+DELETE_KINDS.push('sched.booking.delete', 'sched.crews.delete');
+const SB_CREW_NOUNS = new Set(['crew', 'crews']);
+const SB_BOOKING_NOUNS = new Set(['booking', 'bookings']);
+const SB_PLACE_NOT = new Set(['scheduler', 'board', 'list', 'roster', 'timesheet', 'timesheets']);
+const sbDayWord = x => SB_DAY.test(x);
+/** Is a delete word's object a booking or a saved crew (G3)? Which of the two deletes, or null. */
+function sbDeleteKind(o) {
+  const { obj, head, w, p, container, containerHead } = o;
+  if (o.neg) return null;
+  const off = ['from', 'off', 'out'].includes(w[p]);
+  // "Remove Sam from the Test Crew North crew": a member taken off a crew, its change.
+  if (off && (SB_CREW_NOUNS.has(containerHead) || container.some(x => SB_CREW_NOUNS.has(x)))) return null;
+  if (SB_BOOKING_NOUNS.has(head) || obj.some(x => SB_BOOKING_NOUNS.has(x))) return 'sched.booking.delete';
+  if (SB_CREW_NOUNS.has(head) || obj.some(x => SB_CREW_NOUNS.has(x))) return 'sched.crews.delete';
+  if (FIELD_WORDS.has(head)) return null;
+  // "Remove Pat from Test Job 100 on Monday": a person or machine taken off a
+  // job on a day named, never off the Scheduler or its board.
+  const rest = w.slice(p + 1);
+  if (off && !rest.some(x => SB_PLACE_NOT.has(x)) && sbDayWord(rest.join(' '))) return 'sched.booking.delete';
+  return null;
+}
+const sbKinds = (o, had) => [...new Set((had || []).concat(sbDeleteKind(o) || []))];
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of

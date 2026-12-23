@@ -61,7 +61,8 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales'),
   require('./lists'),
   require('./crm'),
-  require('./templates')];
+  require('./templates'),
+  require('./sched-bookings')];
 
 const KINDS = {};
 const TOOLS = [];
