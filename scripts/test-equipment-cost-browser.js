@@ -28,6 +28,11 @@
  *     with costs for an admin or level3 and without them for level1; the
  *     table's own cost follows a row's pre-computed total; Quarry's
  *     Analytics has it too, over its own equipment table;
+ *   - the Equipment page (equipment-rename.html) opens on Usage, the same
+ *     company view, for a company admin with no Executive role: a machine
+ *     opens to its jobs, a Trucking / Dust vehicle to its customers, a failed
+ *     read says so and can be tried again, the CSV has both, and Rename is
+ *     its other tab;
  *   - the tab fits a phone's width, and no page throws;
  *   - the hours a work day changed from a Mathis card (the 'fct-records'
  *     message { kind: 'equipment-hours', division: 'company' }): Executive,
@@ -330,6 +335,62 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     const YW = M.workDays(`${YEAR}-01-01`, `${YEAR}-12-31`);
     const excCost = 25500 * W / YW, excBE = excCost / 100;
     const rolCost = 2000 * W / YW, rolBE = rolCost / 40;
+
+    // ── The Equipment page: Usage ──
+    console.log('\nDivisions → Equipment (a company admin with no Executive role)');
+    {
+      const admin = await addUser('eqadmin', 'admin', { turf: 'admin' });
+      await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:fct_truck_division`, JSON.stringify([
+        { id: 't1', actual_date: workDay(2), unit: 'Test Truck <b>12</b>', customer: 'Acme <i>Stone</i>', total_hours: '8' },
+        { id: 't2', actual_date: workDay(3), unit: 'Test Truck 14', customer: 'Beta Gravel', total_hours: '5' }])]);
+      await q("UPDATE app_data SET value = $2::jsonb WHERE key = $1", [`${CO}:fct_project_p1`, JSON.stringify({ id: 'p1', 'project-name': 'Maple <u>Ave</u>', 'job-number': '26101' })]);
+      const p = await signedInPage(browser, admin);
+      const U = '#usageView';
+      await p.goto(`${base}/equipment-rename.html`);
+      await until(p, () => document.querySelector('#usageView .ec-machines table'));
+      ok('it opens on Usage, with Rename as its other tab', await p.isVisible(U) && !await p.isVisible('#app') && (await heads(p, '#tabs .tab')).join('|') === 'Usage|Rename');
+      const open = (name, root) => p.locator(`${root} .ec-open`, { hasText: name });
+      ok('every division\'s machines are there', await open(EXC, '.ec-machines').count() === 1 && await open(ROLLER, '.ec-machines').count() === 1 && await open(QLOADER, '.ec-machines').count() === 1);
+      await open(ROLLER, '.ec-machines').click();
+      await until(p, () => document.querySelector('#usageView .ec-machines .ec-detail table'));
+      const jobs = await cellsOf(p, `${U} .ec-machines .ec-detail tbody tr`);
+      ok('a machine opens to its jobs in each division', jobs.length === 2 && jobs[0][0] === 'Paving' && jobs[0][2] === '300' && jobs[1][0] === 'Turf' && jobs[1][2] === '5', jobs);
+      ok('…a job\'s name shown as text', jobs[1][1] === '26101 · Maple <u>Ave</u>', jobs[1]);
+      await p.click(`${U} .ec-machines th[data-sort="name"]`);
+      ok('…still open after sorting', (await cellsOf(p, `${U} .ec-machines .ec-detail tbody tr`)).length === 2);
+      await shot(p, 'equipment-usage');
+      await open(ROLLER, '.ec-machines').click();
+      ok('…and shut again on another click', await p.locator(`${U} .ec-detail`).count() === 0);
+      let fail = true;
+      await p.route('**/api/equipment-utilization?*machine=*', r => (fail ? r.fulfill({ status: 500, contentType: 'application/json', body: '{"ok":false,"error":"down"}' }) : r.continue()));
+      await open(EXC, '.ec-machines').click();
+      await p.waitForSelector(`${U} .ec-jobs-retry`);
+      ok('jobs that cannot be read say so', /could not be read: down/.test(await p.innerText(`${U} .ec-detail`)));
+      fail = false;
+      await p.click(`${U} .ec-jobs-retry`);
+      await until(p, () => document.querySelector('#usageView .ec-detail table'));
+      ok('…and Try again reads them', (await cellsOf(p, `${U} .ec-machines .ec-detail tbody tr`))[0][2] === '16');
+      const veh = await cellsOf(p, `${U} .ec-vehicles tbody tr`);
+      ok('Trucking\'s units are listed apart, most hours first', veh.length === 2 && veh[0][0].startsWith('Test Truck <b>12</b>') && veh[1][0].startsWith('Test Truck 14'), veh);
+      await open('12', '.ec-vehicles').click();
+      const cust = await cellsOf(p, `${U} .ec-vehicles .ec-detail tbody tr`);
+      ok('…and open to their customers, as text', cust.length === 1 && cust[0][1] === 'Acme <i>Stone</i>' && cust[0][2] === '8', cust);
+      const [d] = await Promise.all([p.waitForEvent('download'), p.click(`${U} .ec-csv`)]);
+      const ls = fs.readFileSync(await d.path(), 'utf8').trim().split(/\r\n/);
+      const cells = l => l.replace(/"(?:[^"]|"")*"/g, 'q').split(',').length;
+      ok('the CSV has the vehicles too, every line as wide as the heading', ls.some(l => l.includes('Test Truck 14')) && ls[0].includes('Hours Trucking') && ls.every(l => cells(l) === cells(ls[0])), ls.map(cells));
+      await p.click('#tabs [data-view="rename"]');
+      ok('Rename opens the register tools, and #rename in the address', await p.isVisible('#app') && !await p.isVisible(U) && p.url().endsWith('#rename'));
+      await shot(p, 'equipment-rename-tab');
+      await p.click('#tabs [data-view="usage"]');
+      ok('…and Usage comes back', await p.isVisible(`${U} .ec-machines`) && !p.url().includes('#'));
+      await p.setViewportSize({ width: 390, height: 844 });
+      ok('it fits a phone\'s width', await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), await p.evaluate(() => document.documentElement.scrollWidth));
+      ok('nothing threw', p.errors.length === 0, p.errors);
+      await p.ctx.close();
+      await q('DELETE FROM app_data WHERE key = $1', [`${CO}:fct_truck_division`]);
+      CALLS.length = 0;
+    }
 
     // ── Executive: the report first, Equipment on its tab ──
     console.log('\nExecutive → Equipment (an Executive level2, not a company admin)');
