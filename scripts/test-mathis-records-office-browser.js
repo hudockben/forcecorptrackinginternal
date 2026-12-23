@@ -19,7 +19,11 @@
  *                   while a document is open in the viewer.
  *   scheduler.html  'sched-rows' (division 'scheduler') and 'people'
  *                   ('company'): the board, as Refresh reads it; not while a
- *                   section's checklist or a booking is open.
+ *                   section's checklist or a booking is open. From build 1
+ *                   (PR 7E G2) also 'sched-booking' and 'crew' ('scheduler')
+ *                   and 'dispatch' ('trucking' or 'scheduler'), a crew's
+ *                   message reading the saved crews too; not during a drag
+ *                   or with the crews window open.
  *   payroll.html,
  *   timesheet.html  'vacation' ('company'): the vacation balances.
  *   timesheet.html  'timesheet' (G4, division 'timesheet' or 'payroll'): the
@@ -273,8 +277,9 @@ async function scheduler(browser) {
   const u = Object.assign({}, ADMIN, { divisionRoles: { scheduler: 'admin' }, allowedDivisions: ['scheduler'] });
   const { page, ctx, errors } = await openPage(browser, 'scheduler.html', u);
   const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
-  ok('FCT_RECORDS_LISTENS is ["sched-rows","people"]', JSON.stringify(listens) === '["sched-rows","people"]', listens);
-  await count(page, ['refreshData', 'flushSaves']);
+  ok('FCT_RECORDS_LISTENS is ["sched-rows","people","sched-booking","crew","dispatch"]',
+    JSON.stringify(listens) === '["sched-rows","people","sched-booking","crew","dispatch"]', listens);
+  await count(page, ['refreshData', 'flushSaves', 'refreshCrews']);
   await post(page, { kind: 'sched-rows', division: 'scheduler', ids: ['paving::hv'] });
   ok('a sched-rows message: the board is read again', await until(async () => (await calls(page, 'refreshData')).length === 1), await calls(page, 'refreshData'));
   await reset(page);
@@ -297,6 +302,36 @@ async function scheduler(browser) {
   ok('  with unsaved bookings: they are saved first, then the board is read', await until(async () => (await calls(page, 'flushSaves')).length === 1
     && (await calls(page, 'refreshData')).length === 1), [await calls(page, 'flushSaves'), await calls(page, 'refreshData')]);
   await page.evaluate(() => { _dirtyAssign = false; });
+  // Build 1 (PR 7E G2): a booking, a crew or a haul changed by a Mathis card.
+  for (const [kind, division] of [['sched-booking', 'scheduler'], ['crew', 'scheduler'], ['dispatch', 'trucking'], ['dispatch', 'scheduler']]) {
+    await reset(page);
+    await post(page, { kind, division, ids: ['b1'] });
+    ok(`a ${kind} message (${division}): the board is read again`, await until(async () => (await calls(page, 'refreshData')).length === 1), await calls(page, 'refreshData'));
+    await sleep(300);
+    const crews = ((await calls(page, 'refreshCrews')) || []).length;
+    ok(kind === 'crew' ? '  and the saved crews with it' : '  and not the saved crews', crews === (kind === 'crew' ? 1 : 0), crews);
+  }
+  await reset(page);
+  await post(page, { kind: 'sched-booking', division: 'paving', ids: ['b1'] });
+  await post(page, { kind: 'crew', division: 'company', ids: ['c1'] });
+  await post(page, { kind: 'dispatch', division: 'paving', ids: ['h1'] });
+  await sleep(600);
+  ok('  the new kinds from another division: nothing', (await calls(page, 'refreshData')).length === 0, await calls(page, 'refreshData'));
+  await page.evaluate(() => { _drag = { type: 'asn', id: 'b1', date: '2026-01-05' }; });
+  await post(page, { kind: 'sched-booking', division: 'scheduler', ids: ['b1'] });
+  await sleep(1300);
+  ok('  a booking being dragged: nothing is read under it', (await calls(page, 'refreshData')).length === 0, await calls(page, 'refreshData'));
+  await page.evaluate(() => { _drag = null; });
+  ok('  and once it is dropped, the board is read', await until(async () => (await calls(page, 'refreshData')).length === 1, 3000), await calls(page, 'refreshData'));
+  await reset(page);
+  await page.evaluate(() => newCrew());
+  await post(page, { kind: 'crew', division: 'scheduler', ids: ['c1'] });
+  await sleep(1300);
+  ok('  a crew being edited: nothing is read under it', (await calls(page, 'refreshData')).length === 0 && ((await calls(page, 'refreshCrews')) || []).length === 0,
+    [await calls(page, 'refreshData'), await calls(page, 'refreshCrews')]);
+  await page.evaluate(() => closeCrews());
+  ok('  and once the crews window closes, the board and the crews are read', await until(async () => (await calls(page, 'refreshData')).length === 1
+    && ((await calls(page, 'refreshCrews')) || []).length === 1, 3000), [await calls(page, 'refreshData'), await calls(page, 'refreshCrews')]);
   ok('no page errors', !errors.length, errors);
   await ctx.close();
 }

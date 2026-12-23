@@ -382,6 +382,15 @@ let user = null; try { user = JSON.parse(localStorage.getItem('fct_user')); } ca
 const schedRole = user && user.divisionRoles && user.divisionRoles.scheduler;
 const hasAccess = Boolean(user) && (user.isPlatformAdmin || (schedRole && schedRole !== 'no_access'));
 if (!token || !user) location.replace('index.html'); else if (!hasAccess) location.replace('divisions.html');
+// Which build of this page a request comes from, sent as X-FCT-Page-Rev on
+// every request it makes (api() below, and the two fetches that go round it:
+// _putKey and flushTruckingKeepalive). The Scheduler's own count, from 1, not
+// the job pages' (api/lib/page-rev.js): the server only logs it, and no save
+// of this page is weighed by it. Build 1 keeps the stamps the server writes on
+// bookings and crews and sends them back, reads the board again when a Mathis
+// card changes a booking, a crew or a haul, never replays from its cache what
+// the board says was deleted, and drops what a save's answer says was.
+const FCT_PAGE_REV = '1';
 
 const ASSIGN_KEY = 'fct_scheduler_assignments';
 const CREWS_KEY  = 'fct_scheduler_crews';
@@ -528,7 +537,7 @@ let _uid = 0;
 function uid() { return _clientTag + (++_uid).toString(36); }
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 1900); }
 async function api(path, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { 'Content-Type':'application/json', Authorization:'Bearer '+token, ...(opts.headers||{}) } });
+  const res = await fetch(path, { ...opts, headers: { 'Content-Type':'application/json', Authorization:'Bearer '+token, 'X-FCT-Page-Rev':FCT_PAGE_REV, ...(opts.headers||{}) } });
   if (res.status === 401) { location.replace('index.html'); throw new Error('Unauthorized'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('Error '+res.status) + (data.detail ? ': '+data.detail : ''));
@@ -559,19 +568,25 @@ async function loadAll() {
     state.siteTimes = (v && typeof v === 'object' && v.siteTimes && typeof v.siteTimes === 'object') ? v.siteTimes : {};
     const c = crews && crews.value;
     state.crews = (c && Array.isArray(c.crews)) ? c.crews : [];
+    // The versions read (beside each value): what the saves say they were made from.
+    _readAt[ASSIGN_KEY] = (asn && !asn.readError && asn.updated_at) || null;
+    _readAt[CREWS_KEY] = (crews && crews.updated_at) || null;
     _baseline = _snap();
     _baselineTimes = JSON.stringify(state.siteTimes);
 
     // Recover edits that were cached locally but never confirmed saved to the
     // server (a save that was slow/dropped/failed before the last reload).
+    // Less what the board says was deleted since (_goneSets).
     const local = _readLocal();
     if (local && local.synced === false) {
+      const gone = _goneSets(board);
       const serverStr = _snap();
-      const recovered = _recoverAdds(ownRows(state.assignments), local.assignments || {});
+      const recovered = _recoverAdds(ownRows(state.assignments), local.assignments || {}, gone.bookings);
       if (JSON.stringify(recovered) !== serverStr) { state.assignments = withForeign(recovered); _dirtyAssign = true; }
-      const recoveredTimes = _recoverTimes(state.siteTimes, local.siteTimes || {});
+      const recoveredTimes = _recoverTimes(state.siteTimes, local.siteTimes || {}, gone.times);
       if (JSON.stringify(recoveredTimes) !== JSON.stringify(state.siteTimes)) { state.siteTimes = recoveredTimes; _dirtyAssign = true; }
-      if (Array.isArray(local.crews) && local.crews.length && !state.crews.length) { state.crews = local.crews; _dirtyCrews = true; }
+      const crewsBack = state.crews.length ? [] : _recoverCrews(local.crews, gone.crews);
+      if (crewsBack.length) { state.crews = crewsBack; _dirtyCrews = true; }
       if (_dirtyAssign || _dirtyCrews) { toast('Restored unsaved changes — saving…'); _scheduleFlush(); }
     }
     // Clean up any duplicate assignments left by past merges, and persist the fix.
@@ -590,6 +605,11 @@ async function loadAll() {
 // two schedulers editing at once don't clobber each other. On tab hide/close
 // we force-flush (keepalive) so in-progress edits aren't lost.
 let _baseline = '{}', _baselineTimes = '{}';
+// The version of each key this tab last read and took in (the updated_at its
+// GET answered with), sent with each whole save as `read`: the server then
+// knows what the save was made from, so a booking or crew deleted here is
+// deleted there even when nothing else was left (api/lib/scheduler-entries.js).
+const _readAt = {};
 let _undo = [], _redo = [];
 let _saveTimer = null, _dirtyAssign = false, _dirtyCrews = false, _flushing = false;
 // Local write-through cache: every edit is mirrored to localStorage *before*
@@ -602,9 +622,30 @@ let _retryTimer = null, _retryDelay = 0;
 function _writeLocal(synced) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify({ v:1, synced: !!synced, assignments: ownRows(state.assignments), crews: state.crews, siteTimes: state.siteTimes })); } catch {} }
 function _readLocal() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } }
 // Recover locally-cached additions the server never confirmed. Additions only
-// (never deletes) so a stale cache can't wipe another device's work.
-function _recoverAdds(server, local) { const res = _flat(server), lo = _flat(local); for (const id in lo) if (!(id in res)) res[id] = lo[id]; return _unflat(res); }
-function _recoverTimes(server, local) { const res = _flatTimes(server), lo = _flatTimes(local); for (const k in lo) if (!(k in res)) res[k] = lo[k]; return _unflatTimes(res); }
+// (never deletes) so a stale cache can't wipe another device's work. Nor what
+// someone deleted since the cache was written: `gone` is the board's list of
+// it (_goneSets), and a booking, a site time or note, or a crew on it is not
+// put back. With no list (an older server, or a read of them that failed)
+// nothing is skipped, as before: the save's merge on the server still sets
+// aside what was deleted, and its answer drops it here (_dropDeleted).
+function _recoverAdds(server, local, gone) { const res = _flat(server), lo = _flat(local); for (const id in lo) if (!(id in res) && !(gone && gone.has(id))) res[id] = lo[id]; return _unflat(res); }
+function _recoverTimes(server, local, gone) { const res = _flatTimes(server), lo = _flatTimes(local); for (const k in lo) if (!(k in res) && !(gone && gone.has(k))) res[k] = lo[k]; return _unflatTimes(res); }
+// The cached crews, for a server that has none: less the ones deleted since.
+// None left restores nothing.
+function _recoverCrews(local, gone) { return (Array.isArray(local) ? local : []).filter(c => !(gone && c && c.id != null && gone.has(String(c.id)))); }
+// What the board answered was deleted (api/scheduler/board.js): the bookings
+// and crews deleted in the last 30 days, by id, and the site times and notes
+// cleared one at a time in the last 48 hours, as "date key" (_flatTimes).
+// A list the answer does not carry is null: skip nothing.
+function _goneSets(board) {
+  const b = board || {};
+  const ids = l => Array.isArray(l) ? new Set(l.map(String)) : null;
+  return {
+    bookings: ids(b.goneBookings),
+    crews: ids(b.goneCrews),
+    times: Array.isArray(b.goneTimes) ? new Set(b.goneTimes.filter(t => t && t.date && t.key).map(t => t.date + ' ' + t.key)) : null,
+  };
+}
 function setSaveStatus(s) { _saveState = s; renderSaveStatus(); }
 function renderSaveStatus() {
   const el = document.getElementById('saveStatus'); if (!el) return;
@@ -745,12 +786,33 @@ async function flushTrucking() {
   // Snapshotted before the first request, so an edit made while they are in
   // flight is still dirty afterwards and goes out on the next flush.
   const sent = JSON.stringify(foreignRows(state.assignments));
+  const setAside = new Set();
   for (const body of truckPayloads()) {
-    await api('/api/scheduler/trucking', { method: 'POST', body: JSON.stringify(body) });
+    const r = await api('/api/scheduler/trucking', { method: 'POST', body: JSON.stringify(body) });
+    // Hauls the server set aside: someone deleted them since this board read
+    // them. Dropped from the board and from the base, so they are neither
+    // shown nor sent again.
+    if (r && Array.isArray(r.deleted)) r.deleted.forEach(id => setAside.add(body.key + '\u00a6' + id));
   }
   // Only once every board is through. A throw above leaves the base where it
   // was, so the retry sends the same difference again rather than losing it.
-  _foreignBase = sent;
+  if (!setAside.size) { _foreignBase = sent; return; }
+  const isSetAside = a => isForeign(a) && setAside.has(a.src.key + '\u00a6' + a.src.id);
+  const base = JSON.parse(sent);
+  _dropRows(base, isSetAside);
+  _foreignBase = JSON.stringify(base);
+  if (_dropRows(state.assignments, isSetAside)) render();
+}
+// Take out of a map of days, in place, the rows `test` picks; a day left
+// empty goes. Answers how many went.
+function _dropRows(map, test) {
+  let n = 0;
+  for (const d of Object.keys(map || {})) {
+    const keep = (map[d] || []).filter(a => !test(a));
+    n += (map[d] || []).length - keep.length;
+    if (keep.length) map[d] = keep; else delete map[d];
+  }
+  return n;
 }
 // The tab is closing. The board's own save cannot merge on the way out — it is
 // a read-modify-write in the client and there is no time for the read — but
@@ -761,11 +823,25 @@ async function flushTrucking() {
 function flushTruckingKeepalive() {
   truckPayloads().forEach(body => {
     fetch('/api/scheduler/trucking', { method: 'POST', keepalive: true,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-FCT-Page-Rev': FCT_PAGE_REV },
       body: JSON.stringify(body) }).catch(() => {});
   });
 }
 function _snap() { return JSON.stringify(ownRows(state.assignments)); }
+// The stamps the server writes on every booking and crew it saves (_c _t _l
+// _r _a _ab, api/lib/blob-entries.js): the page keeps them on what it holds and
+// sends them back untouched, so the server can tell which version a save was
+// made from. Never shown. `_l` moves on every entry at every save, so a
+// comparison that asks whether someone else changed something leaves them out.
+const _STAMPS = new Set(['_c', '_t', '_l', '_r', '_a', '_ab']);
+function _unstamped(v) { return JSON.stringify(v, (k, x) => _STAMPS.has(k) ? undefined : x); }
+// The same, in one order of keys: the server's copy comes back with its keys
+// in its own order, which is no change of anyone's.
+function _canon(v) {
+  const sort = x => Array.isArray(x) ? x.map(sort)
+    : x && typeof x === 'object' ? Object.keys(x).filter(k => !_STAMPS.has(k)).sort().reduce((o, k) => { o[k] = sort(x[k]); return o; }, {}) : x;
+  return JSON.stringify(sort(v));
+}
 // Undo carries the WHOLE map, hauls included. It never leaves the tab, so there
 // is no blob to keep them out of — and a haul dragged somewhere by accident is
 // exactly the thing a scheduler reaches for Ctrl+Z over.
@@ -777,12 +853,55 @@ function redo() { if (!_redo.length) return; _undo.push(_undoSnap()); state.assi
 function _scheduleFlush() { _writeLocal(false); if (_saveState !== 'saving') setSaveStatus('pending'); clearTimeout(_saveTimer); _saveTimer = setTimeout(() => flushSaves(false), 500); }
 function saveAssignments() { _dirtyAssign = true; _scheduleFlush(); }
 function saveCrews() { _dirtyCrews = true; _scheduleFlush(); }
-async function _getVal(key) { try { const r = await api('/api/data/' + key); return r && r.value; } catch { return null; } }
+async function _getVal(key) { const r = await _getRead(key); return r && r.value; }
+// A read with the version it answered with; null when it failed.
+async function _getRead(key) { try { const r = await api('/api/data/' + key); return r ? { value: r.value, at: r.updated_at || null } : null; } catch { return null; } }
 async function _putKey(key, value, keepalive) {
+  const read = _readAt[key] || null;
   const res = await fetch('/api/data/' + key, { method:'PUT', keepalive,
-    headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token }, body: JSON.stringify({ value }) });
+    headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token, 'X-FCT-Page-Rev':FCT_PAGE_REV }, body: JSON.stringify(read ? { value, read } : { value }) });
   if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || ('Error ' + res.status)); }
+  // What the server set aside rather than saved, because someone deleted it
+  // since this tab read it (api/lib/scheduler-entries.js): not kept here to
+  // be sent again on every save.
+  let d = null; try { d = await res.json(); } catch (_) { /* answered without a body */ }
+  const deleted = d && Array.isArray(d.deleted) ? d.deleted.map(String) : [];
+  if (deleted.length) _dropDeleted(key, deleted);
+  return deleted;
 }
+// Drop the bookings (or, for the crews' key, the crews) a save's answer named
+// as deleted: from the board, from the baseline the next save is weighed
+// against, and from the local cache, so the next save does not send them and
+// a reload does not replay them. The hauls are not the board's to save and
+// are left alone.
+function _dropDeleted(key, ids) {
+  const gone = new Set(ids.map(String));
+  let dropped = [];
+  if (key === CREWS_KEY) {
+    const keep = state.crews.filter(c => !(c && c.id != null && gone.has(String(c.id))));
+    if (keep.length === state.crews.length) return false;
+    dropped = state.crews.filter(c => !keep.includes(c)).map(c => 'Crew “' + (c.name || 'unnamed') + '”');
+    state.crews = keep;
+    // The crews window, if it lists them (an open editor is left to finish).
+    if (document.getElementById('crewsOverlay') && !state.crewEdit) openCrewsModal();
+  } else {
+    const named = a => !!a && !isForeign(a) && gone.has(String(a.id));
+    let base = {}; try { base = JSON.parse(_baseline) || {}; } catch (_) {}
+    if (_dropRows(base, named)) _baseline = JSON.stringify(base);
+    for (const d of Object.keys(state.assignments || {})) for (const a of (state.assignments[d] || [])) {
+      if (named(a)) dropped.push((a.resource || 'A booking') + ' on ' + (a.jobName || 'a job') + ', ' + _goneDay(d));
+    }
+    if (!_dropRows(state.assignments, named)) return false;
+  }
+  _writeLocal(!(_dirtyAssign || _dirtyCrews));
+  render();
+  // Said, so a change made to it here is not taken for saved.
+  toast(dropped.length === 1
+    ? dropped[0] + ' was deleted by someone else, so your change to it was not saved'
+    : dropped.length + (key === CREWS_KEY ? ' crews' : ' bookings') + ' were deleted by someone else, so your changes to them were not saved');
+  return true;
+}
+function _goneDay(d) { const t = new Date(d + 'T12:00:00'); return isNaN(t) ? d : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); }
 function _flat(a) { const m={}; for (const d in a) for (const x of (a[d]||[])) m[x.id] = { ...x, _d:d }; return m; }
 function _unflat(m) { const o={}; for (const id in m) { const { _d, ...rest } = m[id]; (o[_d] = o[_d] || []).push(rest); } return o; }
 // Site times flatten to "date jobKey" -> "HH:MM" so they merge like assignments.
@@ -850,29 +969,53 @@ async function flushSaves(keepalive) {
   _flushing = true; setSaveStatus('saving');
   try {
     if (_dirtyAssign) {
-      const sv = await _getVal(ASSIGN_KEY);
+      const got = await _getRead(ASSIGN_KEY);
+      const sv = got && got.value;
       const theirs = (sv && sv.assignments) || {};
       const theirsTimes = (sv && sv.siteTimes) || {};
-      let merged = false;
-      if (JSON.stringify(theirs) !== _baseline) { state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
-      if (JSON.stringify(theirsTimes) !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; }
-      if (merged) { toast('Merged another scheduler’s changes'); render(); }
+      let merged = false, others = false;
+      // The stamps the server wrote at this tab's last save differ from the
+      // baseline too, and its copy comes back with its keys in its own
+      // order: taken by the merge, so what goes back names the version
+      // read, but not told as someone else's change (_canon).
+      if (JSON.stringify(theirs) !== _baseline) { others = _canon(theirs) !== _canon(JSON.parse(_baseline || '{}')); state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
+      if (JSON.stringify(theirsTimes) !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; others = others || _canon(theirsTimes) !== _canon(JSON.parse(_baselineTimes || '{}')); }
+      // What was read is in what goes back: the save names it.
+      if (got) _readAt[ASSIGN_KEY] = got.at;
+      if (merged) { if (others) toast('Merged another scheduler’s changes'); render(); }
       if (dedupeAssignmentMap(state.assignments)) render(); // never persist duplicate assignments
-      await _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, false);
-      _baseline = _snap(); _baselineTimes = JSON.stringify(state.siteTimes); _dirtyAssign = false;
+      // What is sent, as sent (this tab's own rows, never a haul; the same
+      // as _snap()): a change made while the save is on its way is not in
+      // it, and stays to be saved next.
+      const sentTimes = JSON.stringify(state.siteTimes);
+      let sent;
+      const deleted = await _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent = JSON.stringify(ownRows(state.assignments))), siteTimes: JSON.parse(sentTimes) }, false);
+      const landed = JSON.parse(sent);
+      if (deleted.length) { const gone = new Set(deleted); _dropRows(landed, a => !!a && gone.has(String(a.id))); }
+      _baseline = JSON.stringify(landed); _baselineTimes = sentTimes;
+      if (_snap() === _baseline && JSON.stringify(state.siteTimes) === sentTimes) _dirtyAssign = false;
     }
-    if (_dirtyCrews) { await _putKey(CREWS_KEY, { version:1, crews: state.crews }, false); _dirtyCrews = false; }
+    if (_dirtyCrews) {
+      const sentCrews = JSON.stringify(state.crews);
+      const deleted = await _putKey(CREWS_KEY, { version:1, crews: JSON.parse(sentCrews) }, false);
+      const gone = new Set(deleted);
+      if (JSON.stringify(state.crews) === JSON.stringify(JSON.parse(sentCrews).filter(c => !(c && c.id != null && gone.has(String(c.id)))))) _dirtyCrews = false;
+    }
     // Last, and inside the same try: a haul that fails to reach trucking leaves
     // _foreignBase alone and drops into the same retry the board's own saves use.
     await flushTrucking();
-    _writeLocal(true); _retryDelay = 0; clearTimeout(_retryTimer); setSaveStatus('saved');
+    _retryDelay = 0; clearTimeout(_retryTimer);
+    // A change made while the saves were on their way goes out next.
+    if (_dirtyAssign || _dirtyCrews) { setSaveStatus('pending'); _scheduleFlush(); }
+    else { _writeLocal(true); setSaveStatus('saved'); }
   } catch (err) {
     _writeLocal(false); setSaveStatus('error'); _scheduleRetry(err);
   } finally { _flushing = false; }
 }
 async function refreshData() {
   try {
-    const [board, sv, rows] = await Promise.all([ api('/api/scheduler/board?today=' + todayStr()), _getVal(ASSIGN_KEY), _getVal(ROWS_KEY) ]);
+    const [board, got, rows] = await Promise.all([ api('/api/scheduler/board?today=' + todayStr()), _getRead(ASSIGN_KEY), _getVal(ROWS_KEY) ]);
+    const sv = got && got.value;
     state.board = board;
     takeRowChoices(rows);
     const theirs = (sv && sv.assignments) || {};
@@ -889,6 +1032,7 @@ async function refreshData() {
     state.siteTimes = (_dirtyAssign || JSON.stringify(state.siteTimes) !== _baselineTimes) ? mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes) : theirsTimes;
     _baseline = JSON.stringify(theirs);
     _baselineTimes = JSON.stringify(theirsTimes);
+    if (got) _readAt[ASSIGN_KEY] = got.at;
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
     render(); toast('Refreshed');
     if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); } else setSaveStatus('saved');
@@ -909,15 +1053,31 @@ window.addEventListener('pagehide', () => { commitNoteTyping(); flushSaves(true)
 window.addEventListener('online', () => { if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); });
 // A change confirmed from a Mathis card, in this tab or another of this
 // browser (mathis.js posts { kind, division, ids } on the 'fct-records'
-// channel): a row put on or taken off the board ('sched-rows'), or someone put
-// on or kept off the crew list ('people', division 'company'). The board is
-// read again as its Refresh reads it (refreshData), once this tab's own saves
-// have gone out: the row picks in flight, then flushSaves when anything is
-// unsaved. Not under the user's hand: while the tab is hidden it waits to be
-// shown, while a box has the focus for it to leave, and while a section's
-// checklist or a booking is open for it to close.
-window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['sched-rows', 'people']);
-let _boardRecordsOwed = false;
+// channel): a row put on or taken off the board ('sched-rows'), someone put
+// on or kept off the crew list ('people', division 'company'), a booking, a
+// site or shop time or a note ('sched-booking'), a saved crew ('crew'), or a
+// haul on either dispatch board ('dispatch', from Truck Tracking or the
+// Scheduler). The board is read again as its Refresh reads it (refreshData),
+// once this tab's own saves have gone out: the row picks in flight, then
+// flushSaves when anything is unsaved; for a crew, the saved crews too
+// (refreshCrews). Not under the user's hand: while the tab is hidden it waits
+// to be shown, while a box has the focus for it to leave, while a section's
+// checklist, a booking, the crews window or a drag is open for it to close,
+// and while a save is on its way for its answer.
+window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['sched-rows', 'people', 'sched-booking', 'crew', 'dispatch']);
+let _boardRecordsOwed = false, _boardCrewsOwed = false;
+// Each kind from the division that sends it.
+function _boardHears(d) {
+  const k = d.kind, v = d.division;
+  return (k === 'sched-rows' && v === 'scheduler') || (k === 'people' && v === 'company')
+    || ((k === 'sched-booking' || k === 'crew') && v === 'scheduler')
+    || (k === 'dispatch' && (v === 'trucking' || v === 'scheduler'));
+}
+// Something open under the user's hand that a new read of the board would be
+// drawn over, or a save on its way whose answer the read has to wait for.
+function _boardBusy() {
+  return Boolean(_rowPick || state.assignCtx || _drag || state.crewEdit || document.getElementById('crewsOverlay') || _flushing);
+}
 async function _boardRecordsGo() {
   if (!_boardRecordsOwed) return;
   if (document.visibilityState === 'hidden') {
@@ -932,18 +1092,45 @@ async function _boardRecordsGo() {
     document.addEventListener('focusout', () => setTimeout(_boardRecordsGo, 0), { once: true });
     return;
   }
-  if (_rowPick || state.assignCtx) { setTimeout(_boardRecordsGo, 1000); return; }
+  if (_boardBusy()) { setTimeout(_boardRecordsGo, 1000); return; }
   _boardRecordsOwed = false;
+  const crews = _boardCrewsOwed;
+  _boardCrewsOwed = false;
   try { await _rowsSaving; } catch (_) { /* its own toast said so */ }
   if (_dirtyAssign || _dirtyCrews || truckDirty()) await flushSaves(false);
+  // A drag or a window begun while the saves went out: read once it is done.
+  if (_boardBusy()) {
+    _boardRecordsOwed = true; _boardCrewsOwed = _boardCrewsOwed || crews;
+    setTimeout(_boardRecordsGo, 1000);
+    return;
+  }
+  if (crews) await refreshCrews();
   refreshData();
+}
+// The saved crews, read again after a crew was changed elsewhere. Never over
+// this tab's own: not while a crew change of its is unsaved or the crews
+// window is open, asked again once the read is answered. A read that fails
+// keeps the crews shown.
+async function refreshCrews() {
+  const mine = () => _dirtyCrews || Boolean(state.crewEdit) || Boolean(document.getElementById('crewsOverlay'));
+  if (mine()) return false;
+  let r;
+  try { r = await api('/api/data/' + CREWS_KEY); } catch (_) { return false; }
+  if (mine()) return false;
+  const c = r && r.value;
+  state.crews = (c && Array.isArray(c.crews)) ? c.crews : [];
+  _readAt[CREWS_KEY] = (r && r.updated_at) || null;
+  _writeLocal(!(_dirtyAssign || _dirtyCrews));
+  render();
+  return true;
 }
 try {
   if (typeof BroadcastChannel === 'function') {
     new BroadcastChannel('fct-records').addEventListener('message', ev => {
       const d = ev && ev.data;
       if (!d || typeof d !== 'object') return;
-      if (!((d.kind === 'sched-rows' && d.division === 'scheduler') || (d.kind === 'people' && d.division === 'company'))) return;
+      if (!_boardHears(d)) return;
+      if (d.kind === 'crew') _boardCrewsOwed = true;
       const waiting = _boardRecordsOwed;
       _boardRecordsOwed = true;
       if (!waiting) _boardRecordsGo();
