@@ -91,6 +91,8 @@ const HANDLERS = {
   'driver/schedule':          () => require('../../driver/schedule'),
   'quarry-sales-submissions': () => require('../../quarry-sales-submissions'),
   'quarry-sales-lists':       () => require('../../quarry-sales-lists'),
+  // A job's bid lines (PR 4 G4): the line save, add and remove.
+  'bid-items': () => require('../../bid-items'),
 };
 
 function fakeRes() {

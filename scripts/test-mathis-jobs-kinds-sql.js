@@ -358,7 +358,10 @@ async function wiring() {
     && !TIERS_T.rowFor('home-year', 'kiewit') && same(TIERS_T.rowFor('ppSchedule', 'mansio').levels, TIERS_T.L2_UP));
   ok('…CONSCHEDULE_TIERS for G6: Turf level 3, admin and platform; Kiewit and Mansio level 2 and up; Paving none', Boolean(TIERS_T)
     && same(TIERS_T.CONSCHEDULE_TIERS, { turf: ['level3', 'admin', 'platform'], paving: [], kiewit: TIERS_T.L2_UP, mansio: TIERS_T.L2_UP }));
-  ok('…mathis-knobs.js: no loosening knob of G2\'s own', Boolean(MK) && Array.isArray(MK.KNOBS) && MK.KNOBS.length === 0 && Object.isFrozen(MK.KNOBS));
+  // The lanes after G2 name their own knobs (PR 4 G4: bidLine, markComplete); G2's kinds send none.
+  const sendsKnob = rel => /\bmathis\s*:/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1'));
+  ok('…mathis-knobs.js: no loosening knob of G2\'s own', Boolean(MK) && Array.isArray(MK.KNOBS) && Object.isFrozen(MK.KNOBS)
+    && !['api/lib/mathis-actions/kinds/jobs.js', 'api/lib/mathis-actions/kinds/job-write.js'].some(sendsKnob), MK && MK.KNOBS);
 }
 
 // ── The handler (H): the G2 T list ─────────────────────────────────────────
@@ -1371,6 +1374,18 @@ const summaryOf = (reg, kinds) => ({
   poTools: reg.TOOLS ? reg.TOOLS.map(t => t.name) : null,
   records: reg.RECORDS_KINDS ? reg.RECORDS_KINDS.slice() : null,
 });
+// The lanes after G2 (PR 4 G4, G3, G6, G5) each add a module after ./jobs in
+// kinds/index.js MODULES; what one adds is its own, checked by its own suite.
+function laterModules() {
+  const src = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/index.js'), 'utf8');
+  const m = /const MODULES = \[([\s\S]*?)\];/.exec(src);
+  const names = m ? [...m[1].matchAll(/require\('\.\/([\w-]+)'\)/g)].map(x => x[1]) : [];
+  const at = names.indexOf('jobs');
+  const mods = at < 0 ? [] : names.slice(at + 1).map(n => require(path.join(ROOT, 'api/lib/mathis-actions/kinds', n)));
+  const kinds = mods.flatMap(x => Object.keys(x.KINDS || {}));
+  return { kinds, tools: mods.flatMap(x => (x.TOOLS || []).map(t => t.name)),
+    families: [...new Set(mods.flatMap(x => Object.values(x.KINDS || {}).map(k => k.family)))] };
+}
 async function guard() {
   const { rev, why } = baseRev();
   section(`Guard: every kind, tool, family and intent reading before G2 is as it was (${rev || 'not readable'})`);
@@ -1381,16 +1396,17 @@ async function guard() {
     const reqBase = p => require(path.join(dir, p));
     const base = summaryOf(reqBase('api/lib/mathis-actions/registry.js'), reqBase('api/lib/mathis-actions/kinds'));
     const now = summaryOf(registry, rowKinds);
+    const later = laterModules();
     const changedK = Object.keys(base.kinds).filter(k => base.kinds[k] !== now.kinds[k]);
-    const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds));
+    const addedK = Object.keys(now.kinds).filter(k => !(k in base.kinds) && !later.kinds.includes(k));
     ok('every kind before G2 unchanged (family, records, verb, red, tool, multi, card fields)', !changedK.length, changedK);
     ok('…and G2\'s three kinds are added, and no other', same(addedK.slice().sort(), G2_KINDS.slice().sort()), addedK);
     const changedT = Object.keys(base.tools).filter(t => base.tools[t] !== now.tools[t]);
-    const addedT = Object.keys(now.tools).filter(t => !(t in base.tools));
+    const addedT = Object.keys(now.tools).filter(t => !(t in base.tools) && !later.tools.includes(t));
     ok('every row tool before G2 unchanged (kind, family, homes, description, schema)', !changedT.length, changedT);
     ok('…and G2\'s three tools are added', same(addedT.slice().sort(), Object.keys(G2_TOOLS).sort()), addedT);
-    ok('the families: those before, in their order, then job and planner', same(now.families.slice(0, base.families.length), base.families)
-      && same(now.families.slice(base.families.length), ['job', 'planner']), now.families);
+    ok('the families: those before, in their order, then job and planner (then the later lanes\')', same(now.families.slice(0, base.families.length), base.families)
+      && same(now.families.slice(base.families.length), ['job', 'planner'].concat(later.families.filter(f => !['job', 'planner'].includes(f)))), now.families);
     ok('the records kinds: those before, then job', base.records && same(now.records.slice(0, base.records.length), base.records)
       && same(now.records.slice(base.records.length), ['job']), now.records);
     ok('the purchase-order tools unchanged', same(now.poTools, base.poTools));
@@ -1416,7 +1432,7 @@ async function guard() {
       if (flat(a) !== flat(strip(intent.readIntent(str)))) diff.push(str);
     }
     ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, the families added since aside`, corpus.size > 5000 && !diff.length, diff.slice(0, 5));
-    ok('…the delete kinds unchanged (G2 adds none)', same(baseIntent.DELETE_KINDS, intent.DELETE_KINDS));
+    ok('…the delete kinds unchanged (G2 adds none)', same(baseIntent.DELETE_KINDS, intent.DELETE_KINDS.filter(k => !later.kinds.includes(k))));
     // The design note, written here on its own: no phrase gains the job
     // family unless it names a job (the word job or project), a job number,
     // or a record phrase (a capitalised name right after a word only a job

@@ -946,12 +946,14 @@ async function testMathis() {
   // rows on a job); Payroll's rate refresh re-prices only the labor rows an
   // approval put on a job, as the Payroll page's own button does, for a
   // payroll approver. The Timesheet's job and supervisor lists are read only.
+  // A job's bid lines (PR 4 G4) are saved by the pages' own line save,
+  // api/bid-items.js, whose money rules hold for Mathis too (pinned below).
   // Fuel entries, Fuel Admin's vehicles and statement matches, a driver's
   // haul report and a Quarry Sales draft are their own tables; the fuel
   // employee and quarry sales lists are read only.
   const handlers = Object.keys(invoke.HANDLERS).sort();
-  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\', the timesheets\', fuel\'s, the driver\'s and Quarry Sales\' alone',
-    JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\', the timesheets\', fuel\'s, the driver\'s, Quarry Sales\' and a job\'s bid lines\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['bid-items', 'company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
   // Manage Lists' entries and the supplier list (G6: list.entry.*, supplier.*)
   // are the division's lists key, never a job's (checked below); the CRM's
@@ -961,9 +963,10 @@ async function testMathis() {
   // G2: job.*) is merged into through the data handler, whose money rules
   // and Mathis tier table hold for it (pinned below). `cs` is the templates'
   // alone: a Construction Schedule kind is `conschedule.*` (G6), never `cs.*`.
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job)\./;
+  // A job's bid lines (PR 4 G4: bid.*) through the pages' line save (pinned below).
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid)\./;
   const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy or job record one',
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record or bid line one',
     kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
   assert('  (control) a stray Construction Schedule kind named cs.row, or a cs.* kind beside the templates\', is not one of them',
     !kindsOk(kinds.concat('cs.row')) && !kindsOk(kinds.concat('cs.header')) && kindsOk(kinds.concat('cs.template.add')));
@@ -1058,10 +1061,28 @@ async function testMathis() {
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',
     /costFree/.test(strip("body: JSON.stringify({ value, costFree: true }), // costFree")) && !/costFree/.test(strip('// never sends `costFree`\n/* costFree */ const a = 1;')));
+  // A job's bid lines (PR 4 G4): the line save is registered once, and its one
+  // call line puts one line, by its id, into a job record key, on the version
+  // read, asking for the version written, with `add` and `after` only for an
+  // insert. The knobs (bidLine, markComplete) ride beside it, never in it.
+  const BID_CALLS = [
+    { file: 'api/lib/mathis-actions/invoke.js', line: /^'bid-items':\s+\(\) => require\('\.\.\/\.\.\/bid-items'\),$/ },
+    { file: KS + 'bid-lines.js', line: /^const lineCall = \(key, jobId, bidItem, baseVersion, add, after\) => \(\{ handler: 'bid-items', method: 'PUT', query: \{ id: txt\(bidItem && bidItem\.id\), projectId: jobId, projectKey: key, versions: '1' \}, body: Object\.assign\(\{ bidItem, baseVersion, ts: Date\.now\(\) \}, add \? \{ add: true \} : \{\}, after !== undefined \? \{ after \} : \{\}\) \}\);$/ },
+  ];
+  const bidUses = src.flatMap(f => (strip(fs.readFileSync(f, 'utf8')).match(/.*['"`]bid-items['"`].*/g) || []).map(l => path.relative(ROOT, f) + ': ' + l.trim()));
+  const bidOk = uses => uses.length === BID_CALLS.length && BID_CALLS.every(r => uses.filter(u => u.startsWith(r.file + ': ') && r.line.test(u.slice(r.file.length + 2))).length === 1);
+  const BL = (() => { try { return require(path.join(ROOT, KS + 'bid-lines.js')); } catch (err) { return null; } })();
+  assert('the bid line save is run by its one call line, each card\'s key a job record\'s (the job write\'s jobKeyOf)', bidOk(bidUses)
+    && /\bconst key = W\.jobKeyOf\(/.test(srcOf(KS + 'bid-lines.js')) && (srcOf(KS + 'bid-lines.js').match(/\bconst key = [^;]+;/g) || []).every(x => /^const key = W\.jobKeyOf\(/.test(x) || x === 'const key = txt(req.key);')
+    && Boolean(BL) && BL._test.lineCall('k', 'j', { id: 'l1' }, 'v').body.add === undefined && !('after' in BL._test.lineCall('k', 'j', { id: 'l1' }, 'v').body), bidUses.join(' | '));
+  assert('  (control) a second call line, or one that drops the version, is refused by it',
+    !bidOk(bidUses.concat(`${KS}invoices.js: return { handler: 'bid-items', method: 'PUT', query: {} };`))
+      && !bidOk(bidUses.map(u => u.replace("projectKey: key, versions: '1' }", 'projectKey: key }'))));
   // Were one to save a bid line or a job: run through invoke as Mathis runs a
   // handler (the confirming login's token, the current build, the body as
   // built), a level 2's price change is refused with the sentence, and a
   // level 3's goes through.
+  const hadBid = invoke.HANDLERS['bid-items'];
   invoke.HANDLERS['bid-items'] = () => H.bid;
   invoke.HANDLERS['data'] = () => H.data;
   try {
@@ -1082,7 +1103,7 @@ async function testMathis() {
       body: { bidItem: line('mt', 432.17), ts: Date.now(), baseVersion: v }, authorization: 'Bearer ' + U.T_L3.token }));
     assert('…a level 3\'s: 200, as before', r.status === 200 && (await lineAt(job.key, 'mt')).unit_cost === 432.17, JSON.stringify(r));
   } finally {
-    delete invoke.HANDLERS['bid-items'];
+    if (hadBid) invoke.HANDLERS['bid-items'] = hadBid; else delete invoke.HANDLERS['bid-items'];
     delete invoke.HANDLERS['data'];
   }
 }

@@ -381,6 +381,9 @@ ROW_ALL.push(...PR7E_G3_KINDS);
 // PR 4 G2: a job's own record (kinds/jobs.js).
 const PR4_G2_KINDS = ['job.fields', 'job.homeYear', 'job.planner'];
 ROW_ALL.push(...PR4_G2_KINDS);
+// PR 4 G4: a job's bid lines (kinds/bid-lines.js).
+const PR4_G4_KINDS = ['bid.line', 'bid.line.add', 'bid.line.remove', 'bid.co.add', 'bid.co.delete', 'bid.complete'];
+ROW_ALL.push(...PR4_G4_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -405,6 +408,9 @@ for (const k of ROW_ALL) {
   // A job's own record (PR 4): sales sees its identity only, the Job and Division rows (R13).
   else if (/^job\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
     && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
+  // A job's bid lines (PR 4 G4): the same, and nothing of a change order (sales is never sent them).
+  else if (/^bid\./.test(k)) ok(`${k}: sales sees the job's identity only, or nothing of a change order`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(/^bid\.co\./.test(k) ? [] : ['job', 'division']), K.cardFields.sales);
   else ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
     && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
 }
@@ -2112,6 +2118,8 @@ MULTI_KINDS.push('crm.person.edit', 'crm.company.edit', 'crm.opportunity.edit', 
 MULTI_KINDS.push('sched.booking.create-edit');
 // PR 4 G2: the same fields, or the same home year, on several jobs.
 MULTI_KINDS.push('job.fields', 'job.homeYear');
+// PR 4 G4: the fields of bid lines, and Mark Complete, on several lines (of one job, or several jobs by the quick edit).
+MULTI_KINDS.push('bid.line', 'bid.complete');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {

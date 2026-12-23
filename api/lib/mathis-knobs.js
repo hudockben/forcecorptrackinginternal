@@ -26,7 +26,12 @@ const tiers = require('./job-field-tiers');
 const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
 // The loosening knobs a handler may read, by name.
-const KNOBS = Object.freeze([]);
+const KNOBS = Object.freeze([
+  // G4 (api/bid-items.js): a bid line taken out (bidLine: 'remove'), and a
+  // line marked complete by a level the Schedule tab lets mark it.
+  'bidLine',
+  'markComplete',
+]);
 
 /** Is this request one of Mathis's (invoke.js marked it)? */
 function isMathisCall(req) {
@@ -36,7 +41,7 @@ function isMathisCall(req) {
 /**
  * A loosening knob's value: only on a Mathis call that passed a `mathis`
  * object of its own, only for a versioned key, only a name in KNOBS.
- * undefined otherwise. (`names` is for the tests: KNOBS is empty in G2.)
+ * undefined otherwise. (`names` is for the tests: KNOBS was empty in G2.)
  */
 function knob(req, key, name, names = KNOBS) {
   if (!isMathisCall(req) || !JV.isVersionedKey(key) || !names.includes(name)) return undefined;

@@ -1177,7 +1177,9 @@ const UPDATE_ME_RE = /\b(updates?)\s+(me|us)\b/gi;
 
 /** The text the verb and noun tests read: without the phrases that name other records. */
 function gateText(message) {
-  return textOf(message).replace(NOT_OURS_RE, ' ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
+  // A change order is a job's bid line's (PR 4 G4: the bid-line family reads
+  // it as one word); never a purchase order, nor "change" as a verb.
+  return textOf(message).replace(NOT_OURS_RE, ' changeorder ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
 }
 
 /**
@@ -1531,3 +1533,52 @@ const CARD_LISTS_CONTAINER = new RegExp([FT_BY_NAME('(?:jobs?|projects?)'), FT_B
   `\\bscopes?\\s+of\\s+works?\\s+(?:${SOW_LIST_WORDS})\\b`, '\\bscopes\\s+of\\s+works?\\b'].join('|'), '');
 const PICK_LIST_CONTAINER_BEFORE_F0 = CONTAINER_RE['pick-list'];
 CONTAINER_RE['pick-list'] = { test: s => PICK_LIST_CONTAINER_BEFORE_F0.test(s) || CARD_LISTS_CONTAINER.test(s) };
+
+// ── PR 4 G4: a job's bid lines, their change orders, Mark Complete ──────────
+// Added after the families before them. bid-line: a bid line or item, a sub
+// code, Plan / Day (the planned rate), the quick edit, or a change order on a
+// line ("add a change order of 50 to sub code 05 on job MR-101"); or a line's
+// unit cost, quantity, cost code, start or target date, or Complete, with the
+// line or the job it is on named. Never a purchase order's line or code ("change
+// the cost code on PO 12"), a Procurement row, a Manage Lists entry, a
+// timesheet's or payroll's coding, a planner day, a report, the Scale of
+// Economy or a Construction Schedule row; a line named a bid line is one
+// beside them all the same. A change order put in a report is the report's.
+const BID_EXPLICIT = /\bbid\s+(?:lines?|items?|qty|quantit(?:y|ies))\b/i;
+const BID_STRONG = /\bsub[\s-]*codes?\b|\bplan\s*\/\s*day\b|\bplan(?:ned)?\s+(?:rate|per\s+day)\b|\bquick[\s-]+edit\b|\bline\s+items?\b/i;
+const BID_CO = /\bchangeorders?\b/i;
+const BID_CO_ELSEWHERE = /\b(?:to|in|into|on|onto)\s+(?:my|the|a|an|our|this|that)\s+(?:[\w'-]+\s+){0,2}?(?:reports?|e-?mails?|summary|notes?)\b/i;
+const BID_LINE_WORD = /\blines?\b/i;
+const BID_LINE_FIELD = /\bunit\s+costs?\b|\bquantit(?:y|ies)\b|\bqty\b|\bcost[\s-]*codes?\b/i;
+const BID_LINE_STATE = /\bstart\s+date\b|\btarget\s+date\b|\b(?:in)?complete\b/i;
+const BID_QTY = /(?:^|\s)[+-]?\d[\d,]*(?:\.\d+)?\b/;
+// Read as the gate reads them (familyNamed: "the Job Cost report" is a
+// report's though it names no custom report). Fuel Admin's statement and
+// match lines and the crew Scheduler's bookings, note lines and board rows
+// (said without the word "scheduler") are theirs, never a bid line.
+const BID_NOT_FAMILIES = ['procurement', 'pick-list', 'timesheet', 'payroll', 'planner', 'report', 'scale', 'schedule-template', 'crm', 'quarry-sales', 'fuel', 'driver',
+  'fuel-admin', 'scheduler-booking', 'scheduler-board'];
+const bidYields = (t, but) => BID_NOT_FAMILIES.some(f => f !== but && FAMILY_NOUNS[f] && familyNamed(f, t));
+const BID_NOT = /\bconstruction\s+schedule\b|\bscheduler\b|\bdaily\s+(?:entr(?:y|ies)|rows?|tracking)\b/i;
+function bidNamed(t) {
+  if (JOB_READ_ASK.test(t) || BID_NOT.test(t)) return false;
+  if (FAMILY_NOUNS.planner && FAMILY_NOUNS.planner.test(t)) return false;
+  if (BID_EXPLICIT.test(t)) return true;
+  if (NOUN_RE.test(t) || bidYields(t)) return false;
+  if (BID_CO.test(t)) return !BID_CO_ELSEWHERE.test(t) && (BID_STRONG.test(t) || BID_LINE_WORD.test(t) || BID_LINE_FIELD.test(t) || jobPointed(t) || BID_QTY.test(t));
+  if (BID_STRONG.test(t)) return true;
+  const lineNamed = BID_LINE_WORD.test(t) && jobPointed(t);
+  // A job's line added or taken out ("remove the 05 line from job MR-101").
+  if (lineNamed && (DELETE_RE.test(t) || /\badd(?:s|ing)?\b/i.test(t))) return true;
+  if (BID_LINE_FIELD.test(t)) return lineNamed || jobPointed(t);
+  return BID_LINE_STATE.test(t) && lineNamed;
+}
+FAMILY_NOUNS['bid-line'] = { test: t => bidNamed(t) };
+// A quantity raised or cut, a line checked off.
+FAMILY_VERBS['bid-line'] = /\b(?:increas|decreas|reduc)(?:e|es|ing)\b|\b(?:bump|bumps|bumping|lower|lowers|lowering|uncheck|unchecks|unchecking)\b|\bcheck(?:s|ing)?\s+off\b/i;
+// A line, or a change order, taken off a job's bid ("remove the 05 line",
+// "delete sub code 05 from the bid", "delete change order 2 on sub code 05").
+RECORD_NOUNS['bid-line'] = new Set(['line', 'lines', 'item', 'items', 'changeorder', 'changeorders', 'code', 'codes']);
+CONTAINER_RE['bid-line'] = /\bbid(?:\s+(?:items?|lines?))?\b/;
+FAMILY_KINDS['bid-line'] = ['bid.line.remove', 'bid.co.delete'];
+DELETE_KINDS.push('bid.line.remove', 'bid.co.delete');

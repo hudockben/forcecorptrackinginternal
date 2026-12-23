@@ -23,6 +23,8 @@ const {
   mayEditBid,
   // Who may set its price: admin and level 3 (BID_PRICE_LEVELS).
   mayPriceBid,
+  // A login's level in the division (Mark Complete through Mathis, below).
+  levelFor,
 } = require('./lib/auth');
 // A line's price as stored, kept from a save below level 3.
 const { PRICE_KEYS, PRICED_LINE_KEYS, hasPrice, samePrice, movesPricedLine, hasReadMarker, hasNetChangeOrder, refuseMoney } = require('./lib/job-money-keep');
@@ -37,6 +39,9 @@ const { bidWeightsById } = require('./lib/money-redact');
 // parameters, so no backslash depends on how the statement is quoted.
 const PRICE_TEXT_JUNK = '[^0-9.\\-]';
 const PRICE_TEXT_FIGURE = '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)';
+// A stored quantity's figure as normalize() reads it (parseFloat: the number
+// a string starts with), for the weighing basis below.
+const QTY_TEXT_FIGURE = '^\\s*([-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?)';
 // A renamed cost code moves the files attached to its Procurement rows (step 5).
 const procDocs = require('./lib/procurement-docs');
 // …and a renamed cost or sub code renames the job's purchase orders (step 6).
@@ -48,6 +53,9 @@ const { isCurrentPage, refuseOldBidLine } = require('./lib/page-rev');
 // a line sent with `baseVersion` is written only into the record at that
 // version. Opt-in: a line sent without one is saved as before.
 const JV = require('./lib/job-version');
+// Mathis's own calls (api/lib/mathis-actions/invoke.js): the knobs below are
+// read only on a call it marked that passed a `mathis` object of its own.
+const MK = require('./lib/mathis-knobs');
 
 const STATUS_VALUES = new Set(['Active', 'Complete', 'On Hold', 'At Risk']);
 
@@ -101,6 +109,100 @@ function normalize(bi) {
   };
 }
 
+// ── Mathis's bid line changes (PR 4 G4) ───────────────────────────────────
+// Who may mark a line complete on the Schedule tab (toggleBidItemComplete:
+// perm.canEdit, level 2 and up in every division). Through Mathis (the
+// `markComplete` knob) a line may be marked so where the Bid Items view is
+// shut to the login (Paving, Kiewit and Mansio level 2), when the line sent
+// differs from the stored line in is_complete alone.
+const MARK_LEVELS = Object.freeze(['level2', 'level3', 'admin']);
+const BID_LEVEL_REFUSAL = 'Your level in this division cannot change bid lines.';
+// A value as the pages and the server keep it: '10' is 10, '' and none are null.
+function canonLine(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v === 'string' && /^-?(?:\d+\.?\d*|\.\d+)$/.test(v.trim())) return Number(v.trim());
+  if (Array.isArray(v)) return v.map(canonLine);
+  if (isObjVal(v)) {
+    const o = {};
+    for (const k of Object.keys(v).sort()) o[k] = canonLine(v[k]);
+    return o;
+  }
+  return v;
+}
+/** Does `sent` differ from the stored line `stored` in is_complete alone (or not at all)? */
+function completeOnly(sent, stored) {
+  if (!isObjVal(sent) || !isObjVal(stored)) return false;
+  const keys = new Set(Object.keys(sent).concat(Object.keys(stored)));
+  keys.delete('is_complete');
+  for (const k of keys) {
+    if (JSON.stringify(canonLine(sent[k])) !== JSON.stringify(canonLine(stored[k]))) return false;
+  }
+  return true;
+}
+const bidOf = value => (isObjVal(value) && Array.isArray(value.bidItems) ? value.bidItems : []);
+/**
+ * A line added (`add`, any caller: insert-only) or taken out (`remove`, the
+ * Mathis knob bidLine: 'remove') on the version read, the bid computed from
+ * the record at that version and written only over it. Answers, and returns
+ * { answered: true }, where it cannot go on; else { rows }, as step 1's
+ * statement returns them (no line before: no code is renamed).
+ *   add:    409 Exists where the bid holds the id. Placed after the line
+ *           `after` names (null: first), else after the last line with its
+ *           cost code (addBidSubCode), else at the end. Where the price is
+ *           kept (`keep`), added with none, as step 1 adds one.
+ *   remove: every line of the id; below level 3 (`keep`) a priced one is
+ *           refused, as the page's removeBidItem refuses it.
+ */
+async function placeLine(sql, res, o) {
+  const row = await JV.readVersioned(sql, o.scopedKey);
+  if (JV.refuseOnBase(res, row, o.weigh)) return { answered: true };
+  const bid = bidOf(row.value).slice();
+  const at = bid.findIndex(l => isObjVal(l) && String(l.id) === o.id);
+  let next, lineAfter = null;
+  if (o.remove) {
+    if (at < 0) {
+      res.status(409).json({ error: 'Refused', detail: 'That bid line is not on this job, so nothing was removed.' });
+      return { answered: true };
+    }
+    if (o.keep && bid.some(l => isObjVal(l) && String(l.id) === o.id && hasPrice(l))) {
+      res.status(403).json({ error: 'Refused', detail: 'This line has a price, so only level 3 or admin can remove it.' });
+      return { answered: true };
+    }
+    next = bid.filter(l => !(isObjVal(l) && String(l.id) === o.id));
+  } else {
+    if (at >= 0) {
+      res.status(409).json({ error: 'Exists', detail: 'This job already has a bid line with that id, so nothing was added.' });
+      return { answered: true };
+    }
+    let pos = -1;
+    if (o.after === null) pos = 0;
+    else if (o.after !== undefined) {
+      const a = bid.findIndex(l => isObjVal(l) && String(l.id) === o.after);
+      if (a >= 0) pos = a + 1;
+    }
+    if (pos < 0) {
+      const cc = String(o.line.cost_code || '');
+      const last = bid.map((l, i) => (isObjVal(l) && String(l.cost_code || '') === cc ? i : -1)).filter(i => i >= 0).pop();
+      pos = last == null ? bid.length : last + 1;
+    }
+    lineAfter = o.line;
+    next = bid.slice(0, pos).concat([o.line], bid.slice(pos));
+  }
+  const rows = await sql`
+    UPDATE app_data
+    SET value = jsonb_set(value, ARRAY['bidItems'], ${JSON.stringify(next)}::jsonb),
+        updated_at = GREATEST(clock_timestamp(), app_data.updated_at + interval '1 microsecond')
+    WHERE key = ${o.scopedKey}
+      AND jsonb_typeof(value) = 'object'
+      AND value->'archived' IS DISTINCT FROM 'true'::jsonb
+      AND updated_at = ${o.base}::timestamptz
+    RETURNING 1 AS found, NULL::jsonb AS line_before, ${JSON.stringify(lineAfter)}::jsonb AS line_after,
+              CASE WHEN ${o.keep}::boolean THEN value->'bidItems' END AS bid_after,
+              to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+  `;
+  return { rows };
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'PUT, OPTIONS');
@@ -143,8 +245,12 @@ module.exports = async (req, res) => {
   // Nor from a level the page does not open the Bid Items view for
   // (BID_EDIT_LEVELS): no page sends one, so a refusal costs no page's user
   // an edit. Before anything touches the database.
-  if (!mayEditBid(payload, division)) {
-    return res.status(403).json({ error: 'Your level in this division cannot change bid lines.' });
+  // Mark Complete through Mathis (MARK_LEVELS above): the line itself is
+  // weighed once the version is read (below).
+  const markOnly = !mayEditBid(payload, division) && MK.knob(req, projectKey, 'markComplete') === true
+    && MARK_LEVELS.includes(levelFor(payload, division));
+  if (!mayEditBid(payload, division) && !markOnly) {
+    return res.status(403).json({ error: BID_LEVEL_REFUSAL });
   }
 
   const { bidItem, ts: clientTs } = req.body || {};
@@ -177,6 +283,15 @@ module.exports = async (req, res) => {
   // poll doesn't re-trigger loadProjects on its next 60s tick — the
   // client also updates its local _lastProjIndexTs to this same value.
   const indexTs = Number.isFinite(Number(clientTs)) ? Number(clientTs) : Date.now();
+  // A line added only where the bid does not hold its id (`add`, with
+  // `after`: placeLine), or taken out (Mathis's bidLine: 'remove'). Pages
+  // send neither.
+  const add = Boolean(req.body && req.body.add === true);
+  const after = req.body && Object.prototype.hasOwnProperty.call(req.body, 'after')
+    ? (req.body.after === null ? null : String(req.body.after)) : undefined;
+  const removing = MK.knob(req, projectKey, 'bidLine') === 'remove';
+  if ((add || removing) && markOnly) return res.status(403).json({ error: BID_LEVEL_REFUSAL });
+  if (add && removing) return res.status(400).json({ error: 'A line is added or removed, not both' });
 
   const item = normalize(bidItem);
   const { companyCode } = payload;
@@ -206,6 +321,19 @@ module.exports = async (req, res) => {
   const scopedIndexKey = `${companyCode}:${indexKey}`;
 
   try {
+    // A line added with a price by a login that may not price lines: refused,
+    // never added without it (api/lib/job-money-keep.js REFUSALS).
+    if (add && keep && hasPrice(bidItem)) return refuseMoney(res, 'add-priced', payload, `a bid line of ${projectKey}`);
+    // Mark Complete through Mathis: the stored line at the version read, and
+    // the line sent different from it in is_complete alone.
+    if (markOnly) {
+      const row = await JV.readVersioned(sql, scopedProjectKey);
+      if (JV.refuseOnBase(res, row, { base: baseVersion, key: projectKey, archive: { line: true },
+        missing: r => r.status(404).json({ error: 'Project blob not found — create the project first' }) })) return;
+      const held = bidOf(row.value).filter(l => isObjVal(l) && String(l.id) === id);
+      if (!held.length || !held.every(l => completeOnly(bidItem, l))) return res.status(403).json({ error: BID_LEVEL_REFUSAL });
+    }
+
     // 0. A caller below level 3 whose page does not say it draws no money —
     //    a tab opened before the pages drew none, a login moved down since its
     //    page loaded — is told when the line it sends would change the stored
@@ -215,7 +343,7 @@ module.exports = async (req, res) => {
     //    A job with no record, a deleted one and an archived one are answered
     //    by step 1, as before. A price a level 3 saves after this read is kept
     //    all the same: step 1 keeps the price the line holds then.
-    if (keep && !costFree) {
+    if (keep && !costFree && !add && !removing) {
       //    The version first, read in the same statement as the
       //    line it weighs: a line read before another save is answered
       //    Conflict, not weighed for its price against a record its page did
@@ -277,7 +405,13 @@ module.exports = async (req, res) => {
     const addJson = keep ? JSON.stringify(itemKept) : itemJson;
     // On a version (above): the same statement, into the record only at that
     // version, stamped with a version of its own, which it hands back.
-    const result = await sql`
+    const placed = add || removing ? await placeLine(sql, res, {
+      scopedKey: scopedProjectKey, id, base: baseVersion, keep, remove: removing, after, line: keep ? itemKept : item,
+      weigh: { base: baseVersion, key: projectKey, archive: { line: true },
+        missing: r => r.status(404).json({ error: 'Project blob not found — create the project first' }) },
+    }) : null;
+    if (placed && placed.answered) return;
+    const result = placed ? placed.rows : await sql`
       WITH was AS (
         SELECT e.v AS line
           FROM app_data a
@@ -310,9 +444,18 @@ module.exports = async (req, res) => {
                                               OR (pr.priced AND p.key = ANY(${[...PRICED_LINE_KEYS]}::text[])))
                                       || CASE WHEN jsonb_typeof(e->'pctBasis') = 'object'
                                               THEN jsonb_build_object('pctBasis', e->'pctBasis')
+                                              -- A quantity or change orders that move: compared as
+                                              -- normalize() reads them (a stored '800' is the 800 it
+                                              -- sends, none is 0, no change orders is []), so a save
+                                              -- that leaves them as they were (Mark Complete, a date)
+                                              -- gives the line no basis.
                                               WHEN pr.priced
-                                               AND ((${itemJson}::jsonb->'quantity') IS DISTINCT FROM (e->'quantity')
-                                                 OR (${itemJson}::jsonb->'change_orders') IS DISTINCT FROM (e->'change_orders'))
+                                               AND (COALESCE(CASE jsonb_typeof(e->'quantity')
+                                                               WHEN 'number' THEN (e->>'quantity')::numeric
+                                                               WHEN 'string' THEN substring(e->>'quantity' FROM ${QTY_TEXT_FIGURE})::numeric
+                                                             END, 0) IS DISTINCT FROM (${itemJson}::jsonb->>'quantity')::numeric
+                                                 OR (${itemJson}::jsonb->'change_orders') IS DISTINCT FROM
+                                                    (CASE WHEN jsonb_typeof(e->'change_orders') = 'array' THEN e->'change_orders' ELSE '[]'::jsonb END))
                                               THEN jsonb_build_object('pctBasis', jsonb_build_object(
                                                      'quantity', COALESCE(e->'quantity', 'null'::jsonb),
                                                      'change_orders', CASE WHEN jsonb_typeof(e->'change_orders') = 'array'
@@ -380,6 +523,19 @@ module.exports = async (req, res) => {
           updated_at = NOW()
       WHERE key = ${scopedIndexKey}
     `;
+
+    // A line taken out: its Turf mirror row goes too; no code is renamed
+    // (steps 4 to 6), and its daily entries and orders keep theirs.
+    if (removing) {
+      if (projectKey.startsWith('fct_project_')) {
+        try {
+          await sql`DELETE FROM bid_items WHERE id = ${id} AND company_code = ${companyCode}`;
+        } catch (mirrorErr) {
+          console.warn(`[bid-items] normalized mirror delete failed for company=${companyCode} project=${projectId} bidItem=${id}: ${mirrorErr.message}`);
+        }
+      }
+      return res.json(Object.assign({ ok: true, removed: true }, JV.wantsVersions(req) ? { version: result[0].version } : {}));
+    }
 
     // 3. Mirror into the normalized bid_items table — turf only.
     //

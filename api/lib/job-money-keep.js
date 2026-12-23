@@ -731,6 +731,13 @@ const REFUSALS = Object.freeze({
     status: 409, error: 'Reload',
     detail: 'Others were saving the cost rows at the same moment, so this change was not saved. Reload the page, then make the change again.',
   }),
+  // A bid line added (api/bid-items.js `add`, which Mathis sends) with a price
+  // by a login that may not price lines: refused, never added without it.
+  // ('insert-priced' speaks of a job with no record.)
+  'add-priced': Object.freeze({
+    status: 403, error: 'Refused',
+    detail: 'Only level 3 or admin can add a line with a price, so it was not added.',
+  }),
 });
 
 const logText = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
