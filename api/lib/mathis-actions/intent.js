@@ -1287,7 +1287,7 @@ FAMILY_KINDS.bonus = [];
 // a third word; and it does not name the library as the place without a vault
 // destination. "attach" or "upload" with a file on this turn needs no
 // destination: the tool asks where, with buttons.
-const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post'];
 // "file" is a verb only when no determiner or question word comes before it.
 const FILE_NOT_VERB_BEFORE = new Set(['this', 'that', 'the', 'a', 'an', 'my', 'your', 'which', 'what', 'these', 'those', 'any',
   'each', 'every', 'one', 'our', 'their', 'his', 'her', 'its', 'whose', 'same', 'new', 'old', 'last', 'first', 'next']);
@@ -1310,6 +1310,45 @@ function words(message) {
 // these (docs8 A): "upload this to documents", "put it in Permits".
 const POINTER_WORDS = new Set(['this', 'that', 'it', 'these', 'those', 'them']);
 
+// ── More places (docs8 B): only for a console that claims 'places' ──────────
+// "post" files ("post this PDF to the Safety Center"); the Safety Center, the
+// report logo and the library are places. "library" is the place only after
+// "to", "into", "in" or "under" ("save this to my library", "in my library
+// folder Specs"): "put my library photos in the Photos folder" names where
+// the files come from, and stays a Documents filing. Without the claim none
+// of these words counts, and the gate answers as it always did.
+const PLACE_ROW_KINDS = ['library.file', 'branding.logo'];
+const PLACE_FILE_KINDS = ['safety.document.post'];
+const POST_VERB_RE = /^post(?:s|ing)?$/;
+// "post" after a determiner or a describing word is a noun ("compare this to
+// the latest post on the Safety Center").
+const POST_NOT_VERB_BEFORE = new Set([...FILE_NOT_VERB_BEFORE, 'latest', 'recent', 'previous', 'blog', 'weekly', 'daily', 'safety',
+  'social', 'facebook', 'job', 'site', 'news']);
+// "keep", "drop" and "move" file a chat file only into a place named with
+// them ("keep this in my library", "drop this in the Safety Center", "move
+// this to my library folder Specs"); "move this file to Permits" stays the
+// Documents family's.
+const PLACE_VERB_RE = /^(?:keep(?:s|ing)?|drop(?:s|ped|ping)?|move[sd]?|moving)$/;
+// A job's Documents named as the place: Documents, a job, General, an order.
+const DOCS_PLACE_RE = /\bdocuments\b|\bdocs\b|\bjob(?:'s|s)?\b|\bgeneral\b|\bnon[\s-]?job\b|\bp\.?\s?o\b|\bpurchase\s+orders?\b/i;
+const LIB_DEST_RE = /\b(?:to|into|in|inside|under)\s+(?:(?:my|our|the)\s+)?(?:mathis\s+)?library\b|\b(?:to|into|in|inside|under)\s+my\s+files\b/i;
+const SAFETY_CENTER_RE = /\bsafety\s+cent(?:er|re)\b/i;
+const LOGO_RE = /\blogo\b/i;
+// The report logo as the place, never as the file ("put the company logo in
+// my library" files a logo into the library): "as our report logo", "to the
+// logo", "use this as our logo", "make this the report logo", "set this as
+// the logo", "change the report logo to this", "replace our logo with this
+// image".
+const LOGO_PLACE_RE = /\b(?:as|to|into|for|on)\s+(?:(?:our|the|a|my|company(?:'s)?|report(?:s|'s)?|reporting|customer|new)\s+){0,3}logo\b/i;
+const USE_AS_LOGO_RE = /\b(?:use|set)\s+(?:[\w'.-]+\s+){1,4}?as\s+(?:[\w'.-]+\s+){0,3}?logo\b/i;
+const LOGO_FILE = "(?:this|that|it|the\\s+(?:attached\\s+)?(?:image|picture|photo|file|png|jpe?g)|an?\\s+(?:image|picture|photo|file|png|jpe?g)|my\\s+(?:image|picture|photo|file))";
+const SET_LOGO_RE = new RegExp(`\\b(?:make|makes|making)\\s+${LOGO_FILE}\\s+(?:(?:our|the|a|my|company(?:'s)?|new|report(?:s|'s)?)\\s+){1,3}logo\\b`
+  + `|\\b(?:change|changes|changing|update|updates|updating|replace|replaces|replacing|swap|switch|set)\\s+(?:(?:our|the|a|my|company(?:'s)?|report(?:s|'s)?|current)\\s+){0,3}logo\\s+(?:to|with|for)\\s+${LOGO_FILE}\\b`, 'i');
+// Words about the report logo, for what is said about filing ("can you
+// change our report logo?"): a change word, then "logo".
+const LOGO_TALK_RE = /\b(?:change|update|replace|swap|set|use|upload|add|new|put)\b[^.?!]{0,40}?\blogo\b/i;
+const logoPlace = t => LOGO_PLACE_RE.test(t) || USE_AS_LOGO_RE.test(t) || SET_LOGO_RE.test(t);
+
 /**
  * { filing, help } from the typed words and the number of files on this turn.
  * hadFiles (docs8 A): a file was attached to an earlier question of this
@@ -1323,56 +1362,100 @@ const POINTER_WORDS = new Set(['this', 'that', 'it', 'these', 'those', 'them']);
  * noun ("read my upload") is not a request. Which earlier file is still tied
  * to the typed words at the card (files.js resolveFiles).
  */
-function readFiling(message, fileCount, hadFiles) {
+function readFiling(message, fileCount, hadFiles, opts) {
   const t = textOf(message);
   const help = HELP_RE.test(t);
-  if (!t || help) return { filing: false, help };
+  const places = Boolean(opts && opts.places);
+  const none = { filing: false, help, places: [] };
+  if (!t || help) return none;
   const files = Number(fileCount) || 0;
-  if (filingIn(t, files, false)) return { filing: true, help };
-  if (files > 0 || !hadFiles) return { filing: false, help };
-  return { filing: requestClauses(t).some(c => filingIn(c, 0, true)), help };
+  const now = filingIn(t, files, false, places);
+  if (now.filing) return Object.assign({ help }, now);
+  if (files > 0 || !hadFiles) return none;
+  for (const c of requestClauses(t, places ? REQUEST_PLACE_VERB_RE : REQUEST_VERB_RE)) {
+    const r = filingIn(c, 0, true, places);
+    if (r.filing) return Object.assign({ help }, r);
+  }
+  return none;
 }
 
-/** Is this text a filing request? `earlier`: a file from an earlier question can be the one filed. */
-function filingIn(t, files, earlier) {
+/**
+ * Is this text a filing request? { filing, places }. `earlier`: a file from
+ * an earlier question can be the one filed. `places` (docs8 B): the console
+ * claims 'places', and the places the words name are read.
+ */
+function filingIn(t, files, earlier, places) {
   const w = words(t);
+  const no = { filing: false, places: [] };
   // A file word as a third word already counts (below); "this", "that" or
   // "it" counts only when a file was attached earlier.
   const pointer = earlier && w.some(x => POINTER_WORDS.has(x));
+  // docs8 B: the places these words name, for a console that claims 'places'.
+  const placeKinds = () => {
+    const out = [];
+    // "to my library", or a folder named with no library word and no word of
+    // a job's Documents ("in my Specs folder" may be a library folder: the
+    // builders ask). "my library photos" names where the files come from.
+    if (LIB_DEST_RE.test(t) || (!LIBRARY_RE.test(t) && !DOCS_PLACE_RE.test(t) && w.some(x => x === 'folder' || x === 'folders'))) out.push('library.file');
+    if (SAFETY_CENTER_RE.test(t)) out.push('safety.document.post');
+    if (logoPlace(t)) out.push('branding.logo');
+    return out;
+  };
+  // "use this as our report logo", "make this the report logo": a file put
+  // somewhere, with no filing verb.
+  if (places && (USE_AS_LOGO_RE.test(t) || SET_LOGO_RE.test(t)) && (files > 0 || earlier || w.some(x => FILE_WORDS.has(x)))) {
+    return { filing: true, places: ['branding.logo'] };
+  }
   const verbs = [];
+  const placeNamed = places && (LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || LOGO_PLACE_RE.test(t));
   w.forEach((x, i) => {
     // With a file on this turn, "link this file to PO-0042" files it (G2):
     // the Documents family's link is for a file already in Documents.
-    if (!FILING_VERB_RE.test(x) && !(files > 0 && LINK_VERB_RE.test(x))) return;
+    if (!FILING_VERB_RE.test(x) && !(files > 0 && LINK_VERB_RE.test(x)) && !(places && placeVerbAt(w, i)) && !(placeNamed && PLACE_VERB_RE.test(x))) return;
     if (/^fil(e|es|ing)$/.test(x) && i > 0 && FILE_NOT_VERB_BEFORE.has(w[i - 1])) return;
     verbs.push(i);
   });
-  if (!verbs.length) return false;
+  if (!verbs.length) return no;
   const dests = [];
-  w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x)) dests.push(i); });
+  const logoDest = places && LOGO_PLACE_RE.test(t);
+  w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x) || (logoDest && x === 'logo')) dests.push(i); });
   for (let i = 0; i + 1 < w.length; i++) {
     if (DEST_TWO.includes(`${w[i]} ${w[i + 1]}`)) dests.push(i, i + 1);
     if (w[i] === 'po' && /^#?\d+$/.test(w[i + 1])) dests.push(i);
   }
+  // The library named as the place (docs8 B): a destination of its own,
+  // never the same word as a verb.
+  if (places && LIB_DEST_RE.test(t)) dests.push(-1);
   const fileWords = [];
   w.forEach((x, i) => { if (FILE_WORDS.has(x)) fileWords.push(i); });
   const attachVerb = verbs.some(i => /^(attach|upload)/.test(w[i]));
-  // The library as the place, with no vault destination but "folder".
-  const strongDest = dests.some(i => !['folder', 'folders'].includes(w[i]));
-  if (LIBRARY_RE.test(t) && !strongDest) return false;
+  // The library as the place, with no vault destination but "folder". A
+  // console that claims 'places' files into the library instead (docs8 B).
+  const strongDest = dests.some(i => i >= 0 && !['folder', 'folders'].includes(w[i]));
+  if (!places && LIBRARY_RE.test(t) && !strongDest) return no;
+  let ok = false;
   for (const v of verbs) {
     for (const d of dests) {
       if (d === v) continue;
-      if (files > 0 || pointer || fileWords.some(f => f !== v && f !== d)) return true;
+      if (files > 0 || pointer || fileWords.some(f => f !== v && f !== d)) { ok = true; break; }
     }
+    if (ok) break;
   }
-  return attachVerb && (files > 0 || earlier);
+  if (!ok && attachVerb && (files > 0 || earlier)) ok = true;
+  return { filing: ok, places: ok && places ? placeKinds() : [] };
+}
+
+/** "post" as a verb at word i: not after a determiner or a describing word ("the latest post"). */
+function placeVerbAt(w, i) {
+  return POST_VERB_RE.test(w[i]) && !(i > 0 && POST_NOT_VERB_BEFORE.has(w[i - 1]));
 }
 
 // A request's clause (docs8 A): its filing verb in the plain form, first, or
 // after words that only lead a request in ("ok", "please", "Mathis", "can
-// you", "I want you to"...). Clauses are split at punctuation, "and" and "then".
+// you", "I want you to"...). Clauses are split at punctuation, "and" and
+// "then". A console that claims 'places' (docs8 B) also has "post" and "use".
 const REQUEST_VERB_RE = /^(?:attach|upload|file|put|save|store|add)$/;
+const REQUEST_PLACE_VERB_RE = /^(?:attach|upload|file|put|save|store|add|post|use|set|make|change|update|replace|swap|keep|drop|move)$/;
 const REQUEST_LEAD_RE = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|great|good|perfect|thanks|thank\s+you|now|then|also|just|so|and|hey|hi|mathis|please|pls|go\s+ahead\s+and|(?:can|could|would|will)\s+(?:you|u)|i\s+(?:want|need)\s+you\s+to|i(?:'d|\s+would)\s+like\s+you\s+to)\s+)*$/;
 function requestClauses(t, verbRe = REQUEST_VERB_RE) {
   const out = [];
@@ -1446,16 +1529,22 @@ function fileNamed(text) {
  * this file").
  */
 function fileTalk(message) {
+  const t = textOf(message);
   // A file's delete is never filing ("delete the old permit file").
-  if (DELETE_RE.test(textOf(message))) return { verb: false, fileWord: false };
+  if (DELETE_RE.test(t)) return { verb: false, fileWord: false };
   const w = words(message);
+  // docs8 B: a place named (the Safety Center, the library, the report logo)
+  // says what is filed as a file word does ("can you post this to the Safety
+  // Center?"), for every console: one without the places is told to reload.
+  const placeNamed = LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t);
+  if (LOGO_TALK_RE.test(t)) return { verb: true, fileWord: true };
   const verbs = [];
   w.forEach((x, i) => {
-    if (!FILING_VERB_RE.test(x)) return;
+    if (!FILING_VERB_RE.test(x) && !placeVerbAt(w, i) && !(placeNamed && PLACE_VERB_RE.test(x))) return;
     if (/^fil(e|es|ing)$/.test(x) && i > 0 && (FILE_NOT_VERB_BEFORE.has(w[i - 1]) || verbs.includes(i - 1))) return;
     verbs.push(i);
   });
-  const fileWord = w.some((x, i) => HELP_FILE_WORDS.has(x) && !verbs.includes(i));
+  const fileWord = placeNamed || w.some((x, i) => HELP_FILE_WORDS.has(x) && !verbs.includes(i));
   return { verb: verbs.length > 0, fileWord };
 }
 
@@ -1488,9 +1577,13 @@ function filesHelpOf(message, fileCount, hadFiles) {
 const MAKE_FILE_RE = /\b(?:create|creates|creating|make|makes|making|write|writes|writing|draft|drafts|drafting|build|builds|building|generate|generates|generating|export|exports|exporting)\s+(?:(?:me|us|a|an|the|some|one|new|quick|short|blank|simple|basic)\s+)*(?:documents?|docs?|files?|pdfs?|spreadsheets?|excel|csv|letters?|rfqs?|memos?|word(?=\s+(?:docs?|documents?|files?)\b|\s*[.,;:!?]|\s*$))\b(?!\s+folders?\b)/i;
 const MAKE_AS_RE = /\b(?:export|exports|exporting|save|saves|saving|download|downloads|downloading|turn|turns|turning|convert|converts|converting)\b[^.?!]{0,120}?\b(?:as|to|into)\s+(?:an?\s+)?(?:pdfs?|excel|spreadsheets?|csv|xlsx|docx|word(?=\s+(?:docs?|documents?|files?|format)\b|\s*[.,;:!?]|\s*$))\b/i;
 
-/** The make words: a file of a format asked to be made, whatever else is named. */
+/**
+ * The make words: a file of a format asked to be made, whatever else is
+ * named. A file made the report logo ("make the file our report logo", "use
+ * it as our logo", docs8 B) is a file put somewhere, never one asked for.
+ */
 function makeWordsOf(message) {
-  const t = unquoted(textOf(message));
+  const t = unquoted(textOf(message)).replace(new RegExp(SET_LOGO_RE.source, 'gi'), ' ').replace(new RegExp(USE_AS_LOGO_RE.source, 'gi'), ' ');
   return Boolean(t.trim()) && (MAKE_FILE_RE.test(t) || MAKE_AS_RE.test(t));
 }
 
@@ -1510,7 +1603,8 @@ function makeHelpOf(message, records) {
 // "the Gravel Spec document". "it", "this", "them" or a bare "a file" names
 // none, and nor does the place ("in the Riverside Complex photos folder").
 const CLAUSE_BREAK_RE = /[,;:!?\n]+|\.(?=\s|$)|\s(?:and|then)\s/i;
-const FILING_VERB_AT_RE = /\b(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?)\b/i;
+// docs8 B's place verbs too ("post the Toolbox Week 12 document to the Safety Center").
+const FILING_VERB_AT_RE = /\b(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?|post(?:s|ing)?|keep(?:s|ing)?|drop(?:s|ped|ping)?|move[sd]?|moving)\b/i;
 const OBJECT_END_RE = /\s(?:to|in|into|onto|on|under|inside|for|at|as|with)\s/i;
 function filingNamesFile(message) {
   // A quoted title is one word here: a comma, an "and" or a "to" inside it splits nothing.
@@ -1778,7 +1872,9 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   // PO-0043") is a filing request: the filing tools', never the Documents
   // family's (G2), whatever the console claims. A file's delete is never a
   // filing request.
-  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc') && readFiling(message, fileCount, hadFiles).filing) {
+  const claimsPlaces = Array.isArray(renders) && renders.includes('places');
+  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc')
+      && readFiling(message, fileCount, hadFiles, { places: claimsPlaces }).filing) {
     out.families = out.families.filter(f => f !== 'doc');
     out.delFamilies = (out.delFamilies || []).filter(f => f !== 'doc');
     if (!out.families.length && !out.po && Array.isArray(out.kinds) && !out.kinds.length) out.offer = false;
@@ -1787,10 +1883,24 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   // in the user's own conversation, on filing words or an open filing question.
   out.files = false;
   out.fileKinds = null;
+  // docs8 B: the places' tools (registry.placeToolsFor), only for a console
+  // that claims 'places': on the place words typed now, or an open question
+  // about one of them. placeKinds narrows to those places.
+  out.places = false;
+  out.placeKinds = null;
+  out.placesOld = false;
   if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('files') || !threadOwned || shared) return out;
   const open = needs && typeof needs === 'object' && FILE_KINDS.includes(needs.kind) ? needs : null;
   const answer = Boolean(open && isChoiceAnswer(message, open));
-  const f = readFiling(message, fileCount, hadFiles);
+  const f = readFiling(message, fileCount, hadFiles, { places: claimsPlaces });
+  // A console from before the places (docs8 B), asked to file into one of
+  // them: the chat handler tells it to reload.
+  if (!claimsPlaces && !answer) {
+    const fp = readFiling(message, fileCount, hadFiles, { places: true });
+    const t = textOf(message);
+    out.placesOld = (LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t))
+      && Boolean((fp.filing && fp.places.length) || filesHelp || out.filesAsked);
+  }
   // Files help overrides a filing reading: there is nothing to file yet. So
   // does a file asked to be made with no file on this turn or earlier ("create
   // a document and upload it to my library"): that file cannot be made yet.
@@ -1803,8 +1913,20 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   // ...and the model is told the file cannot be made.
   if (f.filing && madeNotNamed) out.makeHelp = true;
   out.intent = Object.assign({}, out.intent, { filing });
-  if (filing) { out.files = true; return out; }
-  if (open) { out.files = true; out.fileKinds = [open.kind]; }
+  if (filing) {
+    out.files = true;
+    if (claimsPlaces && f.places.length) { out.places = true; out.placeKinds = f.places.slice(); }
+    return out;
+  }
+  if (open) {
+    out.files = true;
+    out.fileKinds = [open.kind];
+    if (claimsPlaces && PLACE_FILE_KINDS.includes(open.kind)) { out.places = true; out.placeKinds = [open.kind]; }
+  }
+  if (claimsPlaces && needs && typeof needs === 'object' && PLACE_ROW_KINDS.includes(needs.kind)) {
+    out.places = true;
+    out.placeKinds = [needs.kind];
+  }
   return out;
 }
 
@@ -1812,7 +1934,10 @@ function gatePO({ message, renders, threadOwned, shared, needs, records, makeHel
   const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], delKinds: {}, po: false, intent: readIntent(message, records) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
-  const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind) ? needs : null;
+  // docs8 B: an open question about a place (the library, the logo) reopens
+  // its tool through gate's places path alone, never as a row family's.
+  const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind)
+    && !PLACE_ROW_KINDS.includes(needs.kind) ? needs : null;
   // A choice button's text is the server's or a record's (a job's name, an
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
@@ -1858,7 +1983,7 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

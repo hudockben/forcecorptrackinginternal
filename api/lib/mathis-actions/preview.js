@@ -226,7 +226,11 @@ function cardAllow(card, authz) {
   const division = card.division;
   // A row kind's tier is the reader's level in the card's division (kinds/);
   // a purchase-order or file card's is the PO tier, as before.
-  const tier = rowKinds.isRowKind(card.kind) ? rowKinds.tierFor(card.kind, authz, division) : policy.tierFor(authz, division);
+  // docs8 B: a Safety Center post at the Safety Center's own level (its
+  // supervisors), as its page shows the documents to post.
+  const tier = card.kind === 'safety.document.post'
+    ? (authz && require('../safety').safetyCapabilities(authz).canManage ? 'level3' : 'none')
+    : rowKinds.isRowKind(card.kind) ? rowKinds.tierFor(card.kind, authz, division) : policy.tierFor(authz, division);
   return { tier, allow: (registry.CARD_FIELDS[card.kind] || {})[tier] || { rows: [], sections: [], tags: [] } };
 }
 
@@ -372,7 +376,10 @@ function touchedOut(t) {
   if (t && typeof t.kind === 'string' && ROW_RECORDS.includes(t.kind)) {
     const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && (ROW_RECORDS.includes(x.kind) || x.kind === 'po'))
       .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
-    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids), ...(also.length ? { also } : {}) };
+    // documentIds (docs8 B): a Safety Center post is a file card, which the
+    // console announces by its new documents.
+    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids), ...(also.length ? { also } : {}),
+      ...(Array.isArray(t.documentIds) ? { documentIds: list(t.documentIds) } : {}) };
   }
   return { kind: 'po', divisions: list(t && t.divisions), ids: list(t && t.ids) };
 }
@@ -2135,6 +2142,8 @@ const BUILDERS = {
   // builds its cards with this module's pieces.
   propose_attach_to_purchase_order: (b, input) => require('./files').buildAttach(b, input),
   propose_file_to_documents:        (b, input) => require('./files').buildDocs(b, input),
+  // docs8 B: a PDF posted to the Safety Center (a file kind, ./files.js).
+  propose_safety_document:          (b, input) => require('./files').buildSafety(b, input),
 };
 // The row kinds' builders (PR 3, ./kinds): built with this module's pieces.
 Object.assign(BUILDERS, rowKinds.BUILDERS);

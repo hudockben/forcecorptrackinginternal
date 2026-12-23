@@ -113,6 +113,12 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const sha = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const fold = v => txt(v).normalize('NFC').toLowerCase().replace(/[\u2018\u2019'"]/g, '').replace(/\s+/g, ' ').trim();
 const uniqBy = (list, key) => { const seen = new Set(); return list.filter(x => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
+// docs8 B: a target on an order (or one of its deliveries), as against a
+// folder of Documents or the Safety Center; and the word a filed file is
+// said to be "in" or "on" its place with.
+const isPoTarget = t => Boolean(t) && (t.type === 'po' || t.type === 'po_line');
+const inOn = t => (isPoTarget(t) ? 'on' : 'in');
+const SAFETY_KIND = 'safety.document.post';
 
 function sizeLimit() {
   return Math.min(library.MAX_BYTES, storage.maxUploadBytes());
@@ -916,11 +922,36 @@ async function buildDocs(b, input) {
     const po = folderText.replace(/['\u2019]s\b.*$/i, '').replace(/\bfolder\b/i, '').trim();
     return buildAttach(b, { division: inp.division, po, files: inp.files, name: inp.name, note: inp.note });
   }
+  // docs8 B: a console that claims 'places' files into the library too. The
+  // user's words pick the library or a job's Documents; both, or a folder
+  // name both have, is asked, never picked.
+  if (b.ctx.places) {
+    const route = await placeRoute(b, { job: inp.job, folder: folderText });
+    if (route && route.needs) return withKind(route, kind, null, b);
+    if (route === 'library') {
+      // The Documents tool has no "who may read it": the sharing words typed
+      // ("shared with Paving level 3") are carried over, never dropped.
+      const L = require('./kinds/library');
+      return L.BUILDERS.propose_library_filing(b, { file: (Array.isArray(inp.files) ? inp.files : [])[0],
+        folder: folderText || undefined, many: Array.isArray(inp.files) && inp.files.length > 1, who: L.whoTyped(b.ctx.message) || undefined });
+    }
+  }
   // A division with no Documents tab, named by the user as where the file
   // goes ("in quarry General Office", "the Safety Center documents"), not as
   // what the file is ("this trucking ticket", "the quarry stone invoice").
   for (const [d, words] of Object.entries(OTHER_DIVISION_WORDS)) {
     if (words.some(w => placeTyped(b, w, { tails: DIVISION_PLACE_TAIL })) && !policy.DOCS_DIVISIONS.some(x => preview.divisionTyped(b, x))) {
+      if (b.ctx.places) {
+        // docs8 B: the Safety Center is a place for its supervisors; Quarry
+        // and purchasing keep the paperclip answer; Trucking has no place
+        // for files. The library is offered after, where this login may share.
+        if (d === 'safety') {
+          if (policy.fileAllowed(b.authz, SAFETY_KIND, 'safety').ok) return buildSafety(b, { file: (Array.isArray(inp.files) ? inp.files : [])[0] });
+          return { refused: endSentence(policy.fileAllowed(b.authz, SAFETY_KIND, 'safety').reason), kind: SAFETY_KIND, division: 'safety' };
+        }
+        const said = d === 'trucking' ? 'Trucking has no place for files on its pages.' : policy.fileAllowed(b.authz, kind, d).reason;
+        return { refused: `${said}${libraryOffer(b.authz, d, d !== 'trucking')}`, kind, division: d };
+      }
       return { refused: policy.fileAllowed(b.authz, kind, d).reason, kind, division: d };
     }
   }
@@ -1058,6 +1089,310 @@ async function buildDocs(b, input) {
   return { kind, verb: 'file', division, record: where, card: fileCard(b, o), items: fileItems(o) };
 }
 
+// ── More places (docs8 B): the Safety Center, and the library-or-Documents question ──
+
+const NO_SUCH_FILE = 'No such file in your library.';
+
+/**
+ * One file for a place's card (the Safety Center, the library, the logo):
+ * { src, origin, notes } | needs | { error } | { refused }. A file this login
+ * cannot read, by its id or its name, is "No such file in your library.",
+ * whatever the reason, and nothing about it is said.
+ */
+async function placeSource(b, ref, kind, division) {
+  b._fileRefs = ref ? [ref] : [];
+  const resolved = await resolveFiles(b, ref ? [ref] : []);
+  if (resolved.error || resolved.needs) return withKind(resolved, kind, division, b, resolved.seen);
+  if (!resolved.sources.length) {
+    const why = (resolved.notIncluded[0] || {}).reason;
+    const hidden = !why || why === SAYS.unreadable || /^No file of that name/.test(why);
+    return { refused: hidden ? NO_SUCH_FILE : why, kind, division };
+  }
+  return { src: resolved.sources[0].src, origin: resolved.sources[0].origin, notes: resolved.notes || [] };
+}
+
+/**
+ * Who a place's audience adds, for the Safety Center (everyone granted it,
+ * at every level) and the report logo (customer reports and their emails):
+ *   the asker's own private file passes (rule B); a file already readable
+ *   company-wide at sales, with every folder above it, passes; anything
+ *   narrower needs its owner (the logo) or its owner or a company admin (the
+ *   Safety Center), and the tick box. A file Mathis made is refused.
+ */
+function placeAudience(authz, src, origin, place) {
+  const logo = place === 'logo';
+  if (src.madeFromTier) {
+    return { refused: logo ? 'Mathis made this file from company records, so it cannot be the report logo.'
+      : 'Mathis made this file from company records, so it cannot be posted to the Safety Center.' };
+  }
+  const own = Number(src.ownerId) === Number(authz.userId);
+  const sourceKind = origin === 'message' ? 'this message' : own ? 'your library' : `library: ${src.division ? policy.divisionLabel(src.division) : 'company'}`;
+  if (src.visibility === 'private' && own) return { ok: true, sourceKind, sourceLine: 'Your library copy stays private.', needsAck: false };
+  const wide = f => Boolean(f) && f.visibility === 'company' && (f.minLevel || f.min_level) === 'sales';
+  const by = src.meta.ownerName ? `, added by ${src.meta.ownerName}` : '';
+  if (wide(src) && (src.chain || []).every(wide)) return { ok: true, sourceKind, sourceLine: `From the library: company-wide${by}.`, needsAck: false };
+  const limited = libraryAudience(src);
+  const owner = src.meta.ownerName ? ` (${src.meta.ownerName})` : '';
+  if (logo ? !own : !(own || policy.companyAdmin(authz))) {
+    return { refused: logo
+      ? `This library file is limited to ${limited}. Only its owner${owner} can make it the report logo.`
+      : `This library file is limited to ${limited}. Its owner${owner} or a company admin can post it to the Safety Center.` };
+  }
+  return {
+    ok: true, sourceKind, sourceLine: `From the library: limited to ${limited}${by}.`, needsAck: true,
+    ackText: logo
+      ? `This image will be on customer reports and their emails. In the library it is limited to ${limited}.`
+      : `Everyone with access to the Safety Center, at every level, will be able to read this file. In the library it is limited to ${limited}.`,
+  };
+}
+
+const MONTH_KEYS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const pad2 = n => String(n).padStart(2, '0');
+function addDays(iso, n) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** The Monday of the week a text names ("the week of 1/4", "this week", "Dec 21, 2026"), or null. */
+function weekFrom(text, today) {
+  const t = txt(text).toLowerCase();
+  // The date the week is named by ("for the week of 1/4") wins over another
+  // date in the words, such as one in a title ("post this as Rigging 1/2 for
+  // the week of 1/4").
+  const named = /\bweek\s+(?:of|starting|beginning|commencing|from)\s+(?:the\s+)?(?:monday\s+)?(\S.*)$/.exec(t);
+  if (named) {
+    const w = weekFromOne(named[1], today);
+    if (w) return w;
+  }
+  return weekFromOne(t, today);
+}
+
+function weekFromOne(text, today) {
+  const { mondayOf } = require('../safety');
+  const t = txt(text).toLowerCase();
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(txt(today)) ? txt(today) : new Date().toISOString().slice(0, 10);
+  if (/\bthis week\b/.test(t)) return mondayOf(base);
+  if (/\bnext week\b/.test(t)) return mondayOf(addDays(base, 7));
+  if (/\blast week\b/.test(t)) return mondayOf(addDays(base, -7));
+  let m; let y = null; let mo; let d;
+  if ((m = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/.exec(t))) { y = Number(m[1]); mo = Number(m[2]); d = Number(m[3]); }
+  else if ((m = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?\b/.exec(t))) {
+    mo = Number(m[1]); d = Number(m[2]);
+    if (m[3]) y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  } else if ((m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/.exec(t))) {
+    mo = MONTH_KEYS.indexOf(m[1]) + 1; d = Number(m[2]);
+    if (m[3]) y = Number(m[3]);
+  } else return null;
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+  if (y == null) {
+    // No year: the one that puts the date nearest today.
+    const by = Number(base.slice(0, 4));
+    const near = [by - 1, by, by + 1].map(yy => `${yy}-${pad2(mo)}-${pad2(d)}`)
+      .sort((a, c) => Math.abs(Date.parse(`${a}T12:00:00Z`) - Date.parse(`${base}T12:00:00Z`)) - Math.abs(Date.parse(`${c}T12:00:00Z`) - Date.parse(`${base}T12:00:00Z`)));
+    y = Number(near[0].slice(0, 4));
+  }
+  const iso = `${y}-${pad2(mo)}-${pad2(d)}`;
+  const check = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(check.getTime()) || check.toISOString().slice(0, 10) !== iso) return null;
+  return mondayOf(iso);
+}
+
+/** The user's typed words, the newest first: this message, the answers before it, then the request. */
+function newestFirst(b) {
+  const chain = Array.isArray(b.ctx.chain) ? b.ctx.chain.filter(Boolean).map(String) : [];
+  return [txt(b.ctx.message)].concat(chain.slice(1).reverse(), chain.slice(0, 1)).filter(Boolean);
+}
+
+/** The week the user's words name, the newest first: a "week" phrase, or a short answer that is a date. */
+function typedWeek(b, said) {
+  const texts = (said && b.inTyped(said) ? [txt(said)] : []).concat(newestFirst(b));
+  for (const t of texts) {
+    if (!/\bweek\b/i.test(t) && t.replace(/\s+/g, ' ').trim().length > 30) continue;
+    const w = weekFrom(t, b.today);
+    if (w) return w;
+  }
+  return null;
+}
+
+function weekLabel(iso) {
+  const w = require('./kinds/safety').weekText(iso);
+  return w || iso;
+}
+
+/**
+ * docs8 B: a file posted to the Safety Center as the document for one week,
+ * by a safety supervisor. One PDF per card; its title and week come from the
+ * user's typed words or the buttons pressed, never from what the file says.
+ */
+async function buildSafety(b, input) {
+  const inp = input || {};
+  const kind = SAFETY_KIND;
+  const division = 'safety';
+  if (!library.hasLibrary(b.authz)) return { refused: policy.FIELD_NO_LIBRARY, kind };
+  const pol = policy.fileAllowed(b.authz, kind, division);
+  if (!pol.ok) return { refused: endSentence(pol.reason), kind, division };
+  if (!storage.isConfigured()) return { refused: SAYS.storage, kind };
+  const one = await placeSource(b, inp.file, kind, division);
+  if (!one.src) return one;
+  const { src, origin } = one;
+  const why = fileProblem(src);
+  if (why && why !== SAYS.type && why !== SAYS.md) return { refused: why, kind, division };
+  const ct = bareType(src.meta.contentType);
+  if (ct !== 'application/pdf') return { refused: 'The Safety Center takes PDF documents only.', kind, division };
+  const aud = placeAudience(b.authz, src, origin, 'safety');
+  if (aud.refused) return { refused: aud.refused, kind, division };
+
+  // The title the crew sees: typed, or the file's own name pressed.
+  const typedTitle = txt(inp.title).replace(/\s+/g, ' ').trim();
+  const title = typedTitle && b.inTyped(typedTitle) ? typedTitle.slice(0, 160) : '';
+  if (!title) {
+    const own = txt(src.meta.title || src.meta.filename).replace(/\.[A-Za-z0-9]{1,10}$/, '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Safety document';
+    return withKind(preview.needs('title', 'What title should the crew see for it in the Safety Center? Type it, or use the file\'s name.',
+      [{ label: own, value: own }]), kind, division, b);
+  }
+  const weekOf = typedWeek(b, inp.week);
+  if (!weekOf) {
+    const { mondayOf } = require('../safety');
+    const base = /^\d{4}-\d{2}-\d{2}$/.test(txt(b.today)) ? b.today : new Date().toISOString().slice(0, 10);
+    const weeks = [mondayOf(base), mondayOf(addDays(base, 7))].map(weekLabel);
+    return withKind(preview.needs('week', 'Which week is it for? Type a date, or pick one.', weeks.map(w => ({ label: w, value: w }))), kind, division, b);
+  }
+
+  const usage = await store.fileUsage(b.sql, { companyCode: b.co, userId: b.authz.userId });
+  const lim = store.fileLimit(usage, 1, Number(src.meta.sizeBytes));
+  if (lim) return { refused: lim, kind, division };
+  const type = VAULT_TYPES[ct];
+  const filedName = cleanFiledName(src.meta.filename || src.meta.title, type.ext);
+  const f = { src, origin, aud, ct, type, filedName, renamedFrom: filedName !== src.meta.filename ? txt(src.meta.filename) : '' };
+  const week = weekLabel(weekOf);
+  const where = `The Safety Center, as the document for the ${week.replace(/^Week/, 'week')}`;
+  const audience = 'Everyone with access to the Safety Center, at every level: the crew is asked to read and sign it.';
+  const after = { lines: [
+    'Undo (safety supervisors, for 24 hours) archives it: a card of its own, on which you type its title.',
+    'Archived, it comes off the crew\'s list; any signatures on it are kept.',
+  ], takeBack: true };
+  const target = { type: 'safety', division };
+  const targetPrint = sha({ safety: true, title, weekOf });
+  const rows = [preview.row('file', 'File', filedName), preview.row('title', 'Title', title), preview.row('week', 'Week', week)];
+  const o = { kind, division, title: `Post ${title} to the Safety Center`, record: title, files: [f], notIncluded: [], notes: one.notes.slice(),
+    warnings: [], where, audience, after, needsAck: Boolean(aud.needsAck), ackText: aud.ackText || '', note: '',
+    blocks: [{ heading: 'Safety Center', rows }], target, targetPrint, targetKey: `safety:${weekOf}` };
+  const items = fileItems(o);
+  items.forEach(it => { it.request.title = title; it.request.weekOf = weekOf; });
+  return { kind, verb: registry.VERB[kind], division, record: title, card: fileCard(b, o), items };
+}
+
+/** Did a Safety Center post land? Its own table, by the upload's id. */
+async function safetyLanded(sql, row, documentId) {
+  if (!documentId) return { landed: false, exists: false };
+  const r = await sql`SELECT id, title, week_of, filename, size_bytes, storage_key, archived_at, uploaded_at
+    FROM safety_documents WHERE id = ${String(documentId)} AND company_code = ${row.company_code}`;
+  const d = (r || [])[0];
+  if (!d) return { landed: false, exists: false };
+  if (d.archived_at) return { landed: false, exists: true, deleted: true, doc: d };
+  return { landed: true, exists: true, deleted: false, doc: d,
+    print: sha({ id: String(d.id), title: d.title, filename: d.filename, size: Number(d.size_bytes) }) };
+}
+
+/** What a posted document offers its asker now: Undo opens the archive card. */
+function safetyOffers(authz, finishedAt) {
+  const end = Date.parse(finishedAt || new Date().toISOString()) + store.UNDO_MS;
+  const ok = policy.fileAllowed(authz, SAFETY_KIND, 'safety');
+  const trash = ok.ok
+    ? { offered: true, until: new Date(end).toISOString(), note: 'Undo archives it in the Safety Center: a card of its own, on which you type its title.' }
+    : { offered: false, note: 'Undo is not available at your level. A safety supervisor can archive it in the Safety Center.' };
+  return { trash, unlink: { offered: false, note: '' } };
+}
+
+/** Undo of a Safety Center post: the Safety Center's own red archive card (kinds/safety.js). */
+async function safetyUndo({ sql, authz, authorization }, row, { threadId, refuse }) {
+  const clientCard = (r, a) => __clientCard.clientCard(r, a);
+  const items = await store.getItems(sql, row.id);
+  const it = items[0];
+  const f = fileOf(it);
+  const req = reqOf(it);
+  if (!it || f.phase !== 'registered' || !f.documentId) return refuse(409, 'That file was not posted by this card.');
+  const K = require('./kinds/safety');
+  if (!K.supervisorPolicy(authz, 'safety').ok) return refuse(403, 'Undo is not available at your level. A safety supervisor can archive it in the Safety Center.');
+  const d = (await K.readDocs(sql, authz.companyCode)).find(x => x.id === String(f.documentId));
+  if (!d || d.archivedAt) return refuse(409, 'That document is no longer on the crew\'s list, so there is nothing to undo.');
+  if (d.title !== req.title || d.weekOf !== req.weekOf) return refuse(409, `"${req.title}" changed since, so Undo is no longer offered. Ask for the change you want instead.`);
+  const actionId = store.newActionId();
+  const b = new preview.Build({ sql, authz, authorization, threadId, turnId: null, actionId, message: `Undo: ${row.card && row.card.title}`,
+    chain: [], today: new Date().toISOString().slice(0, 10), attachments: [] });
+  const out = await K.buildArchive(b, null, { doc: d });
+  if (!out || !out.card) return refuse(409, (out && (out.error || out.refused)) || 'An undo card could not be made.');
+  out.card.undoOf = row.id;
+  out.card.title = `Undo: ${out.card.title}`;
+  const saved = await store.saveForTurn(sql, { id: actionId, companyCode: authz.companyCode, userId: authz.userId, username: authz.username,
+    threadId, turnId: null, sourceText: `Undo of ${row.id}`, kind: out.kind, verb: out.verb, division: out.division, status: 'proposed',
+    card: out.card, undoOf: row.id }, out.items);
+  if (!saved.row) return refuse(503, 'The undo card could not be saved.');
+  await afterNewCard(sql, authz, saved.row, out);
+  return { status: 200, body: { ok: true, card: clientCard(saved.row, authz) } };
+}
+
+// "to my library", "in my library folder Specs", "my files": the library as
+// the place. A job, Documents, General or an order: a job's Documents.
+const LIB_PLACE_RE = /\b(?:to|into|in|inside|under)\s+(?:(?:my|our|the)\s+)?(?:mathis\s+)?library\b|\b(?:to|into|in|inside|under)\s+my\s+files\b|\bmy\s+library\s+folder\b/i;
+const DOCS_PLACE_RE = /\bdocuments\b|\bdocs\b|\bjob(?:'s|s)?\b|\bgeneral\b|\bnon[\s-]?job\b|\bp\.?\s?o\b|\bpurchase\s+orders?\b/i;
+const placeWordsOf = t => ({ lib: LIB_PLACE_RE.test(txt(t)), docs: DOCS_PLACE_RE.test(txt(t)) });
+const LIB_ANSWER = name => `My library folder ${name}`;
+const DOCS_ANSWER = 'A job\'s Documents folder';
+
+/** Does a folder of a job's Documents fit this name, with no job named? A standard folder's, or a live one in a division this login files in. */
+async function docsFolderFits(b, name) {
+  const want = fold(name);
+  if (!want) return false;
+  // A login that files in no division's Documents has no Documents folder
+  // to choose, standard names included.
+  const divs = policy.docsDivisions(b.authz);
+  if (!divs.length) return false;
+  const docsModule = require('../../documents');
+  const std = docsModule.FIXED_FOLDERS.concat([docsModule.PO_ROOT], docsModule.GENERAL_FOLDERS);
+  if (std.some(f => fold(f.name) === want || fold(txt(f.slug).replace(/-/g, ' ')) === want)) return true;
+  const r = await b.sql`SELECT 1 FROM project_folders WHERE company_code = ${b.co} AND division = ANY(${divs}::text[])
+    AND NOT archived AND lower(btrim(name)) = ${want} LIMIT 1`;
+  return Boolean((r || []).length);
+}
+
+/**
+ * Which place the user's words name, for a console that claims 'places':
+ * 'library', 'docs', or a needs (both fit, or neither said and both a
+ * library folder and a Documents folder have that name). The newest words
+ * win (an answer to this question), then the whole request.
+ */
+async function placeRoute(b, { job, folder } = {}) {
+  const now = placeWordsOf(b.ctx.message);
+  if (now.lib !== now.docs) return now.lib ? 'library' : 'docs';
+  const all = placeWordsOf(b.typed.join(' \n '));
+  const jobTyped = Boolean(txt(job).trim()) && b.inTyped(job);
+  const docs = all.docs || jobTyped;
+  const name = txt(folder).replace(/\bfolder\b/i, '').trim();
+  const ask = () => preview.needs('place', `Your library folder ${name}, or a folder of a job's Documents? Say which.`,
+    [{ label: LIB_ANSWER(name), value: LIB_ANSWER(name) }, { label: DOCS_ANSWER, value: DOCS_ANSWER }]);
+  if (all.lib && !docs) return 'library';
+  if (docs && !all.lib) return 'docs';
+  if (all.lib && docs) return name ? ask() : 'docs';
+  if (!name || !b.inTyped(name)) return 'docs';
+  const lib = await library.folderSources(b.sql, b.authz, name, { max: 1 });
+  const hasLib = lib.folders.length > 0;
+  if (!hasLib) return 'docs';
+  return (await docsFolderFits(b, name)) ? ask() : 'library';
+}
+
+/** The library's offer, after a division with no file place of its own: only to a division this login may share with. */
+function libraryOffer(authz, division, also) {
+  const s = library.libraryScope(authz);
+  if (!s) return ' Your login has no Mathis library.';
+  const t = library.uploadTargets(authz).find(x => x.visibility === 'division' && x.division === division);
+  if (!t) return '';
+  const levels = ['sales', 'basic', 'full'];
+  const upTo = levels.slice(0, levels.indexOf(t.maxLevel) + 1).map(l => library.LEVEL_WORDS[l]).join(' / ');
+  return ` I can ${also ? 'also ' : ''}keep it in your library and share it with ${t.name} (${upTo}).`;
+}
+
 // ── The confirm (3.5) ────────────────────────────────────────────────────────
 
 function fileOf(item) {
@@ -1129,6 +1464,8 @@ async function fileLanded(sql, row, item, documentId, state) {
   const id = documentId || f.documentId || (f.ticket && f.ticket.documentId);
   const req = reqOf(item);
   const t = req.target || {};
+  // docs8 B: a Safety Center post lands in the Safety Center's own table.
+  if (row.kind === SAFETY_KIND) return safetyLanded(sql, row, id);
   const doc = await readDoc(sql, row, item.division, id);
   if (!doc) return { landed: false, exists: false };
   if (doc.deleted_at) return { landed: false, exists: true, deleted: true, doc };
@@ -1143,7 +1480,7 @@ async function fileLanded(sql, row, item, documentId, state) {
 
 function queryFor(t, extra) {
   const q = { division: t.division };
-  if (t.type !== 'folder') q.poId = t.poId;
+  if (isPoTarget(t)) q.poId = t.poId;
   if (t.projectId) q.projectId = t.projectId;
   return Object.assign(q, extra || {});
 }
@@ -1151,7 +1488,7 @@ function queryFor(t, extra) {
 /** Drop an unclaimed stored key through the ticket handler's own DELETE arm (with &poId for an order's file). */
 async function dropKey(authorization, t, storageKey) {
   const q = { division: t.division, storageKey };
-  if (t.type !== 'folder') q.poId = t.poId;
+  if (isPoTarget(t)) q.poId = t.poId;
   try {
     const r = await invoke('document-upload-url', { method: 'DELETE', query: q, body: {}, authorization });
     if (r.status === 200) return 'dropped';
@@ -1173,7 +1510,7 @@ function answer(status, saved, row, authz, extra) {
  * The end of a file card: the action row, its card and the log (never an
  * item's result: per-file state is patchItem's alone).
  */
-async function finishFiles(sql, row, authz, { status, message, lines, files, links, touched, event, detail, fromStatus, finished }) {
+async function finishFiles(sql, row, authz, { status, message, lines, files, links, touched, event, detail, fromStatus, finished, link }) {
   const card = Object.assign({}, row.card, { status });
   const fileRows = Array.isArray(card.files) ? card.files.map(f => Object.assign({}, f)) : [];
   for (const f of (files || [])) {
@@ -1190,6 +1527,7 @@ async function finishFiles(sql, row, authz, { status, message, lines, files, lin
   card.result = {
     ok: status === 'done', message, lines: lines || [],
     ...(links && links.length ? { links } : {}),
+    ...(link ? { link } : {}),
     ...(touched ? { touched } : {}),
     ...(files ? { files } : {}),
     undo: { offered: false, note: '' },
@@ -1237,6 +1575,7 @@ function offersFor(authz, row, req, finishedAt, uploadedAt) {
 function placeText(row, req) {
   const t = req.target || {};
   if (t.type === 'folder') return `${t.folderName} (${policy.divisionLabel(row.division)})`;
+  if (t.type === 'safety') return 'the Safety Center';
   return t.poNumber || 'the order';
 }
 
@@ -1253,20 +1592,25 @@ function filedParts(row, states) {
   for (const s of states) {
     const req = s.req;
     const t = req.target || {};
-    const name = (req.file && req.file.filedName) || 'The file';
+    // A Safety Center document goes by its title there (its archive card's record).
+    const name = (t.type === 'safety' && req.title) || (req.file && req.file.filedName) || 'The file';
     const filed = s.f.phase === 'registered' && Boolean(s.f.documentId);
     files.push(Object.assign({ seq: s.it.seq, name, filed, documentId: filed ? String(s.f.documentId) : null },
       filed && s.f.uploadedAt ? { uploadedAt: isoText(s.f.uploadedAt) } : {}));
     if (!filed) continue;
-    lines.push(t.type === 'po_line' ? `${name} is on the delivery and on ${placeText(row, req)}` : `${name} is ${t.type === 'folder' ? 'in' : 'on'} ${placeText(row, req)}`);
-    links.push(Object.assign({ kind: 'vault', division: row.division, id: String(s.f.documentId), name }, t.type !== 'folder' ? { poId: String(t.poId) } : {}));
+    lines.push(t.type === 'po_line' ? `${name} is on the delivery and on ${placeText(row, req)}` : `${name} is ${inOn(t)} ${placeText(row, req)}`);
+    // A Safety Center document is opened on its own page, never as a vault file.
+    if (t.type !== 'safety') links.push(Object.assign({ kind: 'vault', division: row.division, id: String(s.f.documentId), name }, isPoTarget(t) ? { poId: String(t.poId) } : {}));
     if (t.poId) poIds.add(String(t.poId));
     if (t.type === 'po_line') poLineIds.add(poLineDocs.poLineTarget(t.poId, t.lineId));
     if (t.projectId) projectIds.add(String(t.projectId));
     documentIds.add(String(s.f.documentId));
   }
-  const touched = documentIds.size ? { kind: 'doc', divisions: [row.division], ids: [...poIds], poIds: [...poIds], poLineIds: [...poLineIds],
-    projectIds: [...projectIds], documentIds: [...documentIds] } : null;
+  // A Safety Center post names its documents in documentIds too: the console
+  // announces a file card's new documents, and an open Safety Center re-reads.
+  const touched = !documentIds.size ? null : row.kind === SAFETY_KIND ? { kind: 'safety-doc', divisions: ['safety'], ids: [...documentIds], documentIds: [...documentIds] }
+    : { kind: 'doc', divisions: [row.division], ids: [...poIds], poIds: [...poIds], poLineIds: [...poLineIds],
+      projectIds: [...projectIds], documentIds: [...documentIds] };
   return { files, links, lines, touched };
 }
 
@@ -1276,10 +1620,12 @@ async function finishDone(sql, row, authz, items, extra) {
   for (const s of states) if (!s.f.documentId && s.f.ticket) s.f.documentId = s.f.ticket.documentId;
   const parts = filedParts(row, states.map(s => Object.assign({}, s, { f: Object.assign({}, s.f, { phase: 'registered' }) })));
   const { lines, links, touched } = parts;
-  const files = parts.files.map((f, i) => Object.assign(f, offersFor(authz, row, states[i].req, new Date().toISOString(), f.uploadedAt)));
+  const files = parts.files.map((f, i) => Object.assign(f, row.kind === SAFETY_KIND ? safetyOffers(authz, new Date().toISOString())
+    : offersFor(authz, row, states[i].req, new Date().toISOString(), f.uploadedAt)));
   const first = reqOf(items[0]);
-  const message = `${items.length === 1 ? `${files[0].name} is` : `${items.length} files are`} ${first.target && first.target.type === 'folder' ? 'in' : 'on'} ${placeText(row, first)}.`;
-  return finishFiles(sql, row, authz, Object.assign({ status: 'done', message, lines, files, links, touched, event: 'executed',
+  const message = `${items.length === 1 ? `${files[0].name} is` : `${items.length} files are`} ${inOn(first.target)} ${placeText(row, first)}.`;
+  const link = row.kind === SAFETY_KIND ? { href: 'safety.html', label: 'Open the Safety Center' } : null;
+  return finishFiles(sql, row, authz, Object.assign({ status: 'done', message, lines, files, links, touched, link, event: 'executed',
     detail: { files: items.map(it => ({ seq: it.seq, documentId: fileOf(it).documentId, size: reqOf(it).file && reqOf(it).file.sizeBytes })) } }, extra || {}));
 }
 
@@ -1301,8 +1647,8 @@ function partialLines(row, states, opts) {
   const half = states.filter(s => s.f.phase === 'half');
   const rest = states.filter(s => s.f.phase !== 'registered' && s.f.phase !== 'half');
   const label = policy.divisionLabel(row.division);
-  const lines = filed.map(s => `${s.req.file.filedName} is filed ${s.req.target.type === 'folder' ? 'in' : 'on'} ${placeText(row, s.req)}`);
-  for (const s of half) lines.push(`${s.req.file.filedName} was saved but is not ${s.req.target.type === 'folder' ? 'in' : 'on'} ${placeText(row, s.req)} (an administrator of ${label} can re-file or remove it)`);
+  const lines = filed.map(s => `${s.req.file.filedName} is filed ${inOn(s.req.target)} ${placeText(row, s.req)}`);
+  for (const s of half) lines.push(`${s.req.file.filedName} was saved but is not ${inOn(s.req.target)} ${placeText(row, s.req)} (an administrator of ${label} can re-file or remove it)`);
   for (const s of rest) lines.push(`${s.req.file.filedName} is not filed`);
   if (filed.length && !(opts && opts.short)) lines.push(`An administrator of ${label} can remove a filed file from Documents.`);
   return lines;
@@ -1319,7 +1665,8 @@ async function rebuildFiles(sql, authz, authorization, row, states) {
     resolvedFiles: states.map(s => s.req.file),
   });
   let out;
-  try { out = await preview.BUILDERS[first.tool](b, Object.assign({}, first.input || {}, { files: [{ attached: 1 }] })); } catch (err) {
+  const again = first.tool === registry.FILE_TOOL_FOR_KIND[SAFETY_KIND] ? { file: { attached: 1 } } : { files: [{ attached: 1 }] };
+  try { out = await preview.BUILDERS[first.tool](b, Object.assign({}, first.input || {}, again)); } catch (err) {
     console.error('[mathis-files] rebuild failed:', err.message);
     return null;
   }
@@ -1462,7 +1809,7 @@ async function run(sql, authz, authorization, row, items, opts) {
       for (const s of todo) {
         const src = await library.fileSource(sql, authz, s.req.file.libraryId);
         if (!src) throw new Stop('refused', SAYS.gone, { stage: 'source', seq: s.it.seq });
-        const aud = audienceOf(authz, src, row.division, s.req.file.origin);
+        const aud = row.kind === SAFETY_KIND ? placeAudience(authz, src, s.req.file.origin, 'safety') : audienceOf(authz, src, row.division, s.req.file.origin);
         if (aud.refused) throw new Stop('refused', aud.refused, { stage: 'audience', seq: s.it.seq });
         if (aud.needsAck && !s.req.needsAck) staleWhy = 'Who can read that library file changed since this card was made.';
         if (sourcePrint(src) !== s.req.sourcePrint) staleWhy = `${s.req.file.filedName} changed in the library since this card was made.`;
@@ -1480,7 +1827,7 @@ async function run(sql, authz, authorization, row, items, opts) {
           return answer('stale', staleRow, row, authz, next ? { next: __clientCard.clientCard(next, authz), error: 'Changed' } : { error: 'Changed' });
         }
         const filedNames = registered().map(s => s.req.file.filedName).join(' and ');
-        const saved = await partial(`${filedNames} ${registered().length === 1 ? 'is' : 'are'} already ${t.type === 'folder' ? 'in' : 'on'} ${placeText(row, states[0].req)} (filed before it changed). ${staleWhy} A new card files the rest.`,
+        const saved = await partial(`${filedNames} ${registered().length === 1 ? 'is' : 'are'} already ${inOn(t)} ${placeText(row, states[0].req)} (filed before it changed). ${staleWhy} A new card files the rest.`,
           { why: staleWhy });
         const next = await rebuildFiles(sql, authz, authorization, row, todo);
         return answer('partial', saved, row, authz, next ? { next: __clientCard.clientCard(next, authz) } : {});
@@ -1521,7 +1868,7 @@ async function run(sql, authz, authorization, row, items, opts) {
       if (!ticket) {
         const r = await invoke('document-upload-url', { method: 'POST', query: queryFor(t),
           body: Object.assign({ filename: s.req.file.filedName, sizeBytes: s.req.file.sizeBytes }, t.projectId ? { projectId: t.projectId } : {},
-            t.type !== 'folder' ? { poId: t.poId } : {}),
+            isPoTarget(t) ? { poId: t.poId } : {}),
           authorization });
         if (r.status !== 200 || !r.body || !r.body.storageKey) throw stopFor(r, 'ticket', s.it.seq);
         ticket = { documentId: r.body.documentId, storageKey: r.body.storageKey, uploadUrl: r.body.uploadUrl,
@@ -1572,7 +1919,7 @@ async function run(sql, authz, authorization, row, items, opts) {
     const why = todo.length ? await targetStale(sql, authorization, row, t) : null;
     if (why) throw new Stop('stale', why, { stage: 'recheck' });
     let poFolderId = null;
-    if (todo.length && t.type !== 'folder') {
+    if (todo.length && isPoTarget(t)) {
       const r = await invoke('documents', { method: 'PUT', query: queryFor(t), body: {}, authorization, mathis: { actionId: row.id } });
       if (r.status !== 200 || !r.body) throw stopFor(r, 'seed');
       const folders = Array.isArray(r.body.folders) ? r.body.folders : [];
@@ -1584,8 +1931,14 @@ async function run(sql, authz, authorization, row, items, opts) {
     }
     for (const s of todo) {
       if (left() < REGISTER_MIN_MS) throw new Stop('interrupted', filedSoFar(registered().length, states.length), { stage: 'budget-register' });
-      const folderId = t.type === 'folder' ? String(s.f.folderId || t.folderId) : poFolderId;
-      const body = {
+      const folderId = t.type === 'folder' ? String(s.f.folderId || t.folderId) : t.type === 'safety' ? null : poFolderId;
+      // docs8 B: the Safety Center registers a post in its own table, with
+      // the title and week the user typed or pressed.
+      const handler = t.type === 'safety' ? 'safety-documents' : 'documents';
+      const body = t.type === 'safety' ? {
+        documentId: s.f.ticket.documentId, filename: s.req.file.filedName, storageKey: s.f.ticket.storageKey,
+        title: s.req.title, weekOf: s.req.weekOf,
+      } : {
         documentId: s.f.ticket.documentId, filename: s.req.file.filedName, storageKey: s.f.ticket.storageKey,
         sizeBytes: s.req.file.sizeBytes, folderId,
         ...(t.type !== 'folder' ? { poId: t.poId, poNumber: t.poNumber || undefined } : {}),
@@ -1594,7 +1947,7 @@ async function run(sql, authz, authorization, row, items, opts) {
       };
       let r;
       try {
-        r = await invoke('documents', { method: 'POST', query: queryFor(t), body, authorization, mathis: { actionId: row.id } });
+        r = await invoke(handler, { method: 'POST', query: t.type === 'safety' ? {} : queryFor(t), body, authorization, mathis: { actionId: row.id } });
       } catch (err) {
         throw new Stop('interrupted', filedSoFar(registered().length, states.length), { stage: 'register', error: err.message });
       }
@@ -1658,6 +2011,8 @@ function stopFor(r, stage, seq) {
 
 /** Has the target moved since the card? A sentence, or null. */
 async function targetStale(sql, authorization, row, t) {
+  // The Safety Center is one place that does not move (docs8 B).
+  if (t.type === 'safety') return null;
   if (t.type === 'folder') {
     // The job, on the page's live job list as this login reads it now: an
     // archived or deleted job's Documents are never seeded or filed into.
@@ -1706,7 +2061,7 @@ async function compensate(sql, authz, authorization, row, states, e, { dropAll, 
     const l = await fileLanded(sql, row, s.it, s.f.documentId, s.f);
     if (l.deleted || !l.exists) { withJob.push(s); continue; }
     let r;
-    try { r = await invoke('documents', { method: 'DELETE', query: { division: row.division, id: String(s.f.documentId) }, authorization, mathis: { actionId: row.id } }); }
+    try { r = await invoke(row.kind === SAFETY_KIND ? 'safety-documents' : 'documents', { method: 'DELETE', query: row.kind === SAFETY_KIND ? { id: String(s.f.documentId) } : { division: row.division, id: String(s.f.documentId) }, authorization, mathis: { actionId: row.id } }); }
     catch { r = { status: 0 }; }
     if (r.status === 200) { trashed.push(s); await store.patchItem(sql, row.id, s.it.seq, { status: 'compensated', file: { phase: 'trashed' } }); s.f.phase = 'trashed'; }
     else kept.push(s);
@@ -1765,11 +2120,15 @@ async function cancelFiles({ sql, authz, authorization }, row, threadId) {
   const filed = states.filter(s => s.f.phase === 'registered' || s.f.phase === 'half').reverse();
   const trashed = []; const kept = [];
   for (const s of filed) {
-    const ok = policy.fileAllowed(authz, 'docs.trash', claimed.division, { own: true, recent: true });
+    // docs8 B: a Safety Center post is taken back by archiving it, as its supervisor.
+    const safety = claimed.kind === SAFETY_KIND;
+    const ok = safety ? policy.fileAllowed(authz, SAFETY_KIND, 'safety') : policy.fileAllowed(authz, 'docs.trash', claimed.division, { own: true, recent: true });
     let r = { status: 0 };
     if (ok.ok) {
-      try { r = await invoke('documents', { method: 'DELETE', query: { division: claimed.division, id: String(s.f.documentId) }, authorization, mathis: { actionId: claimed.id } }); }
-      catch { r = { status: 0 }; }
+      try {
+        r = await invoke(safety ? 'safety-documents' : 'documents', { method: 'DELETE',
+          query: safety ? { id: String(s.f.documentId) } : { division: claimed.division, id: String(s.f.documentId) }, authorization, mathis: { actionId: claimed.id } });
+      } catch { r = { status: 0 }; }
     }
     if (r.status === 200) { trashed.push(s); s.f.phase = 'trashed'; await store.patchItem(sql, claimed.id, s.it.seq, { status: 'compensated', file: { phase: 'trashed' } }); }
     else kept.push(s);
@@ -1910,6 +2269,9 @@ async function takeBack({ sql, authz, authorization }, row, { threadId, seq, mod
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
   if (!registry.FILING_KINDS.includes(row.kind) || !['done', 'partial'].includes(row.status)) return refuse(409, 'There is nothing to undo on this card.');
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
+  // docs8 B: a Safety Center post is undone by the Safety Center's own
+  // archive card (red, its title typed), never a trash take-back.
+  if (row.kind === SAFETY_KIND) return safetyUndo({ sql, authz, authorization }, row, { threadId, refuse });
   const items = await store.getItems(sql, row.id);
   const it = items.length === 1 && seq == null ? items[0] : items.find(x => Number(x.seq) === Number(seq));
   if (!it) return refuse(400, 'Say which file to take back.');
@@ -2016,6 +2378,20 @@ function redactCard(card, row) {
   const allFiled = row.status === 'done' && out.files.every(f => f.filed) && !(Array.isArray(card.notIncluded) && card.notIncluded.length);
   if (!allFiled) out.request = `A filing request from ${owner}`;
   out.sections = (card.sections || []).filter(s => s && s.key !== 'not_included');
+  // A block row that names a file (docs8 B: the Safety Center card's File)
+  // says the name only once the file is filed; a Safety Center card that
+  // posted nothing keeps its title (often the file's own name) to its asker.
+  const posted = out.files.some(f => f.filed);
+  const hideTitle = row.kind === SAFETY_KIND && !posted;
+  out.blocks = (Array.isArray(card.blocks) ? card.blocks : []).map(bl => Object.assign({}, bl, { rows: (bl.rows || []).map(r => {
+    if (r && r.key === 'file' && !allFiled) return Object.assign({}, r, { after: mask, before: undefined });
+    if (r && r.key === 'title' && hideTitle) return Object.assign({}, r, { after: `A title typed by ${owner}`, before: undefined });
+    return r;
+  }) }));
+  if (hideTitle) {
+    out.title = `Post a document from ${owner}'s Mathis library to the Safety Center`;
+    out.record = 'A Safety Center document';
+  }
   out.notes = [];
   out.warnings = [];
   out.ack = null;
@@ -2056,7 +2432,7 @@ function viewFor(card, row, authz) {
   out.result.files = card.result.files.map(f => {
     if (!f || !f.filed) return f;
     if (expired) return Object.assign({}, f, { trash: { offered: false, note: 'Undo was offered for 24 hours, and that time is up.' }, unlink: { offered: false, note: '' } });
-    const o = offersFor(authz, row, { target: t }, row.finished_at, f.uploadedAt);
+    const o = row.kind === SAFETY_KIND ? safetyOffers(authz, row.finished_at) : offersFor(authz, row, { target: t }, row.finished_at, f.uploadedAt);
     return Object.assign({}, f, o);
   });
   return out;
@@ -2073,4 +2449,7 @@ module.exports = {
   readDoc, afterPrintOf, filedSoFar,
   __clientCard,
   earlierIdsFor,
+  // docs8 B: more places for a chat file
+  buildSafety, placeSource, placeAudience, placeRoute, libraryOffer, weekFrom, readBytes, withKind, needsMany, fileOf, reqOf,
+  NO_SUCH_FILE, LIB_ANSWER, DOCS_ANSWER,
 };

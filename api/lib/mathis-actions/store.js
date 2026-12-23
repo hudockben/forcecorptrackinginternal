@@ -48,7 +48,7 @@ const RELEASE_KINDS = ['po.create', 'po.create.from_daily', 'po.restore', 'po.ed
 
 // The file kinds whose interrupted cards may hold stored bytes no document
 // claims yet (PR 1F): Cancel and the sweep drop them (./files.js).
-const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post'];
 
 const LIMITS = {
   // D12: files filed per user, on top of the card limits below.

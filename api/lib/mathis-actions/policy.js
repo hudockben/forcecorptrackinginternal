@@ -29,7 +29,7 @@ const auth = require('../auth');
 const ctx = require('../mathis-context');
 
 const PO_STORABLE = auth.PO_SOURCE_DIVISIONS.concat([auth.PO_GENERAL_DIVISION]);
-const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash'];
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash', 'safety.document.post'];
 const STATUSES = ['pending', 'approved', 'closed'];
 const MAX_EDIT_MARKS = 50;
 
@@ -149,6 +149,13 @@ function fileAllowed(authz, kind, division, opts) {
       ? 'Your own upload can be moved to the trash for 24 hours after it was filed, and that time is up. An administrator can still remove it.'
       : 'Only an administrator, or its uploader within 24 hours, can move a file to the trash.' };
   }
+  if (kind === 'safety.document.post') {
+    // docs8 B: the Safety Center's own rule (api/safety-documents.js POST),
+    // in its own words: a supervisor (its admin, or level 3 by a safety grant).
+    if (division !== 'safety') return { ok: false, reason: 'A safety document is posted to the Safety Center.' };
+    if (!require('../safety').safetyCapabilities(authz).canManage) return { ok: false, reason: 'Only a safety supervisor can post a document' };
+    return { ok: true, via: 'own' };
+  }
   return { ok: false, reason: 'Mathis cannot make that kind of change.' };
 }
 
@@ -266,6 +273,8 @@ function divisionLabel(d) {
   if (d === 'fuel_admin') return 'Fuel Admin';
   if (d === 'driver') return 'the driver page';
   if (d === 'quarry_sales') return 'Quarry Sales';
+  // A file in one's own Mathis library (docs8 B): no division's.
+  if (d === 'library') return 'your Mathis library';
   return DIVISION_LABEL[d] || String(d || '');
 }
 

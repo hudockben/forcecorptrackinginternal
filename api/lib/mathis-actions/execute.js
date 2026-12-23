@@ -70,8 +70,32 @@ function shownStatus(s, kind) {
  * open tab (no reload is relied on).
  */
 const OLD_CONSOLE = 'This card files documents. This Mathis tab is out of date: reload the page, then confirm it again.';
+// docs8 B: the claim each kind's card needs from the console that confirms
+// or undoes it. Each lane adds its own rows; a file card of a kind not listed
+// (a row card carrying files) needs 'files'.
+const NEEDS_CAP = {
+  'po.attach': 'files', 'po.delivery.attach': 'files', 'docs.file': 'files', 'po.attach.unlink': 'files', 'docs.trash': 'files',
+  'library.file': 'places', 'safety.document.post': 'places', 'branding.logo': 'places',
+};
+const OLD_PLACES = 'This card files a document where this Mathis tab cannot show it. This Mathis tab is out of date: reload the page, then try again.';
+function capFor(row, items) {
+  return NEEDS_CAP[row.kind] || (registry.isFileCard(row.kind, items) ? 'files' : null);
+}
 function oldConsoleFor(row, items, caps) {
-  return registry.isFileCard(row.kind, items) && !(Array.isArray(caps) && caps.includes('files'));
+  const cap = capFor(row, items);
+  return Boolean(cap) && !(Array.isArray(caps) && caps.includes(cap));
+}
+function oldConsoleWords(row, items) {
+  return capFor(row, items) === 'places' ? OLD_PLACES : OLD_CONSOLE;
+}
+// A Confirm refused for an older tab. A tab from before the places (m23)
+// draws a 409 that carries the card as the card changed, without its words,
+// so the places' refusal is sent without the card (the card is unchanged):
+// that tab then shows "This Mathis tab is out of date..." under it.
+function oldConsoleConfirm(row, items, authz) {
+  const error = oldConsoleWords(row, items);
+  if (capFor(row, items) === 'places') return { status: 409, body: { ok: false, error } };
+  return { status: 409, body: { ok: false, error, card: clientCard(row, authz) } };
 }
 // G6, the same for a card of several records (m18 sends caps 'multi'): an
 // older tab cannot show which records were put back, nor offer Retry undo.
@@ -83,6 +107,9 @@ function clientCard(row, authz) {
   let card = Object.assign({}, row.card, { status: shownStatus(row.status, row.kind) });
   // A file card is redacted for every reader but its asker (PR 1F, 3.7).
   if (registry.FILE_KINDS.has(row.kind)) card = files.viewFor(card, row, authz);
+  // So is a row card that names a library file (docs8 B: the report logo).
+  const K = rowKinds.isRowKind(row.kind) ? rowKinds.KINDS[row.kind] : null;
+  if (K && typeof K.viewFor === 'function') card = K.viewFor(card, row, authz);
   return preview.filterCard(card, authz);
 }
 files.__clientCard.clientCard = clientCard;
@@ -288,12 +315,22 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   // nothing written, so the card stays open to tick and confirm.
   const fileCard = registry.isFileCard(row.kind, items);
   if (fileCard && ['proposed', 'interrupted'].includes(row.status)) {
-    if (oldConsoleFor(row, items, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (oldConsoleFor(row, items, caps)) return oldConsoleConfirm(row, items, authz);
     const ack = files.ackProblem(items, acks);
     if (ack) return { status: 400, body: { ok: false, error: ack, card: clientCard(row, authz) } };
     // The per-user file budget (D12), for the files this confirm would file.
     const over = await files.budgetProblem(sql, authz, row, items);
     if (over) return { status: 429, body: { ok: false, error: over, card: clientCard(row, authz) } };
+  }
+  // docs8 B: a row card of a place (the library, the logo) needs its claim,
+  // and any row card that carries a tick box needs it ticked, as a file
+  // card's does: refused before the claim, with nothing written.
+  if (!fileCard && ['proposed', 'interrupted'].includes(row.status)) {
+    if (oldConsoleFor(row, items, caps)) return oldConsoleConfirm(row, items, authz);
+    const ack = row.card && row.card.ack && typeof row.card.ack === 'object' ? String(row.card.ack.key || 'audience') : '';
+    if (ack && !(Array.isArray(acks) && acks.map(String).includes(ack))) {
+      return { status: 400, body: { ok: false, error: 'Tick the box that says who will be able to read the file, then confirm.', card: clientCard(row, authz) } };
+    }
   }
   if (['proposed', 'interrupted'].includes(row.status) && isMultiRow(row, items) && oldMultiFor(caps)) {
     return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
@@ -1274,7 +1311,7 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
   if ((row.status === 'interrupted' || row.status === 'releasing') && registry.FILE_KINDS.has(row.kind)) {
-    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: oldConsoleWords(row, null), card: clientCard(row, authz) } };
     if (registry.TAKEBACK_KINDS.includes(row.kind)) {
       const r = await store.setState(sql, row.id, { status: 'cancelled', finished: true, fromStatus: 'interrupted' });
       if (!r) return { status: 409, body: { ok: false, error: 'This card can no longer be cancelled.', card: clientCard(row, authz) } };
@@ -1371,10 +1408,13 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
   // A file card's take-back: Undo to the trash, or "Take off the order".
   if (registry.FILE_KINDS.has(row.kind)) {
-    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: oldConsoleWords(row, null), card: clientCard(row, authz) } };
     return files.takeBack({ sql, authz, authorization }, row, { threadId, seq, mode });
   }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
+  // docs8 B: a place's row card (the library, the logo) is undone only from
+  // a console that claims the place.
+  if (NEEDS_CAP[row.kind] && oldConsoleFor(row, null, caps)) return refuse(409, oldConsoleWords(row, null));
   // Retry undo (G6): a partial multi card's records still changed, put back.
   if (row.status === 'partial' && rowKinds.isRowKind(row.kind)) {
     if (oldMultiFor(caps)) return refuse(409, OLD_MULTI);
@@ -1939,4 +1979,5 @@ function statusLines(rows, authz) {
 module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
   undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
+  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES,
 };

@@ -129,7 +129,10 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // job's bid drawn as a table (a 'plans' digest in mode 'compare'); a widget
 // that claims 'plans' alone has no table for it, so it is not offered
 // plan_compare.
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare'];
+// 'places' (docs8 B): a chat file filed into the library's folders, posted to
+// the Safety Center or made the report logo; only a console that claims it
+// is offered those tools, and only it may confirm or undo their cards.
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -147,6 +150,9 @@ const RENDER_FOR_TOOL = {
   // The filing tools (PR 1F) draw a file card: only a console that claims
   // 'files' can show its file rows, "Not included" and the audience tick box.
   ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),
+  // The places' tools (docs8 B), after the row tools' entries above, which
+  // would otherwise claim the two row kinds' tools as 'action'.
+  ...Object.fromEntries(require('./mathis-actions/registry').PLACE_TOOLS.map(t => [t.name, 'places'])),
 };
 // How many claims are read from a request's `renders` (the console sends nine).
 const MAX_RENDERS = 16;
@@ -250,6 +256,8 @@ const LISTEN_LABEL = {
   'cs-template': 'the Construction Schedule templates', scale: 'the Scale of Economy entries',
   'sched-booking': 'Scheduler bookings', crew: 'crews',
   job: 'job records', conschedule: 'Construction Schedules', 'fin-settings': 'the Financials bonus figures',
+  // docs8 B: a file filed in the library from chat.
+  lib: 'your Mathis library',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;

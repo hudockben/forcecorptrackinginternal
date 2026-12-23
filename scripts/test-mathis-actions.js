@@ -393,6 +393,10 @@ ROW_ALL.push(...PR4_G6_KINDS);
 // PR 4 G5: a new job, a Turf job archived or brought back (kinds/jobs.js), a division's bonus figures (kinds/fin-settings.js).
 const PR4_G5_KINDS = ['job.create', 'job.archive', 'job.restore', 'fin.bonus'];
 ROW_ALL.push(...PR4_G5_KINDS);
+// docs8 B: a file filed in one's own library (kinds/library.js) and the report
+// logo (kinds/reports.js), the two places' row kinds.
+const DOCS8B_KINDS = ['library.file', 'branding.logo'];
+ROW_ALL.push(...DOCS8B_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -412,7 +416,10 @@ for (const k of ROW_ALL) {
     .every(f => typeof K[f] === 'function'));
   ok(`${k}: the registry knows its verb and danger`, registry.VERB[k] === K.verb && registry.DANGER.has(k) === K.danger, [registry.VERB[k], registry.DANGER.has(k)]);
   // The CRM's cards (PR 5 G7) are sales's own records: sales sees them as level 3 does (D4).
-  if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
+  // A library filing (docs8 B) is one's own file in one's own library: the same card at every tier, sales included.
+  if (k === 'library.file') ok(`${k}: the same card at every tier (the file, its folder, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows) === '["file","folder","who"]', K.cardFields.sales);
+  else if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
   // A job's invoices, shares and split (PR 4 G3): not sent to sales, so not shown to it at all (the hidden card).
   else if (PR4_G3_KINDS.includes(k)) ok(`${k}: sales sees nothing of it (the hidden card)`, K.cardFields.sales.sections.length === 0
@@ -431,7 +438,10 @@ for (const k of ROW_ALL) {
 }
 for (const t of registry.ROW_TOOLS) {
   ok(`${t.name}: ledger 'only:owner', a kind that names it`, t.ledger === 'only:owner' && rowKinds.spec(t.kind) && rowKinds.spec(t.kind).tool === t.name);
-  ok(`${t.name}: refused to a widget without "action", allowed with it`,
+  // A place's tool (docs8 B) is the 'places' claim's, not 'action''s.
+  if (t.places) ok(`${t.name}: refused to a console without "places", allowed with it`,
+    tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi'])) === true && tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi', 'places'])) === false);
+  else ok(`${t.name}: refused to a widget without "action", allowed with it`,
     tools_.needsUnclaimedRender(t.name, OLD) === true && tools_.needsUnclaimedRender(t.name, CONSOLE) === false);
   const s = t.schema();
   const strict = (function walk(x) {
@@ -755,7 +765,9 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
   'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule',
-  'fin-settings'].includes(K.records)),
+  'fin-settings',
+  // docs8 B: the library's own message; its drawer reads it once docs8 F3 lands.
+  'lib'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1689,6 +1701,8 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     invoice: /a job's invoices or combined invoices/, 'contract-split': /a job's contract by year \(its split\)/,
     'bid-line': /a job's bid lines and their change orders/, bonus: /the Financials bonus figures/,
     conschedule: /a job's Construction Schedule \(its rows and its header; applying a template is done on the Construction Schedule tab\)/,
+    // docs8 B: the library's folders and the report logo, with the Safety Center (a file kind).
+    places: /or in their library's folders, the Safety Center or the report logo, with a card/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));

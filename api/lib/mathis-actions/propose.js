@@ -80,6 +80,9 @@ async function propose(ctx, toolName, input) {
     carriedSeen: open && Array.isArray(open.card._seen) ? open.card._seen : [],
     // G6: the console draws a card of several records (it claims 'multi').
     multi: Boolean(ctx.multi),
+    // docs8 B: the console files into the library, the Safety Center and the
+    // report logo (it claims 'places').
+    places: Boolean(ctx.places),
   });
   let out;
   try {

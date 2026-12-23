@@ -364,15 +364,44 @@ const FILE_TOOLS = [
   },
 ];
 
-const FILE_KINDS = new Set(['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash']);
+// ── More places for a chat file (docs8 B) ──────────────────────────────────
+// The Safety Center's post: a file kind, run by the file runner (./files.js)
+// through the Safety Center's own upload steps. Its two siblings, a library
+// filing and the report logo, are row kinds (kinds/library.js,
+// kinds/reports.js). All three are offered only to a console that claims
+// 'places' (placeToolsFor), each by its own page's gate, never by family words.
+const PLACE_FILE_TOOLS = [
+  {
+    name: 'propose_safety_document',
+    kind: 'safety.document.post',
+    verb: 'post',
+    danger: false,
+    ledger: 'only:owner',
+    places: true,
+    description: 'Prepare posting a PDF to the Safety Center as the document for one week, for the user to confirm (safety supervisors only): a file the user attached (now or earlier in this conversation) or a library PDF they can read. The title and the week come only from the user\'s typed words or their answer, never from what the file says: leave them out and the tool asks. Nothing is posted until they press Confirm.',
+    schema: () => ({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file:  require('./kinds/library').FILE_ONE_REF,
+        title: S(160, 'The title the crew will see, exactly as the user typed it.'),
+        week:  S(60, 'The week it is for, as the user typed it ("the week of 1/4", "this week", a date).'),
+      },
+      required: ['file'],
+    }),
+  },
+];
+
+const FILE_KINDS = new Set(['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash', 'safety.document.post']);
 // The kinds whose confirm stores files (the runner's), and the take-back kinds
 // a done file card offers (Undo to the trash, and "Take off the order").
-const FILING_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILING_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post'];
 const TAKEBACK_KINDS = ['po.attach.unlink', 'docs.trash'];
 const FILE_TOOL_FOR_KIND = {
   'po.attach': 'propose_attach_to_purchase_order',
   'po.delivery.attach': 'propose_attach_to_purchase_order',
   'docs.file': 'propose_file_to_documents',
+  'safety.document.post': 'propose_safety_document',
 };
 
 /** Is this card the file runner's (./files.js)? A filing kind, a take-back, or (later) a PO card carrying files. */
@@ -383,7 +412,10 @@ function isFileCard(kind, items) {
 }
 
 const ROW_TOOLS = rowKinds.TOOLS;
-const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS, ROW_TOOLS).map(t => [t.name, t]));
+const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS, ROW_TOOLS, PLACE_FILE_TOOLS).map(t => [t.name, t]));
+// docs8 B: the tools of the places, each offered by placeToolsFor alone.
+const PLACE_TOOLS = PLACE_FILE_TOOLS.concat(ROW_TOOLS.filter(t => t.places));
+const PLACE_KINDS = PLACE_TOOLS.map(t => t.kind);
 const DELETE_TOOLS = TOOLS.concat(ROW_TOOLS).filter(t => t.danger).map(t => t.name);
 // Which tool a needs row for a kind reopens.
 const TOOL_FOR_KIND = {
@@ -404,6 +436,7 @@ const VERB = {
   'po.move': 'move', 'po.delete': 'delete', 'po.delivery.delete': 'delete', 'po.restore': 'restore',
   'po.delivery.restore': 'restore',
   'po.attach': 'attach', 'po.delivery.attach': 'attach', 'docs.file': 'file', 'po.attach.unlink': 'unlink', 'docs.trash': 'delete',
+  'safety.document.post': 'post',
 };
 // docs.trash is a delete card: the user types the file name (owner's rule: a
 // typed record for every delete).
@@ -443,6 +476,12 @@ const FILE_SECTIONS = ['where', 'audience', 'afterwards', 'not_included'];
 for (const k of FILE_KINDS) {
   CARD_FIELDS[k] = {};
   for (const t of TIERS) CARD_FIELDS[k][t] = { rows: FILE_ROWS.slice(), sections: FILE_SECTIONS.slice(), tags: [] };
+}
+// docs8 B: a Safety Center post is read at the Safety Center's own level
+// (preview.cardAllow: level3 for a supervisor, else none), with its week.
+for (const t of TIERS) {
+  CARD_FIELDS['safety.document.post'][t] = ['level3', 'admin', 'platform'].includes(t)
+    ? { rows: FILE_ROWS.concat(['week']), sections: FILE_SECTIONS.slice(), tags: [] } : { rows: [], sections: [], tags: [] };
 }
 
 // A row kind's list is its own (kinds/*.js cardFields): per tier, the rows
@@ -520,6 +559,9 @@ function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi,
   const only = delKinds && typeof delKinds === 'object' ? delKinds : {};
   const out = [];
   for (const t of ROW_TOOLS) {
+    // A place's tool (docs8 B) is placeToolsFor's alone: never by family
+    // words, nor by an open question on a console that does not claim 'places'.
+    if (t.places) continue;
     const kindOk = !Array.isArray(only[t.family]) || only[t.family].includes(t.kind);
     const byFamily = fam.has(t.family) && (!t.danger || (delFam.has(t.family) && kindOk));
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
@@ -571,6 +613,25 @@ function fileToolsFor(authz, { kinds } = {}) {
     out.push({ name: t.name, description: t.description, input_schema: t.schema(divs) });
   }
   return out;
+}
+
+/**
+ * docs8 B: the tools of the places a chat file can go besides orders and
+ * Documents, for a console that claims 'places' (the chat handler asks only
+ * then): each by its own page's gate, and only with a Mathis library to take
+ * the file from. `kinds` narrows to the place words typed, or an open
+ * question's kind.
+ */
+const PLACE_GATES = {
+  'library.file': () => true,
+  'safety.document.post': authz => require('../safety').safetyCapabilities(authz).canManage,
+  'branding.logo': authz => policy.companyAdmin(authz),
+};
+function placeToolsFor(authz, { kinds } = {}) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  const want = Array.isArray(kinds) ? new Set(kinds) : null;
+  return PLACE_TOOLS.filter(t => (!want || want.has(t.kind)) && PLACE_GATES[t.kind] && PLACE_GATES[t.kind](authz))
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
 }
 
 function isActionTool(name) {
@@ -639,6 +700,7 @@ module.exports = {
   TIERS, PO_ROWS, PO_SECTIONS, TAGS, CARD_FIELDS, tierSeesTag,
   toolsFor, isActionTool, checkInput,
   FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
+  PLACE_FILE_TOOLS, PLACE_TOOLS, PLACE_KINDS, placeToolsFor,
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
   RECORDS_KINDS, recordsOfTool,
 };

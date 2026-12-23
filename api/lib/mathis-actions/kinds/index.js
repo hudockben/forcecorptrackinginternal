@@ -67,7 +67,10 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./bid-lines'),
   require('./invoices'),
   require('./conschedule'),
-  require('./fin-settings')];
+  require('./fin-settings'),
+  // docs8 B: a chat file filed in the library, and the report logo from one
+  // (places, offered by placeToolsFor), after every other module's.
+  require('./library'), require('./reports').LOGO];
 
 const KINDS = {};
 const TOOLS = [];

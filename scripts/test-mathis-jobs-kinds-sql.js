@@ -1464,9 +1464,14 @@ const summaryOf = (reg, kinds) => ({
 function laterModules() {
   const src = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/index.js'), 'utf8');
   const m = /const MODULES = \[([\s\S]*?)\];/.exec(src);
-  const names = m ? [...m[1].matchAll(/require\('\.\/([\w-]+)'\)/g)].map(x => x[1]) : [];
-  const at = names.indexOf('jobs');
-  const mods = at < 0 ? [] : names.slice(at + 1).map(n => require(path.join(ROOT, 'api/lib/mathis-actions/kinds', n)));
+  // A module's own part counts as the lane it is (the documents' report
+  // logo, require('./reports').LOGO, is that lane's, not all of reports.js).
+  const names = m ? [...m[1].matchAll(/require\('\.\/([\w-]+)'\)(?:\.(\w+))?/g)].map(x => ({ file: x[1], part: x[2] || null })) : [];
+  const at = names.findIndex(x => x.file === 'jobs' && !x.part);
+  const mods = at < 0 ? [] : names.slice(at + 1).map(n => {
+    const mod = require(path.join(ROOT, 'api/lib/mathis-actions/kinds', n.file));
+    return n.part ? mod[n.part] : mod;
+  });
   const kinds = mods.flatMap(x => Object.keys(x.KINDS || {}));
   return { kinds, tools: mods.flatMap(x => (x.TOOLS || []).map(t => t.name)),
     families: [...new Set(mods.flatMap(x => Object.values(x.KINDS || {}).map(k => k.family)))] };

@@ -1494,6 +1494,180 @@ function brandingUndo(b, row, item) {
   return buildBranding(b, null, { want: Object.assign({}, item.before) });
 }
 
+// ── docs8 B: the report logo, from a chat file ──────────────────────────────
+//
+//   branding.logo   PUT /api/company/branding  { logo: { base64, mime } }  (the
+//                   text fields kept; Undo puts back the previous logo or none)
+//
+// Company admins only (brandingPolicy: stricter than the handler, which lets
+// any division admin in). The image is read from the library as the asker
+// and checked with the handler's own rules (readLogo: PNG or JPEG, 200 KB,
+// 1200 x 600) and its words; it goes on customer reports and their emails,
+// so a library file narrower than everyone needs its owner and a tick box.
+
+const LOGO_KIND = 'branding.logo';
+const crypto = require('crypto');
+const logoSha = b64 => (b64 ? crypto.createHash('sha256').update(String(b64)).digest('hex') : null);
+const logoText = l => (l ? `${l.mime === 'image/png' ? 'PNG' : 'JPEG'}, ${l.width}\u00d7${l.height} pixels` : 'None');
+
+// Its tool, kind and builder are LOGO's (below), which kinds/index.js adds
+// after every other module's, so the families before it keep their order.
+const LOGO_TOOLS = [{
+  name: 'propose_branding_logo', kind: LOGO_KIND, family: 'places', verb: 'edit', danger: false, ledger: 'only:owner', home: COMPANY, places: true,
+  description: 'Prepare making ONE image the company\'s report logo (on custom reports, Auto Reports and their emails), for the user to confirm: a PNG or JPEG attached to this message or an earlier one, or a library image they can read. Company admins only. Nothing changes until they press Confirm on the card.',
+  schema: () => ({ type: 'object', additionalProperties: false, properties: { file: require('./library').FILE_ONE_REF }, required: ['file'] }),
+}];
+
+/** The logo now, as the page's own GET gives it, with when the branding last changed. */
+async function readLogoNow(ctx) {
+  const r = await invoke('company/branding', { method: 'GET', query: {}, authorization: ctx.authorization });
+  if (r.status !== 200 || !r.body || !r.body.ok) return { error: C.answerWords(r.body, 'The branding could not be read.'), status: r.status };
+  const v = r.body.branding || {};
+  const l = v.logo && v.logo.base64 ? { mime: txt(v.logo.mime), base64: txt(v.logo.base64), width: Number(v.logo.width) || 0, height: Number(v.logo.height) || 0 } : null;
+  return { at: iso(v.updated_at), logo: l };
+}
+// The card's own print: when the branding last changed, and the logo's bytes.
+const logoPrint = v => C.printOf(v ? { at: v.at || null, logoSha: v.logo ? logoSha(v.logo.base64) : null, mime: v.logo ? v.logo.mime : null } : null);
+
+/** The image a library file holds, checked as the handler checks a logo: { value } | { refused }. */
+async function logoFromFile(sql, authz, src) {
+  const F = require('../files');
+  const why = F.fileProblem(src);
+  if (why && why !== F.SAYS.type && why !== F.SAYS.md) return { refused: why };
+  let buf;
+  try { buf = await F.readBytes(sql, authz, src.meta.id, Number(src.meta.partCount) || 1); } catch { return { refused: F.NO_SUCH_FILE }; }
+  if (src.meta.sha256 && crypto.createHash('sha256').update(buf).digest('hex') !== src.meta.sha256) {
+    return { refused: 'That file changed while it was being read. Ask again.' };
+  }
+  const mime = txt(src.meta.contentType).split(';')[0].trim().toLowerCase();
+  const l = require('../../../company/branding')._internals.readLogo({ base64: buf.toString('base64'), mime });
+  if (l.error) return { refused: l.error };
+  return { value: l.value };
+}
+
+async function buildLogo(b, input, preset) {
+  const kind = LOGO_KIND;
+  const P = C.preview();
+  const pol = brandingPolicy(b.authz, COMPANY);
+  if (!pol.ok) return { refused: pol.reason, kind, division: COMPANY };
+  const F = require('../files');
+  let value = null;
+  let file = null;
+  let aud = { needsAck: false };
+  let title = 'Report logo';
+  if (preset) value = preset.logo || null;
+  else {
+    if (!require('../../mathis-library').hasLibrary(b.authz)) return { refused: 'Your login has no Mathis library.', kind, division: COMPANY };
+    const one = await F.placeSource(b, (input || {}).file, kind, COMPANY);
+    if (!one.src) return one;
+    aud = F.placeAudience(b.authz, one.src, one.origin, 'logo');
+    if (aud.refused) return { refused: aud.refused, kind, division: COMPANY };
+    const got = await logoFromFile(b.sql, b.authz, one.src);
+    if (got.refused) return { refused: got.refused, kind, division: COMPANY };
+    value = got.value;
+    title = txt(one.src.meta.title || one.src.meta.filename) || 'the image';
+    file = { libraryId: Number(one.src.meta.id), sha256: one.src.meta.sha256, partCount: Number(one.src.meta.partCount) || 1, mime: value.mime };
+  }
+  const cur = await readLogoNow(b.ctx);
+  if (cur.error) return { error: cur.error };
+  if (logoSha(cur.logo && cur.logo.base64) === logoSha(value && value.base64)) {
+    return { refused: value ? 'That image is already the report logo.' : 'The report has no logo now.', kind, division: COMPANY };
+  }
+  const card = P.baseCard(b, { kind, division: COMPANY, title: preset ? (value ? 'Put back the previous report logo' : 'Take the report logo off') : `Use ${title} as the report logo`,
+    record: 'Report logo', summary: value ? logoText(value) : 'No logo' });
+  const rows = [P.row('logo', 'Logo', value ? (preset ? `The previous logo (${logoText(value)})` : `${title} (${logoText(value)})`) : 'None', { before: cur.logo ? `The logo now (${logoText(cur.logo)})` : 'None' })];
+  if (aud.sourceLine) rows.push(P.row('source', 'From', aud.sourceLine));
+  card.blocks.push({ heading: 'Report branding', rows });
+  P.section(card, 'afterwards', 'Afterwards', [
+    value ? 'Custom reports, Auto Reports and report emails show it from the next one made; the branding text stays as it is'
+      : 'Custom reports, Auto Reports and report emails have no logo from the next one made; the branding text stays as it is',
+    cur.logo ? 'Undo (company admins, for 24 hours while no one changes the branding) puts the logo there now back'
+      : 'Undo (company admins, for 24 hours while no one changes the branding) takes it off again',
+  ]);
+  card.notes.push('A Branding tab already open on another screen still holds the old logo: read it again there before saving.');
+  if (aud.needsAck) card.ack = { key: 'audience', label: aud.ackText };
+  // The library file's own title is for its asker only (logoViewFor).
+  if (file) card._logoFile = { title, text: logoText(value) };
+  return {
+    kind, verb: 'edit', division: COMPANY, record: 'Report logo', card,
+    items: [{ kind, division: COMPANY, recordId: 'branding', basePrint: logoPrint(cur),
+      before: { logo: cur.logo }, after: { logoSha: logoSha(value && value.base64), mime: value ? value.mime : null },
+      request: file ? { file, needsAck: Boolean(aud.needsAck) } : { logo: value } }],
+  };
+}
+
+const logoRun = {
+  async preflight(ctx, row, item) {
+    const cur = await readLogoNow(ctx);
+    if (cur.error) return cur;
+    if (logoPrint(cur) !== item.base_print) return { stale: true, why: 'The report branding changed since this card was made. Nothing was changed.' };
+    return { ok: true, current: cur };
+  },
+  async run(ctx, row, item) {
+    const req = item.request || {};
+    let logo = req.logo === undefined ? null : req.logo;
+    if (req.file) {
+      // The image read again as the confirming login, under the same rules.
+      const F = require('../files');
+      const src = await require('../../mathis-library').fileSource(ctx.sql, ctx.authz, req.file.libraryId);
+      if (!src) return { outcome: 'refused', answer: { status: 404 }, message: `${F.NO_SUCH_FILE} Nothing was changed.` };
+      const aud = F.placeAudience(ctx.authz, src, 'library', 'logo');
+      if (aud.refused) return { outcome: 'refused', answer: { status: 403 }, message: aud.refused };
+      if (aud.needsAck && !req.needsAck) return { outcome: 'stale', why: 'Who can read that library file changed since this card was made. Nothing was changed.' };
+      const got = await logoFromFile(ctx.sql, ctx.authz, src);
+      if (got.refused) return { outcome: 'refused', answer: { status: 400 }, message: got.refused };
+      if (logoSha(got.value.base64) !== item.after.logoSha) return { outcome: 'stale', why: 'That image changed since this card was made. Nothing was changed.' };
+      logo = { base64: got.value.base64, mime: got.value.mime };
+    } else if (logo) logo = { base64: logo.base64, mime: logo.mime };
+    const a = await C.runCall(ctx, { handler: 'company/branding', method: 'PUT', query: {}, body: { logo } });
+    if (a.status === 200 && a.body && a.body.ok) {
+      const v = a.body.branding || {};
+      const after = { at: iso(v.updated_at), logo: v.logo && v.logo.base64 ? { mime: txt(v.logo.mime), base64: txt(v.logo.base64) } : null };
+      return { outcome: 'landed', answer: { status: a.status, body: { ok: true } }, after: Object.assign({}, item.after), afterPrint: logoPrint(after),
+        message: logo ? 'The report logo is changed.' : 'The report logo is taken off.' };
+    }
+    return C.failure(a);
+  },
+  async landed(sql, row, item) {
+    const r = rowsOf(await sql`SELECT logo_base64, updated_by_username FROM company_branding WHERE company_code = ${row.company_code} AND division = ''`)[0];
+    if (!r || txt(r.updated_by_username) !== txt(row.username) || logoSha(r.logo_base64) !== item.after.logoSha) return { landed: false };
+    return { landed: true, after: Object.assign({}, item.after), afterPrint: null, message: item.after.logoSha ? 'The report logo is changed.' : 'The report logo is taken off.' };
+  },
+};
+
+/**
+ * The logo card for a reader other than its asker (the company change log):
+ * the library file it came from is the asker's, so its title, and the typed
+ * words that may name it, are said as "an image from <asker>'s Mathis
+ * library" (as a file card is, files.js redactCard).
+ */
+function logoViewFor(card, row, authz) {
+  if (!card || !row || !card._logoFile) return card;
+  const own = authz && Number(authz.userId) === Number(row.user_id)
+    && String(authz.companyCode || '').toUpperCase() === String(row.company_code || '').toUpperCase();
+  if (own) return card;
+  const from = `an image from ${txt(row.username) || 'its asker'}'s Mathis library`;
+  const out = Object.assign({}, card, {
+    title: `Use ${from} as the report logo`,
+    request: `A report logo request from ${txt(row.username) || 'its asker'}`,
+    notes: [], ack: null,
+  });
+  out.blocks = (card.blocks || []).map(bl => Object.assign({}, bl, { rows: (bl.rows || []).map(r => (r && r.key === 'logo'
+    ? Object.assign({}, r, { after: `${from.charAt(0).toUpperCase()}${from.slice(1)} (${txt(card._logoFile.text)})` }) : r)) }));
+  return out;
+}
+
+async function logoUndoCheck(ctx, row, item) {
+  const cur = await readLogoNow(ctx);
+  if (cur.error) return { reason: cur.error, status: 503 };
+  if (logoPrint(cur) !== item.after_print) return { reason: 'The report branding changed since, so Undo is no longer offered.' };
+  return { ok: true, current: cur };
+}
+
+function logoUndo(b, row, item) {
+  return buildLogo(b, null, { logo: (item.before && item.before.logo) || null });
+}
+
 // ── The registry entries ────────────────────────────────────────────────────
 
 const noUndoCheck = () => ({ reason: 'No Undo for this change.' });
@@ -1567,6 +1741,14 @@ KINDS['branding.edit'] = spec('branding.edit', { family: 'report', records: 'bra
   policy: brandingPolicy, fields: BRAND_FIELDS, inverse: () => 'branding.edit', touched: brandingTouched,
   undoCheck: brandingUndoCheck, buildUndo: brandingUndo, noUndoAtLevel: () => 'Undo is not available at your level. A company admin can change the branding in Manage System.',
   run: brandingRun });
+// docs8 B: the report logo from a chat file (a place: offered by placeToolsFor only).
+const LOGO_SEES = { rows: ['logo', 'source'], sections: ['afterwards'] };
+const LOGO_KINDS = {};
+LOGO_KINDS[LOGO_KIND] = spec(LOGO_KIND, { family: 'places', records: 'branding', verb: 'edit', tool: 'propose_branding_logo',
+  policy: brandingPolicy, fields: C.cardFields({ admin: LOGO_SEES, platform: LOGO_SEES }), inverse: () => LOGO_KIND, touched: brandingTouched,
+  undoCheck: logoUndoCheck, buildUndo: logoUndo, noUndoAtLevel: () => 'Undo is not available at your level. A company admin can change the logo in Manage System.',
+  run: logoRun });
+LOGO_KINDS[LOGO_KIND].viewFor = logoViewFor;
 
 const BUILDERS = {
   propose_custom_report_copy: buildReportCopy,
@@ -1579,6 +1761,8 @@ const BUILDERS = {
   propose_report_contact_delete: buildContactDelete,
   propose_branding_change: buildBranding,
 };
+// docs8 B: the report logo's tool, kind and builder (kinds/index.js adds them last).
+const LOGO = { TOOLS: LOGO_TOOLS, KINDS: LOGO_KINDS, BUILDERS: { propose_branding_logo: buildLogo } };
 
-module.exports = { CR_DIVISIONS, TOOLS, KINDS, BUILDERS, gateRecords, analyticsPolicy, schedulePolicy, contactPolicy, autoPolicy, brandingPolicy, analyticsTier, canShare,
-  _test: { reportPrint, contactPrint, brandPrint, schedulePrint, autoPrint, autoName, autoLabel, freqText, copyName, recipientsText, internal, scheduleOpen } };
+module.exports = { CR_DIVISIONS, TOOLS, KINDS, BUILDERS, LOGO, gateRecords, analyticsPolicy, schedulePolicy, contactPolicy, autoPolicy, brandingPolicy, analyticsTier, canShare,
+  _test: { logoPrint, logoSha, logoViewFor, reportPrint, contactPrint, brandPrint, schedulePrint, autoPrint, autoName, autoLabel, freqText, copyName, recipientsText, internal, scheduleOpen } };

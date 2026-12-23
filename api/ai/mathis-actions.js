@@ -41,10 +41,12 @@ function acksFrom(v) {
 }
 
 // What the console that sent this can draw (m13 sends ['files'], m18 also
-// 'multi'): a file card, or a card of several records, is confirmed,
-// cancelled or taken back only from one that can show it.
+// 'multi', and a console with the library, Safety Center and logo cards also
+// 'places'): a file card, a card of several records, or a card for one of
+// those places is confirmed, cancelled or taken back only from one that can
+// show it.
 function capsFrom(v) {
-  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi'))] : [];
+  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi' || x === 'places'))] : [];
 }
 
 // Which file of a filing card an undo is for: its number on the card.

@@ -6015,9 +6015,11 @@
   // 'plans': the plan sets, a sheet's reading and a set's review (renderPlans),
   // in the console and the panel alike. 'compare' (m23): a plan set against
   // its job's bid, drawn as a table (renderPlans' compare mode); a widget
-  // that claims 'plans' alone is not offered plan_compare.
+  // that claims 'plans' alone is not offered plan_compare. 'places' (docs8 B):
+  // the console draws the cards that file a chat file in the library's
+  // folders, the Safety Center or the report logo.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare']);
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places']);
     return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
@@ -6050,8 +6052,9 @@
       // This console draws file cards (m13) and cards of several records
       // (m18): the server refuses such a card's confirm, cancel and undo
       // from a tab that does not say so. The floating panel (m19) draws
-      // cards of several records, never file cards.
-      payload.caps = inConsole() ? ['files', 'multi'] : ['multi'];
+      // cards of several records, never file cards. The console draws the
+      // library, Safety Center and logo cards too (docs8 B: 'places').
+      payload.caps = inConsole() ? ['files', 'multi', 'places'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -6488,7 +6491,7 @@
    * and a picture's thumbnail are read now, from the library, as this login
    * (the asker: the console shows only the asker's own cards), and are never
    * part of the card. */
-  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true };
+  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true, 'safety.document.post': true };
   function isFiling(c) { return Boolean(c && FILING[c.kind] && Array.isArray(c.files)); }
   function needsAck(c) { return Boolean(c && c.ack && typeof c.ack === 'object' && c.ack.key === 'audience'); }
   function ackOk(e) { return !needsAck(e.card) || Boolean(e.acked); }
@@ -6779,7 +6782,8 @@
       }
       var notes = [];
       if (shown === 'done') {
-        notes.push(tb.card.kind === 'docs.trash' ? 'Moved to the trash: see the card below.' : 'Taken off the order: see the card below.');
+        notes.push(tb.card.kind === 'docs.trash' ? 'Moved to the trash: see the card below.'
+          : tb.card.kind === 'safety.document.archive' ? 'Archived in the Safety Center: see the card below.' : 'Taken off the order: see the card below.');
       } else if (shown === 'open') {
         notes.push('See the card below.');
       } else {
