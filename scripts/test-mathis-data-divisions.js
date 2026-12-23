@@ -228,8 +228,12 @@ const QUARRY_DB = () => ({ blobs: { fct_quarry_sales: QUARRY_SALES, fct_quarry_d
     assert('dust_billing: level3 gets driver', drv3.digest && drv3.digest.rows.some(r => r.driver === 'Dee'));
   }
   {
-    const tr = await run(user({ trucking: 'level3', dust: 'level3', paving: 'admin' }), IC_DB(), { dataset: 'intercompany_billing' });
-    assert('intercompany_billing: the blob\'s writing divisions (trucking/dust/paving) do not reach it', tr.error && !tr.digest);
+    // Decision 9 (PR 7C): Trucking and Dust Control logins read the list
+    // their pages read, without money below level 3; Paving never does.
+    const pv = await run(user({ paving: 'admin' }), IC_DB(), { dataset: 'intercompany_billing' });
+    assert('intercompany_billing: a Paving login does not reach it', pv.error && !pv.digest);
+    const tr = await run(user({ trucking: 'level3', dust: 'level3', paving: 'admin' }), IC_DB(), { dataset: 'intercompany_billing', columns: ['date', 'company', 'hours'] });
+    assert('intercompany_billing: the divisions that send to it (trucking/dust) now reach it', tr.digest && !tr.error, JSON.stringify(tr.error));
     const ok = await run(user({ intercompany: 'level1' }), IC_DB(), { dataset: 'intercompany_billing' });
     assert('intercompany_billing: intercompany level1 reads it', ok.digest && !ok.digest.unreadable.length, JSON.stringify(ok.error));
     const drv = await run(user({ intercompany: 'level1' }), IC_DB(), { dataset: 'intercompany_billing', group_by: ['driver'] });
@@ -306,8 +310,11 @@ const QUARRY_DB = () => ({ blobs: { fct_quarry_sales: QUARRY_SALES, fct_quarry_d
     assert('  a Non-Billable EES line is $0 by design', nonBill.invoice_total === 0 && nonBill.billable === false, JSON.stringify(nonBill));
     assert('  a Billable EES line with no rate is unpriced (null), not $0', noRate.invoice_total === null && noRate.unpriced === true, JSON.stringify(noRate));
   }
+  // The IC amount is level 3 and admin only in Intercompany (decision 9), and
+  // so are an entry's status and aged flag: these read as Intercompany level 3.
+  const ic3 = user({ intercompany: 'level3' });
   {
-    const r = await run(user({ intercompany: 'level1' }), IC_DB(), {
+    const r = await run(ic3, IC_DB(), {
       dataset: 'intercompany_billing', group_by: ['company'], metrics: [{ fn: 'sum', field: 'ic_amount' }, { fn: 'count' }],
     });
     const by = Object.fromEntries(((r.digest && r.digest.rows) || []).map(x => [x.company, x]));
@@ -317,7 +324,7 @@ const QUARRY_DB = () => ({ blobs: { fct_quarry_sales: QUARRY_SALES, fct_quarry_d
       by['Basin Oil'] && by['Basin Oil'].count === 1 && near(by['Basin Oil'].sum_ic_amount, 600), JSON.stringify(by['Basin Oil']));
     assert('  no quarry blob is read for intercompany billing', !r.sql.calls.some(c => /fct_quarry/.test(String(c.values[0]))));
     const empty = IC_DB(); delete empty.blobs.fct_intercompany_rates;
-    const def = await run(user({ intercompany: 'level1' }), empty, { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Trucking' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
+    const def = await run(ic3, empty, { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Trucking' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
     assert('  with no rates ever saved, trucking bills at the page\'s $121 default', def.digest && near(def.digest.totals.sum_ic_amount, 1210), JSON.stringify(def.digest && def.digest.totals));
   }
   {
@@ -327,7 +334,7 @@ const QUARRY_DB = () => ({ blobs: { fct_quarry_sales: QUARRY_SALES, fct_quarry_d
       { id: 'i6', source: 'trucking', source_id: 'tr-3', company_name: 'Sister Co', actual_date: isoDaysAgo(50), total_hours: 2, invoice_sent_date: isoDaysAgo(40), payment_received_date: isoDaysAgo(5) },
       { id: 'i7', source: 'trucking', source_id: 'tr-4', company_name: 'Sister Co', actual_date: isoDaysAgo(3), total_hours: 0 },
     );
-    const r = await run(user({ intercompany: 'level1' }), db, { dataset: 'intercompany_billing', columns: ['date', 'hours', 'ic_status', 'aged'], limit: 100 });
+    const r = await run(ic3, db, { dataset: 'intercompany_billing', columns: ['date', 'hours', 'ic_status', 'aged'], limit: 100 });
     const rows = (r.digest && r.digest.rows) || [];
     const statusOf = h => rows.filter(x => x.hours === h).map(x => `${x.ic_status}/${x.aged}`).sort().join(',');
     assert('ic_status: invoiced 40 days ago and unpaid is Awaiting payment and aged; paid is Paid',
@@ -393,16 +400,16 @@ const QUARRY_DB = () => ({ blobs: { fct_quarry_sales: QUARRY_SALES, fct_quarry_d
   }
   {
     const db = IC_DB(); db.failBlobs = new Set(['fct_intercompany_billing_entries']);
-    const r = await run(user({ intercompany: 'level1' }), db, { dataset: 'intercompany_billing', metrics: [{ fn: 'sum', field: 'ic_amount' }] });
+    const r = await run(ic3, db, { dataset: 'intercompany_billing', metrics: [{ fn: 'sum', field: 'ic_amount' }] });
     assert('intercompany_billing: a failed billing read is an error, not $0', r.error && !r.digest, JSON.stringify(r).slice(0, 160));
     const rt = IC_DB(); rt.failBlobs = new Set(['fct_intercompany_rates']);
-    const t = await run(user({ intercompany: 'level1' }), rt, { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Trucking' }], metrics: [{ fn: 'sum', field: 'ic_amount' }, { fn: 'sum', field: 'hours' }] });
+    const t = await run(ic3, rt, { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Trucking' }], metrics: [{ fn: 'sum', field: 'ic_amount' }, { fn: 'sum', field: 'hours' }] });
     assert('intercompany_billing: an unread saved rate leaves trucking\'s IC total unknown (null), never $121 × hours',
       t.digest && t.digest.totals.sum_ic_amount === null && near(t.digest.totals.sum_hours, 10), JSON.stringify(t.digest && t.digest.totals));
     assert('  and names the rate', t.digest && t.digest.unreadable.includes('the saved intercompany rates'));
-    const flat = await run(user({ intercompany: 'level1' }), rt, { dataset: 'intercompany_billing', filters: [{ field: 'source', op: 'eq', value: 'Dust Other Billing' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
+    const flat = await run(ic3, rt, { dataset: 'intercompany_billing', filters: [{ field: 'source', op: 'eq', value: 'Dust Other Billing' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
     assert('  a flat-total entry needs no rate and still stands', flat.digest && near(flat.digest.totals.sum_ic_amount, 210), JSON.stringify(flat.digest && flat.digest.totals));
-    const own = await run(user({ intercompany: 'level1' }), rt, { dataset: 'intercompany_billing', filters: [{ field: 'company', op: 'eq', value: 'Basin Oil' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
+    const own = await run(ic3, rt, { dataset: 'intercompany_billing', filters: [{ field: 'company', op: 'eq', value: 'Basin Oil' }], metrics: [{ fn: 'sum', field: 'ic_amount' }] });
     assert('  a dust entry priced at its customer\'s own UB rate still stands', own.digest && near(own.digest.totals.sum_ic_amount, 600), JSON.stringify(own.digest && own.digest.totals));
   }
   {

@@ -35,7 +35,8 @@
 // Deliberately the only require: this file decides who may read what, and
 // depending on nothing that reads keeps ./mathis-digests.js free to require it
 // without a cycle.
-const { ALL_DIVISIONS, hasDivisionAccess, normalizeDivision, divisionForKey, levelFor, payrollAccess } = require('./auth');
+const { ALL_DIVISIONS, hasDivisionAccess, normalizeDivision, divisionForKey, levelFor, payrollAccess,
+        isCrossDivisionKey, CROSS_DIVISION_CONTRIBUTORS, isSalesIn } = require('./auth');
 
 // Divisions with no data of their own — a submit side whose review side is
 // another division's tab. A user holding only these is a field employee, and
@@ -323,6 +324,23 @@ function isFieldOnly(scope) {
 }
 
 /**
+ * May this caller read this key? Its division's grant, as api/data/[key].js
+ * checks it — and for the three lists Trucking and Dust Control send their
+ * entries into (the intercompany billing list, its companies and its removed
+ * entries), a grant in any division that sends to them or bills from them,
+ * as [key].js lets their pages read them. Only a division the caller holds
+ * above the sales level counts there (a sales value outside Turf and Paving
+ * is no access); a platform admin passes. The intercompany rates are not one
+ * of the three and stay Intercompany's.
+ */
+function mayReadKey(authz, key, division) {
+  if (isCrossDivisionKey(key)) {
+    return CROSS_DIVISION_CONTRIBUTORS.some(d => hasDivisionAccess(authz, d) && !isSalesIn(authz, d));
+  }
+  return hasDivisionAccess(authz, division);
+}
+
+/**
  * Read one company-scoped blob, with the division check derived from the KEY
  * rather than from anything the caller passed in — api/bid-items.js resolves
  * access off the resource for the same reason.
@@ -334,7 +352,7 @@ function isFieldOnly(scope) {
 async function readBlob(ctx, key) {
   if (!key) return { status: 'empty', value: null };
   const division = divisionForKey(key) || 'turf';
-  if (!hasDivisionAccess(ctx.authz, division)) return { status: 'denied', value: null, division };
+  if (!mayReadKey(ctx.authz, key, division)) return { status: 'denied', value: null, division };
   let rows;
   try {
     rows = await ctx.sql`SELECT value FROM app_data WHERE key = ${`${ctx.companyCode}:${key}`}`;

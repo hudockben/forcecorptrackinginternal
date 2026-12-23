@@ -181,6 +181,26 @@ function tierIn(authz, division) {
   return ctx.canSeePay(authz, division) ? 'full' : 'basic';
 }
 
+/** Does this caller hold division d at a level that counts: held, and not the sales level? */
+const holdsAbove = (authz, d) => Boolean(authz) && ctx.resolveDivision(d, authz) === d && !auth.isSalesIn(authz, d);
+
+/**
+ * A dataset's tier in its home division for a caller who may reach it
+ * through other divisions too (`readVia`): the intercompany list, which
+ * Trucking and Dust Control send their entries into and whose pages read it
+ * whole. Only divisions the caller HOLDS count, never at the sales level
+ * (a sales value there is no access), so a users.role of admin with no role
+ * in any of them reads nothing: canSeePay looks at no division by itself.
+ * 'full' where the caller is level 3 or admin in one they hold, else
+ * 'basic'; null when they hold none.
+ */
+function tierVia(authz, home, via) {
+  if (!authz || !home) return null;
+  const held = [home].concat(Array.isArray(via) ? via : []).filter(d => holdsAbove(authz, d));
+  if (!held.length) return null;
+  return held.some(d => ctx.canSeePay(authz, d)) ? 'full' : 'basic';
+}
+
 // The lowest level a dataset's floor lets in, for a reason that names it.
 const FLOOR_WORDS = {
   sales: 'the sales level or above',
@@ -219,12 +239,64 @@ function tabsOpen(authz, d, tabs) {
   return ctx.tabVisible(authz, d, tabs);
 }
 
-/** May this caller read this one field in division d, held at tier t? Level and tab both. */
+/**
+ * A field that says `payIn: d` is open only where this caller is level 3 or
+ * admin in division d, whatever their tier in the row's division: the
+ * intercompany amount, which a Trucking level 3 reaching the intercompany
+ * list does not read (owner's decision 9). A platform admin passes.
+ */
+function payOpen(ds, authz, field) {
+  const d = ds.fields[field] && ds.fields[field].payIn;
+  return !d || tierIn(authz, d) === 'full';
+}
+
+/** May this caller read this one field in division d, held at tier t? Level, tab and payIn. */
 function fieldOpen(ds, authz, d, t, field) {
-  return atLeast(t, ds.fields[field].need) && tabsOpen(authz, d, tabsOf(ds, field));
+  return atLeast(t, ds.fields[field].need) && tabsOpen(authz, d, tabsOf(ds, field)) && payOpen(ds, authz, field);
 }
 
 const fieldLabel = (ds, f) => (ds.fields[f] && ds.fields[f].label) || f.replace(/_/g, ' ');
+
+const nameOf = (ds, d) => (ds.divisionLabel ? ds.divisionLabel(d) : d);
+
+/**
+ * Why a field shut by its `payIn` is refused, in level names: "IC amount
+ * needs level 3 or admin in Intercompany; this login holds level 1 there".
+ * Null when it is open.
+ */
+function payShutReason(ds, authz, field) {
+  if (payOpen(ds, authz, field)) return null;
+  const d = ds.fields[field].payIn;
+  const where = nameOf(ds, d);
+  const holds = ctx.resolveDivision(d, authz) === d;
+  return `${fieldLabel(ds, field)} needs level 3 or admin in ${where}; `
+    + (holds ? `this login holds ${LEVEL_WORDS[auth.levelFor(authz, d)] || 'a lower level'} there` : `this login does not hold ${where}`);
+}
+
+/**
+ * The login's level in each division a `readVia` dataset reaches it
+ * through: "level 1 in Intercompany and level 2 in Trucking".
+ */
+function viaLevels(ds, authz) {
+  const held = [ds.divisions[0]].concat(ds.readVia).filter(d => holdsAbove(authz, d))
+    .map(d => `${LEVEL_WORDS[auth.levelFor(authz, d)] || 'a level that does not include it'} in ${nameOf(ds, d)}`);
+  return held.length ? held.join(' and ') : 'no level that reaches it';
+}
+
+/**
+ * A dataset's limits for this caller: a plain line for everyone, a
+ * `{ text, payIn: d }` line only where the caller is level 3 or admin in d,
+ * a `{ text, payOut: d }` line only where they are not. So the lines that
+ * explain a figure (and the rates behind it) go only to those it is
+ * offered to.
+ */
+function limitsFor(ds, authz) {
+  return (ds.limits || []).filter(l => {
+    if (typeof l === 'string') return true;
+    const full = tierIn(authz, l.payIn || l.payOut) === 'full';
+    return l.payIn ? full : !full;
+  }).map(l => (typeof l === 'string' ? l : l.text));
+}
 
 /**
  * Why `fields` (each open at this level) are shut in division d by their
@@ -320,7 +392,11 @@ function reachOf(ds, authz) {
   const out = new Map();
   if (Array.isArray(ds.divisions) && ds.divisions.length) {
     for (const d of ds.divisions) {
-      const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
+      let t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
+      // A dataset reached through other divisions (readVia) stands only for
+      // a caller who holds its home division or one of those, whatever its
+      // own tierIn says.
+      if (t && ds.readVia && ![d].concat(ds.readVia).some(x => holdsAbove(authz, x))) t = null;
       // In a job division the dataset's own tab must be open too: the CRM's
       // rows are on the CRM tab, which Turf and Paving do not open at level 1
       // or 2.
@@ -354,6 +430,15 @@ function heldBelow(ds, authz, reach) {
     if (t && atLeast(t, ds.minTier)) {
       // Held at a level the floor lets in: shut by the dataset's tab.
       out.push({ division: d, reason: ctx.tabReason(authz, d, ds.label, ds.tabs) });
+      continue;
+    }
+    // Reached through other divisions too: its floor, in each of them. Its
+    // needWords say what its level-3 figures ask for, not the floor.
+    if (ds.readVia) {
+      const names = [d].concat(ds.readVia).map(x => nameOf(ds, x));
+      const where = `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+      const level = LEVEL_WORDS[auth.levelFor(authz, d)] || 'a level that does not include it';
+      out.push({ division: d, reason: `${ds.label} needs ${FLOOR_WORDS[ds.minTier || 'basic']} in ${where}; this login holds ${level} in ${nameOf(ds, d)}` });
       continue;
     }
     if (ds.tierIn && !ds.needWords) continue;
@@ -467,7 +552,7 @@ function parseRef(ref) {
  * Every name is looked up; anything unknown is a QueryError whose message is
  * written for the model, naming what IS there, so its next call can be right.
  */
-function normalise(ds, input, visibleFields) {
+function normalise(ds, input, visibleFields, shutReason) {
   const q = input && typeof input === 'object' ? input : {};
   const fieldNames = Object.keys(ds.fields);
   const known = name => Object.prototype.hasOwnProperty.call(ds.fields, name);
@@ -611,6 +696,16 @@ function normalise(ds, input, visibleFields) {
   const want = Number(q.limit);
   const limit = Number.isFinite(want) && want >= 1 ? Math.min(Math.floor(want), maxRows) : defRows;
 
+  // A field this caller's level elsewhere shuts (payIn) is refused by name,
+  // with the level that would open it: never read as "not a field", and
+  // never run as a column of blanks.
+  if (typeof shutReason === 'function') {
+    const why = [...touched].map(shutReason).filter(Boolean);
+    if (why.length) {
+      throw new QueryError(`Not at this user's access level: ${why.join('; ')}. Tell them their level does not include it and that an administrator can change it. Never estimate the figure, and never work it out from other figures.`);
+    }
+  }
+
   return { filters, dateFrom, dateTo, groupBy, metrics, columns, sort, limit, grouped, touched };
 }
 
@@ -692,7 +787,8 @@ function matches(row, f) {
 }
 
 function newAcc() {
-  return { count: 0, sum: new Map(), n: new Map(), min: new Map(), max: new Map(), distinct: new Map(), days: new Set() };
+  return { count: 0, sum: new Map(), n: new Map(), min: new Map(), max: new Map(), distinct: new Map(), days: new Set(),
+    ratio: new Map(), perDays: new Map() };
 }
 
 /**
@@ -700,19 +796,42 @@ function newAcc() {
  * and an average of the same field asked together must not count it twice.
  */
 function accFields(metrics) {
-  const values = new Set(), distinct = new Set();
+  const values = new Set(), distinct = new Set(), ratios = new Map(), perDays = new Set();
   for (const m of metrics) {
     if (m.fn === 'count') continue;
     if (m.fn === 'count_distinct') { distinct.add(m.field); continue; }
     values.add(m.field);
     if (m.per) values.add(m.per);
+    if (m.fn === 'ratio') ratios.set(ratioKey(m.field, m.per), [m.field, m.per]);
+    if (m.fn === 'per_day') perDays.add(m.field);
   }
-  return { values: [...values], distinct: [...distinct] };
+  return { values: [...values], distinct: [...distinct], ratios: [...ratios.values()], perDays: [...perDays] };
 }
 
-function accumulate(acc, row, fields, dateField) {
+const ratioKey = (field, per) => `${field}\u0000${per}`;
+
+/**
+ * One row into a bucket. `held` (a Set, or null) names the fields this
+ * login's level does not show on this row: a ratio takes neither side of a
+ * row where either side is held, and a per-day figure does not count that
+ * row's day, so a rate is never the shown amounts over every row's hours.
+ */
+function accumulate(acc, row, fields, dateField, held) {
   acc.count++;
   if (dateField && row[dateField]) acc.days.add(row[dateField]);
+  for (const [f, per] of fields.ratios || []) {
+    if (held && (held.has(f) || held.has(per))) continue;
+    const k = ratioKey(f, per);
+    let r = acc.ratio.get(k);
+    if (!r) acc.ratio.set(k, (r = { top: 0, nTop: 0, bot: 0, nBot: 0 }));
+    if (typeof row[f] === 'number') { r.top += row[f]; r.nTop++; }
+    if (typeof row[per] === 'number') { r.bot += row[per]; r.nBot++; }
+  }
+  for (const f of fields.perDays || []) {
+    if (held && held.has(f)) continue;
+    if (!acc.perDays.has(f)) acc.perDays.set(f, new Set());
+    if (dateField && row[dateField]) acc.perDays.get(f).add(row[dateField]);
+  }
   for (const f of fields.distinct) {
     const v = row[f];
     if (v == null || v === '') continue;
@@ -744,8 +863,10 @@ function finishMetric(ds, acc, m) {
     case 'min': return acc.min.has(m.field) ? (type === 'date' ? acc.min.get(m.field) : out(acc.min.get(m.field))) : null;
     case 'max': return acc.max.has(m.field) ? (type === 'date' ? acc.max.get(m.field) : out(acc.max.get(m.field))) : null;
     case 'ratio': {
-      const top = acc.n.get(m.field) ? acc.sum.get(m.field) : null;
-      const bot = acc.n.get(m.per) ? acc.sum.get(m.per) : null;
+      // Its own sums: over the rows that show both sides (accumulate).
+      const r = acc.ratio.get(ratioKey(m.field, m.per)) || { nTop: 0, nBot: 0 };
+      const top = r.nTop ? r.top : null;
+      const bot = r.nBot ? r.bot : null;
       // Nothing to divide by is an unknown rate, not an infinite or a zero one.
       if (top == null || !bot) return null;
       // A field that is a rate's basis only above zero (site hours: where
@@ -757,7 +878,9 @@ function finishMetric(ds, acc, m) {
     }
     case 'per_day': {
       const top = acc.n.get(m.field) ? acc.sum.get(m.field) : null;
-      return top == null || !acc.days.size ? null : r4(top / acc.days.size);
+      // The days of the rows that show the figure (accumulate).
+      const days = acc.perDays.get(m.field) || acc.days;
+      return top == null || !days.size ? null : r4(top / days.size);
     }
     default: return null;
   }
@@ -931,6 +1054,11 @@ function unlistedJobNameAsked(ds, plan, listed) {
 const ARCHIVED_JOB_LIMIT = '`archivedJobs` names a job asked for that is ARCHIVED: it is off the job list, so none of its figures are in these rows. Say it is archived and that the Jobs tab lists it under Archived jobs — never that it has nothing, and never answer with another job.';
 const UNREAD_FIGURES_LIMIT = '`unreadFigures` names something that could not be read just now on rows that ARE here: every row is in the answer, but the figure it gives is blank (null) on them. Say that figure could not be read — never 0, never "none", and never that the rows are missing. A filter or group on it could not be applied, so an empty answer filtered on it is "could not be read", not none.';
 
+const HELD_FIGURES_LIMIT = '`heldFigures` names a figure left blank (null) on some rows because this login\'s level does not show it there: the rows are real and counted, but on those rows that figure is not shown. Say it is not shown at their level, and which level would show it — never 0, never "none", never that it could not be read, and never work it out from other figures. A total, average or rate on it covers only the rows that show it; a group or sort on it puts the rows that do not show it under a blank, which means not shown, never none. A filter on it cannot be checked on the rows that do not show it, so those rows are left out of the answer and counted in heldFigures: an empty or smaller answer filtered on it is not "none". Each held figure is also listed in `excludedDivisions` (what, and why), which is how the panel under the table shows it: there it means that figure on those rows is not in these figures, not that the rows are missing.';
+
+// The reason a held figure gives when its loader names none.
+const HELD_WHY = 'not shown at this login\'s level';
+
 const UNMATCHED_JOB_LIMIT = '`unmatchedJobs` names a job asked for that matches no job this user can read, under any spelling close to it. The empty answer is about that name, not about a job: never say the job has no rows (no invoices, no cost, nothing logged). Ask the user which job they mean — never say the job does not exist.';
 
 /**
@@ -967,7 +1095,7 @@ async function runQuery(c, registry, input) {
   const visibleFields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, c.authz, d, t, f)));
 
   let plan;
-  try { plan = normalise(ds, input, visibleFields); }
+  try { plan = normalise(ds, input, visibleFields, f => payShutReason(ds, c.authz, f)); }
   catch (err) {
     if (err instanceof QueryError) return { error: err.message };
     throw err;
@@ -1020,14 +1148,20 @@ async function runQuery(c, registry, input) {
   for (const [d, t] of reach) {
     if (divisionsWanted && !divisionsWanted.has(d)) continue;
     if (!atLeast(t, need)) {
+      const what = fieldsNeeding.map(f => fieldLabel(ds, f)).join(', ') || 'this data';
       excluded.push({
         division: d,
         // Named by their labels, as the page names them: the reason reaches
         // the user, who never sees a field's id.
-        reason: `${fieldsNeeding.map(f => fieldLabel(ds, f)).join(', ') || 'this data'} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
-          + (ctx.resolveDivision(d, c.authz) === d
-            ? `this login holds ${LEVEL_WORDS[auth.levelFor(c.authz, d)] || TIER_WORDS[t]}`
-            : `the user holds ${TIER_WORDS[t]}`),
+        reason: ds.readVia
+          // Reached through other divisions: what its figures ask for, in
+          // the dataset's own words, and this login's level in each
+          // division it reaches it through.
+          ? `${what} needs ${typeof ds.needWords === 'function' ? ds.needWords(d, c.authz) : ds.needWords}; this login holds ${viaLevels(ds, c.authz)}`
+          : `${what} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
+            + (ctx.resolveDivision(d, c.authz) === d
+              ? `this login holds ${LEVEL_WORDS[auth.levelFor(c.authz, d)] || TIER_WORDS[t]}`
+              : `the user holds ${TIER_WORDS[t]}`),
       });
       continue;
     }
@@ -1106,6 +1240,9 @@ async function runQuery(c, registry, input) {
   // A file's link is read off the loaded row here, and kept beside the shaped
   // row rather than in it: nothing outside the field list is ever a column.
   const linkOf = new WeakMap();
+  // The loaded row behind each shaped one, for a loader whose held-figures
+  // note is worked out over the rows the query matched.
+  const rawOf = new WeakMap();
   const rows = rawRows.map(r => {
     const o = {};
     for (const [name, f] of Object.entries(ds.fields)) o[name] = cleanValue(f.type, r[name], f.cap);
@@ -1113,6 +1250,7 @@ async function runQuery(c, registry, input) {
       const l = cleanLink(ds, r);
       if (l) linkOf.set(o, l);
     }
+    rawOf.set(o, r);
     return o;
   });
 
@@ -1123,7 +1261,49 @@ async function runQuery(c, registry, input) {
     if (!d) return false;
     return (!plan.dateFrom || d >= plan.dateFrom) && (!plan.dateTo || d <= plan.dateTo);
   };
-  const filtered = rows.filter(r => inWindow(r) && plan.filters.every(f => matches(r, f)));
+  // The fields this login's level does not show on a row (`heldOn`, the
+  // loader's): blank there, but not because nothing is on file. A filter on
+  // one cannot be checked on that row, so the row is not matched — "no
+  // invoice number" and "not paid" must not sweep it in — and it is named in
+  // the held note instead, so an empty answer is never "none".
+  const heldOf = new WeakMap();
+  const heldOn = r => {
+    if (!loaded || typeof loaded.heldOn !== 'function') return null;
+    if (heldOf.has(r)) return heldOf.get(r);
+    let h = null;
+    try {
+      const list = loaded.heldOn(rawOf.get(r));
+      if (list && typeof list[Symbol.iterator] === 'function') { h = new Set(list); if (!h.size) h = null; }
+    } catch (err) { console.error(`[mathis-data] ${ds.key}: held fields failed:`, err.message); }
+    heldOf.set(r, h);
+    return h;
+  };
+  const heldFilter = (r, f) => { const h = heldOn(r); return Boolean(h && h.has(f.field)); };
+  const filtered = rows.filter(r => inWindow(r) && plan.filters.every(f => !heldFilter(r, f) && matches(r, f)));
+  // The rows the answer would hold were their held figures shown: the
+  // matched ones, and those a filter on a held figure could not be checked on.
+  const couldMatch = plan.filters.length && loaded && typeof loaded.heldOn === 'function'
+    ? rows.filter(r => inWindow(r) && plan.filters.every(f => heldFilter(r, f) || matches(r, f))) : filtered;
+
+  // A figure left blank on some rows that ARE here because this login's
+  // level does not show it there (an intercompany entry's charge, to a
+  // Trucking level 3, on an entry Dust Control sent): not a failed read, and
+  // never 0. A loader may hand a list, or a function of the loaded rows this
+  // query could match, so the note names only rows in the answer (or left
+  // out of it only because a filter named the held figure). Each note is
+  // text, or { what, why }: the panel under the table also lists it (as
+  // "Not included: what — why"), so a total beside a count is never read as
+  // the whole.
+  let held = [];
+  if (loaded && typeof loaded.heldFigures === 'function') {
+    try { held = loaded.heldFigures(couldMatch.map(r => rawOf.get(r))); }
+    catch (err) { console.error(`[mathis-data] ${ds.key}: held figures failed:`, err.message); held = []; }
+  } else if (loaded && Array.isArray(loaded.heldFigures)) held = loaded.heldFigures;
+  held = (Array.isArray(held) ? held : []).filter(h => (typeof h === 'string' && h) || (h && typeof h === 'object' && h.what));
+  const heldFigures = held.map(h => safeText(typeof h === 'string' ? h : `${h.what}: ${h.why || HELD_WHY}`, 400));
+  const heldPanel = held.map(h => (typeof h === 'string'
+    ? { division: safeText(h, 400), reason: HELD_WHY }
+    : { division: safeText(h.what, 240), reason: safeText(h.why || HELD_WHY, 240) }));
 
   // Nothing matched, and a job name was asked for that no job read here
   // carries: say which names come close, so the next call names the job
@@ -1193,12 +1373,12 @@ async function runQuery(c, registry, input) {
     const all = newAcc();
     const fields = accFields(plan.metrics);
     for (const r of filtered) {
-      accumulate(all, r, fields, dateField);
+      accumulate(all, r, fields, dateField, heldOn(r));
       const keyVals = plan.groupBy.map(g => (g.bucket ? bucketDate(r[g.field], g.bucket) : r[g.field]));
       const k = JSON.stringify(keyVals.map(v => (typeof v === 'string' ? v.toLowerCase() : v)));
       let g = groups.get(k);
       if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc() }));
-      accumulate(g.acc, r, fields, dateField);
+      accumulate(g.acc, r, fields, dateField, heldOn(r));
     }
     let list = [...groups.values()].map(g => {
       const o = {};
@@ -1263,7 +1443,8 @@ async function runQuery(c, registry, input) {
   }
 
   const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], unmatchedJobs.length ? [UNMATCHED_JOB_LIMIT] : [],
-    archivedAsked.length ? [ARCHIVED_JOB_LIMIT] : [], unreadFigures.length ? [UNREAD_FIGURES_LIMIT] : [], ds.limits || []);
+    archivedAsked.length ? [ARCHIVED_JOB_LIMIT] : [], unreadFigures.length ? [UNREAD_FIGURES_LIMIT] : [],
+    heldFigures.length ? [HELD_FIGURES_LIMIT] : [], limitsFor(ds, c.authz));
   return {
     digest: {
       kind: 'query',
@@ -1279,9 +1460,13 @@ async function runQuery(c, registry, input) {
         limit: plan.limit,
       },
       ...(ds.divisions ? { divisions: allowed.map(human) } : {}),
-      excludedDivisions: excluded.map(e => ({ division: human(e.division), reason: e.reason })),
+      // A held figure is listed here too, after the divisions left out:
+      // the panel draws each entry as "Not included: <what> — <why>", the
+      // one line it shows under a table (HELD_FIGURES_LIMIT tells the model).
+      excludedDivisions: excluded.map(e => ({ division: human(e.division), reason: e.reason })).concat(heldPanel),
       unreadable,
       ...(unreadFigures.length ? { unreadFigures } : {}),
+      ...(heldFigures.length ? { heldFigures } : {}),
       ...(notCovered.length ? { notCovered } : {}),
       ...(unmatchedJobs.length ? { unmatchedJobs } : {}),
       ...(archivedAsked.length ? { archivedJobs: archivedAsked.map(n => safeText(n, 120)) } : {}),
@@ -1428,6 +1613,33 @@ function checkDataset(ds) {
       throw new Error(`${where}: link must be { column: a text field, of(row) }`);
     }
   }
+  // Reached through other divisions: a list of known divisions beside one
+  // home division it does not repeat, and the dataset's own tierIn, which
+  // decides the tier (the engine's would refuse everyone who does not hold
+  // the home division).
+  const knownDivision = d => typeof d === 'string' && auth.ALL_DIVISIONS.includes(d);
+  if (ds.readVia != null) {
+    if (!Array.isArray(ds.divisions) || ds.divisions.length !== 1) throw new Error(`${where}: readVia needs exactly one home division in divisions`);
+    if (!Array.isArray(ds.readVia) || !ds.readVia.length || !ds.readVia.every(knownDivision)) {
+      throw new Error(`${where}: readVia must be a non-empty list of known divisions`);
+    }
+    if (ds.readVia.includes(ds.divisions[0])) throw new Error(`${where}: readVia names its own home division`);
+    if (typeof ds.tierIn !== 'function') throw new Error(`${where}: readVia needs the dataset's own tierIn`);
+    if (typeof ds.needWords !== 'function' && !(typeof ds.needWords === 'string' && ds.needWords.trim())) {
+      throw new Error(`${where}: readVia needs needWords, what its level-3 figures ask for`);
+    }
+  }
+  for (const [name, f] of Object.entries(ds.fields)) {
+    if (f.payIn != null && !knownDivision(f.payIn)) throw new Error(`${where}: field ${name}'s payIn must name a known division`);
+  }
+  for (const l of ds.limits || []) {
+    if (typeof l === 'string') continue;
+    const gates = l && typeof l === 'object' ? ['payIn', 'payOut'].filter(k => l[k] != null) : [];
+    if (!l || typeof l !== 'object' || typeof l.text !== 'string' || !l.text.trim() || gates.length !== 1 || !knownDivision(l[gates[0]])
+      || Object.keys(l).some(k => !['text', 'payIn', 'payOut'].includes(k))) {
+      throw new Error(`${where}: a limits entry is a line of text, or { text, payIn: division } or { text, payOut: division }`);
+    }
+  }
   return ds;
 }
 
@@ -1443,7 +1655,9 @@ module.exports = {
   NAME_OPS,
   FIELD_TYPES,
   NON_ADDITIVE_NAME,
+  HELD_FIGURES_LIMIT,
   tierIn,
+  tierVia,
   atLeast,
   reachOf,
   heldBelow,
@@ -1451,6 +1665,7 @@ module.exports = {
   tabsOpen,
   floorWordsFor,
   fieldOpen,
+  limitsFor,
   effectiveTier,
   officeToday,
   officeDayOf,

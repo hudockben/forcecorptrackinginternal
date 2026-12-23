@@ -35,8 +35,12 @@
  *   Paving or sales beside one     a login that also holds Trucking, Dust
  *   of those                       Control or Intercompany at level 1 or up
  *                                  reads and sends as that division does
- *   Mathis                         the Intercompany dataset and digest only to
- *                                  a login holding Intercompany
+ *   Mathis                         the Intercompany digest only to a login
+ *                                  holding Intercompany; the Intercompany
+ *                                  dataset also to Trucking and Dust Control
+ *                                  (decision 9), without money below level 3,
+ *                                  and its readBlob reads the three lists as
+ *                                  their pages do, never the rates
  *   pages                          no page a Paving login opens names one of
  *                                  the lists; trucking.html and dust.html
  *                                  still do
@@ -311,7 +315,7 @@ async function main() {
     }
   }
 
-  console.log('\n[Mathis: the Intercompany dataset and digest only to a login holding Intercompany]');
+  console.log('\n[Mathis: the Intercompany digest to Intercompany; the dataset to the senders too, money by level]');
   {
     const mathisData = require(path.join(ROOT, 'api/lib/mathis-data'));
     const ctx = require(path.join(ROOT, 'api/lib/mathis-context.js'));
@@ -321,16 +325,63 @@ async function main() {
       return Object.assign({ companyCode: CO, userId: U[name].id }, auth.accessFromRow(row));
     };
     const offered = authz => mathisData.catalogFor(authz).some(d => d && d.key === 'intercompany_billing');
-    for (const name of ['P_SALES', 'P_L1', 'P_L3', 'P_ADMIN', 'TRK_L1', 'DUST_L2', 'PS_TRK_L1', 'TRK_SALES_ROW', 'DUST_SALES_ROW']) {
+    for (const name of ['P_SALES', 'P_L1', 'P_L3', 'P_ADMIN', 'TRK_SALES_ROW', 'DUST_SALES_ROW']) {
       const a = await accessOf(name);
       assert(`${name}: not offered the Intercompany dataset`, !offered(a));
       assert(`${name}: nor the Intercompany digest`, !ctx.resolveDivision('intercompany', a));
+    }
+    // Decision 9: the senders' logins read the list their pages read.
+    for (const name of ['TRK_L1', 'DUST_L2', 'PS_TRK_L1']) {
+      const a = await accessOf(name);
+      assert(`${name}: offered the Intercompany dataset (decision 9)`, offered(a));
+      assert(`${name}: not the Intercompany digest`, !ctx.resolveDivision('intercompany', a));
     }
     for (const name of ['IC_L1', 'IC_L3', 'PL1_IC_L1']) {
       const a = await accessOf(name);
       assert(`${name}: offered the Intercompany dataset`, offered(a));
       assert(`${name}: and the digest`, ctx.resolveDivision('intercompany', a) === 'intercompany');
     }
+
+    // Mathis reads these lists as the pages do (readBlob), real logins.
+    await seed();
+    await put('fct_intercompany_rates', { truck: 100 });
+    const sqlTag = async (strings, ...values) => {
+      let text = '';
+      strings.forEach((s, i) => { text += s + (i < values.length ? '$' + (i + 1) : ''); });
+      return (await pool.query(text, values)).rows;
+    };
+    const blob = async (name, key) => {
+      const authz = await accessOf(name);
+      return (await quiet(() => ctx.readBlob({ sql: sqlTag, companyCode: CO, authz }, key))).status;
+    };
+    for (const name of ['TRK_L1', 'DUST_L1', 'PS_TRK_L1']) {
+      assert(`${name}: Mathis reads the billing list`, await blob(name, BILL) === 'ok');
+      assert(`${name}: and the company list`, await blob(name, COS) === 'ok');
+      assert(`${name}: never the intercompany rates`, await blob(name, 'fct_intercompany_rates') === 'denied');
+    }
+    for (const name of ['P_L3', 'P_SALES', 'TRK_SALES_ROW', 'DUST_SALES_ROW', 'T_L3']) {
+      assert(`${name}: Mathis does not read the billing list`, await blob(name, BILL) === 'denied');
+      assert(`${name}: nor the company list`, await blob(name, COS) === 'denied');
+    }
+    assert('IC_L1: the rates still read', await blob('IC_L1', 'fct_intercompany_rates') === 'ok');
+
+    // What each reads of it.
+    const ask = async (name, input) => quiet(async () => mathisData.runQuery({ authz: await accessOf(name), sql: sqlTag, companyCode: CO },
+      Object.assign({ dataset: 'intercompany_billing' }, input)));
+    const t3 = await ask('TRK_L3', { columns: ['date', 'source', 'customer_total', 'driver'], limit: 50 });
+    const rows = (t3 && t3.digest && t3.digest.rows) || [];
+    assert('TRK_L3: the trucking entry\'s charge and driver shown', rows.some(r => r.source === 'Trucking' && r.customer_total === 968 && r.driver === 'Driver A'), JSON.stringify(t3));
+    assert('  every dust entry\'s charge and driver held', rows.filter(r => r.source !== 'Trucking').length === 3
+      && rows.filter(r => r.source !== 'Trucking').every(r => r.customer_total === null && r.driver === null) && t3.digest.heldFigures.length > 0, JSON.stringify(rows));
+    const amt = await ask('TRK_L3', { metrics: [{ fn: 'sum', field: 'ic_amount' }] });
+    assert('  the IC amount refused for level, naming Intercompany', amt.error && /level 3 or admin in Intercompany; this login does not hold Intercompany/.test(amt.error), JSON.stringify(amt));
+    const d2 = await ask('DUST_L2', { metrics: [{ fn: 'sum', field: 'customer_total' }] });
+    assert('DUST_L2: a charge total refused, naming level 2 in Dust Control', d2.error && !d2.digest && /level 2 in Dust Control/.test(d2.error), JSON.stringify(d2));
+    const l1 = await ask('IC_L1', { metrics: [{ fn: 'sum', field: 'customer_total' }] });
+    assert('IC_L1: a charge total refused too (decision 9)', l1.error && !l1.digest, JSON.stringify(l1));
+    const i3 = await ask('IC_L3', { metrics: [{ fn: 'sum', field: 'ic_amount' }, { fn: 'sum', field: 'customer_total' }] });
+    assert('IC_L3: the IC amount (8 h × $100 + 840 + 200 gal × the dust UB rate + 2210 + 475) and charges read',
+      i3.digest && i3.digest.totals.sum_customer_total === 968 + 1440 + 2210 + 475 && typeof i3.digest.totals.sum_ic_amount === 'number', JSON.stringify(i3.digest && i3.digest.totals));
   }
 
   console.log('\n[pages: none a Paving login opens names the lists; the senders\' pages do]');

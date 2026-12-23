@@ -711,7 +711,13 @@ async function departmentPulse(run, authz, d, level, days) {
         { label: 'Open intercompany billing' }),
       recent(),
     ]);
-    if (open) {
+    // Some counted entries' status was not shown at this login's level (a
+    // Trucking level 3 reading entries Dust Control sent), or could not be
+    // read: a count of the rest is not the whole, so neither the figure nor
+    // the aged warning is shown. Not a failure: nothing failed to read.
+    const partial = open && ((Array.isArray(open.heldFigures) && open.heldFigures.length)
+      || (Array.isArray(open.unreadFigures) && open.unreadFigures.length));
+    if (open && !partial) {
       if (open.truncated) e.fail('Open intercompany billing');
       else {
         let n = 0, aged = 0;

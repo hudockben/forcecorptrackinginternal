@@ -34,10 +34,11 @@ const ctx        = require('../mathis-context');
 const dustM      = require('../dust-metrics');
 const icM        = require('../ic-metrics');
 const { isDustSource, IC_SOURCES } = require('../ic-sources');
+const icEnrol    = require('../ic-enrolment');
 const safety     = require('../safety');
 const officeTime = require('../report-schedule-time');
 
-const LABEL = { quarry: 'Quarry', dust: 'Dust Control', intercompany: 'Intercompany', safety: 'Safety Center' };
+const LABEL = { quarry: 'Quarry', dust: 'Dust Control', intercompany: 'Intercompany', safety: 'Safety Center', trucking: 'Trucking' };
 // Passes anything else through unchanged: `unreadable` also names a book or a
 // rate ("the Other Billing book"), and the engine maps it through this.
 const divisionLabel = d => LABEL[d] || d;
@@ -280,6 +281,16 @@ const quarryProduction = {
 
 const DUST_BOOKS = { other: 'dust_other_billing_rows', ees: 'dust_ees_other_rows' };
 
+// A Dust Control line's money and invoice figures: what is held below level
+// 3 on a line billed to another company through Intercompany (decision 9:
+// intercompany rates, amounts, totals and invoices are level 3 and admin
+// only). Its quantities, hours and identity stand.
+// Whether a line is priced at all (unpriced) goes with them: on such a line
+// it says whether there is a price, which is the same intercompany money.
+const DUST_IC_MONEY = ['vehicle_1_rate', 'vehicle_2_rate', 'ub_rate', 'price_per_unit', 'trucking_rate', 'hourly_rate',
+  'vehicle_total', 'ub_total', 'material_total', 'trucking_total', 'invoice_total',
+  'invoice_number', 'invoice_sent', 'payment_received', 'invoice_status', 'unpriced'];
+
 /**
  * The UB $/gal one Tracking row bills at, as dustM.ubRateResolver picks it —
  * the customer's own rate when it has one, else the division's — or the name
@@ -347,6 +358,7 @@ const dustBilling = {
     invoice_status: { type: 'text',   label: 'Invoice status' },
     cm_approval:    { type: 'text',   label: 'CM approval' },
     driver:         { type: 'text',   need: 'full', label: 'Driver' },
+    billed_through: { type: 'text',   label: 'Billed through Intercompany' },
   },
   defaultColumns: ['date', 'book', 'customer', 'location', 'field_hours', 'ub_gallons', 'invoice_total', 'invoice_number', 'invoice_status'],
   limits: [
@@ -357,6 +369,8 @@ const dustBilling = {
     'invoice_total is null when the line could not be priced: a billable line with no rate or price yet (unpriced is true — work nobody has priced, not $0), or a Tracking line with UB gallons whose UB rate could not be read (see `unreadable`). A Non-Billable EES line bills nobody and is $0 by design.',
     'This is billed revenue, not profit. The product margin per gallon is in get_division_figures for dust; nothing here is a cost.',
     'driver is level 3 and admin only (who worked, and so per-person hours).',
+    'billed_through names the company a line is billed to through Intercompany: its customer is a company enrolled for Dust Control on the Intercompany page, or the line was sent there. It is blank on every other line.',
+    { text: 'A line billed through Intercompany is intercompany money, which is level 3 and admin only: its rates, totals, unpriced and invoice number, dates and status are null here, and `heldFigures` names its customers. Its date, customer, quantities and hours stand. Never work its money out from them, and never count those lines as nothing billed or as unpriced.', payOut: 'dust' },
     UNREADABLE_LIMIT,
   ],
   async load(c, scope) {
@@ -365,7 +379,15 @@ const dustBilling = {
     const cap = settings.rowCap + 1;
     const failed = (what, err) => { console.error(`[mathis-data] dust ${what} failed:`, err.message); return null; };
 
-    const [tracking, companies, divisionRate, obList, eesList] = await Promise.all([
+    // Lines billed to another company through Intercompany: below level 3
+    // their money is held (decision 9). The enrolment is read only when the
+    // query touches a figure it could hold, or asks which lines it names.
+    const touched = new Set(Array.isArray(scope.fields) ? scope.fields : Object.keys(dustBilling.fields));
+    const full = Boolean(scope.tiers && scope.tiers.get('dust') === 'full');
+    const holds = !full && DUST_IC_MONEY.some(f => touched.has(f));
+    const wantEnrol = holds || touched.has('billed_through');
+
+    const [tracking, companies, divisionRate, obList, eesList, enrol] = await Promise.all([
       c.sql`
         SELECT id, date::text AS date, start_time, end_time, company, company_man, location, state,
                vehicle1, v1_unit, v1_rate::float8 AS v1_rate, vehicle2, v2_unit, v2_rate::float8 AS v2_rate,
@@ -386,9 +408,24 @@ const dustBilling = {
         .then(r => (r[0] && Number.isFinite(Number(r[0].v)) ? Number(r[0].v) : 0), err => failed('UB rate', err)),
       readList(c, DUST_BOOKS.other),
       readList(c, DUST_BOOKS.ees),
+      wantEnrol ? icEnrol.readDustEnrolment(c, ctx.readBlob) : null,
     ]);
 
     const unreadable = [];
+    const unreadFigures = [];
+    const enrolUnread = Boolean(enrol && enrol.unread.length);
+    if (enrolUnread) {
+      // Short: the engine caps each line. Which lines are intercompany money
+      // is unknown, so no line's money is shown on a guess.
+      if (holds) unreadFigures.push('Rates, totals and invoice figures, on every line: the intercompany lists could not be read just now');
+      if (touched.has('billed_through')) unreadFigures.push('billed_through, on every line: the intercompany lists could not be read just now');
+    }
+    // A line's billed_through, and (as _through, which the engine never
+    // shapes into an answer: rows go out through the field list) the company.
+    const through = (book, raw) => {
+      const co = enrol && !enrolUnread ? enrol.companyFor(book, raw) : null;
+      return co ? { billed_through: icEnrol.billedThrough(co), _through: co } : { billed_through: null };
+    };
     if (tracking === null) unreadable.push('the Tracking book');
     if (obList === null)   unreadable.push('the Other Billing book');
     if (eesList === null)  unreadable.push('the EES Other book');
@@ -446,6 +483,7 @@ const dustBilling = {
         payment_received: isoDate(r.inv_received),
         invoice_status: str(dustM.invoiceStatus({ ...r, date: date || '' }, today)),
         cm_approval: str(r.cm_approval),
+        ...through('Tracking', r),
       });
     }
 
@@ -473,6 +511,7 @@ const dustBilling = {
         unpriced,
         invoice_number: str(r.inv_number),
         driver: str(r.driver),
+        ...through('Other Billing', r),
       });
     }
     const ob = capRows(obRows, r => r.date);
@@ -494,15 +533,51 @@ const dustBilling = {
         invoice_total: t.unpriced ? null : t.invTotal,
         unpriced: t.unpriced,
         driver: str(r.driver),
+        ...through('EES Other', r),
       });
     }
     const ees = capRows(eesRows, r => r.date);
 
+    // Below level 3 every line's money is held when the enrolment could not
+    // be read (never shown on a guess), and an enrolled line's always.
+    const all = rows.concat(ob.rows, ees.rows);
+    if (holds) {
+      for (const row of all) {
+        if (!enrolUnread && !row._through) continue;
+        for (const f of DUST_IC_MONEY) row[f] = null;
+        // Off the field list, so never in an answer: the note below names
+        // only the matched lines' customers.
+        if (row._through) row._held = true;
+      }
+    }
+    const heldFigures = matched => {
+      const customers = new Map();
+      let n = 0;
+      for (const row of matched) {
+        if (!row || !row._held) continue;
+        n++;
+        const name = row.customer || row._through;
+        const k = String(name).trim().toLowerCase();
+        if (!customers.has(k)) customers.set(k, name);
+      }
+      if (!customers.size) return [];
+      const names = [...customers.values()];
+      const shown = names.slice(0, 8).join(', ') + (names.length > 8 ? ` and ${names.length - 8} more` : '');
+      return [{
+        what: `Rates, totals, whether priced, and invoice number, dates and status, on ${n} line${n === 1 ? '' : 's'} billed to another company through Intercompany (customers: ${shown})`,
+        why: 'not shown at this login\'s level; level 3 or admin in Dust Control shows them',
+      }];
+    };
+    // Which fields a line holds back: a filter on one is not checked there.
+    const heldOn = row => (row && row._held ? DUST_IC_MONEY : []);
+
     for (const g of rateGaps) unreadable.push(g);
     return {
-      rows: rows.concat(ob.rows, ees.rows),
+      rows: all,
       capped: capped || ob.capped || ees.capped,
       unreadable,
+      ...(unreadFigures.length ? { unreadFigures } : {}),
+      ...(holds ? { heldFigures, heldOn } : {}),
     };
   },
 };
@@ -541,11 +616,56 @@ function icRateGap(e, reads) {
   return null;
 }
 
+// Who reads the intercompany list besides Intercompany: the divisions that
+// send their entries into it, whose pages read it whole (api/lib/auth.js
+// CROSS_DIVISION_CONTRIBUTORS). Never Paving, never a sales value.
+const IC_VIA = ['trucking', 'dust'];
+
+// An entry's figures that need level 3 or admin in Intercompany or in the
+// division the entry came from (decision 9, D3 of PR 7's plan): what the
+// customer was charged and at what fee, the UB gallons it bills, who drove,
+// and its invoice state. The intercompany amount itself needs Intercompany
+// (payIn); hours, the sent date and the entry's identity are level 1 up.
+const IC_ENTRY_FULL = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status', 'invoice_sent', 'payment_received', 'aged'];
+
+/** The division an entry came from: 'trucking', 'dust', or null for any other source. */
+const icSourceDivision = e => (icM.isTruckSource(e) ? 'trucking' : (isDustSource(e && e.source) ? 'dust' : null));
+
+const num0 = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+
+/**
+ * An entry's IC status worked out without its amount, for a reader the
+ * amount is not offered to (decision 9): the amount is 0 exactly when the
+ * entry carries nothing to price — a trucking entry with no hours (the truck
+ * rate is never 0), a flat-total entry with a zero total, a Dust Tracking
+ * entry with no vehicle totals and no UB gallons. A Dust Tracking entry whose
+ * only charge is UB gallons turns on the UB rate, so it is null (held), not
+ * guessed. Paid and Awaiting payment are decided before this.
+ */
+function icStatusUnpriced(e) {
+  if (icM.DUST_FLAT_TOTAL_SOURCES.includes(e && e.source)) return num0(e.total) === 0 ? 'Nothing to bill' : 'Not invoiced';
+  if (icM.isTruckSource(e)) return num0(e.total_hours) === 0 ? 'Nothing to bill' : 'Not invoiced';
+  const vehicles = num0(e.v1_total) + num0(e.v2_total);
+  if (num0(e.gallons_ub) === 0) return vehicles === 0 ? 'Nothing to bill' : 'Not invoiced';
+  return vehicles === 0 ? null : 'Not invoiced';
+}
+
 const intercompanyBilling = {
   key: 'intercompany_billing',
   label: 'Intercompany billing',
   about: 'every billing entry Trucking and Dust Control sent to Intercompany, duplicates collapsed as the Intercompany page does — date, sending division and book, the company billed, customer, hours, what the customer was charged, the intercompany amount, and its invoice-sent and payment-received dates and status',
   divisions: ['intercompany'],
+  // Trucking and Dust Control logins read the list too, without money below
+  // level 3 (the owner's decision 9): their pages read it whole.
+  readVia: IC_VIA,
+  tierIn: (authz, d) => (d === 'intercompany' ? engine.tierVia(authz, d, IC_VIA) : null),
+  needWords: 'level 3 or admin in Intercompany or in the division the entry came from',
+  // Two logins at the same tier can be shown different figures (a Trucking
+  // level 3 sees its own entries' charges, a Dust Control level 3 its own):
+  // a shared answer may reach only a reader who is level 3 in every division
+  // shapedBy names for its asker. Read by Sharing; the engine ignores both.
+  askerShaped: true,
+  shapedBy: authz => ['intercompany'].concat(IC_VIA).filter(d => engine.tierIn(authz, d) === 'full'),
   divisionLabel,
   minTier: 'basic',
   dateField: 'date',
@@ -563,45 +683,55 @@ const intercompanyBilling = {
     job_number:       { type: 'text',   label: 'Job #' },
     billing:          { type: 'text',   label: 'Billing (EES)' },
     hours:            { type: 'number', label: 'Hours' },
-    ub_gallons:       { type: 'number', label: 'UB gallons' },
-    haul_fee:         { type: 'price',  label: 'Haul fee $/hr',
+    ub_gallons:       { type: 'number', need: 'full', label: 'UB gallons' },
+    haul_fee:         { type: 'price',  need: 'full', label: 'Haul fee $/hr',
       noSum: 'haul_fee is a fee per hour, and hourly fees do not add. What was billed is sum of customer_total (or ic_amount); avg is only the plain average of the entries\' fees.' },
-    customer_total:   { type: 'money',  label: 'Customer charge' },
-    ic_amount:        { type: 'money',  label: 'IC amount' },
-    ic_status:        { type: 'text',   label: 'IC status' },
-    invoice_sent:     { type: 'date',   label: 'Invoice sent' },
-    payment_received: { type: 'date',   label: 'Payment received' },
-    aged:             { type: 'bool',   label: 'Aged over 30 days' },
+    customer_total:   { type: 'money',  need: 'full', label: 'Customer charge' },
+    ic_amount:        { type: 'money',  need: 'full', payIn: 'intercompany', label: 'IC amount' },
+    ic_status:        { type: 'text',   need: 'full', label: 'IC status' },
+    invoice_sent:     { type: 'date',   need: 'full', label: 'Invoice sent' },
+    payment_received: { type: 'date',   need: 'full', label: 'Payment received' },
+    aged:             { type: 'bool',   need: 'full', label: 'Aged over 30 days' },
     sent_date:        { type: 'date',   label: 'Sent to IC' },
     driver:           { type: 'text',   need: 'full', label: 'Driver' },
   },
   defaultColumns: ['date', 'from_division', 'company', 'customer', 'hours', 'customer_total', 'ic_amount', 'ic_status', 'invoice_sent', 'payment_received'],
   limits: [
-    'ic_amount is what the sending division bills the other company — the Intercompany page\'s IC Total. customer_total is what the end customer was charged. They are different figures: never add them, and never call either one profit.',
-    'Trucking entries bill hours at the saved intercompany truck rate ($121 an hour when none has ever been saved, as the page does). Dust Tracking entries bill their vehicle totals plus UB gallons at the customer\'s UB rate. Dust Other Billing and EES Other entries carry their whole amount as sent.',
+    { text: 'ic_amount is what the sending division bills the other company — the Intercompany page\'s IC Total. customer_total is what the end customer was charged. They are different figures: never add them, and never call either one profit.', payIn: 'intercompany' },
+    { text: 'Trucking entries bill hours at the saved intercompany truck rate ($121 an hour when none has ever been saved, as the page does). Dust Tracking entries bill their vehicle totals plus UB gallons at the customer\'s UB rate. Dust Other Billing and EES Other entries carry their whole amount as sent.', payIn: 'intercompany' },
+    { text: 'The intercompany amount, and the rates it is priced at, are level 3 and admin only in Intercompany; they are not offered here. Never work one out from hours or totals. customer_total is what the end customer was charged: never call it the intercompany amount, and never call it profit.', payOut: 'intercompany' },
     'Re-sent and replaced entries are already collapsed the way the page collapses them on load, so these rows and totals are the page\'s, not the raw record\'s.',
     'ic_status is the page\'s: Not invoiced (something to bill, no invoice sent date), Awaiting payment (invoice sent, no payment received date), Paid, or Nothing to bill ($0). aged means invoiced more than 30 days ago and still unpaid, as of the office\'s today.',
-    'A null ic_amount with a rate named in `unreadable` means that rate could not be read: the amount is unknown — not $0 and not priced at a default. Hours and customer_total still stand.',
-    'Only entries sent from Trucking and Dust Control are here. The Quarry, Kiewit and Mansio labor the Intercompany page pulls in by itself is not in this dataset.',
-    'driver is level 3 and admin only (per-person hours).',
+    { text: 'A null ic_amount with a rate named in `unreadable` means that rate could not be read: the amount is unknown — not $0 and not priced at a default. Hours and customer_total still stand.', payIn: 'intercompany' },
+    'Only entries sent from Trucking and Dust Control are here. Labor the Intercompany page pulls in by itself from other records is not in this dataset.',
+    'driver is level 3 and admin only, in Intercompany or in the division the entry came from (per-person hours).',
     UNREADABLE_LIMIT,
   ],
   async load(c, scope) {
     const failed = (what, err) => { console.error(`[mathis-data] intercompany ${what} failed:`, err.message); return null; };
+    // Decision 9: the intercompany amount, and the rates it is priced at, are
+    // Intercompany's level 3 and admin. An entry's other level-3 figures are
+    // shown where the login is level 3 or admin in Intercompany or in the
+    // division the entry came from.
+    const fullIn = { intercompany: engine.tierIn(c.authz, 'intercompany') === 'full',
+      trucking: engine.tierIn(c.authz, 'trucking') === 'full', dust: engine.tierIn(c.authz, 'dust') === 'full' };
+    const icFull = fullIn.intercompany;
+    const entryFull = e => icFull || Boolean(fullIn[icSourceDivision(e)]);
     const [entries, ratesRead, dustUbRate, dustCompanies] = await Promise.all([
       readList(c, IC_BLOB),
-      ctx.readBlob(c, IC_RATES_BLOB),
-      c.sql`SELECT ub_rate::float8 AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
-        .then(r => (r[0] && r[0].v) || 0, err => failed('dust UB rate', err)),
-      c.sql`SELECT name, ub_rate::float8 AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
-        .then(r => r, err => failed('dust customer UB rates', err)),
+      // Never read below Intercompany's level 3: nothing here is priced then.
+      icFull ? ctx.readBlob(c, IC_RATES_BLOB) : null,
+      icFull ? c.sql`SELECT ub_rate::float8 AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
+        .then(r => (r[0] && r[0].v) || 0, err => failed('dust UB rate', err)) : 0,
+      icFull ? c.sql`SELECT name, ub_rate::float8 AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
+        .then(r => r, err => failed('dust customer UB rates', err)) : [],
     ]);
     if (entries === null) return { rows: [], unreadable: ['the intercompany billing record'] };
 
     // As icDigest: only an error or a refusal is an unread rate. A record that
     // was never saved means the page's own fallback, which the server shares.
-    const savedOk = ratesRead.status === 'ok' || ratesRead.status === 'empty';
-    const blob = ratesRead.status === 'ok' && ratesRead.value && typeof ratesRead.value === 'object'
+    const savedOk = Boolean(ratesRead) && (ratesRead.status === 'ok' || ratesRead.status === 'empty');
+    const blob = ratesRead && ratesRead.status === 'ok' && ratesRead.value && typeof ratesRead.value === 'object'
       && !Array.isArray(ratesRead.value) ? ratesRead.value : null;
     const rates = icM.icRates({ ratesBlob: blob, dustUbRate: dustUbRate || 0, dustCompanies: dustCompanies || [] });
     const overrides = new Set();
@@ -624,20 +754,25 @@ const intercompanyBilling = {
     const deduped = icM.dedupeBillingEntries(entries);
     const gaps = new Set();
     const rows = [];
+    const touched = new Set(Array.isArray(scope.fields) ? scope.fields : Object.keys(intercompanyBilling.fields));
     for (const e of deduped) {
       const date = isoDate(e.actual_date);
       if (!inWindow(scope, date)) continue;
-      const gap = icRateGap(e, reads);
-      if (gap) gaps.add(gap);
-      const amount = gap ? null : icM.icAmount(e, rates);
+      let amount = null;
+      if (icFull) {
+        const gap = icRateGap(e, reads);
+        if (gap) gaps.add(gap);
+        amount = gap ? null : icM.icAmount(e, rates);
+      }
       const sent = isoDate(e.invoice_sent_date);
       const paid = isoDate(e.payment_received_date);
       const source = String(e.source || IC_SOURCES.TRUCKING);
       let status;
       if (paid) status = 'Paid';
       else if (sent) status = 'Awaiting payment';
-      else status = amount === 0 ? 'Nothing to bill' : 'Not invoiced';
-      rows.push({
+      else if (icFull) status = amount === 0 ? 'Nothing to bill' : 'Not invoiced';
+      else status = icStatusUnpriced(e);
+      const row = {
         date,
         division: 'intercompany',
         from_division: isDustSource(source) ? 'Dust Control' : (icM.isTruckSource(e) ? 'Trucking' : str(source)),
@@ -662,10 +797,62 @@ const intercompanyBilling = {
         // A stamp (when the bill went out): the office's day of it.
         sent_date: engine.officeDayOf(e.sent_at),
         driver: str(e.driver),
-      });
+      };
+      const from = icSourceDivision(e);
+      // Which of its touched figures this login is not shown (`_held`, off
+      // the field list, so never in an answer): the note below counts only
+      // the entries the query matched.
+      const heldHere = [];
+      if (!entryFull(e)) {
+        // Level 3 in neither Intercompany nor the division it came from: its
+        // level-3 figures are not shown (the engine refuses them outright to
+        // a login that is level 3 in none of the three).
+        for (const f of IC_ENTRY_FULL) {
+          row[f] = null;
+          if (touched.has(f)) heldHere.push(`${f}|${from || 'other'}`);
+        }
+      } else if (!icFull && status === null && touched.has('ic_status')) {
+        // A Dust Tracking entry whose whole charge is UB gallons: Nothing to
+        // bill or Not invoiced turns on the UB rate, which is not read here.
+        heldHere.push('ic_status|ub');
+      }
+      if (heldHere.length) row._held = heldHere;
+      rows.push(row);
     }
     const out = capRows(rows, r => r.date);
-    return { rows: out.rows, capped: out.capped, unreadable: [...gaps] };
+    // One note per source: the figures held on its entries (the same ones on
+    // each, those the query touched) and how many entries, as { what, why }:
+    // the panel lists it under the table as "Not included: what — why".
+    const heldFigures = matched => {
+      const groups = new Map();
+      for (const r of matched) {
+        const keys = (r && r._held) || [];
+        if (!keys.length) continue;
+        const from = keys[0].split('|')[1];
+        const fields = keys.map(k => k.split('|')[0]);
+        const g = `${from}|${fields.join(',')}`;
+        if (!groups.has(g)) groups.set(g, { from, fields, n: 0 });
+        groups.get(g).n++;
+      }
+      const notes = [];
+      for (const { from, fields, n } of groups.values()) {
+        const labels = fields.map(f => intercompanyBilling.fields[f].label);
+        const what = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}` : labels[0];
+        const entries = `${n} entr${n === 1 ? 'y' : 'ies'}`;
+        if (from === 'ub') {
+          notes.push({ what: `${what}, on ${entries} whose only charge is UB gallons`,
+            why: 'whether there is anything to bill turns on a price this login\'s level does not show; level 3 or admin in Intercompany shows it' });
+        } else {
+          const where = from === 'other' ? 'Intercompany' : `Intercompany or ${divisionLabel(from)}`;
+          notes.push({ what: `${what}, on ${entries} sent from ${from === 'other' ? 'another source' : divisionLabel(from)}`,
+            why: `not shown at this login's level; level 3 or admin in ${where} shows ${labels.length > 1 ? 'them' : 'it'}` });
+        }
+      }
+      return notes;
+    };
+    // Which fields an entry holds back: a filter on one is not checked there.
+    const heldOn = r => ((r && r._held) || []).map(k => k.split('|')[0]);
+    return { rows: out.rows, capped: out.capped, unreadable: [...gaps], heldFigures, heldOn };
   },
 };
 
@@ -934,5 +1121,6 @@ module.exports = {
   divisionLabel,
   safetyTierIn,
   icRateGap,
+  DUST_IC_MONEY,
   _settings: settings,
 };
