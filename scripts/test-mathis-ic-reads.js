@@ -108,29 +108,34 @@ const fieldsOffered = authz => { const e = icEntry(authz); return e ? e.fields.m
 
 const isoDaysAgo = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
 const Y = String(new Date().getFullYear());
+// The intercompany digest covers the office's calendar year (Eastern), so the
+// entries it must count are dated in that year, not in a fixed one: a fixed
+// year stopped counting them once the calendar turned over.
+const OY = require('../api/lib/report-schedule-time').localDate(new Date(), require('../api/lib/report-schedule-time').DEFAULT_TZ).slice(0, 4);
+const icDay = d => `${OY}-01-${String(d).padStart(2, '0')}`;
 
 // ── Fixtures (invented) ────────────────────────────────────────────────────
 
 const IC_ENTRIES = () => [
   // Trucking, 10 h: at the saved $100 an hour, 1000.
   { id: 'i1', source: 'trucking', source_id: 'tr-1', company_name: 'Test Company One', customer: 'Test Customer One',
-    actual_date: '2026-11-02', total_hours: 10, total: 1500, haul_fee: 150, driver: 'Test Driver One' },
+    actual_date: icDay(2), total_hours: 10, total: 1500, haul_fee: 150, driver: 'Test Driver One' },
   // Dust Tracking, invoiced 40 days ago and unpaid: 400 + 50 gal × $2 = 500.
   { id: 'i2', source: 'dust', source_id: 'dc-1', company_name: 'Test Company Two', customer: 'Test Customer Two',
-    actual_date: '2026-11-03', total_hours: 4, total: 900, v1_total: 400, v2_total: 0, gallons_ub: 50,
+    actual_date: icDay(3), total_hours: 4, total: 900, v1_total: 400, v2_total: 0, gallons_ub: 50,
     driver: 'Test Driver Two', invoice_sent_date: isoDaysAgo(40) },
   // Dust Other Billing, flat: its total is the amount. Test Company Two is
   // billed more than Test Company One in all (2760 to 1000).
-  { id: 'i3', source: 'dust-other-billing', source_id: 'ob-1', company_name: 'Test Company Two', actual_date: '2026-11-04', total: 2100 },
+  { id: 'i3', source: 'dust-other-billing', source_id: 'ob-1', company_name: 'Test Company Two', actual_date: icDay(4), total: 2100 },
   // Trucking with no hours: nothing to bill.
-  { id: 'i4', source: 'trucking', source_id: 'tr-2', company_name: 'Test Company One', actual_date: '2026-11-05', total_hours: 0 },
+  { id: 'i4', source: 'trucking', source_id: 'tr-2', company_name: 'Test Company One', actual_date: icDay(5), total_hours: 0 },
   // Dust Other Billing with a zero total: nothing to bill.
-  { id: 'i5', source: 'dust-other-billing', source_id: 'ob-2', company_name: 'Test Company Two', actual_date: '2026-11-06', total: 0 },
+  { id: 'i5', source: 'dust-other-billing', source_id: 'ob-2', company_name: 'Test Company Two', actual_date: icDay(6), total: 0 },
   // Dust Tracking, not sent, its only charge UB gallons: 30 × $2 = 60.
-  { id: 'i6', source: 'dust', source_id: 'dc-2', company_name: 'Test Company Two', actual_date: '2026-11-07', total_hours: 2,
+  { id: 'i6', source: 'dust', source_id: 'dc-2', company_name: 'Test Company Two', actual_date: icDay(7), total_hours: 2,
     v1_total: 0, v2_total: 0, gallons_ub: 30, total: 300 },
   // Dust Tracking, not sent, vehicle totals and no UB: 100.
-  { id: 'i7', source: 'dust', source_id: 'dc-3', company_name: 'Test Company Two', actual_date: '2026-11-08', total_hours: 1,
+  { id: 'i7', source: 'dust', source_id: 'dc-3', company_name: 'Test Company Two', actual_date: icDay(8), total_hours: 1,
     v1_total: 100, v2_total: 0, gallons_ub: 0, total: 100 },
 ];
 const IC_DB = () => ({
@@ -353,21 +358,21 @@ const SHOWN = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status'
     const st = rows => Object.fromEntries(rows.map(r => [r.date, r.ic_status]));
     const t = await run(trk3, IC_DB(), { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Trucking' }], columns: ['date', 'ic_status'] });
     assert('Trucking level 3: a 0-hour entry is Nothing to bill, with no rate read',
-      t.digest && st(t.digest.rows)['2026-11-05'] === 'Nothing to bill' && st(t.digest.rows)['2026-11-02'] === 'Not invoiced'
+      t.digest && st(t.digest.rows)[icDay(5)] === 'Nothing to bill' && st(t.digest.rows)[icDay(2)] === 'Not invoiced'
         && !readsOf(t.sql).includes('fct_intercompany_rates'), J(t.digest && t.digest.rows));
     const d = await run(dust3, IC_DB(), { dataset: 'intercompany_billing', filters: [{ field: 'from_division', op: 'eq', value: 'Dust Control' }], columns: ['date', 'ic_status'] });
     const s = st((d.digest && d.digest.rows) || []);
-    assert('Dust Control level 3: a zero-total Other Billing entry is Nothing to bill', s['2026-11-06'] === 'Nothing to bill', J(s));
-    assert('  a Tracking entry with vehicle totals is Not invoiced', s['2026-11-07'] !== undefined && s['2026-11-08'] === 'Not invoiced', J(s));
-    assert('  invoiced and unpaid is Awaiting payment', s['2026-11-03'] === 'Awaiting payment', J(s));
+    assert('Dust Control level 3: a zero-total Other Billing entry is Nothing to bill', s[icDay(6)] === 'Nothing to bill', J(s));
+    assert('  a Tracking entry with vehicle totals is Not invoiced', s[icDay(7)] !== undefined && s[icDay(8)] === 'Not invoiced', J(s));
+    assert('  invoiced and unpaid is Awaiting payment', s[icDay(3)] === 'Awaiting payment', J(s));
     assert('  an unsent Tracking entry whose only charge is UB gallons is held (null), with a held figure',
-      s['2026-11-07'] === null && (d.digest.heldFigures || []).some(h => /IC status/.test(h) && /UB gallons/.test(h)), J([s, d.digest && d.digest.heldFigures]));
+      s[icDay(7)] === null && (d.digest.heldFigures || []).some(h => /IC status/.test(h) && /UB gallons/.test(h)), J([s, d.digest && d.digest.heldFigures]));
     const g = await run(user({ intercompany: 'level3' }), IC_DB(), { dataset: 'intercompany_billing', columns: ['date', 'ic_status', 'aged'], limit: 100 });
     const gs = st((g.digest && g.digest.rows) || []);
     assert('Intercompany level 3 reads every status as before (guard)',
-      gs['2026-11-05'] === 'Nothing to bill' && gs['2026-11-06'] === 'Nothing to bill' && gs['2026-11-07'] === 'Not invoiced'
-        && gs['2026-11-08'] === 'Not invoiced' && gs['2026-11-03'] === 'Awaiting payment'
-        && g.digest.rows.find(r => r.date === '2026-11-03').aged === true && !g.digest.heldFigures, J(g.digest && g.digest.rows));
+      gs[icDay(5)] === 'Nothing to bill' && gs[icDay(6)] === 'Nothing to bill' && gs[icDay(7)] === 'Not invoiced'
+        && gs[icDay(8)] === 'Not invoiced' && gs[icDay(3)] === 'Awaiting payment'
+        && g.digest.rows.find(r => r.date === icDay(3)).aged === true && !g.digest.heldFigures, J(g.digest && g.digest.rows));
   }
 
   // ── T10: shapedBy ───────────────────────────────────────────────────────
