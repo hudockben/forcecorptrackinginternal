@@ -44,11 +44,13 @@ const OPEN = ['proposed', 'needs'];
 // (req.mathis.rowSeed): an interrupted one may have left rows behind, which
 // Cancel and the sweep take off (PLAN 1.7: "an orphan row charges the job").
 const RELEASE_KINDS = ['po.create', 'po.create.from_daily', 'po.restore', 'po.edit', 'po.delivery', 'po.move',
-  'po.delivery.delete', 'po.delivery.restore'];
+  'po.delivery.delete', 'po.delivery.restore',
+  // A card that makes the order (or delivery) and attaches its file: its PO item raises the rows.
+  'po.create.files', 'po.delivery.files'];
 
 // The file kinds whose interrupted cards may hold stored bytes no document
 // claims yet (PR 1F): Cancel and the sweep drop them (./files.js).
-const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post'];
+const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post', 'po.create.files', 'po.delivery.files'];
 
 const LIMITS = {
   // D12: files filed per user, on top of the card limits below.

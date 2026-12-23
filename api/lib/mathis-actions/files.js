@@ -2438,6 +2438,34 @@ function viewFor(card, row, authz) {
   return out;
 }
 
+/**
+ * The stored keys a card's file items minted that no document claims, dropped
+ * (G0: a composite card that made no order). With a sign-in, through the
+ * ticket handler's own DELETE (dropKey); without one (the sweep, a stuck
+ * card settled), deleted from storage after the same check that handler
+ * makes. A registered file is never touched. → the number dropped.
+ */
+async function dropMintedKeys(sql, row, items, authorization) {
+  let dropped = 0;
+  for (const it of (items || [])) {
+    const f = fileOf(it);
+    const t = reqOf(it).target;
+    const key = f.ticket && f.ticket.storageKey;
+    if (!t || !key || f.ticket.dropped || f.phase === 'registered') continue;
+    let out = 'failed';
+    if (authorization) out = await dropKey(authorization, t, key);
+    else if (key.startsWith(`${row.company_code}/${row.division}/`) && !key.includes('..')) {
+      const claimedRows = await sql`SELECT id FROM project_documents WHERE storage_key = ${key} LIMIT 1`;
+      if (!claimedRows.length && await storage.deleteObject(key)) out = 'dropped';
+    }
+    if (out === 'dropped') {
+      dropped++;
+      await store.patchItem(sql, row.id, it.seq, { file: { phase: 'dropped', ticket: Object.assign({}, f.ticket, { dropped: true }) } });
+    }
+  }
+  return dropped;
+}
+
 // execute.js's clientCard, without a require cycle: execute sets it at load.
 const __clientCard = { clientCard: (row, authz) => (row ? Object.assign({}, row.card, { status: row.status }) : null) };
 
@@ -2452,4 +2480,5 @@ module.exports = {
   // docs8 B: more places for a chat file
   buildSafety, placeSource, placeAudience, placeRoute, libraryOffer, weekFrom, readBytes, withKind, needsMany, fileOf, reqOf,
   NO_SUCH_FILE, LIB_ANSWER, DOCS_ANSWER,
+  dropMintedKeys,
 };

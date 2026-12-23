@@ -404,11 +404,18 @@ const FILE_TOOL_FOR_KIND = {
   'safety.document.post': 'propose_safety_document',
 };
 
-/** Is this card the file runner's (./files.js)? A filing kind, a take-back, or (later) a PO card carrying files. */
-function isFileCard(kind, items) {
-  if (FILE_KINDS.has(kind)) return true;
-  const first = Array.isArray(items) ? items[0] : items;
-  return Boolean(first && first.request && Array.isArray(first.request.attach) && first.request.attach.length);
+/** Is this card the file runner's (./files.js)? A filing kind or a take-back, by its kind alone. */
+function isFileCard(kind) {
+  return FILE_KINDS.has(kind);
+}
+
+// The cards that make a purchase order (or a delivery on a named order) and
+// attach the document it was read from, in one Confirm. Names only here: the
+// change layer routes them by kind (execute.js's composite table), never by
+// what their items carry.
+const COMPOSITE_KINDS = ['po.create.files', 'po.delivery.files'];
+function isComposite(kind) {
+  return COMPOSITE_KINDS.includes(kind);
 }
 
 const ROW_TOOLS = rowKinds.TOOLS;
@@ -701,6 +708,7 @@ module.exports = {
   toolsFor, isActionTool, checkInput,
   FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
   PLACE_FILE_TOOLS, PLACE_TOOLS, PLACE_KINDS, placeToolsFor,
+  COMPOSITE_KINDS, isComposite,
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
   RECORDS_KINDS, recordsOfTool,
 };
