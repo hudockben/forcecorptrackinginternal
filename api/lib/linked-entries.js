@@ -117,7 +117,8 @@ const WORDS = {
 // whole save); _breakRow makes the cost-row part of an op's statement fail;
 // _afterStatement runs once an op's statement landed, before the steps after
 // it (a throw stops the request there).
-const hooks = { _beforeWrite: null, _breakRow: false, _afterStatement: null };
+// _beforeSync runs before an inventory write's mirror sync, once it read what it syncs.
+const hooks = { _beforeWrite: null, _breakRow: false, _afterStatement: null, _beforeSync: null };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -943,17 +944,20 @@ async function codeClearedSince(sql, co, division, snap, since) {
 /**
  * The op's one statement (header comment). `p` from planOp; nothing of it
  * lands unless the list does, and the list lands only on the version read,
- * with no lease live and the linked row as read.
+ * with no lease live and the linked row as read. An inventory op's (planInvOp)
+ * names its own kinds, remove's via and tombstone key, and has no mirror row.
  */
 function opStatement(sql, p) {
   const PHJ = E.PH_JSON;
+  const kind = p.kind || KIND, wasKind = p.wasKind || STORE.wasKind, reqKind = p.reqKind || STORE.reqKind;
+  const removeVia = p.removeVia || VIA_REMOVE, snapKey = p.snapKey || 'ticket';
   const u = p.update ? p.update.set : {};
   const S = k => Object.prototype.hasOwnProperty.call(u, k);
   const V = k => (S(k) ? u[k] : null);
   const ins = p.insertRow || {};
   const m = p.mirror || {};
   const divisor = hooks._breakRow ? 0 : 1;
-  const tombSnap = p.tomb ? JSON.stringify(p.tomb.ticket) : null;
+  const tombSnap = p.tomb ? JSON.stringify(p.tomb.entry || p.tomb.ticket) : null;
   const note = p.note ? JSON.stringify({ op: p.note.op, before: p.note.before, after: p.note.after }) : null;
   const steps = JSON.stringify(p.steps || {});
   return sql`
@@ -975,7 +979,7 @@ function opStatement(sql, p) {
          AND (${p.restoreRow ? p.restoreRow.id : null}::text IS NULL
               OR EXISTS (SELECT 1 FROM record_tombstones t
                           WHERE t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
-                            AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE}
+                            AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${removeVia}
                             AND t.snapshot->>'_rid' = ${p.of}::text)) AS ok
     ), wu AS (
       UPDATE app_data a
@@ -998,6 +1002,13 @@ function opStatement(sql, p) {
         employee        = CASE WHEN ${S('employee')}::boolean THEN ${V('employee')}::text ELSE d.employee END,
         equipment       = CASE WHEN ${S('equipment')}::boolean THEN ${V('equipment')}::text ELSE d.equipment END,
         material        = CASE WHEN ${S('material')}::boolean THEN ${V('material')}::text ELSE d.material END,
+        job_class       = CASE WHEN ${S('job_class')}::boolean THEN ${V('job_class')}::text ELSE d.job_class END,
+        supplier        = CASE WHEN ${S('supplier')}::boolean THEN ${V('supplier')}::text ELSE d.supplier END,
+        po_num          = CASE WHEN ${S('po_num')}::boolean THEN ${V('po_num')}::text ELSE d.po_num END,
+        labor_hours     = CASE WHEN ${S('labor_hours')}::boolean THEN ${V('labor_hours')}::numeric ELSE d.labor_hours END,
+        units_purchased = CASE WHEN ${S('units_purchased')}::boolean THEN ${V('units_purchased')}::numeric ELSE d.units_purchased END,
+        unit_cost       = CASE WHEN ${S('unit_cost')}::boolean THEN ${V('unit_cost')}::numeric ELSE d.unit_cost END,
+        material_cost   = CASE WHEN ${S('material_cost')}::boolean THEN ${V('material_cost')}::numeric ELSE d.material_cost END,
         cost_code       = CASE WHEN ${S('cost_code')}::boolean THEN ${V('cost_code')}::text ELSE d.cost_code END,
         sub_code        = CASE WHEN ${S('sub_code')}::boolean THEN ${V('sub_code')}::text ELSE d.sub_code END,
         quantity        = CASE WHEN ${S('quantity')}::boolean THEN ${V('quantity')}::numeric ELSE d.quantity END,
@@ -1034,9 +1045,11 @@ function opStatement(sql, p) {
                                   units_purchased, unit_cost, material_cost, quantity, equip_total_override, total_cost_override,
                                   created_at, updated_at)
       SELECT ${ins.id || null}::text, ${ins.project_id || ''}::text, ${p.co}::text, ${p.division}::text, ${ins.date || null}::date,
-             NULL, ${ins.employee || null}::text, NULL, NULL, 'Trucking', ${ins.rate || 0}::numeric, 0, ${ins.equipment || null}::text,
-             ${ins.equip_unit_cost || 0}::numeric, ${ins.equip_hours || 0}::numeric, ${ins.material || null}::text, NULL, NULL,
-             0, ${ins.unit_cost || 0}::numeric, ${ins.material_cost || 0}::numeric, ${ins.quantity || 0}::numeric,
+             NULL, ${ins.employee || null}::text, NULL, NULL, ${ins.job_class || null}::text, ${ins.rate || 0}::numeric,
+             ${ins.labor_hours || 0}::numeric, ${ins.equipment || null}::text,
+             ${ins.equip_unit_cost || 0}::numeric, ${ins.equip_hours || 0}::numeric, ${ins.material || null}::text,
+             ${ins.supplier || null}::text, ${ins.po_num || null}::text,
+             ${ins.units_purchased || 0}::numeric, ${ins.unit_cost || 0}::numeric, ${ins.material_cost || 0}::numeric, ${ins.quantity || 0}::numeric,
              ${ins.equip_total_override == null ? null : ins.equip_total_override}::numeric,
              ${ins.total_cost == null ? null : ins.total_cost}::numeric, clock_timestamp(), clock_timestamp()
        WHERE ${Boolean(p.insertRow)}::boolean AND 1 / ${divisor}::int = 1 AND EXISTS (SELECT 1 FROM w)
@@ -1054,13 +1067,13 @@ function opStatement(sql, p) {
         FROM record_tombstones t, jsonb_populate_record(NULL::daily_tracking, t.snapshot - '_rid') x
        WHERE ${Boolean(p.restoreRow)}::boolean AND 1 / ${divisor}::int = 1
          AND t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
-         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE} AND t.snapshot->>'_rid' = ${p.of}::text
+         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${removeVia} AND t.snapshot->>'_rid' = ${p.of}::text
          AND EXISTS (SELECT 1 FROM w)
       RETURNING row_id
     ), rl AS (
       DELETE FROM record_tombstones t
        WHERE ${Boolean(p.restoreRow)}::boolean AND t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
-         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE}
+         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${removeVia}
          AND EXISTS (SELECT 1 FROM w)
       RETURNING 1
     ), mu AS (
@@ -1074,7 +1087,7 @@ function opStatement(sql, p) {
              ${fitting(m.loads, LIMITS.loads)}::numeric, ${fitting(m.rate, LIMITS.rate)}::numeric, ${fitting(m.hours, LIMITS.hours)}::numeric,
              ${m.status || 'pending'}::text, ${m.notes || null}::text, ${m.cost_code || null}::text, ${m.sub_code || null}::text,
              ${linkOf(m)}::text, ${timeOrNull(m.status_changed_at)}::timestamptz, ${m.status_changed_by || null}::text, NOW()
-       WHERE ${Boolean(p.mirror)}::boolean AND EXISTS (SELECT 1 FROM w)
+       WHERE ${Boolean(p.mirror)}::boolean AND ${kind === KIND}::boolean AND EXISTS (SELECT 1 FROM w)
       ON CONFLICT (id) DO UPDATE SET
         division = EXCLUDED.division, tr_number = EXCLUDED.tr_number, driver = EXCLUDED.driver, truck_type = EXCLUDED.truck_type,
         project_id = EXCLUDED.project_id, date = EXCLUDED.date, material_hauled = EXCLUDED.material_hauled, loads = EXCLUDED.loads,
@@ -1085,15 +1098,15 @@ function opStatement(sql, p) {
       RETURNING 1
     ), md AS (
       DELETE FROM trucking_entries
-       WHERE ${p.mirrorDelete}::boolean AND company_code = ${p.co} AND division = ${p.division} AND id = ${p.id}::text
+       WHERE ${Boolean(p.mirrorDelete)}::boolean AND ${kind === KIND}::boolean AND company_code = ${p.co} AND division = ${p.division} AND id = ${p.id}::text
          AND EXISTS (SELECT 1 FROM w)
       RETURNING 1
     ), tt AS (
       INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
-      SELECT ${p.co}::text, ${KIND}::text, ${p.bare}::text, ${p.id}::text, ${p.division}::text, 'deleted',
-             jsonb_build_object('ticket', ${tombSnap}::jsonb, 'row', (SELECT rd.snap FROM rd LIMIT 1),
+      SELECT ${p.co}::text, ${kind}::text, ${p.bare}::text, ${p.id}::text, ${p.division}::text, 'deleted',
+             jsonb_build_object(${snapKey}::text, ${tombSnap}::jsonb, 'row', (SELECT rd.snap FROM rd LIMIT 1),
                                 'rid', ${p.rid}::text, 'uid', ${p.uid}::text),
-             v.at, ${p.who}::text, ${VIA_REMOVE}::text
+             v.at, ${p.who}::text, ${removeVia}::text
         FROM v
        WHERE ${Boolean(p.tomb)}::boolean AND EXISTS (SELECT 1 FROM w)
       ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
@@ -1102,12 +1115,12 @@ function opStatement(sql, p) {
       RETURNING 1
     ), tl AS (
       DELETE FROM record_tombstones d
-       WHERE ${p.lift}::boolean AND d.company_code = ${p.co} AND d.kind = ${KIND}::text AND d.scope = ${p.bare}::text
+       WHERE ${p.lift}::boolean AND d.company_code = ${p.co} AND d.kind = ${kind}::text AND d.scope = ${p.bare}::text
          AND d.record_id = ${p.id}::text AND EXISTS (SELECT 1 FROM w)
       RETURNING 1
     ), n AS (
       INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
-      SELECT ${p.co}::text, ${STORE.wasKind}::text, ${p.bare}::text || '@' || v.version, ${p.id}::text, ${p.division}::text, 'changed',
+      SELECT ${p.co}::text, ${wasKind}::text, ${p.bare}::text || '@' || v.version, ${p.id}::text, ${p.division}::text, 'changed',
              jsonb_build_object('key', ${p.bare}::text, 'version', v.version, 'op', x.op, 'before', x.before, 'after', x.after),
              v.at, ${p.who}::text, ${p.via}::text
         FROM jsonb_to_record(${note}::jsonb) AS x(op text, before jsonb, after jsonb), v
@@ -1116,7 +1129,7 @@ function opStatement(sql, p) {
       RETURNING 1
     ), r AS (
       INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
-      SELECT ${p.co}::text, ${STORE.reqKind}::text, ${p.bare}::text, ${p.rid}::text, ${p.division}::text, 'pending',
+      SELECT ${p.co}::text, ${reqKind}::text, ${p.bare}::text, ${p.rid}::text, ${p.division}::text, 'pending',
              jsonb_build_object('print', ${p.print}::text, 'uid', ${p.uid}::text, 'op', ${p.op}::text, 'version', v.version,
                                 'answer', replace(${p.answer}::text, ${PHJ}::text, v.vjson)::jsonb, 'steps', ${steps}::jsonb),
              v.at, ${p.who}::text, ${p.via}::text
@@ -1137,13 +1150,15 @@ function opStatement(sql, p) {
 // ── The whole list (PUT) ─────────────────────────────────────────────────
 
 /**
- * The links of the merged list (tr_row_id taken like a field), each one set
- * or changed checked: to a row of the ticket's job and division that is
- * there, or to a row not stored yet and never deleted (the page posts it
- * with the job pick); below level 3 only to a truck's own row. A link to a
- * deleted row, or any other, keeps the link stored. A cut is a cut.
+ * The links of the merged list (tr_row_id, or an inventory entry's
+ * inv_row_id: `field`; taken like a field), each one set or changed checked:
+ * to a row of the entry's job and division that is there, or to a row not
+ * stored yet and never deleted (the page posts it with the job pick); below
+ * level 3 only to a truck's own row. A link to a deleted row, or any other,
+ * keeps the link stored. A cut is a cut.
  */
-async function checkLinks(sql, co, division, tier, merged, storedById) {
+async function checkLinks(sql, co, division, tier, merged, storedById, field = 'tr_row_id') {
+  const linkOf = e => (isObj(e) && e[field] !== undefined && e[field] !== null && String(e[field]) !== '' ? String(e[field]) : null);
   const changed = new Set();
   for (const e of merged) {
     const id = idOf(e);
@@ -1175,7 +1190,7 @@ async function checkLinks(sql, co, division, tier, merged, storedById) {
     if (ok) return e;
     const was = storedById.get(idOf(e));
     const out = Object.assign({}, e);
-    if (was && has(was, 'tr_row_id')) out.tr_row_id = was.tr_row_id; else delete out.tr_row_id;
+    if (was && has(was, field)) out[field] = was[field]; else delete out[field];
     return out;
   });
 }
@@ -1418,12 +1433,675 @@ async function relinkTicket(sql, { companyCode: co, division, ticket, rowId, raw
   }
 }
 
+// ══ Inventory entries (PR 6 G6) ═════════════════════════════════════════
+/*
+ * The Infill Inventory tab's entries (fct_inventory; fct_paving_inventory,
+ * fct_kiewit_inventory and fct_mansio_inventory take the same, though no
+ * page shows them): level 3 and admin only, in every division and through
+ * every path ([key].js LEVEL3_ONLY).
+ *
+ *   POST /api/data/<key>  { rid, op, id?, entry?, fields?, expect?, of? }   handleInventoryPost
+ *   PUT  /api/data/<key>  { value }, level 3 and admin                       saveWholeInventory
+ *
+ * The op is the ticket's one statement (opStatement) with this store's kinds:
+ * the list, the entry's cost row (update, insert, or delete with its
+ * daily_row tombstone), the entry's tombstone or its lift, its history note
+ * (inventory_was) and the receipt (inventory_req) written 'pending', each
+ * held to the company. No mirror row: Turf's mirror (inventory_items) is
+ * synced after, on the version written (syncForKey's fifth argument), so a
+ * sync overtaken by a later write does nothing. After the statement, each on
+ * its own: the cost rows' orders (sweepRemoved and syncOrders, as the
+ * daily-row POST and PUT run them), the mirror; then the receipt is settled.
+ *
+ * The cost row follows the page, per path (the two disagree; each is kept as
+ * the page has it): a `set` as _syncINVRowField (tracker.html), each field
+ * sent mapped onto the linked row of the entry's job (rubber type as
+ * "<type> Rubber Infill", units purchased or unit cost with material cost
+ * units x unit cost, bags with units purchased, quantity and material cost
+ * bags x unit cost); an `add` with a job, and a job change, as the job
+ * change's post (units purchased and quantity = bags, material cost = units
+ * purchased x unit cost), with a row id made here. A job change deletes the
+ * old row with its tombstone. Level 3 and admin only: the values are taken as
+ * sent, as the daily-row POST and PUT take them at that level.
+ *
+ * The whole list an old tab saves at level 3 is merged as a ticket list is
+ * (saveWholeList), with the inv_row_id link by the same rules; below level 3
+ * [key].js keeps the stored entries whole, as before (inventoryKept).
+ */
+const { INVENTORY_KEYS } = require('./inventory-links');
+const { syncForKey } = require('./sync-normalized');
+
+const INV_KIND = 'inventory_entry';
+const INVENTORY_RE = /^fct_(?:paving_|kiewit_|mansio_)?inventory$/;
+const INV_DIVISION_OF = Object.freeze(Object.fromEntries(Object.entries(INVENTORY_KEYS).map(([d, k]) => [k, d])));
+// What the tab sends of an entry (tracker.html addINV), and what an op may set.
+const INV_PAGE_FIELDS = Object.freeze(['date', 'project_id', 'employee', 'job_class', 'rate', 'hours', 'rubber_type',
+  'bags_produced', 'total_poundage', 'equipment', 'equip_unit_cost', 'equip_hours', 'material', 'supplier', 'po_num',
+  'units_purchased', 'unit_cost']);
+// The server's own: an op never takes them; the link moves only with a job change.
+const INV_OWN_FIELDS = Object.freeze(['id', 'inv_number', 'inv_row_id']);
+// Numbers bound for a NUMERIC(14,4) column (the cost row's; the mirror's quantity and unit cost).
+const INV_NUMBERS = Object.freeze(['rate', 'hours', 'bags_produced', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost']);
+const INV_TEXT_MAX = { po_num: 50, material: 2000, total_poundage: 50 };
+const VIA_INV_REMOVE = 'inventory-remove';
+const VIA_INV_JOB = 'inventory-job-change';
+const INV_TOO_LARGE = Object.freeze({ error: 'Invalid', detail: 'A number in this change is too large to store on an inventory entry.' });
+const INV_WORDS = {
+  level: 'Inventory is level 3 and admin only, so this was not saved.',
+  notFound: 'There is no such inventory entry.',
+  present: 'That entry is in the list; there is nothing to bring back.',
+  notBack: 'That entry cannot be brought back.',
+  notYours: 'Only whoever deleted this entry can bring it back, within 24 hours of the delete.',
+  deletedAgain: 'Its cost row was deleted again since, by another change, so this Undo no longer applies.',
+  idTaken: 'Its cost row\'s id is now used by another record, so it cannot be brought back.',
+  jobCleared: 'All of this job\'s daily entries were deleted after this entry was, so it cannot be brought back here.',
+  codeCleared: 'The daily entries under this entry\'s sub code were deleted after this entry was, so it cannot be brought back here.',
+};
+
+const invLinkOf = e => (isObj(e) && e.inv_row_id !== undefined && e.inv_row_id !== null && String(e.inv_row_id) !== '' ? String(e.inv_row_id) : null);
+const namesPO = v => txt(v).trim() !== '';
+const pf = v => parseFloat(v) || 0;   // the page's (parseFloat(x) || 0)
+/** An entry as an answer sends it: never `_r`, `_a`, `_ab`. */
+const invShown = entry => (isObj(entry) ? omit(entry, HIDDEN_STAMPS) : entry);
+
+// The inventory store (blob-entries.js): its receipts and notes are PR 6's
+// inventory_req and inventory_was (SIDE_KINDS); `_e` is the server's.
+const INV_STORE = E.defineStore({
+  kind: INV_KIND, key: INVENTORY_RE, shape: 'array', id: 'id',
+  serverOnly: ['_e'], sideKinds: true, pr6Merge: true,
+  redact: entry => invShown(entry),
+});
+
+/** The next INV-nnnn over the list and the entries tombstoned in the last 30 days (tracker.html nextINVNumber's rule over both). */
+function nextINVNumber(list, gone) {
+  const nums = (list || []).concat(gone || []).map(e => {
+    const m = /^INV-(\d+)$/.exec(txt(isObj(e) ? e.inv_number : e));
+    return m ? parseInt(m[1], 10) : 0;
+  });
+  const next = nums.length ? Math.max(...nums) + 1 : 1;
+  return 'INV-' + String(next).padStart(4, '0');
+}
+async function recentInvNumbers(sql, co, key) {
+  // An op's remove keeps the entry under `entry`; a whole save's, as it was.
+  const rows = await sql`
+    SELECT COALESCE(snapshot->'entry'->>'inv_number', snapshot->>'inv_number') AS inv_number FROM record_tombstones
+    WHERE company_code = ${co} AND kind = ${INV_KIND} AND scope = ${key}
+      AND deleted_at > NOW() - make_interval(days => ${TOMB_DAYS}::int)
+  `;
+  return rows.map(r => r.inv_number);
+}
+const newInvRowId = () => `inv-${crypto.randomUUID()}`;
+
+/**
+ * The fields of a `set` or the entry of an `add`, checked before anything is
+ * read: { fields } or { status, body } (as checkFields for tickets).
+ */
+function checkInvFields(obj, op) {
+  if (!isObj(obj) || (op === 'set' && !Object.keys(obj).length)) {
+    return { status: 400, body: { error: 'Invalid', detail: op === 'set' ? 'fields must name at least one field to change.' : 'An add carries the entry.' } };
+  }
+  const out = {};
+  for (const k of Object.keys(obj)) {
+    if (k === '__proto__') continue;
+    if (INV_OWN_FIELDS.includes(k) || k.startsWith('_')) {
+      if (op === 'set') return { status: 400, body: { error: 'Invalid', detail: `"${k.slice(0, 60)}" is kept by the server; a change does not set it.` } };
+      continue;
+    }
+    if (!INV_PAGE_FIELDS.includes(k)) return { status: 400, body: { error: 'Invalid', detail: `"${k.slice(0, 60)}" is not a field of an inventory entry.` } };
+    const v = obj[k];
+    if (v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number') {
+      return { status: 400, body: { error: 'Invalid', detail: `${k} must be text.` } };
+    }
+    const s = v == null ? '' : String(v);
+    if (k === 'date' && s !== '' && !safeDate(s)) return { status: 400, body: { error: 'Invalid', detail: 'date must be a day, as YYYY-MM-DD.' } };
+    if (INV_NUMBERS.includes(k)) {
+      if (s.length > 50) return { status: 400, body: { error: 'Invalid', detail: `${k} must be a number.` } };
+      const f = safeFloat(s);
+      if (f !== null && (!Number.isFinite(f) || Math.abs(Number(f.toFixed(4))) >= ROW_MAX)) return { status: 400, body: INV_TOO_LARGE };
+    } else if (s.length > (INV_TEXT_MAX[k] || 255)) {
+      return { status: 400, body: { error: 'Invalid', detail: `${k} is too long.` } };
+    }
+    out[k] = typeof v === 'number' ? s : (v == null ? '' : v);
+  }
+  return { fields: out };
+}
+
+/** The row of an `add` with a job, or of a job change: the job change's post (tracker.html), as the daily-row POST stores it. */
+function invNewRow(entry, rowId) {
+  return {
+    id: rowId, date: safeDate(entry.date) || today(), employee: entry.employee || null, job_class: entry.job_class || null,
+    rate: pf(entry.rate), labor_hours: pf(entry.hours), equipment: entry.equipment || null,
+    equip_unit_cost: pf(entry.equip_unit_cost), equip_hours: pf(entry.equip_hours),
+    material: (entry.rubber_type ? `${entry.rubber_type} Rubber Infill` : entry.material) || null,
+    supplier: entry.supplier || null, po_num: entry.po_num || null,
+    units_purchased: pf(entry.bags_produced), unit_cost: pf(entry.unit_cost),
+    material_cost: pf(entry.units_purchased) * pf(entry.unit_cost), quantity: pf(entry.bags_produced),
+    equip_total_override: null, total_cost: null,
+  };
+}
+
+// The page's map of an entry's fields onto its row (tracker.html _syncINVRowField).
+const INV_ROW_MAP = Object.freeze({
+  employee: 'employee', job_class: 'job_class', rate: 'rate', hours: 'labor_hours', equipment: 'equipment',
+  equip_unit_cost: 'equip_unit_cost', equip_hours: 'equip_hours', material: 'material', supplier: 'supplier',
+  po_num: 'po_num', units_purchased: 'units_purchased', unit_cost: 'unit_cost', date: 'date',
+});
+const INV_ROW_TEXT = Object.freeze(['employee', 'job_class', 'equipment', 'material', 'supplier', 'po_num']);
+/** What a `set` writes to the linked row (`next` the entry as this op leaves it, `sent` the fields set, in order): { col: value }. */
+function invRowSet(next, sent) {
+  const page = {};
+  for (const f of Object.keys(sent)) {
+    if (INV_ROW_MAP[f]) page[INV_ROW_MAP[f]] = next[f] || '';
+    if (f === 'rubber_type') page.material = next.rubber_type ? `${next.rubber_type} Rubber Infill` : (next.material || '');
+    if (f === 'units_purchased' || f === 'unit_cost') page.material_cost = pf(next.units_purchased) * pf(next.unit_cost);
+    if (f === 'bags_produced') {
+      page.units_purchased = next.bags_produced || '';
+      page.quantity = next.bags_produced || '';
+      page.material_cost = pf(next.bags_produced) * pf(next.unit_cost);
+    }
+  }
+  const set = {};
+  for (const k of Object.keys(page)) {
+    if (k === 'date') set.date = safeDate(page.date) || today();
+    else if (INV_ROW_TEXT.includes(k)) set[k] = page[k] || null;
+    else set[k] = pf(page[k]);
+  }
+  return set;
+}
+/** A machine on a row, renamed as the daily-row POST and PUT rename it (by the row's job). */
+async function rowMachine(ctx, equipment, job) {
+  if (!equipment) return equipment;
+  const [named] = await renameRecords(ctx.sql, ctx.companyCode, ctx.division, [{ equipment }], 'equipment', job || null);
+  return named && typeof named.equipment === 'string' ? named.equipment : equipment;
+}
+const tooLargeRow = vals => Object.values(vals || {}).some(v => typeof v === 'number' && !(Math.abs(Number(v.toFixed(4))) < ROW_MAX));
+
+function invShownAnswer(answer) {
+  if (!isObj(answer)) return answer;
+  const out = Object.assign({}, answer);
+  if (isObj(out.entry)) out.entry = invShown(out.entry);
+  return out;
+}
+async function readInvReceipt(sql, co, key, rid) {
+  const r = await sql`
+    SELECT reason, snapshot, deleted_by FROM record_tombstones
+    WHERE company_code = ${co} AND kind = ${INV_STORE.reqKind} AND scope = ${key} AND record_id = ${rid}
+  `;
+  return r.length ? r[0] : null;
+}
+
+/**
+ * Turf's mirror of the list as it stands, on its version (a later write's
+ * sync wins). Test hook _beforeSync runs between the read and the sync.
+ */
+async function syncInventoryMirror(sql, co, key, list, version) {
+  if (key !== 'fct_inventory') return;
+  try {
+    let value = list, at = version;
+    if (value === undefined) {
+      const cur = await sql`
+        SELECT value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+        FROM app_data WHERE key = ${`${co}:${key}`}`;
+      if (!cur.length || !Array.isArray(cur[0].value)) return;
+      value = cur[0].value;
+      at = cur[0].version;
+    }
+    if (typeof hooks._beforeSync === 'function') await hooks._beforeSync({ key, version: at });
+    await syncForKey(sql, co, key, value, at);
+  } catch (err) { console.error('[linked-entries] inventory mirror not synced:', err.message); }
+}
+
+/**
+ * The steps after an inventory op's statement, each on its own: the rows it
+ * wrote swept where deleted meanwhile, the orders of rows that name a PO #
+ * (before or after) and of deleted ones that did, Turf's mirror. Idempotent:
+ * a resume runs them again.
+ */
+async function invAfterSteps(ctx, steps) {
+  const { sql, companyCode: co, division, key } = ctx;
+  const kit = require('../daily-rows').kit;
+  const swept = new Set();
+  if (Array.isArray(steps.swept) && steps.swept.length) {
+    try { (await kit.sweepRemoved(sql, co, division, steps.swept)).forEach(id => swept.add(String(id))); }
+    catch (err) { console.error('[linked-entries] rows of an inventory write not swept:', err.message); }
+  }
+  const rowIds = (steps.rowIds || []).filter(id => !swept.has(String(id)));
+  const deletedIds = (steps.deletedPO || []).concat((steps.rowIds || []).filter(id => swept.has(String(id))));
+  let po;
+  if (rowIds.length || deletedIds.length) {
+    try { po = await kit.syncOrders(sql, co, division, rowIds, deletedIds); }
+    catch (err) { console.error('[linked-entries] an inventory write\'s row not carried to its order:', err.message); }
+  }
+  await syncInventoryMirror(sql, co, key, undefined, undefined);
+  return po;
+}
+async function invSettle(ctx, rid, answer, version) {
+  const { sql, companyCode: co, key, payload } = ctx;
+  try {
+    await E.finishReceipt(sql, INV_STORE, { scopedKey: `${co}:${key}`, rid, who: whoOf(payload), answer, version });
+  } catch (err) { console.error('[linked-entries] could not settle an inventory receipt:', err.message); }
+}
+async function invReplay(ctx, receipt, print) {
+  const { res, payload } = ctx;
+  const snap = isObj(receipt.snapshot) ? receipt.snapshot : {};
+  if (receipt.deleted_by !== whoOf(payload) || txt(snap.uid) !== txt(uidOf(payload)) || (snap.print != null && snap.print !== print)) {
+    return res.status(409).json(E.RID_TAKEN);
+  }
+  const answer = isObj(snap.answer) ? snap.answer : {};
+  let po;
+  if (receipt.reason === 'pending') {
+    po = await invAfterSteps(ctx, isObj(snap.steps) ? snap.steps : {});
+    await invSettle(ctx, ctx.rid, answer, snap.version || null);
+  }
+  return res.json(Object.assign({}, invShownAnswer(answer), po ? { po } : {}, { ok: true, version: snap.version || null, replayed: true }));
+}
+
+/** POST /api/data/<inventory key> ([key].js, before the lists' POST): one op on one entry. */
+async function handleInventoryPost(sql, req, res, payload, key) {
+  const division = INV_DIVISION_OF[key];
+  if (!division || !payload || !mayPriceBid(payload, division)) return res.status(403).json({ error: 'Refused', detail: INV_WORDS.level });
+  const body = isObj(req.body) ? req.body : {};
+  const op = body.op;
+  if (!OPS.includes(op)) return res.status(400).json({ error: 'Invalid', detail: 'op must be add, set, remove or restore.' });
+  const rid = body.rid;
+  const ridBad = ridProblem(req, rid);
+  if (ridBad) return res.status(400).json({ error: 'Invalid', detail: ridBad });
+  const mathis = MATHIS_RID_RE.test(rid);
+  if (body.expect !== undefined && body.expect !== null) {
+    if (!mathis) return res.status(400).json({ error: 'Invalid', detail: 'expect is sent by Mathis only; a page names the fields it changes.' });
+    if (!isObj(body.expect)) return res.status(400).json({ error: 'Invalid', detail: 'expect is the entry as it was read.' });
+  }
+  const print = printOf({ op, id: body.id == null ? null : txt(body.id), entry: body.entry, fields: body.fields, expect: body.expect, of: body.of });
+  const ctx = { req, res, sql, payload, division, key, companyCode: payload.companyCode, rid, mathis, print, body };
+
+  const earlier = await readInvReceipt(sql, ctx.companyCode, key, rid);
+  if (earlier) return invReplay(ctx, earlier, print);
+
+  let fields = {};
+  if (op === 'set' || op === 'add') {
+    const checked = checkInvFields(op === 'set' ? body.fields : body.entry, op);
+    if (checked.status) return res.status(checked.status).json(checked.body);
+    fields = checked.fields;
+    if (op === 'add' && !has(fields, 'equipment')) fields.equipment = 'Turf Machine';   // the tab's addINV
+    if (fields.equipment) {
+      const [named] = await renameRecords(sql, ctx.companyCode, division, [Object.assign({}, fields)], 'equipment', null);
+      if (named && typeof named.equipment === 'string') fields.equipment = named.equipment;
+    }
+  }
+  let id = body.id == null || body.id === '' ? null : txt(body.id);
+  if (op === 'add') {
+    const own = isObj(body.entry) && body.entry.id != null && body.entry.id !== '' ? txt(body.entry.id) : null;
+    if (id !== null && own !== null && id !== own) return res.status(400).json({ error: 'Invalid', detail: 'The entry carries another id than the one named.' });
+    id = id || own || crypto.randomUUID();
+  }
+  if (id === null || id.length > 200) return res.status(400).json({ error: 'Invalid', detail: 'Name the entry (id).' });
+  if (op === 'restore') {
+    const ofBad = ridProblem({ [MATHIS_CALL]: true }, body.of);
+    if (ofBad) return res.status(400).json({ error: 'Invalid', detail: 'of must name the delete this Undo is of (its rid).' });
+  }
+  return runInvOp(Object.assign(ctx, { op, id, fields }));
+}
+
+async function runInvOp(ctx) {
+  const { res, sql, companyCode: co, division, key, op, id, rid } = ctx;
+  const scopedKey = `${co}:${key}`;
+  let missedAt, missedRow, lastBlocked = false;
+  for (let attempt = 0; attempt < poSync.CAS_ATTEMPTS; attempt++) {
+    if (attempt > 0) await E.waitBeforeAttempt(attempt, { mode: 'op', phase: 'race', scopedKey });
+    const read = await readVersioned(sql, scopedKey);
+    if (read.exists && read.value !== null && !Array.isArray(read.value)) return res.status(409).json(E.UNREADABLE_SHAPE);
+    const [side] = await E.sideRead(sql, {
+      co, bare: key, scopedKey, rid, kind: INV_KIND, reqKind: INV_STORE.reqKind, wasKind: INV_STORE.wasKind,
+      ids: [id], withNotes: false, notePrefix: `${key}@`,
+    });
+    if (side.receipt) {
+      const r = await readInvReceipt(sql, co, key, rid);
+      if (r) return invReplay(ctx, r, ctx.print);
+    }
+    const tomb = (Array.isArray(side.tombs) ? side.tombs : []).find(t => t.id === id) || null;
+    const list = read.exists && Array.isArray(read.value) ? read.value : [];
+    const plan = await planInvOp(ctx, { list, tomb });
+    if (plan.status) return res.status(plan.status).json(plan.body);
+    if (missedAt !== undefined && !lastBlocked && read.version === missedAt && plan.rowVersion === missedRow && !(side.lease_holder)) {
+      return res.status(409).json(E.REFUSED);
+    }
+    if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt, op, id, mode: 'op', read: read.exists ? read.version : null, scopedKey });
+    let row;
+    try {
+      [row] = await opStatement(sql, Object.assign({ co, bare: key, scopedKey, division, base: read.exists ? read.version : null,
+        kind: INV_KIND, wasKind: INV_STORE.wasKind, reqKind: INV_STORE.reqKind, removeVia: VIA_INV_REMOVE, snapKey: 'entry',
+        mirror: null, mirrorDelete: false }, plan.p));
+    } catch (err) {
+      if (err && err.code === '22003') return res.status(400).json(INV_TOO_LARGE);
+      if (err && err.code === '23505' && plan.p.insertRow) { missedAt = undefined; continue; }
+      if (err && err.code === '23505' && plan.p.restoreRow) return res.status(409).json({ error: 'Refused', detail: INV_WORDS.idTaken });
+      console.error('[linked-entries] inventory op:', scopedKey, err.message);
+      return res.status(503).json(err && err.code ? E.UNAVAILABLE : E.UNAVAILABLE_MAYBE);
+    }
+    if (row && row.version) {
+      const answer = unPH(plan.answer, row.version);
+      if (typeof hooks._afterStatement === 'function') await hooks._afterStatement({ op, id, rid, version: row.version, key });
+      const po = await invAfterSteps(ctx, plan.steps);
+      await invSettle(ctx, rid, answer, row.version);
+      return res.json(Object.assign({}, invShownAnswer(answer), po ? { po } : {}, { ok: true, version: row.version }));
+    }
+    missedAt = read.exists ? read.version : null;
+    missedRow = plan.rowVersion;
+    lastBlocked = Boolean(row && row.blocked);
+  }
+  console.warn(`[linked-entries] ${scopedKey} op: Busy after ${poSync.CAS_ATTEMPTS} misses`);
+  return res.status(409).json(E.BUSY);
+}
+
+const invConflictOf = cur => ({ error: 'Conflict', detail: 'That entry was changed by someone else since it was read, so nothing was saved.', entry: invShown(cur) });
+const printEntry = e => JSON.stringify(stable(omit(invShown(e) || {}, ['_l'])));
+const invJobWords = state => (state === 'archived' ? WORDS.archived : WORDS.noJob);
+
+/** A new cost row for `next` on its job (an add, a job change): into p, the steps and the answer. Null, or the refusal. */
+async function invInsertRow(ctx, next, { p, steps, answer }) {
+  const { sql, companyCode: co, division } = ctx;
+  const state = await jobState(sql, co, division, next.project_id);
+  if (state !== 'ok') return { status: 409, body: { error: 'Refused', detail: invJobWords(state) } };
+  const rowId = newInvRowId();
+  const row = invNewRow(next, rowId);
+  row.equipment = await rowMachine(ctx, row.equipment, txt(next.project_id));
+  if (tooLargeRow(row)) return { status: 400, body: INV_TOO_LARGE };
+  p.insertRow = Object.assign({ project_id: txt(next.project_id) }, row);
+  next.inv_row_id = rowId;
+  steps.swept.push(rowId);
+  if (namesPO(row.po_num)) steps.rowIds.push(rowId);
+  answer.row = rowOut(Object.assign({ row_id: rowId, project_id: txt(next.project_id), date_text: row.date }, row));
+  return null;
+}
+
+/** The op on the list as read: { status, body } refused, or { p, answer, steps, rowVersion } for the statement. */
+async function planInvOp(ctx, { list, tomb }) {
+  const { sql, payload, companyCode: co, division, key, op, id, rid, fields, body, mathis } = ctx;
+  const who = whoOf(payload);
+  const at = list.findIndex(e => idOf(e) === id);
+  const cur = at >= 0 ? list[at] : null;
+  const items = list.slice();
+  const p = {
+    rid, who, via: mathis ? 'mathis' : 'op', print: ctx.print, uid: uidOf(payload),
+    rowCheckId: null, rowCheckVersion: null, update: null, insertRow: null, deleteRow: null, restoreRow: null, of: null,
+    tomb: null, lift: false, note: null, id, op,
+  };
+  const steps = { swept: [], rowIds: [], deletedPO: [] };
+  const answer = { op, id };
+  let rowVersion = null;
+  const shared = { p, steps, answer };
+
+  if (op === 'set' || op === 'remove') {
+    if (!cur) return tomb ? { status: 409, body: E.GONE } : { status: 404, body: { error: 'Not found', detail: INV_WORDS.notFound } };
+    if (body.expect !== undefined && body.expect !== null && printEntry(cur) !== printEntry(body.expect)) {
+      return { status: 409, body: invConflictOf(cur) };
+    }
+  }
+
+  if (op === 'add') {
+    if (cur) return { status: 409, body: E.ALREADY_THERE };
+    if (tomb) return { status: 409, body: E.WAS_REMOVED };
+    let next = Object.assign({ id, inv_number: '', project_id: '', inv_row_id: null, date: today(), employee: '', job_class: '',
+      rate: '', hours: '', rubber_type: '', bags_produced: '', total_poundage: '', equipment: '', equip_unit_cost: '',
+      equip_hours: '', material: '', supplier: '', po_num: '', units_purchased: '', unit_cost: '' }, fields);
+    next.inv_number = nextINVNumber(list, await recentInvNumbers(sql, co, key));
+    if (txt(next.project_id)) {
+      const refused = await invInsertRow(ctx, next, shared);
+      if (refused) return refused;
+    }
+    next = Object.assign(next, { _c: E.PH, _t: E.PH, _e: E.PH });
+    items.push(next);
+    const n = noteOf({}, omit(next, ['id']));
+    p.note = n && Object.assign({ op }, n);
+    answer.entry = next;
+  } else if (op === 'set') {
+    let next = Object.assign({}, cur, fields);
+    const jobChanged = has(fields, 'project_id') && txt(fields.project_id) !== txt(cur.project_id);
+    if (jobChanged) {
+      // The tab's job change: the old row deleted, a new row on the new job.
+      next.inv_row_id = null;
+      const link = invLinkOf(cur);
+      if (link && txt(cur.project_id)) {
+        const old = await readRow(sql, co, division, link);
+        if (old && txt(old.project_id) === txt(cur.project_id) && old.timesheet_entry_id == null && !old.tombstoned) {
+          p.deleteRow = { id: link, job: txt(cur.project_id), via: VIA_INV_JOB };
+          p.rowCheckId = link;
+          p.rowCheckVersion = old.version;
+          rowVersion = old.version;
+          if (namesPO(old.po_num)) steps.deletedPO.push(link);
+          answer.deleted = [link];
+        }
+      }
+      if (txt(next.project_id)) {
+        const refused = await invInsertRow(ctx, next, shared);
+        if (refused) return refused;
+      }
+    } else {
+      const link = invLinkOf(cur);
+      if (link && txt(next.project_id)) {
+        const row = await readRow(sql, co, division, link);
+        const tombed = row ? row.tombstoned : Boolean(await rowTombstoned(sql, co, division, link));
+        if (tombed) {
+          // A link to a deleted row: let go of on the entry; no row comes back.
+          next.inv_row_id = null;
+        } else if (row && txt(row.project_id) === txt(next.project_id) && row.timesheet_entry_id == null) {
+          const set = invRowSet(next, fields);
+          if (has(set, 'equipment')) set.equipment = await rowMachine(ctx, set.equipment, txt(row.project_id));
+          if (tooLargeRow(set)) return { status: 400, body: INV_TOO_LARGE };
+          p.rowCheckId = link;
+          p.rowCheckVersion = row.version;
+          rowVersion = row.version;
+          if (Object.keys(set).length) {
+            p.update = { id: link, job: txt(next.project_id), set };
+            steps.swept.push(link);
+            if (namesPO(row.po_num) || (has(set, 'po_num') && namesPO(set.po_num))) steps.rowIds.push(link);
+          }
+          answer.row = rowOut(Object.assign({}, row, set, has(set, 'date') ? { date_text: set.date } : {}));
+        }
+      }
+    }
+    const n = noteOf(cur, next);
+    if (!n && !p.update && !p.insertRow && !p.deleteRow) {
+      return { status: 200, body: Object.assign(invShownAnswer(Object.assign(answer, { entry: cur })), { ok: true }) };
+    }
+    next = Object.assign(next, { _t: E.PH, _e: E.PH });
+    items[at] = next;
+    p.note = n && Object.assign({ op }, n);
+    answer.entry = next;
+  } else if (op === 'remove') {
+    items.splice(at, 1);
+    const link = invLinkOf(cur);
+    if (link && txt(cur.project_id)) {
+      const row = await readRow(sql, co, division, link);
+      if (row && txt(row.project_id) === txt(cur.project_id) && row.timesheet_entry_id == null && !row.tombstoned) {
+        p.deleteRow = { id: link, job: txt(cur.project_id), via: VIA_INV_REMOVE };
+        p.rowCheckId = link;
+        p.rowCheckVersion = row.version;
+        rowVersion = row.version;
+        if (namesPO(row.po_num)) steps.deletedPO.push(link);
+        answer.deleted = [link];
+      }
+    }
+    p.tomb = { entry: cur };
+  } else if (op === 'restore') {
+    const of = txt(body.of);
+    if (cur) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.present } };
+    if (!tomb) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.notBack } };
+    const snap = isObj(tomb.snapshot) ? tomb.snapshot : {};
+    if (tomb.via !== VIA_INV_REMOVE || snap.rid !== of) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.notBack } };
+    if (tomb.by !== who || txt(snap.uid) !== txt(uidOf(payload)) || !(Number(tomb.age_ms) < RECEIPT_KEEP_HOURS * 3600 * 1000)) {
+      return { status: 409, body: { error: 'Refused', detail: INV_WORDS.notYours } };
+    }
+    if (!isObj(snap.entry)) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.notBack } };
+    let next = Object.assign({}, snap.entry);
+    if (txt(next.project_id)) {
+      const state = await jobState(sql, co, division, next.project_id);
+      if (state !== 'ok') return { status: 409, body: { error: 'Refused', detail: invJobWords(state) } };
+    }
+    const row = isObj(snap.row) ? snap.row : null;
+    if (row && row.row_id != null) {
+      const rowId = txt(row.row_id);
+      const t = await rowTombstoned(sql, co, division, rowId);
+      if (!t || t.via !== VIA_INV_REMOVE || !isObj(t.snapshot) || t.snapshot._rid !== of) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.deletedAgain } };
+      const anywhere = await sql`SELECT 1 AS hit FROM daily_tracking WHERE row_id = ${rowId} LIMIT 1`;
+      if (anywhere.length) return { status: 409, body: { error: 'Refused', detail: INV_WORDS.idTaken } };
+      const cleared = await codeClearedSince(sql, co, division, row, t.deleted_at);
+      if (cleared) return { status: 409, body: { error: 'Refused', detail: cleared === WORDS.jobCleared ? INV_WORDS.jobCleared : INV_WORDS.codeCleared } };
+      p.restoreRow = { id: rowId };
+      p.of = of;
+      steps.swept.push(rowId);
+      if (namesPO(row.po_num)) steps.rowIds.push(rowId);
+      answer.row = rowOut(row);
+    } else if (invLinkOf(next)) {
+      // Its row was not this delete's (none on the job then): no link back.
+      next.inv_row_id = null;
+    }
+    next = Object.assign(next, { _r: E.PH, _t: E.PH, _e: E.PH });
+    items.push(next);
+    const n = noteOf({}, omit(next, ['id']));
+    p.note = n && Object.assign({ op }, n);
+    p.lift = true;
+    answer.entry = next;
+  }
+
+  p.value = JSON.stringify(E.stampLatest(INV_STORE, items));
+  // The entry answered as stored: its `_l` the version written.
+  if (isObj(answer.entry)) answer.entry = Object.assign({}, answer.entry, { _l: E.PH });
+  p.answer = JSON.stringify(answer);
+  p.steps = steps;
+  return { p, answer, steps, rowVersion };
+}
+
+/**
+ * PUT /api/data/<inventory key> at level 3 and admin ([key].js, in place of
+ * its write, once its own checks passed): `sent` merged onto the list as
+ * stored, under casBlob as a whole save, the inv_row_id link checked as a
+ * ticket's (checkLinks), an out-of-date page's links kept as [key].js kept
+ * them (keepLinksOfOldPage). `linksKept`: those [key].js kept before. Then
+ * Turf's mirror on the version written, and the rows of kept links deleted
+ * meanwhile let go of. Answers { status, body }.
+ */
+async function saveWholeInventory({ req, sql, payload, key, sent, linksKept = [] }) {
+  const division = INV_DIVISION_OF[key];
+  const co = payload.companyCode;
+  const who = whoOf(payload);
+  const scopedKey = `${co}:${key}`;
+  const oldPage = !isCurrentPage(req, payload, division);
+  const copyIds = sent.map(idOf).filter(id => id !== null);
+  let last = null;
+  const mutate = async (value, mctx) => {
+    let stored = Array.isArray(value) ? value : [];
+    stored = await renameRecords(sql, co, division, stored, 'equipment', null);
+    // The PUT's empty-list check (api/data/[key].js refuseEmptyList), again
+    // on the list read here (emptiesMany).
+    const many = emptiesMany(INV_STORE, req, sent, stored);
+    if (many) {
+      console.warn(`[data] refused empty-array PUT for ${scopedKey}: ${many} items would have been wiped`);
+      return { status: 409, body: {
+        error: 'Refusing to wipe data',
+        detail: `Cannot replace ${many} items in "${key}" with an empty array. Pass ?force=1 to override.`,
+      } };
+    }
+    // `_e` never comes from a copy; taken off it, and off what a tombstone
+    // kept of an entry (an op's remove keeps it under `entry`, with its row).
+    const copy = sent.map(e => (isObj(e) ? omit(e, ['_e']) : e));
+    const tombs = new Map();
+    for (const [id, t] of mctx.tombs) {
+      const snap = isObj(t.snapshot) && t.via === VIA_INV_REMOVE && isObj(t.snapshot.entry) ? t.snapshot.entry : t.snapshot;
+      tombs.set(id, Object.assign({}, t, { snapshot: isObj(snap) ? omit(snap, ['_e']) : snap }));
+    }
+    // A copy holding an entry its own login's save added dates its read no
+    // later for it: it made the entry (ownAddsUnread).
+    const m = E.mergeEntries(INV_STORE, stored, copy, {
+      who, tier: 'full', tombs, notes: mctx.notes, horizon: mctx.horizon, base: undefined, readVersion: mctx.version, ownAddsUnread: true,
+    });
+    const storedById = new Map(stored.filter(isObj).map(e => [idOf(e), e]));
+    let merged = m.value;
+    let kept = [];
+    try {
+      // Two tabs adding at once: two numbers (numbersApart).
+      merged = await numbersApart(merged, stored, 'inv_number', { number: nextINVNumber, gone: () => recentInvNumbers(sql, co, key) });
+      merged = await checkLinks(sql, co, division, 'full', merged, storedById, 'inv_row_id');
+      if (oldPage) {
+        const r = await keepLinksOfOldPage(sql, co, division, merged, stored, 'inv_row_id');
+        merged = r.list;
+        kept = r.kept;
+      }
+    } catch (err) {
+      console.error('[linked-entries] linked rows unread before an inventory save:', err.message);
+      return { status: 503, body: UNCHECKED };
+    }
+    last = { merged, kept, deleted: m.deleted };
+    const answer = m.deleted.length ? { deleted: m.deleted } : {};
+    const same = JSON.stringify(stable(merged)) === JSON.stringify(stable(stored));
+    if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt: mctx.attempt, mode: 'whole', read: mctx.version, scopedKey });
+    if (same && !m.tombs.length && !m.lifts.length && !m.notes.length && !m.rejects.length && Array.isArray(value) && value.length) {
+      return { write: false, answer };
+    }
+    return { value: merged, tombs: m.tombs, lifts: m.lifts, notes: m.notes, rejects: m.rejects, answer };
+  };
+  const started = Date.now();
+  const out = await E.casBlob(sql, scopedKey, mutate, {
+    store: INV_STORE, mode: 'whole', ids: copyIds, notes: true, who, userId: Number.isInteger(payload.userId) ? payload.userId : null,
+    tier: 'full', via: 'inventory-put', division,
+  });
+  if (out.status !== 200) {
+    if (out.status === 503 && out.body === E.UNAVAILABLE && Date.now() - started >= E.LONG_WAIT_MS) return { status: 409, body: E.BUSY };
+    return { status: out.status, body: out.body };
+  }
+  const written = out.landed ? out.value : (last ? last.merged : []);
+  await syncInventoryMirror(sql, co, key, written, out.version);
+  const gone = [...new Set([...(linksKept || []), ...(last ? last.kept : [])])];
+  if (gone.length) {
+    try { await letGoOfGoneRows(sql, co, division, gone, unlinkInventoryRows); }
+    catch (err) { console.error('[row-links] inventory PUT', key, err.message); }
+  }
+  const body = { ok: true };
+  if (last && last.deleted.length) body.deleted = last.deleted;
+  return { status: 200, body };
+}
+
+/**
+ * An inventory entry pointed back at a row an Undo of daily-row-ops.js
+ * brought back, written through the store as an op (the link, `_t`, `_e`, a
+ * note), so an old tab's whole save cannot cut it again; then Turf's mirror
+ * on the version written. Answers as relinkTicket.
+ */
+async function relinkInventory(sql, { companyCode: co, division, entry, rowId, rawId, projectId, who }) {
+  if (!entry || entry.id == null) return 'none';
+  const key = INVENTORY_KEYS[division];
+  if (!key) return 'left';
+  let said = 'left';
+  try {
+    const out = await E.casBlob(sql, `${co}:${key}`, value => {
+      if (!Array.isArray(value)) { said = 'gone'; return { write: false }; }
+      const idx = value.findIndex(e => isObj(e) && e.id != null && String(e.id) === String(entry.id));
+      if (idx === -1) { said = 'gone'; return { write: false }; }
+      const e = value[idx];
+      if (txt(e.project_id) !== txt(projectId)) { said = 'moved'; return { write: false }; }
+      const link = invLinkOf(e);
+      if (link === String(rowId)) { said = 'linked'; return { write: false }; }
+      if (link !== null) { said = 'taken'; return { write: false }; }
+      const next = value.slice();
+      next[idx] = Object.assign({}, e, { inv_row_id: rawId, _t: E.PH, _e: E.PH });
+      said = 'linked';
+      return { value: next, notes: [{ id: String(e.id), op: 'relink', before: { inv_row_id: e.inv_row_id === undefined ? null : e.inv_row_id }, after: { inv_row_id: rawId } }] };
+    }, { store: INV_STORE, mode: 'op', who: who || null, division, via: 'op' });
+    if (out.status !== 200) return 'left';
+    if (out.landed) await syncInventoryMirror(sql, co, key, out.value, out.version);
+    return said;
+  } catch (err) {
+    console.error('[linked-entries] could not re-link an inventory entry', division, err.message);
+    return 'left';
+  }
+}
+
 // ── The sweep (api/cron/mathis-actions-sweep.js) ─────────────────────────
-/** Ticket tombstones after 30 days (their receipts and notes are blob-entries.js's sweep's). */
+/** Ticket and inventory entry tombstones after 30 days (their receipts and notes are blob-entries.js's sweep's). */
 async function sweepLinkedEntries(sql) {
   const gone = await sql`
     DELETE FROM record_tombstones
-     WHERE kind = ${KIND} AND deleted_at < NOW() - make_interval(days => ${TOMB_DAYS}::int)
+     WHERE kind = ANY(${[KIND, INV_KIND]}::text[]) AND deleted_at < NOW() - make_interval(days => ${TOMB_DAYS}::int)
     RETURNING 1 AS gone`;
   return { linkedTombstonesSwept: gone.length };
 }
@@ -1432,4 +2110,6 @@ module.exports = {
   STORE, KIND, DIVISIONS, PAGE_FIELDS, OWN_FIELDS, HIDDEN_STAMPS, LIMITS, TOO_LARGE, WORDS, VIA_REMOVE, VIA_JOB,
   ticketShown, tierOf, queryDivisionProblem, checkFields, nextTRNumber, handlePost, saveWholeList,
   relinkTicket, sweepLinkedEntries, hooks,
+  INV_STORE, INV_KIND, INVENTORY_RE, INV_PAGE_FIELDS, INV_OWN_FIELDS, INV_TOO_LARGE, INV_WORDS, VIA_INV_REMOVE, VIA_INV_JOB,
+  nextINVNumber, checkInvFields, handleInventoryPost, saveWholeInventory, relinkInventory,
 };

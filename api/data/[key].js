@@ -202,6 +202,13 @@ const LEVEL3_ONLY = Object.freeze([
   { re: /^fct_(?:paving_|kiewit_|mansio_)?fin_settings$/, what: 'The Financials settings are' },
 ]);
 const level3OnlyKey = key => LEVEL3_ONLY.find(k => k.re.test(key)) || null;
+// An inventory list as read: without the stamps of who added an entry by a
+// whole save and of an entry's Undo (`_a`, `_ab`, `_r`, written by
+// api/lib/linked-entries.js), which the tab shows nowhere.
+const INVENTORY_HIDDEN = Object.freeze(['_r', '_a', '_ab']);
+const inventoryShown = v => (!Array.isArray(v) ? v : v.map(e => (
+  e && typeof e === 'object' && !Array.isArray(e) && INVENTORY_HIDDEN.some(k => Object.prototype.hasOwnProperty.call(e, k))
+    ? Object.fromEntries(Object.entries(e).filter(([k]) => !INVENTORY_HIDDEN.includes(k))) : e)));
 // Each division's CRM records and Turf's Lucius records are read by those
 // whose page shows them (auth.js crmReaderIn): sales, level 3 and admin in
 // the key's division. Level 1 and 2 have no CRM tab, and are not sent them:
@@ -572,6 +579,9 @@ module.exports = async (req, res) => {
       moneyHidden.push(...await require('../lib/dust-money').batchHide(sql, payload, keys, result));
       require('../lib/dust-money').batchRefused(keys, payload).forEach(k => { delete result[k]; refused.push(k); });
     }
+    // Nor an inventory list's stamps of who (inventoryShown above).
+    keys.filter(k => INVENTORY_RE.test(k) && Object.prototype.hasOwnProperty.call(result, k))
+      .forEach(k => { result[k] = inventoryShown(result[k]); });
     const versioned = withVersions
       ? Object.assign({ versions, ages }, await renamesFor(sql, payload.companyCode, Object.keys(result).filter(k => PROJECT_BLOB_RE.test(k))))
       : {};
@@ -691,6 +701,10 @@ module.exports = async (req, res) => {
   // A list changed one entry at a time, on the version read
   // (api/lib/list-entries.js): no page sends one yet. Every other method is
   // answered as before.
+  // An inventory entry changed one at a time, with its cost row
+  // (api/lib/linked-entries.js): level 3 and admin only, refused before
+  // anything is read.
+  if (req.method === 'POST' && INVENTORY_RE.test(key)) return require('../lib/linked-entries').handleInventoryPost(sql, req, res, payload, key);
   if (req.method === 'POST') return LE.handlePost(sql, req, res, payload, key, scopedKey);
 
   if (req.method === 'GET') {
@@ -752,6 +766,8 @@ module.exports = async (req, res) => {
         console.error('[dust-ob-injected] GET sweep failed:', err.message);
       }
     }
+    // An inventory list: without its stamps of who (inventoryShown above).
+    if (INVENTORY_RE.test(key)) value = inventoryShown(value);
 
     // Dust Control money below level 3 in Dust Control (api/lib/dust-money.js):
     // Product Cost pay rates, the lists' pay rates, and the amounts of rows
@@ -1700,6 +1716,12 @@ module.exports = async (req, res) => {
         next = again.value;
         stamp = again.stamp;
       }
+    } else if (INVENTORY_RE.test(key) && Array.isArray(stored)) {
+      // The inventory at level 3 and admin (below it, kept above): merged
+      // onto the list as stored, under a compare-and-set, then its mirror and
+      // the links kept above (api/lib/linked-entries.js saveWholeInventory).
+      const out = await require('../lib/linked-entries').saveWholeInventory({ req, sql, payload, key, sent: stored, linksKept: invLinksKept });
+      return res.status(out.status).json(out.body);
     } else {
       // Not a versioned key (api/lib/job-version.js): as it was.
       await sql`

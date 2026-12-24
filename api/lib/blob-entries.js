@@ -211,12 +211,14 @@ const STORES = Object.freeze({
   sched_crew: 'fct_scheduler_crews',
   sched_time: 'fct_scheduler_assignments',
   trucking_ticket: 'fct_trucking:<division>',
+  inventory_entry: 'fct_inventory',
 });
 // The stores whose receipts and notes take a reserved kind of PR 6 rather
 // than <kind>_req / <kind>_was (defineStore's sideKinds, and the sweep):
 // only these, only these pairs.
 const SIDE_KINDS = Object.freeze({
   trucking_ticket: Object.freeze({ reqKind: 'trucking_req', wasKind: 'trucking_was' }),
+  inventory_entry: Object.freeze({ reqKind: 'inventory_req', wasKind: 'inventory_was' }),
 });
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;

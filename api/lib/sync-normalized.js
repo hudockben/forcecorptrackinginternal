@@ -305,9 +305,15 @@ async function syncPurchaseOrders(sql, companyCode, value) {
 // Delete-then-reinsert so removed items propagate and no duplicates accumulate.
 // Frontend inventory entries use rubber_type/bags_produced; map to table columns.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncInventory(sql, companyCode, value) {
+// With `version` (the version of fct_inventory this list was written at):
+// every statement holds only while the blob is still at that version, so a
+// sync overtaken by a later write does nothing and the later write's own
+// sync leaves the mirror whole (api/lib/linked-entries.js). Without it, as
+// it always was.
+async function syncInventory(sql, companyCode, value, version) {
   const list = Array.isArray(value) ? value
     : (value && Array.isArray(value.items) ? value.items : []);
+  if (version) return syncInventoryAt(sql, companyCode, list, String(version));
 
   // Wipe stale rows before reinserting so deletes and edits are reflected.
   await sql`DELETE FROM inventory_items WHERE company_code = ${companyCode}`;
@@ -342,6 +348,50 @@ async function syncInventory(sql, companyCode, value) {
   }
 
   return { inventory_items };
+}
+/**
+ * The mirror on a list's version: each statement holds to it, so a sync a
+ * later write overtook does nothing. With the driver's transactions (the
+ * deploy's), the delete and the inserts run as one transaction under a lock
+ * per company's inventory: two syncs of the same version, run at once, each
+ * replace the rows whole, one after the other, rather than both adding
+ * theirs to rows the other deleted. Without them (a shim), one at a time.
+ */
+async function syncInventoryAt(sql, companyCode, list, version) {
+  const blob = `${companyCode}:fct_inventory`;
+  const items = list.filter(Boolean).map(item => ({
+    project_id: item.project_id || item.projectId || null,
+    infill_type: item.rubber_type || item.infill_type || item.infillType || item.type || 'Unknown',
+    location: item.location || null,
+    quantity: safeFloat(item.bags_produced ?? item.quantity) ?? 0,
+    unit: item.unit || null,
+    unit_cost: safeFloat(item.unit_cost ?? item.unitCost) ?? null,
+    notes: item.notes || null,
+    date_added: safeDate(item.date || item.date_added || item.dateAdded),
+  }));
+  // Built only where run: a shim's query runs as it is made.
+  const lock = () => sql`SELECT pg_advisory_xact_lock(hashtext(${'inventory-items:' + companyCode}))`;
+  const wipe = () => sql`
+    DELETE FROM inventory_items WHERE company_code = ${companyCode}
+       AND EXISTS (SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)`;
+  const fill = () => sql`
+    INSERT INTO inventory_items (
+      company_code, project_id, infill_type, location,
+      quantity, unit, unit_cost, notes, date_added, updated_at
+    )
+    SELECT ${companyCode}::text, r.project_id, r.infill_type, r.location, r.quantity, r.unit, r.unit_cost, r.notes, r.date_added, NOW()
+      FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb)
+           AS r(project_id text, infill_type text, location text, quantity numeric, unit text, unit_cost numeric, notes text, date_added date)
+     WHERE EXISTS (SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)
+    RETURNING 1
+  `;
+  if (typeof sql.transaction === 'function') {
+    const out = await sql.transaction([lock(), wipe(), fill()]);
+    return { inventory_items: Array.isArray(out) && Array.isArray(out[2]) ? out[2].length : 0 };
+  }
+  await wipe();
+  const rows = await fill();
+  return { inventory_items: rows.length };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1034,7 +1084,9 @@ async function syncQuarrySales(sql, companyCode, value) {
 // Given a bare key (no company prefix) and its value, runs the right sync(s).
 // Returns a stats object (may be empty if the key doesn't map to any table).
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncForKey(sql, companyCode, key, value) {
+// `version`, where given, is the version `value` was written at: only the
+// inventory's sync takes it (syncInventory).
+async function syncForKey(sql, companyCode, key, value, version) {
   if (!value) return {};
 
   // Individual project blob: fct_project_{uuid}
@@ -1056,7 +1108,7 @@ async function syncForKey(sql, companyCode, key, value) {
   }
 
   if (key === 'fct_inventory') {
-    return syncInventory(sql, companyCode, value);
+    return syncInventory(sql, companyCode, value, version);
   }
 
   if (key === 'fct_cost_rows') {

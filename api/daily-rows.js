@@ -132,6 +132,9 @@ const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete',
 // A trucking ticket's delete or job change takes its own row (api/lib/linked-entries.js).
 ROW_OWN_VIAS.add('trucking-remove');
 ROW_OWN_VIAS.add('trucking-job-change');
+// So does an inventory entry's (the same file).
+ROW_OWN_VIAS.add('inventory-remove');
+ROW_OWN_VIAS.add('inventory-job-change');
 /**
  * A job's rows, or a code's, deleted whole: a marker (rowOps.CODE_KIND) that
  * an Undo of a row removed before it reads, so the row does not come back into
@@ -1654,3 +1657,5 @@ module.exports = async (req, res) => {
 // Not part of the HTTP contract — do not depend on these from other endpoints.
 module.exports._test = { isInjectedRowId, isPayrollTruckingRow, isTruckName };
 module.exports.hooks = hooks;
+// The order and sweep steps, for the inventory endpoint's writes (api/lib/linked-entries.js).
+module.exports.kit = OPS_KIT;

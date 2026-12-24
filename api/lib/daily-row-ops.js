@@ -65,7 +65,6 @@ const { MATHIS_RID_RE } = require('./list-entries');
 const { renameRecords } = require('./equipment-rename');
 const { INVENTORY_KEYS, unlinkInventoryRows } = require('./inventory-links');
 const { unlinkTruckingRows } = require('./row-links');
-const { syncForKey } = require('./sync-normalized');
 
 const KEEP_DAYS = 90;
 
@@ -1022,44 +1021,6 @@ async function finishGone(ctx, { id, rid, print, answerOf, resume }) {
 
 // ── Re-links after an Undo ──────────────────────────────────────────────────
 
-/**
- * Point an entry of a list (`scoped`) back at a row brought back, under a
- * compare-and-set on the list as unlinkTruckingRows does: 'linked' (now, or
- * already), 'gone' (no such entry), 'moved' (it is on another job now),
- * 'taken' (it names another row) or 'left' (the list was busy, or could not
- * be read).
- */
-async function relink(sql, { scoped, field, entry, rowId, rawId, projectId, mirror }) {
-  if (!entry || entry.id == null) return 'none';
-  try {
-    for (let attempt = 0; attempt < poSync.CAS_ATTEMPTS; attempt++) {
-      const cur = await sql`SELECT value, updated_at::text AS t FROM app_data WHERE key = ${scoped}`;
-      if (!cur.length || !Array.isArray(cur[0].value)) return 'gone';
-      const idx = cur[0].value.findIndex(e => isObj(e) && e.id != null && String(e.id) === String(entry.id));
-      if (idx === -1) return 'gone';
-      const e = cur[0].value[idx];
-      if (txt(e.project_id) !== txt(projectId)) return 'moved';
-      const link = e[field] == null || String(e[field]) === '' ? null : String(e[field]);
-      if (link === String(rowId)) return 'linked';
-      if (link !== null) return 'taken';
-      const next = cur[0].value.slice();
-      next[idx] = Object.assign({}, e, { [field]: rawId });
-      const wrote = await sql`
-        UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
-        WHERE key = ${scoped} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
-        RETURNING 1 AS ok
-      `;
-      if (wrote.length) {
-        try { await mirror(next); } catch (err) { console.error('[daily-row-ops] re-link mirror', scoped, err.message); }
-        return 'linked';
-      }
-    }
-  } catch (err) {
-    console.error('[daily-row-ops] could not re-link', scoped, err.message);
-  }
-  return 'left';
-}
-
 async function relinkParts(ctx, links, rowId, projectId, sameId) {
   const { sql, companyCode, division } = ctx;
   const parts = {};
@@ -1070,12 +1031,13 @@ async function relinkParts(ctx, links, rowId, projectId, sameId) {
     companyCode, division, ticket, rowId, projectId, who: whoOf(ctx.payload),
     rawId: sameId && ticket.raw != null ? ticket.raw : rowId,
   }) : 'none';
+  // The inventory entry likewise, through its store (Turf's mirror synced on
+  // the version written).
   const inv = links && links.inventory;
   const invKey = INVENTORY_KEYS[division];
-  parts.inventory = inv && invKey ? await relink(sql, {
-    scoped: `${companyCode}:${invKey}`, field: 'inv_row_id', entry: inv, rowId, projectId,
+  parts.inventory = inv && invKey ? await require('./linked-entries').relinkInventory(sql, {
+    companyCode, division, entry: inv, rowId, projectId, who: whoOf(ctx.payload),
     rawId: sameId && inv.raw != null ? inv.raw : rowId,
-    mirror: next => syncForKey(sql, companyCode, invKey, next),
   }) : 'none';
   return parts;
 }
