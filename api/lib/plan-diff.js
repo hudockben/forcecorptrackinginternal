@@ -17,8 +17,12 @@
  *   the notes line by line (a difference of a few characters, spacing or
  *   letter case is noise and is not reported), the quantities as written
  *   (by item and place) and the callouts. One fenced call (inputs through
- *   dropMoney) then puts those differences into plain sentences, which are
- *   scrubbed of contacts and prices again.
+ *   the review's price pass) then puts those differences into plain
+ *   sentences, which are scrubbed of contacts and prices again. What
+ *   changed, the pairing and the calls' groups and signatures are worked out
+ *   from the sheets' words as the cleaning was (./plan-review.js cleanToday),
+ *   so a comparison written before is still current; what is shown, stored
+ *   and sent is cleaned now, and a stored one is cleaned again when served.
  *
  *   It is read (GET ?id&diff=1) only by a login that may read both sets:
  *   to anyone else it answers 404, like a missing set. A comparison is out
@@ -75,6 +79,9 @@ const md5 = s => crypto.createHash('md5').update(String(s), 'utf8').digest('hex'
 const str = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const clean = (v, max) => review().clean(v == null ? '' : v, max);
+const cleanToday = (v, max) => review().cleanToday(v == null ? '' : v, max);
+// What a changed sheet says when every difference found on it is in a figure left out here.
+const FIGURE_ONLY = 'Changed; the difference is in a figure that is left out here.';
 const parseJson = v => { if (v == null) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return null; } };
 
 // ── Comparing in code ─────────────────────────────────────────────────────
@@ -92,7 +99,7 @@ function alike(a, b) {
 }
 
 const listOf = (record, key) => (record && Array.isArray(record[key]) ? record[key].filter(x => x && typeof x === 'object') : []);
-const at = w => (w && typeof w === 'object' && str(w.place) ? ` (${clean(w.place, 60)})` : '');
+const atWith = cl => w => (w && typeof w === 'object' && str(w.place) ? ` (${cl(w.place, 60)})` : '');
 const nameOf = sh => sh.number || `page ${sh.page}`;
 
 // The figures in a text, in order: two texts whose figures differ are never
@@ -106,69 +113,118 @@ const figures = t => (String(t == null ? '' : t).match(/\d+(?:[.,]\d+)*/g) || []
  * removed, changed: [[old, new]] }.
  */
 function compareTexts(before, after) {
-  const old = before.filter(Boolean).map(t => ({ t, used: false }));
+  const r = compareEntries(before.map(t => ({ t })), after.map(t => ({ t })));
+  return { added: r.added.map(x => x.t), removed: r.removed.map(x => x.t), changed: r.changed.map(([x, y]) => [x.t, y.t]) };
+}
+
+/** compareTexts over entries { t, … } compared by t (each entry comes back whole). */
+function compareEntries(before, after) {
+  const old = before.filter(x => x && x.t).map(x => ({ x, t: x.t, used: false }));
   const added = [], changed = [];
   const fresh = [];
-  for (const t of after.filter(Boolean)) {
-    const same = old.find(o => !o.used && norm(o.t) === norm(t));
+  for (const x of after.filter(y => y && y.t)) {
+    const same = old.find(o => !o.used && norm(o.t) === norm(x.t));
     if (same) { same.used = true; continue; }
-    fresh.push(t);
+    fresh.push(x);
   }
-  for (const t of fresh) {
+  for (const x of fresh) {
     let best = null, score = 0;
     for (const o of old) {
       if (o.used) continue;
-      const k = alike(o.t, t);
+      const k = alike(o.t, x.t);
       if (k > score) { score = k; best = o; }
     }
-    if (best && score >= NOISE && figures(best.t) === figures(t)) { best.used = true; continue; }
-    if (best && score >= CHANGED) { best.used = true; changed.push([best.t, t]); continue; }
-    added.push(t);
+    if (best && score >= NOISE && figures(best.t) === figures(x.t)) { best.used = true; continue; }
+    if (best && score >= CHANGED) { best.used = true; changed.push([best.x, x]); continue; }
+    added.push(x);
   }
-  return { added, removed: old.filter(o => !o.used).map(o => o.t), changed };
+  return { added, removed: old.filter(o => !o.used).map(o => o.x), changed };
 }
 
-/** What changed from sheet a (older) to sheet b (newer), both with records. → [text]. */
-function sheetChanges(a, b) {
+/**
+ * What changed from sheet a (older) to sheet b (newer), both with records,
+ * found on the words as the cleaning was (cleanToday) and each said in words
+ * cleaned now, from the same values. → [{ today, shown }]: today is the
+ * change as it was written before (what the groups and their signatures are
+ * made of), shown what is stored and sent, or null where both sides read the
+ * same once the figures that differ are left out.
+ */
+function changesOf(a, b) {
   const out = [];
   const ra = a.record, rb = b.record;
-  if (a.title && b.title && norm(a.title) !== norm(b.title)) out.push(`Title changed from "${a.title}" to "${b.title}".`);
-  const revs = r => listOf(r, 'revisions').map(x => [x.mark && `rev ${clean(x.mark, 20)}`, clean(x.date, 40), clean(x.description, 200)].filter(Boolean).join(', '));
-  const rv = compareTexts(revs(ra), revs(rb));
-  for (const t of rv.added) out.push(`Revision block: new row "${t}".`);
-  for (const t of rv.removed) out.push(`Revision block: row "${t}" is no longer there.`);
-  for (const [x, y] of rv.changed) out.push(`Revision block: "${x}" now reads "${y}".`);
-  const marks = r => listOf(r, 'revision_marks').map(x => `${clean(x.tag, 40) || 'a mark'}${str(x.text_nearby) ? ` near "${clean(x.text_nearby, 160)}"` : ''}${at(x.where)}`);
-  const mk = compareTexts(marks(ra), marks(rb));
-  for (const t of mk.added.concat(mk.changed.map(p => p[1]))) out.push(`New revision mark (cloud or delta tag): ${t}.`);
-  const notes = r => listOf(r, 'notes').map(x => `${x.label ? `${clean(x.label, 40)} ` : ''}${clean(x.text, 1200)}`);
-  const nt = compareTexts(notes(ra), notes(rb));
-  for (const t of nt.added) out.push(`Note added: "${t}".`);
-  for (const t of nt.removed) out.push(`Note removed: "${t}".`);
-  for (const [x, y] of nt.changed) out.push(`Note changed from "${x}" to "${y}".`);
+  // Each text as the cleaning was (t: compared) and as it is now (s: shown,
+  // worked out only for a text that is shown).
+  const both = (f, ...v) => {
+    let s;
+    return { t: f(cleanToday, ...v), get s() { if (s === undefined) s = f(clean, ...v); return s; } };
+  };
+  const add = (today, shown, same) => out.push({ today, shown: same ? null : shown });
+  // One change, said from its two sides: shown only where they still differ once cleaned now.
+  const pair = (x, y, say) => add(say(x.t, y.t), say(x.s, y.s), norm(x.s) === norm(y.s));
+  const ta = a.titleToday !== undefined ? a.titleToday : a.title, tb = b.titleToday !== undefined ? b.titleToday : b.title;
+  if (ta && tb && norm(ta) !== norm(tb)) {
+    pair({ t: ta, s: a.title || '' }, { t: tb, s: b.title || '' }, (x, y) => `Title changed from "${x}" to "${y}".`);
+  }
+  const revs = r => listOf(r, 'revisions').map(x => both(cl => [x.mark && `rev ${cl(x.mark, 20)}`, cl(x.date, 40), cl(x.description, 200)].filter(Boolean).join(', ')));
+  const rv = compareEntries(revs(ra), revs(rb));
+  for (const x of rv.added) add(`Revision block: new row "${x.t}".`, `Revision block: new row "${x.s}".`);
+  for (const x of rv.removed) add(`Revision block: row "${x.t}" is no longer there.`, `Revision block: row "${x.s}" is no longer there.`);
+  for (const [x, y] of rv.changed) pair(x, y, (p, q) => `Revision block: "${p}" now reads "${q}".`);
+  const marks = r => listOf(r, 'revision_marks').map(x => both(cl => `${cl(x.tag, 40) || 'a mark'}${str(x.text_nearby) ? ` near "${cl(x.text_nearby, 160)}"` : ''}${atWith(cl)(x.where)}`));
+  const mk = compareEntries(marks(ra), marks(rb));
+  for (const x of mk.added) add(`New revision mark (cloud or delta tag): ${x.t}.`, `New revision mark (cloud or delta tag): ${x.s}.`);
+  for (const [o, x] of mk.changed) add(`New revision mark (cloud or delta tag): ${x.t}.`, `New revision mark (cloud or delta tag): ${x.s}.`, norm(o.s) === norm(x.s));
+  const notes = r => listOf(r, 'notes').map(x => both(cl => `${x.label ? `${cl(x.label, 40)} ` : ''}${cl(x.text, 1200)}`));
+  const nt = compareEntries(notes(ra), notes(rb));
+  for (const x of nt.added) add(`Note added: "${x.t}".`, `Note added: "${x.s}".`);
+  for (const x of nt.removed) add(`Note removed: "${x.t}".`, `Note removed: "${x.s}".`);
+  for (const [x, y] of nt.changed) pair(x, y, (p, q) => `Note changed from "${p}" to "${q}".`);
   // Quantities as written, by item and place.
   const qs = r => {
     const m = new Map();
     for (const q of listOf(r, 'stated_quantities')) {
-      const item = clean(q.item, 300);
+      const item = cleanToday(q.item, 300);
       const k = `${norm(item)}|${norm(q.where && q.where.place)}`;
-      if (!m.has(k)) m.set(k, { item: item || 'Quantity', as: clean(q.as_written, 200) || '(not written)', where: at(q.where) });
+      if (!m.has(k)) {
+        const shown = {};
+        const once = (key, f) => (key in shown ? shown[key] : (shown[key] = f()));
+        m.set(k, {
+          item: item || 'Quantity', as: cleanToday(q.as_written, 200) || '(not written)', where: atWith(cleanToday)(q.where),
+          get itemS() { return once('item', () => clean(q.item, 300) || 'Quantity'); },
+          get asS() { return once('as', () => clean(q.as_written, 200) || '(not written)'); },
+          get whereS() { return once('where', () => atWith(clean)(q.where)); },
+        });
+      }
     }
     return m;
   };
   const qa = qs(ra), qb = qs(rb);
   for (const [k, y] of qb) {
     const x = qa.get(k);
-    if (!x) out.push(`Quantity added: ${y.item}: ${y.as}${y.where}.`);
-    else if (norm(x.as) !== norm(y.as)) out.push(`Quantity changed: ${y.item}${y.where} from ${x.as} to ${y.as}.`);
+    if (!x) add(`Quantity added: ${y.item}: ${y.as}${y.where}.`, `Quantity added: ${y.itemS}: ${y.asS}${y.whereS}.`);
+    else if (norm(x.as) !== norm(y.as)) {
+      add(`Quantity changed: ${y.item}${y.where} from ${x.as} to ${y.as}.`, `Quantity changed: ${y.itemS}${y.whereS} from ${x.asS} to ${y.asS}.`, norm(x.asS) === norm(y.asS));
+    }
   }
-  for (const [k, x] of qa) if (!qb.has(k)) out.push(`Quantity removed: ${x.item}: ${x.as}${x.where}.`);
-  const callouts = r => listOf(r, 'callouts').map(x => clean(x.text, 300));
-  const co = compareTexts(callouts(ra), callouts(rb));
-  for (const t of co.added) out.push(`Callout added: "${t}".`);
-  for (const t of co.removed) out.push(`Callout removed: "${t}".`);
-  for (const [x, y] of co.changed) out.push(`Callout changed from "${x}" to "${y}".`);
-  return out.slice(0, CHANGES_PER_SHEET).map(t => review().dropMoney(t));
+  for (const [k, x] of qa) if (!qb.has(k)) add(`Quantity removed: ${x.item}: ${x.as}${x.where}.`, `Quantity removed: ${x.itemS}: ${x.asS}${x.whereS}.`);
+  const callouts = r => listOf(r, 'callouts').map(x => both(cl => cl(x.text, 300)));
+  const co = compareEntries(callouts(ra), callouts(rb));
+  for (const x of co.added) add(`Callout added: "${x.t}".`, `Callout added: "${x.s}".`);
+  for (const x of co.removed) add(`Callout removed: "${x.t}".`, `Callout removed: "${x.s}".`);
+  for (const [x, y] of co.changed) pair(x, y, (p, q) => `Callout changed from "${p}" to "${q}".`);
+  const R = review();
+  // Each side was cleaned on its own (clean()): over the sentence, the names
+  // beside a contact and prices only (joinedWords), never the contact line
+  // rule on the code's own colon ("Quantity added: SAMPLE BIORETENTION CELL:
+  // …" is not a contact line).
+  return out.slice(0, CHANGES_PER_SHEET).map(c => ({ today: R.dropMoney(c.today), shown: c.shown == null ? null : R.joinedWords(c.shown) }));
+}
+
+/** What changed from sheet a (older) to sheet b (newer), both with records, as shown. → [text]. */
+function sheetChanges(a, b) {
+  const list = changesOf(a, b);
+  const shown = list.map(c => c.shown).filter(Boolean);
+  return list.length && !shown.length ? [FIGURE_ONLY] : shown;
 }
 
 /**
@@ -184,7 +240,8 @@ function pairSheets(older, newer) {
     for (const sh of list) { const k = f(sh); if (!k) continue; m.set(k, m.has(k) ? null : sh); }
     return m;
   };
-  for (const f of [sh => norm(sh.number), sh => norm(sh.title)]) {
+  // By number and title as the cleaning was (the same pairs as before).
+  for (const f of [sh => norm(sh.numberToday !== undefined ? sh.numberToday : sh.number), sh => norm(sh.titleToday !== undefined ? sh.titleToday : sh.title)]) {
     const ma = by([...leftA], f), mb = by([...leftB], f);
     for (const [k, b] of mb) {
       const a = ma.get(k);
@@ -197,6 +254,9 @@ function pairSheets(older, newer) {
   pairs.sort((x, y) => x[1].seq - y[1].seq);
   return { pairs, added: [...leftB], removed: [...leftA] };
 }
+
+// Each compared sheet's number, title and changes as the cleaning was (changesOf's today), kept off the sheet itself.
+const HIDDEN = new WeakMap();
 
 /**
  * Two loaded sets (./plan-review.js loadSet, each sheet with its sha)
@@ -212,13 +272,21 @@ function compareSets(older, newer) {
     const base = { seq: b.seq, number: b.number, title: b.title, was: a.number || null };
     if (a.sha && a.sha === b.sha) { sheets.push({ ...base, state: 'unchanged', changes: [] }); continue; }
     if (!a.record || !b.record) { sheets.push({ ...base, state: 'not_read', changes: [] }); continue; }
-    let changes = sheetChanges(a, b);
-    if (total + changes.length > CHANGES_MAX) changes = changes.slice(0, Math.max(0, CHANGES_MAX - total));
-    total += changes.length;
-    sheets.push({ ...base, state: changes.length ? 'changed' : 'same', changes });
+    let list = changesOf(a, b);
+    if (total + list.length > CHANGES_MAX) list = list.slice(0, Math.max(0, CHANGES_MAX - total));
+    total += list.length;
+    const shown = list.map(c => c.shown).filter(Boolean);
+    const sheet = { ...base, state: list.length ? 'changed' : 'same', changes: list.length && !shown.length ? [FIGURE_ONLY] : shown };
+    // As the cleaning was, for the groups and their signatures only (never stored or sent).
+    HIDDEN.set(sheet, {
+      number: b.numberToday !== undefined ? b.numberToday : b.number, title: b.titleToday !== undefined ? b.titleToday : b.title,
+      changes: list.map(c => c.today),
+    });
+    sheets.push(sheet);
   }
-  for (const b of added) sheets.push({ seq: b.seq, number: b.number, title: b.title, was: null, state: 'added', changes: [] });
-  for (const a of removed) sheets.push({ seq: null, number: a.number, title: a.title, was: a.number, state: 'removed', changes: [] });
+  const hide = (x, sh) => { if (sh.numberToday !== undefined) HIDDEN.set(x, { number: sh.numberToday, title: sh.titleToday, changes: [] }); return x; };
+  for (const b of added) sheets.push(hide({ seq: b.seq, number: b.number, title: b.title, was: null, state: 'added', changes: [] }, b));
+  for (const a of removed) sheets.push(hide({ seq: null, number: a.number, title: a.title, was: a.number, state: 'removed', changes: [] }, a));
   const n = st => sheets.filter(x => x.state === st).length;
   return {
     sheets,
@@ -250,18 +318,47 @@ const SYSTEM_PROMPT = [
 ].join('\n');
 
 /** The calls a comparison makes: its changed sheets' differences in groups. → [{ sig, seqs, text, chars, hold }]. */
-function diffGroups(cmp, extra = '') {
+function diffGroups(cmp, extra = '', extraToday = extra) {
   const changed = cmp.sheets.filter(x => x.state === 'changed');
   if (!changed.length) return [];
-  const texts = new Map(changed.map(x => [x.seq, review().dropMoney(`[S${x.seq}] sheet ${x.number || `seq ${x.seq}`}${x.title ? ` — ${x.title}` : ''}\n${x.changes.map(c => `- ${c}`).join('\n')}`)]));
   const R = review();
-  const groups = R.splitGroups(changed, x => texts.get(x.seq).length + 2);
+  const block = (x, number, title, changes) => `[S${x.seq}] sheet ${number || `seq ${x.seq}`}${title ? ` — ${title}` : ''}\n${changes.map(c => `- ${c}`).join('\n')}`;
+  // Members and signatures from the changes as the cleaning was (the same as
+  // before, so a saved answer still matches); the text sent is cleaned now.
+  const today = new Map(changed.map(x => {
+    const h = HIDDEN.get(x);
+    return [x.seq, R.dropMoney(h ? block(x, h.number, h.title, h.changes) : block(x, x.number, x.title, x.changes))];
+  }));
+  const texts = new Map(changed.map(x => [x.seq, R.pricesOut(block(x, x.number, x.title, x.changes))]));
+  const groups = R.splitGroups(changed, x => today.get(x.seq).length + 2);
+  const joined = (g, i, map, first) => {
+    let text = g.map(x => map.get(x.seq)).join('\n\n');
+    if (i === 0 && first) text = `${first}\n\n${text}`;
+    return text.length > GROUP_CHARS ? text.slice(0, GROUP_CHARS) : text;
+  };
   return groups.map((g, i) => {
-    let text = g.map(x => texts.get(x.seq)).join('\n\n');
-    if (i === 0 && extra) text = `${extra}\n\n${text}`;
-    if (text.length > GROUP_CHARS) text = text.slice(0, GROUP_CHARS);
-    return { sig: md5(`diff-group ${FORMAT}\n${text}`), seqs: g.map(x => x.seq), text, chars: text.length, hold: R.holdCents(text.length) };
+    const text = joined(g, i, texts, extra);
+    return { sig: md5(`diff-group ${FORMAT}\n${joined(g, i, today, extraToday)}`), seqs: g.map(x => x.seq), text, chars: text.length, hold: R.holdCents(text.length) };
   });
+}
+
+/**
+ * The sheets added and removed, as the first group's text says them: as
+ * sent (cleaned now) and as the cleaning was (extraToday, for the first
+ * group's signature, the same as before). → { extra, extraToday }.
+ */
+function extrasOf(cmp) {
+  const of = (number, cl) => {
+    const added = cmp.sheets.filter(x => x.state === 'added').map(x => number(x) || `seq ${x.seq}`);
+    const removed = cmp.sheets.filter(x => x.state === 'removed').map(x => number(x) || '(no number)');
+    const extra = [added.length ? `Sheets added in the newer set: ${added.join(', ')}.` : '', removed.length ? `Sheets no longer in the newer set: ${removed.join(', ')}.` : '']
+      .filter(Boolean).join('\n');
+    return cl(extra, 4000);
+  };
+  return {
+    extra: of(x => x.number, (t, m) => review().pricesOut(clean(t, m))),
+    extraToday: of(x => (HIDDEN.has(x) ? HIDDEN.get(x).number : x.number), (t, m) => review().dropMoney(cleanToday(t, m))),
+  };
 }
 
 function diffParams(group, { index = 1, of = 1 } = {}) {
@@ -384,14 +481,11 @@ const JOB = {
     if (!older) return { error: FAIL.older_gone, why: 'the older set is gone' };
     if (!newer || newer.layout !== 2 || older.layout !== 2) return null;
     const cmp = compareSets(older, newer);
-    const added = cmp.sheets.filter(x => x.state === 'added').map(x => x.number || `seq ${x.seq}`);
-    const removed = cmp.sheets.filter(x => x.state === 'removed').map(x => x.number || '(no number)');
-    const extra = [added.length ? `Sheets added in the newer set: ${added.join(', ')}.` : '', removed.length ? `Sheets no longer in the newer set: ${removed.join(', ')}.` : '']
-      .filter(Boolean).join('\n');
-    return { newer, older, olderId, cmp, extra: review().dropMoney(clean(extra, 4000)), hash: diffHash(older.hash, newer.hash) };
+    const { extra, extraToday } = extrasOf(cmp);
+    return { newer, older, olderId, cmp, extra, extraToday, hash: diffHash(older.hash, newer.hash) };
   },
   current: (ctx, rv) => Boolean(rv.has_sections && rv.covered_hash === ctx.hash),
-  groups: ctx => diffGroups(ctx.cmp, ctx.extra),
+  groups: ctx => diffGroups(ctx.cmp, ctx.extra, ctx.extraToday),
   at: (ctx, i, n) => ({ index: i + 1, of: n }),
   call: (g, at) => callDiff(g, at),
   finish: (sql, rv, ctx, plan, answers) => finishDiff(sql, rv, ctx, plan, answers),
@@ -586,6 +680,54 @@ async function suggestionsFor(sql, s, authz, row, docId) {
     .map(r => ({ id: Number(r.id), title: r.title }));
 }
 
+// A stored change whose two sides are given in full: "<head> from "A" to "B"."
+// (the title, a note, a callout), "Revision block: "A" now reads "B"." and
+// "Quantity changed: <item> from A to B.".
+const SIDES = [
+  { head: /^(?:Title|Note|Callout) changed from "/, mid: '" to "', tail: '".' },
+  { head: /^Revision block: "/, mid: '" now reads "', tail: '".' },
+];
+
+/** Whether a stored change, cleaned now, reads the same on both sides. */
+function readsSame(t) {
+  if (typeof t !== 'string') return false;
+  const same = (body, mid) => {
+    const n = body.length - mid.length;
+    if (n < 0 || n % 2) return false;
+    const a = body.slice(0, n / 2), b = body.slice(n / 2 + mid.length);
+    return body.slice(n / 2, n / 2 + mid.length) === mid && norm(a) === norm(b);
+  };
+  for (const x of SIDES) {
+    const h = x.head.exec(t);
+    if (h && t.endsWith(x.tail) && same(t.slice(h[0].length, t.length - x.tail.length), x.mid)) return true;
+  }
+  if (/^Quantity changed: /.test(t) && t.endsWith('.')) {
+    // "<item><where> from A to B.": A and B are the same length once they read the same; try each " from ".
+    for (let i = t.indexOf(' from '); i >= 0; i = t.indexOf(' from ', i + 1)) {
+      if (same(t.slice(i + ' from '.length, -1), ' to ')) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A stored comparison as served: cleaned again (servedSections), then any
+ * change that now reads the same on both sides left out, as a comparison
+ * written now leaves it out; a changed sheet left with none says so
+ * (FIGURE_ONLY) and still counts as changed. The row is never rewritten.
+ */
+function servedDiff(v) {
+  const out = review().servedSections(v);
+  if (!out || typeof out !== 'object' || !Array.isArray(out.sheets)) return out;
+  out.sheets = out.sheets.map(x => {
+    if (!x || typeof x !== 'object' || !Array.isArray(x.changes) || !x.changes.length) return x;
+    const kept = x.changes.filter(c => !readsSame(c));
+    if (kept.length === x.changes.length) return x;
+    return { ...x, changes: kept.length ? kept : [FIGURE_ONLY] };
+  });
+  return out;
+}
+
 /**
  * GET ?id=N&diff=1: the newer set's tie to the set it replaces and their
  * comparison, for a login that may read the set. When it replaces a set
@@ -626,7 +768,8 @@ async function getDiff(c, authz, id) {
   const state = ['waiting', 'writing', 'ready', 'failed'].includes(rv.status) ? rv.status : 'waiting';
   out.state = state;
   out.stale = rv.covered_hash != null && rv.covered_hash !== rv.hash_now;
-  out.sections = parseJson(rv.sections_json);
+  // Cleaned again as served: one stored before review text took the sheet view's price rules shows no price either.
+  out.sections = servedDiff(parseJson(rv.sections_json));
   out.writtenAt = rv.written_at == null ? null : new Date(rv.written_at).toISOString();
   out.waitReason = state === 'waiting' && rv.wait_reason ? (WAIT[rv.wait_reason] || null) : null;
   out.error = state === 'failed' ? (rv.error || FAIL.gave_up) : null;
@@ -638,6 +781,6 @@ async function getDiff(c, authz, id) {
 module.exports = {
   KIND, FORMAT, FAIL, WAIT, DIFF_NEEDS, CHOOSE_OLDER, READ_BOTH, WHEN_DONE, UP_TO_DATE, BOTH_NEEDED, NOT_ITSELF, LOOP,
   NO_DIFFERENCES, NOISE, CHANGED, SYSTEM_PROMPT, DIFF_SCHEMA,
-  alike, compareTexts, sheetChanges, pairSheets, compareSets, diffGroups, diffParams, callDiff, composeDiff, finishDiff,
+  alike, compareTexts, changesOf, sheetChanges, pairSheets, compareSets, extrasOf, diffGroups, diffParams, callDiff, composeDiff, finishDiff, servedDiff,
   loadWithSha, diffHash, JOB, setReplaces, requestDiff, getDiff,
 };

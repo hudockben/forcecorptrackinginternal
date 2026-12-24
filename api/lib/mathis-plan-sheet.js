@@ -105,6 +105,26 @@ const LICENSE_SURVEYOR_RE = new RegExp(`\\b(?:P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?
 // California's seal ("No. C54321", "C 54321 EXP. 12-31-27") and New
 // Jersey's license numbers (24GE04567800, 24GS…, 24GA…).
 const LICENSE_STATE_RE = /\bNo\.\s*C\s?-?\d{5,6}\b|\bC\s?-?\d{5,6}(?=\s+EXP\b)|\b\d{2}G[A-Z]\d{6,8}\b/gi;
+// "No. C12345" right after a document's own number word is that document's
+// number, never a licence: CONTRACT No. C12345, BID NO C-12345 stays. The word
+// is matched whole (CONTRACTOR, SUBCONTRACT and PROJECTS are not on the list),
+// in any case, with or without its dot. A licence's own words (LIC, LICENSE,
+// PE, PLS, RA, REG, SEAL, ENGINEER) and every other word keep the removal.
+const DOC_NUMBER_BEFORE = /(?<![A-Za-z0-9])(?:CONTRACT|PROJECT|BID|JOB|SHEET|DRAWING|DWG|PERMIT|ITEM|ADDENDUM)\.?[ \t]*$/i;
+// "No. C54321 EXP. 12-31-27" is a licence with its expiry, whatever word
+// comes before it (also "No. C54321, EXP 2027", "No. C54321 EXPIRES …").
+const EXPIRY_AFTER = /^\s*[,;:(]?\s*EXP(?:IRES?|IRED|IRING|IRATION|IRY)?(?![A-Za-z])/i;
+/**
+ * Whether LICENSE_STATE_RE's match m at off in all is a document's own
+ * number: the "No. C12345" reading, right after a document's number word
+ * (looked for in the 40 characters before it, the word whole: the
+ * character before the window counts), with no expiry after it.
+ */
+function isDocNumber(m, off, all) {
+  if (!/^No\./i.test(m) || EXPIRY_AFTER.test(all.slice(off + m.length, off + m.length + 20))) return false;
+  const from = Math.max(0, off - 40);
+  return DOC_NUMBER_BEFORE.test(all.slice(from ? from - 1 : 0, off));
+}
 // Pennsylvania's prefixes on their own, capitals only: PE012345E, SU075123E,
 // LA001234E (and Arizona's AR-012345). Five digits only with the letter
 // after them, so a Louisiana address (NEW ORLEANS, LA 70112) keeps its ZIP.
@@ -120,14 +140,23 @@ const CONTACT_LINE_RE = /(?:^|[\s,;|(])(?:phone|telephone|tel|cell|mobile|fax|e-
 
 /**
  * Text with contacts taken out: { text, count }. count is how many
- * replacements were made (a whole contact line counts once).
+ * replacements were made (a whole contact line counts once). A document's
+ * number ("CONTRACT No. C12345") is kept; { docNumbers: false } reads it as
+ * a licence, as before (the review's frozen cleaning for its keys and
+ * signatures, ./plan-review.js cleanToday).
  */
-function scrubContacts(text) {
+function scrubContacts(text, { docNumbers = true } = {}) {
   let count = 0;
   const lines = String(text == null ? '' : text).split('\n').map(line => {
     if (CONTACT_LINE_RE.test(line)) { count++; return CONTACT; }
     let s = line;
-    const sub = re => { s = s.replace(re, () => { count++; return CONTACT; }); };
+    const sub = re => {
+      s = s.replace(re, (m, off, all) => {
+        if (docNumbers && re === LICENSE_STATE_RE && isDocNumber(m, off, all)) return m;
+        count++;
+        return CONTACT;
+      });
+    };
     if (s.includes('@')) sub(EMAIL_RE);
     sub(LICENSE_LABELLED_RE);
     sub(SEAL_LABELLED_RE);
@@ -705,7 +734,7 @@ function agreedProjects(sheets) {
 }
 
 module.exports = {
-  CONTACT,
+  CONTACT, CONTACT_LINE_RE,
   scrubContacts, scrubValue,
   textLayer, titleBlock, groupSheets, agreedProjects,
   sheetNumberIn, sheetKey, dateKey, normProject,

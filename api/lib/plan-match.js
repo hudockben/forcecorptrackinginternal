@@ -12,10 +12,12 @@
  *
  *   The model is given the items' words (a quantity's name and its unit,
  *   never its figure) and the bid lines' codes, description and unit:
- *   no quantity, no price, no job name. Everything sent and everything
- *   kept goes through the contact scrub and dropMoney (./plan-review.js).
- *   An item's key is a hash of its kind, its words and its place on the
- *   sheet, so a re-read that leaves an item as it was keeps its matches.
+ *   no quantity, no price, no job name. Everything sent, kept and shown
+ *   goes through the contact scrub and the review's price pass
+ *   (./plan-review.js clean, reviewWords). An item's key is a hash of its
+ *   kind, its words and its place on the sheet as the cleaning was
+ *   (cleanToday), so a re-read that leaves an item as it was keeps its
+ *   matches, and so does a match made before the price pass took more out.
  *
  *   A level 3's correction (how 'person') is never overwritten by a new
  *   match; one whose item is no longer on its sheet after a re-read is
@@ -92,6 +94,8 @@ const md5 = s => crypto.createHash('md5').update(String(s), 'utf8').digest('hex'
 const str = v => (typeof v === 'string' && v.trim() ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : null));
 const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const clean = (v, max) => review().clean(v == null ? '' : v, max);
+// As the cleaning was (./plan-review.js cleanToday): keys, group members and signatures, the comparison's figures. Never shown.
+const cleanToday = (v, max) => review().cleanToday(v == null ? '' : v, max);
 const parseJson = v => { if (v == null) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return null; } };
 
 // ── Units and figures ─────────────────────────────────────────────────────
@@ -157,7 +161,14 @@ const round2 = n => Math.round(n * 100) / 100;
 
 const listOf = (record, key) => (record && Array.isArray(record[key]) ? record[key].filter(x => x && typeof x === 'object') : []);
 const placeOf = w => (w && typeof w === 'object' && str(w.place) ? clean(w.place, 60) : null);
+const placeToday = w => (w && typeof w === 'object' && str(w.place) ? cleanToday(w.place, 60) : null);
 const sheetName = sh => sh.number || `page ${sh.page}`;
+const sheetToday = sh => sh.numberToday || `page ${sh.page}`;
+// What each item was as the cleaning was (cleanToday): its text, as written
+// and sheet name. Kept off the item itself, so nothing that serves an item
+// can serve them.
+const TODAY = new WeakMap();
+const todayOf = it => TODAY.get(it) || { text: it.text, asWritten: it.asWritten, sheet: it.sheet };
 
 /**
  * Every item read off a set's sheets (./plan-review.js sheetOf, records
@@ -172,21 +183,34 @@ function itemsOf(sheets) {
   for (const sh of Array.isArray(sheets) ? sheets : []) {
     if (!sh || !sh.record) continue;
     const seen = new Map();
-    const add = (kind, text, extra, where) => {
-      if (!text) return;
+    // The key is made from the words as the cleaning was (today); the item shows them cleaned now.
+    const add = (kind, text, today, extra, where) => {
+      if (!today.text) return;
       const place = placeOf(where);
-      const base = md5(`${kind}|${norm(text)}|${norm(place)}`).slice(0, 24);
+      const base = md5(`${kind}|${norm(today.text)}|${norm(placeToday(where))}`).slice(0, 24);
       const n = (seen.get(base) || 0) + 1;
       seen.set(base, n);
-      out.push({ key: n === 1 ? base : `${base}.${n}`, seq: sh.seq, page: sh.page, sheet: sheetName(sh), kind, text, place, ...extra });
+      const it = { key: n === 1 ? base : `${base}.${n}`, seq: sh.seq, page: sh.page, sheet: sheetName(sh), kind, text, place, ...extra };
+      TODAY.set(it, { text: today.text, asWritten: today.asWritten, sheet: sheetToday(sh) });
+      out.push(it);
     };
     for (const q of listOf(sh.record, 'stated_quantities')) {
-      const text = clean(q.item, ITEM_CHARS);
-      const asWritten = clean(q.as_written, 200) || null;
-      add('quantity', text || (asWritten ? 'Quantity' : ''), { asWritten, unit: unitWritten(q.as_written), sure: q.sure !== false }, q.where);
+      // The item and its quantity as written, each cleaned on its own, then
+      // read side by side as the page and Mathis show them ("<item>: <as
+      // written>", "<item> — <as written>"): a figure the item names as a
+      // price ("SAMPLE KIOSK LUMP SUM": "4,500 LS") is left out of what is
+      // shown, so the comparison reads no figure there and says check.
+      const side = review().pricesBeside(clean(q.item, ITEM_CHARS), clean(q.as_written, 200), review().AFTER_ITEM);
+      const text = side.lead;
+      const asWritten = side.text || null;
+      const textToday = cleanToday(q.item, ITEM_CHARS);
+      const asWrittenToday = cleanToday(q.as_written, 200) || null;
+      add('quantity', text || (asWritten ? 'Quantity' : ''), { text: textToday || (asWrittenToday ? 'Quantity' : ''), asWritten: asWrittenToday },
+        { asWritten, unit: unitWritten(q.as_written), sure: q.sure !== false }, q.where);
     }
     for (const x of listOf(sh.record, 'specs')) {
-      add('spec', clean(x.text, ITEM_CHARS), { asWritten: null, unit: null, sure: true, specKind: str(x.kind) && x.kind !== 'other' ? clean(x.kind, 40) : null }, x.where);
+      add('spec', clean(x.text, ITEM_CHARS), { text: cleanToday(x.text, ITEM_CHARS), asWritten: null },
+        { asWritten: null, unit: null, sure: true, specKind: str(x.kind) && x.kind !== 'other' ? clean(x.kind, 40) : null }, x.where);
     }
   }
   return out;
@@ -284,12 +308,19 @@ const SYSTEM_PROMPT = [
 /** A plan item as the model reads it: kind, words, unit (never a figure), sheet. */
 function itemLine(it, ref) {
   const what = it.kind === 'quantity' ? `quantity — ${it.text}${it.unit ? ` (unit ${it.unit})` : ''}` : `specification — ${it.text}`;
-  return review().dropMoney(`[${ref}] ${what} — sheet ${it.sheet}`);
+  // Its words were cleaned on their own (itemsOf's clean()): prices only here.
+  return review().pricesOut(`[${ref}] ${what} — sheet ${it.sheet}`);
+}
+/** itemLine as it was (cleanToday's words, dropMoney), never sent: its length splits the items into groups. */
+function itemLineToday(it, ref) {
+  const t = todayOf(it);
+  const what = it.kind === 'quantity' ? `quantity — ${t.text}${it.unit ? ` (unit ${it.unit})` : ''}` : `specification — ${t.text}`;
+  return review().dropMoney(`[${ref}] ${what} — sheet ${t.sheet}`);
 }
 /** A bid line as the model reads it: codes, description, unit (never a quantity or a price). */
 function bidLine(l, ref) {
   const codes = [l.cost_code, l.sub_code].filter(Boolean).join(' / ') || '(no code)';
-  return review().dropMoney(`[${ref}] ${clean(codes, 80)} — ${clean(l.description || '(no description)', 300)}${l.unit ? ` — unit ${clean(l.unit, 20)}` : ''}`);
+  return review().pricesOut(`[${ref}] ${clean(codes, 80)} — ${clean(l.description || '(no description)', 300)}${l.unit ? ` — unit ${clean(l.unit, 20)}` : ''}`);
 }
 
 /**
@@ -304,8 +335,11 @@ function matchGroups(items, lines, sig) {
   const bidText = lines.map((l, i) => bidLine(l, `B${i + 1}`)).join('\n');
   const groups = [];
   let cur = [], size = 0;
+  // Members and signatures from the items as the cleaning was (itemLineToday,
+  // todayOf): the same groups as before, so saved answers still match. The
+  // text sent (and what a call holds) is the items cleaned now.
   for (const it of items) {
-    const n = itemLine(it, 'I000').length + 1;
+    const n = itemLineToday(it, 'I000').length + 1;
     if (cur.length && (cur.length >= GROUP_ITEMS || size + n > GROUP_CHARS)) { groups.push(cur); cur = []; size = 0; }
     cur.push(it);
     size += n;
@@ -314,7 +348,7 @@ function matchGroups(items, lines, sig) {
   return groups.map(g => {
     const text = `Plan items:\n${g.map((it, i) => itemLine(it, `I${i + 1}`)).join('\n')}\n\nBid lines:\n${bidText}`;
     return {
-      sig: md5(`match-group ${FORMAT}\n${sig}\n${g.map(it => `${it.seq}:${it.key}|${it.kind}|${it.text}|${it.unit || ''}`).join('\n')}`),
+      sig: md5(`match-group ${FORMAT}\n${sig}\n${g.map(it => `${it.seq}:${it.key}|${it.kind}|${todayOf(it).text}|${it.unit || ''}`).join('\n')}`),
       items: g.map(it => ({ seq: it.seq, key: it.key, text: it.text })),
       lines: lines.map(l => ({ id: l.id, cost_code: l.cost_code, sub_code: l.sub_code })),
       text,
@@ -895,6 +929,9 @@ async function compareFor(sql, s, authz, row) {
     || (ms.state === 'waiting' && ms.waitReason === WAIT.set_limit)) && await M.readerOn(sql, co);
   const idx = lineIndex(lines);
   const attached = new Map();
+  // Each row's item, for its figures as the cleaning was (amountOf over
+  // today's as written: the same difference as before, never a new one).
+  const itemOfView = new WeakMap();
   const sheetOfSeq = seq => {
     const sh = set && set.sheets.find(x => x.seq === Number(seq));
     return sh ? sheetName(sh) : `sheet ${seq}`;
@@ -917,7 +954,9 @@ async function compareFor(sql, s, authz, row) {
     if (none) { out.notInBid.push(itemView(it, m)); continue; }
     const k = lineKey(line);
     if (!attached.has(k)) attached.set(k, []);
-    attached.get(k).push(itemView(it, m));
+    const v = itemView(it, m);
+    itemOfView.set(v, it);
+    attached.get(k).push(v);
   }
   for (const l of lines.slice(0, ROWS_MAX)) {
     const got = attached.get(lineKey(l)) || [];
@@ -931,7 +970,14 @@ async function compareFor(sql, s, authz, row) {
       statements, specs, difference: null, percent: null, check: false,
     };
     if (statements.length) {
-      const a = statements.length === 1 ? amountOf(statements[0].asWritten) : null;
+      let a = statements.length === 1 ? amountOf(todayOf(itemOfView.get(statements[0]) || statements[0]).asWritten) : null;
+      // Worked out only where the figure is still in what is shown: a price
+      // the cleaning as it was read as a quantity ("UNIT PRICE 45.00 EACH",
+      // "LUMP SUM 4,500 LS", or "4,500 LS" after an item that names a lump
+      // sum: itemsOf) gives no difference, from which the price could be
+      // worked out with the bid's quantity. The row says "check".
+      const seen = a ? amountOf(statements[0].asWritten) : null;
+      if (a && !(seen && seen.n === a.n && seen.unit === a.unit)) a = null;
       const bidUnit = unitOf(l.unit);
       if (a && bidUnit && a.unit === bidUnit && Number.isFinite(Number(l.quantity))) {
         r.difference = round2(a.n - Number(l.quantity));
@@ -966,25 +1012,34 @@ async function getCompare(c, authz, id) {
   return { compare: await compareFor(sql, s, authz, row) };
 }
 
-/** The comparison as plain text, for Mathis (inside the OUTSIDE MATERIAL fence: words from the sheets, the bid and the model). */
+/**
+ * The comparison as plain text, for Mathis (inside the OUTSIDE MATERIAL
+ * fence: words from the sheets, the bid and the model). Every piece was
+ * cleaned on its own (compareFor's clean()); each line here goes through the
+ * prices pass on its own (never the contact rules, which would read a bid
+ * line "BIORETENTION CELL: bid …" as a contact line), and a row's
+ * worked-out difference is put after it, untouched.
+ */
 function compareText(title, cmp) {
-  const out = [`Plan set "${review().dropMoney(title || 'Plan set')}" compared with its job's bid. Quantities only, as written on the sheets and as the bid lists them with change orders; never added up across sheets.`];
-  if (cmp.link && cmp.link.name) out.push(`Linked job: ${cmp.link.name}${cmp.link.number ? ` (#${cmp.link.number})` : ''}, ${cmp.link.divisionName}.`);
-  if (cmp.note) out.push(cmp.note);
-  if (!cmp.bid) return review().dropMoney(out.join('\n'));
+  const P = t => review().pricesOut(t);
+  const out = [`Plan set "${clean(title || 'Plan set', 400)}" compared with its job's bid. Quantities only, as written on the sheets and as the bid lists them with change orders; never added up across sheets.`];
+  if (cmp.link && cmp.link.name) out.push(P(`Linked job: ${cmp.link.name}${cmp.link.number ? ` (#${cmp.link.number})` : ''}, ${cmp.link.divisionName}.`));
+  if (cmp.note) out.push(P(cmp.note));
+  if (!cmp.bid) return out.join('\n');
   const q = v => (v == null ? 'none' : String(v));
   for (const r of cmp.rows) {
     if (!r.statements.length && !r.specs.length) continue;
     const head = `${[r.costCode, r.subCode].filter(Boolean).join(' / ') || '(no code)'} ${r.description || ''}: bid ${q(r.bidQuantity)} ${r.unit || ''}`.trim();
     const said = r.statements.map(x => `sheet ${x.sheet}${x.place ? ` (${x.place})` : ''}: ${x.item} — ${x.asWritten || '(not written)'}`);
     const diff = r.difference != null ? `difference ${r.difference > 0 ? '+' : ''}${r.difference}${r.percent != null ? ` (${r.percent > 0 ? '+' : ''}${r.percent}%)` : ''}` : (r.check ? 'check' : '');
-    out.push(`- ${head}${said.length ? `; plan: ${said.join('; ')}` : ''}${diff ? `; ${diff}` : ''}${r.specs.length ? `; specifications: ${r.specs.map(x => `sheet ${x.sheet}: ${x.item}`).join('; ')}` : ''}`);
+    out.push(`${P(`- ${head}${said.length ? `; plan: ${said.join('; ')}` : ''}`)}${diff ? `; ${diff}` : ''}`
+      + `${r.specs.length ? P(`; specifications: ${r.specs.map(x => `sheet ${x.sheet}: ${x.item}`).join('; ')}`) : ''}`);
   }
   if (cmp.unmatchedLines) out.push(`${cmp.unmatchedLines} bid line(s) have no plan statement matched to them.`);
-  if (cmp.notInBid.length) out.push(`On the plans, not in the bid:\n${cmp.notInBid.map(x => `- sheet ${x.sheet}: ${x.item}${x.asWritten ? ` — ${x.asWritten}` : ''}`).join('\n')}`);
-  if (cmp.orphans.length) out.push(`Corrections whose plan item was not found:\n${cmp.orphans.map(x => `- sheet ${x.sheet}: ${x.item}`).join('\n')}`);
+  if (cmp.notInBid.length) out.push(`On the plans, not in the bid:\n${cmp.notInBid.map(x => P(`- sheet ${x.sheet}: ${x.item}${x.asWritten ? ` — ${x.asWritten}` : ''}`)).join('\n')}`);
+  if (cmp.orphans.length) out.push(`Corrections whose plan item was not found:\n${cmp.orphans.map(x => P(`- sheet ${x.sheet}: ${x.item}`)).join('\n')}`);
   if (cmp.match && cmp.match.state !== 'ready') out.push(cmp.match.state === 'none' ? 'The plan has not been matched to the bid yet.' : `The match to the bid is ${cmp.match.state}.`);
-  return review().dropMoney(out.join('\n'));
+  return out.join('\n');
 }
 
 module.exports = {

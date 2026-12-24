@@ -89,11 +89,11 @@ const recordFor = (sheet, tag) => ({
   revisions: [{ mark: '1', date: '11/03/2026', description: 'ISSUED FOR BID' }],
   notes: [{ label: 'NOTE 1', text: `${tag}${sheet.seq} PROVIDE 4 INCH TOPSOIL AND SEED. UNIT PRICE $5,000 LUMP SUM, 1,000 USD ALLOWANCE.` }]
     .concat(READ.notes || []),
-  stated_quantities: [{ item: 'TOPSOIL', as_written: `${sheet.seq * 100} SY` }],
+  stated_quantities: [{ item: 'TOPSOIL', as_written: `${sheet.seq * 100} SY` }].concat((typeof READ.quantities === 'function' ? READ.quantities(sheet) : READ.quantities) || []),
   unsure: [],
 });
-// READ.notes: more notes on every sheet read while it is set (a part sets and clears it).
-const READ = { calls: 0, tag: 'ALPHATOKEN', notes: null };
+// READ.notes, READ.quantities (a list, or a sheet's list): more on every sheet read while set (a part sets and clears them).
+const READ = { calls: 0, tag: 'ALPHATOKEN', notes: null, quantities: null };
 const PR = {
   READ_MODEL: 'claude-opus-5-5', READ_EFFORT: 'medium', RECORD_VERSION: 1, TILE_MODE_WORDS: 2500, RECORD_SCHEMA: {},
   estimateSheet: () => ({ cents: 30, inputTokens: 9000, outputTokens: 3000 }),
@@ -1350,6 +1350,223 @@ function moneyIn(v, at = '') {
         assert('the call made; no chunk 500 or above, and the review not written', MODEL.calls.length === 1 && (await reviewChunks(RY.id)).length === 0
           && (await reviewRow(RY.id)).status !== 'ready', JSON.stringify({ calls: MODEL.calls.length, ch: await reviewChunks(RY.id), s: (await reviewRow(RY.id)).status }));
       } finally { await back(); await q('DELETE FROM mathis_library_docs WHERE id = $1', [RY.id]); }
+    });
+
+    // Review text (the review, the match with the bid, the comparison of
+    // revisions) keeps no price written as a list or in a sentence, in what
+    // each call is handed, what is stored and what is served, and a
+    // contract's own number is not taken for a licence. What was answered
+    // before (a group's saved answer) is not paid for again, and what is
+    // written from it is cleaned the same. The owner's rule: no dollar
+    // amounts for plan reading anywhere in the AI console.
+    await part('Review text keeps no price written as a list or in a sentence: what each call is handed, what is stored and what is served', async () => {
+      needR();
+      const PT = require(root('api/lib/mathis-plan-tools.js'));
+      const jobsData = require(root('api/lib/mathis-data/jobs.js'));
+      const P = '[price left out]';
+      const LIST = ['450.00', '900.00', '950.00', '975.00', '45.00', '52.00', '4,500', '4.50', '1.25'];
+      const has = (t, f) => new RegExp(`(?<![\\d.,])${f.replace('.', '\\.')}(?![\\d]|[.,]\\d)`).test(String(t));
+      const leftIn = t => LIST.filter(f => has(t, f));
+      const c = who => ({ sql, companyCode: CO, authz: U[who].authz });
+      const NOTES = word => [
+        { label: 'NOTE 7', text: `Bid items show unit prices of 450.00, 900.00 and ${word === 'NEW' ? '975.00' : '950.00'}. ${word} TOPSOIL 1,350 SY.` },
+        { label: 'NOTE 8', text: 'UNIT PRICE 45.00 EACH FOR SAMPLE BENCHES' },
+        { label: 'REBAR', text: `REBAR #5 @ ${word === 'NEW' ? 18 : 12} EACH WAY` },
+        { label: 'NOTE 9', text: 'CONTRACT No. C12345 SAMPLE FIELD' },
+      ];
+      // Sheet C-101 also states a quantity whose item ends in CELL (a contact word before a colon in the
+      // comparison's text), a lump sum read as a quantity, and a spacing read as one by the new pass only;
+      // and two whose item names the price while the figure is in the as-written text alone (a lump sum,
+      // a unit price).
+      const QTY = sheet => (sheet.seq === 1 ? [{ item: 'SAMPLE BENCH UNIT PRICE 450.00 900.00 950.00', as_written: '12 EA', where: { place: 'NORTH FIELD UNIT PRICE 45.00 52.00' } },
+        { item: 'SAMPLE BIORETENTION CELL', as_written: '1,100 SF' }, { item: 'SAMPLE SHELTER', as_written: 'LUMP SUM 4,500 LS' },
+        { item: 'SAMPLE FENCE', as_written: 'Fence posts at 10 FT, line posts @ 10' },
+        { item: 'SAMPLE KIOSK LUMP SUM', as_written: '4,500 LS' }, { item: 'SAMPLE TABLE UNIT PRICE', as_written: '45.00 EA' }] : []);
+      const LEAK = 'Unit prices (450.00, 900.00, 950.00) apply; the unit price for item 3 is 45.00 and for item 4 it is 52.00. Topsoil 1,350 SY.';
+      const reply = answer => ({ message: { content: [{ type: 'text', text: JSON.stringify(answer) }] }, stopReason: 'end_turn', usage: USAGE, usageComplete: true, ms: 5 });
+      const realJobDivision = jobsData._deps.jobDivision;
+      const JOB = { id: 't-100', 'project-name': 'Sample North Field', 'job-number': 'T-100',
+        bidItems: [{ id: 'b1', cost_code: '100', description: 'TOPSOIL', unit: 'SY', quantity: 1000 }, { id: 'b2', cost_code: '200', description: 'SAMPLE BENCH', unit: 'EA', quantity: 12 },
+          { id: 'b3', cost_code: '300', description: 'SAMPLE BIORETENTION CELL', unit: 'SF', quantity: 1000 }, { id: 'b4', cost_code: '400', description: 'SAMPLE SHELTER', unit: 'LS', quantity: 1 },
+          { id: 'b5', cost_code: '500', description: 'SAMPLE FENCE', unit: 'LF', quantity: 600 },
+          { id: 'b6', cost_code: '600', description: 'SAMPLE KIOSK', unit: 'LS', quantity: 1 }, { id: 'b7', cost_code: '700', description: 'SAMPLE TABLE', unit: 'EA', quantity: 12 }] };
+      jobsData._deps.jobDivision = d => (d === 'turf' ? { async read(s, co) { return co === CO ? [JSON.parse(JSON.stringify(JOB))] : []; } } : realJobDivision(d));
+      const made = [];
+      let back = null;
+      try {
+        READ.notes = NOTES('OLD');
+        READ.quantities = QTY;
+        const O = await mkSet({ n: 2, title: 'Sample Price Plans Old' });
+        made.push(O.id);
+        await readSet(O);
+        READ.notes = NOTES('NEW');
+        const N = await mkSet({ n: 2, title: 'Sample Price Plans' });
+        made.push(N.id);
+        await readSet(N);
+        READ.notes = null;
+        READ.quantities = null;
+        const steps = [await act(U.l3.token, 'plan_replaces', { id: N.id, older: O.id }), await act(U.l3.token, 'plan_link', { id: N.id, job: { division: 'turf', id: 't-100' } })];
+        steps.push(await act(U.l3.token, 'plan_diff', { id: N.id }), await act(U.l3.token, 'plan_match', { id: N.id }));
+        assert('set up: the newer set replaces the older, linked to an invented job, its comparison and match asked for', steps.every(r => r.statusCode === 200),
+          steps.map(show).join(' | '));
+        await quietNow(O.id);
+        await quietNow(N.id);
+        // Room on both sets for every call (the limit is not what is tested here).
+        await q('UPDATE mathis_plan_sets SET cap_cents = 100000 WHERE doc_id = ANY($1::bigint[])', [[O.id, N.id]]);
+        back = await aside([O.id, N.id]);
+        await q("UPDATE mathis_plan_reviews SET next_try_at = NOW() WHERE doc_id = ANY($1::bigint[]) AND status = 'waiting'", [[O.id, N.id]]);
+        MODEL.calls = [];
+        MODEL.fn = o => {
+          const text = o.params.messages[0].content[0].text;
+          if (o.label === 'plan-match') {
+            // Sheet C-101's topsoil to the topsoil line, the bench to the bench line, the rest to none.
+            return reply({ matches: [...text.matchAll(/^\[I(\d+)\] (.*)$/gm)].map(m => {
+              const bid = /TOPSOIL.* sheet C-101$/.test(m[2]) ? 'B1' : /SAMPLE BENCH/.test(m[2]) ? 'B2' : /SAMPLE BIORETENTION CELL/.test(m[2]) ? 'B3'
+                : /SAMPLE SHELTER/.test(m[2]) ? 'B4' : /SAMPLE FENCE/.test(m[2]) ? 'B5' : /SAMPLE KIOSK/.test(m[2]) ? 'B6' : /SAMPLE TABLE/.test(m[2]) ? 'B7' : 'none';
+              return { item: `I${m[1]}`, bid, confidence: 'high', reason: 'unit price 450.00 / 900.00 / 950.00' };
+            }) });
+          }
+          if (o.label === 'plan-diff') {
+            const tag = (/\[(S\d+)\]/.exec(text) || [])[1] || 'S1';
+            return reply({ summary: [{ text: `Unit prices go from 450.00, 900.00 and 950.00 to 450.00, 900.00 and 975.00. ${LEAK}`, sheets: [tag] }] });
+          }
+          return reply({ specs: [{ text: LEAK, sheets: ['S1'] }], issues: [{ text: 'Unit price 450.00 / 900.00 / 950.00 differs from sheet to sheet.', kind: 'issue', sheets: ['S1', 'S2'] }],
+            trades: [{ trade: 'Earthwork', items: [{ text: 'UNIT PRICE: 450.00; 900.00; 950.00', sheets: ['S2'] }] },
+              { trade: 'Unit prices', items: [{ text: 'Topsoil 4.50', sheets: ['S1'] }, { text: 'Seed 1.25', sheets: ['S1'] }] }] });
+        };
+        try { for (let i = 0; i < 10; i++) await runQ(); } finally { MODEL.fn = null; }
+        const rows = async () => q(`SELECT kind, status, wait_reason, error, next_try_at::text AS next, sections::text AS s, body, groups::text AS g, covered_hash
+          FROM mathis_plan_reviews WHERE doc_id = $1 ORDER BY kind`, [N.id]);
+        const written = await rows();
+        const kinds = written.map(r => `${r.kind}:${r.status}`).join();
+        assert('the review, the match with the bid and the comparison of revisions written', ['diff:ready', 'match:ready', 'review:ready'].every(k => kinds.includes(k)),
+          JSON.stringify(written.map(r => [r.kind, r.status, r.wait_reason, r.error, r.next])));
+        const labels = MODEL.calls.map(o => o.label);
+        const sent = MODEL.calls.map(o => JSON.stringify(o.params)).join('\n');
+        assert('what each call was handed (review, match, comparison) has no price written as a list or in a sentence; quantities stay; "CONTRACT No. C12345" is not taken for a licence',
+          ['plan-review', 'plan-match', 'plan-diff'].every(l => labels.includes(l)) && !leftIn(sent).length && /1,350 SY/.test(sent) && /12 EA/.test(sent)
+            && /CONTRACT No\. C12345/.test(sent),
+          `${labels.join()} left ${JSON.stringify(leftIn(sent))} ${(sent.match(/.{0,80}(450\.00|900\.00|950\.00|45\.00|CONTRACT).{0,80}/) || [''])[0]}`);
+        const stored = async () => {
+          const rv = await rows();
+          const ch = await q('SELECT body FROM mathis_library_chunks WHERE doc_id = $1 AND chunk_no >= 500 AND chunk_no < 1000', [N.id]);
+          const ms = await q('SELECT item_text, reason FROM mathis_plan_matches WHERE doc_id = $1', [N.id]);
+          return { rv, ch, ms, text: JSON.stringify(rv) + JSON.stringify(ch) + JSON.stringify(ms) };
+        };
+        const st = await stored();
+        assert('what is stored has none: each kind\'s sections, body and saved answers (groups), the review\'s search passages, the matches\' item text and reason',
+          !leftIn(st.text).length && st.ch.length > 0 && st.ms.length > 0 && /1,350 SY/.test(st.text), `left ${JSON.stringify(leftIn(st.text))} ${(st.text.match(/.{0,80}(450\.00|900\.00|950\.00|45\.00).{0,80}/) || [''])[0]}`);
+        // What is served, from what was written now and from what an older
+        // build stored (the same text with each marker put back as a figure).
+        const served = async () => {
+          const out = {};
+          out.review = await getReview(U.l1.token, N.id);
+          const tool = await tools_.runTool(c('l1'), 'read_plan_review', { set: N.id });
+          out.tool = tool;
+          out.forModel = (PT.plansForModel(tool.digest, 'TESTCODE') || []).map(b => b.text).join('\n');
+          out.search = await lib.searchLibrary(sql, U.l1.authz, 'ZETALEAKDF', {});
+          // The set's text from chunk 500: the review's passages, up to the first sheet's (the sheet view, as before).
+          const read = await lib.readDocument(sql, U.l1.authz, N.id, { fromChunk: 500 });
+          out.read = read && String(read.text).split(/\n\n\[[A-Za-z]+ \d+\]\n/)[0];
+          out.compare = await call({ token: U.l3.token, query: { id: String(N.id), compare: '1' } });
+          out.compareTool = await tools_.runTool(c('l3'), 'plan_compare', { set: N.id });
+          out.diff = await call({ token: U.l3.token, query: { id: String(N.id), diff: '1' } });
+          return out;
+        };
+        const check = (what, out, orphan = false) => {
+          // The trade "Unit prices" over "Topsoil 4.50" and "Seed 1.25": listed, without their figures, on the page and to Mathis.
+          const under = ((out.review.body && out.review.body.review && out.review.body.review.sections && out.review.body.review.sections.parts) || [])
+            .flatMap(pt => pt.items || []).filter(it => it.group === 'Unit prices').map(it => it.text);
+          assert(`${what}: the review's items under the trade "Unit prices" are listed without their figures, on the page (GET ?review) and to Mathis (read_plan_review)`,
+            JSON.stringify(under) === JSON.stringify([`Topsoil ${P}`, `Seed ${P}`]) && out.forModel.includes(`Unit prices:\n- Topsoil ${P} (sheet C-101)\n- Seed ${P} (sheet C-101)`),
+            `${JSON.stringify(under)} ${(out.forModel.match(/Unit prices:[^]{0,120}/) || [''])[0]}`);
+          const each = { 'GET review': out.review.body, 'read_plan_review': out.tool, 'what Mathis is handed of it': out.forModel,
+            'search snippets': out.search, 'read_library_document': out.read, 'GET compare': out.compare.body, 'plan_compare': out.compareTool, 'GET diff': out.diff.body };
+          const bad = Object.entries(each).map(([k, v]) => [k, leftIn(JSON.stringify(v))]).filter(([, l]) => l.length);
+          assert(`${what}: no price in GET ?review, read_plan_review, what Mathis is handed, search, the set's text, GET ?compare (rows and corrections), plan_compare or GET ?diff`,
+            !bad.length && out.review.statusCode === 200 && out.compare.statusCode === 200 && out.diff.statusCode === 200 && out.tool.digest
+              && /1,350 SY/.test(JSON.stringify(out.review.body)) && /^Plan set "Sample Price Plans" \u2014 review written/.test(out.read || '')
+              && (out.search.results || []).some(x => x.documentId === N.id && x.chunkNo >= 500) && /Unit prices go from/.test(JSON.stringify(out.diff.body))
+              && /TOPSOIL/.test(JSON.stringify(out.compare.body)) && (!orphan || /SAMPLE ORPHAN/.test(JSON.stringify(out.compare.body) + JSON.stringify(out.compareTool))),
+          JSON.stringify(bad) + ' ' + String(out.read).slice(0, 200));
+        };
+        await q("UPDATE mathis_library_chunks SET body = body || ' ZETALEAKDF' WHERE doc_id = $1 AND chunk_no = 500", [N.id]);
+        const now = await served();
+        check('written now', now);
+        // The comparison's own figures, as 3ba9bef8 worked them out.
+        const rowsOf = b => ((b && b.compare && b.compare.rows) || []).map(r => [r.costCode, r.bidQuantity, r.unit, r.difference, r.percent, r.check, r.statements.length].join('|'));
+        // A lump sum read as a quantity ("LUMP SUM 4,500 LS" against 1 LS) gives no difference, from
+        // which the price could be worked out, and neither does a spacing the cleaning as it was read
+        // as no quantity ("… line posts @ 10" against 600 LF): each says check.
+        assert('the bid comparison\'s rows: the same figures as before (100 SY against 1000, 12 EA against 12, 1,100 SF against 1000); a lump sum and a spacing say check',
+          JSON.stringify(rowsOf(now.compare.body)) === JSON.stringify(['100|1000|SY|-900|-90|false|1', '200|12|EA|0|0|false|1', '300|1000|SF|100|10|false|1', '400|1|LS|||true|1', '500|600|LF|||true|1',
+            '600|1|LS|||true|1', '700|12|EA|||true|1']),
+          JSON.stringify(rowsOf(now.compare.body)));
+        // The item names the price, the figure is in the as-written text alone ("SAMPLE KIOSK LUMP SUM": "4,500 LS"):
+        // shown without it on the page and in plan_compare, and the row says check (no difference, from which it could be worked out).
+        const said = b => ((b && b.compare && b.compare.rows) || []).filter(r => ['600', '700'].includes(r.costCode)).map(r => r.statements.map(x => `${x.item}: ${x.asWritten}`).join());
+        assert('a lump sum or a unit price named by the item, its figure in the as-written text alone: shown without it (GET ?compare, plan_compare), and the row says check',
+          JSON.stringify(said(now.compare.body)) === JSON.stringify([`SAMPLE KIOSK LUMP SUM: ${P} LS`, `SAMPLE TABLE UNIT PRICE: ${P} EA`])
+            && JSON.stringify(said(now.compareTool.digest)) === JSON.stringify(said(now.compare.body)), `${JSON.stringify(said(now.compare.body))} ${JSON.stringify(said(now.compareTool.digest))}`);
+        const cmpText = (PT.plansForModel(now.compareTool.digest, 'TESTCODE') || []).map(b => b.text).join('\n');
+        const line = code => (cmpText.split('\n').find(l => l.startsWith(`- ${code} `)) || '');
+        assert('what Mathis is handed of the comparison: every row, each with its own difference (a description ending in CELL included), and the bench\'s "— 12 EA"',
+          /^- 100 TOPSOIL: bid 1000 SY;.*; difference -900 \(-90%\)$/.test(line('100')) && /SAMPLE BENCH UNIT PRICE \[price left out\].* — 12 EA; difference 0 \(0%\)$/.test(line('200'))
+            && /^- 300 SAMPLE BIORETENTION CELL: bid 1000 SF;.*SAMPLE BIORETENTION CELL — 1,100 SF; difference \+100 \(\+10%\)$/.test(line('300'))
+            && /^- 400 SAMPLE SHELTER: bid 1 LS;.*LUMP SUM \[price left out\] LS; check$/.test(line('400')) && /; check$/.test(line('500'))
+            && /^- 600 SAMPLE KIOSK: bid 1 LS;.*SAMPLE KIOSK LUMP SUM \u2014 \[price left out\] LS; check$/.test(line('600'))
+            && /^- 700 SAMPLE TABLE: bid 12 EA;.*SAMPLE TABLE UNIT PRICE \u2014 \[price left out\] EA; check$/.test(line('700'))
+            && !/contact removed|4499|4,500|\+33 /.test(cmpText) && !leftIn(cmpText).length, cmpText);
+
+        const leak = t => (t == null ? t : String(t).split(P).join('950.00'));
+        // An older build also stored a sheet's title, with its prices, in each item's refs, and listed
+        // a change whose two sides read the same once cleaned.
+        const older = (kind, s) => {
+          const v = JSON.parse(leak(s));
+          if (kind === 'review') for (const pt of v.parts || []) for (const it of pt.items || []) for (const rf of it.refs || []) rf.title = 'SAMPLE BENCH UNIT PRICES 450.00, 900.00 AND 950.00';
+          if (kind === 'diff') {
+            const sh = (v.sheets || []).find(x => x.state === 'changed');
+            if (sh) sh.changes = ['Note changed from "REBAR REBAR #5 @ 12 EACH WAY" to "REBAR REBAR #5 @ 18 EACH WAY".'].concat(sh.changes || []);
+          }
+          return JSON.stringify(v);
+        };
+        for (const r of st.rv) {
+          await q('UPDATE mathis_plan_reviews SET sections = $3::jsonb, body = $4, groups = $5::jsonb WHERE doc_id = $1 AND kind = $2', [N.id, r.kind, older(r.kind, r.s), leak(r.body), leak(r.g)]);
+        }
+        await q('UPDATE mathis_library_chunks SET body = replace(body, $2, \'950.00\') WHERE doc_id = $1 AND chunk_no >= 500 AND chunk_no < 1000', [N.id, P]);
+        await q('UPDATE mathis_plan_matches SET item_text = replace(item_text, $2, \'950.00\'), reason = replace(reason, $2, \'950.00\') WHERE doc_id = $1', [N.id, P]);
+        await q(`INSERT INTO mathis_plan_matches (doc_id, company_code, job_division, job_id, sheet_id, item_key, item_text, bid_item_id, cost_code, sub_code, how, confidence, reason, created_by)
+          VALUES ($1, $2, 'turf', 't-100', 1, 'ffffffffffffffffffffffff', 'SAMPLE ORPHAN UNIT PRICE 450.00 900.00 950.00', 'b2', '200', NULL, 'person', NULL, NULL, $3)`, [N.id, CO, U.l3.id]);
+        const leaky = await stored();
+        assert('(an older build\'s stored text: the figures are in the rows)', leftIn(leaky.text).length >= 3, JSON.stringify(leftIn(leaky.text)));
+        const old = await served();
+        check('stored by an older build (and a correction whose item is gone)', old, true);
+        const refsOf = b => ((b && b.review && b.review.sections && b.review.sections.parts) || []).flatMap(pt => (pt.items || []).flatMap(it => it.refs || []));
+        assert('(…the sheet titles stored in refs are served cleaned, the sheets named as they were)', refsOf(old.review.body).length > 0
+          && refsOf(old.review.body).every(rf => /^SAMPLE BENCH UNIT PRICES/.test(rf.title) && !leftIn(rf.title).length && rf.sheet && rf.seq), JSON.stringify(refsOf(old.review.body).slice(0, 2)));
+        const diffSheets = ((old.diff.body && old.diff.body.diff && old.diff.body.diff.sections && old.diff.body.diff.sections.sheets) || []);
+        const twice = diffSheets.flatMap(x => x.changes || []).filter(t => /changed from "([^"]*)" to "\1"\./.test(t));
+        assert('(…and a stored change whose two sides read the same once cleaned is left out)', diffSheets.some(x => x.state === 'changed') && !twice.length, JSON.stringify(diffSheets));
+
+        // Written again from the saved answers (an older build's, with their
+        // figures): no call is paid for again, and what is written has none.
+        const m = await reviewMeta(U.l3.token, N.id);
+        assert('a set reviewed before reads as current: nothing to write again', m && m.state === 'ready' && m.stale === false, JSON.stringify(m));
+        await q("UPDATE mathis_plan_reviews SET status = 'waiting', covered_hash = 'older', next_try_at = NOW() WHERE doc_id = $1", [N.id]);
+        MODEL.calls = [];
+        for (let i = 0; i < 6; i++) await runQ();
+        const again = await stored();
+        assert('written again from the saved answers: no call made, every kind ready, and none of the saved figures in what is written',
+          MODEL.calls.length === 0 && again.rv.every(r => r.status === 'ready') && !leftIn(JSON.stringify(again.rv.map(r => [r.s, r.body])) + JSON.stringify(again.ch)).length,
+          `calls ${MODEL.calls.length} ${again.rv.map(r => `${r.kind}:${r.status}`).join()} left ${JSON.stringify(leftIn(JSON.stringify(again.rv.map(r => [r.s, r.body])) + JSON.stringify(again.ch)))}`);
+      } finally {
+        MODEL.fn = null;
+        READ.notes = null;
+        READ.quantities = null;
+        jobsData._deps.jobDivision = realJobDivision;
+        if (back) await back();
+        if (made.length) await q('DELETE FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [made]);
+      }
     });
 
     await part('Nothing the endpoint answered holds an amount; every statement kept to the caller\'s company', async () => {

@@ -263,7 +263,11 @@ const refWords = refs => {
   return names.length ? ` (${names.length === 1 ? 'sheet' : 'sheets'} ${names.join(', ')})` : '';
 };
 
-/** A review's parts as text, every item with its sheets. */
+/**
+ * A review's parts as text, every item with its sheets, under its heading:
+ * the prices pass over the whole (as the review's body and search passages
+ * get it), so what Mathis is handed reads as search does.
+ */
 function reviewText(sections) {
   const out = [];
   for (const p of (sections && Array.isArray(sections.parts) ? sections.parts : [])) {
@@ -277,7 +281,7 @@ function reviewText(sections) {
     }
     out.push(lines.join('\n'));
   }
-  return out.join('\n\n');
+  return review().pricesOut(out.join('\n\n'));
 }
 
 /**

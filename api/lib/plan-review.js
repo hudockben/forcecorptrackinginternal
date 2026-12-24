@@ -24,10 +24,17 @@
  * does not parse is never sent back for repair: that group's part of c, e
  * and g says it could not be written, and the code sections stand.
  *
- * Every word of the review goes through dropMoney (a price, a unit cost or a
- * lump sum written on a sheet becomes "[price left out]") and the contact
- * scrub before it is stored, searched or sent to the model. People's names
- * are left out by the prompt's own line, word for word the reader's.
+ * Every word of the review goes through clean() / reviewWords() (a price, a
+ * unit cost or a lump sum written on a sheet becomes "[price left out]": the
+ * sheet view's price rules, dropMoney, then every figure in a list after a
+ * price word) and the contact scrub before it is stored, searched, shown or
+ * sent to the model; what was stored before is cleaned again whenever it is
+ * served. An item listed under a trade is read under it ("Topsoil 4.50"
+ * under "Unit prices": pricesBeside) when it is saved, written and served,
+ * as the review's body and search passages read it. Keys, signatures and
+ * group splits are worked out with cleanToday(), the cleaning as it was, so
+ * nothing written before turns stale. People's names are left out by the
+ * prompt's own line, word for word the reader's.
  *
  * Staleness is worked out when read, never stored: each sheet's signature
  * (seq, outcome read / failed / none, read time, file fingerprint, record
@@ -338,12 +345,131 @@ function scrubNames(v) {
   return t;
 }
 
-/** Text fit to keep: cleaned, contacts and the names beside them out, prices out, cut to `max`. */
-function clean(v, max = 2000) {
+const cutTo = (t, max) => (t.length > max ? t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '') + '…' : t);
+
+/**
+ * The cleaning as it was before review text took the sheet view's price
+ * rules, frozen: never shown, stored or sent. Only what is worked out from
+ * it uses it (an item's key, a group's members and signature, which sheets
+ * pair up, what changed between two revisions), so nothing written before
+ * turns stale or is paid for again.
+ */
+function cleanToday(v, max = 2000) {
   const sheets = require('./mathis-plan-sheet');
-  let t = pr().cleanString(sheets.scrubContacts(pr().cleanString(v == null ? '' : v)).text);
+  let t = pr().cleanString(sheets.scrubContacts(pr().cleanString(v == null ? '' : v), { docNumbers: false }).text);
   t = dropMoney(scrubNames(t)).replace(/\s+/g, ' ').trim();
-  return t.length > max ? t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '') + '…' : t;
+  return cutTo(t, max);
+}
+
+/**
+ * Prices out of review text (line breaks kept, nothing cut): dropMoney
+ * (so nothing left out before comes back), then the sheet view's rules (a
+ * read table by its header, the words beside a figure, again until nothing
+ * changes), then every figure in a list or a sentence that names a price
+ * (listsOut). No contact or name rule: this alone is what text the code
+ * puts together from pieces each already cleaned gets ("<item>: <as
+ * written>", a comparison's rows, a review's lines, what was stored), so a
+ * piece ending in a word like CELL or PHONE is never read as a contact line.
+ */
+function pricesOut(v) {
+  const t = dropMoney(String(v == null ? '' : v));
+  return listsOut(sheetPricesOut({ t, pos: [] }).t);
+}
+
+/**
+ * Review text as it is shown, stored and sent from words as written (a
+ * reader's, the model's): contacts out (a document's own number kept), the
+ * names beside them, then prices (pricesOut).
+ */
+function reviewWords(v) {
+  const sheets = require('./mathis-plan-sheet');
+  const P = pr();
+  const t = P.cleanString(sheets.scrubContacts(P.cleanString(v == null ? '' : v)).text);
+  return pricesOut(scrubNames(t));
+}
+
+/** Text fit to keep: reviewWords, on one line, cut to `max`. */
+function clean(v, max = 2000) {
+  // Once on one line, the lists again: a price word and its figures on lines of their own.
+  return cutTo(listsOut(reviewWords(v).replace(/\s+/g, ' ').trim()), max);
+}
+
+/**
+ * Text the code puts together from pieces each already cleaned (clean(), or
+ * scrubRecord for a sheet's record: "<item>: <as written>", "<sheet> —
+ * <title>: <how read>", "Quantity added: <item>: <as written>."), before it
+ * is shown, stored or sent: a line that reads as a contact line and already
+ * holds a contact left out ("ROBIN SAMPLE CELL: [contact removed]") goes
+ * whole, as scrubContacts takes one; then the names beside a contact left
+ * out (scrubNames); then prices (pricesOut). Every other line keeps its
+ * words, so a piece ending in a word like CELL, PHONE or TELEPHONE before
+ * the code's own colon ("SAMPLE BIORETENTION CELL: 1,200 SF") is never
+ * taken for a contact line.
+ */
+function joinedWords(v) {
+  const sheets = require('./mathis-plan-sheet');
+  const t = String(v == null ? '' : v).split('\n')
+    .map(line => (line.includes(CONTACT_OUT) && sheets.CONTACT_LINE_RE.test(line) ? CONTACT_OUT : line)).join('\n');
+  return pricesOut(scrubNames(t));
+}
+
+/** joinedWords on one line, cut to `max`: clean() for a line the code put together from cleaned pieces. */
+function cleanJoined(v, max = 2000) {
+  return cutTo(listsOut(joinedWords(v).replace(/\s+/g, ' ').trim()), max);
+}
+
+// How the code puts a piece after what leads it: an item under its heading
+// (bodyOf, reviewText: "<trade>:\n- <item>"), and a quantity as written
+// after its item (the page: "<item>: <as written>"; Mathis: "<item> — <as
+// written>").
+const UNDER_HEADING = [':\n- '];
+const AFTER_ITEM = [': ', ' \u2014 '];
+const ANY_FIGURE = /\$?\d+(?:,\d+)*(?:\.\d+)?/g;
+
+/**
+ * `lead` and `text`, each already cleaned on its own, as they read side by
+ * side: the prices pass (pricesOut) over the two joined, in each way of
+ * `joins` in turn, so a figure that the lead names as a price is left out
+ * of the text too ("Topsoil 4.50" under "Unit prices", "4,500 LS" after
+ * "SAMPLE KIOSK LUMP SUM", "45.00 EA" after "… UNIT PRICE"). Every join is
+ * kept by the pass, so each side is found again by counting them; where it
+ * cannot be, every figure in the text is left out. → { lead, text }.
+ */
+function pricesBeside(lead, text, joins) {
+  let l = String(lead == null ? '' : lead);
+  let t = String(text == null ? '' : text);
+  if (!l.trim() || !/\d/.test(t)) return { lead: l, text: t };
+  for (const join of joins) {
+    const joined = pricesOut(`${l}${join}${t}`);
+    const parts = joined.split(join);
+    const k = l.split(join).length;
+    if (parts.length === k + t.split(join).length) {
+      l = parts.slice(0, k).join(join);
+      t = parts.slice(k).join(join);
+    } else {
+      t = t.replace(ANY_FIGURE, PRICE_OUT);
+    }
+  }
+  return { lead: l, text: t };
+}
+
+/**
+ * f (reviewWords by default) over every string in v. Every key is kept as
+ * it is, and so are the sheets an item names (refs: seq, page, sheet),
+ * apart from a sheet's title there, which is words read off the sheet.
+ */
+function reviewWordsDeep(v, key = '', f = reviewWords) {
+  if (typeof v === 'string') return f(v);
+  if (key === 'refs') {
+    return Array.isArray(v) ? v.map(r => (r && typeof r === 'object' && typeof r.title === 'string' ? { ...r, title: f(r.title) } : r)) : v;
+  }
+  if (Array.isArray(v)) return v.map(x => reviewWordsDeep(x, key, f));
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = reviewWordsDeep(x, k, f);
+    return o;
+  }
+  return v;
 }
 
 // ── A sheet's words as anyone is shown them ──────────────────────────────
@@ -898,6 +1024,247 @@ function sheetPricesOut(st) {
   return st;
 }
 
+// ── … lists and sentences (review text only) ──
+// What review text adds to the sheet view's rules, run last: a price
+// written in a list or a sentence, as a reader or a person writes it
+// ("unit prices of 450.00, 900.00 and 950.00", "the unit price for item 3 is
+// 45.00 and for item 4 it is 52.00"):
+//  - after a price word (or a price already left out) the figure right after
+//    it and every figure joined to it by a space, a comma, a slash, a rule, a
+//    bracket, a quote, a plus, "and", "or" or "to" is left out, up to the
+//    first with a unit or a percent after it, in its cell or the next (that
+//    one stays). EA, EACH and LS after a figure there say it is a price, and
+//    so does a pay unit after one written as money ("45.00 SY"): the list
+//    goes on past them. After a price left out on its own, a rule or a tab
+//    does not start a list (a table's next cell); a date stays;
+//  - in a sentence that names a price (or holds a price left out), every
+//    figure written as money (two decimals, or a thousands comma) with no
+//    unit after it (or in the next cell of a row) is left out, and so is any
+//    figure right before "unit price";
+//  - a figure right after ITEM, SHEET, BID, NO., # or a section, detail, note,
+//    addendum, table or revision word (and the rest of a list after the
+//    plural: "items 2.01, 2.02 and 2.03"), and an elevation, a grade or a
+//    station, stays.
+// A sentence ends at ". ", "! " or "? " (or the end), or at a line break; a
+// full stop after NO, APPROX, SEC, FIG, EA and the other short forms stays
+// inside it. A line that is only figures takes the price word that ends the
+// line before it. Every pattern is tried from a figure's or a word's start,
+// once.
+// Words that name a price in review text beyond the sheet view's (a list
+// after them, the first whole figure read as the sheet view reads it after
+// AMOUNT: "FEE 2 COPIES" stays), and words that only make a sentence one
+// that names a price.
+const MORE_PRICE_LIST = 'LIQUIDATED\\s+DAMAGES|CONTINGENC(?:Y|IES)|FEES?|CHARGES?|BIDS?\\s+AT';
+const MORE_WEAK = /^(?:LIQUIDATED DAMAGES|CONTINGENC(?:Y|IES)|FEES?|CHARGES?|BIDS? AT)$/i;
+const LIST_START = new RegExp(`\\[price left out\\]|\\b(?:${PRICE_WORDS}|${MORE_PRICE_LIST})\\b`, 'gi');
+const LIST_FILL = new RegExp('^(?:[ \\t]*(?::|=|@|\\(|\\||-|\\u2013|["\\u201c]|\\b(?:OF|IS|ARE|AT|WAS|WERE|TO[ \\t]+BE|FROM|NOW|CHANGED|CHANGES|REVISED|INCREASED|DECREASED'
+  + '|RAISED|LOWERED|REDUCED|GOES|GO|WENT|BECOMES?|BECAME|READS?|EQUALS?|(?:SHOWN|LISTED|WRITTEN|GIVEN|SET)(?:[ \\t]+(?:AS|AT))?)\\b))*[ \\t]*', 'i');
+const LIST_JOIN = /^(?:(?:[ \t]*(?:[,\/;|()&+"\u201c\u201d\u2013-]|\b(?:AND|OR|TO)\b)[ \t]*)+|[ \t]+)/i;
+// A figure as written, on its own (never inside a word or a code: I12, C-101, 12+50).
+const LIST_FIG = /^(?<![A-Za-z0-9_.,])\d+(?:,\d+)*(?:\.\d+)?/;
+const FIG_AT = (t, at) => (/[A-Za-z0-9_.,]/.test(t[at - 1] || '') || (t[at - 1] === '-' && /[A-Za-z]/.test(t[at - 2] || ''))
+  || (t[at - 1] === '+' && /\d/.test(t[at - 2] || '')) ? null : LIST_FIG.exec(t.slice(at, at + 40)));
+const NAMES_PRICE = new RegExp(`(?<![A-Za-z])(?:${PRICE_WORDS}|${MORE_PRICE_LIST}|PRICING|PRICED|NOT\\s+TO\\s+EXCEED|NTE|N\\.T\\.E|ALTERNATES?|PAID|SUM\\s+OF)(?![A-Za-z])`, 'i');
+const MONEY_FIG = /(?<![A-Za-z0-9_.,]|[A-Za-z]-|\d\+)(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{2})(?!\d|[,.]\d)/g;
+// Any figure right before "unit price", "unit cost" or "unit rate": that price.
+const BEFORE_UNIT_PRICE = /(?<![A-Za-z0-9_.,]|[A-Za-z]-|\d\+)\d+(?:,\d{3})*(?:\.\d+)?(?=[ \t]+UNITS?[ \t]+(?:PRICES?|COSTS?|RATES?)\b)/gi;
+const KEEP_WORDS = 'ITEMS?|SHEETS?|BIDS?|NOS?\\.|NUMBERS?|SECTIONS?|SECS?\\.|SECT\\.|DETAILS?|NOTES?|ADDEND(?:UM|A)|REV(?:ISIONS?)?|TABLES?|FIGS?\\.|ARTS?\\.|PARAS?\\.';
+const KEEP_BEFORE = new RegExp(`(?:\\b(?:${KEEP_WORDS})|#)[ \\t]*[:#]?[ \\t]*$`, 'i');
+// …and every figure in a list after the plural ("items 2.01, 2.02 and 2.03").
+const KEEP_LIST_BEFORE = /\b(?:ITEMS|SHEETS|NOS\.|NUMBERS|SECTIONS|SECS\.|DETAILS|NOTES|ADDENDA|REVISIONS|TABLES)[ \t]*[:#]?[ \t]*(?:#?[A-Z]?-?\d+(?:[.,]\d+)*[A-Z]?[ \t]*(?:,|&|\/|;|\bAND\b|\bOR\b|\bTO\b|\bTHROUGH\b|\bTHRU\b)[ \t]*)+$/i;
+// A figure written with two decimals: a price when a pay unit follows it in a price's list ("UNIT PRICE 45.00 SY").
+const TWO_DECIMALS = /^(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}$/;
+const PAY_UNIT_AFTER = new RegExp(`^[ \\t]*(?:${PAY_UNIT_S})\\.?(?![A-Za-z])`, 'i');
+const DATE_AFTER = /^[\/-]\d{1,2}[\/-]\d{2,4}(?!\d)/;
+// "+" with a space before it is a plus, never a station's (12+50).
+const SPACED_PLUS = /^[ \t]+\+/;
+const UNIT_PRICE_NEXT = /^[ \t]*UNITS?[ \t]+(?:PRICES?|COSTS?|RATES?)\b/i;
+// Lowercase feet, and inches or acres "of", "thick", "deep"…: units in a sentence a person writes.
+const LOWER_UNIT = /^[ \t]*(?:ft\b|(?:in|ac)[ \t]+(?:of|thick|deep|wide|depth|minimum|min|maximum|max|dia|diameter)\b)/;
+// A unit (or a size, a percent, a station) after a figure, never "unit price" or a spaced plus.
+const unitAt = rest => !SPACED_PLUS.test(rest) && !UNIT_PRICE_NEXT.test(rest) && unitAfterS(rest);
+// …that is a quantity's: EA, EACH and LS after a figure in a price's list are the price's own.
+const unitHere = (rest, priced) => unitAt(rest) && !(priced && EACH_AFTER.test(rest));
+const nextCell = rest => rest.replace(/^[ \t]*[|\t]/, '');
+// A line of figures only (each maybe with EA, EACH or LS, and what joins
+// them, maybe a joiner at its end): the list of a price word ending the line
+// before ("UNIT PRICE", "UNIT PRICES OF"), of a price left out ending it
+// ("UNIT PRICE 450" over "900 950"), or of the line of figures before that.
+const FIG_ITEM = '(?:\\$?\\d[\\d,.]*|\\[price left out\\])(?:[ \\t]*(?:EA|EACH|LS)\\b\\.?)?';
+const FIG_JOIN = '(?:[ \\t]*(?:[,\\/;&]|\\b(?:AND|OR|TO)\\b)[ \\t]*|[ \\t]+)';
+const FIGURES_LINE = new RegExp(`^[ \\t]*${FIG_ITEM}(?:${FIG_JOIN}${FIG_ITEM})*(?:[ \\t]*(?:[,\\/;&]|\\b(?:AND|OR|TO)\\b))?[ \\t]*[.;]?[ \\t]*$`, 'i');
+const PRICE_WORD_END = new RegExp(`\\b(?:${PRICE_WORDS}|${MORE_PRICE_LIST})(?:[ \\t]*(?::|=|\\b(?:OF|IS|ARE|AT|WAS|WERE)\\b))*[ \\t]*$`, 'i');
+const PRICE_OUT_END = /\[price left out\](?:[ \t]*(?:EA|EACH|LS)\b\.?)?(?:[ \t]*(?:[,\/;&]|\b(?:AND|OR|TO)\b))?[ \t]*$/i;
+// A price word's list running to the end of a line, its prices left out ("UNIT PRICE [price left out] [price left out]").
+const WORD_LIST = new RegExp(`\\b(?:${PRICE_WORDS}|${MORE_PRICE_LIST})\\b(?:[ \\t]*(?::|=|\\b(?:OF|IS|ARE|AT)\\b))*(?:[ \\t,\\/;&]|\\b(?:AND|OR|TO)\\b|\\[price left out\\]|(?:EA|EACH|LS)\\b)*$`, 'i');
+// A line that is a bullet or starts with a figure.
+const LIST_LINE = /^[ \t]*(?:[-*\u2022\u2013]|\d+[.)][ \t]|\$?\d)/;
+// …or a few words and then a figure ("TOPSOIL 4.50", "SEED: 1.25 SY") or a price left out, never a table's row.
+const LABEL_LINE = /^[ \t]*[A-Za-z][^\n\d|\t]{0,60}?[ :=\u2013-](?:\$?\d|\[price left out\])/;
+
+// Whether a figure after `before` is kept where it stands: right after ITEM,
+// SECTION and the other keep words, or in a list after their plural, a price
+// left out in that list read as the figure it was.
+const keptBefore = before => KEEP_BEFORE.test(before) || KEEP_LIST_BEFORE.test(before.split(PRICE_OUT).join('0'));
+
+// An elevation, a grade or a station named before p in t, prices left out
+// there read as the figures they were ("TW/BW @ [price left out] 948.00").
+const elevAt = (t, p) => {
+  const lb = t.slice(Math.max(0, p - 200), p).split(PRICE_OUT).join('0');
+  return elevBefore(lb, lb.length);
+};
+
+/**
+ * One line's lists after a price word or a price left out, out. lead: the
+ * line is the list of a price word that ended the line before it.
+ */
+function lineListsOut(line, lead = false) {
+  const cuts = [];
+  // A list from p, after `word` (null: from a price left out at p).
+  const walk = (p, word) => {
+    const fromOut = !word;
+    let first = true, cut = false;
+    for (;;) {
+      if (line.startsWith(PRICE_OUT, p)) p += PRICE_OUT.length;
+      else {
+        const f = FIG_AT(line, p);
+        if (!f) break;
+        const end = p + f[0].length;
+        const quoted = /["\u201c]/.test(line[p - 1] || '');
+        let rest = line.slice(end, end + 60);
+        if (quoted) rest = rest.replace(/^["\u201d]/, '');
+        if (DATE_AFTER.test(rest) || elevAt(line, p)) break;
+        let skip = 0;
+        if (EACH_AFTER.test(rest)) skip = EACH_AFTER.exec(rest)[0].length;
+        else if (TWO_DECIMALS.test(f[0]) && PAY_UNIT_AFTER.test(rest) && unitAt(rest)) skip = PAY_UNIT_AFTER.exec(rest)[0].length;
+        else if (unitHere(rest, true) || unitHere(nextCell(rest), true)) break;
+        if (first && word && WHOLE.test(f[0])) {
+          // As the sheet view reads the figure right after a price word: BUDGET 2027 FIELD WORK, AMOUNT: 3 LIFTS.
+          const w = word.replace(/\s+/g, ' ');
+          const wordy = WORD_NEXT.test(rest) && !PRICE_NEXT.test(rest);
+          if ((isYear(f[0]) && wordy) || ((WEAK_PRICE.test(w) || MORE_WEAK.test(w)) && (f[0].length === 1 || wordy))) break;
+        }
+        cuts.push([p, end]);
+        cut = true;
+        p = end + (quoted && /^["\u201d]/.test(line.slice(end, end + 1)) ? 1 : 0) + skip;
+      }
+      first = false;
+      const j = LIST_JOIN.exec(line.slice(p, p + 40));
+      if (!j) break;
+      // After a price left out on its own, only a list's own joiner (a comma,
+      // a slash, "and"…) starts a list: a space, a bracket, a rule or a tab
+      // leads to the next cell of a table or the next row's number.
+      if (fromOut && !cut && !/[,\/;&+]|\b(?:AND|OR|TO)\b/i.test(j[0])) break;
+      const q = p + j[0].length;
+      if (!line.startsWith(PRICE_OUT, q) && !FIG_AT(line, q)) break;
+      p = q;
+    }
+    return p;
+  };
+  if (lead) walk(LIST_FILL.exec(line.slice(0, 80))[0].length, 'PRICE');
+  LIST_START.lastIndex = 0;
+  let m;
+  while ((m = LIST_START.exec(line))) {
+    const word = m[0] === PRICE_OUT ? null : m[0];
+    // A price left out where a kept figure stood (dropMoney's "for sections
+    // [price left out] and 3.20"): the figures after it are kept ones too.
+    if (!word && keptBefore(line.slice(Math.max(0, m.index - 120), m.index))) continue;
+    let p = m.index + (word ? m[0].length : 0);
+    if (word) p += LIST_FILL.exec(line.slice(p, p + 160))[0].length;
+    p = walk(p, word);
+    if (LIST_START.lastIndex < p) LIST_START.lastIndex = p;
+  }
+  return cutsOut(line, cuts);
+}
+
+/** t with each [start, end) in cuts as "[price left out]" (in one pass, overlaps once). */
+function cutsOut(t, cuts) {
+  if (!cuts.length) return t;
+  cuts.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let at = 0;
+  for (const [a, b] of cuts) {
+    if (a < at) continue;
+    out.push(t.slice(at, a), PRICE_OUT);
+    at = b;
+  }
+  out.push(t.slice(at));
+  return out.join('');
+}
+
+/** One sentence that names a price (or holds a price left out): its figures written as money, out (see above). */
+function sentenceMoneyOut(sentence, line, at, named = false) {
+  // A price left out names a price in a sentence, never in a table's row (a rule or a tab in it).
+  if (!named && !NAMES_PRICE.test(sentence.split(PRICE_OUT).join(' ')) && !(sentence.includes(PRICE_OUT) && !/[|\t]/.test(sentence))) return sentence;
+  const kept = off => keptBefore(line.slice(Math.max(0, at + off - 120), at + off)) || elevAt(line, at + off);
+  const cuts = [];
+  let m;
+  MONEY_FIG.lastIndex = 0;
+  while ((m = MONEY_FIG.exec(sentence))) {
+    const off = m.index, fig = m[0];
+    const quoted = /["\u201c]/.test(sentence[off - 1] || '');
+    let rest = sentence.slice(off + fig.length, off + fig.length + 60);
+    if (quoted) rest = rest.replace(/^["\u201d]/, '');
+    // Its unit may be in the next cell of a row ("1,350 | SY"). Under a
+    // heading that names a price, outside a table's row, a pay unit after a
+    // figure written with two decimals is the price's ("SEED 1.25 SY" under
+    // "UNIT PRICES:").
+    const cell = nextCell(rest);
+    const priced = named && !/[|\t]/.test(sentence) && TWO_DECIMALS.test(fig) && PAY_UNIT_AFTER.test(cell);
+    if (!priced && (unitAt(cell) || LOWER_UNIT.test(cell)) && !EACH_AFTER.test(cell)) continue;
+    if (!kept(off)) cuts.push([off, off + fig.length]);
+  }
+  BEFORE_UNIT_PRICE.lastIndex = 0;
+  while ((m = BEFORE_UNIT_PRICE.exec(sentence))) if (!kept(m.index)) cuts.push([m.index, m.index + m[0].length]);
+  return cutsOut(sentence, cuts);
+}
+
+// Short forms whose full stop never ends a sentence ("approx. 45.00", "Sec. 3", "No. 3").
+const SHORT_FORM = /\b(?:NOS?|APPROX|SECT?|SECS|FIGS?|EA|TYP|INCL|EST|REF|VS|DET|PGS?|PP|PARAS?|ARTS?|ABT|QTYS?|DIA|NOM|E\.G|I\.E)$/i;
+
+/** Where one line's sentences start and end: [[start, end], …]. */
+function sentencesOf(line) {
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if ((c === '.' || c === '!' || c === '?') && (i + 1 === line.length || /\s/.test(line[i + 1]))) {
+      if (c === '.' && SHORT_FORM.test(line.slice(Math.max(0, i - 8), i))) continue;
+      out.push([start, i + 1]);
+      start = i + 1;
+    }
+  }
+  if (start < line.length) out.push([start, line.length]);
+  return out;
+}
+
+/** Review text's prices in lists and sentences out (see above), line by line, again until nothing changes. */
+function listsOut(v) {
+  let t = String(v == null ? '' : v);
+  if (!/\d/.test(t)) return t;
+  for (let n = 0; n < 4; n++) {
+    const was = t;
+    const lines = t.split('\n');
+    let led = false, under = false, before = '';
+    t = lines.map((line, i) => {
+      const afterWord = i > 0 && PRICE_WORD_END.test(lines[i - 1]);
+      led = i > 0 && FIGURES_LINE.test(line) && (led || afterWord || PRICE_OUT_END.test(before));
+      // The lines under a heading that ends in a price word ("Unit prices:"),
+      // each a figure, a bullet or a few words and a figure: they name a price.
+      under = i > 0 && (LIST_LINE.test(line) || LABEL_LINE.test(line)) && (afterWord || under);
+      if (!/\d/.test(line)) return (before = line);
+      // A line that starts with a figure under a line ending in a price word,
+      // or in a price word's list ("UNIT PRICE 450" over "900 FOR SOD"),
+      // goes on with that list, as clean() reads the two as one line.
+      const starts = /^[ \t]*\$?\d/.test(line);
+      const listed = lineListsOut(line, led || (starts && (afterWord || (PRICE_OUT_END.test(before) && WORD_LIST.test(before)))));
+      return (before = sentencesOf(listed).map(([a, b]) => sentenceMoneyOut(listed.slice(a, b), listed, a, under)).join(''));
+    }).join('\n');
+    if (t === was) break;
+  }
+  return t;
+}
+
 /**
  * A sheet's words as anyone is shown them, with positions in it followed
  * into the cleaned text: { text, pos } (pos[i] is where positions[i] went;
@@ -925,9 +1292,18 @@ function sheetWordsAt(v, positions) {
   return { text: st.t, pos: st.pos };
 }
 
-/** A sheet's words as anyone is shown them (see above). */
+// A stored review passage (chunks 500..999) opens with its head line,
+// chunksOf's: "Plan set "<title>" — review written <day>." or its
+// ", continued." form (cut with "…" when too long). Such a passage is
+// review text: it gets the review's prices pass (pricesOut) over the sheet
+// view's.
+const REVIEW_HEAD = /^Plan set ".*" \u2014 review written [^\n]*?(?:\d{4}-\d{2}-\d{2}(?:\.|, continued\.)|\u2026)$/;
+
+/** A sheet's words as anyone is shown them (see above); a stored review passage as review text. */
 function sheetWords(v) {
-  return sheetWordsAt(v, []).text;
+  const text = sheetWordsAt(v, []).text;
+  const head = String(v == null ? '' : v).split('\n', 1)[0];
+  return REVIEW_HEAD.test(head) ? pricesOut(text) : text;
 }
 
 // ── The signature ─────────────────────────────────────────────────────────
@@ -984,6 +1360,9 @@ function sheetOf(r, page) {
     page,
     number: clean(str(r.sheet_number) || tbValue(record, 'sheet_number') || '', 60) || null,
     title: clean(str(r.sheet_title) || tbValue(record, 'sheet_title') || '', 160) || null,
+    // As the cleaning was (cleanToday): the group split and the pairing of revisions only, never shown.
+    numberToday: cleanToday(str(r.sheet_number) || tbValue(record, 'sheet_number') || '', 60) || null,
+    titleToday: cleanToday(str(r.sheet_title) || tbValue(record, 'sheet_title') || '', 160) || null,
     revision: clean(str(r.revision) || rev.mark || '', 40) || null,
     revisionDate: clean(str(r.revision_date) || rev.date || '', 40) || null,
     stamp: clean(tbValue(record, 'status_stamp') || '', 120) || null,
@@ -1001,7 +1380,8 @@ function sheetOf(r, page) {
 }
 const nameOf = sh => sh.number || `page ${sh.page}`;
 const refOf = sh => ({ seq: sh.seq, page: sh.page, sheet: sh.number || null, title: sh.title || null });
-const item = (text, refs = [], extra = {}) => ({ text: clean(text, 1200), refs, ...extra });
+// An item's words, put together by the code from pieces each cleaned (clean()) on its own.
+const item = (text, refs = [], extra = {}) => ({ text: cleanJoined(text, 1200), refs, ...extra });
 
 function commonest(values) {
   const n = new Map();
@@ -1082,7 +1462,7 @@ function sectionF(list) {
   for (const sh of list) {
     const r = [refOf(sh)];
     if (sh.status === 'failed') {
-      out.push(item(`${nameOf(sh)} could not be read${sh.error ? `: ${sh.error}` : '.'}${sh.record ? ' What an earlier read found is used here.' : ''}`, r));
+      out.push(item(`${nameOf(sh)} could not be read${sh.error ? `: ${clean(sh.error, 1000)}` : '.'}${sh.record ? ' What an earlier read found is used here.' : ''}`, r));
     }
     if (!sh.record) {
       if (sh.scan) out.push(item(`${nameOf(sh)} is a scan and has not been read from its pictures.`, r));
@@ -1144,11 +1524,66 @@ const SYSTEM_PROMPT = [
   '- Answer with JSON that fits the schema, and nothing else.',
 ].join('\n');
 
-/** A sheet's record as the text sent for it: tag, name, the record (plan-read's recordToText), contacts and prices out. */
+/**
+ * A sheet's record as the text sent for it: tag, name, the record
+ * (plan-read's recordToText), each string's contacts out (scrubRecord), then
+ * joinedWords: a contact line holding a contact left out goes whole, the
+ * names beside a contact go, then prices. The contact line rule never reads
+ * recordToText's own colon ("<item>: <as written>"), so an item ending in
+ * CELL or PHONE keeps its quantity.
+ */
 function sheetText(sh) {
   const P = pr();
   const head = `[S${sh.seq}] ${sh.number ? `sheet ${sh.number}` : `page ${sh.page}`}${sh.title ? ` — ${sh.title}` : ''}`;
-  const rec = typeof P.scrubRecord === 'function' ? P.scrubRecord(sh.record) : sh.record;
+  const rec = oneLineStrings(typeof P.scrubRecord === 'function' ? P.scrubRecord(sh.record) : sh.record);
+  let t = joinedWords(String(P.recordToText(rec, {}) || ''));
+  if (t.length > SHEET_CHARS) t = `${t.slice(0, SHEET_CHARS).replace(/[\ud800-\udbff]$/, '')}\n(the rest of what was read from this sheet is left out here)`;
+  return `${pricesOut(head)}\n${t}`;
+}
+
+/**
+ * A record's strings that run over more than one line ("THE UNIT PRICE FOR
+ * TOPSOIL\n4,500"), each read as one line by the list rule first, as clean()
+ * reads them, so a price and the words that name it on lines of their own
+ * never reach the model. Every other string, and every key, as it was.
+ */
+function oneLineStrings(v) {
+  if (typeof v === 'string') return v.includes('\n') ? listsOut(v.replace(/\s*\n\s*/g, ' ')) : v;
+  if (Array.isArray(v)) return v.map(oneLineStrings);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = oneLineStrings(x);
+    return o;
+  }
+  return v;
+}
+
+/** A record's strings scrubbed as plan-read's scrubRecord did (a document's number read as a licence). */
+function scrubRecordToday(record) {
+  const sheets = require('./mathis-plan-sheet');
+  const P = pr();
+  const walk = v => {
+    if (typeof v === 'string') return P.cleanString(sheets.scrubContacts(P.cleanString(v), { docNumbers: false }).text);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const o = {};
+      for (const [k, x] of Object.entries(v)) o[P.cleanString(k)] = walk(x);
+      return o;
+    }
+    return v;
+  };
+  return walk(record);
+}
+
+/**
+ * sheetText as it was (cleanToday's rules), never sent: its length is what
+ * splits a set's sheets into groups, so a group's members, and so its
+ * signature, stay what they were.
+ */
+function sheetTextToday(sh) {
+  const P = pr();
+  const head = `[S${sh.seq}] ${sh.numberToday ? `sheet ${sh.numberToday}` : `page ${sh.page}`}${sh.titleToday ? ` — ${sh.titleToday}` : ''}`;
+  const rec = typeof P.scrubRecord === 'function' ? scrubRecordToday(sh.record) : sh.record;
   let t = dropMoney(scrubNames(String(P.recordToText(rec, {}) || '')));
   if (t.length > SHEET_CHARS) t = `${t.slice(0, SHEET_CHARS).replace(/[\ud800-\udbff]$/, '')}\n(the rest of what was read from this sheet is left out here)`;
   return `${dropMoney(head)}\n${t}`;
@@ -1194,7 +1629,12 @@ function expectedCents(chars) {
 function planGroups(sheets) {
   const read = sheets.filter(sh => sh.record);
   const texts = new Map(read.map(sh => [sh.seq, sheetText(sh)]));
-  return splitGroups(read, sh => texts.get(sh.seq).length + 2).map(g => {
+  // Split by the sheets' text as it was (sheetTextToday): the same members and
+  // signatures as before, so saved answers still match. The text sent (and
+  // so what a call holds) is the text cleaned now, a little longer where a
+  // figure became "[price left out]".
+  const sizes = new Map(read.map(sh => [sh.seq, sheetTextToday(sh).length]));
+  return splitGroups(read, sh => sizes.get(sh.seq) + 2).map(g => {
     const text = g.map(sh => texts.get(sh.seq)).join('\n\n');
     return {
       sig: md5(`review-group ${FORMAT}\n${g.map(sh => sh.sig).join(',')}`),
@@ -1227,7 +1667,7 @@ function groupParams(group, { index = 1, of = 1, title = '' } = {}) {
   const P = pr();
   const content = [{
     type: 'text',
-    text: `Sheets of the plan set${title ? ` "${dropMoney(title)}"` : ''} (part ${index} of ${of}), as read off them, inside the OUTSIDE MATERIAL fence below with the code ${code}.`
+    text: `Sheets of the plan set${title ? ` "${clean(title, 400)}"` : ''} (part ${index} of ${of}), as read off them, inside the OUTSIDE MATERIAL fence below with the code ${code}.`
       + `\n\n${T.outsideBlock(code, group.text)}\n\nWrite the three lists for these sheets.`,
   }];
   return {
@@ -1252,11 +1692,26 @@ function callError(reason, usage, usageComplete, extra = {}) {
   return Object.assign(e, extra);
 }
 
-/** The model's answer for a group, as stored: every string scrubbed of contacts, then of prices. */
+/**
+ * The model's answer for a group, as stored: every string scrubbed of
+ * contacts, then of prices (reviewWords), and a review's trade items read
+ * under their trade as the review lists them (tradesUnder).
+ */
 function cleanAnswer(v) {
   const P = pr();
   const scrubbed = typeof P.scrubRecord === 'function' ? P.scrubRecord(v) : v;
-  return dropMoneyDeep(scrubbed);
+  return tradesUnder(reviewWordsDeep(scrubbed));
+}
+
+/** A review answer's trade items, each read under its trade ("<trade>:\n- <item>": "Topsoil 4.50" under "Unit prices"). Any other answer as it is. */
+function tradesUnder(v) {
+  if (!v || typeof v !== 'object' || !Array.isArray(v.trades)) return v;
+  return {
+    ...v,
+    trades: v.trades.map(t => (t && typeof t === 'object' && typeof t.trade === 'string' && Array.isArray(t.items)
+      ? { ...t, items: t.items.map(x => (x && typeof x === 'object' && typeof x.text === 'string' ? { ...x, text: pricesBeside(t.trade, x.text, UNDER_HEADING).text } : x)) }
+      : t)),
+  };
 }
 
 /**
@@ -1346,9 +1801,11 @@ function modelSections(sheets, plan, answers) {
       if (!name) continue;
       const key = name.toLowerCase();
       if (!trades.has(key)) trades.set(key, { name, items: [] });
+      const head = trades.get(key).name;
       for (const x of Array.isArray(t.items) ? t.items : []) {
-        const text = clean(x && x.text, 1200);
-        if (text) trades.get(key).items.push(item(text, refsFrom(x.sheets, grp.seqs, bySeq), { group: trades.get(key).name }));
+        // Read under its trade, as the review lists it ("Topsoil 4.50" under "Unit prices").
+        const text = pricesBeside(head, clean(x && x.text, 1200), UNDER_HEADING).text;
+        if (text) trades.get(key).items.push(item(text, refsFrom(x.sheets, grp.seqs, bySeq), { group: head }));
       }
     }
   }
@@ -1393,7 +1850,7 @@ const refsWords = refs => {
 
 /** The review as text: what search and Mathis read. */
 function bodyOf(title, sections, day) {
-  const out = [`Review of the plan set "${dropMoney(title)}" (${sections.sheetCount} ${sections.sheetCount === 1 ? 'sheet' : 'sheets'}), written ${day}.`
+  const out = [`Review of the plan set "${clean(title, 400)}" (${sections.sheetCount} ${sections.sheetCount === 1 ? 'sheet' : 'sheets'}), written ${day}.`
     + ' Written from what was read off each sheet. Quantities are as written on the sheets, never measured or added up; prices are left out.'];
   for (const p of sections.parts) {
     const lines = [`${p.key.toUpperCase()}. ${p.title}`];
@@ -1406,16 +1863,17 @@ function bodyOf(title, sections, day) {
     }
     out.push(lines.join('\n'));
   }
-  return dropMoney(out.join('\n\n'));
+  // Each item, group and title was cleaned on its own (clean()): prices only here.
+  return pricesOut(out.join('\n\n'));
 }
 
 /** The review's search chunks (500..999, page NULL), each headed with the set, "review" and the day written. */
 function chunksOf(title, body, day) {
   const L = lib();
-  const head = `Plan set "${dropMoney(title)}" — review written ${day}.`;
+  const head = `Plan set "${clean(title, 400)}" — review written ${day}.`;
   const pieces = L._deps.docText().chunkPages([{ page: null, text: `${head}\n${body}`, continued: `${head.slice(0, -1)}, continued.` }],
     { size: L._plans.CHUNK_CHARS });
-  return pieces.slice(0, REVIEW_END - REVIEW_FIRST).map((p, j) => ({ chunkNo: REVIEW_FIRST + j, body: dropMoney(p.body) }));
+  return pieces.slice(0, REVIEW_END - REVIEW_FIRST).map((p, j) => ({ chunkNo: REVIEW_FIRST + j, body: pricesOut(p.body) }));
 }
 
 // ── The database ──────────────────────────────────────────────────────────
@@ -1678,11 +2136,36 @@ async function reviewFor(sql, co, docId) {
     state,
     stale,
     changedSheets: changed,
-    sections: parseJson(rv.sections_json),
+    sections: servedSections(parseJson(rv.sections_json)),
     writtenAt: rv.written_at == null ? null : new Date(rv.written_at).toISOString(),
     waitReason: state === 'waiting' && rv.wait_reason ? (WAIT[rv.wait_reason] || null) : null,
     error: state === 'failed' ? (rv.error || FAIL.gave_up) : null,
   };
+}
+
+/**
+ * Stored sections (a review's, a comparison of revisions') as served: every
+ * string through the prices pass (pricesOut), so one written before review
+ * text took the sheet view's price rules shows no price either, and an item
+ * listed under a heading (its group: a trade's name) read under it, as the
+ * review's body, search and Mathis list it ("Topsoil 4.50" under "Unit
+ * prices"). Each piece was cleaned of contacts and names when it was
+ * written, so the contact rules are not run again over the code's own
+ * lines. The parts' keys and each item's sheets (refs) are kept as stored,
+ * a sheet's title there cleaned too; the row is never rewritten.
+ */
+function servedSections(v) {
+  if (!v || typeof v !== 'object') return v;
+  const out = reviewWordsDeep(v, '', pricesOut);
+  if (!Array.isArray(out.parts)) return out;
+  out.parts = out.parts.map(p => (p && typeof p === 'object' && Array.isArray(p.items)
+    ? {
+      ...p,
+      items: p.items.map(x => (x && typeof x === 'object' && typeof x.group === 'string' && typeof x.text === 'string'
+        ? { ...x, text: pricesBeside(x.group, x.text, UNDER_HEADING).text } : x)),
+    }
+    : p));
+  return out;
 }
 
 /** GET ?id=N&review=1: the review of a set this login may read (404 as a missing one otherwise). → { review }. */
@@ -1764,8 +2247,10 @@ async function requestReview(c, authz, id) {
 module.exports = {
   KIND, FORMAT, REVIEW_FIRST, REVIEW_END, QUIET, MAX_TOKENS, GROUP_CHARS, GROUP_SHEETS, SHEET_CHARS, PRICE_OUT,
   TITLES, FAIL, WAIT, PLAN_REVIEW_NEEDS, READ_FIRST, WHEN_DONE, UP_TO_DATE, SYSTEM_PROMPT, GROUP_SCHEMA,
-  dropMoney, dropMoneyDeep, scrubNames, clean, sheetWords, sheetWordsAt, sheetSigSql, sheetsHashSql, setHashSql, hashOf,
-  sheetOf, codeSections, sheetText, planGroups, splitGroups, holdCents, expectedCents, estimateFromSizes,
+  dropMoney, dropMoneyDeep, scrubNames, clean, cleanJoined, joinedWords, cleanToday, reviewWords, pricesOut, pricesBeside, UNDER_HEADING, AFTER_ITEM,
+  reviewWordsDeep, servedSections, listsOut, sheetWords, sheetWordsAt,
+  sheetSigSql, sheetsHashSql, setHashSql, hashOf,
+  sheetOf, codeSections, sheetText, sheetTextToday, planGroups, splitGroups, holdCents, expectedCents, estimateFromSizes,
   groupParams, callGroup, composeSections, bodyOf, chunksOf,
   loadSet, saveGroup, finish, upkeep, dropStale, armOnStart, armOnReread, reviewFor, getReview, requestReview,
   // reused by the match to the bid (./plan-match.js) and the comparison of revisions (./plan-diff.js)
