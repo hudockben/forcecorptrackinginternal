@@ -212,6 +212,12 @@ const STORES = Object.freeze({
   sched_time: 'fct_scheduler_assignments',
   trucking_ticket: 'fct_trucking:<division>',
   inventory_entry: 'fct_inventory',
+  // The rows payroll and the scale house put into four tabs' lists
+  // (api/lib/injected-stores.js).
+  quarry_row: 'fct_quarry_daily, fct_quarry_crushing',
+  quarry_sale: 'fct_quarry_sales',
+  truck_entry: 'fct_truck_division',
+  ic_billing: 'fct_intercompany_billing_entries',
 });
 // The stores whose receipts and notes take a reserved kind of PR 6 rather
 // than <kind>_req / <kind>_was (defineStore's sideKinds, and the sweep):
@@ -654,7 +660,9 @@ async function dropLease(sql, scopedKey, holder) {
  *
  * opts: { store, mode: 'op'|'whole'|'inject', rid?, print?, who?, userId?,
  * via?, tier?, ids? (the ids whose tombstones to read, or a function of the
- * stored value), notes? (read the history notes) }.
+ * stored value), notes? (read the history notes), deadline? (an injection's or
+ * a whole save's last moment to try, as Date.now(); default eight seconds from
+ * the start) }.
  *
  * Answers { status, body, landed, version?, value? }.
  */
@@ -670,6 +678,7 @@ async function casBlob(sql, scopedKey, mutate, opts = {}) {
   const via = String(opts.via || (rid && MATHIS_RID_RE.test(rid) ? VIA.mathis : mode === 'whole' ? VIA.whole : mode === 'inject' ? VIA.inject : VIA.op));
   const holder = `${rid || 'req'}#${crypto.randomBytes(6).toString('hex')}`;
   const started = Date.now();
+  const deadline = Number.isFinite(opts.deadline) ? opts.deadline : started + LONG_WAIT_MS;
   const log = (...a) => console.warn(`[blob-entries] ${scopedKey} ${mode}:`, ...a);
   let writeSent = false;
   let holding = false;
@@ -681,7 +690,7 @@ async function casBlob(sql, scopedKey, mutate, opts = {}) {
         log(`Busy after ${CAS_ATTEMPTS} misses`);
         return { status: 409, body: BUSY, landed: false };
       }
-      if (mode !== 'op' && attempt > 0 && Date.now() - started >= LONG_WAIT_MS) {
+      if (mode !== 'op' && attempt > 0 && Date.now() >= deadline) {
         log(`gave up after ${attempt} attempts (${Date.now() - started} ms); nothing was saved`);
         if (holding) await dropLease(sql, scopedKey, holder);
         return { status: 503, body: UNAVAILABLE, landed: false };

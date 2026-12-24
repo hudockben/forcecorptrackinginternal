@@ -24,7 +24,8 @@
  * on it. The dust EES injector already preserved its one tab-owned column;
  * trucking preserved none.
  *
- * No DB or server required.
+ * That re-injection case runs on a test database (PG_TEST_URL); the rest needs
+ * no DB or server.
  */
 
 const path = require('path');
@@ -179,7 +180,7 @@ const payroll = (id, over = {}) => ({ id, driver: 'Mike Barr', total_hours: 12.5
   {
     const CO = 'ACME', KEY = `${CO}:${TRUCK_DIVISION_BLOB}`;
     const store = new Map();
-    const sql = (strings, ...values) => {
+    const mapSql = (strings, ...values) => {
       const q = strings.join(' ').replace(/\s+/g, ' ').trim();
       if (q.startsWith('SELECT value FROM app_data')) {
         let k = values[0];
@@ -194,6 +195,12 @@ const payroll = (id, over = {}) => ({ id, driver: 'Mike Barr', total_hours: 12.5
       if (q.includes('FROM dropdown_lists')) return Promise.resolve([]);
       return Promise.resolve([]);
     };
+    // The approve's injection runs on the test database (PR 7A G2): Truck
+    // Tracking is written through a compare-and-set the stand-in above cannot
+    // answer. `store` is made the live copy of app_data there
+    // (scripts/lib/blob-db-sql.js), so it reads as it did.
+    const { dbStore, appDataMap } = require('./lib/blob-db-sql');
+    const { sql } = dbStore({ sql: mapSql, store: { appData: store } }, { co: CO, maps: { appData: appDataMap() } });
     const entry = {
       id: 42, company_code: CO, username: 'barrmike', entry_type: 'daily', division: 'trucking',
       work_date: '2026-08-12', job_id: 'Antero', job_label: 'Antero',

@@ -25,14 +25,17 @@ process.env.TZ = 'Europe/Berlin';
  * admin-only. A non-admin who asks for either is scoped to themselves, not
  * refused. Separately, the list branch must not swallow ?action=split.
  *
- * No DB or server required — the neon driver and the auth module are stubbed
- * at require time, and the sql mock records each statement so the WHERE clause
- * and its bound values can be asserted directly.
+ * No server required — the neon driver and the auth module are stubbed at
+ * require time, and the sql mock records each statement so the WHERE clause
+ * and its bound values can be asserted directly. The DELETE sweep's removers
+ * run on a test database (PG_TEST_URL), the rest on the mock
+ * (scripts/lib/blob-db-sql.js).
  */
 
 const path   = require('path');
 const fs     = require('fs');
 const Module = require('module');
+const { dbStore, appDataMap } = require('./lib/blob-db-sql');
 
 const FIELD = { companyCode: 'FCT', userId: 7,  username: 'strickallen', payrollAdmin: false };
 const ADMIN = { companyCode: 'FCT', userId: 42, username: 'office',      payrollAdmin: true  };
@@ -384,19 +387,26 @@ async function deleteSweepTests() {
   async function del(entry) {
     NEXT_AUTH = ADMIN;
     let sweptTrucking = false, sweptQuarry = false;
-    CURRENT_SQL = (strings, ...values) => {
+    const mock = (strings, ...values) => {
       const q = strings.join('?').replace(/\s+/g, ' ').trim();
       if (q.startsWith('SELECT * FROM timesheet_entries')) return Promise.resolve([entry]);
       if (q.includes('FROM daily_tracking'))               return Promise.resolve([{ cnt: 0 }]);
-      // Reading a division's blob is the tell that its sweep ran. The key is a
-      // bound value, not part of the template, so match on the values.
-      if (q.startsWith('SELECT value FROM app_data')) {
-        const key = String(values[0] || '');
+      return Promise.resolve([]);
+    };
+    // The removers take their rows out of a division's blob in one locked
+    // statement (PR 7A G2), which runs on the test database; the entry and
+    // daily_tracking stay on the mock.
+    const db = dbStore({ sql: mock, store: {} }, { co: entry.company_code, maps: { appData: appDataMap() } });
+    CURRENT_SQL = (strings, ...values) => {
+      const q = strings.join('?').replace(/\s+/g, ' ').trim();
+      // Looking in a division's blob is the tell that its sweep ran. The key is
+      // a bound value, not part of the template, so match on the values.
+      if (/\bapp_data\b/.test(q)) {
+        const key = values.map(v => String(v == null ? '' : v)).join(' ');
         if (key.includes('truck_division')) sweptTrucking = true;
         if (key.includes('quarry'))         sweptQuarry   = true;
-        return Promise.resolve([]);
       }
-      return Promise.resolve([]);
+      return db.sql(strings, ...values);
     };
     const res = {
       statusCode: 200, body: null,

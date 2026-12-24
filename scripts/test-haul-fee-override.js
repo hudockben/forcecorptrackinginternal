@@ -75,7 +75,7 @@ const CO = 'ACME', KEY = `${CO}:${TRUCK_DIVISION_BLOB}`;
  * the blob but not into the mirror is a row billed at one
  * number and reported at another.
  */
-function mockSql(store, mirror = new Map()) {
+function mapSql(store, mirror = new Map()) {
   const sql = (strings, ...values) => {
     const q = strings.join(' ').replace(/\s+/g, ' ').trim();
     if (q.startsWith('SELECT value FROM app_data')) {
@@ -96,6 +96,24 @@ function mockSql(store, mirror = new Map()) {
     }
     return Promise.resolve([]);
   };
+  sql.mirror = mirror;
+  return sql;
+}
+
+// The approve's injection runs on the test database (PR 7A G2): it writes
+// Truck Tracking through a compare-and-set the stand-in above cannot answer.
+// `store` and `mirror` are made live copies of app_data and
+// truck_division_entries there (scripts/lib/blob-db-sql.js), so they read as
+// they did.
+const { dbStore, appDataMap, rowsMap } = require('./lib/blob-db-sql');
+function mockSql(store, mirror = new Map()) {
+  const { sql } = dbStore({ sql: mapSql(store, mirror), store: { appData: store, mirror } }, {
+    co: CO,
+    maps: {
+      appData: appDataMap(),
+      mirror: rowsMap('truck_division_entries', ['id', 'total_hours', 'haul_fee', 'haul_fee_override', 'haul_fee_payroll', 'customer']),
+    },
+  });
   sql.mirror = mirror;
   return sql;
 }

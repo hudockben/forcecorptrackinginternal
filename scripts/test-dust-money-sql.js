@@ -596,6 +596,27 @@ async function main() {
     const w4 = await putData(u, 'fct_intercompany_billing_entries', r4.body.value, { baseUpdatedAt: r4.body.updated_at });
     assert('a save that changes nothing is answered without a write', w4.statusCode === 200 && (await stampOf('fct_intercompany_billing_entries')) === ts4,
       show(w4) + ' ' + ts4);
+    // Payroll's entries as its write leaves them (stamped, lib/injected-stores.js),
+    // a dust one and another division's: read without the stamps, the copy
+    // saved back unchanged still writes nothing, and the stamps stay.
+    const ST = '2026-12-01T18:00:00.000Z';
+    await put('fct_intercompany_billing_entries', (await read('fct_intercompany_billing_entries'))
+      .map(e => (e.id === 'ice-ob-a' || e.id === 'ice-trk' ? Object.assign({}, e, { _c: ST, _t: ST }) : e)));
+    const r4b = await get(u, 'fct_intercompany_billing_entries');
+    const ts4b = await stampOf('fct_intercompany_billing_entries');
+    const w4b = await putData(u, 'fct_intercompany_billing_entries', r4b.body.value, { baseUpdatedAt: r4b.body.updated_at });
+    const after4b = await read('fct_intercompany_billing_entries');
+    assert('…with payroll\'s entries stamped by their write: read without the stamps, the unchanged save writes nothing, the stamps stay',
+      r4b.statusCode === 200 && !/"_[ct]"/.test(JSON.stringify(r4b.body.value)) && w4b.statusCode === 200
+        && (await stampOf('fct_intercompany_billing_entries')) === ts4b && by(after4b, 'ice-ob-a')._t === ST && by(after4b, 'ice-trk')._t === ST,
+      show(w4b) + ' ' + ts4b + ' ' + JSON.stringify(after4b));
+    const r4c = await get(u, 'fct_intercompany_billing_entries');
+    const w4c = await putData(u, 'fct_intercompany_billing_entries',
+      r4c.body.value.map(e => (e.id === 'ice-r-n' ? Object.assign({}, e, { inv_number: 'INV-4' }) : e)), { baseUpdatedAt: r4c.body.updated_at });
+    const after4c = await read('fct_intercompany_billing_entries');
+    assert('  an edit of another entry lands, and the stamped dust entry, unchanged, keeps its money and stamps',
+      w4c.statusCode === 200 && by(after4c, 'ice-r-n').inv_number === 'INV-4' && by(after4c, 'ice-ob-a')._t === ST && by(after4c, 'ice-ob-a').total === 300,
+      show(w4c) + ' ' + JSON.stringify(after4c));
 
     // Removed in Intercompany: stays removed.
     await put('fct_intercompany_removed_entries', [{ source: 'dust', source_id: 'r-a', company_name: A }]);

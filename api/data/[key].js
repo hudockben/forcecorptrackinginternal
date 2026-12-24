@@ -7,6 +7,9 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // Tracking and Dust Control Tracking grids, is read straight off this generic
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
+// The server's write stamps on the lists payroll and the scale house write
+// into are no page's field (lib/injected-stores.js withoutStamps).
+const { withoutStamps } = require('../lib/injected-stores');
 // What a job page left open since before the current build may still do.
 const { MIN_LIST_REV, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
@@ -528,7 +531,7 @@ module.exports = async (req, res) => {
     const result = {};
     rows.forEach(r => {
       const k = r.key.replace(prefix, '');
-      result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
+      result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : withoutStamps(k, r.value);
       // A value held back from an out-of-date page (above) has no version.
       if (withVersions && (JV.isVersionedKey(k) || LE.isListKey(k))) {
         const hidden = result[k] === null && r.value !== null;
@@ -768,6 +771,10 @@ module.exports = async (req, res) => {
     }
     // An inventory list: without its stamps of who (inventoryShown above).
     if (INVENTORY_RE.test(key)) value = inventoryShown(value);
+
+    // Without the server's write stamps (above); before the Dust Control
+    // money answer below, which answers two of those lists.
+    value = withoutStamps(key, value);
 
     // Dust Control money below level 3 in Dust Control (api/lib/dust-money.js):
     // Product Cost pay rates, the lists' pay rates, and the amounts of rows

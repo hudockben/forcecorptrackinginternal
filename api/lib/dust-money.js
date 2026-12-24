@@ -100,6 +100,12 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// The Intercompany billing list without the server's write stamps: payroll's
+// entries carry its write's (api/lib/injected-stores.js), which no read
+// sends, so an entry, or the list, sent as stored is weighed with them aside
+// (loaded when weighed: the stores it defines load the write engine).
+const bareIc = list => require('./injected-stores').withoutStamps(IC_BILLING, list);
+const sameBare = (a, b) => same(bareIc([a]), bareIc([b]));
 const sameNum = (a, b) => (blank(a) && blank(b)) || (!blank(a) && !blank(b) && num(a) === num(b));
 
 /** Dust access, then level 3 or admin in Dust Control; a platform admin. */
@@ -784,10 +790,10 @@ async function guardIcBilling(sql, payload, sent, stored) {
     const row = e.source_id != null ? p.rows[kind].get(String(e.source_id)) || null : null;
     if (!below && !builtWithoutMoney(kind, e, row)) { out.push(e); continue; }
     const s = storedById.get(String(e.id)) || null;
-    // Sent as stored: left as stored (a page saving the list for another
-    // entry). A stale one is repriced on its row's save or the dust page's
-    // next sync.
-    if (s && same(e, s)) { out.push(e); continue; }
+    // Sent as stored: left as stored, its stamps with it (a page saving the
+    // list for another entry). A stale one is repriced on its row's save or
+    // the dust page's next sync.
+    if (s && sameBare(e, s)) { out.push(s); continue; }
     if (s) {
       const enrolled = row && p.ctx.icCompany(kind === 'Tracking' ? row.company : kind === 'Other Billing' ? row.customer : (row.name || row.customer));
       if (!row || !enrolled || pricedOnMatch(kind, s, row)) {
@@ -829,7 +835,7 @@ async function guardIcBilling(sql, payload, sent, stored) {
     console.warn(`[dust-money] ${payload.companyCode}: IC billing save by ${payload.username || payload.userId} — `
       + `${repriced} dust entr${repriced === 1 ? 'y' : 'ies'} repriced, ${held} new held back, ${putBack} put back`);
   }
-  if (same(out, storedList)) return { same: true };
+  if (same(bareIc(out), bareIc(storedList))) return { same: true };
   return { value: out };
 }
 

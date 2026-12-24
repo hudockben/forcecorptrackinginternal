@@ -12,6 +12,14 @@
       "memory": 1024,
       "maxDuration": 120
     },
+    "api/timesheet-entries.js": {
+      "includeFiles": "api/**",
+      "maxDuration": 300
+    },
+    "api/quarry-sales-submissions.js": {
+      "includeFiles": "api/**",
+      "maxDuration": 300
+    },
     "api/ai/mathis.js": {
       "includeFiles": "api/**",
       "memory": 2048,

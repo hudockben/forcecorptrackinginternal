@@ -16,7 +16,8 @@
  *   - un-approve removes the injected row from both the blob and the table,
  *   - the driver best-effort matches the trucking roster.
  *
- * No DB or server required.
+ * The injections and removers run on a test database (PG_TEST_URL), the rest
+ * on the mock (scripts/lib/blob-db-sql.js).
  */
 
 const path = require('path');
@@ -43,7 +44,7 @@ function assert(label, cond) {
 // ── In-memory mock of the neon `sql` tagged template ────────────────────────
 // Backs three surfaces the helpers touch: app_data (blobs), dropdown_lists
 // (driver roster), and truck_division_entries (mirror table).
-function makeSql(initial = {}) {
+function mockSql(initial = {}) {
   const store = {
     appData:         new Map(Object.entries(initial.appData || {})),  // key → JS value
     driversMirror:   (initial.drivers   || []).slice(),   // dropdown_lists truck_drivers
@@ -147,6 +148,20 @@ function makeSql(initial = {}) {
     throw new Error('Unexpected query in mock: ' + q.slice(0, 80));
   };
   return { sql, store };
+}
+
+// The approve's injections and the un-approve's removers run on the test
+// database (PR 7A G2): they write Truck Tracking through a compare-and-set and
+// take rows out in one locked statement, which the mock above cannot answer.
+// The stored lists, the mirror and the billing mirror read here as they did
+// from the mock; the rosters and the timesheet entries stay on it.
+const { dbStore, appDataMap, rowsMap, icBySource } = require('./lib/blob-db-sql');
+const TDE_COLUMNS = ['id', 'task_number', 'actual_date', 'driver', 'unit', 'actual_start', 'actual_end',
+  'total_hours', 'haul_fee', 'haul_fee_override', 'haul_fee_payroll', 'customer', 'description', 'division'];
+function makeSql(initial = {}) {
+  return dbStore(mockSql(initial), {
+    co: CO, maps: { appData: appDataMap(), tde: rowsMap('truck_division_entries', TDE_COLUMNS), icMirror: icBySource() },
+  });
 }
 
 const CO = 'ACME';

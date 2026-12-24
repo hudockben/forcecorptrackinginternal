@@ -41,6 +41,10 @@
  *                an ambiguous surname takes the default; a re-split keeps
  *                the rate the day was posted at while its employee is the
  *                same
+ *   stamped rows a quarry day payroll approved, its row stamped by the
+ *                injection's write: read below level 3 without its rate or
+ *                the stamps; a level 2 save of that copy, unchanged or with an
+ *                edit, keeps the stored rates and the payroll row whole
  *   Mathis       the quarry digest holds every figure with labor in it below
  *                Quarry level 3
  *
@@ -703,6 +707,47 @@ async function main() {
     }
     await seed('fct_quarry_daily', DAILY());
     await seed('fct_quarry_crushing', CRUSH());
+  }
+
+  console.log('\nA quarry day payroll approved, its row stamped by the injection\'s write (lib/injected-stores.js): the pay rules hold');
+  {
+    await seed('fct_quarry_lists', LISTS());
+    await seed('fct_quarry_daily', DAILY());
+    const [e] = await q(`INSERT INTO timesheet_entries (company_code, user_id, username, entry_type, work_date, status, division, job_id, job_label, computed_hours, start_time, end_time, submitted_at)
+      VALUES ($1, $2, 'two', 'daily', '2026-06-12', 'submitted', 'quarry', 'daily:loc-1', 'Daily — Pit 10', 8, '07:00', '15:00', NOW()) RETURNING id`, [CO, U.WORKER.id]);
+    const a = await call(H.ts, 'POST', { action: 'approve', id: String(e.id) },
+      { quarry: { rate: 32, fuelGallons: 0, ppg: 0, equipmentName: 'Test Machine', taskName: 'Loading' } }, U.PR3_Q1);
+    const pr = ((await blob('fct_quarry_daily')) || []).find(x => String(x.id).startsWith(`tsq-${e.id}-`));
+    const STAMP_KEYS = ['_c', '_t', '_l', '_r', '_a', '_ab'];
+    const stamped = r => Boolean(r) && STAMP_KEYS.some(k => Object.prototype.hasOwnProperty.call(r, k));
+    assert('Payroll level 3 approves a quarry day at 32: its row stored at 32 with the write\'s stamps',
+      a.statusCode === 200 && pr && pr.rate === 32 && stamped(pr), `${show(a)} ${J(pr)}`);
+    for (const who of ['Q_L1', 'Q_L2']) {
+      const r = await get('fct_quarry_daily', U[who]);
+      const b = await batch(['fct_quarry_daily'], U[who]);
+      const bv = (b.body && b.body.values && b.body.values.fct_quarry_daily) || [];
+      const prOf = v => (v || []).find(x => x && x.id === (pr && pr.id));
+      assert(`${who} reads it, single and _batch: no row's rate (the payroll row's neither), no stamp, moneyHidden`,
+        r.statusCode === 200 && b.statusCode === 200 && prOf(r.body.value) && prOf(bv)
+          && !carriesPay('fct_quarry_daily', r.body.value) && !carriesPay('fct_quarry_daily', bv)
+          && !(r.body.value || []).some(stamped) && !bv.some(stamped)
+          && r.body.moneyHidden === true && (b.body.moneyHidden || []).includes('fct_quarry_daily'), `${show(r)} ${show(b)}`);
+    }
+    const read = await get('fct_quarry_daily', U.Q_L2);
+    const before = await rowOf('fct_quarry_daily');
+    const w = await put('fct_quarry_daily', read.body.value, U.Q_L2, { moneyHidden: true });
+    const after = await rowOf('fct_quarry_daily');
+    const bare = v => (v || []).map(x => Object.fromEntries(Object.entries(x).filter(([k]) => !STAMP_KEYS.includes(k))));
+    assert('a level 2 save of that copy unchanged: 200, the list as stored (the payroll row whole at 32 with its stamps, the others\' rates)',
+      w.statusCode === 200 && J(bare(after.value)) === J(bare(before.value)) && J(after.value.find(x => x.id === pr.id)) === J(pr)
+        && rateOf(after.value, 'd-1', 'rate') === 20 && rateOf(after.value, 'd-3', 'rate') === 40, `${show(w)} ${J(before.value)} ${J(after.value)}`);
+    const edited = read.body.value.map(x => (x.id === 'd-1' ? Object.assign({}, x, { hours: 9 }) : x));
+    const w2 = await put('fct_quarry_daily', edited, U.Q_L2, { moneyHidden: true });
+    const v2 = await blob('fct_quarry_daily');
+    assert('a level 2 save with an hours edit: the edit lands, the stored labor rates kept (20, 30, 40), the payroll row whole at 32 with its stamps',
+      w2.statusCode === 200 && (v2.find(x => x.id === 'd-1') || {}).hours === 9 && rateOf(v2, 'd-1', 'rate') === 20 && rateOf(v2, 'd-2', 'rate') === 30
+        && rateOf(v2, 'd-3', 'rate') === 40 && J(v2.find(x => x.id === pr.id)) === J(pr), `${show(w2)} ${J(v2)}`);
+    await seed('fct_quarry_daily', DAILY());
   }
 
   console.log('\nMathis: the quarry digest');

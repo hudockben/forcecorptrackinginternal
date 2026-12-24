@@ -25,6 +25,9 @@ const {
   backfillInjectedTaskNumbers,
 } = require('./lib/truck-injected');
 const { guardInjectedBlobWrite } = require('./lib/injected-blob-guard');
+// The server's write stamps on payroll's rows are no field of the tab's
+// (lib/injected-stores.js withoutStamps).
+const { withoutStamps } = require('./lib/injected-stores');
 
 // Who reads the dropdown rosters alone (GET ?lists=1): the trucking office,
 // and the two pages that ask for them besides trucking.html — payroll.html's
@@ -243,6 +246,8 @@ module.exports = async (req, res) => {
             console.error('[truck-division] re-sync from blob failed:', err.message)
           );
         }
+        // Without the server's write stamps (lib/injected-stores.js withoutStamps).
+        entries = withoutStamps('fct_truck_division', entries);
         return res.json({ entries, lists: blobLists });
       }
 
