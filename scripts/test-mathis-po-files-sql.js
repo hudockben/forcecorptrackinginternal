@@ -702,8 +702,14 @@ const LATER = {
       [st, said, (await holding('5400')).map(o => o.po_number)]);
     const late = rows[0].status === 'done' ? b : a;
     const again = await confirm('demo.l2', own(late));
-    ok('  its Confirm again asks for the box, nothing more written', again.statusCode === 409 && /is already on SUP-\d+/.test(again.body.error || '')
-      && (await holding('5400')).length === 1, [again.statusCode, again.body.error]);
+    // Either answer asks for the box: the line found now (409), or, when the
+    // first card finished before this one's guard and the box is already on
+    // it, the box alone (400).
+    const asksBox = (again.statusCode === 409 && /is already on SUP-\d+/.test(again.body.error || ''))
+      || (again.statusCode === 400 && again.body.error === 'Tick the box to book invoice 5400 again, then confirm.');
+    const lateRow = await actionRow(late.card.id);
+    ok('  its Confirm again asks for the box, nothing more written', asksBox
+      && (await holding('5400')).length === 1 && lateRow.status !== 'done', [again.statusCode, again.body.error, lateRow.status]);
   },
 
   async levelAtConfirm() {
