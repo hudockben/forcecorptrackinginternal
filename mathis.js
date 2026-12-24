@@ -5446,13 +5446,11 @@
         return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>contract value (In Progress jobs)</td>' +
                money(sl.contract) + '</tr>';
       }
-      // Below Quarry level 3 the quarry headline has labor in it and is held
-      // (execSlice's measure says so): the cell is drawn as every held cell
-      // is, not the dash that means nothing on file.
-      if (p.division === 'quarry' && /not shown at this login's level/.test(sl.measure || '')) {
-        return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure) + '</td>' +
-               CELL_HELD + '</tr>';
-      }
+      // A blank headline the server marked as not shown at this login's
+      // level (heldMarks.slices: a job division where it is sales, the
+      // intercompany section below Intercompany level 3, the quarry below
+      // Quarry level 3) says so; any other blank is the dash for nothing on
+      // file.
       var headKey = ['projectedProfit', 'contributionPerTon', 'revenue', 'billed', 'totalHours', 'behind']
         .filter(function (k) { return sl[k] !== undefined; })[0];
       var head = headKey ? sl[headKey] : null;

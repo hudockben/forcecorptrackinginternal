@@ -2792,8 +2792,9 @@ async function executiveDigest(c, opts = {}) {
  * The figures of one executive slice that are blank only because of this
  * login's level, for the panel's "Not shown at your level": a job division
  * where it is sales (the rollup adds up none of a sales login's job money),
- * and the intercompany section's billed and not invoiced below Intercompany
- * level 3 (its slice carries heldFigures). Keys only, never a value.
+ * the intercompany section's billed and not invoiced below Intercompany
+ * level 3 (its slice carries heldFigures), and the quarry's contribution per
+ * ton below Quarry level 3. Keys only, never a value.
  */
 function execHeldKeys(c, d, digest, slice) {
   if (!slice || slice.available === false) return [];
@@ -2804,6 +2805,12 @@ function execHeldKeys(c, d, digest, slice) {
   }
   if (d === 'intercompany' && Array.isArray(slice.heldFigures) && slice.heldFigures.length) {
     return ['billed', 'notInvoiced'].filter(blank);
+  }
+  // The quarry's contribution per ton below Quarry level 3 (it includes
+  // labor: payHeld), as the slice's measure says. The quarry panel itself
+  // draws its labor figures as held from payHeld.
+  if (d === 'quarry' && digest && Array.isArray(digest.payHeld) && digest.payHeld.length) {
+    return ['contributionPerTon'].filter(blank);
   }
   return [];
 }

@@ -5282,6 +5282,9 @@ console.log('\n══════════ every digest kind renders ══�
       divisions: [{ division: 'quarry', slice: {
         measure: 'contribution per ton, not shown at this login\'s level (it includes labor, which level 3 or admin in Quarry shows)',
         sales: 1500, tonsSold: 100, contributionPerTon: null, breakEvenStatus: null } }],
+      // The server marks the held headline (execHeldKeys), as it does the
+      // intercompany slice and a sales job division's.
+      heldMarks: { slices: { quarry: ['contributionPerTon'] } },
     }, 'Here is the rollup.');
     assert('  and in the rollup the held quarry headline says not shown at your level, not the dash for nothing on file',
       new RegExp(`not shown at this login's level[^<]*<\\/td>${HELD_TD}`).test(exQ)

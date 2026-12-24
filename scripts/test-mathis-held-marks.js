@@ -41,7 +41,12 @@
  *                         EES Other marks that book's revenue and its
  *                         untracked invoices), the executive rollup's
  *                         intercompany slice and a sales job division's slice,
- *                         the Turf sales jobs table's four money columns.
+ *                         the Turf sales jobs table's four money columns;
+ *                         the executive rollup's quarry slice below Quarry
+ *                         level 3. The quarry
+ *                         digest's own labor figures carry one mark only,
+ *                         payHeld (the Quarry pay change), whatever else
+ *                         could be read: no heldMarks beside it.
  *   the model's copy      api/ai/mathis.js modelDigest leaves heldMarks out and
  *                         is otherwise exactly the digest; the digest itself
  *                         keeps it; a digest without it comes back as itself.
@@ -55,8 +60,10 @@
  *   alike, and an unmarked dash in the same table keeps "No value on file";
  *   sorting the table by customer or date, either way, keeps each mark on its
  *   own entry; "A dash is not recorded" only where an unmarked dash is drawn;
- *   the held intercompany figures, the dust figures and the executive slices
- *   carry the hover where marked and nowhere else; the Turf sales jobs table
+ *   the held intercompany figures, the dust figures, the quarry figures
+ *   (from payHeld, also where the crushing log could not be read) and the
+ *   executive slices carry the hover where marked and nowhere else, one held
+ *   cell each and the quarry's one note; the Turf sales jobs table
  *   with the mark has no Contract, Spent, Proj. cost or Proj. profit column
  *   and says why; each digest without the mark is drawn byte for byte as the
  *   widget at the base draws it, signed in as admin, level 1 or sales.
@@ -184,6 +191,19 @@ const DUST_DB = () => ({
     fct_intercompany_companies: [{ name: 'Test Company One', divisions: ['dust'] }], fct_intercompany_billing_entries: [],
   },
 });
+// The quarry: one pit's sales, daily and crushing rows this office year,
+// each row's labor at an invented rate.
+const quarryRow = (id, extra) => Object.assign({ id, date: `${OY}-01-10`, locationId: 'loc-1', locationName: 'Test Pit',
+  employeeId: 'emp-1', employeeName: 'Test Employee One', hours: 8, fuelGallons: 10 }, extra);
+const QUARRY_DB = () => ({ blobs: {
+  fct_quarry_sales: [{ id: 's-1', date: `${OY}-01-15`, locationId: 'loc-1', locationName: 'Test Pit', productId: 'prod-1', productName: 'Test Product',
+    customerName: 'Test Customer One', tons: 100, pricePerTon: 15 }],
+  fct_quarry_daily: [quarryRow('d-1', { equipmentId: 'eq-1', equipmentName: 'Test Machine', taskId: 'task-1', taskName: 'Loading', rate: 20, ppg: 4 })],
+  fct_quarry_crushing: [quarryRow('c-1', { productId: 'prod-1', productName: 'Test Product', hourlyRate: 20, fuelCost: 4,
+    loadsToCrusher: 20, tonsPerLoad: 25, hoursCrushing: 6 })],
+  fct_quarry_lists: { location: [{ id: 'loc-1', name: 'Test Pit' }], product: [{ id: 'prod-1', name: 'Test Product' }], customer: [],
+    equipment: [{ id: 'eq-1', name: 'Test Machine' }], tasks: [{ id: 'task-1', name: 'Loading' }], employees: [{ id: 'emp-1', name: 'Test Employee One', rate: 20 }] },
+} });
 const SHOWN = ['driver', 'ub_gallons', 'haul_fee', 'customer_total', 'ic_status', 'invoice_sent', 'payment_received', 'aged'];
 const IC_COLS = ['date', 'source', 'customer', 'customer_total', 'driver', 'ic_status', 'haul_fee', 'invoice_sent', 'payment_received', 'aged', 'ub_gallons'];
 
@@ -408,6 +428,38 @@ const rowBy = (d, test) => d.rows.findIndex(test);
       assert('* the executive rollup, sales in Turf: Turf\'s slice marked, Paving\'s (no jobs, not held) not', exs.heldMarks
         && J(exs.heldMarks.slices) === J({ turf: ['contract', 'actualCost', 'projectedProfit', 'gpEarnedToDate'] }), J(exs.heldMarks));
     } finally { turf.read = realRead; }
+
+    // The quarry below Quarry level 3: its labor figures are held by the
+    // level alone, and payHeld (the Quarry pay change) is their one mark,
+    // whatever else was read; the panel draws its held cells from it.
+    const q2 = await digestOf(digests.quarryDigest, user({ quarry: 'level2' }), QUARRY_DB());
+    D.quarry = q2;
+    const qget = p => p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), q2);
+    const QPATHS = ['total.dailyCost', 'total.crushCost', 'breakEven.varCostPerTon', 'breakEven.contributionPerTon', 'breakEven.breakEvenTons', 'breakEven.status'];
+    const QHELD = ['dailyCost', 'crushCost', 'varCostPerTon', 'contributionPerTon', 'breakEvenTons', 'status'];
+    assert('* quarry figures below Quarry level 3: payHeld names the labor figures, and no second mark (heldMarks) beside it',
+      q2 && q2.breakEven && J(q2.payHeld) === J(QHELD) && !('heldMarks' in q2), J(q2 && [q2.payHeld, q2.heldMarks]));
+    assert('  each held figure is blank, and so is every pit\'s labor', QPATHS.every(p => qget(p) === null)
+      && q2.locations.rows.length === 1 && q2.locations.rows.every(r => r.dailyCost === null && r.crushCost === null), J([QPATHS.map(p => [p, qget(p)]), q2.locations]));
+    assert('  (guard) sales, tons and price per ton stand', q2.total.totalSales > 0 && q2.total.tonsSold === 100 && q2.breakEven.avgPricePerTon > 0, J([q2.total, q2.breakEven]));
+    const q3 = await digestOf(digests.quarryDigest, user({ quarry: 'level3' }), QUARRY_DB());
+    assert('quarry figures at level 3: no payHeld or heldMarks, and the labor figures are there (guard)', q3 && !('payHeld' in q3) && !('heldMarks' in q3)
+      && typeof q3.breakEven.varCostPerTon === 'number' && typeof q3.locations.rows[0].crushCost === 'number', J(q3 && q3.heldMarks));
+    // The crushing log unread: the labor figures it feeds are still held by
+    // the level, so still listed (at level 3 they are "could not be read").
+    const qdb = QUARRY_DB(); qdb.failBlobs = new Set(['fct_quarry_crushing']);
+    const qu = await digestOf(digests.quarryDigest, user({ quarry: 'level2' }), qdb);
+    D.quarryUnread = qu;
+    assert('* quarry figures below level 3 with the crushing log unread: still in payHeld, beside the unread part', qu && qu.breakEven
+      && J(qu.unavailableParts) === J(['the crushing log']) && J(qu.payHeld) === J(QHELD) && !('heldMarks' in qu), J(qu && [qu.unavailableParts, qu.payHeld, qu.heldMarks]));
+    const qf = await digestOf(digests.quarryDigest, user({ quarry: 'level2' }), { blobs: {}, failBlobs: new Set(['fct_quarry_sales']) });
+    assert('quarry figures whose sales record could not be read: no figures, no payHeld or heldMarks (guard)', qf && qf.error === true && !('payHeld' in qf) && !('heldMarks' in qf), J(qf));
+    const exq = await digestOf(digests.executiveDigest, user({ executive: 'level3', quarry: 'level2' }), QUARRY_DB());
+    D.execQuarry = exq;
+    assert('* the executive rollup, Quarry level 2: the quarry slice\'s contribution per ton marked', exq.heldMarks
+      && J(exq.heldMarks.slices) === J({ quarry: ['contributionPerTon'] }), J(exq.heldMarks));
+    const exq3 = await digestOf(digests.executiveDigest, user({ executive: 'level3', quarry: 'level3' }), QUARRY_DB());
+    assert('  with Quarry level 3: no heldMarks (guard)', !('heldMarks' in exq3), J(exq3.heldMarks));
   }
 
   console.log('\nServer: what the model reads, and the ledger');
@@ -415,7 +467,8 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     const md = askApi.modelDigest;
     const strip = d => { const { heldMarks, ...rest } = d; return rest; };
     for (const [name, d] of [['the intercompany list', D.icQuery], ['the grouped list', D.icGroupedHeld], ['intercompany figures', D.icHeld],
-      ['dust figures', D.dust], ['the executive rollup', D.exec], ['Turf sales\' jobs', D.jobsSales]]) {
+      ['dust figures', D.dust], ['the executive rollup', D.exec], ['Turf sales\' jobs', D.jobsSales],
+      ['the executive rollup, Quarry level 2', D.execQuarry]]) {
       const out = md(d, { documentIds: true });
       assert(`* modelDigest, ${name}: no heldMarks in the model's copy`, out && !('heldMarks' in out) && !J(out).includes('heldMarks'), J(out).slice(0, 200));
       assert(`  …and otherwise exactly the digest without it`, J(out) === J(md(strip(d), { documentIds: true })));
@@ -572,6 +625,38 @@ const rowBy = (d, test) => d.rows.findIndex(test);
       J(heads) === J(['Job']) && !logOf(jw).querySelector('td.unk') && /Example Park Fields/.test(logOf(jw).textContent), J(heads));
     assert('* …and it says contract, cost and profit are not included at this level', /Contract, cost and profit are not included at your access level\./.test(logOf(jw).textContent),
       logOf(jw).textContent.slice(0, 400));
+    // The quarry below level 3: its labor figures say so (from payHeld, the
+    // one mark they carry), the rest do not; one held cell each, one note.
+    const qw = await render(D.quarry, { page: 'quarry.html', roles: { quarry: 'level2' } });
+    const rowsQ = [...logOf(qw).querySelectorAll('table.mathis-tbl tr')];
+    const titleQ = label => { const tr = rowsQ.find(x => x.firstChild && x.firstChild.textContent === label); return tr ? tr.lastChild.getAttribute('title') : 'missing'; };
+    assert('* quarry figures below level 3: variable cost, contribution per ton and break-even tons say so',
+      ['Variable cost / ton', 'Contribution / ton', 'Break-even tons'].every(l => titleQ(l) === HELD), J(rowsQ.map(x => [x.firstChild.textContent, x.lastChild.getAttribute('title')])));
+    assert('  sales, tons and price per ton do not', ['Sales', 'Tons sold', 'Avg price / ton'].every(l => titleQ(l) !== HELD && titleQ(l) !== 'missing'),
+      J(['Sales', 'Tons sold', 'Avg price / ton'].map(titleQ)));
+    const pitQ = rowsQ.find(x => x.parentNode.tagName === 'TBODY' && x.firstChild.textContent === 'Test Pit' && x.children.length === 4);
+    assert('* …and the pit\'s crush cost says so, its sales do not', pitQ && pitQ.children[3].getAttribute('title') === HELD && pitQ.children[1].getAttribute('title') !== HELD,
+      pitQ && pitQ.outerHTML);
+    assert('  no "No value on file" anywhere in it', !/No value on file/.test(logOf(qw).innerHTML), logOf(qw).innerHTML.slice(0, 400));
+    const heldTds = [...logOf(qw).querySelectorAll('td')].filter(td => td.getAttribute('title') === HELD);
+    assert('* …each a single held cell drawn like every other (the dash, class "n unk held"), four in all, and one note naming them',
+      heldTds.length === 4 && heldTds.every(td => td.className === 'n unk held' && td.textContent === '—')
+        && (logOf(qw).textContent.match(/are not shown at your level: level 3 or admin in Quarry shows them\. Not zero\./g) || []).length === 1,
+      J([heldTds.map(td => td.outerHTML), logOf(qw).textContent.slice(-400)]));
+    const quw = await render(D.quarryUnread, { page: 'quarry.html', roles: { quarry: 'level2' } });
+    const rowsQU = [...logOf(quw).querySelectorAll('table.mathis-tbl tr')];
+    const titleQU = label => { const tr = rowsQU.find(x => x.firstChild && x.firstChild.textContent === label); return tr ? tr.lastChild.getAttribute('title') : 'missing'; };
+    assert('* quarry figures below level 3 with the crushing log unread: the labor figures still say "Not shown at your level"',
+      ['Variable cost / ton', 'Contribution / ton', 'Break-even tons'].every(l => titleQU(l) === HELD), J(rowsQU.map(x => [x.firstChild.textContent, x.lastChild.getAttribute('title')])));
+    const noPay = d => { const { payHeld, heldMarks, ...rest } = d; return rest; };
+    const q3w = await render(noPay(D.quarryUnread), { page: 'quarry.html', roles: { quarry: 'level2' } });
+    assert('  (guard) without payHeld (a server before the Quarry pay change), the same unread figures say "could not be read", as before',
+      [...logOf(q3w).querySelectorAll('table.mathis-tbl tr')].filter(x => x.firstChild && ['Variable cost / ton', 'Contribution / ton'].includes(x.firstChild.textContent))
+        .every(x => /could not be read/.test(x.lastChild.textContent)), logOf(q3w).innerHTML.slice(0, 400));
+    const eqw = await render(D.execQuarry, { page: 'executive.html', roles: { executive: 'level3', quarry: 'level2' } });
+    const eqRow = [...logOf(eqw).querySelectorAll('tbody tr')].find(tr => tr.firstChild.textContent.toLowerCase() === 'quarry');
+    assert('* executive, Quarry level 2: the quarry row says so', eqRow && eqRow.lastChild.getAttribute('title') === HELD
+      && eqRow.lastChild.className === 'n unk held', eqRow && eqRow.outerHTML);
     // Only some of the money columns marked: the table keeps them all.
     const some = Object.assign(JSON.parse(J(D.jobsSales)), { heldMarks: { columns: ['contract'] } });
     const sw = await render(some, { page: 'tracker.html', roles: { turf: 'sales' } });
@@ -591,16 +676,20 @@ const rowBy = (d, test) => d.rows.findIndex(test);
   {
     const cases = [['the intercompany list', D.icQuery], ['the grouped list', D.icGroupedHeld], ['intercompany figures', D.icHeld], ['dust figures', D.dust],
       ['dust figures with held Other Billing and EES lines', D.dustOther],
-      ['the executive rollup', D.exec], ['the executive rollup, sales in Turf', D.execSales], ['Turf sales\' jobs', D.jobsSales]];
+      ['the executive rollup', D.exec], ['the executive rollup, sales in Turf', D.execSales], ['Turf sales\' jobs', D.jobsSales],
+      ['quarry figures', D.quarry], ['quarry figures with the crushing log unread', D.quarryUnread], ['the executive rollup, Quarry level 2', D.execQuarry]];
+    // A quarry digest's mark is payHeld: without it (a server before the
+    // Quarry pay change) it is drawn as the widget at the base drew it.
+    const quarryCase = d => d === D.quarry || d === D.quarryUnread;
     for (const [name, d] of cases) {
-      const bare = strip(d);
+      const bare = quarryCase(d) ? (({ payHeld, heldMarks, ...rest }) => rest)(d) : strip(d);
       const was = logOf(await render(bare, { widget: BASE_WIDGET })).innerHTML;
       let same = true, where = '';
       for (const roles of [{ trucking: 'admin' }, { turf: 'level1', trucking: 'level1' }, { turf: 'sales', dust: 'sales' }]) {
         const now = logOf(await render(bare, { roles })).innerHTML;
         if (now !== was) { same = false; where = J(roles) + ' differs at ' + [...now].findIndex((c, i) => c !== was[i]); break; }
       }
-      assert(`${name}, without heldMarks: drawn byte for byte as the widget at ${BASE} draws it, as admin, level 1 or sales`, same, where);
+      assert(`${name}, without ${quarryCase(d) ? 'payHeld' : 'heldMarks'}: drawn byte for byte as the widget at ${BASE} draws it, as admin, level 1 or sales`, same, where);
       assert(`  …with no "${HELD}" anywhere`, !logOf(await render(bare, { roles: { turf: 'sales' } })).innerHTML.includes(HELD));
     }
     const was = logOf(await render(D.jobsSales, { widget: BASE_WIDGET })).innerHTML;
