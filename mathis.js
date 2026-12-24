@@ -633,6 +633,10 @@
   var attachState = { items: [], uploading: false, line: '', lineErr: false, lineParts: null, pasteMissed: false };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
+  /* docs8 F1: the draft a pressed Save… asks to save (nextSave, until send()
+   * takes it), and the one going with the question being asked (turnSave,
+   * both of its tries). Never a title: only the draft's number. */
+  var nextSave = null, turnSave = null;
   /* What that question is about (focusBody(), both of its tries): read once
    * when it is sent, so a choice made on the map while it is being answered
    * changes the NEXT question, never the second try of this one. */
@@ -992,8 +996,10 @@
    * small previews under an answer; everything it reads comes through the
    * functions handed to it here (previewHost), the same requests Download
    * and Open make, and it never sees the sign-in token. Accepted only at
-   * api 1 or later: a later copy keeps api 1's contract. */
-  var PREVIEW_JS = '/mathis-preview.js?v=v1';
+   * api 1 or later: a later copy keeps api 1's contract. v2 (docs8 F1): a
+   * host may say where its file is from (fromWords: a file Mathis made is
+   * "not saved yet", never "from the library"). */
+  var PREVIEW_JS = '/mathis-preview.js?v=v2';
   var previewJs = null;
   function loadPreview() {
     var m = window.MathisPreview;
@@ -3890,8 +3896,9 @@
    * loaded, so it counts as the person's own. Says why in `line` where it
    * cannot open. Resolves with the reader's own { ok, error }. */
   var pvEntry = Math.floor(Math.random() * 1e6) * 1000 + 500;
-  function openPreview(spec, btn, line, digest) {
-    var host = previewHost(digest);
+  function openPreview(spec, btn, line, digest, withHost) {
+    // docs8 F1: a file Mathis made brings its own host (madeHost): its draft's requests.
+    var host = withHost || previewHost(digest);
     var o = {};
     for (var k in spec) if (Object.prototype.hasOwnProperty.call(spec, k)) o[k] = spec[k];
     if (btn) o.opener = btn;
@@ -6024,7 +6031,8 @@
   // folders, the Safety Center or the report logo.
   function rendersNow() {
     // 'po-file' (lane G): a card that makes an order and attaches its file.
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file']);
+    // 'make' (docs8 F1): a file Mathis made, as a card (drawMade), and its save card.
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file', 'make']);
     return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
@@ -6059,8 +6067,9 @@
       // from a tab that does not say so. The floating panel (m19) draws
       // cards of several records, never file cards. The console draws the
       // library, Safety Center and logo cards too (docs8 B: 'places'), and
-      // the cards that make an order and attach its file (lane G: 'po-file').
-      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file'] : ['multi'];
+      // the cards that make an order and attach its file (lane G: 'po-file'),
+      // and the card that saves a file Mathis made, with its Undo (docs8 F1: 'make').
+      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -6987,6 +6996,8 @@
       var orig = cards[card.undoOf];
       if (!orig.undone) { orig.undone = true; paintCard(orig); }
     }
+    // docs8 F1: a save card done marks its file's own made card saved.
+    if (st === 'done' && str(card.kind) === 'library.save') madeSaved(card);
     if (st === 'executing' || st === 'releasing') startPoll(e);
     else stopPoll(e);
     paintCard(e);
@@ -6997,6 +7008,226 @@
     var e = cards[card.id];
     if (!e) e = cards[card.id] = { id: card.id, card: card, el: null, busy: false, err: '', typed: '', chosen: null };
     return e;
+  }
+
+  /* ── A file Mathis made (docs8 F1, claimed as 'make') ─────────────────
+   * The draft's card under the answer (api/lib/doc-make.js cardOf): what it
+   * is (format, title, file name, size, pages or rows), what it was made
+   * from, how many cells are not shown at this level or have no value on
+   * file (counts only, never a figure), then Preview, Download and Save….
+   * Only its maker opens it, for 24 hours, while their access still covers
+   * what it was made from (readDraft): every miss is one sentence. Nothing
+   * is kept until Save… brings the save card and that card is confirmed.
+   * Every value is set as text. Drawn in the console only (the only widget
+   * that claims 'make'); a conversation opened again does not draw it. */
+  var MADE_FORMAT = { pdf: 'PDF', xlsx: 'Excel', docx: 'Word', csv: 'CSV' };
+  // Drawn by the reader from the file itself (a Word or Excel draft has no stored text to show).
+  var MADE_PREVIEW = { pdf: true, csv: true };
+  var MADE_SAVE_ASK = 'Save the file you made';
+  // Also what an older copy of the card says once the file was saved from another tab (the draft goes when saved).
+  var MADE_GONE = 'This file can no longer be opened here. If you saved it, it is in your library; files Mathis makes are kept 24 hours unless saved: ask Mathis to make it again.';
+  var MADE_UNCHECKED = 'This file could not be checked just now. Try again.';
+  function madeId(c) {
+    var n = Number(c && c.id);
+    return isFinite(n) && n > 0 && Math.floor(n) === n ? n : 0;
+  }
+  function madeCount(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function drawMade(card) {
+    if (!inConsole() || !card || typeof card !== 'object' || !madeId(card)) return false;
+    // Drawn once: the same draft again (the JSON body after its stream) is the same card.
+    var had = log && log.querySelector('.mathis-made[data-draft="' + madeId(card) + '"]');
+    if (had) return true;
+    var fmt = str(card.format).toLowerCase();
+    var el = node('div', 'mathis-card mathis-made');
+    el.setAttribute('data-draft', String(madeId(card)));
+    var head = node('div', 'mathis-card-head');
+    head.appendChild(node('span', 'mathis-made-fmt', MADE_FORMAT[fmt] || str(card.formatLabel) || 'File'));
+    var t = node('div', 'mathis-card-title');
+    t.appendChild(node('b', null, str(card.title) || str(card.filename) || 'Untitled'));
+    head.appendChild(t);
+    el.appendChild(head);
+    var size = Number(card.size) > 0 ? fileSizeWords(card.size) : '';
+    var pages = Number(card.pages), rows = Number(card.rows);
+    var bulk = fmt === 'pdf' && pages > 0 ? madeCount(pages, 'page', 'pages')
+      : rows > 0 ? madeCount(rows, 'row', 'rows') : '';
+    el.appendChild(node('div', 'mathis-made-meta', [str(card.filename), size, bulk].filter(Boolean).join(' \u00b7 ')));
+    // What it was made from: the card's notes (doc-make.js NOTE_KEYS).
+    var from = [];
+    if (str(card.madeFrom)) from.push(str(card.madeFrom));
+    var words = listOf(card.includesWordsFrom).map(str).filter(Boolean).slice(0, 5);
+    if (words.length) from.push('Includes words from ' + words.join(', '));
+    listOf(card.leftOut).map(str).filter(Boolean).slice(0, 6).forEach(function (x) { from.push('Left out: ' + x); });
+    if (card.pricesLeftOut === true) from.push('Prices left out: this conversation read plan sets');
+    if (card.forOutside === true) from.push('For outside the company: it prints nothing about levels');
+    if (card.ownerOnly === true) from.push('It can be saved to your own library only (Only me)');
+    if (from.length) {
+      var ul = node('ul', 'mathis-made-from');
+      from.forEach(function (x) { ul.appendChild(node('li', null, x)); });
+      el.appendChild(ul);
+    }
+    var held = Number(card.held) > 0 ? Math.floor(Number(card.held)) : 0;
+    var unknown = Number(card.unknown) > 0 ? Math.floor(Number(card.unknown)) : 0;
+    var counts = [];
+    if (held) counts.push(madeCount(held, 'cell', 'cells') + ' not shown at your level');
+    if (unknown) counts.push(madeCount(unknown, 'cell', 'cells') + ' with no value on file (unknown, not zero)');
+    if (counts.length) el.appendChild(node('div', 'mathis-made-counts', counts.join(' \u00b7 ')));
+    var until = card.expiresAt ? whenText(card.expiresAt) : '';
+    el.appendChild(node('div', 'mathis-made-keep', 'Not saved yet. Only you can open it, ' + (until ? 'until ' + until : 'for 24 hours') + '.'));
+    var go = node('div', 'mathis-card-go');
+    var line = openLine();
+    var btn = function (label, k, cls, fn) {
+      var b = node('button', 'mathis-cbtn ' + cls, label);
+      b.type = 'button';
+      b.setAttribute('data-k', k);
+      b.setAttribute('aria-label', label.replace(/\u2026$/, '') + ' ' + (str(card.title) || 'the file'));
+      b.onclick = function () { fn(b); };
+      go.appendChild(b);
+      return b;
+    };
+    if (MADE_PREVIEW[fmt]) btn('Preview', 'preview', 'mathis-made-b', function (b) { madePreview(card, b, line); });
+    btn('Download', 'download', 'mathis-made-b', function (b) {
+      if (b.disabled) return;
+      b.disabled = true;
+      sayOpen(line, 'Downloading\u2026', false);
+      madeDownload(madeId(card), null).then(function () { sayOpen(line, '', false); }, function (err) {
+        sayOpen(line, (err && err.message) || 'The download did not finish.', true);
+      }).then(function () { b.disabled = false; });
+    });
+    btn('Save\u2026', 'save', 'mathis-made-save', function () { madeSave(card, line); });
+    el.appendChild(go);
+    el.appendChild(line);
+    place(el);
+    return true;
+  }
+  /* A read of the draft (GET ?draft=N, or its part &part=k): a miss (gone,
+   * past its 24 hours, or no longer covered by this login's access) is one
+   * sentence. */
+  function madeGet(id, k, signal) {
+    return libFetch('GET', '?draft=' + encodeURIComponent(id) + (k == null ? '' : '&part=' + k), undefined, signal).then(null, function (err) {
+      if (err && err.status === 404) throw new Error(MADE_GONE);
+      throw err;
+    });
+  }
+  /* The draft's head: its size, parts and fingerprint, as now. */
+  function madeHead(id, signal) {
+    return madeGet(id, null, signal).then(function (j) {
+      var d = j && j.draft;
+      if (!d || madeId(d) !== id) throw new Error(MADE_GONE);
+      return d;
+    });
+  }
+  function madePart(id, k, signal) {
+    return madeGet(id, k, signal).then(function (pt) {
+      if (!pt || typeof pt.data !== 'string' || Number(pt.part) !== k) throw new Error('Part of the download did not come back. Try again.');
+      return b64ToBytes(pt.data);
+    });
+  }
+  /* Download: the parts put together here and checked against the draft's
+   * size and SHA-256 before it is saved (saveParts, as a library file), or
+   * refused in words. Parts the reader already holds of this same file are
+   * reused, and checked with the rest. */
+  function madeDownload(id, cache) {
+    return madeHead(id).then(function (d) {
+      if (!/^[0-9a-f]{64}$/i.test(str(d.sha256)) || !(Number(d.size) >= 0)) throw new Error(MADE_UNCHECKED);
+      var doc = { sizeBytes: Number(d.size), sha256: str(d.sha256), filename: str(d.filename), title: str(d.title) };
+      var held = cache && cache.parts && cache.doc && cache.doc.sha256 === doc.sha256 &&
+        Number(cache.doc.sizeBytes) === doc.sizeBytes ? cache.parts : null;
+      var n = Number(d.partCount) || 0, parts = [], k = 0;
+      function next() {
+        if (k >= n) return Promise.resolve();
+        var have = held && held[k];
+        if (have && have.length) { parts.push(have); k++; return next(); }
+        return madePart(id, k).then(function (b) { parts.push(b); k++; return next(); });
+      }
+      return next().then(function () { return saveParts(parts, doc); });
+    });
+  }
+  /* The reader's host for a draft: the library reader's own, its requests
+   * turned to the draft's (?draft=N, then &part=k), and Download the
+   * draft's. A request for anything else (the library's stored text) is
+   * refused: a draft has none. */
+  function madeHost(card) {
+    var id = madeId(card);
+    var host = previewHost(null);
+    host.fromWords = 'not saved yet';
+    host.request = function (method, qs, payload, signal) {
+      var m = /^\?id=(\d+)(?:&part=(\d+))?$/.exec(str(qs));
+      if (method !== 'GET' || !m || Number(m[1]) !== id) return Promise.reject(new Error('This file has no text to show here. Download it to open it.'));
+      if (m[2] != null) return madeGet(id, Number(m[2]), signal);
+      return madeHead(id, signal).then(function (d) {
+        return { document: { id: id, title: str(d.title), filename: str(d.filename), kind: str(d.format).toLowerCase(),
+          sizeBytes: Number(d.size), partCount: Number(d.partCount) || 0, partBytes: 2097152, pages: d.pages,
+          status: 'ready', textChars: 0, downloadable: true, sha256: str(d.sha256) } };
+      });
+    };
+    host.libDownload = function (x, cache) { return madeDownload(id, cache); };
+    return host;
+  }
+  function madePreview(card, b, line) {
+    openPreview({ from: 'library', id: madeId(card), title: str(card.title), kind: str(card.format).toLowerCase() }, b, line, null, madeHost(card));
+  }
+  /* Save…: asks Mathis for the save card (D's library.save) with the fixed
+   * words "Save the file you made" and this draft's number in the request
+   * (saveDraft), never its title: a title is Mathis's words, and must not
+   * read as the user's (a place, a level, an order). The card asks the rest
+   * with buttons. */
+  function madeSave(card, line) {
+    if (state.busy || attachState.uploading) {
+      sayOpen(line, 'Wait for the answer to finish, then press Save\u2026 again.', true);
+      return;
+    }
+    // A question with files attached is never a save (the gate's readSave):
+    // the chips would go with it, and the file Mathis made would not be saved.
+    if (attachState.items.length) {
+      sayOpen(line, 'Send or remove the attached files first, then press Save\u2026 again.', true);
+      return;
+    }
+    sayOpen(line, '', false);
+    var typing = input.value;
+    input.value = MADE_SAVE_ASK;
+    nextSave = madeId(card);
+    send();
+    nextSave = null;
+    input.value = typing;
+  }
+
+  /* Its save card done (D's library.save carries the draft's number,
+   * card.draft): the made card says it is saved and for whom, Save… goes,
+   * and Preview and Download open the library copy (its document id, the
+   * card's touched ids): the draft itself is gone once saved. With no id
+   * sent back, they go too. Every value is set as text. */
+  function madeSaved(card) {
+    var id = madeId({ id: card && card.draft });
+    var el = id && log ? log.querySelector('.mathis-made[data-draft="' + id + '"]') : null;
+    if (!el || el.hasAttribute('data-saved')) return;
+    var t = card.result && card.result.touched;
+    var doc = madeId({ id: listOf(t && t.ids)[0] });
+    el.setAttribute('data-saved', doc ? String(doc) : '');
+    var who = '';
+    listOf(card.blocks).forEach(function (bl) {
+      listOf(bl && bl.rows).forEach(function (r) { if (r && r.key === 'who' && str(r.after)) who = str(r.after); });
+    });
+    var keep = el.querySelector('.mathis-made-keep');
+    if (keep) keep.textContent = 'Saved in your library' + (who ? ': ' + who : '') + '.';
+    var gone = function (b) { if (b && b.parentNode) b.parentNode.removeChild(b); };
+    gone(el.querySelector('[data-k="save"]'));
+    var pv = el.querySelector('[data-k="preview"]'), dl = el.querySelector('[data-k="download"]');
+    var line = el.querySelector('.mathis-open-msg');
+    if (line) sayOpen(line, '', false);
+    if (!doc || !line) { gone(pv); gone(dl); return; }
+    var tb = el.querySelector('.mathis-card-title b');
+    var title = tb ? tb.textContent : '';
+    if (pv) pv.onclick = function () { openPreview({ from: 'library', id: doc, title: title }, pv, line, null); };
+    if (dl) {
+      dl.onclick = function () {
+        if (dl.disabled) return;
+        dl.disabled = true;
+        sayOpen(line, 'Downloading\u2026', false);
+        libDownload(doc).then(function () { sayOpen(line, '', false); }, function (err) {
+          sayOpen(line, (err && err.message) || 'The download did not finish.', true);
+        }).then(function () { dl.disabled = false; });
+      };
+    }
   }
 
   /* A card from this turn's answer: under the answer's words. A retry of
@@ -7420,6 +7651,9 @@
     var atts = attachState.items.slice();
     turnAttach = atts.map(function (it) { return it.id; });
     turnFocus = focusBody();
+    // docs8 F1: the draft a pressed Save… sends with this question (both of its tries).
+    turnSave = nextSave;
+    nextSave = null;
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
@@ -7554,6 +7788,8 @@
     if (seedFrom) o.seedFrom = seedFrom;
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
+    // docs8 F1: a pressed Save… on a file Mathis made: that draft, never its title.
+    if (turnSave) o.saveDraft = turnSave;
     // The floating panel that claims 'action' (m19) says which records the
     // page under it reads again: the server offers it only changes of those
     // kinds. The console sends none and is offered every kind.
@@ -7636,6 +7872,9 @@
         // A change card (where cards are drawn: canAct): under the answer's
         // words. It is on screen, so a failed stream after it is not retried.
         if (drawLive(data)) shown.any = true;
+      } else if (ev === 'made' && data) {
+        // docs8 F1: a file Mathis made (the console claims 'make'), as its card.
+        if (drawMade(data)) shown.any = true;
       } else if (ev === 'lookup' && data) {
         // Read only to work the answer out: kept with the turn, never drawn,
         // and not a figure on the map. Nothing is on screen for it, so it
@@ -7707,6 +7946,10 @@
     // The JSON path's change cards (the stream drew each as it came).
     if (answer !== null && Array.isArray(payload.proposals)) {
       payload.proposals.forEach(function (c) { if (drawLive(c)) shown.any = true; });
+    }
+    // docs8 F1: the JSON path's files Mathis made (the stream drew each as it came).
+    if (answer !== null && Array.isArray(payload.made)) {
+      payload.made.forEach(function (d) { if (drawMade(d)) shown.any = true; });
     }
     // The server could not find the conversation this tab asked in — deleted
     // elsewhere — and answered with no history. Let go of the stale id and

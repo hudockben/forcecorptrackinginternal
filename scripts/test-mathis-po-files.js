@@ -86,8 +86,8 @@ try { composite = require(path.join(ROOT, 'api/lib/mathis-actions/composite.js')
   const filing = /var FILING = \{([^}]*)\}/.exec(widget);
   ok('the widget draws them as file cards', Boolean(filing) && /'po\.create\.files': true/.test(filing[1]) && /'po\.delivery\.files': true/.test(filing[1]));
   ok('the console claims \'po-file\' in its question and in payload.caps',
-    /if \(inConsole\(\)\) return RENDERS\.concat\(\[[^\]]*'compare'(?:, '[a-z-]+')*, 'po-file'\]\)/.test(widget)
-      && /payload\.caps = inConsole\(\) \? \['files', 'multi'(?:, '[a-z-]+')*, 'po-file'\] : \['multi'\]/.test(widget));
+    /if \(inConsole\(\)\) return RENDERS\.concat\(\[[^\]]*'compare'(?:, '[a-z-]+')*, 'po-file'(?:, '[a-z-]+')*\]\)/.test(widget)
+      && /payload\.caps = inConsole\(\) \? \['files', 'multi'(?:, '[a-z-]+')*, 'po-file'(?:, '[a-z-]+')*\] : \['multi'\]/.test(widget));
   ok('the floating panel does not', /: \['multi'\];/.test(widget));
 
   section('Card fields by tier');

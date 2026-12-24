@@ -956,6 +956,27 @@
       .bar > a.btn[href="divisions.html"] { display: none; }
     }
 
+    /* A file Mathis made (mathis.js drawMade, m26): a white card in slate,
+       its format in green, Preview and Download outlined in green and Save…
+       filled; nothing on it is a figure. */
+    #mathis-module .mathis-made { border-color: #d5dbe3; color: #1f2933; }
+    #mathis-module .mathis-made-fmt {
+      font: 600 11.5px/1.5 system-ui, -apple-system, sans-serif; padding: 1px 8px; border-radius: 6px;
+      background: #e8f7ee; color: #15803d; white-space: nowrap;
+    }
+    #mathis-module .mathis-made-meta { margin-top: 4px; font-size: 12.5px; color: #5b6572; overflow-wrap: anywhere; }
+    #mathis-module .mathis-made-from { list-style: none; margin: 10px 0 0; padding: 0; }
+    #mathis-module .mathis-made-from li { position: relative; padding: 2px 0 2px 15px; font-size: 13px; color: #38414d; overflow-wrap: anywhere; }
+    #mathis-module .mathis-made-from li:before {
+      content: ""; position: absolute; left: 2px; top: 0.72em; width: 5px; height: 5px; border-radius: 50%; background: #9ca4b0;
+    }
+    #mathis-module .mathis-made-counts { margin-top: 8px; font-size: 13px; color: #78350f; }
+    #mathis-module .mathis-made-keep { margin-top: 8px; font-size: 12.5px; color: #5b6572; }
+    #mathis-module .mathis-cbtn.mathis-made-b { border-color: #16a34a; color: #15803d; font-weight: 600; }
+    #mathis-module .mathis-cbtn.mathis-made-b:hover:not([disabled]) { border-color: #15803d; background: #f0fdf4; }
+    #mathis-module .mathis-cbtn.mathis-made-save { background: #16a34a; border-color: #16a34a; color: #fff; font-weight: 600; }
+    #mathis-module .mathis-cbtn.mathis-made-save:hover:not([disabled]) { background: #15803d; border-color: #15803d; }
+
     @media print {
       .bar, .scrim, .drawer { display: none !important; }
       body { height: auto; }
@@ -1029,10 +1050,12 @@
        hover, from the digest's heldMarks or a quarry digest's payHeld, and
        the Turf and Paving sales jobs table shows the job alone; m26: a chat
        file filed into the library's folders, the Safety Center or the
-       report logo, claimed as 'places', and a card that makes a purchase
-       order and attaches the file it was read from, claimed as 'po-file',
-       both sent in the caps of Confirm, Cancel and Undo, so a reload after
-       this push gets the widget that claims them). -->
+       report logo, claimed as 'places', a card that makes a purchase order
+       and attaches the file it was read from, claimed as 'po-file', and a
+       file Mathis made drawn as a card to preview, download or save, and
+       its save card, claimed as 'make', all sent in the caps of Confirm,
+       Cancel and Undo, so a reload after this push gets the widget that
+       claims them). -->
   <script src="mathis.js?v=m26" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).

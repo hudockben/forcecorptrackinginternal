@@ -28,7 +28,10 @@
  *   - T(A)-5 through the turn: Quarry, level 1, sales, the panel;
  *   - T(A)-7: "how do I upload a file to documents?" stays help and carries
  *     the line;
- *   - T(A)-make: the "cannot make a file" line, no PO tool;
+ *   - T(A)-make: the make line, no PO tool (docs8 F1: an old console is
+ *     told a reload lets them ask for a file; the panel, that files are
+ *     made in the console; a login with no library, that it cannot make
+ *     one; a console that claims 'make', no make line, and make_document);
  *   - T(A)-ledger: a turn that carries the line records only:<owner>;
  *   - no line where it does not belong: someone else's thread, a plain
  *     question, a turn with a file on it, a turn whose thread could not be
@@ -219,11 +222,16 @@ const questionOf = () => {
     .filter(t => t.includes('\n\nQUESTION: '));
   return texts.length ? texts[texts.length - 1] : '';
 };
+// docs8 F1: the make lines, by widget and login (api/ai/mathis.js).
+const MK_OLD = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+const MK_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
+const MK_NOLIB = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
+const MAKE_ANY = /make a file|make files|cannot make one|Files are made/;
 const toolResults = () => ((sent[sent.length - 1] && sent[sent.length - 1].messages) || [])
   .flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b && b.type === 'tool_result');
 const lineOf = () => {
   const text = questionOf().split('\n\nQUESTION: ')[0];
-  return text.split('\n').filter(l => /FILES THIS LOGIN CAN FILE|cannot put files|no Mathis library|files nothing|cannot make a file|earlier in this conversation can still|their Mathis library as Only me|From the console this login|before files could be filed/.test(l));
+  return text.split('\n').filter(l => /FILES THIS LOGIN CAN FILE|cannot put files|no Mathis library|files nothing|make a file|make files|Files are made|earlier in this conversation can still|their Mathis library as Only me|From the console this login|before files could be filed/.test(l));
 };
 const FILES_SENTENCE = 'Files: the paperclip, a paste or a drop on the question box uploads a file to the user\'s own library, private to them, and attaches it to the question.';
 const NEVER = 'Never say you cannot upload or attach files, unless a line from this server says this login cannot';
@@ -239,7 +247,7 @@ async function screenshotTurn() {
   ok('  …and "FILES THIS LOGIN CAN FILE" with Turf orders and deliveries and Turf Documents',
     lines.some(l => /^FILES THIS LOGIN CAN FILE: onto purchase orders and their deliveries \(the order's paperclip\) in Turf Management; into a job's Documents \(its folders, or General \/ Non-Job\) in Turf Management\.$/.test(l)), lines);
   ok('  …the library line in the library\'s own words', lines.some(l => /their Mathis library as Only me, and they can share it from the library with Turf Management \(everyone there, sales included \/ level 1 and up\)\./.test(l)), lines);
-  ok('  …the make line for "create a document"', lines.some(l => /You cannot make a file/.test(l)), lines);
+  ok('  …the make line for "create a document" (this console claims no \'make\': the reload line)', lines.includes(MK_OLD), lines);
   ok('  …and no tool to change anything: no folder, link or filing tool', offered().length === 0, offered());
   const sysText = ((sent[0] && sent[0].system) || []).map(b => (b && b.text) || '').join('\n');
   ok('  …the line rides in the question, never in the cached system prompt', !/FILES THIS LOGIN|Turf Management/.test(sysText));
@@ -290,13 +298,44 @@ async function helpAndMake() {
   for (const m of ['make me a spreadsheet of the open POs', 'Could you make me a spreadsheet of the open POs?']) {
     await ask('turf.two', { message: m });
     const l = lineOf();
-    ok(`T(A)-make "${m}": no PO or family tool, and the "cannot make a file in this build" line`, offered().length === 0
-      && l.includes('You cannot make a file (a PDF, Excel, Word or CSV file) in this build. You can write the text in your answer, and a table drawn under your answer can be copied as CSV.'), { o: offered(), l });
+    ok(`T(A)-make "${m}": no PO or family tool, and the make line (an old console: a reload lets them ask for the file)`, offered().length === 0
+      && l.includes(MK_OLD), { o: offered(), l });
   }
   await ask('turf.two', { message: 'make a PO for Turf Job 1001, code 200, 10 tons of stone from Acme Supply' });
-  ok('"make a PO ..." keeps the PO tools and gets no make line', offered().includes('propose_purchase_order') && !lineOf().some(l => /cannot make a file/.test(l)), { o: offered(), l: lineOf() });
+  ok('"make a PO ..." keeps the PO tools and gets no make line', offered().includes('propose_purchase_order') && !lineOf().some(l => MAKE_ANY.test(l)), { o: offered(), l: lineOf() });
   await ask('turf.two', { message: 'what jobs are open in turf?' });
   ok('a plain question gets no files line', lineOf().length === 0, lineOf());
+}
+
+// docs8 F1: the make line by widget and login, through the turn.
+async function makeLines() {
+  section('T(F)-help: the make line by widget and login');
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  const M = 'make me a spreadsheet of the open POs';
+  await ask('turf.two', { message: M, renders: PANEL, listens: ['po', 'doc'] });
+  const pl = lineOf();
+  ok('the panel: files are made in the Mathis console, as a card to preview, download or save; never the reload line',
+    pl.includes(MK_PANEL) && !pl.includes(MK_OLD) && offered().length === 0, pl);
+  const tools = () => ((sent[0] && sent[0].tools) || []).map(t => t.name);
+  await ask('turf.two', { message: M, renders: CONSOLE.concat(['places', 'po-file', 'make']) });
+  const cl = lineOf();
+  ok('a console that claims \'make\', a login with a library: no make line at all, and make_document offered',
+    !cl.some(l => MAKE_ANY.test(l)) && tools().includes('make_document'), { lines: cl, tools: tools() });
+  ok('  …and no line about files either (nothing asked about filing)', cl.length === 0, cl);
+  // SV (FM9): a make question that also asks about filing says the files lines, and still no make line.
+  await ask('turf.two', { message: 'make a PDF of the open POs and attach it to PO-0118', renders: CONSOLE.concat(['places', 'po-file', 'make']) });
+  const cf = lineOf();
+  ok('  a console that claims \'make\', make words that also ask about filing: the files lines, and still no make line',
+    cf.length > 0 && !cf.some(l => MAKE_ANY.test(l)), cf);
+  await ask('field.one', { message: M, renders: CONSOLE.concat(['places', 'po-file', 'make']) });
+  const fl = lineOf();
+  ok('a console that claims \'make\', a field-only login (no library): told it cannot make a file here, and no make_document',
+    fl.includes(MK_NOLIB) && !fl.includes(MK_OLD) && !fl.includes(MK_PANEL) && !tools().includes('make_document'), { lines: fl, tools: tools() });
+  for (const [label, extra] of [['an old console', {}], ['the panel', { renders: PANEL, listens: ['po', 'doc'] }]]) {
+    await ask('field.one', Object.assign({ message: M }, extra));
+    const l = lineOf();
+    ok(`  …the same login on ${label}: no library, never a reload or the console`, l.includes(MK_NOLIB) && !l.includes(MK_OLD) && !l.includes(MK_PANEL), l);
+  }
 }
 
 async function earlierFiles() {
@@ -361,7 +400,7 @@ async function earlierFiles() {
   script = () => ({ text: 'Got it.', stop: 'end_turn' });
   const m1 = await ask('turf.two', { message: 'what is in this photo?', attachments: [gp] });
   const t3 = m1.body.threadId;
-  const MAKE_LINE = 'You cannot make a file (a PDF, Excel, Word or CSV file) in this build. You can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+  const MAKE_LINE = MK_OLD;
   for (const m of ["make a PDF of last week's tickets and file it in General / Non-Job documents, Office folder",
     'make a PDF of the open POs and attach it to PO-0118', 'can you create a document and upload a file?']) {
     const seen = [];
@@ -401,8 +440,8 @@ async function reviewTurns() {
       offered().includes('propose_attach_to_purchase_order') && offered().includes('propose_file_to_documents'), offered());
   }
   await ask('turf.two', { message: 'approve PO-0120 and save it as a PDF' });
-  ok('"approve PO-0120 and save it as a PDF": the PO change tool, and the "cannot make a file" line for the PDF',
-    offered().includes('propose_purchase_order_change') && lineOf().some(l => /cannot make a file/.test(l)), { o: offered(), l: lineOf() });
+  ok('"approve PO-0120 and save it as a PDF": the PO change tool, and the make line for the PDF',
+    offered().includes('propose_purchase_order_change') && lineOf().includes(MK_OLD), { o: offered(), l: lineOf() });
 
   const d = await libDoc('turf.two', 'kerb-photo.png', 'A photo of a kerb.');
   const r1 = await ask('turf.two', { message: 'what is in this photo?', attachments: [d] });
@@ -447,6 +486,7 @@ async function ledgerAndBounds() {
     await screenshotTurn();
     await byLogin();
     await helpAndMake();
+    await makeLines();
     await earlierFiles();
     await reviewTurns();
     await ledgerAndBounds();

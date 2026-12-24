@@ -395,8 +395,14 @@ const FILES_PANEL = 'This is the Mathis panel, which files nothing: files are pu
 const FILES_OLD_CONSOLE = 'This copy of the Mathis page is from before files could be filed here, so it cannot put a file on an order or in Documents. Reloading the page lets them file one, with a card they confirm.';
 const FILES_NONE = 'This login cannot put files on purchase orders or in Documents: that takes level 2 or above in a division whose pages have them.';
 const FILES_EARLIER = 'Files attached earlier in this conversation can still be filed (name them as earlier).';
-// Until Mathis makes files (docs8 C replaces this line).
-const MAKE_NOT_YET = 'You cannot make a file (a PDF, Excel, Word or CSV file) in this build. You can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+// docs8 F1: make words where no file can be made. A console tab from before
+// the made-file card (no 'make' claim) is told a reload brings it; the
+// floating panel, that files are made in the console; a login with no
+// library, that it cannot make one. Written to the model ("you" is Mathis,
+// "them" the user), as the lines above.
+const MAKE_OLD_CONSOLE = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+const MAKE_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
+const MAKE_NO_LIBRARY = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
 
 function wordList(items, last) {
   return items.length < 2 ? (items[0] || '') : `${items.slice(0, -1).join(', ')} ${last} ${items[items.length - 1]}`;
@@ -454,7 +460,8 @@ function olderPlaces(authz) {
  * The lines about files for this turn (docs8 A). o: { panel, files (the
  * console claims 'files'), hadFiles, attached (files on this question),
  * makeHelp, places (docs8 B: the console claims 'places'), placesOld (a
- * console without the claim asked to file into one of them) }.
+ * console without the claim asked to file into one of them), make (docs8
+ * F1: make words on a console that claims 'make') }.
  */
 function filesLine(authz, o = {}) {
   const out = [];
@@ -472,7 +479,11 @@ function filesLine(authz, o = {}) {
     if (older) out.push(older);
     if ((places || more) && o.hadFiles && !o.attached) out.push(FILES_EARLIER);
   }
-  if (o.makeHelp) out.push(MAKE_NOT_YET);
+  // docs8 F1: o.make, make words on a console that claims 'make': a line
+  // only for a login with no library (one with a library gets none: the
+  // file comes as its card).
+  const noLib = !library_.hasLibrary(authz);
+  if (o.makeHelp || (o.make && noLib)) out.push(noLib ? MAKE_NO_LIBRARY : o.panel ? MAKE_PANEL : MAKE_OLD_CONSOLE);
   return out;
 }
 
@@ -1000,12 +1011,14 @@ module.exports = async (req, res) => {
 
   // docs8 A: where this login can put a file, when the words ask about files
   // or making one, in the console or the panel, in the user's own thread.
+  // docs8 F1: also make words from a console that claims 'make' whose login has no library.
   const filesTold = claimsAction && Boolean(threadOwned && threadId) && !sharedThread
     && Boolean(actionGate.filesHelp || actionGate.makeHelp || actionGate.placesOld
-      || (!attachments.length && (actionGate.filesAsked || actionGate.files)));
+      || (!attachments.length && (actionGate.filesAsked || actionGate.files))
+      || (actionGate.make && !library_.hasLibrary(authz)));
   const filesLines = filesTold
     ? filesLine(authz, { panel: panelTurn, files: renders.includes('files'), hadFiles, attached: attachments.length, makeHelp: actionGate.makeHelp,
-      places: renders.includes('places'), placesOld: actionGate.placesOld })
+      places: renders.includes('places'), placesOld: actionGate.placesOld, make: Boolean(actionGate.make) })
     : [];
 
   const context = [

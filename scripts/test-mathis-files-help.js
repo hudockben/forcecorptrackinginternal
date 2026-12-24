@@ -312,7 +312,7 @@ const lineOf = (authz, o) => (typeof askApi.filesLine === 'function' ? askApi.fi
     && /FILES THIS LOGIN CAN FILE: onto purchase orders and their deliveries \(the order's paperclip\) in Turf Management; into a job's Documents \(its folders, or General \/ Non-Job\) in Turf Management\./.test(t), t);
   ok('  …the library\'s own words for who it can share with, up to level 1 and up', /their Mathis library as Only me, and they can share it from the library with Turf Management \(everyone there, sales included \/ level 1 and up\)\./.test(t), t);
   ok('  …and names no division it does not hold', Boolean(l2) && !OTHERS.test(t), t);
-  ok('  no earlier-files line without files earlier, and no make line without make words', Boolean(l2) && !/earlier in this conversation/.test(t) && !/cannot make a file/.test(t), t);
+  ok('  no earlier-files line without files earlier, and no make line without make words', Boolean(l2) && !/earlier in this conversation/.test(t) && !/make a file|could make files|Files are made/.test(t), t);
   const q = (lineOf(A({ quarry: 'level2' })) || []).join('\n');
   ok('T(A)-5 L2 Quarry: Quarry orders and deliveries, and no Documents', /onto purchase orders and their deliveries \(the order's paperclip\) in Quarry\. No Documents for Quarry: orders and deliveries only\./.test(q)
     && !/into a job's Documents/.test(q) && !/Turf/.test(q), q);
@@ -334,8 +334,27 @@ const lineOf = (authz, o) => (typeof askApi.filesLine === 'function' ? askApi.fi
   const earlier = (lineOf(A({ turf: 'level2' }), { hadFiles: true, attached: 0 }) || []).join('\n');
   ok('files attached earlier and none now: "can still be filed (name them as earlier)"', /Files attached earlier in this conversation can still be filed \(name them as earlier\)\./.test(earlier), earlier);
   ok('  …not when a file is on this question', !/earlier in this conversation/.test((lineOf(A({ turf: 'level2' }), { hadFiles: true, attached: 1 }) || []).join('\n')));
-  const mk = (lineOf(A({ turf: 'level2' }), { makeHelp: true }) || []).join('\n');
-  ok('make words: "You cannot make a file ... in this build", and a table can be copied as CSV', /You cannot make a file \(a PDF, Excel, Word or CSV file\) in this build\. You can write the text in your answer, and a table drawn under your answer can be copied as CSV\./.test(mk), mk);
+  // docs8 F1: make words where no file can be made, by widget and login.
+  const MK_OLD = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+  const MK_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
+  const MK_NOLIB = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
+  const mk = lineOf(A({ turf: 'level2' }), { makeHelp: true }) || [];
+  ok('T(F)-help an old console (no \'make\' claim), make words: told a reload lets them ask for a PDF, Excel, Word or CSV file', mk.includes(MK_OLD)
+    && !mk.includes(MK_PANEL) && !mk.some(l => /in this build/.test(l)), mk);
+  const mkPanel = lineOf(A({ turf: 'level2' }), { panel: true, makeHelp: true }) || [];
+  ok('T(F)-help the panel, make words: files are made in the Mathis console, as a card to preview, download or save', mkPanel.includes(MK_PANEL)
+    && !mkPanel.includes(MK_OLD), mkPanel);
+  const mkCan = lineOf(A({ turf: 'level2' }), { make: true, places: true }) || [];
+  ok('T(F)-help a console that claims \'make\', make words, a login with a library: no make line at all', mkCan.length > 0
+    && !mkCan.some(l => /make a file|could make files|Files are made|make one/.test(l)), mkCan);
+  const fieldMake = A({ timesheet: 'level1', fuel: 'level1' });
+  const mkNoLib = lineOf(fieldMake, { make: true, places: true }) || [];
+  ok('T(F)-help a console that claims \'make\', a login with no library: told it cannot make a file here', mkNoLib.includes(MK_NOLIB)
+    && !mkNoLib.includes(MK_OLD) && !mkNoLib.includes(MK_PANEL), mkNoLib);
+  ok('  …and the same login on an old console or the panel: no library, never a reload or the console',
+    [lineOf(fieldMake, { makeHelp: true }), lineOf(fieldMake, { panel: true, makeHelp: true })].every(x => (x || []).includes(MK_NOLIB)
+      && !(x || []).includes(MK_OLD) && !(x || []).includes(MK_PANEL)));
+  ok('  the old line ("in this build") is gone', !/in this build/.test(fs.readFileSync(root('api/ai/mathis.js'), 'utf8')));
   const buyer = (lineOf(A({ purchase_orders: 'level2' })) || []).join('\n');
   ok('central purchasing: orders and deliveries on the lists purchasing reaches, the General list included, and no Documents',
     /onto purchase orders and their deliveries \(the order's paperclip\) in Turf Management, Paving, Kiewit Pinetree, Kiewit Mansio, Quarry and the General list\./.test(buyer)

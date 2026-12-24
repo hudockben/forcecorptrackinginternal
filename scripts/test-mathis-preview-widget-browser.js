@@ -485,7 +485,7 @@ async function main() {
       ok('  nor with an answer that offers Preview', S.assets.length === 0 && await p.evaluate(() => typeof window.MathisPreview === 'undefined'), S.assets);
       await p.click('#mathis-log .mathis-src li >> nth=0 >> button:text-is("Preview")');
       await p.waitForSelector('.mpv-root', { timeout: 8000 });
-      ok('  but once a file is previewed, by its own versioned URL, once', S.assets.length === 1 && /^\/mathis-preview\.js\?v=v1$/.test(S.assets[0]), S.assets);
+      ok('  but once a file is previewed, by its own versioned URL, once', S.assets.length === 1 && /^\/mathis-preview\.js\?v=v2$/.test(S.assets[0]), S.assets);
       await p.keyboard.press('Escape');
       await readerGone(p);
       ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));

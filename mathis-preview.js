@@ -1624,10 +1624,13 @@
     };
   }
 
+  // Where the file is from, in the caption row: the host's words where it
+  // gives them (docs8 F1: a file Mathis made, not saved yet), else the library.
+  const fromIn = host => (host && typeof host.fromWords === 'string' && host.fromWords) || 'from the library';
   async function loadLibrary(r) {
     const spec = r.spec;
     r.title.textContent = spec.title || 'Document';
-    r.subParts = [kindIn(r.host, spec.kind), 'from the library'];
+    r.subParts = [kindIn(r.host, spec.kind), fromIn(r.host)];
     setSub(r);
     loadingView(r, 'Loading\u2026');
     const j = await r.host.request('GET', '?id=' + enc(spec.id), undefined, r.signal);
@@ -1640,7 +1643,7 @@
     const kind = doc.kind;
     // Kind, size, pages: the order of the caption row under an answer and of a card.
     r.subParts = [kindIn(r.host, kind) || 'File', sizeIn(r.host, doc.sizeBytes),
-      kind === 'pdf' && doc.pages ? doc.pages + (doc.pages === 1 ? ' page' : ' pages') : '', 'from the library'];
+      kind === 'pdf' && doc.pages ? doc.pages + (doc.pages === 1 ? ' page' : ' pages') : '', fromIn(r.host)];
     setSub(r);
     if (FINISHED.indexOf(doc.status) < 0) {
       showMessage(r, 'This document is still being uploaded or read.');

@@ -584,18 +584,20 @@ const sheet = (format, title = 'Intercompany entries', extra = {}) => Object.ass
     section('6. Make words do not open the purchase-order tools on a console that claims \'make\'');
     await part('gate', async () => {
       script = () => ({ text: 'ok' });
-      // docs8 A's "cannot make a file yet" line, sent in the turn's own text.
-      const cannotMake = i => /You cannot make a file/.test(J((sent[i] || {}).messages || []));
+      // The make line sent in the turn's own text (docs8 F1: a console
+      // without the claim is told a reload lets them ask for the file).
+      const cannotMake = i => /from before Mathis could make files here, so it cannot make one\. Reloading the page lets them ask for a PDF, Excel, Word or CSV file\./.test(J((sent[i] || {}).messages || []));
+      const anyMakeLine = i => /make a file|make files here|Files are made in the Mathis console/.test(J((sent[i] || {}).messages || []));
       await ask('mk-turfpav', { message: 'make a spreadsheet of last week\'s truck tickets', division: 'all', renders: ['query', 'library', 'action', 'make'], turnId: newTurnId() });
       const withMake = toolNames(0);
-      const withMakeLine = cannotMake(0);
+      const withMakeLine = cannotMake(0) || anyMakeLine(0);
       await ask('mk-turfpav', { message: 'make a spreadsheet of last week\'s truck tickets', division: 'all', renders: ['query', 'library', 'action'], turnId: newTurnId() });
       const without = toolNames(0);
       const withoutLine = cannotMake(0);
       ok('with \'make\': make_document, and no purchase-order tool', withMake.includes('make_document') && !withMake.some(n => /^propose_purchase_order/.test(n)), withMake.join(','));
-      ok('…and no "cannot make a file" line (docs8 A\'s make help is for a console without the claim)', !withMakeLine);
+      ok('…and no make line at all (docs8 A\'s make help is for a console without the claim; F1: one with it gets none)', !withMakeLine);
       // Without the claim the words read as before C: docs8 A's make help, no
-      // purchase-order tool, no make_document, and the "cannot make a file" line.
+      // purchase-order tool, no make_document, and the make line (F1: reload).
       ok('without: as before (A\'s make help: no purchase-order tool, no make_document, the line)', !without.some(n => /^propose_purchase_order/.test(n)) && !without.includes('make_document') && withoutLine, without.join(','));
       await ask('mk-turfpav', { message: 'add a delivery to PO-0120 and make a pdf', division: 'all', renders: ['query', 'library', 'action', 'make'], turnId: newTurnId() });
       const both = toolNames(0);

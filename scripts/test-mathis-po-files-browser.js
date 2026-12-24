@@ -767,10 +767,11 @@ async function olderTab() {
   // The build before: the same console, claiming neither 'po-file' on its
   // questions nor in its caps.
   const src = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
-  // (With docs8 B's 'places' before it in both lists.)
-  const old = src.replace("'compare', 'places', 'po-file'])", "'compare', 'places'])")
-    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file']", "payload.caps = inConsole() ? ['files', 'multi', 'places']");
-  ok('(setup) a console that does not claim \'po-file\'', old !== src && !old.includes("'po-file']"));
+  // (With docs8 B's 'places' before it in both lists, and docs8 F1's
+  // 'make' after it, which a tab from before 'po-file' never claimed either.)
+  const old = src.replace("'compare', 'places', 'po-file', 'make'])", "'compare', 'places'])")
+    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make']", "payload.caps = inConsole() ? ['files', 'multi', 'places']");
+  ok('(setup) a console that does not claim \'po-file\'', old !== src && !/'po-file'(?:, '[a-z-]+')*\]/.test(old));
   const pb = await newPage(ctx, 'alex.r');
   // The same conversation, as a second tab of it would open it.
   const kept = await page.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(sessionStorage))));

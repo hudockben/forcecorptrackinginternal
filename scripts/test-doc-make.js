@@ -589,12 +589,13 @@ const TICKETS_MADE = () => ({ held: [], heldAll: [], heldSome: [], totalsHeldAll
     }
     const sheet = 'make a spreadsheet of last week\'s truck tickets';
     // Without the claim the words read as before C: docs8 A's make help (no
-    // purchase-order or family tool, and the "cannot make a file yet" line).
+    // purchase-order or family tool, and the make line: docs8 F1, a reload
+    // lets them ask for the file).
     const noMake = g(sheet, ['query', 'action']);
     assert('a console without \'make\': "make a spreadsheet…" reads as before (A\'s make help, no tool)',
       noMake.makeHelp === true && noMake.po === false && !noMake.offer && !noMake.make, J(noMake));
     assert('a console with \'make\': it is a document, not a purchase order', g(sheet, make).po === false && g(sheet, make).make === true);
-    assert('…and A\'s "cannot make a file yet" help is only for a console without the claim', g(sheet, make).makeHelp === false, J(g(sheet, make)));
+    assert('…and A\'s make help (F1: "reload the page" or "made in the console") is only for a widget without the claim', g(sheet, make).makeHelp === false, J(g(sheet, make)));
     assert('…"make a PO for this order" is still a purchase order', g('make a PO for Job 1001 Maple Park Fields', make).po === true);
     assert('…a shared conversation never reads make words', !g(sheet, make, { shared: true }).make);
     // Words that name a purchase order are a purchase-order request first.
@@ -611,7 +612,7 @@ const TICKETS_MADE = () => ({ held: [], heldAll: [], heldSome: [], totalsHeldAll
     }
     // docs9 F1: with 'make' claimed, "it" beside a file asked to be made is
     // still that file, never one attached earlier: no filing tool, and no
-    // "cannot make a file" line (this console makes it). A file named in the
+    // make line (this console makes it). A file named in the
     // filing words is still filed.
     const madeThenFiled = g('make a PDF of the open POs and attach it to PO-0118', caps, { hadFiles: true });
     assert('a console with \'make\': "make a PDF ... and attach it to PO-0118" with a file earlier offers no filing tool and no make-help line',
