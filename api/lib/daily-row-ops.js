@@ -175,6 +175,7 @@ const WORDS = {
   tooOld: 'That delete was more than 24 hours ago, so it can no longer be undone here.',
   deletedAgain: 'This entry was deleted again since, by another change, so this Undo no longer applies.',
   present: 'This entry is on the job; there is nothing to bring back.',
+  alreadyRestored: 'This entry is already back on the job. Nothing was changed.',
   idTaken: 'This entry\'s id is now used by another record, so it cannot be brought back.',
   notBack: 'This entry cannot be brought back.',
   orderGone: 'The order this delivery was on has been deleted. Restore the order first, at level 3, then bring the delivery back.',
@@ -1096,7 +1097,7 @@ async function restoreRow(ctx) {
   // (its receipt says so), else by nothing this can undo.
   if (await readRow(sql, companyCode, division, id)) return restorePresent(ctx, { id, of });
   const t = await readTomb(sql, companyCode, division, id);
-  if (!t) return res.status(409).json(refused(WORDS.notBack));
+  if (!t) return restoreUntombed(ctx, { id, rid, of, print, answerOf });
   const tsnap = isObj(t.snapshot) ? t.snapshot : {};
   const links = isObj(tsnap._links) ? tsnap._links : {};
   if (t.via !== 'daily-remove' || links.rid !== of) return res.status(409).json(refused(WORDS.deletedAgain));
@@ -1114,11 +1115,36 @@ async function restoreRow(ctx) {
   return restoreInPlace(ctx, { id, rid, of, print, links, answerOf });
 }
 
-/** The row this Undo would bring back is on the job already. */
+/**
+ * The row this Undo would bring back is on the job already: 'alreadyRestored'
+ * where an Undo of this remove put it there (its receipt says so; the row
+ * itself is not sent, so nothing of it is answered at any level), else the
+ * refusal that it is there (the id was written again since, by something
+ * this cannot undo).
+ */
 async function restorePresent(ctx, { id, of }) {
   const { res, sql, companyCode, division } = ctx;
-  if (await restoredBefore(sql, companyCode, division, of)) return res.json({ ok: true, status: 'alreadyRestored', id });
+  if (await restoredBefore(sql, companyCode, division, of)) {
+    return res.json({ ok: true, status: 'alreadyRestored', id, detail: WORDS.alreadyRestored });
+  }
   return res.status(409).json(refused(WORDS.present));
+}
+
+/**
+ * No tombstone for the row, read after the row itself was not found: another
+ * Undo of this remove may have landed between the two reads (its one
+ * statement puts the row in and lifts the tombstone), so both are read again
+ * before anything is answered. This very request's receipt (the same Undo
+ * sent twice at once, the other first): its answer, at the caller's level.
+ * The row on the job now: restorePresent's answer. Neither: the row cannot
+ * be brought back.
+ */
+async function restoreUntombed(ctx, { id, rid, of, print, answerOf }) {
+  const { res, sql, companyCode, division } = ctx;
+  const theirs = await readReceipt(sql, companyCode, division, rid);
+  if (theirs) return replay(ctx, theirs, print, answerOf, resumeRestore(ctx, rid));
+  if (await readRow(sql, companyCode, division, id)) return restorePresent(ctx, { id, of });
+  return res.status(409).json(refused(WORDS.notBack));
 }
 
 /**

@@ -92,6 +92,14 @@ const hasAny = (o, keys) => Boolean(o) && keys.some(k => Object.prototype.hasOwn
 const PAYROLL_EDIT = 'This row comes from payroll; un-approve it in payroll to change it.';
 const TOO_LARGE_TEXT = 'A number in this change is too large to store on a daily entry.';
 const PAYROLL_DELETE = 'This row was auto-injected from a payroll-approved timesheet and cannot be deleted from the division tab. Un-approve the timesheet entry in payroll.html instead.';
+const ALREADY_RESTORED = 'This entry is already back on the job. Nothing was changed.';
+const NOT_BACK = 'This entry cannot be brought back.';
+// Every key anywhere in an answer (a money key nested in a part counts too).
+const keysIn = (v, out = new Set()) => {
+  if (Array.isArray(v)) v.forEach(x => keysIn(x, out));
+  else if (v && typeof v === 'object') Object.keys(v).forEach(k => { out.add(k); keysIn(v[k], out); });
+  return out;
+};
 
 // ── Who signs in ─────────────────────────────────────────────────────────
 const ALL = { turf: 'admin', paving: 'admin', kiewit: 'admin', mansio: 'admin', trucking: 'admin', purchase_orders: 'admin' };
@@ -619,6 +627,7 @@ const quietly = async fn => {
     ok('…its receipt', (await receiptOf(rs)) && (await receiptOf(rs)).snapshot.of === rm);
     const again = await restore('un-1', rm, { as: 't_l3' });
     ok('another Undo of the same delete afterwards: alreadyRestored, no receipt', again.statusCode === 200 && again.body.status === 'alreadyRestored', again.body);
+    ok('…saying so in plain words, with nothing of the row', again.body.detail === ALREADY_RESTORED && !('row' in again.body), again.body);
 
     // A Daily Tracking delivery (a row naming an order's number).
     await makeOrder('po-102', 'PO-0102', [], { job: 'job-a' });
@@ -707,6 +716,87 @@ const quietly = async fn => {
     const statuses = [c1.body.status, c2.body.status].sort().join(',');
     ok('two at once from two connections: one ok, one alreadyRestored, the row there once', statuses === 'alreadyRestored,ok'
       && (await q(`SELECT count(*)::int AS n FROM daily_tracking WHERE row_id = 'un-6b'`))[0].n === 1, [c1.body, c2.body]);
+
+    // An Undo held between its two reads (the row: not there; then its
+    // tombstone) while another send of the Undo lands: the other's statement
+    // puts the row in and lifts the tombstone, so this one finds neither. It
+    // reads again and says the row is back, never 'cannot be brought back'.
+    const holdAtTomb = (id, during) => {
+      sqlHook = async (text, values) => {
+        if (/SELECT record_id, via, snapshot, deleted_by, po_number/.test(text) && values.includes(id)) {
+          sqlHook = null;
+          await during();
+        }
+      };
+    };
+    const countOf = async id => (await q('SELECT count(*)::int AS n FROM daily_tracking WHERE row_id = $1', [id]))[0].n;
+    await sqlRow('un-6c');
+    await addTicket('tr-6c', 'un-6c');
+    const rm6c = newRid(), rs6cA = newRid(), rs6cB = newRid();
+    await remove('un-6c', { rid: rm6c });
+    let first6c = null;
+    holdAtTomb('un-6c', async () => { first6c = await restore('un-6c', rm6c, { rid: rs6cA }); });
+    const second6c = await restore('un-6c', rm6c, { rid: rs6cB });
+    sqlHook = null;
+    ok('another Undo landing between an Undo\'s row read and its tombstone read: that one answers alreadyRestored, in plain words',
+      first6c && first6c.body.status === 'ok' && second6c.statusCode === 200 && second6c.body.status === 'alreadyRestored'
+        && second6c.body.detail === ALREADY_RESTORED && second6c.body.id === 'un-6c', [first6c && first6c.body, second6c.statusCode, second6c.body]);
+    ok('…no receipt of its own, nothing of the row in it, the row there once, the ticket on it', !(await receiptOf(rs6cB)) && Boolean(await receiptOf(rs6cA))
+      && !('row' in second6c.body) && (await countOf('un-6c')) === 1 && (await ticketOf('tr-6c')).tr_row_id === 'un-6c', [second6c.body, await countOf('un-6c')]);
+    // The same Undo sent twice (one rid), the second held there.
+    await sqlRow('un-6d');
+    const rm6d = newRid(), rs6d = newRid();
+    await remove('un-6d', { rid: rm6d });
+    let first6d = null;
+    holdAtTomb('un-6d', async () => { first6d = await restore('un-6d', rm6d, { rid: rs6d }); });
+    const second6d = await restore('un-6d', rm6d, { rid: rs6d });
+    sqlHook = null;
+    ok('the same Undo sent twice, the second held between its reads: the first one\'s answer, replayed',
+      first6d && first6d.body.status === 'ok' && second6d.statusCode === 200 && second6d.body.status === 'ok' && second6d.body.replayed === true
+        && second6d.body.id === 'un-6d' && isV(second6d.body.version) && second6d.body.version === first6d.body.version, [first6d && first6d.body, second6d.statusCode, second6d.body]);
+    ok('…one receipt, the row there once', Boolean(await receiptOf(rs6d)) && (await countOf('un-6d')) === 1);
+    // ...at level 2: the replay shows no money and no inventory entry.
+    await sqlRow('un-6e');
+    await addInventory('inv-6e', 'un-6e');
+    const rm6e = newRid(), rs6e = newRid(), rs6e2 = newRid();
+    await remove('un-6e', { rid: rm6e, as: 't_l2' });
+    let first6e = null;
+    holdAtTomb('un-6e', async () => { first6e = await restore('un-6e', rm6e, { rid: rs6e, as: 't_l2' }); });
+    const second6e = await restore('un-6e', rm6e, { rid: rs6e, as: 't_l2' });
+    sqlHook = null;
+    const keys6e = keysIn(second6e.body);
+    ok('…at level 2: replayed with the row but no money anywhere, and no inventory part', first6e && first6e.body.status === 'ok'
+      && second6e.statusCode === 200 && second6e.body.replayed === true && second6e.body.row && second6e.body.row.id === 'un-6e'
+      && !MONEY.some(k => keys6e.has(k)) && !keys6e.has('inventory') && JSON.stringify(second6e.body).indexOf('inventory') === -1
+      && (await inventoryOf('inv-6e')).inv_row_id === 'un-6e', [first6e && first6e.body, second6e.body]);
+    const third6e = await restore('un-6e', rm6e, { rid: rs6e2, as: 't_l2' });
+    ok('…and a level 2\'s other Undo of it: alreadyRestored with no row, no money', third6e.statusCode === 200 && third6e.body.status === 'alreadyRestored'
+      && !('row' in third6e.body) && !MONEY.some(k => keysIn(third6e.body).has(k)), third6e.body);
+    // The id written again by another way between the reads (no Undo of this
+    // remove): refused as on the job, never the other way's row undone.
+    await sqlRow('un-6f');
+    const rm6f = newRid(), rs6f = newRid();
+    await remove('un-6f', { rid: rm6f });
+    holdAtTomb('un-6f', async () => {
+      await q(`DELETE FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = 'un-6f'`, [CO]);
+      await sqlRow('un-6f', { hours: 3 });
+    });
+    const r6f = await restore('un-6f', rm6f, { rid: rs6f });
+    sqlHook = null;
+    ok('the id written again by another way between the reads: refused as on the job, in words; nothing written, no receipt',
+      r6f.statusCode === 409 && r6f.body.error === 'Refused' && /nothing to bring back/.test(r6f.body.detail) && r6f.body.detail !== NOT_BACK
+        && !(await receiptOf(rs6f)) && (await countOf('un-6f')) === 1 && num((await rowById('un-6f')).labor_hours) === 3, [r6f.statusCode, r6f.body]);
+    // Neither there when read again: it cannot be brought back (as before).
+    await sqlRow('un-6g');
+    const rm6g = newRid(), rs6g = newRid();
+    await remove('un-6g', { rid: rm6g });
+    holdAtTomb('un-6g', async () => {
+      await q(`DELETE FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = 'un-6g'`, [CO]);
+    });
+    const r6g = await restore('un-6g', rm6g, { rid: rs6g });
+    sqlHook = null;
+    ok('the tombstone gone between the reads and no row: cannot be brought back, in words, nothing written', r6g.statusCode === 409
+      && r6g.body.error === 'Refused' && r6g.body.detail === NOT_BACK && !(await receiptOf(rs6g)) && !(await anyRow('un-6g')), [r6g.statusCode, r6g.body]);
 
     // Level 2.
     await sqlRow('un-7');
