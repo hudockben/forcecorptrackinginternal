@@ -362,6 +362,10 @@ function reads() {
   // Errors and a correction.
   out.push({ name: 'query_data', input: { dataset: 'no_such_area' } });
   out.push({ name: 'query_data', input: { dataset: 'jobs', columns: ['job', 'no_such_field'] } });
+  // A field refused by its payIn, naming the asker's level in Intercompany
+  // (engine payShutReason): every column of the list is more than a read
+  // may ask for, so this is the read that reaches it.
+  out.push({ name: 'query_data', input: { dataset: 'intercompany_billing', columns: ['date', 'ic_amount'] } });
   out.push({ name: 'query_data', input: { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Sampel Job 1' }] } });
   out.push({ name: 'get_division_figures', input: { division: 'no_such_division' } });
   return out;
@@ -429,6 +433,20 @@ function divisionsNamed(text) {
   for (const [d, name] of DIV_NAMES) if (text.includes(`"${d}"`) || new RegExp(`\\b${esc(name)}\\b`).test(text)) out.add(d);
   return out;
 }
+/*
+ * The sentences of a refusal that say a login's level and name division d
+ * ("IC amount needs level 3 or admin in Intercompany; this login holds level
+ * 2 there", "...level 1 in Dust Control."): a reader who does not hold d is
+ * told the asker's level there unless their own run says the same, word for
+ * word. Naming d in their own run is not enough: theirs may say "this login
+ * does not hold Intercompany".
+ */
+const SAYS_LEVEL = /\bthis login (?:holds|does not hold)\b|\blevel \d (?:in|and)\b|\bno level that reaches it\b|\bneeds level \d\b/;
+function levelSentences(text, d) {
+  const name = tools_.HUMAN[d];
+  return String(text).split(/(?<=\.)\s+/).filter(s => SAYS_LEVEL.test(s)
+    && (s.includes(`"${d}"`) || new RegExp(`\\b${esc(name)}\\b`).test(s)));
+}
 /** Records areas an error names (by key), and fields of the read's own area. */
 function namesIn(text, dsKey) {
   const out = { datasets: [], fields: [] };
@@ -468,7 +486,14 @@ function leaks(owner, mine, R, r) {
   }
   const mineText = textOf(mine.view);
   for (const d of divisionsNamed(textOf(owner.view))) {
-    if (!heldBy(R, d) && !divisionsNamed(mineText).has(d)) bad.push(`division ${d}`);
+    if (heldBy(R, d)) continue;
+    if (!divisionsNamed(mineText).has(d)) { bad.push(`division ${d}`); continue; }
+    // A refusal's sentence (a digest's wording is the model's guidance, and
+    // its figures are compared above).
+    if (owner.view.json) continue;
+    const theirs = levelSentences(mineText, d);
+    const told = levelSentences(textOf(owner.view), d).find(x => !theirs.includes(x));
+    if (told) bad.push(`division ${d}, the asker's level: ${told.slice(0, 160)}`);
   }
   return bad;
 }

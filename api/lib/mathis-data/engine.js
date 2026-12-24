@@ -1150,10 +1150,18 @@ async function runQuery(c, registry, input) {
   // tab — in at least one of them.
   const visibleFields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, c.authz, d, t, f)));
 
+  // The fields refused by their payIn (each named with this login's level in
+  // that division, payShutReason): their keys record that division too.
+  const payShut = [];
   let plan;
-  try { plan = normalise(ds, input, visibleFields, f => payShutReason(ds, c.authz, f)); }
-  catch (err) {
-    if (err instanceof QueryError) return { error: err.message, used: usedAt('fields', { visibleFields }) };
+  try {
+    plan = normalise(ds, input, visibleFields, f => {
+      const why = payShutReason(ds, c.authz, f);
+      if (why) payShut.push(f);
+      return why;
+    });
+  } catch (err) {
+    if (err instanceof QueryError) return { error: err.message, used: usedAt('fields', { visibleFields, payShut }) };
     throw err;
   }
 

@@ -669,6 +669,70 @@ const squash = s => s.replace(/\s+/g, ' ').trim();
       assert('…and opening it is the one 404', is404(o9));
     });
 
+    // ── A refusal of the intercompany list ───────────────────────────────
+    // Its sentence names the asker's level in each division the list is
+    // reached through ("this login holds level 1 in Dust Control"): a reader
+    // who does not hold one of them is stopped at that pair, as at any other
+    // pair that names a division they lack. The keys are the real engine's,
+    // as the question endpoint records them.
+    await part('An intercompany list refusal stops a reader who lacks a division whose level it names', async () => {
+      const data = require(root('api/lib/mathis-data'));
+      const reader = async (tid, u) => { const r = await open(u, tid); return r.statusCode === 200 ? r.body.messages.length / 2 : 0; };
+      const O = await mkUser(CO, 'sh-icref-owner', { dust: 'level1' }, 'level1');
+      const out = await quiet(async () => data.runQuery({ sql: nsql, companyCode: CO, authz: await authzOf(O), division: null },
+        { dataset: 'intercompany_billing', columns: ['date', 'customer_total'] }));
+      assert('(a Dust Control level 1 with no Intercompany or Trucking role is refused the customer charge, by a sentence naming its level)',
+        /this login holds level 1 in Dust Control\./.test(String(out && out.error)) && Array.isArray(out.used), out && String(out.error).slice(0, 200));
+      const aKeys = (out.used || []).map(k => ({ key: k.key, detail: k.detail || null }));
+      const tid = await mkConv(O, [{}, { a: 'Sample refusal words', aKeys }, {}]);
+      const noDust = await mkUser(CO, 'sh-icref-nodust', { intercompany: 'level3', trucking: 'level3' }, 'level3');
+      const noTruck = await mkUser(CO, 'sh-icref-notruck', { intercompany: 'level3', dust: 'level3' }, 'level3');
+      const all3 = await mkUser(CO, 'sh-icref-all', { intercompany: 'level3', trucking: 'level1', dust: 'level1' }, 'level1');
+      const r = await shareNow(O, tid, { visibility: 'people', addPeople: [noDust.id, noTruck.id, all3.id] });
+      assert('(shared by name with three readers)', r.statusCode === 200, r.body);
+      const o = await open(noDust, tid);
+      assert('a reader in Intercompany and Trucking but not Dust Control is stopped at that pair, and never given its words',
+        await reader(tid, noDust) === 1 && !words(o).includes('Sample refusal words'), [await reader(tid, noDust), aKeys.map(k => k.key)]);
+      assert('…so is one in Intercompany and Dust Control but not Trucking, which the sentence says the asker did not hold',
+        await reader(tid, noTruck) === 1, [await reader(tid, noTruck), aKeys.map(k => k.key)]);
+      assert('…while one who holds all three reads past it', await reader(tid, all3) === 3, [await reader(tid, all3), aKeys.map(k => k.key)]);
+      await q('DELETE FROM mathis_threads WHERE id = $1', [tid]);
+    });
+
+    // The IC amount refused by its payIn: the sentence says the asker's
+    // level in Intercompany ("IC amount needs level 3 or admin in
+    // Intercompany; this login holds level 2 there"), and Mathis may pass it
+    // on as "IC", which names no division for the scan. The refusal's own
+    // keys stop a Trucking level 3 reader without Intercompany at that pair;
+    // a reader who holds Intercompany reads past it. The keys are the real
+    // engine's plus the scan of the answer, as the question endpoint
+    // records them.
+    await part('A refusal of the IC amount stops a reader who does not hold Intercompany, whatever the answer calls it', async () => {
+      const data = require(root('api/lib/mathis-data'));
+      const reader = async (tid, u) => { const r = await open(u, tid); return r.statusCode === 200 ? r.body.messages.length / 2 : 0; };
+      const O = await mkUser(CO, 'sh-icamt-owner', { intercompany: 'level2', trucking: 'level3' }, 'level3');
+      const OA = await authzOf(O);
+      const out = await quiet(async () => data.runQuery({ sql: nsql, companyCode: CO, authz: OA, division: null },
+        { dataset: 'intercompany_billing', columns: ['date', 'ic_amount'] }));
+      assert('(an Intercompany level 2 with Trucking level 3 is refused the IC amount, by a sentence naming its Intercompany level)',
+        /IC amount needs level 3 or admin in Intercompany; this login holds level 2 there/.test(String(out && out.error)) && Array.isArray(out.used),
+        out && String(out.error).slice(0, 200));
+      const answer = 'IC amounts need level 3 or admin, and your login holds level 2 there. An administrator can change it.';
+      const aKeys = (out.used || []).concat(share.scanDivisions(share.ownWords(answer, []), OA))
+        .map(k => ({ key: k.key, detail: k.detail || null }));
+      const tid = await mkConv(O, [{}, { a: answer, aKeys }, {}]);
+      const truck = await mkUser(CO, 'sh-icamt-truck', { trucking: 'level3' }, 'level3');
+      const withIc = await mkUser(CO, 'sh-icamt-ic', { intercompany: 'level1', trucking: 'level3' }, 'level3');
+      const r = await shareNow(O, tid, { visibility: 'people', addPeople: [truck.id, withIc.id] });
+      assert('(shared by name with two readers)', r.statusCode === 200, r.body);
+      const o = await open(truck, tid);
+      assert('a Trucking level 3 reader without Intercompany is stopped at that pair, and never given its words',
+        await reader(tid, truck) === 1 && !words(o).includes('holds level 2 there'), [await reader(tid, truck), aKeys.map(k => k.key).filter(k => !k.startsWith('fld:'))]);
+      assert('…while one who holds Intercompany (level 1, with Trucking level 3) reads past it',
+        await reader(tid, withIc) === 3, [await reader(tid, withIc), aKeys.map(k => k.key).filter(k => !k.startsWith('fld:'))]);
+      await q('DELETE FROM mathis_threads WHERE id = $1', [tid]);
+    });
+
     // ── PM-F5: another company is refused before anything is weighed ─────
     // meets never asks which company a conversation is in. A conversation
     // of SHRA shared with the whole company from sales, every key of which

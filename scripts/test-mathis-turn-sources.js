@@ -1335,6 +1335,54 @@ async function askSeen(L, body, o) {
     } finally { IC.shapedBy = real; }
     assert('a shapedBy key the ledger does not judge is recorded as only:<owner> in its place, beside the read\'s own q: key',
       Object.values(odd).every(k => JSON.stringify(k) === JSON.stringify([`${Q}:full`, ONLY(D3)].sort())), odd);
+    // A refusal of the list names the asker's level in each division it is
+    // reached through, or that none of them reaches it (engine viaLevels,
+    // heldBelow): each of Trucking and Dust Control is recorded beside
+    // Intercompany, held then (n:) or not (nn:). A read that left nothing
+    // out names none of them (the exact keys of the reads above).
+    for (const [name, L, columns, want, said] of [
+      ['a login with Dust Control level 1 and no Intercompany or Trucking role, asking for the customer charge', login({ dust: 'level1' }),
+        ['date', 'customer_total'], ['dsr:intercompany_billing', 'n:dust', 'nn:intercompany', 'nn:trucking'], /this login holds level 1 in Dust Control\./],
+      ['Intercompany level 1 and Trucking level 2, asking for the customer charge', login({ intercompany: 'level1', trucking: 'level2' }),
+        ['date', 'customer_total'], ['dsr:intercompany_billing', 'n:intercompany', 'n:trucking', 'nn:dust'], /level 1 in Intercompany and level 2 in Trucking\./],
+      ['Intercompany at the sales setting alone (no access outside Turf and Paving)', login({ intercompany: 'sales' }),
+        undefined, ['dsr:intercompany_billing', 'n:intercompany', 'nn:dust', 'nn:trucking'], /needs level 1 or above in Intercompany, Trucking or Dust Control/],
+    ]) {
+      const o = await quiet(() => data.runQuery(ctxOf(L), { dataset: 'intercompany_billing', columns }));
+      const keys = (keysOf(o) || []).slice().sort();
+      assert(`${name}: refused, naming its levels, and records exactly ${want.join(', ')}`,
+        said.test(String(o.error || '')) && JSON.stringify(keys) === JSON.stringify(want.slice().sort()), [String(o.error || '').slice(0, 220), keys]);
+    }
+    // A field refused by its payIn names the asker's level in that division,
+    // or that they do not hold it (engine payShutReason: "IC amount needs
+    // level 3 or admin in Intercompany; this login holds level 2 there"):
+    // Intercompany is recorded beside the dsr: and fld: keys, held then (n:)
+    // or not (nn:), so a Trucking level 3 reader without Intercompany is not
+    // told it. A refusal of the fields that names no level records no division.
+    {
+      const IC2T3 = login({ intercompany: 'level2', trucking: 'level3' });
+      const amount = { columns: ['date', 'ic_amount'] };
+      for (const [name, L, ask, want, said] of [
+        ['Intercompany level 2 and Trucking level 3, asking for the IC amount', IC2T3, amount, 'n:intercompany',
+          /IC amount needs level 3 or admin in Intercompany; this login holds level 2 there/],
+        ['Trucking level 3 alone, asking for the IC amount', login({ trucking: 'level3' }), amount, 'nn:intercompany',
+          /IC amount needs level 3 or admin in Intercompany; this login does not hold Intercompany/],
+        ['Dust Control level 3 and Intercompany level 1, filtering on the IC amount', login({ intercompany: 'level1', dust: 'level3' }),
+          { filters: [{ field: 'ic_amount', op: 'gt', value: 0 }] }, 'n:intercompany',
+          /IC amount needs level 3 or admin in Intercompany; this login holds level 1 there/],
+      ]) {
+        const o = await quiet(() => data.runQuery(ctxOf(L), Object.assign({ dataset: 'intercompany_billing' }, ask)));
+        const keys = keysOf(o) || [];
+        assert(`${name}: refused naming that level, and records ${want} (and no other division) beside dsr:intercompany_billing and the fields it may name`,
+          said.test(String(o.error || '')) && JSON.stringify(keys.filter(k => /^nn?:/.test(k))) === JSON.stringify([want])
+            && keys.includes('dsr:intercompany_billing') && keys.some(k => k.startsWith('fld:intercompany_billing:'))
+            && !keys.includes('fld:intercompany_billing:ic_amount'), [String(o.error || '').slice(0, 220), keys]);
+      }
+      const other = await quiet(() => data.runQuery(ctxOf(IC2T3), { dataset: 'intercompany_billing', columns: ['date', 'no_such_field'] }));
+      assert('a refusal of the fields that names no level (a field that is not one) records no division',
+        /is not a field/.test(String(other.error || '')) && Array.isArray(other.used) && !(keysOf(other) || []).some(k => /^nn?:/.test(k)),
+        [String(other.error || '').slice(0, 120), keysOf(other)]);
+    }
     // Through the endpoint: a Trucking level 3's question that reads the
     // list records icvia:trucking:full on its answer, and neither the model
     // nor the browser is given it (the writes-only check below reads this

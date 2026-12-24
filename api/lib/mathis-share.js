@@ -33,7 +33,10 @@
  *   dsr:<dataset>                    a dataset named in a refusal
  *   fld:<dataset>:<field>            a field named in a refusal
  *   n:<d> / nn:<d>                   a division held / not held when the turn ran
- *                                    (ref scan: named in Mathis's own words, ownWords)
+ *                                    (ref scan: named in Mathis's own words, ownWords;
+ *                                    a refusal of a records area read through other
+ *                                    divisions: each of those too; a field refused
+ *                                    by its payIn: that division, engineKeys)
  *   tab:<d>:bid|cost                 the Bid Items view or Cost Tracking was open
  *   tier:<d>:<tier>                  the asker held division d at that tier or
  *                                    above (engine tierIn): the level the
@@ -534,15 +537,29 @@ function queryKeys(ds, s) {
 function engineKeys(stage, ds, s) {
   const authz = s.authz;
   const owner = authz && authz.userId;
+  // A records area reached through other divisions too (readVia: the
+  // intercompany list, through Trucking and Dust Control): a refusal of it
+  // names the asker's level in each of them, or says none of them reaches
+  // it (engine viaLevels, heldBelow), so each is recorded beside its own
+  // division, held then (n:) or not (nn:). Only where a refusal was given:
+  // a read that left nothing out names none of them.
+  const via = () => (ds && Array.isArray(ds.readVia) ? divKeys(ds.readVia, authz, owner) : []);
+  const excluded = () => divKeys((s.excluded || []).map(e => e.division), authz, owner)
+    .concat((s.excluded || []).length ? via() : []);
   switch (stage) {
     case 'no-dataset': return dsrKeys(s.offered);
     case 'kept-elsewhere': return dsrKeys([ds.key]);
-    case 'below': return dsrKeys([ds.key]).concat(divKeys((s.below || []).map(b => b.division), authz, owner));
-    case 'fields': return dsrKeys([ds.key]).concat(fieldKeys(ds.key, s.visibleFields));
-    case 'excluded': return dsrKeys([ds.key]).concat(divKeys((s.excluded || []).map(e => e.division), authz, owner));
+    case 'below': return dsrKeys([ds.key]).concat(divKeys((s.below || []).map(b => b.division), authz, owner), via());
+    // A field shut by its payIn (the intercompany amount, outside
+    // Intercompany level 3) is refused naming the asker's level in that
+    // division, or that they do not hold it (engine payShutReason): that
+    // division is recorded too, held then (n:) or not (nn:).
+    case 'fields': return dsrKeys([ds.key]).concat(fieldKeys(ds.key, s.visibleFields),
+      divKeys((s.payShut || []).map(f => ds.fields[f] && ds.fields[f].payIn), authz, owner));
+    case 'excluded': return dsrKeys([ds.key]).concat(excluded());
     case 'none-named': return dsrKeys([ds.key]).concat(divKeys(s.named || [], authz, owner));
     case 'read':  return queryKeys(ds, s);
-    case 'done':  return queryKeys(ds, s).concat(divKeys((s.excluded || []).map(e => e.division), authz, owner));
+    case 'done':  return queryKeys(ds, s).concat(excluded());
     default: throw new Error(`no keys for engine stage ${stage}`);
   }
 }
