@@ -3244,8 +3244,15 @@
     // everything priced from Tracking when a UB rate could not be read.
     var books = listOf(d.unavailableBooks), rates = listOf(d.unavailableRates);
     var bookGone = function (b) { return books.indexOf(b) !== -1; };
-    var priced = !bookGone('Tracking') && !rates.length;
     var batchGone = listOf(d.unavailableParts).indexOf('the Product Cost batch') !== -1;
+    // Below level 3, which lines are billed through Intercompany could not be
+    // read (dustDigest names the lists in unavailableParts): every dollar
+    // figure is left out on that guess, so each says it could not be read,
+    // never the dash that means nothing on file.
+    var icPart = listOf(d.unavailableParts).filter(function (p) {
+      return typeof p === 'string' && p.indexOf('the intercompany lists') === 0;
+    })[0] || null;
+    var priced = !bookGone('Tracking') && !rates.length && !icPart;
     var or = function (known, cell) { return known ? cell : CELL_UNREAD; };
     var html = kv([
       ['Cost to make / gal',  or(!batchGone, money(pm.costToMakePerGal))],
@@ -3256,9 +3263,9 @@
         ? '<td class="n unk" title="The batch has not been entered on the Product Cost page. Unknown, not break-even.">—</td>'
         : '<td class="n ' + (pm.marginPct < 0 ? 'neg' : 'pos') + '">' + esc(pm.marginPct.toFixed(1)) + '%</td>'],
       ['Revenue — Tracking',      or(priced, heldMoney(r.tracking, held('revenue.tracking')))],
-      ['Revenue — Other Billing', or(!bookGone('Other Billing'), heldMoney(r.other, held('revenue.other')))],
-      ['Revenue — EES Other',     or(!bookGone('EES Other'), heldMoney(r.ees, held('revenue.ees')))],
-      ['Revenue — total',         or(!rates.length, heldMoney(r.total, held('revenue.total')))],
+      ['Revenue — Other Billing', or(!bookGone('Other Billing') && !icPart, heldMoney(r.other, held('revenue.other')))],
+      ['Revenue — EES Other',     or(!bookGone('EES Other') && !icPart, heldMoney(r.ees, held('revenue.ees')))],
+      ['Revenue — total',         or(!rates.length && !icPart, heldMoney(r.total, held('revenue.total')))],
       ['Gallons',                 or(!bookGone('Tracking'), num(d.gallonsYtd))],
       ['Overdue invoices',        or(priced, heldMoney(i.overdue && i.overdue.amount, held('invoices.overdue.amount')))],
       ['Outstanding invoices',    or(priced, heldMoney(i.outstanding && i.outstanding.amount, held('invoices.outstanding.amount')))]
@@ -3266,12 +3273,14 @@
     html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x, n) {
       // A customer's revenue is priced with the UB rates: with one unread it
       // could not be worked out, which is not a customer with nothing on file.
-      return text(x.name) + or(!(rates.length && (x.revenue === null || x.revenue === undefined)),
+      // Nor is it where the intercompany lists could not be read.
+      return text(x.name) + or(!((rates.length || icPart) && (x.revenue === null || x.revenue === undefined)),
         heldMoney(x.revenue, inList(hm.customers, n))) + num(x.jobs, 0);
     }, 'customers');
     var notes = [];
     if (pm.unavailable) {
-      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch' : 'what Tracking charged') +
+      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch'
+        : icPart && !bookGone('Tracking') && !rates.length ? 'which lines are billed through Intercompany' : 'what Tracking charged') +
         ' just now, so the margin is not shown. Unavailable, not break-even.');
     } else if (pm.ready) {
       notes.push('Margin is per sprayed gallon, charged on the ' + (pm.chargeBasis || 'invoice') +
@@ -3285,7 +3294,12 @@
     }
     if (rates.length) {
       notes.push('Could not read ' + rates.join(', ') +
-        ', so the amounts priced with them are not shown rather than priced at a default rate. Other Billing, EES Other, jobs and gallons are unaffected.');
+        ', so the amounts priced with them are not shown rather than priced at a default rate.' +
+        (icPart ? '' : ' Other Billing, EES Other, jobs and gallons are unaffected.'));
+    }
+    if (icPart) {
+      notes.push('Could not read ' + icPart + ' just now, so no dollar figure is shown: which lines are intercompany money ' +
+        'is not guessed at. Unavailable, not zero.' + (bookGone('Tracking') ? '' : ' Jobs and gallons are unaffected.') + ' Ask again in a moment.');
     }
     post(html, notes);
   }
@@ -3383,10 +3397,19 @@
       minimumFractionDigits: 2, maximumFractionDigits: 4 });
   }
 
-  function qCell(type, v, held) {
+  /* A blank the server says could not be read on any row (the digest's
+   * unreadMarks, with unreadFigures naming what): "could not be read", never
+   * the dash that means nothing on file. Class unread, so the note on what a
+   * dash means is not drawn for it. */
+  var Q_CELL_UNREAD = '<td class="n unk unread" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+  var Q_CELL_UNREAD_TEXT = '<td class="unk unread" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+
+  function qCell(type, v, held, unread) {
     if (v === null || v === undefined || v === '') {
       // Not shown at this login's level, where the server marked it.
       if (held) return type === 'text' || type === 'date' ? CELL_HELD_TEXT : CELL_HELD;
+      // Could not be read on any row, where the server says so.
+      if (unread) return type === 'text' || type === 'date' ? Q_CELL_UNREAD_TEXT : Q_CELL_UNREAD;
       // Marked unk like a blank figure, so the note on what a dash means is
       // shown when, and only when, the table draws one.
       return type === 'text' || type === 'date' ? '<td class="unk">—</td>' : CELL_UNKNOWN;
@@ -4057,6 +4080,11 @@
     var hm = heldMarksOf(d);
     var rowMarks = Array.isArray(hm.rows) && hm.rows.length === rows.length ? hm.rows : null;
     var heldAt = function (i, k) { return Boolean(rowMarks && inList(rowMarks[i], k)); };
+    // The columns whose figure could not be read on any row (unreadMarks),
+    // only where the digest also says what could not be read.
+    var um = d.unreadMarks && typeof d.unreadMarks === 'object' && !Array.isArray(d.unreadMarks) ? d.unreadMarks : {};
+    var unreadFigures = listOf(d.unreadFigures).filter(function (x) { return typeof x === 'string' && x; });
+    var unreadCol = function (k) { return unreadFigures.length > 0 && inList(um.columns, k); };
 
     // Files that open: a list parallel to the rows, on one column, only on a
     // plain list. Anything that does not line up is ignored, never guessed at.
@@ -4130,7 +4158,7 @@
       var body = order.map(function (i) {
         var r = rows[i];
         return '<tr>' + cols.map(function (c) {
-          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key], heldAt(i, c.key));
+          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key], heldAt(i, c.key), unreadCol(c.key));
         }).join('') + '</tr>';
       }).join('');
       var foot = '';
@@ -4138,7 +4166,7 @@
         foot = '<tfoot><tr>' + cols.map(function (c, i) {
           // A price is never totalled, whatever the digest carries for it.
           if (c.type !== 'price' && Object.prototype.hasOwnProperty.call(d.totals, c.key)) {
-            return qCell(c.type, d.totals[c.key], inList(hm.totals, c.key));
+            return qCell(c.type, d.totals[c.key], inList(hm.totals, c.key), unreadCol(c.key));
           }
           return i === 0 ? '<td>' + esc(d.truncated ? 'All ' + d.groupCount + ' groups' : 'All') + '</td>' : '<td></td>';
         }).join('') + '</tr></tfoot>';
@@ -4192,6 +4220,12 @@
     if ((d.unreadable || []).length) {
       warn.push('Could not be read just now: ' + d.unreadable.join(', ') + '. Their rows are missing, not zero.');
     }
+    // A figure that could not be read on rows that ARE here (the digest's
+    // unreadFigures, which the model is told too): said, never left to a
+    // dash that reads as nothing on file.
+    if (unreadFigures.length) {
+      warn.push('Figures that could not be read: ' + unreadFigures.join('; ') + '. Unknown, not zero. Ask again in a moment.');
+    }
     if (d.loadCapped) warn.push('The read stopped at its row limit, so these totals are a floor. Narrow the dates to get the whole figure.');
     // Part of what was asked that this record does not keep at all (days
     // before today on a board that starts today): not a zero, not a failure.
@@ -4238,8 +4272,9 @@
       line.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
     }
     // Only for a dash that is not one the server marked as not shown at this
-    // login's level: those say so on their own, and "Not included" says why.
-    if (wrap.querySelector('td.unk:not(.held)')) line.push('A dash is not recorded — unknown, not zero.');
+    // login's level, or as could not be read: those say so on their own, and
+    // the lines above say why.
+    if (wrap.querySelector('td.unk:not(.held):not(.unread)')) line.push('A dash is not recorded — unknown, not zero.');
     if (line.length) {
       var n = document.createElement('div');
       n.className = 'mathis-note';

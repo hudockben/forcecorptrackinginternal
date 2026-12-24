@@ -300,10 +300,12 @@ async function openStream(client, body) {
  */
 function modelDigest(d, opts) {
   // `heldMarks` (which blank cells this login's level does not show, for the
-  // panel's "Not shown at your level") is the browser's too: the model's
-  // copy is the digest without it, and the digest itself keeps it.
-  if (d && typeof d === 'object' && 'heldMarks' in d) {
-    const { heldMarks, ...bare } = d;
+  // panel's "Not shown at your level") and `unreadMarks` (which columns'
+  // blanks could not be read, for its "could not be read") are the
+  // browser's too: the model's copy is the digest without them (it reads
+  // unreadFigures), and the digest itself keeps them.
+  if (d && typeof d === 'object' && ('heldMarks' in d || 'unreadMarks' in d)) {
+    const { heldMarks, unreadMarks, ...bare } = d;
     return modelDigest(bare, opts);
   }
   if (!d || typeof d !== 'object' || d.kind !== 'query' || !('links' in d || 'linkColumn' in d)) return d;

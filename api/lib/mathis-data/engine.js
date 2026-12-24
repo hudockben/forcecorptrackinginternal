@@ -1297,6 +1297,11 @@ async function runQuery(c, registry, input) {
   // missing, and no reason to stop the job-name checks below — the job list
   // itself was read.
   const unreadFigures = (loaded && Array.isArray(loaded.unreadFigures) ? loaded.unreadFigures : []).map(u => safeText(u));
+  // The fields of those figures, where the loader names them and they could
+  // not be read on EVERY row (unreadFields): the panel draws a blank in
+  // their columns as "could not be read", never as nothing on file.
+  const unreadFields = new Set(unreadFigures.length && loaded && Array.isArray(loaded.unreadFields)
+    ? loaded.unreadFields.filter(f => typeof f === 'string' && Object.prototype.hasOwnProperty.call(ds.fields, f)) : []);
   // What the record does not keep at all (days before today on a board that
   // starts today). Shown, but never counted as a failed read.
   const notCovered = (loaded && Array.isArray(loaded.notCovered) ? loaded.notCovered : []).map(u => safeText(u));
@@ -1527,6 +1532,13 @@ async function runQuery(c, registry, input) {
     }
   }
 
+  // Which columns hold a figure that could not be read on any row
+  // (unreadFields): column keys, never a value, for the panel only.
+  const unreadColumns = !unreadFields.size ? [] : plan.grouped
+    ? plan.groupBy.filter(g => unreadFields.has(g.field)).map(g => g.key)
+      .concat(plan.metrics.filter(m => m.fn !== 'count' && (unreadFields.has(m.field) || (m.per && unreadFields.has(m.per)))).map(m => m.key))
+    : plan.columns.filter(k => unreadFields.has(k));
+
   const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], unmatchedJobs.length ? [UNMATCHED_JOB_LIMIT] : [],
     archivedAsked.length ? [ARCHIVED_JOB_LIMIT] : [], unreadFigures.length ? [UNREAD_FIGURES_LIMIT] : [],
     heldFigures.length ? [HELD_FIGURES_LIMIT] : [], limitsFor(ds, c.authz));
@@ -1566,9 +1578,11 @@ async function runQuery(c, registry, input) {
       truncated,
       loadCapped,
       limits,
-      // For the browser only (the "Not shown at your level" hover):
-      // api/ai/mathis.js strips it from the copy the model reads.
+      // For the browser only (the "Not shown at your level" hover, and the
+      // "could not be read" cells): api/ai/mathis.js strips both from the
+      // copy the model reads.
       ...(heldMarks ? { heldMarks } : {}),
+      ...(unreadColumns.length ? { unreadMarks: { columns: unreadColumns } } : {}),
     },
     used: usedAt('done', Object.assign(read(), { excluded })),
   };

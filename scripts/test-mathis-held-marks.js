@@ -47,6 +47,10 @@
  *                         digest's own labor figures carry one mark only,
  *                         payHeld (the Quarry pay change), whatever else
  *                         could be read: no heldMarks beside it.
+ *   could not be read     the dust list below level 3 with its intercompany
+ *                         lists unread: unreadMarks names the money columns
+ *                         shown (grouped: the sum), for the panel only; level
+ *                         3 reads no lists and has none.
  *   the model's copy      api/ai/mathis.js modelDigest leaves heldMarks out and
  *                         is otherwise exactly the digest; the digest itself
  *                         keeps it; a digest without it comes back as itself.
@@ -65,7 +69,11 @@
  *   executive slices carry the hover where marked and nowhere else, one held
  *   cell each and the quarry's one note; the Turf sales jobs table
  *   with the mark has no Contract, Spent, Proj. cost or Proj. profit column
- *   and says why; each digest without the mark is drawn byte for byte as the
+ *   and says why; with the intercompany lists unread below Dust Control
+ *   level 3, the dust figures' dollars and each customer's revenue, and the
+ *   dust list's money columns and grouped sums, say "could not be read",
+ *   never "No value on file", with a line naming what could not be read;
+ *   each digest without the mark is drawn byte for byte as the
  *   widget at the base draws it, signed in as admin, level 1 or sales.
  *
  * The widget at the base (f72c8c77) is read from git: a clone without it
@@ -391,6 +399,25 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     const fdb = DUST_DB(); fdb.failBlobs = new Set(['fct_intercompany_companies']);
     const fd = await digestOf(digests.dustDigest, dust2, fdb);
     assert('* dust figures whose intercompany lists could not be read: every dollar blank, none marked', fd.revenue.total === null && !('heldMarks' in fd), J(fd.heldMarks));
+    D.dustIcUnread = fd;
+    // The dust list in the same state: every line's money could not be
+    // read (unreadFigures says so); the columns it fills are named for the
+    // panel (unreadMarks), never for the model, and only below level 3.
+    const uq = (await run(dust2, fdb, { dataset: 'dust_billing', columns: ['date', 'customer', 'invoice_total', 'invoice_number'], limit: 50 })).digest;
+    D.dustQueryUnread = uq;
+    assert('* the dust list, its intercompany lists unread, below level 3: unreadMarks names the money columns shown, and nothing else',
+      uq && J(uq.unreadMarks) === J({ columns: ['invoice_total', 'invoice_number'] }) && (uq.unreadFigures || []).length === 1
+        && uq.rows.length >= 2 && uq.rows.every(r => r.invoice_total === null && r.invoice_number === null), J(uq && [uq.unreadMarks, uq.unreadFigures, uq.rows]));
+    const um = askApi.modelDigest(uq, { documentIds: true });
+    assert('  …the model\'s copy has no unreadMarks, and keeps unreadFigures', um && !('unreadMarks' in um) && J(um.unreadFigures) === J(uq.unreadFigures)
+      && J(um) === J((({ unreadMarks, ...rest }) => rest)(uq)), J(um).slice(0, 200));
+    const ug = (await run(dust2, fdb, { dataset: 'dust_billing', group_by: ['customer'], metrics: [{ fn: 'count' }, { fn: 'sum', field: 'invoice_total' }], limit: 50 })).digest;
+    D.dustGroupedUnread = ug;
+    const usk = (ug.columns.find(c => /invoice_total/.test(c.key)) || {}).key;
+    assert('  grouped by customer: the sum of the invoice totals named, the count and the customer not', ug && J(ug.unreadMarks) === J({ columns: [usk] }), J(ug && ug.unreadMarks));
+    const u3 = (await run(dust3, fdb, { dataset: 'dust_billing', columns: ['date', 'customer', 'invoice_total', 'invoice_number'], limit: 50 })).digest;
+    assert('  at level 3 the lists are not read, and nothing is named (guard)', u3 && !('unreadMarks' in u3) && !('unreadFigures' in u3) && u3.rows.some(r => r.invoice_total !== null),
+      J(u3 && [u3.unreadMarks, u3.unreadFigures]));
     // The UB rate unread, a Tracking line held: Tracking's money and the
     // invoice buckets could not be worked out at all, so they are "could not
     // be read", not "Not shown at your level".
@@ -670,6 +697,50 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     const otherRow = [...logOf(shw).querySelectorAll('table.mathis-tbl tr')].find(x => x.firstChild && x.firstChild.textContent === 'Revenue — Other Billing');
     assert('* a mark on a figure that is there: the figure is drawn, not a held dash', otherRow && /300/.test(otherRow.lastChild.textContent)
       && otherRow.lastChild.getAttribute('title') !== HELD, otherRow && otherRow.outerHTML);
+  }
+
+  console.log('\nBrowser: what could not be read says so, never "No value on file"');
+  {
+    const UNREAD = 'Could not be read just now. Unknown, not zero.';
+    const NOVAL = 'No value on file. This is unknown, not zero.';
+    const dw = await render(D.dustIcUnread, { page: 'dust.html', roles: { dust: 'level2' } });
+    const rowsU = [...logOf(dw).querySelectorAll('table.mathis-tbl tr')];
+    const cellU = label => { const tr = rowsU.find(x => x.firstChild && x.firstChild.textContent === label); return tr ? tr.lastChild : null; };
+    const money = ['Revenue — Tracking', 'Revenue — Other Billing', 'Revenue — EES Other', 'Revenue — total', 'Overdue invoices', 'Outstanding invoices'];
+    assert('* dust figures, the intercompany lists unread below level 3: every dollar figure says it could not be read, none "No value on file"',
+      money.every(l => cellU(l) && cellU(l).getAttribute('title') === UNREAD && cellU(l).textContent === 'could not be read'),
+      J(money.map(l => [l, cellU(l) && cellU(l).getAttribute('title')])));
+    const custU = rowsU.filter(x => x.children.length === 3 && x.parentNode.tagName === 'TBODY');
+    assert('  …each customer\'s revenue too', custU.length >= 2 && custU.every(x => x.children[1].getAttribute('title') === UNREAD),
+      J(custU.map(x => [...x.children].map(td => [td.textContent, td.getAttribute('title')]))));
+    assert('  …gallons drawn', cellU('Gallons') && cellU('Gallons').getAttribute('title') === null && /^[\d,.]+$/.test(cellU('Gallons').textContent),
+      cellU('Gallons') && cellU('Gallons').outerHTML);
+    const noteU = [...logOf(dw).querySelectorAll('.mathis-note')].map(n => n.textContent).join(' ');
+    assert('  …and the note says the intercompany lists could not be read', /Could not read the intercompany lists that say which lines are billed through Intercompany/.test(noteU)
+      && /Unavailable, not zero/.test(noteU), noteU);
+
+    const qw = await render(D.dustQueryUnread, { page: 'dust.html', roles: { dust: 'level2' } });
+    const heads = [...logOf(qw).querySelectorAll('thead th')].map(th => th.getAttribute('data-k'));
+    const bodyRows = [...logOf(qw).querySelectorAll('tbody tr')];
+    const colCells = k => bodyRows.map(tr => tr.children[heads.indexOf(k)]);
+    assert('* the dust list in that state: its invoice totals and numbers say they could not be read, on every line',
+      ['invoice_total', 'invoice_number'].every(k => colCells(k).length >= 2 && colCells(k).every(td => td.getAttribute('title') === UNREAD && td.textContent === 'could not be read')),
+      bodyRows.map(tr => tr.innerHTML).join(' | ').slice(0, 600));
+    const warnQ = (logOf(qw).querySelector('.mathis-q-warn') || {}).textContent || '';
+    const noteQ = [...logOf(qw).querySelectorAll('.mathis-note')].map(n => n.textContent).join(' ');
+    assert('  …the line under it names what could not be read; no "A dash is not recorded", and no "No value on file"',
+      /Figures that could not be read: Rates, totals and invoice figures, on every line/.test(warnQ) && !/A dash is not recorded/.test(noteQ)
+        && !logOf(qw).innerHTML.includes(NOVAL), J([warnQ, noteQ]));
+    const gw = await render(D.dustGroupedUnread, { page: 'dust.html', roles: { dust: 'level2' } });
+    const gk = D.dustGroupedUnread.columns.findIndex(c => /invoice_total/.test(c.key));
+    const gRows = [...logOf(gw).querySelectorAll('tbody tr, tfoot tr')];
+    assert('  grouped: each customer\'s sum and the total say they could not be read; the counts are drawn',
+      gRows.length >= 2 && gRows.every(tr => tr.children[gk].getAttribute('title') === UNREAD), gRows.map(tr => tr.innerHTML).join(' | ').slice(0, 600));
+    // unreadMarks without unreadFigures (nothing says what): ignored, the
+    // plain dash drawn.
+    const bare = (({ unreadFigures, ...rest }) => rest)(JSON.parse(J(D.dustQueryUnread)));
+    const bw = await render(bare, { page: 'dust.html', roles: { dust: 'level2' } });
+    assert('  a mark with nothing saying what could not be read is ignored (guard)', !logOf(bw).innerHTML.includes(UNREAD) && logOf(bw).innerHTML.includes(NOVAL));
   }
 
   console.log('\nBrowser: without the mark, exactly as before, whatever the login');

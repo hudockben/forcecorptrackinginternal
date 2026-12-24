@@ -413,12 +413,21 @@ const dustBilling = {
 
     const unreadable = [];
     const unreadFigures = [];
+    // Their fields, blank on every line (engine unreadFields: the panel's
+    // "could not be read" cells).
+    const unreadFields = [];
     const enrolUnread = Boolean(enrol && enrol.unread.length);
     if (enrolUnread) {
       // Short: the engine caps each line. Which lines are intercompany money
       // is unknown, so no line's money is shown on a guess.
-      if (holds) unreadFigures.push('Rates, totals and invoice figures, on every line: the intercompany lists could not be read just now');
-      if (touched.has('billed_through')) unreadFigures.push('billed_through, on every line: the intercompany lists could not be read just now');
+      if (holds) {
+        unreadFigures.push('Rates, totals and invoice figures, on every line: the intercompany lists could not be read just now');
+        unreadFields.push(...DUST_IC_MONEY);
+      }
+      if (touched.has('billed_through')) {
+        unreadFigures.push('billed_through, on every line: the intercompany lists could not be read just now');
+        unreadFields.push('billed_through');
+      }
     }
     // A line's billed_through, and (as _through, which the engine never
     // shapes into an answer: rows go out through the field list) the company.
@@ -576,7 +585,7 @@ const dustBilling = {
       rows: all,
       capped: capped || ob.capped || ees.capped,
       unreadable,
-      ...(unreadFigures.length ? { unreadFigures } : {}),
+      ...(unreadFigures.length ? { unreadFigures, unreadFields } : {}),
       ...(holds ? { heldFigures, heldOn } : {}),
     };
   },
