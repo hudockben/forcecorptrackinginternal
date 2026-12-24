@@ -528,7 +528,52 @@ function _rowToValues(r, projectId, companyCode, division) {
 
 const BATCH_SIZE = 50;
 
+/** One batch's insert, built as the driver's function form, not yet sent (insertRows' transaction). */
+function batchInsert(sql, projectId, companyCode, division, batch) {
+  const params = [];
+  const valueClauses = [];
+  batch.forEach(r => {
+    const v = _rowToValues(r, projectId, companyCode, division);
+    const offset = params.length;
+    valueClauses.push(`(${v.map((_, j) => `$${offset + j + 1}`).join(',')})`);
+    params.push(...v);
+  });
+  return sql(`
+    INSERT INTO daily_tracking (
+      row_id, project_id, company_code, division,
+      date, field_type, employee, cost_code, sub_code, job_class,
+      rate, labor_hours, equipment, equip_unit_cost, equip_hours,
+      material, supplier, po_num, units_purchased, unit_cost,
+      material_cost, quantity,
+      equip_total_override, total_cost_override, num_laborers
+    ) VALUES ${valueClauses.join(',')}
+    ON CONFLICT (row_id) DO NOTHING
+  `, params);
+}
+
 async function insertRows(sql, projectId, companyCode, division, rows) {
+  // More than one batch: all of them in one transaction, so a batch the
+  // database refuses (a text or a number past its column) leaves none of
+  // the others written, and the page that sends them all again (each alone,
+  // after a refused bulk save) finds nothing half done.
+  if (rows.length > BATCH_SIZE && typeof sql.transaction === 'function') {
+    const batches = () => {
+      const stmts = [];
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        stmts.push(batchInsert(sql, projectId, companyCode, division, rows.slice(i, i + BATCH_SIZE)));
+      }
+      return stmts;
+    };
+    // Two such saves at once that share rows in another order can each wait
+    // on the other: Postgres ends one (40P01, a deadlock) and lets the other
+    // finish. That one is sent once more, and skips the rows the other wrote.
+    try { await sql.transaction(batches()); }
+    catch (err) {
+      if (!err || err.code !== '40P01') throw err;
+      await sql.transaction(batches());
+    }
+    return;
+  }
   for (let i = 0; i < rows.length; i += BATCH_SIZE) {
     const batch = rows.slice(i, i + BATCH_SIZE);
     if (batch.length === 1) {
@@ -637,8 +682,29 @@ const keeperRow = (mayPrice, row, body) =>
 //     division nobody prices a daily row, admin included, and nobody's units
 //     go past the hold there (no page writes daily rows there).
 const TOO_LARGE = Symbol('too large');
-const overflowed = err => (err && err.code === '22003' ? TOO_LARGE : Promise.reject(err));
+// A text too long for its column (22001) the same way: 400, nothing written,
+// the field named as the page names its column (rowOps.tooLongField). Each
+// write is checked first over the text it writes (the same count Postgres
+// makes, so whatever saves today still saves), and a 22001 that gets past it
+// (a live column narrower than the schema) is answered in plain words too.
+const TOO_LONG = Symbol('too long');
+const overflowed = err => (err && err.code === '22003' ? TOO_LARGE
+  : err && err.code === '22001' ? TOO_LONG : Promise.reject(err));
 const tooLarge = res => res.status(400).json({ error: 'Invalid', detail: rowOps.TOO_LARGE_TEXT });
+const tooLong = (res, hit) => res.status(400).json({ error: 'Invalid', detail: rowOps.tooLongText(hit) });
+// The text each write binds: the payroll arm's three codes, and a whole row's
+// (Material too, for a hidden character: it has no length limit).
+const PAYROLL_TEXT = ['cost_code', 'sub_code', 'job_class'];
+const ROW_TEXT = ['field_type', 'employee', 'cost_code', 'sub_code', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
+/**
+ * The first of `keys` in `row` its column cannot take, as its write binds it
+ * (`|| null`): too long, or with a hidden character (rowOps.textRefused).
+ */
+const longIn = (row, keys) => {
+  const bound = {};
+  keys.forEach(k => { bound[k] = (row && row[k]) || null; });
+  return rowOps.textRefused(bound);
+};
 /** Does `n` (null for none) fit a NUMERIC(14,4) column, its text rounded as Postgres rounds it? */
 const fitsColumn = n => n == null || (Number.isFinite(n) && Math.abs(n) < 9999999999.99995);
 // The NUMERIC(14,4) columns among _rowToValues's: rate, labour hours, machine
@@ -764,6 +830,15 @@ module.exports = async (req, res) => {
   const guard = await requireDivision(req, res);
   if (!guard) return;
   const { payload, division } = guard;
+  // A save in a division no daily entry is kept in (rowOps.DAILY_DIVISIONS:
+  // Quarry, a driver's, Payroll...), at every level: a plain 400 before
+  // anything is read or written, which every job page build drops as a save
+  // that failed, not sent again, the other rows kept. Reading and deleting
+  // are as they were.
+  if ((req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')
+      && !rowOps.DAILY_DIVISIONS.includes(division)) {
+    return res.status(400).json({ error: 'Invalid', detail: rowOps.NO_DAILY_TEXT });
+  }
   const companyCode = payload.companyCode;
   const sql = neon(process.env.DATABASE_URL);
   const opsCtx = () => ({ req, res, sql, payload, division, companyCode, kit: OPS_KIT });
@@ -973,8 +1048,13 @@ module.exports = async (req, res) => {
           if (big.some(rid => !have.has(rid))) return tooLarge(res);
         }
       }
+      // A text too long for its column (above): the whole request 400, before
+      // anything is written, the first row as sent with one named.
+      const longRow = toWrite.map(r => longIn(r, ROW_TEXT)).find(Boolean);
+      if (longRow) return tooLong(res, longRow);
       const inserted = toWrite.length ? await insertRows(sql, projectId, companyCode, division, toWrite).catch(overflowed) : null;
       if (inserted === TOO_LARGE) return tooLarge(res);
+      if (inserted === TOO_LONG) return tooLong(res, toWrite.map(r => longIn(r, ROW_TEXT)).find(Boolean));
       // A keeper's truck's row takes its entry's rate, read again now the
       // row is in: a trucking save linking it may have landed after the read
       // above, and found no row to give its rate to (settleTruckRows). So
@@ -1050,7 +1130,9 @@ module.exports = async (req, res) => {
         // Targeted update — only the whitelisted categorization fields are
         // applied. Other fields in the body are silently ignored even if
         // the client sends them, so a tampered request can't overwrite
-        // payroll-approved data.
+        // payroll-approved data. A code too long for its column: 400.
+        const longCode = longIn(row, PAYROLL_TEXT);
+        if (longCode) return tooLong(res, longCode);
         const partial = await sql`
           UPDATE daily_tracking SET
             cost_code  = ${row.cost_code || null},
@@ -1063,6 +1145,7 @@ module.exports = async (req, res) => {
             AND timesheet_entry_id IS NOT NULL
         `.catch(overflowed);
         if (partial === TOO_LARGE) return tooLarge(res);
+        if (partial === TOO_LONG) return tooLong(res, longIn(row, PAYROLL_TEXT));
         return res.json({ ok: true, partial: true });
       }
 
@@ -1154,6 +1237,11 @@ module.exports = async (req, res) => {
         } catch (err) { return refusePriceRead(res, err); }
       }
       if (heldUnits && !existingDt && !carriedRow) return tooLarge(res);
+      // A text too long for its column, over the row as the write below
+      // binds it (a machine renamed, who worked filled in, codes kept): 400,
+      // nothing written. After every refusal above, which keep their answers.
+      const longText = longIn(row, ROW_TEXT);
+      if (longText) return tooLong(res, longText);
       const truckKey = `${companyCode}:fct_trucking:${division}`;
       const { SQL_HAUL_RE: HAUL_RE, SQL_TRAVEL_RE: TRAVEL_RE, SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
       // A truck's own row (job class Trucking, no labour hours) that an entry
@@ -1274,6 +1362,7 @@ module.exports = async (req, res) => {
           RETURNING daily_tracking.row_id
         `.catch(overflowed);
         if (upserted === TOO_LARGE) return tooLarge(res);
+        if (upserted === TOO_LONG) return tooLong(res, longIn(row, ROW_TEXT));
         // Held units that change the stored row's, as it stands now: nothing
         // was written.
         if (heldUnits && !(Array.isArray(upserted) && upserted.length)) return tooLarge(res);
@@ -1353,6 +1442,7 @@ module.exports = async (req, res) => {
           RETURNING row_id
         `.catch(overflowed);
         if (changed === TOO_LARGE) return tooLarge(res);
+        if (changed === TOO_LONG) return tooLong(res, longIn(row, ROW_TEXT));
         // The row was there when read and is not now: deleted in between, so
         // this changed nothing. As for a write that put a row back (below):
         // the tab is told it is gone, and what it sent is kept. Without a
@@ -1648,6 +1738,15 @@ module.exports = async (req, res) => {
 
   } catch (err) {
     console.error('[daily-rows] error:', err.message);
+    const saving = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH';
+    // A save with a hidden character (a NUL) the checks above did not name
+    // (22021): a plain 400, never the database's words, as a text too long.
+    if (saving && err && err.code === '22021') return res.status(400).json({ error: 'Invalid', detail: rowOps.BAD_CHAR_TEXT });
+    // The database's own rule refused the save (23514: the live CHECK, say,
+    // left a division out that neon-schema.sql keeps): still a 500, so the
+    // pages keep the rows and send them again once it is put right, but in
+    // plain words, not the rule's name.
+    if (saving && err && err.code === '23514') return res.status(500).json({ error: 'Database error', detail: rowOps.NOT_STORED_TEXT });
     res.status(500).json({ error: 'Database error', detail: err.message });
   }
 };

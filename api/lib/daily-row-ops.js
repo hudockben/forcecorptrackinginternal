@@ -135,7 +135,6 @@ const PATCH_FIELDS = ['date', 'field_type', 'employee', 'cost_code', 'sub_code',
   'material_cost', 'quantity'];
 const TEXT_FIELDS = ['field_type', 'employee', 'cost_code', 'sub_code', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
 const NUM_FIELDS = ['rate', 'labor_hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'material_cost', 'quantity'];
-const TEXT_MAX = { po_num: 50, material: 2000 };
 // What a row payroll approved may have changed here (as the PUT's payroll arm).
 const PAYROLL_FIELDS = ['cost_code', 'sub_code', 'job_class', 'quantity'];
 const PRICE_KEYS = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
@@ -155,6 +154,79 @@ const TOO_LARGE_TEXT = 'A number in this change is too large to store on a daily
 // which Postgres rounds half away from zero to 4 places): from 999,999.99995,
 // stored as 1,000,000 or more.
 const unitsHeld = n => Math.abs(n) >= UNITS_MAX_BELOW_L3 - 0.00005;
+
+// ── A text too long for a daily entry ──────────────────────────────────────
+// Answered 400 on every path that writes a row (here and api/daily-rows.js),
+// in the page's own column name and the limit, nothing written: never the
+// database's 500 and its words (22001), which a job page sent again for a
+// week. The bounded columns, in the table's column order (neon-schema.sql
+// daily_tracking), with the column's name as the Daily Tracking table heads
+// it on every job page. Material is TEXT: no limit of the database's.
+const TEXT_LIMITS = Object.freeze([
+  ['field_type', 'Field Type', 255], ['employee', 'Employee', 255], ['cost_code', 'Cost Code', 255],
+  ['sub_code', 'Sub Code', 255], ['job_class', 'Job Class', 255], ['equipment', 'Equipment', 255],
+  ['material', 'Material', null], ['supplier', 'Supplier', 255], ['po_num', 'PO #', 50],
+]);
+// The field edit's own limit on Material (it always had one).
+const PATCH_TEXT_MAX = Object.freeze({ material: 2000 });
+const TOO_LONG_TEXT = 'A text in this change is too long to store on a daily entry.';
+/**
+ * The first of `values` (field → the value a statement binds) too long for
+ * its column, in column order: { field, label, max }, or null. Counted as
+ * Postgres counts a VARCHAR: in characters (code points), a value past the
+ * limit stored cut where all it has past it is plain spaces (U+0020), so
+ * whatever saves today still saves. Empty and null are not text written.
+ * `limits` adds a limit of the caller's own (PATCH_TEXT_MAX), counted in
+ * characters, no spaces let through: the database keeps all of a TEXT.
+ */
+function tooLongField(values, limits) {
+  if (!values || typeof values !== 'object') return null;
+  for (const [field, label, column] of TEXT_LIMITS) {
+    const own = limits && limits[field] != null ? limits[field] : null;
+    const max = own != null ? own : column;
+    const v = values[field];
+    if (max == null || v == null || v === '') continue;
+    const s = String(v);
+    if (s.length <= max) continue;
+    const chars = Array.from(s);
+    if (chars.length <= max) continue;
+    if (own == null && chars.slice(max).every(c => c === ' ')) continue;
+    return { field, label, max };
+  }
+  return null;
+}
+// A text holding a NUL character (U+0000: nobody types one, but a pasted or
+// imported text can carry it). Postgres stores none (22021), and its words
+// came back in a 500 that a job page sent again for a week: refused the same
+// way as a text too long, the column named.
+const BAD_CHAR_TEXT = 'A text in this change has a hidden character that cannot be stored on a daily entry.';
+/**
+ * The first of `values` its column cannot take, in column order: one with a
+ * NUL character ({ field, label, bad: true }, Material too) or one too long
+ * (tooLongField's hit), or null.
+ */
+function textRefused(values, limits) {
+  if (!values || typeof values !== 'object') return null;
+  for (const [field, label] of TEXT_LIMITS) {
+    const v = values[field];
+    if (v == null || v === '') continue;
+    if (String(v).includes('\u0000')) return { field, label, bad: true };
+    const long = tooLongField({ [field]: v }, limits);
+    if (long) return long;
+  }
+  return null;
+}
+/** The words of a too-long answer (or a hidden character's): the column named, else the plain fallback. */
+const tooLongText = hit => (!hit ? TOO_LONG_TEXT
+  : hit.bad ? `The ${hit.label} has a hidden character that cannot be stored on a daily entry.`
+  : `The ${hit.label} is too long (${String(hit.max).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} characters at most).`);
+// The divisions a daily entry is kept in: daily_tracking_division_chk in
+// neon-schema.sql, restated (scripts/test-daily-text-length-sql.js holds the
+// two together), never read from the live database. A save in any other
+// (Quarry, a driver's, Payroll...) is refused before anything is read or
+// written, in plain words, where it reached the database and came back as
+// its own words, or as "saved" with nothing stored.
+const DAILY_DIVISIONS = Object.freeze(['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'intercompany']);
 
 const WORDS = {
   division: 'division query param is required',
@@ -183,6 +255,10 @@ const WORDS = {
   lineElsewhere: 'That delivery was changed on its order since, so it cannot be brought back from here. Restore it on the order.',
   busy: 'Others were saving at the same moment, so nothing was changed. Try again in a moment.',
   unavailable: 'The server could not make this change, so nothing was changed. Try again in a moment.',
+  noDaily: 'Daily entries are not kept for this division.',
+  tooLong: TOO_LONG_TEXT,
+  badChar: BAD_CHAR_TEXT,
+  notStored: 'The server could not store this daily entry right now.',
 };
 
 const refused = detail => ({ error: 'Refused', detail });
@@ -497,9 +573,7 @@ function checkFields(fields, { mayPrice }) {
       if (v !== null && typeof v !== 'string' && typeof v !== 'number') {
         return { status: 400, body: { error: 'Invalid', detail: `${k} must be text.` } };
       }
-      const s = v == null ? '' : String(v);
-      if (s.length > (TEXT_MAX[k] || 255)) return { status: 400, body: { error: 'Invalid', detail: `${k} is too long.` } };
-      out[k] = s;
+      out[k] = v == null ? '' : String(v);
     } else if (NUM_FIELDS.includes(k)) {
       if (v === null || v === '') { out[k] = 0; continue; }
       const f = typeof v === 'number' ? v : (typeof v === 'string' ? Number(v.trim()) : NaN);
@@ -512,6 +586,11 @@ function checkFields(fields, { mayPrice }) {
       out[k] = f;
     }
   }
+  // A text too long for its column, counted as the saves count it, or with
+  // a hidden character it cannot take (the first in column order, by the
+  // page's name for it).
+  const long = textRefused(out, PATCH_TEXT_MAX);
+  if (long) return { status: 400, body: { error: 'Invalid', detail: tooLongText(long) } };
   return { fields: out };
 }
 
@@ -614,8 +693,11 @@ async function patchRow(ctx) {
 
   // A value, or a cost the server works out from one, too large for its
   // column (Postgres 22003): nothing written (one statement), and a 400 in
-  // the same words whichever it was, never the database's own.
+  // the same words whichever it was, never the database's own. A text too
+  // long for its column (22001: a machine renamed to a longer name, past the
+  // check above) the same way, named as the check names it.
   const TOO_LARGE = Symbol('too large');
+  const TOO_LONG = Symbol('too long');
   const wrote = await sql`
     WITH link AS (
       SELECT te->>'project_id' AS project_id, 0 AS pref,
@@ -708,9 +790,16 @@ async function patchRow(ctx) {
     )
     SELECT u.*, (SELECT count(*) FROM r)::int AS receipt_n
     FROM (SELECT 1) one LEFT JOIN u ON true
-  `.catch(err => { if (err && err.code === '22003') return TOO_LARGE; throw err; });
+  `.catch(err => {
+    if (err && err.code === '22003') return TOO_LARGE;
+    if (err && err.code === '22001') return TOO_LONG;
+    throw err;
+  });
   if (wrote === TOO_LARGE) {
     return res.status(400).json({ error: 'Invalid', detail: TOO_LARGE_TEXT });
+  }
+  if (wrote === TOO_LONG) {
+    return res.status(400).json({ error: 'Invalid', detail: tooLongText(tooLongField(fields, PATCH_TEXT_MAX)) });
   }
   const out = wrote[0] || {};
   if (out.row_id == null) {
@@ -1498,3 +1587,14 @@ module.exports = {
 // (api/daily-rows.js).
 module.exports.TOO_LARGE_TEXT = TOO_LARGE_TEXT;
 module.exports.unitsHeld = unitsHeld;
+// A text too long for a daily entry, and the divisions one is kept in, for
+// the old save as well (api/daily-rows.js) and any later writer of a row.
+module.exports.TEXT_LIMITS = TEXT_LIMITS;
+module.exports.tooLongField = tooLongField;
+module.exports.textRefused = textRefused;
+module.exports.tooLongText = tooLongText;
+module.exports.TOO_LONG_TEXT = TOO_LONG_TEXT;
+module.exports.BAD_CHAR_TEXT = BAD_CHAR_TEXT;
+module.exports.NOT_STORED_TEXT = WORDS.notStored;
+module.exports.DAILY_DIVISIONS = DAILY_DIVISIONS;
+module.exports.NO_DAILY_TEXT = WORDS.noDaily;

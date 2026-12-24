@@ -24,8 +24,18 @@
  *      hidden (_drFlushPending); a 400 with no reason, and a 500, say none
  *   5  a replay that had a row refused ends on "1 row(s) not saved", not on
  *      a green "Recovered 2 row(s)"
+ * The server's other plain 400s on a daily entry's save, a text too long for
+ * its column ("The Employee is too long (255 characters at most)."), a text
+ * with a hidden character ("The Supplier has a hidden character that cannot
+ * be stored on a daily entry.") and a division no daily entry is kept in
+ * ("Daily entries are not kept for this division."), on these pages and on
+ * builds 5 to 8 as each first shipped and as each last stood (read from git):
+ *   6  one entry's save, a new entry, a bulk save and its replay: each a
+ *      plain failed save, dropped from the write-ahead log and not sent
+ *      again, the other rows landing; this build says why in its line
  *
- * Run: node scripts/test-daily-too-large-page.js   (no database, no browser)
+ * Run: node scripts/test-daily-too-large-page.js   (no database, no browser;
+ *      the old builds are read from this clone's git history)
  */
 
 const fs   = require('fs');
@@ -220,9 +230,118 @@ async function checkPage(file) {
   }
 }
 
+// ── 6: the other plain 400s, on every build from 5 ───────────────────────
+const { execFileSync } = require('child_process');
+const TOO_LONG = { error: 'Invalid', detail: 'The Employee is too long (255 characters at most).' };
+const NO_DAILY = { error: 'Invalid', detail: 'Daily entries are not kept for this division.' };
+const HIDDEN = { error: 'Invalid', detail: 'The Supplier has a hidden character that cannot be stored on a daily entry.' };
+const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+/** Each build from 5 to 8 as it first shipped, and 5 to 7 as each last stood: [label, commit]. */
+function oldBuilds() {
+  const first = {};
+  for (const n of [5, 6, 7, 8]) {
+    try { first[n] = git('log', '--format=%H', `-Sconst FCT_PAGE_REV = '${n}';`, '--', 'tracker.html').trim().split('\n').filter(Boolean).pop() || ''; }
+    catch { first[n] = ''; }
+  }
+  const out = [];
+  for (const n of [5, 6, 7, 8]) {
+    if (!first[n]) return null;
+    out.push([`build ${n} as it first shipped (${first[n].slice(0, 8)})`, first[n]]);
+    if (n < 8) {
+      let last = '';
+      try { last = git('rev-parse', '--verify', '--quiet', first[n + 1] + '^').trim(); } catch { last = ''; }
+      if (last && last !== first[n]) out.push([`build ${n} as it last stood (${last.slice(0, 8)})`, last]);
+    }
+  }
+  return out;
+}
+const fileAt = (sha, file) => { try { return git('show', `${sha}:${file}`); } catch { return null; } };
+
+/** One page source answered `answer` (400) on every save path; `says`: this build's line with the reason. */
+async function checkRefusal(tag, src, answer, says) {
+  {
+    const p = pageOf(src, () => [400, answer]);
+    if (p.missing.length) { assert(`${tag}: the page's save and write-ahead-log functions are all there`, false, p.missing.join(' | ')); return; }
+    p.S._drPutNow('s1', ROW('s1'));
+    await p.settle();
+    assert(`${tag}, one entry's save: sent once, dropped from the write-ahead log, "Update failed", the row kept on the page`,
+      p.sent.length === 1 && !p.wal().includes('put_s1') && p.shown.includes('error: Update failed') && p.dropped.length === 0,
+      `${p.sent.length} ${JSON.stringify(p.wal())} ${JSON.stringify(p.shown)} ${JSON.stringify(p.dropped)}`);
+    if (says) {
+      assert(`${tag}: …its line says why: "Your change to a daily entry on Test Job A was not saved: ${answer.detail}"`,
+        p.notices.get('dr-refused:s1') === `Your change to a daily entry on Test Job A was not saved: ${answer.detail}` && p.notices.size === 1,
+        JSON.stringify([...p.notices]));
+    }
+  }
+  {
+    const p = pageOf(src, () => [400, answer]);
+    p.S.drPost('job-a', ROW('s2'));
+    await p.settle();
+    assert(`${tag}, a new entry: sent once, dropped, "Row not saved"`,
+      p.sent.length === 1 && !p.wal().includes('post_s2') && p.shown.includes('error: Row not saved'),
+      `${p.sent.length} ${JSON.stringify(p.wal())} ${JSON.stringify(p.shown)}`);
+    if (says) {
+      assert(`${tag}: …its line: "A new daily entry on Test Job A was not saved: …"`,
+        p.notices.get('dr-refused:s2') === `A new daily entry on Test Job A was not saved: ${answer.detail}`, JSON.stringify([...p.notices]));
+    }
+  }
+  {
+    const p = pageOf(src, (url, opts, body) => {
+      if (body && Array.isArray(body.rows)) return [400, answer];
+      const row = body && body.row;
+      return row && row.id === 's4' ? [400, answer] : [200, { ok: true, inserted: 1, skipped: 0 }];
+    });
+    let threw = null;
+    try { await p.S.drPostBulk('job-a', [ROW('s3'), ROW('s4'), ROW('s5')]); }
+    catch (err) { threw = err; }
+    assert(`${tag}, a bulk save: "Bulk save failed", every entry kept in the write-ahead log`,
+      Boolean(threw) && p.shown.includes('error: Bulk save failed') && ['post_s3', 'post_s4', 'post_s5'].every(k => p.wal().includes(k)),
+      `${threw && threw.message} ${JSON.stringify(p.shown)} ${JSON.stringify(p.wal())}`);
+    const before = p.sent.length;
+    await p.S._walReplay();
+    const one = p.sent.slice(before);
+    assert(`${tag}: …the replay sends each alone; the other two land, the refused one is dropped as "Rejected by server"`,
+      one.length === 3 && one.every(x => x.method === 'POST' && x.body && x.body.row && !x.body.rows)
+        && p.wal().length === 0 && p.shown.includes('error: Rejected by server'),
+      `${JSON.stringify(one.map(x => x.body && x.body.row && x.body.row.id))} ${JSON.stringify(p.wal())} ${JSON.stringify(p.shown)}`);
+    const after = p.sent.length;
+    await p.S._walReplay();
+    assert(`${tag}: …a second replay sends nothing: nothing loops`, p.sent.length === after, `${p.sent.length - after} sent`);
+    if (says) {
+      assert(`${tag}: …the refused row's line says why, none for the two that landed`,
+        p.notices.get('dr-refused:s4') === `A new daily entry on Test Job A was not saved: ${answer.detail}` && p.notices.size === 1,
+        JSON.stringify([...p.notices]));
+    }
+  }
+}
+
+async function checkOtherRefusals() {
+  for (const [name, answer] of [['a text too long', TOO_LONG], ['a hidden character', HIDDEN], ['a division with no daily entries', NO_DAILY]]) {
+    console.log(`\n[6: ${name} ("${answer.detail}"), this checkout's pages]`);
+    for (const f of PAGES) await checkRefusal(f, fs.readFileSync(path.join(ROOT, f), 'utf8'), answer, true);
+  }
+  const builds = oldBuilds();
+  if (!builds) {
+    failed++;
+    console.error('  ✗ SKIP: builds 5 to 8 are not in this clone\'s history (git fetch --deepen=300, then run again)');
+    return;
+  }
+  for (const [label, sha] of builds) {
+    console.log(`\n[6: ${label}]`);
+    for (const f of PAGES) {
+      const src = fileAt(sha, f);
+      if (!src) { assert(`${label}: ${f} read from git`, false); continue; }
+      for (const [name, answer] of [['too long', TOO_LONG], ['a hidden character', HIDDEN], ['no daily entries', NO_DAILY]]) {
+        await checkRefusal(`${f}, ${name}`, src, answer, false);
+      }
+    }
+  }
+}
+
 (async () => {
   try {
     for (const f of PAGES) await checkPage(f);
+    await checkOtherRefusals();
   } catch (err) {
     failed++;
     console.error('  ✗ crashed:', err && err.stack || err);
