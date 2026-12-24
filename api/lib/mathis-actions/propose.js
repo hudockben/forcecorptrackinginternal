@@ -83,6 +83,8 @@ async function propose(ctx, toolName, input) {
     // docs8 B: the console files into the library, the Safety Center and the
     // report logo (it claims 'places').
     places: Boolean(ctx.places),
+    // docs8 D: a pressed Save… button's draft (the chat handler checked it is a live draft of this login here).
+    saveDraft: ctx.saveDraft || null,
   });
   // Lane G: the order (or delivery) and the document it was read from, on
   // one card, for a console that draws it ('po-file').

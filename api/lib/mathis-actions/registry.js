@@ -615,6 +615,9 @@ function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi,
     // A place's tool (docs8 B) is placeToolsFor's alone: never by family
     // words, nor by an open question on a console that does not claim 'places'.
     if (t.places) continue;
+    // A tool a console claims on its own (docs8 D: 'make') is its own
+    // offering line's alone (makeToolsFor).
+    if (t.own) continue;
     const kindOk = !Array.isArray(only[t.family]) || only[t.family].includes(t.kind);
     const byFamily = fam.has(t.family) && (!t.danger || (delFam.has(t.family) && kindOk));
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
@@ -684,6 +687,18 @@ function placeToolsFor(authz, { kinds } = {}) {
   if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
   const want = Array.isArray(kinds) ? new Set(kinds) : null;
   return PLACE_TOOLS.filter(t => (!want || want.has(t.kind)) && PLACE_GATES[t.kind] && PLACE_GATES[t.kind](authz))
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
+}
+
+/**
+ * docs8 D: the tools a console offers on its own claim (a tool's `own`):
+ * 'make', saving a file Mathis made, only with a Mathis library to save it
+ * in. Never by family words, never in placeToolsFor. The chat handler asks
+ * only for a console that claims it, on the gate's save turn.
+ */
+function makeToolsFor(authz) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  return ROW_TOOLS.filter(t => t.own === 'make')
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
 }
 
@@ -758,4 +773,5 @@ module.exports = {
   PO_FILE_CAP, ATTACH_MAX, PO_FILE_TOOLS, poFileSchema,
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
   RECORDS_KINDS, recordsOfTool,
+  makeToolsFor,
 };

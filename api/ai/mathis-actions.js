@@ -48,7 +48,8 @@ function acksFrom(v) {
 // places or an order with its file is confirmed, cancelled or taken back only
 // from one that can show it.
 function capsFrom(v) {
-  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi' || x === 'places' || x === 'po-file'))] : [];
+  // docs8 D: 'make', a console that draws a made file's cards (saving it, and its Undo).
+  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi' || x === 'places' || x === 'po-file' || x === 'make'))] : [];
 }
 
 // Which file of a filing card an undo is for: its number on the card.

@@ -1853,7 +1853,7 @@ function isPOKind(kind) {
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs, fileCount, records, hadFiles }) {
+function gate({ message, renders, threadOwned, shared, needs, fileCount, records, hadFiles, drafts, saveDraft }) {
   // A document asked for (C), read only for a console that claims 'make',
   // in the user's own unshared conversation: its words do not also open the
   // purchase-order tools ("make a spreadsheet of last week's truck tickets").
@@ -1877,6 +1877,7 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   if (make) out.make = true;
   out.makeHelp = makeHelp;
   out.filesHelp = filesHelp;
+  if (readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft })) return out;
   // Filing words with no file on this turn ("save this file", "how do I
   // upload a file to documents?"): the handler says where files can go.
   out.filesAsked = !choice && filesAskedOf(message, fileCount);
@@ -1949,7 +1950,7 @@ function gatePO({ message, renders, threadOwned, shared, needs, records, makeHel
   // docs8 B: an open question about a place (the library, the logo) reopens
   // its tool through gate's places path alone, never as a row family's.
   const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind)
-    && !PLACE_ROW_KINDS.includes(needs.kind) ? needs : null;
+    && !PLACE_ROW_KINDS.includes(needs.kind) && !SAVE_ROW_KINDS.includes(needs.kind) ? needs : null;
   // A choice button's text is the server's or a record's (a job's name, an
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
@@ -2047,6 +2048,77 @@ function readMake(message) {
   return { make: false };
 }
 
+// ── Saving a file Mathis made (docs8 D) ──────────────────────────────────
+// For a console that claims 'make' (and 'action'), in the user's own unshared
+// conversation, where this conversation holds a live draft of theirs
+// (`drafts`, the chat handler's count): save or filing words about "it" or
+// the file made, with no file on this turn, offer the save tool alone
+// (gate.save): no purchase-order, family, filing or places tool, and no
+// files help. Never when the same words ask for a file to be made (make
+// words: that file is made first). An open question of the save card's kind,
+// answered with one of its own choices, reopens it; a pressed Save… button
+// (saveDraft: the handler sends one only for a console that claims 'make',
+// in the user's own conversation) is a save, even of a draft no longer live
+// (the save card then says it is no longer waiting). With no live draft and
+// no button, every message reads as before.
+//
+// Which words save (SV): "save it", "keep it", "store it", "file it" and
+// "upload it" alone, or followed by a place, who may read it or a title
+// ("save it to my library", "file it for Turf, level 1 and up", "save it as
+// Weekly Hours"); "put", "add", "attach", "move" and "drop" only with a place
+// that holds files (the library, a folder, Documents, an order) or who may
+// read it. A pronoun followed by another word is about something else
+// ("move that delivery to Friday", "keep it short", "add that supplier"),
+// and so is a place that holds no files ("add this to the fuel log", "move it
+// to next Monday"). Words that name a file the user attached ("the file I
+// attached earlier", "my upload") are never a save of a file Mathis made:
+// they read as before (the filing cards, D-9), unless they also name the
+// file Mathis made.
+const SAVE_ROW_KINDS = ['library.save'];
+const SAVE_LEAD = '(?:(?:please|pls|ok(?:ay)?|now|then|and|also|just|go\\s+ahead\\s+and|can\\s+you|could\\s+you|would\\s+you|will\\s+you)\\s+)*';
+const SAVE_VERB = '(?:save|keep|store|file|put|add|upload|attach|move|drop)';
+const SAVE_NOUN = '(?:file|document|doc|spreadsheet|workbook|pdf|excel(?:\\s+file)?|csv|word\\s+doc(?:ument)?|draft|rfq|memo|letter|report|list)';
+const SAVE_RE = new RegExp(`^${SAVE_LEAD}(${SAVE_VERB})\\s+(?:it|that|this|(?:the|your|my|that|this)\\s+(?:new\\s+)?${SAVE_NOUN}(?:\\s+(?:you|mathis)\\s+(?:just\\s+)?(?:made|created|generated|wrote|drew\\s+up))?)\\b`, 'i');
+const SAVE_CLAUSE_RE = /[,;:!?\n]+|\.(?=\s|$)/;
+// What may follow the file named: nothing (or a word of manners), a place, who may read it, or a title.
+const SAVE_ALONE_VERB_RE = /^(?:save|keep|store|file|upload)$/i;
+const SAVE_STORE_VERB_RE = /^(?:save|store|file|upload)$/i;
+const SAVE_NOTHING_RE = /^(?:\s+(?:please|now|too|again|as\s+well|for\s+me|for\s+now|thanks|thank\s+you))*\s*$/i;
+const SAVE_PREP_RE = /^\s+(?:to|in|into|inside|under|on|onto|for|as|at|with)\b/i;
+const SAVE_PLACE_RE = /^\s+(?:to|in|into|inside|under|on|onto)\s+(?:[^,;:!?\n]*?\s)?(?:(?:mathis\s+)?library|folders?|my\s+files|documents?|docs|purchase\s+orders?|p\.?\s?o\.?(?:\s*[-#]?\s*\d+)?|po-?\d+|orders?)\b/i;
+const SAVE_FOR_RE = /^\s+for\s+(?:[^,;:!?\n]*?\s)?(?:me|myself|everyone|everybody|company|levels?|admins?|division|turf|paving|kiewit|pinetree|mansio|trucking|dust|quarry|intercompany|sales|safety|purchasing)\b/i;
+const SAVE_DRAFT_RE = /^\s+as\s+(?:a\s+)?drafts?\b/i;
+const SAVE_EARLIER_RE = /\b(?:i|we)\s+(?:just\s+|already\s+)?(?:attached|uploaded|sent|added|dropped|pasted|gave\s+you)\b|\battached\s+(?:earlier|before|previously|above|last\s+time)\b|\b(?:earlier|previous)\s+(?:file|document|doc|pdf|upload|attachment)\b|\b(?:my|the|that|this)\s+(?:upload|attachment)s?\b/i;
+const SAVE_MADE_RE = /\b(?:you|mathis)\s+(?:just\s+)?(?:made|created|generated|wrote|drew\s+up|put\s+together)\b/i;
+function saveClause(c) {
+  const m = SAVE_RE.exec(c);
+  if (!m) return false;
+  const verb = m[1], tail = c.slice(m[0].length);
+  if (SAVE_DRAFT_RE.test(tail)) return false;
+  if (SAVE_NOTHING_RE.test(tail)) return SAVE_ALONE_VERB_RE.test(verb);
+  if (SAVE_PLACE_RE.test(tail) || SAVE_FOR_RE.test(tail)) return true;
+  return SAVE_STORE_VERB_RE.test(verb) && SAVE_PREP_RE.test(tail);
+}
+function saveWordsOf(message) {
+  const t = textOf(message);
+  if (SAVE_EARLIER_RE.test(t) && !SAVE_MADE_RE.test(t)) return false;
+  return t.split(SAVE_CLAUSE_RE).some(c => saveClause(c.trim()));
+}
+function readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft }) {
+  if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('make') || !threadOwned || shared) return false;
+  const open = needs && typeof needs === 'object' && SAVE_ROW_KINDS.includes(needs.kind) ? needs : null;
+  const answer = Boolean(open && isChoiceAnswer(message, open));
+  // A choice button of another kind's open question, sent back as if typed
+  // ("Just attach the file to PO-0120", the order-and-file card's), answers
+  // that question: never read for save words of its own.
+  const otherChoice = !open && Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
+  const words = !(Number(fileCount) > 0) && !out.make
+    && (Boolean(saveDraft) || (!otherChoice && Number(drafts) > 0 && saveWordsOf(message)));
+  if (!answer && !words) return false;
+  Object.assign(out, { save: true, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {}, po: false,
+    files: false, fileKinds: null, places: false, placeKinds: null, placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+  return true;
+}
 
 // ── A document given with a named order (lane G) ─────────────────────────────
 // "enter this invoice on PO-0120" books a delivery from it, with the file on
@@ -2064,7 +2136,9 @@ function readPoFile(message) {
 }
 
 module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake,
-  readPoFile };
+  readPoFile,
+  // docs8 D
+  SAVE_ROW_KINDS, saveWordsOf };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

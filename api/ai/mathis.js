@@ -280,6 +280,7 @@ Where a propose_ tool is offered, you can prepare a change for the user to confi
 - The same change to several records is one card where the tool takes a list (rows of one job's Procurement sheet, fuel entries in Fuel Admin, Safety Center documents): every one is checked before anything is saved, and if one cannot be changed the others are put back. A delete is always one card per record, each with its own typed name; so is anything a tool takes one at a time. Then prepare the card for the first record now, and tell the user to ask for the next one by name, with the kind of record it is, once they have confirmed it (for example: "now delete the Wire Mesh procurement row"): a reply such as "next" or "done", or a record named without its kind, cannot prepare a change.
 - The CRM: a contact, a company or school, an opportunity, or a field on the Fields list is a record (propose_crm_record, _change, _delete, with its type); a value of one of the CRM's pick lists is propose_crm_list_value. A pick-list field takes only a value already on its list: when the tool says it is not, offer to add it to the list first. The tools say which divisions keep a CRM. The CSV imports, Replace all, renaming a list value and Lucius's scans are done on the CRM tab, not here.
 - Crew bookings: a person or machine booked on a job and day, a change to a booking (its cost code, a half day, another job that day), or a booking taken off (propose_sched_booking, propose_sched_booking_delete); a job's site time, shop time or note line on one day (propose_sched_time); a saved crew made, changed or deleted (propose_sched_crew, propose_sched_crew_delete). One person or machine on up to 25 days, or up to 25 on one job and day, is one card. Someone an admin kept off the crew list, or approved off that whole day, cannot be booked; time off for part of a day or not yet approved is said on the card. Hauls are changed on the dispatch board, not here.
+- A file you made in this conversation is saved to the user's library only with a card (propose_save_document), where that tool is offered: the card says who can read it, and the file is not saved until they confirm it.
 - When the tool answers with a question, ask the user exactly that question, in one short line, and stop. Never pick an answer for them.
 - Give names and numbers as the user said them. Never invent an id, a number or a value they did not give.
 
@@ -866,9 +867,24 @@ module.exports = async (req, res) => {
     try { hadFiles = (await files_.earlierIdsFor(sql, threadId)).length > 0; }
     catch (err) { console.error('[mathis] earlier files could not be read:', err.message); hadFiles = false; }
   }
+  // docs8 D: this login's live drafts here (the files Mathis made in this
+  // conversation, kept 24 hours), for the save words: only for a console that
+  // claims 'make', in its own unshared conversation. A pressed Save… button
+  // sends saveDraft: on the same terms it is a press, whatever the id; only
+  // a live draft of this login here is ever saved by it, and any other id
+  // (saved already, expired, or never theirs) is told it is no longer
+  // waiting, never another file saved in its place (kinds/library-save.js).
+  let liveDrafts = [];
+  const makeTurn = Boolean(claimsAction && renders.includes('make') && threadOwned && threadId && turnId && !sharedThread);
+  if (makeTurn) {
+    try { liveDrafts = await require('../lib/doc-make').liveDraftsOf(sql, authz, threadId, { open: true }); }
+    catch (err) { console.error('[mathis] drafts could not be read:', err.message); liveDrafts = []; }
+  }
+  const saveDraft = makeTurn && /^[0-9]{1,15}$/.test(String(body.saveDraft == null ? '' : body.saveDraft)) && Number(body.saveDraft) > 0
+    ? Number(body.saveDraft) : null;
   const actionGate = actions_.intent.gate({
     message, renders, threadOwned: Boolean(threadOwned && threadId), shared: sharedThread, needs: openNeeds,
-    fileCount: attachments.length, records: gateRecords, hadFiles,
+    fileCount: attachments.length, records: gateRecords, hadFiles, drafts: liveDrafts.length, saveDraft,
   });
   // The filing tools (PR 1F) on the same terms, plus the console's 'files'
   // claim: filing words typed now, or an open filing question.
@@ -881,9 +897,11 @@ module.exports = async (req, res) => {
   // console that claims 'places' (the gate reads the place words only then).
   const placeTools = actionGate.places && turnId && !panelTurn
     ? actions_.registry.placeToolsFor(authz, { kinds: actionGate.placeKinds }) : [];
+  // docs8 D: saving a file Mathis made, on the gate's save turn, for a console that claims 'make'.
+  const makeTools = actionGate.save && turnId && !panelTurn && renders.includes('make') ? actions_.registry.makeToolsFor(authz) : [];
   const actionTools = (actionGate.offer && turnId
     ? actions_.registry.toolsFor(authz, Object.assign({}, gateTools, panelTurn ? { listens } : {})) : []).concat(fileTools)
-    .concat(placeTools.filter(t => !fileTools.some(f => f.name === t.name)));
+    .concat(placeTools.filter(t => !fileTools.some(f => f.name === t.name))).concat(makeTools);
   const actionToolNames = new Set(actionTools.map(t => t.name));
   // A panel's turn that asks for a change this login could make, of a kind
   // the page under it does not read again: what it would have been offered
@@ -1299,6 +1317,8 @@ module.exports = async (req, res) => {
               places: renders.includes('places'),
               // Lane G: what this console draws (a 'po-file' card, among others).
               caps: renders,
+              // docs8 D: a pressed Save… button's draft (a live draft of this login here).
+              saveDraft,
             }, t.name, t.input);
           } catch (err) {
             console.error(`[mathis] change card ${t.name} failed:`, err.message);
@@ -1488,6 +1508,10 @@ module.exports = async (req, res) => {
     // the focus and the page's job (ctx), and the earlier answers it was
     // given (inh).
     ledger.attachments(attachments);
+    // docs8 D: a saved made file attached brings what it was made from (keys that cannot be read: owner only).
+    const madeAtt = attachments.filter(a => Array.isArray(a && a.madeKeys))
+      .flatMap(a => (a.madeKeys.length ? a.madeKeys : [share_.onlyKey(authz.userId)]));
+    if (madeAtt.length) ledger.call().took({ used: madeAtt });
     ledger.scan('a', answer, quotable);
     const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
     // docs8 A: the files line names this login's own divisions and levels.

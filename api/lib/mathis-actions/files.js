@@ -556,6 +556,43 @@ function audienceOf(authz, src, division, origin) {
   };
 }
 
+/**
+ * docs8 D (D-10): a file Mathis made, into Documents or on an order. Its
+ * keys must be of that one division only, and every reader of the place
+ * must meet them (./mathis-made-audience.js): everyone who opens that
+ * division's Documents (sales in Turf and Paving, level 1 elsewhere); for
+ * an order, central purchasing too, which reads an order's files without
+ * holding the division. A made file with no keys recorded never goes.
+ * place: 'documents' or 'po'. → null (go on) or the refusal.
+ */
+async function madeAudience(sql, authz, src, place, division) {
+  if (!src || !src.madeFromTier) return null;
+  const A = require('../mathis-made-audience');
+  const label = policy.divisionLabel(division);
+  const po = place !== 'documents';
+  const say = `This file was made from records that some people who can open ${po ? `${label} purchase orders` : `${label} Documents`} are not shown, `
+    + 'so Mathis cannot file it there. Save it to your library at the right level instead.'
+    + (po && division !== auth.PO_GENERAL_DIVISION ? ` Central purchasing reads an order's files without holding ${label}.` : '');
+  const keys = Array.isArray(src.madeKeys) ? src.madeKeys : null;
+  if (!keys || !keys.length) return say;
+  if (keys.some(k => { const d = A._test.keyDivision(String(k && k.key)); return d != null && d !== division; })) return say;
+  const v = await A.meetsTarget(sql, keys, { companyCode: authz.companyCode, place: po ? 'po' : 'documents', division }, { asker: authz });
+  return v.ok ? null : say;
+}
+
+/**
+ * The audience rules with the made-file step (docs8 D) after rule A and
+ * before the rest: rule A's own sentence first; then, for a made file,
+ * madeAudience; then audienceOf's answer. A chat upload and every library
+ * file Mathis did not make: audienceOf's answer alone.
+ */
+async function audienceFor(sql, authz, src, division, origin, place) {
+  const aud = audienceOf(authz, src, division, origin);
+  if (!src.madeFromTier || (aud.refused && src.madeFromTier !== 'sales')) return aud;
+  const made = await madeAudience(sql, authz, src, place, division);
+  return made ? { refused: made } : aud;
+}
+
 /** The source's fingerprint: what the confirm checks has not changed. */
 function sourcePrint(src) {
   return sha({ id: src.meta.id, sha256: src.meta.sha256, size: Number(src.meta.sizeBytes), finished: FINISHED.has(src.meta.status),
@@ -568,7 +605,7 @@ function sourcePrint(src) {
  * Check every resolved file for this destination: { files: [entry], notIncluded, notes, needsAck, ackText } | { refused }.
  * via: 'own' or 'purchasing' (one file per card).
  */
-async function checkFiles(b, resolved, { division, via, name }) {
+async function checkFiles(b, resolved, { division, via, name, place = 'po' }) {
   const files = [];
   const notIncluded = resolved.notIncluded.slice();
   const notes = resolved.notes.slice();
@@ -578,7 +615,7 @@ async function checkFiles(b, resolved, { division, via, name }) {
     const nm = src.meta.filename || src.meta.title || 'file';
     const why = fileProblem(src);
     if (why) { notIncluded.push({ name: nm, reason: why }); continue; }
-    const aud = audienceOf(b.authz, src, division, origin);
+    const aud = await audienceFor(b.sql, b.authz, src, division, origin, place);
     if (aud.refused) { notIncluded.push({ name: nm, reason: aud.refused }); continue; }
     if (aud.needsAck) { needsAck = true; acks.push(aud.ackText); }
     const ct = bareType(src.meta.contentType);
@@ -1058,7 +1095,7 @@ async function buildDocs(b, input) {
 
   const resolved = await resolveFiles(b, inp.files);
   if (resolved.error || resolved.needs) return withKind(resolved, kind, division, b, resolved.seen);
-  const checked = await checkFiles(b, resolved, { division, via: 'own', name: inp.name });
+  const checked = await checkFiles(b, resolved, { division, via: 'own', name: inp.name, place: 'documents' });
   if (checked.refused) return { refused: checked.refused, kind, division };
   const note = txt(inp.note).trim() && b.inTyped(inp.note) ? txt(inp.note).trim().slice(0, 500) : '';
   if (txt(inp.note).trim() && !note) checked.notes.push('The note was left off: a note is added only when you type it.');
@@ -1809,7 +1846,8 @@ async function run(sql, authz, authorization, row, items, opts) {
       for (const s of todo) {
         const src = await library.fileSource(sql, authz, s.req.file.libraryId);
         if (!src) throw new Stop('refused', SAYS.gone, { stage: 'source', seq: s.it.seq });
-        const aud = row.kind === SAFETY_KIND ? placeAudience(authz, src, s.req.file.origin, 'safety') : audienceOf(authz, src, row.division, s.req.file.origin);
+        const aud = row.kind === SAFETY_KIND ? placeAudience(authz, src, s.req.file.origin, 'safety')
+          : await audienceFor(sql, authz, src, row.division, s.req.file.origin, row.kind === 'docs.file' ? 'documents' : 'po');
         if (aud.refused) throw new Stop('refused', aud.refused, { stage: 'audience', seq: s.it.seq });
         if (aud.needsAck && !s.req.needsAck) staleWhy = 'Who can read that library file changed since this card was made.';
         if (sourcePrint(src) !== s.req.sourcePrint) staleWhy = `${s.req.file.filedName} changed in the library since this card was made.`;
@@ -2472,6 +2510,8 @@ const __clientCard = { clientCard: (row, authz) => (row ? Object.assign({}, row.
 module.exports = {
   MAX_FILES, MAX_CARD_BYTES, RUN_MS, VAULT_TYPES, SAYS, CLOCK, reserveB,
   buildAttach, buildDocs, resolveFiles, checkFiles, fileProblem, audienceOf, cleanFiledName,
+  // docs8 D: a made file into Documents or on an order
+  madeAudience, audienceFor,
   placeTyped, poRefTyped,
   run, ackProblem, budgetProblem, fileLanded, finishFiles, cancelFiles, settleFileRow, sweepFileRow, takeBack, redactCard, viewFor,
   readDoc, afterPrintOf, filedSoFar,

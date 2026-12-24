@@ -1036,10 +1036,18 @@ async function sourcesOf(c) {
   if (docIds.size) {
     try {
       const rows = await c.sql`
-        SELECT id, kind, title FROM mathis_library_docs
+        SELECT id, kind, title, made_keys FROM mathis_library_docs
          WHERE company_code = ${authz.companyCode} AND id = ANY(${[...docIds]}::bigint[])`;
       const kinds = new Map(rows.map(r => [Number(r.id), r.kind]));
       for (const r of rows) titles.set(Number(r.id), cleanLine(r.title, 120));
+      // docs8 D: a saved made file read or attached this turn brings what it
+      // was made from, beside its doc: key (keys that cannot be read: its
+      // maker's only).
+      for (const r of rows) {
+        if (r.made_keys == null || !turnDocs.has(Number(r.id))) continue;
+        const made = parseKeys(r.made_keys);
+        add(made && made.length ? made : [onlyKey(owner)]);
+      }
       const planKind = libraryOf().PLAN_KIND || 'plans';
       for (const id of docIds) if (!kinds.has(id) || kinds.get(id) === planKind) plan = true;
     } catch (err) {
@@ -1472,7 +1480,7 @@ async function readDraft(sql, authz, idRaw, partRaw) {
   const count = Number(row.part_count);
   if (k == null) {
     return { status: 200, body: { draft: Object.assign(cardOf(row, notesOf(row)), { contentType: row.content_type, partCount: count,
-      madeFromTier: row.made_from_tier, createdAt: row.created_at }) } };
+      madeFromTier: row.made_from_tier, createdAt: row.created_at, sha256: row.sha256 }) } };
   }
   if (k >= count) return none;
   let parts;
@@ -1486,6 +1494,68 @@ async function readDraft(sql, authz, idRaw, partRaw) {
   }
   if (!parts[0]) return none;
   return { status: 200, body: { part: k, partCount: count, data: String(parts[0].data).replace(/\s+/g, '') } };
+}
+
+// ── Saving a draft (docs8 D) ──────────────────────────────────────────────
+
+/**
+ * The draft as its maker may save it: the same rule as readDraft (theirs,
+ * unexpired, every part written, draftOpen), with its text joined. → the
+ * row (made_keys, made_from_tier, keys_tracked, sha256, part_count,
+ * content_type, title, filename, thread_id, pages, card_notes, text), or
+ * null for every miss. Throws when the judgement cannot be made.
+ */
+async function draftForSave(sql, authz, idRaw) {
+  const id = toId(idRaw);
+  if (!id || !authz || !isStr(String(authz.companyCode || '')) || !Number.isSafeInteger(Number(authz.userId))) return null;
+  const rows = await sql`
+    SELECT d.id, d.thread_id, d.format, d.title, d.filename, d.content_type, d.size_bytes, d.sha256, d.part_count,
+           d.text_chars, d.made_keys, d.keys_tracked, d.access_mark, d.for_outside, d.pages, d.row_count, d.held_count,
+           d.unknown_count, d.made_from_tier, d.card_notes, d.created_at, d.expires_at,
+           (SELECT count(*)::int FROM mathis_made_draft_parts p
+             WHERE p.draft_id = d.id AND p.company_code = d.company_code) AS stored_parts,
+           (SELECT string_agg(t.text, '' ORDER BY t.chunk_no) FROM mathis_made_draft_text t
+             WHERE t.draft_id = d.id AND t.company_code = d.company_code) AS text
+      FROM mathis_made_drafts d
+     WHERE d.company_code = ${authz.companyCode} AND d.owner_id = ${authz.userId} AND d.id = ${id}
+       AND d.expires_at > NOW()`;
+  const row = rows[0];
+  if (!row || Number(row.stored_parts) !== Number(row.part_count)) return null;
+  if (!(await draftOpen(sql, authz, row))) return null;
+  return Object.assign(row, { id: Number(row.id), thread_id: Number(row.thread_id), text: row.text || '', notes: notesOf(row) });
+}
+
+/**
+ * This login's unexpired drafts in one conversation, newest first (the save
+ * card's "the file you made"): their names only, never their text or
+ * bytes. With { open: true } (the save words and the save card), only those
+ * its maker may still open (draftOpen, as readDraft and draftForSave judge
+ * them): a draft made from records their access no longer covers is not
+ * counted, offered or named. [] for none, or when the table is not there
+ * yet. Throws when a check cannot be made.
+ */
+async function liveDraftsOf(sql, authz, threadId, opts = {}) {
+  const tid = toId(threadId);
+  if (!tid || !authz || !Number.isSafeInteger(Number(authz.userId))) return [];
+  let rows;
+  try {
+    rows = await sql`
+      SELECT id, format, title, filename, sha256, created_at, expires_at, made_keys, keys_tracked, access_mark FROM mathis_made_drafts
+       WHERE company_code = ${authz.companyCode} AND owner_id = ${authz.userId} AND thread_id = ${tid}
+         AND expires_at > NOW()
+       ORDER BY created_at DESC, id DESC
+       LIMIT 20`;
+  } catch (err) {
+    if (/relation .*mathis_made_drafts.* does not exist/i.test(String(err && err.message))) return [];
+    throw err;
+  }
+  const out = [];
+  for (const r of rows) {
+    if (opts && opts.open === true && !(await draftOpen(sql, authz, r))) continue;
+    out.push({ id: Number(r.id), format: r.format, title: r.title, filename: r.filename, sha256: r.sha256,
+      created_at: r.created_at, expires_at: r.expires_at });
+  }
+  return out;
 }
 
 // ── The sweep ─────────────────────────────────────────────────────────────
@@ -1534,5 +1604,7 @@ module.exports = {
   buildTable, countsOf, wordsProblem, outsideWords, fileNameOf, logoData, readLetterhead,
   xlsx, csv, docx, pdfHtml, docText, compose,
   definition, run, readDraft, sweepDrafts, insertDraft, sourcesOf,
+  // saving a draft (docs8 D)
+  draftForSave, liveDraftsOf,
   _deps,
 };

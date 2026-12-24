@@ -70,7 +70,9 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./fin-settings'),
   // docs8 B: a chat file filed in the library, and the report logo from one
   // (places, offered by placeToolsFor), after every other module's.
-  require('./library'), require('./reports').LOGO];
+  require('./library'), require('./reports').LOGO,
+  // docs8 D: a file Mathis made, saved in the library (offered by makeToolsFor).
+  require('./library-save')];
 
 const KINDS = {};
 const TOOLS = [];

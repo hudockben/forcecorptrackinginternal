@@ -1019,7 +1019,8 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
            WHERE op.company_code = d.company_code AND op.split_from = ps.split_from AND op.doc_id <> d.id) END
       )::text
       FROM mathis_plan_sets ps WHERE ps.doc_id = d.id AND ps.company_code = d.company_code)
-  END AS plan_info`;
+  END AS plan_info,
+  d.made_from_tier, d.made_keys`;
 
 const FINISHED = new Set(['ready', 'no_text', 'failed']);
 
@@ -1336,6 +1337,42 @@ function recheck(s, rows) {
  */
 const confirmNow = (s, rows) => rows.filter(r => readableNow(s, r));
 
+/*
+ * docs8 D: a file Mathis made (made_keys, or made_from_tier alone) is opened
+ * and listed only by a reader who meets its keys now, its maker included
+ * (./mathis-made-audience.js readsMade); one with no keys recorded only by
+ * its maker. Every other row passes untouched, and with no made row among
+ * them no statement is run. R is the login reading; without one, no made
+ * row is let through. The read rule above (readableBy, readableFilter) is
+ * unchanged: this runs after it.
+ */
+const madeAudience = () => require('./mathis-made-audience');
+const isMadeRow = r => Boolean(r) && (r.made_keys != null || r.made_from_tier != null);
+async function madeSeen(sql, R, rows) {
+  const list = rows || [];
+  if (!list.some(isMadeRow)) return list;
+  const ok = R ? await madeAudience().readsMade(sql, R, list) : new Set();
+  return list.filter(r => !isMadeRow(r) || ok.has(Number(r.id)));
+}
+/** One row through madeSeen: the row, or null. */
+async function madeRow(sql, R, row) {
+  return row ? (await madeSeen(sql, R, [row]))[0] || null : null;
+}
+/** A made file's keys, as stored: for the reads that record them (Mathis's read tool, an attachment). */
+const madeKeysOf = row => (row && row.made_keys != null ? madeAudience().keysOf(row.made_keys) || [] : null);
+/**
+ * docs8 D (D2): a filing of a made file (its own and every folder above
+ * `folderId`) its keys refuse, whoever asks: 403 'filing'.
+ */
+async function madeFilingCheck(sql, s, authz, keys, filing, folderId) {
+  const chain = folderId == null ? [] : chainOf(s, folderId);
+  const filings = [filing].concat(chain.map(f => ({ visibility: f.visibility, division: f.division || null, minLevel: f.min_level })));
+  const v = await madeAudience().meetsTarget(sql, keys, { companyCode: s.companyCode, filings }, { asker: authz });
+  if (!v.ok) throw new LibraryError(403, madeAudience().madeRefused(v.why), 'filing');
+}
+// Text search leaves made files out (D-8): they are found by their names.
+const NOT_MADE = F` AND d.made_from_tier IS NULL AND d.made_keys IS NULL`;
+
 /** One document this caller may read, by id, or null — the same null either way. */
 async function readableRow(sql, s, id) {
   const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
@@ -1421,20 +1458,20 @@ async function ownRowReadable(sql, s, row) {
  * older ones were left out: the page must not call a folder empty that only
  * holds files older than the newest LIST_LIMIT.
  */
-async function docsFor(sql, s, cut) {
+async function docsFor(sql, s, cut, R) {
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE ${readableFilter(s)}
     ORDER BY d.created_at DESC, d.id DESC
     LIMIT ${LIST_LIMIT + 1}`)) || [];
   if (cut) cut.truncated = rows.length > LIST_LIMIT;
-  return confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))).map(r => metaFor(r, s));
+  return (await madeSeen(sql, R, confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))))).map(r => metaFor(r, s));
 }
 
 /** Every document this caller may read, newest first. [] for no library. */
 async function documentsFor(c, authz) {
   const s = await folderScope(c, authz);
   if (!s) return [];
-  return docsFor(sqlOf(c), s);
+  return docsFor(sqlOf(c), s, null, authz);
 }
 
 /**
@@ -1490,7 +1527,7 @@ async function listing(c, authz) {
   const s = await withFolders(sql, requireScope(authz));
   const cut = {};
   const out = {
-    documents: await docsFor(sql, s, cut),
+    documents: await docsFor(sql, s, cut, authz),
     targets: targetsFor(s),
     limits: limits(s),
     folders: await foldersFor(sql, s),
@@ -1518,7 +1555,7 @@ async function folderListing(c, authz, which) {
     if (!folderId) throw new LibraryError(400, 'folder must be a folder id, or top for the top of the library.');
     if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
   }
-  const got = await docRowsIn(sql, s, folderId, LIST_LIMIT);
+  const got = await docRowsIn(sql, s, folderId, LIST_LIMIT, null, authz);
   const out = {
     folder: folderId,
     documents: got.rows.map(r => metaFor(r, s)),
@@ -1541,7 +1578,7 @@ async function folderListing(c, authz, which) {
  * drawer's folder listing (folderListing) and Mathis's (browseLibrary) both
  * read here.
  */
-async function docRowsIn(sql, s, folderId, max, seek = null) {
+async function docRowsIn(sql, s, folderId, max, seek = null, R = null) {
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, ${SEEK_CREATED} AS seek_at FROM mathis_library_docs d
     WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
       ${seek ? F`AND (d.created_at, d.id) < (${seek[0]}::timestamptz, ${seek[1]}::bigint)` : F``}
@@ -1550,7 +1587,7 @@ async function docRowsIn(sql, s, folderId, max, seek = null) {
   const page = rows.slice(0, max);
   const end = page[page.length - 1];
   return {
-    rows: confirmNow(s, recheck(s, page)),
+    rows: await madeSeen(sql, R, confirmNow(s, recheck(s, page))),
     truncated: rows.length > max,
     last: rows.length > max && end ? [String(end.seek_at), Number(end.id)] : null,
   };
@@ -1572,8 +1609,12 @@ async function getDocument(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
-  return row ? metaFor(row, s) : null;
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
+  if (!row) return null;
+  const meta = metaFor(row, s);
+  // docs8 D: a saved made file's keys, for an attachment's read (never sent: not enumerable).
+  if (row.made_keys != null) Object.defineProperty(meta, 'madeKeys', { value: madeKeysOf(row), enumerable: false });
+  return meta;
 }
 
 // ── Filing into the vault (PR 1F) ─────────────────────────────────────────
@@ -1644,7 +1685,7 @@ async function folderPathOf(sql, s, id) {
 
 /** What the runner needs about one row: its metadata, its filing and its folders' filings, and made_from_tier. */
 async function sourceOf(sql, s, row) {
-  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
+  const extra = await run(sql, F`SELECT d.made_from_tier, d.made_keys, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
     LEFT JOIN mathis_library_folders f ON f.id = d.folder_id AND f.company_code = d.company_code
     WHERE d.id = ${Number(row.id)} AND d.company_code = ${s.companyCode}`);
   const tier = extra && extra[0] ? extra[0].made_from_tier : null;
@@ -1659,6 +1700,8 @@ async function sourceOf(sql, s, row) {
     division: row.division || null,
     minLevel: row.min_level,
     madeFromTier: LEVELS.includes(tier) ? tier : (tier == null ? null : 'full'),
+    // docs8 D: what a made file was made from (null for every upload), as read with made_from_tier.
+    madeKeys: extra && extra[0] ? madeKeysOf(extra[0]) : null,
     chain,
     folderName: folder && folderReadable(s, folder.id) ? folderName : null,
     // The folder's place from the top ("Jobs 2026", "Receipts"), so two
@@ -1681,7 +1724,7 @@ async function fileSource(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   return row ? sourceOf(sql, s, row) : null;
 }
 
@@ -1710,7 +1753,7 @@ async function findSources(c, authz, text, { onlyIds } = {}) {
            OR lower(regexp_replace(d.filename, '[.][^.]*$', '')) = ${want})
     ORDER BY d.created_at DESC, d.id DESC
     LIMIT 20`)) || [];
-  const kept = confirmNow(s, recheck(s, rows));
+  const kept = await madeSeen(sql, authz, confirmNow(s, recheck(s, rows)));
   const out = [];
   for (const r of kept) out.push(await sourceOf(sql, s, r));
   return out;
@@ -1775,7 +1818,7 @@ async function folderSources(c, authz, name, { max = 10, folderId = null } = {})
       AND d.status IN ('ready', 'no_text', 'failed')
     ORDER BY d.created_at ASC, d.id ASC
     LIMIT ${Math.max(1, Math.min(50, Number(max) || 10)) + 1}`)) || [];
-  const kept = confirmNow(s, recheck(s, rows));
+  const kept = await madeSeen(sql, authz, confirmNow(s, recheck(s, rows)));
   const sources = [];
   for (const r of kept) sources.push(await sourceOf(sql, s, r));
   return { folders, sources };
@@ -1793,7 +1836,7 @@ async function headText(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) return null;
   if (isPlanRow(row) || !FINISHED.has(row.status)) return { id: docId, text: '' };
   // Read well past HEAD_CHARS, so a text shorter than it after spaces are made one is the
@@ -1847,7 +1890,7 @@ async function textPages(c, authz, id, from) {
   const start = toChunkNo(from);
   if (start == null) throw new LibraryError(400, 'from must be a chunk number.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
   if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
@@ -2026,6 +2069,161 @@ async function startUpload(c, authz, body) {
     throw err;
   }
   return { id: Number(rows[0].id), partBytes: PART_BYTES, partCount };
+}
+
+// ── Saving a file Mathis made (docs8 D) ────────────────────────────────────
+
+const MADE_PREVIEW = 'Files are saved from the live site only. You can still download this one.';
+const MADE_UNTRACKED = 'This file was made from earlier answers whose sources were not recorded, so it cannot be saved. '
+  + 'You can download it until it expires, or ask me to make it again in a new conversation.';
+const MADE_EXPIRED = 'This draft has expired (drafts are kept 24 hours). Ask me to make it again.';
+const madeAlready = title => `Already saved as "${safeText(title, TITLE_MAX) || 'a file'}".`;
+
+/**
+ * The library document a save took this id for, if it is there and this
+ * login's (in the trash or not: the save landed either way). → the row with
+ * its chain, or null.
+ */
+async function savedRow(sql, s, docId) {
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}`);
+  return (rows || [])[0] || null;
+}
+
+/** One of this login's saved made files with these bytes (a second card for the same draft): its title, or null. */
+async function savedSame(sql, s, sha) {
+  if (!/^[0-9a-f]{64}$/.test(String(sha || ''))) return null;
+  const rows = await sql`SELECT title FROM mathis_library_docs
+    WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId} AND sha256 = ${sha}
+      AND made_keys IS NOT NULL AND deleted_at IS NULL
+    ORDER BY id DESC LIMIT 1`;
+  return rows[0] ? rows[0].title : null;
+}
+
+/**
+ * Save a file Mathis made (a draft, ./doc-make.js) into its maker's library,
+ * as a finished document: its bytes and text copied from the draft, never
+ * read again, and the draft deleted, all in ONE transaction behind this
+ * login's upload lock. `docId` is the id the caller took first (nextval) and
+ * stored with its request, so a retry finds the document it made and never
+ * makes a second. `target` is a filing ({ visibility, division, minLevel },
+ * checked by resolveTarget and by the draft's keys: every reader of it and of
+ * every folder above it must meet them); opts: { folderId, title, sha256 }.
+ * → { document, landed? } or a LibraryError with words:
+ *   409 'preview'   on a preview deploy (no file is saved there)
+ *   409 'untracked' a draft made from answers whose sources were not recorded
+ *   403 'filing'    a filing its keys (or the library's rule) refuse
+ *   409 'already'   the draft saved already, by another card
+ *   409 'expired'   the draft gone (expired, not theirs, or no longer open to them)
+ */
+async function saveMade(c, authz, draftId, target, docId, opts = {}) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  if (!require('./mathis-share').tracksHere()) throw new LibraryError(409, MADE_PREVIEW, 'preview');
+  const id = toId(draftId);
+  const newId = toId(docId);
+  if (!id || !newId) throw new LibraryError(400, 'A draft and a document id are required.');
+  const s = await withFolders(sql, s0);
+  // Sent again after it landed: that document, never a second.
+  const done = await savedRow(sql, s, newId);
+  if (done) return { document: done.deleted_at == null ? metaFor(done, s) : null, landed: true };
+
+  const want = String(opts.sha256 || '').toLowerCase();
+  const gone = async () => {
+    const title = await savedSame(sql, s, want);
+    return title != null ? new LibraryError(409, madeAlready(title), 'already') : new LibraryError(409, MADE_EXPIRED, 'expired');
+  };
+  const draft = await require('./doc-make').draftForSave(sql, authz, id);
+  if (!draft || (want && String(draft.sha256).toLowerCase() !== want)) throw await gone();
+  if (draft.keys_tracked !== true) throw new LibraryError(409, MADE_UNTRACKED, 'untracked');
+
+  const filing = resolveTarget(s, target || {}, 'document');
+  const folderId = folderIdFrom(opts.folderId, 'folderId');
+  let pin = [];
+  if (folderId != null) {
+    if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    const folder = s.folders.byId.get(folderId);
+    if (!within(filing, folder)) throw notWithin('file', folder, s);
+    pin = chainOf(s, folderId);
+  }
+  await madeFilingCheck(sql, s, authz, draft.made_keys, filing, folderId);
+
+  const size = Number(draft.size_bytes);
+  if (!Number.isSafeInteger(size) || size <= 0) throw await gone();
+  if (size > MAX_BYTES) {
+    throw new LibraryError(413, `That file is ${(size / 1048576).toFixed(1)} MB. The library takes files of up to ${MAX_BYTES / 1048576} MB.`);
+  }
+  const filename = cleanFilename(draft.filename);
+  const type = typeFromName(filename);
+  if (!filename || filename.length > FILENAME_MAX || type.error) throw new LibraryError(415, type.error || 'This file cannot be added to the library.');
+  let title = cleanTitle(opts.title != null && String(opts.title).trim() ? opts.title : draft.title);
+  if (!title) title = cleanTitle(filename.replace(/\.[A-Za-z0-9]{1,10}$/, '')) || filename;
+  if (title.length > TITLE_MAX) throw new LibraryError(400, `The title is too long (${TITLE_MAX} characters at most).`);
+
+  // Its text, cut as an upload's is (no reader runs: the draft's own words).
+  const capped = capPages(normalisePages([{ page: null, text: String(draft.text || '') }]), MAX_TEXT_CHARS);
+  const chunks = normaliseChunks(_deps.docText().chunkPages(capped.pages, { size: CHUNK_CHARS }));
+  const status = chunks.length ? 'ready' : 'no_text';
+  const textChars = chunks.length ? textLength(capped.pages) : 0;
+  const co = s.companyCode;
+  // The statements after the insert run only while both the document (this
+  // transaction's) and the draft are there: a retry after the draft has gone
+  // copies nothing again, and one whose draft expired first writes nothing.
+  const landedHere = F`EXISTS (SELECT 1 FROM mathis_library_docs nd
+    WHERE nd.id = ${newId} AND nd.company_code = ${co} AND nd.owner_id = ${s.userId} AND nd.deleted_at IS NULL)
+    AND EXISTS (SELECT 1 FROM mathis_made_drafts nm WHERE nm.id = ${id} AND nm.company_code = ${co} AND nm.owner_id = ${s.userId})`;
+  const steps = [
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-library-uploads:${co}:${s.userId}`})) IS NULL AS n`,
+    run(sql, F`INSERT INTO mathis_library_docs
+        (id, company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
+         content_type, kind, size_bytes, sha256, part_count, status, pages, text_chars, folder_id,
+         made_from_tier, made_keys)
+      SELECT ${newId}, md.company_code, md.owner_id, ${safeText(authz.username, 60) || null}, ${filing.visibility},
+             ${filing.division}, ${filing.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
+             md.size_bytes, md.sha256, md.part_count, ${status}, md.pages, ${textChars}, ${folderId},
+             md.made_from_tier, md.made_keys
+        FROM mathis_made_drafts md
+       WHERE md.id = ${id} AND md.company_code = ${co} AND md.owner_id = ${s.userId} AND md.expires_at > NOW()
+         AND md.sha256 = ${draft.sha256} AND md.keys_tracked = TRUE
+         AND ${pinned(s, pin)}
+      RETURNING id`),
+    run(sql, F`INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes)
+      SELECT ${newId}, ${co}, p.part_no, p.bytes FROM mathis_made_draft_parts p
+       WHERE p.draft_id = ${id} AND p.company_code = ${co} AND ${landedHere}`),
+  ];
+  for (let i = 0; i < chunks.length; i += CHUNK_BATCH) {
+    const batch = chunks.slice(i, i + CHUNK_BATCH);
+    steps.push(run(sql, F`INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
+      SELECT ${newId}, ${co}, t.n, t.p, t.b
+        FROM unnest(${batch.map(x => x.chunkNo)}::int[], ${batch.map(x => x.page)}::int[], ${batch.map(x => x.body)}::text[]) AS t(n, p, b)
+       WHERE ${landedHere}`));
+  }
+  steps.push(run(sql, F`DELETE FROM mathis_made_drafts
+    WHERE id = ${id} AND company_code = ${co} AND owner_id = ${s.userId} AND ${landedHere}`));
+  let ins;
+  try {
+    [, ins] = await sql.transaction(steps, { isolationLevel: 'ReadCommitted' });
+  } catch (err) {
+    // The same id twice at once (two Confirms): one lands, the other finds it.
+    if (isUniqueError(err)) {
+      const again = await savedRow(sql, s, newId);
+      if (again) return { document: again.deleted_at == null ? metaFor(again, s) : null, landed: true };
+      throw await gone();
+    }
+    if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
+    throw err;
+  }
+  if (!ins || !ins.length) {
+    const again = await savedRow(sql, s, newId);
+    if (again) return { document: again.deleted_at == null ? metaFor(again, s) : null, landed: true };
+    // The draft is still there: the folder changed under it.
+    if (await require('./doc-make').draftForSave(sql, authz, id)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
+    throw await gone();
+  }
+  const row = await savedRow(sql, s, newId);
+  console.info(`[mathis-library] company ${co}: user ${s.userId} saved a file Mathis made as document ${newId}.`);
+  return { document: row ? metaFor(row, s) : null };
 }
 
 /** A start's own reference: 32 lowercase hexadecimal characters, else none (ignored, as from an older page). */
@@ -2475,7 +2673,7 @@ async function rereadDocument(c, authz, id) {
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not have it read again.');
   if (isPlanRow(row)) throw new LibraryError(409, PLANS_READ_ELSEWHERE);
@@ -2497,7 +2695,7 @@ async function rereadDocument(c, authz, id) {
       AND d.kind IS DISTINCT FROM ${PLAN_KIND} AND d.deleted_at IS NULL
     RETURNING ${DOC_COLS}`);
   if (!claimed.length) {
-    const now = await readableRow(sql, s, docId);
+    const now = await madeRow(sql, authz, await readableRow(sql, s, docId));
     if (!now) throw new LibraryError(404, 'No such document.');
     return metaFor(now, s);
   }
@@ -2679,7 +2877,8 @@ async function haveFiles(c, authz, body) {
     WHERE d.company_code = ${s.companyCode}
     ORDER BY d.sha256, ${rank}`);
   const bySha = new Map();
-  for (const r of confirmNow(s, recheck(s, rows || []))) {
+  // docs8 D (SV): a made file whose records this login is not shown now is no copy: never named, never present.
+  for (const r of await madeSeen(sql, authz, confirmNow(s, recheck(s, rows || [])))) {
     const k = String(r.sha256 || '').toLowerCase();
     if (!bySha.has(k)) bySha.set(k, []);
     bySha.get(k).push(r);
@@ -2701,7 +2900,7 @@ async function readPart(c, authz, id, partNo) {
   const k = toPartNo(partNo);
   if (k == null) throw new LibraryError(400, 'part must be a part number.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
   if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
@@ -2740,7 +2939,10 @@ async function updateDoc(c, authz, id, patch) {
   const moving = p.folderId !== undefined;
   const dest = moving ? folderIdFrom(p.folderId, 'folderId') : null;
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  // docs8 D (SV): a file Mathis made whose records this login is not shown
+  // now answers as no document at all, as every read of it does: never
+  // renamed, moved or re-filed by them, and its details never sent back.
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not change it.');
 
@@ -2799,6 +3001,9 @@ async function updateDoc(c, authz, id, patch) {
       && !refiled && !canFileAt(s, row, row.owner_id)) {
     throw new LibraryError(403, MOVE_OUT);
   }
+  // docs8 D (D2): a file Mathis made, re-filed or moved, only where its keys
+  // let every reader in (its new filing and every folder above it).
+  if (row.made_keys != null && (refiled || to !== from)) await madeFilingCheck(sql, s, authz, row.made_keys, target, to);
   // Pinned: the chain it goes into, and the chain it is in now. Every
   // decision above was made from the tree as read; if the folder it sits in
   // (or one above) has been re-filed or moved since, nothing is written.
@@ -2847,7 +3052,8 @@ async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const s = await withFolders(sql, s0);
-  let row = await readableRow(sql, s, docId);
+  // docs8 D (SV): a made file whose records this login is not shown now is no document to them.
+  let row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   // Taking back one's own unfinished upload: its owner's alone, whatever its
   // folder (as finish has it), so one in a folder narrowed past its owner
   // since the start can still be taken back. Nothing is read by it.
@@ -3084,7 +3290,7 @@ async function moveToTrash(sql, s, authz, row) {
 // What the trash reads of a row: who may put it back and where it goes.
 // deleted_mark is deleted_at as text, exact to the microsecond, to pin it.
 const TRASH_COLS = F`d.id, d.company_code, d.owner_id, d.folder_id, d.kind, d.status, d.title, d.filename, d.size_bytes,
-  d.made_from_tier, d.deleted_at, d.deleted_at::text AS deleted_mark, d.deleted_by_name,
+  d.made_from_tier, d.made_keys, d.deleted_at, d.deleted_at::text AS deleted_mark, d.deleted_by_name,
   d.trashed_own_visibility, d.trashed_own_division, d.trashed_own_min_level,
   d.trashed_visibility, d.trashed_division, d.trashed_min_level, d.trashed_owner_id`;
 
@@ -3130,8 +3336,17 @@ async function trashList(c, authz) {
     ORDER BY d.deleted_at DESC, d.id DESC
     LIMIT ${LIST_LIMIT}`);
   const now = Date.now();
+  // docs8 D (SV): a made file whose records this login is not shown now is
+  // not theirs to see in the trash either (no title), nor to put back.
+  const mine = await madeSeen(sql, authz, (rows || []).filter(r => mayRestore(s, r, now)));
+  // Nor one that can never go back: a made file recorded as private only
+  // because of the folder it sat in (restoreDoc never puts it at the top),
+  // whose folder is gone or no longer this login's to read.
+  const stuck = r => r.made_from_tier != null && r.trashed_visibility === 'private' && r.trashed_own_visibility !== 'private';
+  const madeTree = mine.some(stuck) ? await withFolders(sql, s) : null;
+  const back = madeTree ? mine.filter(r => !stuck(r) || (r.folder_id != null && folderReadable(madeTree, r.folder_id))) : mine;
   return {
-    trash: (rows || []).filter(r => mayRestore(s, r, now)).map(r => {
+    trash: back.map(r => {
       const rec = recordedFiling(r);
       return {
         id: Number(r.id),
@@ -3177,6 +3392,8 @@ async function restoreDoc(c, authz, id) {
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.deleted_at IS NOT NULL`);
   const row = (found || [])[0];
   if (!row || !mayRestore(s, row)) throw new LibraryError(404, NOT_IN_TRASH);
+  // docs8 D (SV): a made file whose records this login is not shown now: as none in the trash.
+  if (isMadeRow(row) && !(await madeRow(sql, authz, row))) throw new LibraryError(404, NOT_IN_TRASH);
   const recorded = recordedFiling(row);
   const own = { visibility: row.trashed_own_visibility, division: row.trashed_own_division || null,
     min_level: row.trashed_own_min_level, owner_id: Number(row.owner_id) };
@@ -3217,6 +3434,8 @@ async function restoreDoc(c, authz, id) {
       if (!noWider({ ...target, ownerId: null }, recorded, row)) throw new LibraryError(409, RESTORE_GONE);
     }
   }
+  // docs8 D (D2): a file Mathis made goes back only where its keys let every reader in.
+  if (row.made_keys != null) await madeFilingCheck(sql, s, authz, row.made_keys, target, into);
 
   let rows;
   try {
@@ -3418,6 +3637,8 @@ async function updateFolder(c, authz, body) {
     const parent = s.folders.byId.get(to);
     if (!within(target, parent)) throw notWithin('folder', parent, s);
   }
+  // docs8 D (SV): every file Mathis made inside it keeps to its records at the new place.
+  if (refiled || to !== from) await madeFolderCheck(sql, s, authz, id, target, to);
   // Pinned: the chain it goes into and, on a move, the chain it leaves — a
   // parent narrowed since the tree was read (and something put inside this
   // folder under that narrowing) is never widened again by a stale move out.
@@ -3446,6 +3667,58 @@ async function updateFolder(c, authz, body) {
   if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
   noteFolder(s, rows[0]);
   return folderMetaFor(rows[0], s);
+}
+
+const FOLDER_MADE_REFUSED = 'This folder holds a file Mathis made from records that some of those readers are not shown, '
+  + 'so the folder cannot be shared or moved that way. Nothing was changed.';
+/**
+ * docs8 D (SV): a folder re-filed (`target`) or moved (under `to`, null the
+ * top) takes every file Mathis made inside it — in it or in any folder under
+ * it, whoever's, out of the trash — to a new chain of filings: its own, the
+ * folders between it and this one, this one at `target`, and every folder
+ * above `to`. Each must still let in only readers its keys meet (the drawer's
+ * own rule, madeFilingCheck, for a file with keys recorded, as updateDoc), or
+ * nothing changes: 403 'filing', in words that name no file. One statement;
+ * the trash is left out (put back runs the same check where it goes).
+ */
+async function madeFolderCheck(sql, s, authz, folderId, target, to) {
+  const kids = new Map();
+  for (const f of s.folders.byId.values()) {
+    if (f.parent_id == null) continue;
+    if (!kids.has(f.parent_id)) kids.set(f.parent_id, []);
+    kids.get(f.parent_id).push(f.id);
+  }
+  const under = [];
+  const seen = new Set();
+  for (let level = [Number(folderId)]; level.length;) {
+    const next = [];
+    for (const x of level) {
+      if (seen.has(x)) continue;
+      seen.add(x);
+      under.push(x);
+      for (const k of kids.get(x) || []) next.push(k);
+    }
+    level = next;
+  }
+  const rows = await run(sql, F`SELECT d.id, d.visibility, d.division, d.min_level, d.folder_id, d.made_keys
+    FROM mathis_library_docs d
+    WHERE d.company_code = ${s.companyCode} AND d.folder_id = ANY(${under}::bigint[]) AND d.deleted_at IS NULL
+      AND d.made_keys IS NOT NULL`);
+  if (!rows || !rows.length) return;
+  const filingOf = f => ({ visibility: f.visibility, division: f.division || null, minLevel: f.min_level || f.minLevel });
+  const tail = [filingOf(target)].concat(chainOf(s, to).map(filingOf));
+  for (const r of rows) {
+    const between = [];
+    for (let cur = Number(r.folder_id); cur !== Number(folderId);) {
+      const f = s.folders.byId.get(cur);
+      if (!f) break;
+      between.push(filingOf(f));
+      cur = f.parent_id;
+    }
+    const filings = [filingOf(r)].concat(between, tail);
+    const v = await madeAudience().meetsTarget(sql, r.made_keys, { companyCode: s.companyCode, filings }, { asker: authz });
+    if (!v.ok) throw new LibraryError(403, FOLDER_MADE_REFUSED, 'filing');
+  }
 }
 
 /**
@@ -3572,7 +3845,7 @@ const tallyFolder = r => ({
  * Documents come back grouped by folder and filing, never one by one, so a
  * folder of thousands of files is a few rows; none of them leaves this file.
  */
-async function clearTally(sql, s, folderId) {
+async function clearTally(sql, s, folderId, authz = null) {
   const rows = await run(sql, F`WITH RECURSIVE tree(id, parent_id, owner_id, visibility, division, min_level) AS (
         SELECT f.id, f.parent_id, f.owner_id, f.visibility, f.division, f.min_level
           FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
@@ -3621,6 +3894,19 @@ async function clearTally(sql, s, folderId) {
       };
       if (!readableBy(sv, doc)) hidden += n;
     }
+  }
+  // docs8 D (SV): a file Mathis made that this login may read by its filing
+  // but whose records they are not shown now is hidden from them too, as it
+  // is from their listings: counted as hidden, never as one they can see.
+  if (authz && files > trashed) {
+    const made = await run(sql, F`SELECT d.id, d.owner_id, d.status, d.visibility, d.division, d.min_level, d.folder_id,
+        d.made_keys, d.made_from_tier
+      FROM mathis_library_docs d
+      WHERE d.company_code = ${s.companyCode} AND d.folder_id = ANY(${[...byId.keys()]}::bigint[]) AND d.deleted_at IS NULL
+        AND (d.made_keys IS NOT NULL OR d.made_from_tier IS NOT NULL)`);
+    const seen = (made || []).filter(r => readableBy(sv, { company_code: s.companyCode, owner_id: Number(r.owner_id), status: r.status,
+      visibility: r.visibility, division: r.division || null, min_level: r.min_level, folder_id: Number(r.folder_id) }));
+    if (seen.length) hidden += seen.length - (await madeSeen(sql, authz, seen)).length;
   }
   return { folder: { id: folderId, name: root.name }, files, folders, hidden, trashed, members: String(root.members) };
 }
@@ -3697,7 +3983,7 @@ async function clearCheck(c, authz, id) {
   const folderId = toId(id);
   if (!folderId) throw new LibraryError(400, 'id is required.');
   const s = await clearScope(sql, s0, folderId);
-  const t = await clearTally(sql, s, folderId);
+  const t = await clearTally(sql, s, folderId, authz);
   const token = sealClear({ c: s.companyCode, u: s.userId, f: folderId, h: t.members });
   return { folder: t.folder, files: t.files, folders: t.folders, hidden: t.hidden, trashed: t.trashed, token };
 }
@@ -3745,7 +4031,7 @@ async function clearFolder(c, authz, body) {
   const sealed = openClear(b.token);
   if (!sealed) throw new LibraryError(400, CLEAR_NO_TOKEN);
   if (sealed.c !== s.companyCode || sealed.u !== s.userId || sealed.f !== folderId) throw new LibraryError(409, CLEAR_CHANGED);
-  const now = await clearTally(sql, s, folderId);
+  const now = await clearTally(sql, s, folderId, authz);
   if (now.files !== files || now.folders !== folders || (hiddenSent != null && now.hidden !== hiddenSent)
       || now.members !== sealed.h) {
     throw new LibraryError(409, CLEAR_CHANGED);
@@ -4006,7 +4292,7 @@ async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   const s = await withFolders(sql, s0);
   const passages = await searchPassages(sql, s, q, n);
   if (!names || passages.results.length) return { ...out, ...passages };
-  const named = await namesFor(sql, s, q, []);
+  const named = await namesFor(sql, s, q, [], authz);
   const res = { ...out, ...passages, names: named.documents };
   // More are named like it than NAMES_IN_SEARCH: said, never left out silently.
   if (named.truncated) res.namesTruncated = true;
@@ -4079,7 +4365,7 @@ async function searchPassages(sql, s, q, n) {
         WHERE c.company_code = ${s.companyCode}
           AND c.tsv @@ websearch_to_tsquery('english', ${q})
           AND d.status = 'ready'
-          AND ${readableFilter(s)}${notReplaced}
+          AND ${readableFilter(s)}${notReplaced}${NOT_MADE}
       ) p
       WHERE p.kind IS DISTINCT FROM ${PLAN_KIND} OR p.nth_sheet <= ${PLAN_SEARCH_PER_SHEET}::int
     ) r
@@ -4106,7 +4392,7 @@ async function searchPassages(sql, s, q, n) {
     WHERE c.company_code = ${s.companyCode}
       AND d.status = 'ready'
       AND c.body ILIKE ANY(${words.map(w => '%' + likeEscape(w) + '%')})
-      AND ${readableFilter(s)}${notReplaced}
+      AND ${readableFilter(s)}${notReplaced}${NOT_MADE}
     ORDER BY d.created_at DESC, c.doc_id DESC, c.chunk_no
     LIMIT ${n * 4}`));
   const scored = rows.map((r, i) => {
@@ -4195,7 +4481,7 @@ async function folderRowsNamed(sql, s, pats, order, max) {
  * (a fragment over d) stands in for `pats` where the name match is more
  * than every word (search_library's names, nameQuery).
  */
-async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
+async function docRowsNamed(sql, s, pats, order, max, { notIds, match, R = null } = {}) {
   if (!match && !pats.length) return [];
   const skip = Array.isArray(notIds) ? notIds.map(Number).filter(Number.isSafeInteger) : [];
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
@@ -4204,7 +4490,7 @@ async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
       ${skip.length ? F`AND NOT (d.id = ANY(${skip}::bigint[]))` : F``}
     ORDER BY ${order}
     LIMIT ${max + 1}`)) || [];
-  return confirmNow(s, recheck(s, rows));
+  return madeSeen(sql, R, confirmNow(s, recheck(s, rows)));
 }
 
 /** The readable folder a document row sits in, or null (the top, or a folder this login may not read: never named). */
@@ -4282,7 +4568,7 @@ async function findInLibrary(c, authz, query) {
     FIND_FOLDERS, 'folders');
 
   // Documents, by title or file name (each word in one or the other).
-  const docRows = keep(await docRowsNamed(sql, s, pats, F`(d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC`, FIND_DOCS),
+  const docRows = keep(await docRowsNamed(sql, s, pats, F`(d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC`, FIND_DOCS, { R: authz }),
     FIND_DOCS, 'documents');
   const named = docRows.map(r => Number(r.id));
 
@@ -4307,7 +4593,7 @@ async function findInLibrary(c, authz, query) {
         WHERE c.company_code = ${s.companyCode}
           AND c.tsv @@ websearch_to_tsquery('english', ${q})
           AND d.status = 'ready'
-          AND ${readableFilter(s)}
+          AND ${readableFilter(s)}${NOT_MADE}
       ) x
       WHERE x.nth = 1
       ORDER BY x.named, x.rank DESC, x.created_at DESC, x.doc_id DESC
@@ -4338,7 +4624,7 @@ async function findInLibrary(c, authz, query) {
         SELECT k.id, k.created_at, p.page, p.body, p.hits, p.chunk_no
         FROM (
           SELECT d.id, d.company_code, d.created_at FROM mathis_library_docs d
-          WHERE ${readableFilter(s)}
+          WHERE ${readableFilter(s)}${NOT_MADE}
             AND d.status = 'ready'
             AND NOT (d.id = ANY(${named}::bigint[]))
           ORDER BY d.created_at DESC, d.id DESC
@@ -4638,7 +4924,7 @@ async function browseLibrary(c, authz, { folder = null, limit, after } = {}) {
   const folderPage = rawFolders.slice(0, max);
   const folderEnd = folderPage[folderPage.length - 1];
   const docs = seek.d === 0 ? { rows: [], truncated: false, last: null }
-    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null);
+    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null, authz);
   const places = new Set(folderId == null ? [] : [folderId]);
   const pathOf = await placePaths(sql, s, places);
   return {
@@ -4674,7 +4960,7 @@ async function findLibraryByName(c, authz, query, { what = 'both', limit } = {})
   const folderRows = what === 'files' ? []
     : await folderRowsNamed(sql, s, pats, F`${nameRank('f', q, stems)}, lower(f.name), f.id`, max);
   const docRows = what === 'folders' ? []
-    : await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, max);
+    : await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, max, { R: authz });
   const places = new Set();
   folderRows.slice(0, max).forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
   docRows.slice(0, max).forEach(r => { const f = placeOfDoc(s, r); if (f != null) places.add(f); });
@@ -4697,7 +4983,7 @@ async function findLibraryByName(c, authz, query, { what = 'both', limit } = {})
  * named like it than are listed. The passages themselves are never touched
  * by this.
  */
-async function namesFor(sql, s, q, skipIds) {
+async function namesFor(sql, s, q, skipIds, R = null) {
   const groups = nameQuery(q);
   if (!groups.length) return { documents: [], truncated: false };
   const hay = F`(d.title || ' ' || d.filename)`;
@@ -4707,7 +4993,7 @@ async function namesFor(sql, s, q, skipIds) {
     match = match ? F`${match} OR ${one}` : one;
   }
   const got = await docRowsNamed(sql, s, [], F`${nameRank('d', q, groups[0].stems)}, d.created_at DESC, d.id DESC`, NAMES_IN_SEARCH,
-    { notIds: skipIds, match: F`(${match})` });
+    { notIds: skipIds, match: F`(${match})`, R });
   const rows = got.slice(0, NAMES_IN_SEARCH);
   if (!rows.length) return { documents: [], truncated: false };
   const places = new Set();
@@ -4728,11 +5014,13 @@ async function readDocument(c, authz, id, { fromChunk, maxChars } = {}) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) return null;
   const from = Math.max(0, Math.floor(Number(fromChunk)) || 0);
   const cap = Math.min(READ_MAX, Math.max(READ_MIN, Math.floor(Number(maxChars)) || READ_DEFAULT));
   const base = { notice: NOTICE, document: metaFor(row, s), fromChunk: from };
+  // docs8 D: what a saved made file was made from, for the read's keys (never in the digest).
+  if (row.made_keys != null) base.madeKeys = madeKeysOf(row);
   if (row.status !== 'ready') {
     return { ...base, text: '', nextChunk: null, unavailable: safeText(row.error || `This document is ${row.status}.`, 400) };
   }
@@ -4790,6 +5078,7 @@ async function textForAttachment(c, authz, id, maxChars) {
     truncated: r.nextChunk != null,
     nextChunk: r.nextChunk,
     unavailable: r.unavailable,
+    ...(r.madeKeys ? { madeKeys: r.madeKeys } : {}),
   };
 }
 
@@ -4817,6 +5106,8 @@ module.exports = {
   readableRows, goneIds,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
+  // a file Mathis made, saved (docs8 D)
+  saveMade, MADE_PREVIEW, MADE_UNTRACKED, MADE_EXPIRED,
   // the drawer's search box
   findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
   // Mathis browses the tree and finds by name (browse_files, find_files; api/lib/mathis-browse.js)
@@ -4840,6 +5131,8 @@ module.exports = {
     SYSTEM_NOTE, NOTE_MAX, TITLE_MAX, PART_BYTES, MAX_OPEN_UPLOADS, CHUNK_CHARS, CHUNK_BATCH, NO_FOLDER, FOLDER_CHANGED,
     DOC_CHANGED, openUploads, underOpenLimit, insertUnderLimit, tooManyOpen,
   },
+  // docs8 D: the made-file rule's pieces (./mathis-made-audience.js, the save card)
+  _made: { chainReadable, madeSeen, madeRow, madeKeysOf, madeFilingCheck, isMadeRow, savedRow },
   _test: {
     F, run, typeFromName, familyOf, isStrictBase64, base64Bytes, capPages, normaliseChunks, normalisePages,
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,

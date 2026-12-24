@@ -80,6 +80,11 @@ const NEEDS_CAP = {
   // the claim itself at Confirm, Cancel and Undo, before these sites.
   'po.create.files': 'po-file', 'po.delivery.files': 'po-file',
 };
+// docs8 D: a file Mathis made, saved to the library, and its Undo (to the
+// trash): only from a console that draws the made file's cards ('make').
+NEEDS_CAP['library.save'] = 'make';
+NEEDS_CAP['library.trash'] = 'make';
+const OLD_MAKE = 'This card saves a file Mathis made. This Mathis tab is out of date: reload the page, then try again.';
 const OLD_PLACES = 'This card files a document where this Mathis tab cannot show it. This Mathis tab is out of date: reload the page, then try again.';
 function capFor(row, items) {
   return NEEDS_CAP[row.kind] || (registry.isFileCard(row.kind, items) ? 'files' : null);
@@ -89,7 +94,9 @@ function oldConsoleFor(row, items, caps) {
   return Boolean(cap) && !(Array.isArray(caps) && caps.includes(cap));
 }
 function oldConsoleWords(row, items) {
-  return capFor(row, items) === 'places' ? OLD_PLACES : OLD_CONSOLE;
+  const cap = capFor(row, items);
+  if (cap === 'make') return OLD_MAKE;
+  return cap === 'places' ? OLD_PLACES : OLD_CONSOLE;
 }
 // A Confirm refused for an older tab. A tab from before the places (m23)
 // draws a 409 that carries the card as the card changed, without its words,
@@ -97,7 +104,7 @@ function oldConsoleWords(row, items) {
 // that tab then shows "This Mathis tab is out of date..." under it.
 function oldConsoleConfirm(row, items, authz) {
   const error = oldConsoleWords(row, items);
-  if (capFor(row, items) === 'places') return { status: 409, body: { ok: false, error } };
+  if (['places', 'make'].includes(capFor(row, items))) return { status: 409, body: { ok: false, error } };
   return { status: 409, body: { ok: false, error, card: clientCard(row, authz) } };
 }
 // G6, the same for a card of several records (m18 sends caps 'multi'): an
@@ -1377,6 +1384,10 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
     }
     return files.cancelFiles({ sql, authz, authorization }, row, threadId);
   }
+  // docs8 D: a saved made file's interrupted card, from a tab without its claim (as Undo refuses it).
+  if ((row.status === 'interrupted' || row.status === 'releasing') && NEEDS_CAP[row.kind] === 'make' && oldConsoleFor(row, null, caps)) {
+    return { status: 409, body: { ok: false, error: OLD_MAKE } };
+  }
   if (row.status === 'interrupted' && rowKinds.isRowKind(row.kind) && oldMultiFor(caps) && isMultiRow(row, await store.getItems(sql, row.id))) {
     return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
   }
@@ -2144,7 +2155,7 @@ function statusLines(rows, authz) {
 module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
   undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
-  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES,
+  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES, OLD_MAKE,
   // Lane G's runner (./composite.js) reads these.
   landed, currentOrder, linkFor, buildRevert, unclaimRelease, compositeDefault,
 };

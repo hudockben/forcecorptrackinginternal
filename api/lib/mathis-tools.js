@@ -160,6 +160,9 @@ const RENDER_FOR_TOOL = {
   // would otherwise claim the two row kinds' tools as 'action'.
   ...Object.fromEntries(require('./mathis-actions/registry').PLACE_TOOLS.map(t => [t.name, 'places'])),
 };
+// docs8 D: saving a file Mathis made draws its own card, for a console that
+// claims 'make' (written after the spreads above, which would claim it as 'action').
+RENDER_FOR_TOOL.propose_save_document = 'make';
 // How many claims are read from a request's `renders` (the console sends nine).
 const MAX_RENDERS = 16;
 
@@ -867,9 +870,11 @@ async function loadAttachments(c, authz, ids, opts) {
   // the model read off the picture against it. It is never sent to the model.
   const poFile = Boolean(opts && opts.poFile);
   const out = [];
+  const made = new Map();
   for (const id of ids) {
     const meta = await library.getDocument(c, authz, id);
     if (!meta) throw new AttachmentError(404, ATTACH_NOT_READABLE);
+    if (Array.isArray(meta.madeKeys)) made.set(Number(meta.id), meta.madeKeys);
     const title = ctx.safeText(meta.title, 120) || 'Untitled';
     if (meta.status === 'uploading' || meta.status === 'processing') {
       throw new AttachmentError(409, `"${title}" is still being uploaded or read. Ask again once it is ready.`);
@@ -936,6 +941,19 @@ async function loadAttachments(c, authz, ids, opts) {
       throw new AttachmentError(409, `No text could be read from "${title}"${why}, so it cannot be attached. It is still in your library.`);
     }
     out.push({ ...base, text: String(t.text), truncated: Boolean(t.truncated), nextChunk: t.nextChunk == null ? null : Number(t.nextChunk) });
+  }
+  return withMadeKeys(out, made);
+}
+
+/**
+ * docs8 D: a saved made file's keys (what it was made from) on its
+ * attachment, out of sight (not enumerable: never sent to the model or the
+ * page), for the turn's ledger (api/ai/mathis.js).
+ */
+function withMadeKeys(out, made) {
+  for (const a of out) {
+    const keys = made.get(Number(a.id));
+    if (keys) Object.defineProperty(a, 'madeKeys', { value: keys, enumerable: false });
   }
   return out;
 }
@@ -1457,6 +1475,19 @@ async function runTool(c, name, input) {
   return { ...out, used: share.safeKeys(() => share.keysFor(name, input, out, c), c && c.authz ? c.authz.userId : undefined) };
 }
 
+/**
+ * docs8 D: a read of a saved made file, with its own keys (the doc: key, as
+ * runTool would give it) and what the file was made from: an answer that
+ * quotes it is shown later only to who still meets those. Keys that cannot
+ * be read: its reader's only.
+ */
+function withMadeUsed(c, name, input, out, madeKeys) {
+  const uid = c && c.authz ? c.authz.userId : undefined;
+  const own = share.safeKeys(() => share.keysFor(name, input, out, c), uid);
+  const extra = madeKeys.length ? madeKeys.map(k => ({ key: k.key, detail: k.detail || {} })) : [share.onlyKey(uid)];
+  return { ...out, used: own.concat(extra) };
+}
+
 async function runToolCall(c, name, input) {
   if (name === vault.TOOL_NAME) {
     // The gate (./vault-gate.js, the Download button's own) is asked on every
@@ -1505,6 +1536,8 @@ async function runToolCall(c, name, input) {
     if (c.previews === true && wantsFile(name, i)) opts.maxChars = library.READ_MIN || 2000;
     const r = await library.readDocument(c, c.authz, i.id, opts);
     if (!r) return { error: 'There is no library document with that id that this user can open. Say so — do not guess what it was.' };
+    // docs8 D: a saved made file's read keys what it was made from too.
+    if (Array.isArray(r.madeKeys)) return withMadeUsed(c, name, input, { digest: readDigest(r) }, r.madeKeys);
     return { digest: readDigest(r) };
   }
 

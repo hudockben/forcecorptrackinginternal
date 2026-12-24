@@ -1197,8 +1197,10 @@ async function dbSection() {
       // (its columns, with the CHECK that keeps a plan set out of it riding
       // on deleted_at's ADD COLUMN, and its index:
       // scripts/test-mathis-library-trash.js), at the very end.
-      assert('the library section: 39 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 39 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 40
+      // docs8 D adds the documents' made_keys (ADD COLUMN IF NOT EXISTS)
+      // right after made_from_tier.
+      assert('the library section: 40 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 40 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 41
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));

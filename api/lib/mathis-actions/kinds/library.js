@@ -427,8 +427,19 @@ async function buildFiling(b, input, preset) {
   // it came from (lane C), the level alone cannot say who may read it (a
   // Turf level 3 file shared with Paving level 3), so a made file is never
   // shared from here, as it is never posted or made the logo.
-  if (src.madeFromTier && refiled && filing.visibility !== 'private') {
+  if (src.madeFromTier && src.madeKeys == null && refiled && filing.visibility !== 'private') {
     return { refused: 'Mathis made this file from company records, so it stays private to you in your library: it cannot be shared from here yet.', kind, division };
+  }
+  // docs8 D (D2): a saved made file, which keeps what it was made from, goes
+  // only where every reader of its filing and of every folder above it meets
+  // those keys (the drawer's own check, mathis-library.js updateDoc).
+  if (src.madeKeys != null && (refiled || to !== from)) {
+    try {
+      await L._made.madeFilingCheck(b.sql, s, b.authz, src.madeKeys, filing, to);
+    } catch (err) {
+      if (err instanceof L.LibraryError) return { refused: err.message, kind, division };
+      throw err;
+    }
   }
   // The folder: readable, and never narrower than what goes in it.
   if (moving && to != null && !L.folderReadable(s, to)) return { refused: L.NO_FOLDER, kind, division };
@@ -562,4 +573,7 @@ const KINDS = {
 const BUILDERS = { propose_library_filing: (b, input) => buildFiling(b, input) };
 
 module.exports = { DIVISION, KIND, TOOLS, KINDS, BUILDERS, FILE_ONE_REF, libraryPolicy, cardTier, levelOf, whoTyped,
-  _test: { docPrint, levelOf, whoWords, narrowerOrSame, withoutNames, levelQuestion } };
+  _test: { docPrint, levelOf, whoWords, narrowerOrSame, withoutNames, levelQuestion },
+  // docs8 D: the save card (./library-save.js) asks and words as this card does.
+  _made: { divisionNamed, levelSaid, whoWords, folderFrom, folderPath, readRow, docPrint, filingOf, levelChoices, levelQuestion,
+    readableFolders, PRIVATE_RE, COMPANY_RE, NO_LIB, TIER_OF } };

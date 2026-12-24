@@ -590,8 +590,12 @@ async function levelsAndSources() {
     { message: 'file this in Riverside Complex Photos', attachments: [att(madeFull)] });
   const r3 = await propose('alex.r', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ attached: 1 }] },
     { message: 'attach this to PO-0120', attachments: [att(madeSales)] });
-  ok('rule A: a file made from full-tier figures is refused for an order and for Documents; one from sales figures is filed',
-    !r1.card && /made from figures/.test(r1.error || '') && !r2.card && /made from figures/.test(r2.error || '') && r3.card && r3.card.status === 'proposed',
+  // docs8 D: a made file with no keys recorded (made_from_tier alone) is never
+  // filed on an order or into Documents: its keys cannot say who may read it.
+  ok('rule A: a file made from full-tier figures is refused for an order and for Documents (rule A\'s words); one from sales figures with no keys recorded is refused too (docs8 D)',
+    !r1.card && /made from figures/.test(r1.error || '') && !r2.card && /made from figures/.test(r2.error || '')
+      && !r3.card && /made from records that some people who can open .* purchase orders are not shown/.test(r3.error || '')
+      && /Central purchasing reads an order's files without holding/.test(r3.error || ''),
     [r1.error, r2.error, r3.error]);
 
   const limited = await libDoc('sam.t', { filename: 'bid-tab.pdf', bytes: PDF('bid'), visibility: 'division', division: 'turf', minLevel: 'full' });

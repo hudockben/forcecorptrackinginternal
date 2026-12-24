@@ -397,6 +397,9 @@ ROW_ALL.push(...PR4_G5_KINDS);
 // logo (kinds/reports.js), the two places' row kinds.
 const DOCS8B_KINDS = ['library.file', 'branding.logo'];
 ROW_ALL.push(...DOCS8B_KINDS);
+// docs8 D: a file Mathis made, saved in its maker's library, and that save's Undo (kinds/library-save.js).
+const DOCS8D_KINDS = ['library.save', 'library.trash'];
+ROW_ALL.push(...DOCS8D_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -419,6 +422,9 @@ for (const k of ROW_ALL) {
   // A library filing (docs8 B) is one's own file in one's own library: the same card at every tier, sales included.
   if (k === 'library.file') ok(`${k}: the same card at every tier (the file, its folder, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
     && JSON.stringify(K.cardFields.sales.rows) === '["file","folder","who"]', K.cardFields.sales);
+  // A saved made file (docs8 D) is one's own file in one's own library: the same card at every tier, and never a figure.
+  else if (DOCS8D_KINDS.includes(k)) ok(`${k}: the same card at every tier (the file, where, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows.slice(0, 3)) === '["file","where","who"]', K.cardFields.sales);
   else if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
   // A job's invoices, shares and split (PR 4 G3): not sent to sales, so not shown to it at all (the hidden card).
@@ -441,6 +447,9 @@ for (const t of registry.ROW_TOOLS) {
   // A place's tool (docs8 B) is the 'places' claim's, not 'action''s.
   if (t.places) ok(`${t.name}: refused to a console without "places", allowed with it`,
     tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi'])) === true && tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi', 'places'])) === false);
+  // A tool a console claims on its own (docs8 D: 'make'), not 'action''s.
+  else if (t.own) ok(`${t.name}: refused to a console without "${t.own}", allowed with it`,
+    tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi', 'places'])) === true && tools_.needsUnclaimedRender(t.name, CONSOLE.concat([t.own])) === false);
   else ok(`${t.name}: refused to a widget without "action", allowed with it`,
     tools_.needsUnclaimedRender(t.name, OLD) === true && tools_.needsUnclaimedRender(t.name, CONSOLE) === false);
   const s = t.schema();
@@ -1703,6 +1712,8 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     conschedule: /a job's Construction Schedule \(its rows and its header; applying a template is done on the Construction Schedule tab\)/,
     // docs8 B: the library's folders and the report logo, with the Safety Center (a file kind).
     places: /or in their library's folders, the Safety Center or the report logo, with a card/,
+    // docs8 D: a file Mathis made, saved to the library.
+    make: /A file you made in this conversation is saved to the user's library only with a card/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));

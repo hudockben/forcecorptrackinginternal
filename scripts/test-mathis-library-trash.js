@@ -275,6 +275,11 @@ const ALLOW = {
   'api/lib/mathis-library.js:readDocument': 'its batch read carries the trash check; its second read is a plan set\'s whole sheets (only when readableRow let a plan set through), and a plan set is never in the trash',
   // docs8 C (combined with D0): a made document's sources.
   'api/lib/doc-make.js:sourcesOf': 'the kind and title of the documents the maker\'s own conversation keys name, in their company, read whatever their state: the kind decides the plan rule (a plan set is never in the trash, and a row not found counts as a plan), the title names a file read this turn whose words the made file holds; no part or text is read',
+  // docs8 D: a file Mathis made, saved from its maker's draft.
+  'api/lib/mathis-library.js:savedRow': 'a save\'s own document, by the id its card took, read whatever its state: a save that landed counts as landed even once moved to the trash; it is never opened or listed from here',
+  'api/lib/mathis-library.js:saveMade': 'a made file\'s own new row, its parts and its text, written in one transaction from its maker\'s draft',
+  'api/lib/mathis-actions/kinds/library-save.js:savedDoc': 'whether a save landed: its card\'s own document, whatever its state',
+  'api/lib/mathis-actions/kinds/library-save.js:trashedNow': 'whether the save\'s Undo landed: its document in the trash (or gone)',
   'api/lib/mathis-plans.js:planStart': 'the stale plan-upload sweep (unfinished uploads only), then a plan set\'s own rows',
   'api/lib/mathis-plans.js:writeSetChunks': 'a plan set\'s text (plan rows only)',
   'api/lib/mathis-plans.js:finishClaimed': 'the title of a plan set this call has claimed (plan rows only)',

@@ -4112,6 +4112,14 @@ CREATE TABLE IF NOT EXISTS mathis_plan_reader (
 ALTER TABLE mathis_library_docs
   ADD COLUMN IF NOT EXISTS made_from_tier TEXT;
 
+-- MATHIS SAVES A FILE IT MADE (docs8 D): made_keys. For a file Mathis made
+-- and its maker saved, the records it was made from, as the turn's keys were
+-- recorded ([{ key, detail }], api/lib/doc-make.js). Whoever opens, lists or
+-- re-files it must meet every key now (api/lib/mathis-made-audience.js). NULL
+-- for every upload. Kept before the folders section, which stays last.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS made_keys JSONB;
+
 -- PLAN REVIEW (step 3): a plan set's review report, written by the plan
 -- reader's cron (api/lib/plan-queue.js, api/lib/plan-review.js) from what was
 -- read off each sheet, and kept with its set (the row cascades with the

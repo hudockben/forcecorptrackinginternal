@@ -725,7 +725,7 @@ async function run(sql, authz, authorization, row, items, opts) {
     for (const s of todo) {
       const src = await library.fileSource(sql, authz, s.req.file.libraryId);
       if (!src) throw new Stop('refused', files.SAYS.gone, { stage: 'source', seq: s.it.seq });
-      const aud = files.audienceOf(authz, src, row.division, s.req.file.origin);
+      const aud = await files.audienceFor(sql, authz, src, row.division, s.req.file.origin, 'po');
       if (aud.refused) throw new Stop('refused', aud.refused, { stage: 'audience', seq: s.it.seq });
       if (aud.needsAck && !s.req.needsAck) throw new Stop('stale', 'Who can read that library file changed since this card was made.', { stage: 'audience' });
       if (files.sourcePrint(src) !== s.req.sourcePrint) throw new Stop('stale', `${s.req.file.filedName} changed in the library since this card was made.`, { stage: 'source' });
