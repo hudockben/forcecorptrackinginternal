@@ -54,6 +54,9 @@
  *       a matching `baseUpdatedAt` no longer passes it (400), and a tab's
  *       first save over a schedule saved meanwhile is told Conflict
  *   T10 no money in any answer below level 3, the new answers included
+ *   T10a the money check itself: a version's or an age's digits are never read
+ *       as a figure (a version such as 07:13:44.446808Z holds "44.44"); a
+ *       figure and a money key still are
  *   T11 the build gate: builds 2, 3 and 4, and none, at every level: a
  *       job's save, partial update and bid line 409 Reload (a bid line from
  *       no build 404), a schedule save 401 with the sign-in note's cookie,
@@ -366,6 +369,26 @@ const isDeleted = r => r.statusCode === 409 && r.body && r.body.error === 'Delet
 // The Conflict answer carries no record and no stamp.
 const conflictOnly = r => isConflict(r) && same(keysOf(r.body), ['detail', 'error']);
 
+// An answer with its times taken out, for the figure searches: the version,
+// the batch's versions, the age (and ages), and any time written out in a
+// string. A version is a clock time to the microsecond, and one such as
+// 2026-12-24T07:13:44.446808Z holds "44.44" as text, so a search of the whole
+// answer once found a seeded figure in it. The key checks still read the
+// whole answer.
+const TIME_KEYS = new Set(['version', 'versions', 'age', 'ages', 'baseVersion', 'updated_at', 'updatedAt']);
+const TIME_TEXT = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?/g;
+function withoutTimes(v) {
+  if (v instanceof Date) return '<time>';
+  if (Array.isArray(v)) return v.map(withoutTimes);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v)) if (!TIME_KEYS.has(k)) out[k] = withoutTimes(v[k]);
+    return out;
+  }
+  return typeof v === 'string' ? v.replace(TIME_TEXT, '<time>') : v;
+}
+const figureText = body => JSON.stringify(withoutTimes(body === undefined ? null : body));
+
 // What a caller below level 3 must not be sent: a price under any of its
 // names, a weighing basis, a year's bid budget, a daily row's money, or any
 // of the figures the record holds.
@@ -376,8 +399,30 @@ function moneyIn(body) {
     'material_cost', 'total_cost', 'equip_total_override']) {
     if (text.includes(JSON.stringify(k) + ':')) found.push(k);
   }
-  for (const m of MONEY) if (text.includes(m)) found.push(m);
+  const figures = figureText(body);
+  for (const m of MONEY) if (figures.includes(m)) found.push(m);
   return found;
+}
+
+// The money check itself: a version's digits are not a figure; a figure is.
+function testMoneyCheck() {
+  console.log('\n[T10a] the money check reads past the times in an answer');
+  const V = '2026-12-24T07:13:44.446808Z';
+  assert('(the version holds a seeded figure as text: the old whole-answer search found it)', JSON.stringify({ version: V }).includes('44.44'));
+  assert('an answer with that version, its age and no money: nothing found', moneyIn({ ok: true, version: V, age: 4444 }).length === 0,
+    JSON.stringify(moneyIn({ ok: true, version: V, age: 4444 })));
+  const batchBody = { values: { k1: { notes: 'as stored' } }, versions: { k1: V, k2: '2026-12-24T07:13:55.556000Z' }, ages: { k1: 61234 } };
+  assert('a batch answer with versions and ages and no money: nothing found', moneyIn(batchBody).length === 0, JSON.stringify(moneyIn(batchBody)));
+  assert('a time in another key or inside words: nothing found', moneyIn({ value: { archivedAt: V, note: `saved at ${V}`, at: new Date(V) } }).length === 0,
+    JSON.stringify(moneyIn({ value: { archivedAt: V, note: `saved at ${V}`, at: new Date(V) } })));
+  assert('a seeded figure beside the version is still found', JSON.stringify(moneyIn({ version: V, value: { notes: 'cost 44.44' } })) === JSON.stringify(['44.44']),
+    JSON.stringify(moneyIn({ version: V, value: { notes: 'cost 44.44' } })));
+  assert('…and in a daily row beside it',
+    moneyIn({ version: V, value: { dailyRows: [{ hours: 8, equip_unit_cost: 44.44 }] } }).includes('44.44'));
+  assert('a money key is still found, whatever the times', JSON.stringify(moneyIn({ version: V, value: { bidItems: [{ unit_cost: 7.77 }] } })) === JSON.stringify(['unit_cost', '7.77']),
+    JSON.stringify(moneyIn({ version: V, value: { bidItems: [{ unit_cost: 7.77 }] } })));
+  assert('the contract check reads past the times too, and still finds a contract figure',
+    contractIn({ version: V }).length === 0 && JSON.stringify(contractIn({ version: V, value: { 'contract-amount': '271828.18' } })) === JSON.stringify(['271828.18']));
 }
 
 // ── T1: the token ─────────────────────────────────────────────────────────
@@ -1107,7 +1152,7 @@ async function testRefused() {
 // keepSalesHidden). A save on a version runs those keepers, then writes once
 // on the version.
 const hiddenIn = v => SALES_HIDDEN_JOB_KEYS.filter(k => v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, k));
-const contractIn = body => CONTRACT_FIGURES.filter(f => JSON.stringify(body === undefined ? null : body).includes(f));
+const contractIn = body => CONTRACT_FIGURES.filter(f => figureText(body).includes(f));
 const hiddenAsStored = (after, was) => SALES_HIDDEN_JOB_KEYS.every(k => same(after[k] === undefined ? null : after[k], was[k] === undefined ? null : was[k]));
 const isInsertSales = r => r.statusCode === 409 && r.body && r.body.error === 'Refused' && r.body.detail === REFUSALS['insert-sales'].detail;
 const moveTo = (user, roles) => q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify(roles), user.id]);
@@ -1737,6 +1782,7 @@ async function testRunCall() {
   await other.connect();
   try {
     await setup();
+    testMoneyCheck();
     await testToken();
     await testAtomic();
     await testBranches();
