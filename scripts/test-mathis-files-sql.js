@@ -785,8 +785,13 @@ async function divisionLogRedaction() {
   const log = await act('GET', '/api/ai/mathis-actions?log=division&division=turf', null, 'alex.r');
   const mineCard = (log.body.actions || []).find(a => a.id === p.card.id);
   const s = flat(mineCard);
+  // The size as a value of its own: the card's ISO times taken out first (a
+  // time ending in .333 seconds is no size), and never part of a longer
+  // number or a decimal.
+  const noTimes = s.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '');
+  const sizeShown = new RegExp(`(?<![\\d.])${d.bytes.length}(?!\\d)`).test(noTimes);
   ok('the admin\'s log shows the card with no file name, type, size or text', mineCard && !/medical-note|PDF|private matter|health/.test(s)
-    && /a file from jordan\.m's Mathis library/.test(s) && !new RegExp(String(d.bytes.length)).test(s), s.slice(0, 600));
+    && /a file from jordan\.m's Mathis library/.test(s) && !sizeShown, s.slice(0, 600));
   const own = await act('GET', `/api/ai/mathis-actions?id=${p.card.id}&thread=${p.thread}`, null, 'jordan.m');
   ok('  its asker still sees the file name', /medical-note\.pdf/.test(flat(own.body.card)), own.body);
 }
