@@ -33455,6 +33455,38 @@ function _fsTitleHTML(p, viewLabel) {
     + ' — ' + escT(viewLabel);
 }
 
+/* The page's messages (the save banner and the red lines of _jobNotice) sit
+   at the top of the window, above everything. While Daily Tracking is full
+   screen, the view is pushed down by their height, kept current as lines
+   come and go, so no message covers its bar (Back, the save light, Reload).
+   The messages keep their place and look; closed, the view is as before. */
+let _dailyFsNoticeWatch = null;
+function _dailyFsClearOfNotices(open) {
+  const view = document.getElementById('daily-fullscreen');
+  if (!view) return;
+  if (!open) { view.style.paddingTop = ''; return; }
+  const box = _jobNoticeBox();
+  const fit = () => {
+    const was = parseFloat(view.style.paddingTop);
+    view.style.paddingTop = view.style.display === 'none' ? '' : Math.ceil(box.getBoundingClientRect().height) + 'px';
+    // A column's filter list or a row's "Are you sure?" open as the view
+    // moves (not one in Manage Lists, which stays put) moves with it, so it
+    // stays beside the button it came from. Opening or closing moves none.
+    const by = parseFloat(view.style.paddingTop) - was;
+    if (!by) return;
+    const dd = document.getElementById('daily-filter-dd');
+    const lists = document.getElementById('modal-overlay');
+    [dd && dd.style.display !== 'none' ? dd : null,
+     ...(lists && lists.classList.contains('open') ? [] : document.querySelectorAll('.del-confirm'))]
+      .forEach(el => { if (el && el.style.top) el.style.top = (parseFloat(el.style.top) + by) + 'px'; });
+  };
+  if (!_dailyFsNoticeWatch && typeof ResizeObserver === 'function') {
+    _dailyFsNoticeWatch = new ResizeObserver(fit);
+    _dailyFsNoticeWatch.observe(box);
+  }
+  fit();
+}
+
 function openDailyView(projId) {
   const p = getProj(projId); if (!p) return;
   dailyViewProjId = projId;
@@ -33485,6 +33517,7 @@ function openDailyView(projId) {
              || document.querySelector('tbody[id^="daily-tbody-"]'); // stale rename
   if (tbody) tbody.id = 'daily-tbody-' + projId;
   document.getElementById('daily-fullscreen').style.display = 'flex';
+  _dailyFsClearOfNotices(true);
   renderDailyTable(projId);
   // Auto-reload from server when the table appears empty
   if (!p.dailyRows || p.dailyRows.length === 0) reloadDailyRows(projId);
@@ -33509,6 +33542,7 @@ function closeDailyView() {
     if (tbody) tbody.id = 'daily-fs-tbody';
     dailyViewProjId = null;
   }
+  _dailyFsClearOfNotices(false);
 }
 
 /**
