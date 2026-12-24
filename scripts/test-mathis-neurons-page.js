@@ -713,8 +713,9 @@ async function main(chromium) {
     // and files listed under the answer), m22 (a plan set's review), m23 (plan
     // and bid, revisions), m24 (sharing), m25 (held marks), m26 (the
     // places, an order and its file on one card, a file Mathis made, and
-    // files shared with you): the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m26" defer></script>');
+    // files shared with you), m27 (the library's trash): the pin follows the
+    // widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m27" defer></script>');
     ok('the map is loaded by its own versioned URL (n9), async, never ahead of the deferred widget (m20)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',

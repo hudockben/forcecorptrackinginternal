@@ -1991,7 +1991,7 @@
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
         /* Put a file back from the trash: POST { action: 'restore', id } →
          * Promise<{ document }>; a refusal rejects with the endpoint's own
-         * sentence. For the trash view to come (nothing calls it yet). */
+         * sentence. The drawer's Trash view's Put back (m27). */
         restore: function (id) { return libFetch('POST', '', { action: 'restore', id: Number(id) }); },
         /* Shared with me (docs8 F2): files someone tagged this login on that
          * it can open now, newest first. A tag never opens a file: each is
@@ -2034,6 +2034,24 @@
         markSeen: function (id) { return libFetch('POST', '', { action: 'tag_seen', id: Number(id) }); },
         untag: function (id) { return libFetch('POST', '', { action: 'untag', id: Number(id) }); },
         untagUndo: function (id) { return libFetch('POST', '', { action: 'untag_undo', id: Number(id) }); },
+        /* The trash (m27): GET ?trash=1 → Promise<{ trash: [{ id, title,
+         * filename, sizeBytes, deletedAt, deletedBy, purgeAt, access }],
+         * keepDays }>, only what this login may put back, newest first. The
+         * drawer offers its Trash view only where this is here. An answer
+         * without the list (an older server answers ?trash=1 with the
+         * library's listing) is refused here (code 'no_trash'), never drawn
+         * as an empty trash. */
+        trash: function () {
+          return libFetch('GET', '?trash=1').then(function (j) {
+            if (!j || !Array.isArray(j.trash)) {
+              var err = new Error('The trash isn\u2019t available just now.');
+              err.status = 0;
+              err.code = 'no_trash';
+              throw err;
+            }
+            return j;
+          });
+        },
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },

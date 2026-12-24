@@ -42,6 +42,12 @@
  *   T(D0)-mixed  a file in two divisions' folders goes back only to its
  *             owner, into the folder unchanged or "Only me" at the top; a
  *             file Mathis made does not go to the top;
+ *   T(F3)-words  the trash list's "who can read it when put back" never
+ *             names fewer people than Put back gives: a Turf file in a
+ *             Paving folder says its own filing "and only those who can open
+ *             its folder", not "Only you"; a Turf level 1 file in a company
+ *             level 3 folder likewise, not "level 3 and admins only"; with
+ *             the folder gone, the recorded words ("Only you");
  *   T(D0)-widened  a folder opened up while its file is in the trash: the
  *             file goes back at the top, as narrow as it was;
  *   T(D0)-below  a company admin below a file's level neither sees it in
@@ -66,7 +72,8 @@
  *   T(D0)-plans  a plan set is still deleted at once with its sheets, and
  *             the database keeps a plan set out of the trash;
  *   T(D0)-schema  the schema applies twice, cleanly, with the trash's columns;
- *   T(D0)-17  the drawer's Delete says the file goes to the trash (a plan set
+ *   T(D0)-17  the drawer's Delete says the file goes to the trash and (F3)
+ *             who can put it back (a plan set
  *             and an unfinished upload keep "This cannot be undone."), and
  *             "Moved to the trash" only when the server says so; the
  *             clear-out names the files in the trash only when there are some.
@@ -301,8 +308,9 @@ async function pageChecks() {
   const browser = await chromium.launch(launch);
   const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-  // No word yet on who can put it back: no page can do it until the trash view comes.
-  const NEW_WORDS = t => 'Move "' + t + '" to the trash? Mathis will no longer be able to read it. It is kept for 30 days, then deleted for good.';
+  // Who can put it back is said now that the drawer's Trash view (F3, m27) can do it.
+  const NEW_WORDS = t => 'Move "' + t + '" to the trash? Mathis will no longer be able to read it. It is kept for 30 days, then deleted for good.'
+    + ' An administrator who manages it (you, for a private file) can put it back.';
   const OLD_WORDS = t => 'Delete "' + t + '" from the library? Mathis will no longer be able to read it. This cannot be undone.';
   const D = (id, title, o = {}) => Object.assign({ id, folderId: null, title, filename: title, kind: 'pdf', sizeBytes: 20480, status: 'ready',
     visibility: 'private', division: null, minLevel: 'basic', ownerName: 'sample.user', mine: true, canManage: true, downloadable: true }, o);
@@ -363,8 +371,8 @@ async function pageChecks() {
     // An ordinary finished file: the trash wording, then the line.
     await act(p, 'd:292', 'Delete');
     const away = await gone(p, 'd:292');
-    assert('an ordinary file\'s Delete asks to move it to the trash, in the new words, and promises no put back that no page offers yet',
-      p.dialogs[0] === NEW_WORDS('Sample memo.pdf') && !/put it back|restore/i.test(p.dialogs[0] || ''), p.dialogs[0]);
+    assert('an ordinary file\'s Delete asks to move it to the trash, in the new words, and says who can put it back (the Trash view does)',
+      p.dialogs[0] === NEW_WORDS('Sample memo.pdf') && /An administrator who manages it \(you, for a private file\) can put it back\.$/.test(p.dialogs[0] || ''), p.dialogs[0]);
     assert('…and with the server\'s trashed: true, "Moved to the trash. It is kept for 30 days." shows and the list is read again without it',
       away && (await line(p)) === 'Moved to the trash. It is kept for 30 days.' && !(await p.locator('#libLine').getAttribute('class')).includes('err'), await line(p));
     if (SHOTS) await p.locator('#libDrawer').screenshot({ path: path.join(SHOTS, 'trash-moved-line.png') });
@@ -937,6 +945,74 @@ async function dbSection() {
       await q('UPDATE mathis_library_folders SET updated_at = NOW() + interval \'1 second\' WHERE id = $1', [h]);
       back = await restore(U.dual, m2);
       assert('a folder changed since: its owner gets it back at the top as "Only me", not into the folder', back.statusCode === 200 && back.body.document.folderId == null && back.body.document.visibility === 'private', show(back));
+    });
+
+    // ── T(F3)-words ──────────────────────────────────────────────────────
+    section('T(F3)-words: "who can read it when put back" never names fewer people than Put back gives');
+    await part('T(F3)-words', async () => {
+      const IN_FOLDER = ', and only those who can open its folder';
+      const entryOf = async (u, id) => {
+        const r = await call({ token: u.token, query: { trash: '1' } });
+        return r.statusCode === 200 ? (r.body.trash.find(x => x.id === id) || null) : null;
+      };
+      // (a) A Turf file in a Paving folder: recorded as private to its owner.
+      const f = await putFolder({ owner: U.pavAdm.id, visibility: 'division', division: 'paving', min_level: 'basic', name: 'Sample paving folder 4' });
+      const a = await putDoc({ owner: U.dual.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: f, title: 'Sample words file' });
+      const readA = await readers(a);
+      await del(U.dual, a);
+      const ea = await entryOf(U.dual, a);
+      assert('a Turf file in a Paving folder: its owner\'s entry says its own filing within the folder, not "Only you"',
+        ea && ea.access === 'Turf Management — level 1 and up' + IN_FOLDER, JSON.stringify(ea));
+      const backA = await restore(U.dual, a);
+      const afterA = await readers(a);
+      assert('…and Put back gives it back into the folder, read by others too (as before the delete)', backA.statusCode === 200
+        && backA.body.document.folderId === f && afterA === readA && afterA.split(',').some(k => k !== 'dual'), `${show(backA)} ${readA} → ${afterA}`);
+      // With the folder gone, Put back goes to the top as "Only me": the recorded words.
+      await del(U.dual, a);
+      assert('(setup) the folder (only that file in it) is deleted', (await post(U.pavAdm, { action: 'folder_delete', id: f })).statusCode === 200);
+      const eGone = await entryOf(U.dual, a);
+      assert('…with the folder gone, the recorded words: "Only you"', eGone && eGone.access === 'Only you', JSON.stringify(eGone));
+      const backGone = await restore(U.dual, a);
+      assert('…and Put back gives exactly that (at the top, private)', backGone.statusCode === 200 && backGone.body.document.folderId == null
+        && backGone.body.document.visibility === 'private' && (await readers(a)) === 'dual', `${show(backGone)} ${await readers(a)}`);
+
+      // (b) A Turf level 1 file in a company level 3 folder: recorded at level 3.
+      const g = await putFolder({ owner: U.turfAdm.id, visibility: 'company', min_level: 'full', name: 'Sample level 3 company folder' });
+      const b = await putDoc({ owner: U.turfAdm.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: g, title: 'Sample words file 2' });
+      const readB = await readers(b);
+      await del(U.turfAdm, b);
+      const eb = await entryOf(U.turfAdm, b);
+      const row = await rowOf(b);
+      assert('(setup) recorded as "Turf, level 3"', row.trashed_visibility === 'division' && row.trashed_min_level === 'full', JSON.stringify({ v: row.trashed_visibility, l: row.trashed_min_level }));
+      assert('a Turf level 1 file in a company level 3 folder: the entry says level 1 within the folder, not "level 3 and admins only"',
+        eb && eb.access === 'Turf Management — level 1 and up' + IN_FOLDER, JSON.stringify(eb));
+      const backB = await restore(U.turfAdm, b);
+      const afterB = await readers(b);
+      assert('…and after Put back a Turf level 1 who is level 3 in Paving reads it again (as before)', backB.statusCode === 200
+        && backB.body.document.folderId === g && afterB === readB && afterB.split(',').includes('tl1p3'), `${show(backB)} ${readB} → ${afterB}`);
+
+      // (c) No fold: a Turf file in a Turf folder keeps the plain words.
+      const h = await putFolder({ owner: U.turfAdm.id, visibility: 'division', division: 'turf', min_level: 'basic', name: 'Sample turf folder for words' });
+      const c = await putDoc({ owner: U.turfL3.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: h, title: 'Sample words file 3' });
+      await del(U.turfL3, c);
+      const ec = await entryOf(U.turfAdm, c);
+      assert('a Turf file in a Turf folder: the plain words, "Turf Management — level 1 and up"', ec && ec.access === 'Turf Management — level 1 and up', JSON.stringify(ec));
+      await restore(U.turfAdm, c);
+
+      // (d) The folders are read for the entries listed, never for one left out: a file Mathis
+      // made that an admin may not open (only its maker may), alone in their trash (the second
+      // company's, otherwise empty), reads no folder.
+      const maker = await mkUser('wordsmaker', CO2, { division_roles: { turf: 'level3' }, role: 'level1' });
+      const k = await putFolder({ company: CO2, owner: U.other.id, visibility: 'division', division: 'turf', min_level: 'basic', name: 'Sample turf folder, second company' });
+      const m = await putDoc({ company: CO2, owner: maker.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: k, made: 'basic', title: 'Sample made file for words' });
+      const md = await del(maker, m);
+      assert('(setup) its maker moves the made file to the trash', md.statusCode === 200, show(md));
+      let folderReads = 0;
+      HOOK.before = async text => { if (/mathis_library_folders/.test(text)) folderReads++; };
+      const lm = await call({ token: U.other.token, query: { trash: '1' } });
+      HOOK.before = null;
+      assert('a made file the admin may not open is not listed for them, and their trash list reads no folder for it',
+        lm.statusCode === 200 && !lm.body.trash.some(x => x.id === m) && folderReads === 0, `${show(lm)}; folder statements: ${folderReads}`);
     });
 
     // ── T(D0)-widened ────────────────────────────────────────────────────

@@ -164,6 +164,9 @@
   // The mounts a focusout listener is already on (renderTab is called with
   // the same element on every entry to the tab).
   const watchedMounts = new WeakSet();
+  // The scopes ('division:projectId') whose folder seed the server refused
+  // (403) the last time this page sent it: load() with reseed false skips it.
+  const seedRefused = new Set();
 
   // The uploader's own trash (api/documents.js trashOwnUpload): someone who is
   // not an administrator may move a file they uploaded to the trash for 24
@@ -377,7 +380,7 @@
   }
 
   // ── Data ────────────────────────────────────────────────────────────
-  async function load(projectId, { force = false } = {}) {
+  async function load(projectId, { force = false, reseed = true } = {}) {
     if (!force && loadedFor === projectId && !scopeBehind) return true;
     const generation = ++loadGeneration;
 
@@ -392,15 +395,25 @@
     // the user may do, and skipping the seed there would leave a job with no
     // folders at all. The server checks properly and 403s if it disagrees,
     // which costs one request and is caught below.
+    //
+    // reseed false (a refresh from elsewhere, refreshIfShowing) skips it where
+    // the server refused this page's seed of the same scope (seedRefused): a
+    // view-only login is refused every time, and the minute check would send
+    // the refused request again on each change. Entering the tab seeds.
     const costCodes = (cfg.getCostCodes(projectId) || [])
       .map(c => (typeof c === 'string' ? { code: c, label: '' } : c))
       .filter(c => c && c.code);
-    try {
-      await api('PUT', `/documents${q({ projectId })}`, { costCodes });
-    } catch (err) {
-      // A failed seed is not fatal — whatever folders exist still list below,
-      // and a view-only user is expected to land here.
-      if (err.status !== 403) console.warn('[documents] folder seed failed:', err.message);
+    const seedKey = String(cfg.division || '') + ':' + String(projectId || '');
+    if (reseed || !seedRefused.has(seedKey)) {
+      try {
+        await api('PUT', `/documents${q({ projectId })}`, { costCodes });
+        seedRefused.delete(seedKey);
+      } catch (err) {
+        // A failed seed is not fatal — whatever folders exist still list below,
+        // and a view-only user is expected to land here.
+        if (err.status === 403) seedRefused.add(seedKey);
+        else console.warn('[documents] folder seed failed:', err.message);
+      }
     }
 
     const data = await api('GET', `/documents${q({ projectId })}`);
@@ -3046,12 +3059,69 @@
   }
 
   // ── A file filed from elsewhere ────────────────────────────────────
-  // A dialog of this module is open, or the cursor is in a box of the tab:
-  // the user is in the middle of something a redraw would take away.
+  // A dialog of this module is open, the cursor is in a box of the tab, or a
+  // mouse button or finger is down in the tab: the user is in the middle of
+  // something a redraw would take away (a redraw between a press and its
+  // release replaces the pressed link, and the click never happens).
   function busyInTab() {
     if (document.querySelector('[data-fctdoc-modal]')) return true;
+    if (pressedAt && Date.now() - pressedAt < PRESS_HOLD_MS) return true;
     const a = document.activeElement;
     return Boolean(mountEl && a && a !== document.body && mountEl.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  }
+
+  // A press in the tab (pointerdown in it) until its release (pointerup or
+  // pointercancel anywhere). A press held longer than PRESS_HOLD_MS no
+  // longer counts, so a release that never arrives cannot hold a refresh
+  // back for good. A refresh that waited for the release runs a moment
+  // after it (PRESS_SETTLE_MS), once the click has landed: a click that
+  // opens a dialog then holds it back again.
+  const PRESS_HOLD_MS = 10 * 1000;
+  const PRESS_SETTLE_MS = 300;
+  let pressedAt = 0;
+  let pressWatched = false;
+  function watchPresses(el) {
+    el.addEventListener('pointerdown', () => { pressedAt = Date.now(); }, true);
+    if (pressWatched) return;
+    pressWatched = true;
+    const released = () => {
+      if (!pressedAt) return;
+      pressedAt = 0;
+      if (refreshWaiting) setTimeout(runWaitingRefresh, PRESS_SETTLE_MS);
+    };
+    document.addEventListener('pointerup', released, true);
+    document.addEventListener('pointercancel', released, true);
+  }
+
+  // Where the reader is in the tab: how far the folder rail and the listing
+  // are scrolled, and which link or button has the keyboard focus, by what
+  // it stands for (render() draws it again). A redraw from elsewhere
+  // (refreshIfShowing) rebuilds the whole tab; it puts these back, so a
+  // file filed by someone else never moves the list under the reader.
+  const PLACE_KEYS = [['open', 'data-open'], ['download', 'data-download'], ['attach', 'data-attach'],
+    ['delete', 'data-delete'], ['trashOwn', 'data-trash-own'], ['folderToggle', 'data-folder-toggle'],
+    ['folder', 'data-folder'], ['folderCrumb', 'data-folder-crumb']];
+  function placeInTab() {
+    const top = id => { const el = mountEl && mountEl.querySelector('#' + id); return el ? el.scrollTop : 0; };
+    const a = document.activeElement;
+    let focus = null;
+    if (mountEl && a && a !== document.body && mountEl.contains(a)) {
+      const quote = v => '"' + String(v).replace(/["\\]/g, '\\$&') + '"';
+      const k = PLACE_KEYS.find(([key]) => a.dataset && a.dataset[key] != null);
+      focus = a.id ? '#' + a.id : k ? `[${k[1]}=${quote(a.dataset[k[0]])}]` : null;
+    }
+    return { tree: top('fctdoc-tree'), main: top('fctdoc-main'), focus };
+  }
+  function putPlaceBack(place) {
+    if (!place || !mountEl) return;
+    if (place.focus) {
+      let el = null;
+      try { el = mountEl.querySelector(place.focus); } catch { el = null; }
+      if (el && typeof el.focus === 'function') el.focus({ preventScroll: true });
+    }
+    const scrollTo = (id, top) => { const el = mountEl.querySelector('#' + id); if (el && top) el.scrollTop = top; };
+    scrollTo('fctdoc-tree', place.tree);
+    scrollTo('fctdoc-main', place.main);
   }
 
   /**
@@ -3087,7 +3157,9 @@
     refreshWaiting = null;
     const projectId = cfg.getProjectId();
     let landed = false;
-    try { landed = await load(projectId, { force: true }); } catch (err) {
+    // A login the server refused the folder seed (a view-only one) is not
+    // sent it again on every refresh from elsewhere; entering the tab does.
+    try { landed = await load(projectId, { force: true, reseed: false }); } catch (err) {
       scopeBehind = true;
       console.warn('[documents] refresh after a file was filed failed:', err.message);
       return 'later';
@@ -3096,7 +3168,11 @@
     // The user may have opened a dialog or a box while it was read: the copy
     // is current, and it is drawn once they are done.
     if (busyInTab()) { refreshWaiting = { division, projectIds: ids }; return 'waiting'; }
+    // The reader keeps their place: the scroll of the rail and the listing,
+    // and the keyboard focus.
+    const place = placeInTab();
     render();
+    putPlaceBack(place);
     return 'done';
   }
 
@@ -3105,6 +3181,69 @@
     if (!w || busyInTab()) return;
     refreshWaiting = null;
     refreshIfShowing(w.division, w.projectIds);
+  }
+
+  // ── A file filed in another browser ────────────────────────────────
+  // fct-records reaches only the tabs of this browser. So while the tab is
+  // on screen and the page is visible, it asks once a minute whether its
+  // copy of the job (or of the General area) is behind the server:
+  // refreshCostCodeCounts with fresh, one small counts request that carries
+  // the job's fingerprint and marks the copy behind (scopeBehind) when it
+  // differs. A copy behind is read again through refreshIfShowing, which
+  // keeps the open folder, the search and the open branches, and waits
+  // while a dialog of the tab is open or the cursor is in one of its boxes.
+  // The check stops when the tab is left or taken off the page (entering it
+  // calls renderTab, which starts it again) and pauses while the page is
+  // hidden. It never reloads the page, and an older copy of this file,
+  // without it, works as before.
+  const SHOWING_CHECK_MS = 60 * 1000;
+  let showingTimer = null;      // the next check, or null
+  let showingAt = 0;            // when the copy was last read or checked (Date.now())
+  let showingWatched = false;   // the visibilitychange listener is on
+
+  function tabOnScreen() {
+    return Boolean(mountEl && mountEl.isConnected && mountEl.getClientRects().length);
+  }
+
+  function stopShowingCheck() {
+    clearTimeout(showingTimer);
+    showingTimer = null;
+  }
+
+  function startShowingCheck(delay) {
+    stopShowingCheck();
+    if (!showingWatched) {
+      showingWatched = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { stopShowingCheck(); return; }
+        if (showingTimer || !tabOnScreen() || loadedFor === undefined) return;
+        // Back on the page: due now if a minute has passed since the last
+        // check, else when it has.
+        startShowingCheck(SHOWING_CHECK_MS - (Date.now() - showingAt));
+      });
+    }
+    showingTimer = setTimeout(checkShowing, Math.max(0, delay == null ? SHOWING_CHECK_MS : delay));
+  }
+
+  async function checkShowing() {
+    showingTimer = null;
+    // Left or taken off the page: no more checks until renderTab. Hidden:
+    // none until the page is shown again (the listener above).
+    if (!tabOnScreen() || loadedFor === undefined || document.visibilityState === 'hidden') return;
+    showingAt = Date.now();
+    const projectId = loadedFor;
+    try {
+      // Already known to be behind (a refresh waiting for the user): no
+      // need to ask the server again.
+      if (!scopeBehind) await refreshCostCodeCounts(projectId, { fresh: true });
+      if (scopeBehind && loadedFor === projectId) {
+        await refreshIfShowing(cfg.division, projectId ? [projectId] : []);
+      }
+    } catch (err) {
+      console.warn('[documents] the check for files filed elsewhere failed:', err && err.message);
+    }
+    // A renderTab while this was out has started its own; otherwise the next.
+    if (!showingTimer && tabOnScreen() && document.visibilityState !== 'hidden') startShowingCheck();
   }
 
   // ── Public API ──────────────────────────────────────────────────────
@@ -3121,8 +3260,11 @@
       if (el && !watchedMounts.has(el)) {
         watchedMounts.add(el);
         el.addEventListener('focusout', () => { if (refreshWaiting) setTimeout(runWaitingRefresh, 0); });
+        // A press in the tab holds a refresh back until it is released.
+        watchPresses(el);
       }
       const projectId = cfg.getProjectId();
+      stopShowingCheck();
       mountEl.innerHTML = `<div style="${S.muted};padding:1.5rem">Loading documents…</div>`;
       try {
         await load(projectId, { force: true });
@@ -3131,6 +3273,9 @@
         folderSearch = '';
         expanded.clear();
         render();
+        // A file filed in another browser shows within the minute.
+        showingAt = Date.now();
+        startShowingCheck();
       } catch (err) {
         mountEl.innerHTML = `<div style="color:var(--red,#ef4444);padding:1.5rem">
           Could not load documents: ${esc(err.message)}</div>`;

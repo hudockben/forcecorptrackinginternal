@@ -3322,11 +3322,38 @@ function restorableFilter(s) {
 }
 
 /**
+ * A trash entry's words for who reads the file once put back (the Trash
+ * view's "Who can read it when put back"), in the page's words. Put back
+ * gives the recorded filing exactly at the top of the library. Back into its
+ * folder, it goes back as it was: its own filing, read only by those who can
+ * open the folder too. The recorded filing, one filing standing for a whole
+ * chain, folds that into something narrower where the chain names two
+ * divisions (recorded as private to its owner) or a division file sits under
+ * a company folder at a higher level (recorded at the folder's level). So
+ * where the folder is still there for this login and the chain folds, the
+ * words are its own filing "and only those who can open its folder"; never
+ * narrower than what Put back can give. `s` carries its folders
+ * (withFolders); without them, the recorded words.
+ */
+function trashAccess(s, row, rec) {
+  const recorded = accessWords({ visibility: rec.visibility, division: rec.division, min_level: rec.minLevel, owner_id: rec.ownerId }, s);
+  const from = row.folder_id == null ? null : Number(row.folder_id);
+  if (from == null || !s || !s.folders || !folderReadable(s, from)) return recorded;
+  const own = { visibility: row.trashed_own_visibility, division: row.trashed_own_division || null,
+    min_level: row.trashed_own_min_level, owner_id: Number(row.owner_id) };
+  if (own.visibility !== 'division' && own.visibility !== 'company') return recorded;
+  const back = narrowestFiling(own, chainOf(s, from));
+  const folds = Boolean(back.mixed) || (back.visibility === 'division' && Boolean(back.divisionLevel) && back.divisionLevel !== back.minLevel);
+  return folds ? accessWords(own, s) + ', and only those who can open its folder' : recorded;
+}
+
+/**
  * What this login may put back, newest first (GET ?trash=1): { trash: [{ id,
  * title, filename, sizeBytes, deletedAt, deletedBy, purgeAt, access }],
- * keepDays }. access: who could read it when it was trashed (the recorded
- * filing), in the page's words. Only rows mayRestore allows; nothing about
- * any other row of the trash. Reads only.
+ * keepDays }. access: who reads it once put back, in the page's words
+ * (trashAccess: the recorded filing, or where that folds a folder chain into
+ * something narrower, its own filing within its folder). Only rows
+ * mayRestore allows; nothing about any other row of the trash. Reads only.
  */
 async function trashList(c, authz) {
   const s = requireScope(authz);
@@ -3345,6 +3372,8 @@ async function trashList(c, authz) {
   const stuck = r => r.made_from_tier != null && r.trashed_visibility === 'private' && r.trashed_own_visibility !== 'private';
   const madeTree = mine.some(stuck) ? await withFolders(sql, s) : null;
   const back = madeTree ? mine.filter(r => !stuck(r) || (r.folder_id != null && folderReadable(madeTree, r.folder_id))) : mine;
+  // The folders, only where a listed entry sat in one (its words, trashAccess).
+  const sf = madeTree || (back.some(r => r.folder_id != null) ? await withFolders(sql, s) : s);
   return {
     trash: back.map(r => {
       const rec = recordedFiling(r);
@@ -3356,7 +3385,7 @@ async function trashList(c, authz) {
         deletedAt: iso(r.deleted_at),
         deletedBy: r.deleted_by_name || null,
         purgeAt: iso(new Date(new Date(r.deleted_at).getTime() + TRASH_KEEP_DAYS * DAY_MS)),
-        access: accessWords({ visibility: rec.visibility, division: rec.division, min_level: rec.minLevel, owner_id: rec.ownerId }, s),
+        access: trashAccess(sf, r, rec),
       };
     }),
     keepDays: TRASH_KEEP_DAYS,

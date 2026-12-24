@@ -904,6 +904,34 @@
       .synced { order: 1; gap: 0; margin: 0 -0.2rem 0 0; padding: 0.2rem 0.4rem; min-width: 26px; justify-content: center; }
       .synced .s-short { display: none; }
     }
+    /* ── The library's trash (m27) ──
+       A text button in the drawer's head opens it; while it shows, the rest
+       of the drawer steps aside. Put back in the app's green, refusals in
+       red, everything else slate. */
+    .drawer-head .btn.lib-trash-open {
+      width: auto; padding: 0 0.65rem; border: 1px solid var(--border); border-radius: 8px;
+      font: 500 0.78rem/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #444d5a;
+    }
+    .drawer-head .btn.lib-trash-open:hover { background: #f5f7f9; color: var(--text); }
+    .drawer-head .btn.lib-trash-open[aria-expanded="true"] { border-color: #bfe3cb; background: #f0faf3; color: var(--accent); }
+    .drawer-head .btn.lib-trash-open[hidden] { display: none; }
+    #libDrawer.trashing > :not(.drawer-head):not(#libTrash) { display: none !important; }
+    .lib-trash { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .lib-trash[hidden] { display: none; }
+    .lib-trash-top { display: flex; align-items: center; gap: 0.6rem; padding: 0 1.1rem 0.35rem; }
+    .lib-trash-back {
+      padding: 0.2rem 0.35rem; margin-left: -0.35rem; border-radius: 6px; background: none; border: none;
+      color: var(--link); font: 500 0.8rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; cursor: pointer;
+    }
+    .lib-trash-back:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    .lib-trash-h { font: 600 0.9rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text); }
+    .lib-trash-note, .lib-trash-line { padding: 0 1.1rem; }
+    .lib-trash-line:not(:empty) { padding-top: 0.45rem; }
+    .lib-acts .btn.lib-put { color: var(--link); font-weight: 500; }
+    #libTrash :focus-visible, .drawer-head .lib-trash-open:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    @media (pointer: coarse) {
+      .drawer-head .btn.lib-trash-open, .lib-trash-back, #libTrash .lib-acts .btn { min-height: 40px; }
+    }
     /* ── The division change log ──
        The same drawer as History and Library: white, the app's green, a
        red word for what was refused. */
@@ -1098,8 +1126,10 @@
        untagUndo, which Shared with me, the Library dot and a row's Opened /
        Not yet need — and the tag cards with their people as chips, claimed
        as 'tags', all sent in the caps of Confirm, Cancel and Undo, so a
-       reload after this push gets the widget that claims them). -->
-  <script src="mathis.js?v=m26" defer></script>
+       reload after this push gets the widget that claims them; m27: the
+       library's trash — library.trash, which the drawer's Trash view needs,
+       beside library.restore for its Put back). -->
+  <script src="mathis.js?v=m27" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -1169,6 +1199,8 @@
   <aside class="drawer" id="libDrawer" aria-label="Library">
     <div class="drawer-head">
       <span>Library — documents Mathis can read</span>
+      <!-- The trash (m27): shown only where the widget can read it (library.trash). -->
+      <button class="btn lib-trash-open" id="libTrashOpen" type="button" aria-controls="libTrash" aria-expanded="false" hidden>Trash</button>
       <button class="btn" id="closeLibrary" type="button" aria-label="Close">&times;</button>
     </div>
     <!-- Search (m15): every file and folder this login can read, in every
@@ -1300,6 +1332,21 @@
     <!-- A search's own line: searching, nothing found, or why it failed. -->
     <div class="empty lib-find-state" id="libFindState" hidden><span id="libFindText"></span><button class="btn lib-retry" id="libFindRetry" type="button" hidden>Try again</button></div>
     <ul class="threads lib-list" id="libList"></ul>
+    <!-- The trash (m27): the files this login may put back (the server's
+         rule), each with when and by whom it was deleted, when it is deleted
+         for good, who can read it once put back, and Put back. While it
+         shows, the rest of the drawer steps aside (#libDrawer.trashing);
+         nothing there is closed or lost. -->
+    <section class="lib-trash" id="libTrash" aria-labelledby="libTrashHead" hidden>
+      <div class="lib-trash-top">
+        <button class="btn lib-trash-back" id="libTrashBack" type="button">&lsaquo; Library</button>
+        <h3 class="lib-trash-h" id="libTrashHead">Trash</h3>
+      </div>
+      <div class="lib-s lib-trash-note" id="libTrashNote"></div>
+      <div class="lib-line lib-trash-line" id="libTrashLine" role="status"></div>
+      <div class="empty lib-failed" id="libTrashState" role="status" hidden><span id="libTrashStateText"></span><button class="btn lib-retry" id="libTrashRetry" type="button" hidden>Try again</button></div>
+      <ul class="threads lib-list" id="libTrashList" aria-labelledby="libTrashHead"></ul>
+    </section>
   </aside>
   <!-- The division change log (PLAN-actions 1.16): every change made through
        a Mathis card in one division — who asked, who confirmed, what changed,
@@ -4806,11 +4853,10 @@
         act('Delete', b => {
           // A finished file goes to the trash (the server keeps it 30 days);
           // a plan set, and an upload not finished, are deleted at once. Who
-          // can put it back is not said until a page can do it (the trash
-          // view comes later).
+          // can put it back (m27, the drawer's Trash): the server's rule.
           const toTrash = !isPlan && d.status !== 'uploading';
           if (!confirm(toTrash
-            ? 'Move "' + d.title + '" to the trash? Mathis will no longer be able to read it. It is kept for 30 days, then deleted for good.'
+            ? 'Move "' + d.title + '" to the trash? Mathis will no longer be able to read it. It is kept for 30 days, then deleted for good. ' + putBackWho(d)
             : 'Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
           b.disabled = true;
           M.library.remove(d.id).then(j => {
@@ -4818,6 +4864,7 @@
             // once. Any other delete clears the line, so an earlier "Moved to
             // the trash" never stands under a plan set deleted for good.
             libLine(j && j.trashed === true ? 'Moved to the trash. It is kept for 30 days.' : '', false);
+            tellLibChanged(d.id);
             libFocus = neighbourKey(key);
             return loadLibrary();
           })
@@ -6980,6 +7027,7 @@
       document.getElementById('libRetry').hidden = libRead !== 'failed';
       drawUpload();
       drawRun();
+      drawTrashOpen();
       mapDocuments();
       // Somebody typing in the search box keeps the focus there: nothing
       // held for a row (an earlier action's) takes it away.
@@ -7094,6 +7142,8 @@
       }
       // Closed: no more progress reads, and the sheet previews are let go.
       if (!open) stopReadingViews();
+      // Closed, the trash view (m27) is too: the drawer opens on the folders.
+      if (!open && libTrashOn) setTrashView(false);
       document.body.classList.toggle('library', open);
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -7102,6 +7152,243 @@
         if (window.libShared) window.libShared.opened();
         document.getElementById('closeLibrary').focus();
       }
+    }
+
+    // ── The trash (m27) ──
+    // The files this login may put back, as the server lists them (GET
+    // ?trash=1: the owner of a private file; an admin of the division a file
+    // was filed for; a company admin for a company file), with Put back
+    // (POST restore). Offered only where the widget has library.trash. Read
+    // when it opens, when a Mathis card here or in another tab changes the
+    // library (fct-records { kind: 'lib' }), when the page is shown again,
+    // and after each Put back. Every value is text, never markup.
+    let libTrashOn = false;         // the Trash view shows
+    let libTrashAsked = 0;          // its reads: only the newest answer is drawn
+    let libTrashRows = null;        // the list last read, or null before one
+    let libTrashRead = '';          // '', 'loading', 'ok' or 'failed'
+    let libTrashErr = '';
+    let libTrashErrOwn = false;     // the failure is the widget's own refusal (an older server: no trash)
+    let libTrashKeep = 30;          // days kept, as the server says (keepDays)
+    let libTrashFocus = null;       // a row's key (or 'back') to put the focus on once drawn
+    const libTrashBusy = new Set(); // ids being put back
+
+    function trashOffered() {
+      const M = window.Mathis;
+      return Boolean(M && M.library && typeof M.library.trash === 'function' && typeof M.library.restore === 'function');
+    }
+    // The Trash button: once a read has said there is a library (a read
+    // that failed keeps it), never for a login with none.
+    function drawTrashOpen() {
+      const b = document.getElementById('libTrashOpen');
+      if (!b) return;
+      b.hidden = !(trashOffered() && (libTrashOn || libRead === 'ok' || libRead === 'failed'));
+      b.setAttribute('aria-expanded', String(libTrashOn));
+    }
+    function trashLine(text, isErr) {
+      const el = document.getElementById('libTrashLine');
+      el.textContent = text || '';
+      el.className = 'lib-line lib-trash-line' + (isErr ? ' err' : '');
+    }
+    function setTrashView(on, focus) {
+      libTrashOn = Boolean(on) && trashOffered();
+      document.getElementById('libDrawer').classList.toggle('trashing', libTrashOn);
+      document.getElementById('libTrash').hidden = !libTrashOn;
+      drawTrashOpen();
+      trashLine('', false);
+      if (libTrashOn) {
+        libTrashFocus = focus ? 'back' : null;
+        drawTrash();
+        loadTrash();
+      } else {
+        libTrashAsked++;
+        libTrashRows = null;
+        libTrashRead = '';
+        libTrashErr = '';
+        if (focus) document.getElementById('libTrashOpen').focus();
+      }
+    }
+    function loadTrash() {
+      const M = window.Mathis;
+      if (!libTrashOn || !trashOffered()) return Promise.resolve();
+      const asked = ++libTrashAsked;
+      // A list on screen stays while it is read again.
+      if (libTrashRead !== 'ok') { libTrashRead = 'loading'; drawTrash(); }
+      return M.library.trash().then(j => {
+        if (asked !== libTrashAsked || !libTrashOn) return;
+        libTrashRows = j.trash;
+        libTrashKeep = Number(j.keepDays) > 0 ? Number(j.keepDays) : 30;
+        libTrashRead = 'ok';
+        libTrashErr = '';
+        drawTrash();
+      }, err => {
+        if (asked !== libTrashAsked || !libTrashOn) return;
+        libTrashRead = 'failed';
+        libTrashErr = (err && err.message) || '';
+        libTrashErrOwn = Boolean(err && err.code === 'no_trash');
+        drawTrash();
+      });
+    }
+    function trashDay(at) {
+      const d = new Date(at);
+      return at && Number.isFinite(d.getTime()) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+    }
+    function trashRow(r) {
+      const id = Number(r.id);
+      const li = document.createElement('li');
+      li.className = 'lib-i';
+      li.dataset.key = 't:' + id;
+      const line = (cls, text) => {
+        if (!text) return;
+        const el = document.createElement('div');
+        el.className = cls;
+        el.textContent = text;
+        li.appendChild(el);
+        return el;
+      };
+      line('lib-t', String(r.title || r.filename || 'Untitled'));
+      const m = line('lib-m', [r.filename ? String(r.filename) : '', r.sizeBytes != null ? sizeOf(Number(r.sizeBytes)) : ''].filter(Boolean).join(' · '));
+      if (m) m.title = m.textContent;
+      const when = trashDay(r.deletedAt);
+      line('lib-s', when ? 'Deleted ' + when + (r.deletedBy ? ' by ' + String(r.deletedBy) : '') : '');
+      const gone = trashDay(r.purgeAt);
+      line('lib-s', gone ? 'Deleted for good on ' + gone : '');
+      line('lib-s', r.access ? 'Who can read it when put back: ' + String(r.access) : '');
+      const acts = rowActs();
+      const b = acts.add('Put back', btn => putBack(r, btn), 'lib-put');
+      b.dataset.part = 'put';
+      b.setAttribute('aria-label', 'Put back ' + String(r.title || r.filename || 'this file'));
+      if (libTrashBusy.has(id)) b.disabled = true;
+      li.appendChild(acts);
+      return li;
+    }
+    function drawTrash() {
+      if (!libTrashOn) return;
+      document.getElementById('libTrashNote').textContent = 'Deleted files are kept here for ' + plural(libTrashKeep, 'day')
+        + ', then deleted for good. Only the ones you can put back are listed: your own private files, and shared files you manage as an administrator.';
+      const ul = document.getElementById('libTrashList');
+      // The row that had the focus keeps it, if it is still there; one put
+      // back gives it to the next row, or to the way back.
+      const had = ul.contains(document.activeElement) ? document.activeElement.closest('li') : null;
+      const keys = Array.prototype.map.call(ul.children, li => li.dataset.key);
+      const want = libTrashFocus || (had ? had.dataset.key : null);
+      libTrashFocus = null;
+      ul.textContent = '';
+      const rows = Array.isArray(libTrashRows) ? libTrashRows : [];
+      rows.forEach(r => ul.appendChild(trashRow(r)));
+      const st = document.getElementById('libTrashState');
+      const stText = document.getElementById('libTrashStateText');
+      const failed = libTrashRead === 'failed';
+      stText.textContent = libTrashRead === 'loading' ? 'Reading the trash…'
+        : failed ? (rows.length ? 'Could not read the trash just now, so this list may be out of date.'
+          // An older server's answer: the widget's own sentence says it all.
+          : libTrashErrOwn && libTrashErr ? libTrashErr
+          : 'Could not read the trash just now.' + (libTrashErr ? ' ' + libTrashErr : ''))
+        : libTrashRead === 'ok' && !rows.length ? 'Nothing in the trash that you can put back.' : '';
+      st.hidden = !stText.textContent;
+      st.classList.toggle('err', failed);
+      document.getElementById('libTrashRetry').hidden = !failed;
+      if (!want || !document.body.classList.contains('library')) return;
+      if (want === 'back') { document.getElementById('libTrashBack').focus(); return; }
+      let row = Array.prototype.find.call(ul.children, li => li.dataset.key === want);
+      if (!row) {
+        const at = keys.indexOf(want);
+        const next = keys.slice(at + 1).concat(keys.slice(0, Math.max(at, 0)).reverse())
+          .map(k => Array.prototype.find.call(ul.children, li => li.dataset.key === k)).find(Boolean);
+        row = next || null;
+      }
+      const el = row ? row.querySelector('[data-part="put"]') : null;
+      (el && !el.disabled ? el : document.getElementById('libTrashBack')).focus();
+    }
+    function putBack(r, btn) {
+      const M = window.Mathis;
+      const id = Number(r.id);
+      if (libTrashBusy.has(id) || !trashOffered()) return;
+      const title = String(r.title || r.filename || 'the file');
+      libTrashBusy.add(id);
+      btn.disabled = true;
+      trashLine('', false);
+      M.library.restore(id).then(j => {
+        libTrashBusy.delete(id);
+        const doc = j && j.document;
+        trashLine('Put back ' + quoted(title) + (doc && doc.folderId != null ? ' into its folder.' : ' at the top of the library.'), false);
+        // It leaves the list at once; the list and the folders are read again.
+        libTrashRows = (libTrashRows || []).filter(x => Number(x.id) !== id);
+        libTrashFocus = 't:' + id;
+        drawTrash();
+        loadLibrary();
+        tellLibChanged(id);
+        return loadTrash();
+      }, err => {
+        libTrashBusy.delete(id);
+        libTrashFocus = 't:' + id;
+        btn.disabled = false;
+        const said = quoted(title) + ' was not put back. ' + ((err && err.message) || 'Please try again.');
+        // The server's own sentence (err.endpoint) is a refusal: changed or
+        // gone since, or not this login's to put back. Anything else (a
+        // gateway's page, a dropped connection) may have come after the
+        // server put it back. Either way the folders and the list are read
+        // again; with no answer, the list read again says which it was.
+        loadLibrary();
+        if (err && err.endpoint) { trashLine(said, true); return loadTrash(); }
+        trashLine('Checking whether ' + quoted(title) + ' was put back\u2026', false);
+        return loadTrash().then(() => {
+          if (!libTrashOn) return;
+          const still = (libTrashRows || []).some(x => Number(x.id) === id);
+          if (libTrashRead === 'ok' && !still) {
+            trashLine(quoted(title) + ' is no longer in the trash: it may have been put back before the answer was lost. Look for it in the library.', false);
+          } else trashLine(said, true);
+        });
+      });
+    }
+    // Who can put a file back once the drawer's Delete moves it to the
+    // trash, in the Delete's words. The server records one filing for the
+    // file and its folders: a file filed for one division inside another
+    // division's folder is recorded as private to its owner, so only its
+    // owner can put it back; otherwise an administrator who manages it, or
+    // you for a private file (the server's trash list decides each time).
+    function putBackWho(d) {
+      const chain = [d];
+      for (let f = libFolder(d.folderId), n = 0; f && n < 64; f = libFolder(parentIdOf(f)), n++) chain.push(f);
+      const divs = new Set(chain.filter(x => x && x.visibility === 'division').map(x => String(x.division || '')));
+      if (!chain.some(x => x && x.visibility === 'private') && divs.size > 1) {
+        return 'It is filed in another division\u2019s folder, so only its owner' + (d.mine ? ' (you)' : '') + ' can put it back.';
+      }
+      return 'An administrator who manages it (you, for a private file) can put it back.';
+    }
+    // The drawer's own Delete and Put back tell this browser's other tabs, as
+    // a Mathis card does (fct-records { kind: 'lib' }): an open Trash view
+    // there reads again. Sent on the channel this tab listens on, so this
+    // tab does not hear itself.
+    let libTrashChannel = null;
+    function tellLibChanged(id) {
+      try { if (libTrashChannel) libTrashChannel.postMessage({ kind: 'lib', division: 'library', ids: [String(id)] }); } catch {}
+    }
+    function wireTrash() {
+      if (!trashOffered()) return;
+      const open = document.getElementById('libTrashOpen');
+      open.onclick = () => setTrashView(!libTrashOn, true);
+      document.getElementById('libTrashBack').onclick = () => setTrashView(false, true);
+      const retry = document.getElementById('libTrashRetry');
+      retry.onclick = () => { retry.disabled = true; loadTrash().then(() => { retry.disabled = false; }); };
+      // Escape in the view goes back to the folders first, then closes the drawer.
+      document.getElementById('libTrash').addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        setTrashView(false, true);
+      });
+      const again = () => { if (libTrashOn && document.body.classList.contains('library')) loadTrash(); };
+      // A Mathis card that changed the library, in this tab or another of
+      // this browser (a file filed, trashed or taken back).
+      try {
+        if (typeof BroadcastChannel === 'function') {
+          libTrashChannel = new BroadcastChannel('fct-records');
+          libTrashChannel.addEventListener('message', e => {
+            if (e && e.data && e.data.kind === 'lib') again();
+          });
+        }
+      } catch {}
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') again(); });
+      drawTrashOpen();
     }
 
     function uploadFromDrawer(file) {
@@ -7578,6 +7865,8 @@
             dirBtn.focus();
           }
         });
+        // The trash view (m27), where the widget can read the trash.
+        wireTrash();
         // A file the paperclip uploaded shows up here without a reload.
         M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };
         // A set being read: no progress reads while the tab is hidden; back
