@@ -2102,11 +2102,15 @@
           headers: { Authorization: `Bearer ${token}` }
         });
         if (!r.ok) { quarryDailyRows = []; return; }
-        const { value } = await r.json();
+        const { value, moneyHidden } = await r.json();
         const rows = Array.isArray(value) ? value : [];
         quarryDailyRows = rows.map(r => {
           const hrs  = parseFloat(r && r.hours)    || 0;
-          const rate = parseFloat(r && r.rate)     || 0;
+          // Pay rates are level 3 and admin only in Quarry: a row sent
+          // without its rate keeps its hours, but its rate and labor cost
+          // are hidden, not $0 (as fetchKiewitDivLabor).
+          const hidden = moneyHidden === true || !(r && 'rate' in r);
+          const rate = hidden ? null : (parseFloat(r && r.rate) || 0);
           return {
             _kind:         'daily',
             id:            r && r.id ? String(r.id) : '',
@@ -2121,7 +2125,8 @@
             task_name:     r && r.taskName     ? String(r.taskName) : '',
             total_hours:   hrs,
             rate:          rate,
-            labor_cost:    hrs * rate,
+            labor_cost:    hidden ? null : hrs * rate,
+            ...(hidden ? { money_hidden: true } : {}),
           };
         });
       } catch { quarryDailyRows = []; }
@@ -2137,11 +2142,12 @@
           headers: { Authorization: `Bearer ${token}` }
         });
         if (!r.ok) { quarryCrushingRows = []; return; }
-        const { value } = await r.json();
+        const { value, moneyHidden } = await r.json();
         const rows = Array.isArray(value) ? value : [];
         quarryCrushingRows = rows.map(r => {
           const hrs   = parseFloat(r && r.hours)          || 0;
-          const rate  = parseFloat(r && r.hourlyRate)     || 0;
+          const hidden = moneyHidden === true || !(r && 'hourlyRate' in r);
+          const rate  = hidden ? null : (parseFloat(r && r.hourlyRate) || 0);
           const loads = parseFloat(r && r.loadsToCrusher) || 0;
           const tpl   = parseFloat(r && r.tonsPerLoad)    || 0;
           return {
@@ -2154,9 +2160,10 @@
             employee_name:    r && r.employeeName ? String(r.employeeName) : '',
             total_hours:      hrs,
             rate:             rate,
-            labor_cost:       hrs * rate,
+            labor_cost:       hidden ? null : hrs * rate,
             loads_to_crusher: loads,
             estimated_tons:   loads * tpl,
+            ...(hidden ? { money_hidden: true } : {}),
           };
         });
       } catch { quarryCrushingRows = []; }
@@ -3020,6 +3027,16 @@
         return;
       }
 
+      // Pay rates are level 3 and admin only in Quarry. A row sent without its
+      // rate (loadQuarryDaily's money_hidden) says so, never $0, and is left
+      // out of the labor totals; a sum that leaves one out is marked. Hours
+      // and the IC Total (hours × the IC quarry rate, not pay) stay.
+      const QUARRY_PAY_OFF = '<span class="ic-hidden">Not shown at your level</span>';
+      const quarryLabor = (v, hidden, shown) => !hidden ? shown
+        : v > 0 ? fmt$(v) + ' <span class="ic-hidden">+ not shown</span>'
+        : QUARRY_PAY_OFF;
+      const quarryHidden = list => list.some(r => r.money_hidden);
+
       // Group by location (location is the closest analog to "company" for quarry).
       const byLocation = {};
       rows.forEach(r => {
@@ -3040,6 +3057,7 @@
           byMonth[mKey].hours   += parseFloat(r.total_hours) || 0;
           byMonth[mKey].labor   += parseFloat(r.labor_cost)  || 0;
           byMonth[mKey].icTotal += (parseFloat(r.total_hours) || 0) * icQuarryLaborRate;
+          if (r.money_hidden) byMonth[mKey].hidden = true;
           byMonth[mKey].entries.push(r);
         });
         const sortedMonths = Object.values(byMonth).sort((a, b) => a.sort.localeCompare(b.sort));
@@ -3048,6 +3066,7 @@
         const totHours = locRows.reduce((s, r) => s + (parseFloat(r.total_hours) || 0), 0);
         const totLabor = locRows.reduce((s, r) => s + (parseFloat(r.labor_cost)  || 0), 0);
         const totIc    = totHours * icQuarryLaborRate;
+        const totHidden = quarryHidden(locRows);
 
         const detailHead = isCrush
           ? `<th>Date</th><th>Employee</th><th class="r">Loads</th><th class="r">Est. Tons</th><th class="r">Labor Hours</th><th class="r">Rate</th><th class="r">Labor Cost</th><th class="r ic-val">IC Total</th>`
@@ -3072,8 +3091,8 @@
               <td>${escT(r.employee_name  || '—')}</td>
               ${midCols}
               <td class="r">${fmtH(hrs)}</td>
-              <td class="r">${rate > 0 ? fmt$(rate) + '/hr' : '—'}</td>
-              <td class="r">${labor > 0 ? fmt$(labor) : '—'}</td>
+              <td class="r">${r.money_hidden ? QUARRY_PAY_OFF : rate > 0 ? fmt$(rate) + '/hr' : '—'}</td>
+              <td class="r">${r.money_hidden ? QUARRY_PAY_OFF : labor > 0 ? fmt$(labor) : '—'}</td>
               <td class="r ic-val">${fmt$(icAmt)}</td>
             </tr>`;
           }).join('');
@@ -3083,7 +3102,7 @@
               <td><span class="ci-month-arrow">▶</span>${m.label}</td>
               <td class="r">${m.jobs}</td>
               <td class="r">${fmtH(m.hours)}</td>
-              <td class="r">${m.labor > 0 ? fmt$(m.labor) : '—'}</td>
+              <td class="r">${quarryLabor(m.labor, m.hidden, m.labor > 0 ? fmt$(m.labor) : '—')}</td>
               <td class="r ic-val">${fmt$(m.icTotal)}</td>
             </tr>
             <tr class="ci-mdet-row" id="${detId}">
@@ -3103,7 +3122,7 @@
             <div class="ci-div-stats">
               <div class="ci-div-stat"><strong>${totJobs}</strong> entr${totJobs === 1 ? 'y' : 'ies'}</div>
               <div class="ci-div-stat"><strong>${fmtH(totHours)}</strong></div>
-              <div class="ci-div-stat"><strong>${fmt$(totLabor)}</strong></div>
+              <div class="ci-div-stat"><strong>${quarryLabor(totLabor, totHidden, fmt$(totLabor))}</strong></div>
               <div class="ci-div-stat ic-val"><strong>${fmt$(totIc)}</strong> IC</div>
             </div>
           </div>
@@ -3123,7 +3142,7 @@
                 <td>Total</td>
                 <td class="r">${totJobs}</td>
                 <td class="r">${fmtH(totHours)}</td>
-                <td class="r">${totLabor > 0 ? fmt$(totLabor) : '—'}</td>
+                <td class="r">${quarryLabor(totLabor, totHidden, totLabor > 0 ? fmt$(totLabor) : '—')}</td>
                 <td class="r ic-val">${fmt$(totIc)}</td>
               </tr>
             </tbody>
@@ -3137,7 +3156,7 @@
           const hrs   = loc.rows.reduce((s, r) => s + (parseFloat(r.total_hours) || 0), 0);
           const labor = loc.rows.reduce((s, r) => s + (parseFloat(r.labor_cost)  || 0), 0);
           const ic    = hrs * icQuarryLaborRate;
-          return { ...loc, totHours: hrs, totLabor: labor, totIc: ic };
+          return { ...loc, totHours: hrs, totLabor: labor, totIc: ic, laborHidden: quarryHidden(loc.rows) };
         })
         .sort((a, b) => b.totIc - a.totIc);
 
@@ -3167,7 +3186,7 @@
                 <div class="ci-co-stat-lbl">Labor Hours</div>
               </div>
               <div class="ci-co-stat">
-                <div class="ci-co-stat-val">${fmt$(loc.totLabor)}</div>
+                <div class="ci-co-stat-val">${quarryLabor(loc.totLabor, loc.laborHidden, fmt$(loc.totLabor))}</div>
                 <div class="ci-co-stat-lbl">Labor Cost</div>
               </div>
               ${icStatCard}

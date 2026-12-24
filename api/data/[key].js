@@ -69,6 +69,10 @@ const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHi
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
 const { CAS_ATTEMPTS } = require('../lib/po-sync');
+// How many times a save whose money is kept as stored (api/lib/page-money.js)
+// is merged afresh and written again after another save landed between the
+// keep's read and its write.
+const KEPT_WRITE_TRIES = 3;
 // A merge into a division's lists below level 3: the employee, equipment
 // and supplier lists are not merged in (api/lib/lists-keep.js).
 const { notMergedBelowLevel3, refuseLists } = require('../lib/lists-keep');
@@ -535,6 +539,8 @@ module.exports = async (req, res) => {
     moneyHidden.forEach(k => {
       if (Object.prototype.hasOwnProperty.call(result, k)) result[k] = costRowsShown(result[k]);
     });
+    // And the records whose money a page's level is not sent (api/lib/page-money.js).
+    moneyHidden.push(...require('../lib/page-money').batchHide(keys, result, payload, res));
     // A division's lists below level 3: without rates or supplier details
     // (listsForCaller above).
     keys.filter(k => LIST_BLOB_KEYS.has(k) && Object.prototype.hasOwnProperty.call(result, k))
@@ -619,6 +625,11 @@ module.exports = async (req, res) => {
     if (!isIcQuarryReadOnlyGet(key, payload, req.method)) {
       return res.status(403).json({ error: 'You do not have access to this division\'s data' });
     }
+  }
+  // A partial update of a record with money in it that this caller's level
+  // is not sent (api/lib/page-money.js): refused. No page sends one.
+  if (require('../lib/page-money').refusesWrite(key, req.method, payload)) {
+    return res.status(403).json({ error: 'Refused', detail: 'Pay rates are level 3 and admin only, so this was not saved.' });
   }
 
   // Keys read here but never written here (NOT_WRITTEN_HERE): no page saves
@@ -783,6 +794,10 @@ module.exports = async (req, res) => {
       noStore(res);
       if (belowLevel3For(key, payload)) { value = costRowsShown(value); moneyHidden = true; }
     }
+    // And the records whose money a page's level is not sent: said on every
+    // answer below that level, not kept by the browser (api/lib/page-money.js).
+    const pageMoney = require('../lib/page-money').forCaller(key, value, payload);
+    if (pageMoney.applies) { noStore(res); value = pageMoney.value; moneyHidden = moneyHidden || pageMoney.moneyHidden; }
 
     return res.json(Object.assign({
       value,
@@ -1205,9 +1220,42 @@ module.exports = async (req, res) => {
     // delete labor payroll approved seconds earlier, with the entry still
     // reading 'approved' and the tab refusing to let anyone re-add the row.
     // A no-op for every key that carries no injected rows.
+    // Money this caller's level is not sent, or that a copy it read was sent
+    // without, kept as stored (api/lib/page-money.js); a save the server
+    // cannot check is refused, and one that changes nothing writes nothing.
+    // `payKept` in the answer: a rate typed was not stored (the page stops
+    // showing it).
+    const PAGE_MONEY = require('../lib/page-money');
+    const sentBeforePayKeep = value;
+    const moneyKept = await PAGE_MONEY.keepOnSave(sql, key, value, payload, req.body);
+    if (moneyKept.status === 403) return res.status(403).json({ error: 'Refused', detail: moneyKept.detail });
+    if (moneyKept.status) return refuseUnchecked(res, key);
+    if (moneyKept.same) return res.json(Object.assign({ ok: true, updated_at: moneyKept.updated_at }, moneyKept.payKept ? { payKept: true } : {}));
+    value = moneyKept.value;
+    // Where money was kept, the write is made on the value the keep read
+    // (keptWrite, below): `again` merges the save afresh, as here, onto a
+    // value saved in between.
+    let keptWrite = null;
+    if (moneyKept.kept) {
+      keptWrite = {
+        stamp: moneyKept.stamp,
+        again: async () => {
+          const k = await PAGE_MONEY.keepOnSave(sql, key, sentBeforePayKeep, payload, req.body);
+          if (k.status || k.same) return k;
+          try { return { value: await guardInjectedBlobWrite(sql, payload.companyCode, key, k.value), stamp: k.stamp }; }
+          catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); return { status: 503 }; }
+        },
+      };
+    }
+
     let stored = value;
     try { stored = await guardInjectedBlobWrite(sql, payload.companyCode, key, value); }
-    catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); }
+    catch (err) {
+      console.error('[injected-blob-guard] PUT', key, err.message);
+      // Where money was kept, the copy as sent holds none for the rows the
+      // guard owns (payroll's): stored as sent, they lost it. Refused.
+      if (keptWrite) return refuseUnchecked(res, key);
+    }
 
     // Turf's job index, each job filed by its record (fileJobsByRecord). A
     // failed read files nothing: the index is stored as the page sent it.
@@ -1548,6 +1596,39 @@ module.exports = async (req, res) => {
       const made = await createOnly(stored);
       if (!made.length) return LE.listMissAnswer(sql, scopedKey, res, { base: null, key });
       writtenVersion = made[0].version;
+    } else if (keptWrite) {
+      // Money kept as stored (api/lib/page-money.js): written only where the
+      // value is still the one the keep read (a compare-and-set on its
+      // updated_at), so a save landing in between, a level 3 one changing a
+      // rate, is never written over with the rate this save read. Missed,
+      // the save is merged afresh onto what is there now and tried again,
+      // KEPT_WRITE_TRIES times in all; then refused, nothing written.
+      let next = stored, stamp = keptWrite.stamp, written = false;
+      for (let attempt = 1; !written; attempt++) {
+        const wrote = stamp === null || stamp === undefined
+          ? await sql`
+            -- Not a versioned key: money kept, made where there is none.
+            INSERT INTO app_data (key, value, updated_at)
+            VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING 1 AS ok`
+          : await sql`
+            -- Not a versioned key: money kept, written on the value it read.
+            UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+            WHERE key = ${scopedKey} AND updated_at::text = ${stamp}
+            RETURNING 1 AS ok`;
+        if (wrote.length) { stored = next; written = true; break; }
+        if (attempt >= KEPT_WRITE_TRIES) {
+          console.warn(`[data] ${scopedKey}: a save with money kept lost ${attempt} rounds to other saves; refused`);
+          return refuseUnchecked(res, key);
+        }
+        const again = await keptWrite.again();
+        if (again.status === 403) return res.status(403).json({ error: 'Refused', detail: again.detail });
+        if (again.status) return refuseUnchecked(res, key);
+        if (again.same) return res.json(Object.assign({ ok: true, updated_at: again.updated_at }, moneyKept.payKept ? { payKept: true } : {}));
+        next = again.value;
+        stamp = again.stamp;
+      }
     } else {
       // Not a versioned key (api/lib/job-version.js): as it was.
       await sql`
@@ -1611,7 +1692,8 @@ module.exports = async (req, res) => {
     // And where a sales save sent the contract or the invoices other than as
     // stored, which ones (`kept`), with the line the pages show. And, asked
     // with versions=1, the version a save on a version wrote.
-    const keptSaid = salesKept.length ? { kept: salesKept, detail: salesKeptDetail(salesKept) } : {};
+    const keptSaid = Object.assign(salesKept.length ? { kept: salesKept, detail: salesKeptDetail(salesKept) } : {},
+      moneyKept.payKept ? { payKept: true } : {});
     const versionWritten = answerVersion ? { version: writtenVersion } : {};
     if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
       return res.json(Object.assign({ ok: true, weights: bidWeightsById(stored.bidItems) }, keptSaid, versionWritten));

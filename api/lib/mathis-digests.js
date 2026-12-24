@@ -1274,6 +1274,12 @@ const QUARRY_UNREADABLE_LIMITS = [
   'THE QUARRY SALES RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say nothing was sold, and never quote $0, 0 tons or a break-even status. Tell the user the sales record could not be read and to ask again in a moment.',
 ];
 
+// Added only below Quarry level 3: the quarry page does not show that level
+// pay rates or the labor dollars built on them, so neither does Mathis
+// ("Match the pages"; pay rates are level 3 and admin only).
+const QUARRY_PAY_HELD_LIMIT = 'Pay rates and labor dollars are level 3 and admin only in Quarry, so payHeld lists the figures that include labor: each pit\'s dailyCost and crushCost, and the break-even\'s varCostPerTon, contributionPerTon, breakEvenTons and status are null. Not shown at this level: never zero, never "could not be read", and never worked out from the other figures. Sales, tons, royalty per ton and monthly fixed costs stand.';
+const QUARRY_PAY_HELD = ['dailyCost', 'crushCost', 'varCostPerTon', 'contributionPerTon', 'breakEvenTons', 'status'];
+
 // What each quarry blob is called when it could not be read.
 const QUARRY_PART_NAMES = {
   daily:        'the daily equipment log',
@@ -1343,14 +1349,16 @@ async function quarryDigest(c, opts = {}) {
   const contribUnread = varUnread || royaltyUnread;
   const beUnread     = contribUnread || fixedUnread;
   const keep = (unknown, v) => (unknown ? null : v);
+  // Below Quarry level 3: every figure with labor in it (QUARRY_PAY_HELD_LIMIT).
+  const payHeld = !fullIn(c, 'quarry');
 
   const pit = e => ({
     name:        safeText(e.name, 60),
     totalSales:  money(e.totalSales),
     tonsSold:    round2(e.tonsSold),
     salesCount:  e.salesCount,
-    dailyCost:   keep(gone('daily'), money(e.dailyCost)),
-    crushCost:   keep(gone('crush'), money(e.crushCost)),
+    dailyCost:   keep(payHeld || gone('daily'), money(e.dailyCost)),
+    crushCost:   keep(payHeld || gone('crush'), money(e.crushCost)),
     tonsCrushed: keep(gone('crush'), round2(e.tonsCrushed)),
   });
 
@@ -1381,21 +1389,22 @@ async function quarryDigest(c, opts = {}) {
     breakEven: m.breakEven ? {
       name:           safeText(m.breakEven.name, 60),
       avgPricePerTon: money(m.breakEven.avgPrice),
-      varCostPerTon:  keep(varUnread, money(m.breakEven.varCostPerTon)),
+      varCostPerTon:  keep(payHeld || varUnread, money(m.breakEven.varCostPerTon)),
       royaltyPerTon:  keep(royaltyUnread, money(m.breakEven.royaltyPerTon)),
-      contributionPerTon: keep(contribUnread, money(m.breakEven.contribution)),
+      contributionPerTon: keep(payHeld || contribUnread, money(m.breakEven.contribution)),
       monthlyFixedCost:   keep(fixedUnread, money(m.breakEven.monthlyFixed)),
-      breakEvenTons:  beUnread || m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
+      breakEvenTons:  payHeld || beUnread || m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
       // breakEvenStatus returns {tone, value, sub}, not a string. Passing the
       // object through safeText stringified it to "[object Object]" — which
       // the model would have read as the status and could have repeated.
-      status: !beUnread && m.breakEven.status ? {
+      status: !payHeld && !beUnread && m.breakEven.status ? {
         state: safeText(m.breakEven.status.value, 40),
         note:  safeText(m.breakEven.status.sub, 120),
         tone:  safeText(m.breakEven.status.tone, 12),
       } : null,
     } : null,
-    limits: QUARRY_LIMITS,
+    ...(payHeld ? { payHeld: QUARRY_PAY_HELD } : {}),
+    limits: payHeld ? QUARRY_LIMITS.concat([QUARRY_PAY_HELD_LIMIT]) : QUARRY_LIMITS,
   };
 }
 
@@ -2639,7 +2648,10 @@ function execSlice(d) {
     };
   }
   if (d.kind === 'quarry') return {
-    measure: 'contribution per ton',
+    // Its labor figures held below Quarry level 3: the measure says so.
+    measure: Array.isArray(d.payHeld) && d.payHeld.length
+      ? 'contribution per ton, not shown at this login\'s level (it includes labor, which level 3 or admin in Quarry shows)'
+      : 'contribution per ton',
     sales: d.total && d.total.totalSales, tonsSold: d.total && d.total.tonsSold,
     contributionPerTon: d.breakEven && d.breakEven.contributionPerTon,
     breakEvenStatus: d.breakEven && d.breakEven.status && d.breakEven.status.state,

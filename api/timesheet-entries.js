@@ -5313,6 +5313,21 @@ module.exports = async (req, res) => {
 
   const sql = neon(process.env.DATABASE_URL);
 
+  // Quarry pay rates are level 3 and admin only (api/lib/quarry-pay.js): an
+  // approver below Payroll level 3 is not sent the quarry list's rates, so
+  // the quarry rows its approval or re-split writes are priced from that list
+  // here, whatever its modal sent. Nothing is approved when it cannot be read.
+  if (req.method === 'POST' && (req.query.action === 'approve' || req.query.action === 'resplit') && canAdmin) {
+    const QP = require('./lib/quarry-pay');
+    if (!QP.seesPayrollPay(payload)) {
+      try { await QP.priceApprovalFromList(sql, companyCode, safeInt(req.query.id), req.body); }
+      catch (err) {
+        console.error('[timesheet-entries] quarry list rate unread:', err.message);
+        return res.status(503).json({ error: 'Unavailable', detail: 'The quarry rates could not be read, so nothing was approved. Try again in a moment.' });
+      }
+    }
+  }
+
   try {
     // ── GET ?action=pending_span — where the unapproved time actually is ──
     // The review grid loads one date range, and its default is the week in
@@ -7593,7 +7608,10 @@ module.exports = async (req, res) => {
       `;
       if (entryRow && entryRow.division === 'quarry') {
         const { activity, row } = await quarrySplitForEntry(sql, companyCode, entryRow);
-        return res.json({ quarry: { activity, row } });
+        // Below Payroll level 3 without its pay rate (api/lib/quarry-pay.js):
+        // that approver's re-split is priced from the quarry list.
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.json({ quarry: { activity, row: require('./lib/quarry-pay').splitRowForCaller(row, payload) } });
       }
       // The same gate the injection uses, not `division === 'trucking'`: a dust
       // customer haul writes a Truck Tracking row too, and pre-filling only half

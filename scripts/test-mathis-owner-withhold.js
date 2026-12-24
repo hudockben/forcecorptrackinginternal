@@ -646,9 +646,9 @@ const SNAPSHOT = {
         { purchase_orders: 'level2' }, { quarry: 'level2' }],
       ['the library (lib)', [{ ref: 'd1', key: 'lib' }], { turf: 'level2' }, { timesheet: 'level1' }],
       ['a job division\'s files (v:)', [{ ref: 'd1', key: 'v:turf:sample-file-1' }], { turf: 'level1' }, { paving: 'level1' }],
-      ['a figures builder not yet checked (the quarry: only:<owner> and n:quarry)',
-        keysFrom(share.keysFor('get_division_figures', { division: 'quarry' }, { digest: { kind: 'quarry' } }, { authz: authzAs({ turf: 'level3', quarry: 'level3' }, 'level3') })),
-        { turf: 'level3', quarry: 'level3' }, { turf: 'level3' }, 'level3', 'level3'],
+      ['a figures builder not yet checked (Trucking: only:<owner> and n:trucking)',
+        keysFrom(share.keysFor('get_division_figures', { division: 'trucking' }, { digest: { kind: 'trucking' } }, { authz: authzAs({ turf: 'level3', trucking: 'level3' }, 'level3') })),
+        { turf: 'level3', trucking: 'level3' }, { turf: 'level3' }, 'level3', 'level3'],
       ['the Executive division alone, Turf level 3 kept (f:executive)', (await keysOf({ turf: 'level3', executive: 'level1' }, 'level3', 'get_division_figures', { division: 'executive' })),
         { turf: 'level3', executive: 'level1' }, { turf: 'level3' }, 'level3', 'level3'],
       ['a change card\'s level (card:po.create:paving:level3, Paving kept at level 1)',
@@ -752,16 +752,21 @@ const SNAPSHOT = {
       assert(`${who}, ${label}: still shown`, after === 'shown' && unmet(keys, now, role).length === 0, [after, unmet(keys, now, role)]);
     }
     // The intercompany and dust figures (get_division_figures): money at
-    // level 3 and admin only since decision 9, so the level they were read
-    // at is recorded too, and a fall below it holds them back.
+    // level 3 and admin only since decision 9, and the quarry figures, whose
+    // labor dollars are, so the level they were read at is recorded too, and
+    // a fall below it holds them back.
     const figs = (d, roles) => keysFrom(share.keysFor('get_division_figures', { division: d }, { digest: { kind: d } }, { authz: authzAs(roles, 'level3') }));
+    const Q3 = { quarry: 'level3' };
     const icFigs = figs('intercompany', I3), dustFigs = figs('dust', D3), ic1Figs = figs('intercompany', { intercompany: 'level1' });
-    assert('the intercompany and dust figures record the level they were read at',
-      icFigs.some(k => k.key === 'tier:intercompany:full') && dustFigs.some(k => k.key === 'tier:dust:full') && ic1Figs.some(k => k.key === 'tier:intercompany:basic'),
-      [icFigs, dustFigs, ic1Figs].map(l => l.map(k => k.key)));
+    const quarryFigs = figs('quarry', Q3), quarry1Figs = figs('quarry', { quarry: 'level1' });
+    assert('the intercompany, dust and quarry figures record the level they were read at',
+      icFigs.some(k => k.key === 'tier:intercompany:full') && dustFigs.some(k => k.key === 'tier:dust:full') && ic1Figs.some(k => k.key === 'tier:intercompany:basic')
+        && quarryFigs.some(k => k.key === 'tier:quarry:full') && quarry1Figs.some(k => k.key === 'tier:quarry:basic'),
+      [icFigs, dustFigs, ic1Figs, quarryFigs, quarry1Figs].map(l => l.map(k => k.key)));
     for (const [label, keys, was, now, lost] of [
       ['the intercompany figures at level 3, Intercompany dropped to level 2', icFigs, I3, { intercompany: 'level2' }, ['tier:intercompany:full']],
       ['the dust figures at level 3, Dust Control dropped to level 2', dustFigs, D3, { dust: 'level2' }, ['tier:dust:full']],
+      ['the quarry figures at level 3 (labor dollars in them), Quarry dropped to level 2', quarryFigs, Q3, { quarry: 'level2' }, ['tier:quarry:full']],
     ]) {
       const before = await one(keys, was, 'level3');
       const after = await one(keys, now, 'level2');
@@ -771,32 +776,45 @@ const SNAPSHOT = {
     }
     assert('the intercompany figures at level 1: still shown at level 2 and after a rise to level 3',
       (await one(ic1Figs, { intercompany: 'level2' }, 'level2')) === 'shown' && (await one(ic1Figs, I3, 'level3')) === 'shown');
+    assert('  …and so are the quarry figures at level 1',
+      (await one(quarry1Figs, { quarry: 'level2' }, 'level2')) === 'shown' && (await one(quarry1Figs, Q3, 'level3')) === 'shown');
     // The other figures not yet audited give the same figures at every level
     // of their division (scripts/test-mathis-turn-sources.js 'figures by
     // level'): a drop from level 3 to level 2 holds none of them back, and
     // losing the division still does.
     const same = [];
-    for (const d of ['quarry', 'trucking', 'scheduler', 'fuel_admin']) {
+    for (const d of ['trucking', 'scheduler', 'fuel_admin']) {
       const keys = await keysOf({ [d]: 'level3' }, 'level3', 'get_division_figures', { division: d });
       same.push(`${d}: ${await one(keys, { [d]: 'level3' }, 'level3')} / ${await one(keys, { [d]: 'level2' }, 'level2')} / ${await one(keys, { turf: 'level3' }, 'level3')} [${keys.map(k => k.key).join(' ')}]`);
     }
-    assert('the quarry, trucking, scheduler and fuel administration figures read at level 3: shown, still shown after a drop to level 2, withheld once the division goes',
+    assert('the trucking, scheduler and fuel administration figures read at level 3: shown, still shown after a drop to level 2, withheld once the division goes',
       same.every(x => / shown \/ shown \/ withheld \[/.test(` ${x}`)), same);
-    // The executive roll-up's dust and intercompany slices carry the same
-    // money as those figures do: the level each was read at is recorded, so
+    // The quarry figures read through the real tool at level 3: withheld
+    // after a drop to level 2 (their labor dollars), and once the division
+    // goes.
+    {
+      const keys = await keysOf(Q3, 'level3', 'get_division_figures', { division: 'quarry' });
+      const got = [await one(keys, Q3, 'level3'), await one(keys, { quarry: 'level2' }, 'level2'), await one(keys, { turf: 'level3' }, 'level3')];
+      assert('the quarry figures read at level 3: shown, withheld after a drop to level 2 (by exactly tier:quarry:full), withheld once the division goes',
+        got.join(' / ') === 'shown / withheld / withheld' && JSON.stringify(unmet(keys, { quarry: 'level2' }, 'level2')) === '["tier:quarry:full"]',
+        [got, keys.map(k => k.key)]);
+    }
+    // The executive roll-up's dust, intercompany and quarry slices carry the
+    // same money as those figures do: the level each was read at is recorded, so
     // a fall below it in either division holds the roll-up back, while a
     // fall in a division whose slice is the same at every level does not.
-    const EXR = { executive: 'level3', dust: 'level3', intercompany: 'level3', trucking: 'level3' };
+    const EXR = { executive: 'level3', dust: 'level3', intercompany: 'level3', trucking: 'level3', quarry: 'level3' };
     const ex = await keysOf(EXR, 'level3', 'get_division_figures', { division: 'executive' });
     for (const [label, now, lost] of [
       ['access unchanged', EXR, []],
       ['Intercompany dropped to level 1', Object.assign({}, EXR, { intercompany: 'level1' }), ['tier:intercompany:full']],
       ['Dust Control dropped to level 1', Object.assign({}, EXR, { dust: 'level1' }), ['tier:dust:full']],
+      ['Quarry dropped to level 2', Object.assign({}, EXR, { quarry: 'level2' }), ['tier:quarry:full']],
       ['Trucking dropped to level 2', Object.assign({}, EXR, { trucking: 'level2' }), []],
     ]) {
       const got = await one(ex, now, 'level3');
       const gone = unmet(ex, now, 'level3');
-      assert(`the executive roll-up read at Executive, Dust Control, Intercompany and Trucking level 3, ${label}: ${lost.length ? `withheld, by exactly ${lost.join(' and ')}` : 'shown'}`,
+      assert(`the executive roll-up read at Executive, Dust Control, Intercompany, Trucking and Quarry level 3, ${label}: ${lost.length ? `withheld, by exactly ${lost.join(' and ')}` : 'shown'}`,
         got === (lost.length ? 'withheld' : 'shown') && JSON.stringify(gone) === JSON.stringify(lost), [got, gone, ex.map(k => k.key)]);
     }
     assert('tier:<division>:<tier> is met at that tier or above and fails closed on anything else (an unknown division or tier, a short or long key)',

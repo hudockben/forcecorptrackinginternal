@@ -2950,6 +2950,14 @@
   var CELL_UNREAD = '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
   function listOf(v) { return Array.isArray(v) ? v : []; }
 
+  /* A figure this login's level does not show (a digest's payHeld): held,
+   * which is neither nothing on file nor a failed read, so the cell says so
+   * in the words the pages and Mathis use, and names who does see it. */
+  function heldCell(division) {
+    return '<td class="n unk" title="Level 3 or admin in ' + esc(division) +
+      ' shows this. Not zero.">not shown at your level</td>';
+  }
+
   function money(v) {
     if (v === null || v === undefined) return CELL_UNKNOWN;
     var t = fmtMoney(v);
@@ -3184,20 +3192,32 @@
       var unread = (v === null || v === undefined) && from.some(function (p) { return parts.indexOf(p) !== -1; });
       return unread ? CELL_UNREAD : cell;
     };
+    /* Below Quarry level 3 the digest holds every figure with labor in it
+     * and lists them in payHeld (quarryDigest). Such a figure is not shown
+     * at this level, which is what Mathis's answer says too: never the dash
+     * that means nothing on file, and never drawn even if a value came. */
+    var held = listOf(d.payHeld);
+    var pay = function (field, v, from, cell) {
+      return held.indexOf(field) !== -1 ? heldCell('Quarry') : fed(v, from, cell);
+    };
     var html = kv([
       ['Sales',               money(t.totalSales)],
       ['Tons sold',           num(t.tonsSold)],
       ['Tons on hand',        fed(inv.onHand, [PILE, CRUSH, LOSS], num(inv.onHand))],
       ['Avg price / ton',     money(be.avgPricePerTon)],
-      ['Variable cost / ton', fed(be.varCostPerTon, [CRUSH], money(be.varCostPerTon))],
-      ['Contribution / ton',  fed(be.contributionPerTon, [CRUSH, ROYALTY, PRODUCTS], money(be.contributionPerTon))],
-      ['Break-even tons',     fed(be.breakEvenTons, [CRUSH, ROYALTY, PRODUCTS, FIXED], num(be.breakEvenTons))]
+      ['Variable cost / ton', pay('varCostPerTon', be.varCostPerTon, [CRUSH], money(be.varCostPerTon))],
+      ['Contribution / ton',  pay('contributionPerTon', be.contributionPerTon, [CRUSH, ROYALTY, PRODUCTS], money(be.contributionPerTon))],
+      ['Break-even tons',     pay('breakEvenTons', be.breakEvenTons, [CRUSH, ROYALTY, PRODUCTS, FIXED], num(be.breakEvenTons))]
     ]);
     html += breakdown(['Pit', 'Sales', 'Tons sold', 'Crush cost'], d.locations, function (r) {
-      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + fed(r.crushCost, [CRUSH], money(r.crushCost));
+      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + pay('crushCost', r.crushCost, [CRUSH], money(r.crushCost));
     }, 'pits');
     var notes = ['Contribution per ton — this is not profit on a job.'];
-    if (be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
+    if (held.length) {
+      notes.push('Figures with labor in them (variable cost, contribution and break-even, and each pit\'s crush cost) ' +
+        'are not shown at your level: level 3 or admin in Quarry shows them. Not zero.');
+    }
+    if (held.indexOf('status') === -1 && be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
     if (d.stockAlert && d.stockAlert.note) notes.push(d.stockAlert.pit + ': ' + d.stockAlert.note);
     if (parts.length) {
       notes.push('Could not read ' + parts.join(', ') + ' just now, so the figures built from ' +
@@ -5397,6 +5417,13 @@
       if (/^contract value only/.test(sl.measure || '')) {
         return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>contract value (In Progress jobs)</td>' +
                money(sl.contract) + '</tr>';
+      }
+      // Below Quarry level 3 the quarry headline has labor in it and is held
+      // (execSlice's measure says so): the cell says the same, not the dash
+      // that means nothing on file.
+      if (p.division === 'quarry' && /not shown at this login's level/.test(sl.measure || '')) {
+        return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure) + '</td>' +
+               heldCell('Quarry') + '</tr>';
       }
       var head = sl.projectedProfit !== undefined ? sl.projectedProfit
                : sl.contributionPerTon !== undefined ? sl.contributionPerTon

@@ -662,18 +662,20 @@ const libraryChunks = digest => {
 };
 
 /*
- * The figures whose money turns on the asker's level in their division (the
- * owner's decision 9: intercompany money is level 3 and admin only): the
+ * The figures whose money turns on the asker's level in their division: the
  * intercompany figures (icDigest) and Dust Control's (dustDigest, which
- * below level 3 leaves out the lines billed through Intercompany). Read on
- * their own or as an executive roll-up slice, they also record the level
- * they were read at, tier:<division>:<tier>, so their owner no longer meets
- * them once they fall below it. Every other figures builder not yet audited
- * gives the same figures at every level of its division
- * (scripts/test-mathis-turn-sources.js holds each to that), so a lower level
- * there never holds such an answer back.
+ * below level 3 leaves out the lines billed through Intercompany), as
+ * intercompany money is level 3 and admin only (the owner's decision 9),
+ * and the quarry's (quarryDigest, which below Quarry level 3 holds every
+ * figure with labor dollars in it: pay rates and labor are level 3 and
+ * admin only). Read on their own or as an executive roll-up slice, they
+ * also record the level they were read at, tier:<division>:<tier>, so their
+ * owner no longer meets them once they fall below it. Every other figures
+ * builder not yet audited gives the same figures at every level of its
+ * division (scripts/test-mathis-turn-sources.js holds each to that), so a
+ * lower level there never holds such an answer back.
  */
-const LEVEL_SHAPED_FIGURES = Object.freeze(['dust', 'intercompany']);
+const LEVEL_SHAPED_FIGURES = Object.freeze(['dust', 'intercompany', 'quarry']);
 function levelKeys(authz, d) {
   if (!LEVEL_SHAPED_FIGURES.includes(d) || !heldThen(authz, d)) return [];
   const tier = require('./mathis-data/engine').tierIn(authz, d);
@@ -722,8 +724,8 @@ function figuresKeys(c, input, out) {
   // until each is audited, so nobody else meets it; the division read, so
   // the owner no longer meets it once they lose that division (each of
   // these digests is gated by holding it, a payroll coder excluded); and,
-  // for the intercompany and dust figures, the level they were read at
-  // (LEVEL_SHAPED_FIGURES).
+  // for the intercompany, dust and quarry figures, the level they were read
+  // at (LEVEL_SHAPED_FIGURES).
   return [onlyKey(owner)].concat(isDivisionKey(d) ? [divKey(d, authz, owner)] : [], levelKeys(authz, d));
 }
 

@@ -669,14 +669,21 @@ async function askSeen(L, body, o) {
     const f = (o.used || [])[0];
     assert('a job division\'s figures: f:<division>:<view> with the digest\'s parts',
       o.digest && o.used.length === 1 && f.key === 'f:turf:full' && f.detail.parts.includes('jobs.money') && f.detail.parts.includes('jobs.identity'), o.used);
+    const TT = login({ turf: 'level3', trucking: 'level1' }, { role: 'level3' });
+    o = await run(TT, 'get_division_figures', { division: 'trucking' });
+    assert('a figures builder not yet audited (Trucking): only:<owner> and n:<division>, so its owner no longer meets it once the division goes; no level, as its figures are the same at every level (\'figures by level\' below)',
+      o.digest && JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(TT), 'n:trucking']), keysOf(o));
+    // The quarry figures hold their labor dollars below Quarry level 3 (pay
+    // rates and labor are level 3 and admin only): the level they were read
+    // at is recorded, level 1 and 2 as basic.
     o = await run(QT, 'get_division_figures', { division: 'quarry' });
-    assert('a figures builder not yet audited (the quarry): only:<owner> and n:<division>, so its owner no longer meets it once the division goes; no level, as its figures are the same at every level (\'figures by level\' below)',
-      o.digest && JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(QT), 'n:quarry']), keysOf(o));
-    for (const d of ['dust', 'trucking', 'intercompany', 'scheduler', 'fuel_admin', 'payroll']) {
+    assert('the quarry figures at Quarry level 1: only:<owner>, n:quarry and tier:quarry:basic (labor dollars are level 3 and admin only)',
+      o.digest && JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(QT), 'n:quarry', 'tier:quarry:basic']), keysOf(o));
+    for (const d of ['dust', 'trucking', 'intercompany', 'quarry', 'scheduler', 'fuel_admin', 'payroll']) {
       const L = login({ [d]: d === 'payroll' ? 'admin' : 'level3', turf: 'level1' });
       o = await run(L, 'get_division_figures', { division: d });
-      const want = [ONLY(L), `n:${d}`].concat(['dust', 'intercompany'].includes(d) ? [`tier:${d}:full`] : []);
-      assert(`  …the same for ${d}${want.length > 2 ? `, with tier:${d}:full: its money is level 3 and admin only (decision 9)` : ''}`,
+      const want = [ONLY(L), `n:${d}`].concat(['dust', 'intercompany', 'quarry'].includes(d) ? [`tier:${d}:full`] : []);
+      assert(`  …the same for ${d}${want.length > 2 ? `, with tier:${d}:full: its ${d === 'quarry' ? 'labor dollars are' : 'money is'} level 3 and admin only${d === 'quarry' ? '' : ' (decision 9)'}` : ''}`,
         o.digest && JSON.stringify(keysOf(o)) === JSON.stringify(want), [o.error, keysOf(o)]);
     }
     // Since the owner's decision 9 the intercompany and dust figures give
@@ -696,12 +703,14 @@ async function askSeen(L, body, o) {
     assert('the executive roll-up: f:executive and only:<owner> (default 2), with an x: key per job division slice',
       o.digest && keysOf(o)[0] === 'f:executive' && keysOf(o).includes(ONLY(EX)) && keysOf(o).some(k => /^x:turf:/.test(k)), keysOf(o));
     // Its other slices: n:<division> each, and for the dust and intercompany
-    // slices, whose money is level 3 and admin only (decision 9), the level
-    // each was read at, so an owner who falls below it there no longer meets
-    // the roll-up.
+    // slices, whose money is level 3 and admin only (decision 9), and the
+    // quarry slice, whose labor dollars are, the level each was read at, so
+    // an owner who falls below it there no longer meets the roll-up.
     for (const [roles, want] of [
       [{ executive: 'level3', dust: 'level3', intercompany: 'level1', trucking: 'level3', quarry: 'level2' },
-        ['n:dust', 'n:intercompany', 'n:quarry', 'n:trucking', 'tier:dust:full', 'tier:intercompany:basic']],
+        ['n:dust', 'n:intercompany', 'n:quarry', 'n:trucking', 'tier:dust:full', 'tier:intercompany:basic', 'tier:quarry:basic']],
+      [{ executive: 'level1', trucking: 'level1', quarry: 'admin' },
+        ['n:quarry', 'n:trucking', 'tier:quarry:full']],
       [{ executive: 'level1', dust: 'level2', intercompany: 'level3', payroll: 'level3', scheduler: 'level3' },
         ['n:dust', 'n:intercompany', 'n:payroll', 'n:scheduler', 'tier:dust:basic', 'tier:intercompany:full']],
     ]) {
@@ -1285,7 +1294,8 @@ async function askSeen(L, body, o) {
   // The figures not yet audited record the level they were read at only
   // where their figures turn on it (share.LEVEL_SHAPED_FIGURES: the dust and
   // intercompany figures, money at level 3 and admin only since the owner's
-  // decision 9), on their own and as an executive roll-up slice. Every other
+  // decision 9, and the quarry figures, whose labor dollars are), on their
+  // own and as an executive roll-up slice. Every other
   // builder must give the same figures at every level of its division:
   // otherwise an owner who falls a level would keep an answer that showed
   // more than that level shows, and this fails until the builder is added.
@@ -1299,7 +1309,8 @@ async function askSeen(L, body, o) {
     const sliceOf = (o, d) => { try { const g = JSON.parse(o); return JSON.stringify((g.divisions || []).find(p => p.division === d) || null); } catch { return o; } };
     const own = { same: [], differ: [] }, rollup = { same: [], differ: [] };
     const few = [];
-    for (const d of ['quarry', 'trucking', 'scheduler', 'fuel_admin', 'payroll', 'dust', 'intercompany']) {
+    const COMPARED = ['quarry', 'trucking', 'scheduler', 'fuel_admin', 'payroll', 'dust', 'intercompany'];
+    for (const d of COMPARED) {
       const outs = [], slices = [];
       for (const [lvl, over] of LEVELS) {
         const L = login({ [d]: lvl }, over), X = login({ executive: 'level1', [d]: lvl }, over);
@@ -1313,10 +1324,14 @@ async function askSeen(L, body, o) {
     }
     assert('each division\'s figures compared at three levels or more, every one a figure set', few.length === 0, few);
     const listed = JSON.stringify([...share.LEVEL_SHAPED_FIGURES].sort());
+    // Every division compared is in one list or the other; the roll-up has
+    // no fuel administration slice.
+    const sameWant = COMPARED.filter(d => !share.LEVEL_SHAPED_FIGURES.includes(d));
     assert(`the figures that differ by level in their own division are exactly those that record it (${listed}); the same at every level: ${own.same.join(', ')}`,
-      JSON.stringify(own.differ.slice().sort()) === listed && own.same.length === 5, own);
+      JSON.stringify(own.differ.slice().sort()) === listed && JSON.stringify(own.same.slice().sort()) === JSON.stringify(sameWant.slice().sort()), own);
     assert(`  …and so are the executive roll-up's slices of the divisions without jobs; the same at every level: ${rollup.same.join(', ')}`,
-      JSON.stringify(rollup.differ.slice().sort()) === listed && rollup.same.length === 4, rollup);
+      JSON.stringify(rollup.differ.slice().sort()) === listed
+        && JSON.stringify(rollup.same.slice().sort()) === JSON.stringify(sameWant.filter(d => digests.EXEC_DIVISIONS.includes(d)).sort()), rollup);
   });
 
   // ── 8. DIGEST_PARTS ──────────────────────────────────────────────────────
