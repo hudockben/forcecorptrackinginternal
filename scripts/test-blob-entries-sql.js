@@ -739,6 +739,8 @@ async function testMirror() {
 async function testSweep() {
   const KEY = 'fct_test_blob_entries_sweep';
   const card = crypto.randomBytes(16).toString('hex');
+  // Leftovers of the declared stores' kinds (other suites on this database) swept first, so the counts below are this test's.
+  await quiet(() => E.sweepBlobEntries(sqlTag));
   await q(`INSERT INTO mathis_actions (id, company_code, user_id, username, source_text, kind, verb, division, status, card, expires_at)
            VALUES ($1, $2, 9101, 'testclerk1', 'test', 'test.kind', 'edit', 'quarry', 'interrupted', '{}'::jsonb, NOW() + interval '1 hour')`, [card, CO]);
   const put = (kind, scope, id, ago) => q(`INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
@@ -1093,6 +1095,9 @@ function testKinds() {
   // The stores the groups have declared so far: each a kind defineStore takes, on a key of the app's.
   const storeKinds = Object.entries(E.STORES).filter(([k, key]) => E.kindRefusal(k) !== null || typeof key !== 'string' || !/^fct_/.test(key));
   assert('kinds: every declared store is a kind defineStore takes, on an fct_ key', storeKinds.length === 0, JSON.stringify(E.STORES));
+  const sideRefused = k => { try { E.defineStore({ kind: k, key: 'fct_test_blob_entries_side', shape: 'array', id: 'id', sideKinds: true }); return false; } catch { return true; } };
+  assert('kinds: only a store SIDE_KINDS names may take reserved receipt and note kinds (sideKinds)', sideRefused('tbe_side_kind')
+    && Object.keys(E.SIDE_KINDS || {}).every(k => k in E.STORES), JSON.stringify(E.SIDE_KINDS));
   const bad = ['list_req', 'unit_was', 'foo_req', 'foo_was', 'list', 'trucking', 'payroll', 'daily', 'inventory', 'rate', 'qsales', 'unit', 'po', 'Bad Kind'];
   const notRefused = bad.filter(k => !refused(k));
   assert('kinds: defineStore refuses list_req, unit_was, foo_req, foo_was, list, trucking, payroll and the rest', notRefused.length === 0, notRefused.join(','));
@@ -1113,6 +1118,8 @@ async function testCron() {
   assert('cron: with the engine unable to load, the actions sweep and the lists sweep still run, and the answer says blobSweep "not finished"',
     res.statusCode === 200 && res.body.ok === true && res.body.blobSweep === 'not finished' && 'listEntriesSwept' in res.body && 'expired' in res.body,
     JSON.stringify(res.body));
+  assert('cron: …and linkedSweep "not finished" (the ticket store loads the engine), the daily parts still run',
+    res.body.linkedSweep === 'not finished' && 'dailyRowsSwept' in res.body && 'dailyReceiptsSwept' in res.body, JSON.stringify(res.body));
   res = await call();
   const src = fs.readFileSync(path.join(ROOT, 'api/cron/mathis-actions-sweep.js'), 'utf8');
   const top = src.split('module.exports')[0];

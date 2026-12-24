@@ -1161,7 +1161,7 @@ const quietly = async fn => {
     const rs = newRid();
     let hit = false;
     sqlHook = (text, values) => {
-      if (/SELECT value, updated_at::text AS t FROM app_data/.test(text) && values[0] === TRUCK) { hit = true; return new Promise(() => {}); }
+      if (/SELECT value, (?:updated_at::text AS t|to_char\(updated_at)[^]*FROM app_data/.test(text) && values[0] === TRUCK) { hit = true; return new Promise(() => {}); }
       return undefined;
     };
     const firstUndo = restore('st-2', rm, { as: 't_l3', rid: rs });
@@ -1184,7 +1184,7 @@ const quietly = async fn => {
     const Y3 = poSync.derivedRowId(rs3, 'po-203', 'ln-203');
     let hit3 = false;
     sqlHook = (text, values) => {
-      if (/SELECT value, updated_at::text AS t FROM app_data/.test(text) && values[0] === TRUCK) { hit3 = true; return new Promise(() => {}); }
+      if (/SELECT value, (?:updated_at::text AS t|to_char\(updated_at)[^]*FROM app_data/.test(text) && values[0] === TRUCK) { hit3 = true; return new Promise(() => {}); }
       return undefined;
     };
     const firstD = restore(X3, rm3, { as: 't_l3', rid: rs3 });

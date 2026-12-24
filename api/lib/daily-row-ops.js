@@ -1064,14 +1064,11 @@ async function relinkParts(ctx, links, rowId, projectId, sameId) {
   const { sql, companyCode, division } = ctx;
   const parts = {};
   const ticket = links && links.ticket;
-  parts.ticket = ticket ? await relink(sql, {
-    scoped: `${companyCode}:fct_trucking:${division}`, field: 'tr_row_id', entry: ticket, rowId, projectId,
+  // Through the ticket store, as an op (its link, _t, _e and a note), so an
+  // old tab's whole save cannot cut it again (api/lib/linked-entries.js).
+  parts.ticket = ticket ? await require('./linked-entries').relinkTicket(sql, {
+    companyCode, division, ticket, rowId, projectId, who: whoOf(ctx.payload),
     rawId: sameId && ticket.raw != null ? ticket.raw : rowId,
-    mirror: async () => {
-      await sql`UPDATE trucking_entries SET tr_row_id = ${String(rowId)}
-                WHERE company_code = ${companyCode} AND id = ${String(ticket.id)}
-                  AND (tr_row_id IS NULL OR tr_row_id = '')`;
-    },
   }) : 'none';
   const inv = links && links.inventory;
   const invKey = INVENTORY_KEYS[division];

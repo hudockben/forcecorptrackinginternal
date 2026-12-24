@@ -185,10 +185,13 @@ const tr = (i, extra) => Object.assign({ id: 'tr' + i, tr_number: 'TR-' + String
 async function cleanUp() {
   await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
   await db.query(`DELETE FROM trucking_entries WHERE company_code = $1`, [CO]).catch(() => {});
+  await db.query(`DELETE FROM record_tombstones WHERE company_code = $1`, [CO]).catch(() => {});
 }
 
 (async () => {
   await db.connect();
+  // The company: a trucking ticket's delete leaves a tombstone, which names it.
+  await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Wipe Test') ON CONFLICT (code) DO NOTHING`, [CO]);
   try {
     await cleanUp();
 
@@ -404,6 +407,7 @@ async function cleanUp() {
         && /user tester \(TESTWIPE\)/.test(line) && /tracker\.html/.test(line) && /TestBrowser/.test(line), line);
   } finally {
     await cleanUp();
+    await db.query(`DELETE FROM companies WHERE code = $1`, [CO]).catch(() => {});
     await db.end();
   }
   console.log(`\n${passed} passed, ${failed} failed`);

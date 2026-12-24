@@ -129,6 +129,9 @@ async function sweepRemoved(sql, companyCode, division, ids) {
  */
 const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete', 'daily-remove',
   'payroll-unapprove', 'payroll-resplit', 'payroll-entry-delete']);
+// A trucking ticket's delete or job change takes its own row (api/lib/linked-entries.js).
+ROW_OWN_VIAS.add('trucking-remove');
+ROW_OWN_VIAS.add('trucking-job-change');
 /**
  * A job's rows, or a code's, deleted whole: a marker (rowOps.CODE_KIND) that
  * an Undo of a row removed before it reads, so the row does not come back into

@@ -1,0 +1,1435 @@
+'use strict';
+/**
+ * Trucking tickets (fct_trucking:<division>, the four job divisions): one
+ * ticket, its Daily Tracking cost row and its mirror row (trucking_entries)
+ * written together, and the whole lists old tabs save merged onto the list
+ * as stored rather than written over it.
+ *
+ *   POST /api/trucking?division=<d>  { rid, op, id?, ticket?, fields?, expect?, of? }
+ *        op add | set | remove | restore           handlePost
+ *   PUT  /api/trucking?division=<d>  { truckingEntries }   saveWholeList
+ *
+ * ── The op ───────────────────────────────────────────────────────────────
+ * One statement, modelled on blob-entries.js's writeStatement: the list on
+ * the version read (a missing row inserted only while it is still missing),
+ * stamped as the engine stamps (MS_STAMP_SQL), while no lease is live, and
+ * only with it: the cost row's update, insert or delete (a delete with its
+ * daily_row tombstone), the ticket's mirror row (upsert, or delete on a
+ * remove), the ticket's tombstone (a remove) or its lift (a restore), its
+ * history note (trucking_was) and the request's receipt (trucking_req),
+ * written 'pending'. Every part is held to the company. Missed six times:
+ * 409 Busy. Then, each on its own: the mirror sync and the linked rates as
+ * the PUT runs them, the orders of a deleted row that named a PO #, the
+ * inventory entries of a deleted row; then the receipt is settled. A
+ * same-login retry of a receipt still pending runs those again and settles
+ * it (`replayed: true`).
+ *
+ * The cost row follows the page (tracker.html _syncTRRowField and the job
+ * change of the Trucking tab's change handler), its money as the daily-row
+ * PUT prices it for the caller's level: a `set` only updates the linked row
+ * of the ticket's job (never one tombstoned, never a payroll row); an `add`
+ * with a job, and a job change, insert a row with an id made here (job class
+ * Trucking, empty codes; a job change deletes the old row, with its
+ * tombstone, and clears the ticket's codes). A ticket with no job has no row.
+ *
+ * Stamps (as blob-entries.js's): every ticket written `_t`, every ticket of
+ * the list `_l`, a ticket an op writes `_e` (its last endpoint write), an
+ * add `_c`, a restore keeps `_c` and takes `_r`. GET sends `_c _t _l _e`;
+ * `_r _a _ab` (`_ab` names a login) are kept, never sent.
+ *
+ * ── The whole list (old tabs, every build) ───────────────────────────────
+ * Merged onto the stored list (blob-entries.js mergeEntries, with this
+ * store's pr6Merge rules) under casBlob as a whole save, never refused for
+ * what it carries: a ticket an endpoint wrote since the copy was read keeps
+ * that write; a ticket removed by a tab that saw it stays deleted (its edit
+ * to the reject log); another login's add the copy never saw is kept. The
+ * link and rate rules of the PUT apply to the merged list. Past eight
+ * seconds under the lease: 409 Busy.
+ */
+
+const crypto = require('crypto');
+const E = require('./blob-entries');
+const { readVersioned } = require('./job-version');
+const poSync = require('./po-sync');
+const { MATHIS_RID_RE } = require('./list-entries');
+const { mayPriceBid, isSalesIn, capabilities, normalizeDivision, SALES_DIVISIONS } = require('./auth');
+const dailyMoney = require('./daily-money');
+const { rateTier, keepTruckingRates, listNeeded, movedFrom, isTruckRow } = require('./trucking-keep');
+const { readDivisionLists } = require('./division-lists');
+const { renameRecords } = require('./equipment-rename');
+const { truckingEntryWithoutMoney, dailyRowShown, salesDailyRowShown } = require('./money-redact');
+const { PROJECT_KEY_PREFIX } = require('./procurement-docs');
+const { keepLinksOfOldPage, letGoOfGoneRows, unlinkTruckingRows } = require('./row-links');
+const { unlinkInventoryRows } = require('./inventory-links');
+const { isCurrentPage } = require('./page-rev');
+
+const DIVISIONS = Object.freeze(['turf', 'paving', 'kiewit', 'mansio']);
+const KIND = 'trucking_ticket';
+const bareKey = division => `fct_trucking:${division}`;
+const OPS = Object.freeze(['add', 'set', 'remove', 'restore']);
+// What a page sends of a ticket, and what an op may set.
+const PAGE_FIELDS = Object.freeze(['driver', 'truck_type', 'project_id', 'date', 'material_hauled', 'loads', 'rate',
+  'hours', 'status', 'notes', 'cost_code', 'sub_code']);
+// The server's own: an op never takes them (default 16); the link moves only with a job change.
+const OWN_FIELDS = Object.freeze(['id', 'tr_number', 'tr_row_id', 'rate_was', 'status_changed_at', 'status_changed_by']);
+// Stored on a ticket, never sent.
+const HIDDEN_STAMPS = Object.freeze(['_r', '_a', '_ab']);
+const TEXT_MAX = { notes: 5000, material_hauled: 2000, status: 50 };
+// The columns a ticket's numbers go to: trucking_entries loads NUMERIC(10,2),
+// rate and hours NUMERIC(10,4) (daily_tracking's NUMERIC(14,4) holds them).
+const LIMITS = Object.freeze({ loads: { max: 1e8, places: 2 }, rate: { max: 1e6, places: 4 }, hours: { max: 1e6, places: 4 } });
+const ROW_MAX = 1e10;
+const RECEIPT_KEEP_HOURS = 24;
+const TOMB_DAYS = 30;
+const VIA_REMOVE = 'trucking-remove';
+const VIA_JOB = 'trucking-job-change';
+const MATHIS_CALL = Symbol.for('fct.mathis-call');
+const RID_RE = /^[A-Za-z0-9._:-]{1,200}$/;
+const RATE_LEAD_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/;
+
+const TOO_LARGE = Object.freeze({ error: 'Invalid', detail: 'A number in this change is too large to store on a trucking ticket.' });
+const UNCHECKED = Object.freeze({
+  error: 'Unavailable',
+  detail: 'The server could not check this save against what is stored, so nothing was saved. Try again in a moment.',
+});
+const WORDS = {
+  division: 'division query param is required',
+  unknownDivision: 'Unknown division',
+  notJob: 'Not a job division',
+  editLevel: 'This login cannot change trucking tickets in this division.',
+  addLevel: 'Adding, deleting or bringing back a trucking ticket takes level 2 or above in that division.',
+  mathisLevel: 'Mathis changes trucking tickets for level 2 and above in that division.',
+  salesRate: 'The truck rate is not set from this login.',
+  archived: 'This job is archived. Restore it on the job page first.',
+  noJob: 'This job is no longer on the job list.',
+  present: 'That ticket is in the list; there is nothing to bring back.',
+  notBack: 'That ticket cannot be brought back.',
+  notYours: 'Only whoever deleted this ticket can bring it back, within 24 hours of the delete.',
+  deletedAgain: 'Its cost row was deleted again since, by another change, so this Undo no longer applies.',
+  idTaken: 'Its cost row\'s id is now used by another record, so it cannot be brought back.',
+  jobCleared: 'All of this job\'s daily entries were deleted after this ticket was, so it cannot be brought back here.',
+  codeCleared: 'The daily entries under this ticket\'s sub code were deleted after this ticket was, so it cannot be brought back here.',
+  notFound: 'There is no such ticket in this division.',
+};
+
+// Test hooks (scripts/test-trucking-ticket-*.js); nothing in production sets
+// them. _beforeWrite runs between an attempt's read and its write (op and
+// whole save); _breakRow makes the cost-row part of an op's statement fail;
+// _afterStatement runs once an op's statement landed, before the steps after
+// it (a throw stops the request there).
+const hooks = { _beforeWrite: null, _breakRow: false, _afterStatement: null };
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const txt = v => (v == null ? '' : String(v));
+const linkOf = e => (isObj(e) && e.tr_row_id !== undefined && e.tr_row_id !== null && String(e.tr_row_id) !== '' ? String(e.tr_row_id) : null);
+const idOf = e => (isObj(e) && e.id !== undefined && e.id !== null && String(e.id) !== '' ? String(e.id) : null);
+const whoOf = payload => (payload && payload.username ? String(payload.username) : null);
+const uidOf = payload => (payload && payload.userId != null ? String(payload.userId) : null);
+const nameOf = payload => (payload ? String(payload.name || payload.username || '') : '');
+
+/** The tier rates and answers follow: 'full' (admin, level 3), 'keeper' (level 1 and 2) or 'sales'. */
+const tierOf = (payload, division) => rateTier({ mayPrice: mayPriceBid(payload, division), isSales: isSalesIn(payload, division) });
+
+/** A ticket as `tier` is sent it: never `_r`, `_a`, `_ab`; to the sales level without `rate` and `rate_was`. */
+function ticketShown(entry, tier) {
+  if (!isObj(entry)) return entry;
+  const out = {};
+  for (const k of Object.keys(entry)) if (!HIDDEN_STAMPS.includes(k)) out[k] = entry[k];
+  return tier === 'sales' ? truckingEntryWithoutMoney(out) : out;
+}
+
+// The ticket store (blob-entries.js): its receipts and notes are PR 6's
+// trucking_req and trucking_was (SIDE_KINDS); `_e` and `rate_was` are the
+// server's. A sales copy is merged without `rate` and `rate_was` (taken off
+// before the merge), so its page fields are those it holds.
+const STORE = E.defineStore({
+  kind: KIND, key: /^fct_trucking:(turf|paving|kiewit|mansio)$/, shape: 'array', id: 'id',
+  serverOnly: ['_e', 'rate_was'], sideKinds: true, pr6Merge: true,
+  redact: (entry, tier) => ticketShown(entry, tier),
+});
+
+// ── Small pieces ─────────────────────────────────────────────────────────
+function stable(v) {
+  if (Array.isArray(v)) return v.map(stable);
+  if (isObj(v)) return Object.keys(v).sort().reduce((o, k) => { o[k] = stable(v[k]); return o; }, {});
+  return v === undefined ? null : v;
+}
+const printOf = asked => crypto.createHash('sha1').update(JSON.stringify(stable(asked))).digest('hex').slice(0, 16);
+function unPH(v, version) {
+  if (v === E.PH) return version;
+  if (Array.isArray(v)) return v.map(x => unPH(x, version));
+  if (isObj(v)) { const o = {}; for (const k of Object.keys(v)) o[k] = unPH(v[k], version); return o; }
+  return v;
+}
+const omit = (o, keys) => { const out = {}; for (const k of Object.keys(o)) if (!keys.includes(k)) out[k] = o[k]; return out; };
+function safeFloat(v) { const f = parseFloat(v); return Number.isNaN(f) ? null : f; }
+function safeDate(v) {
+  if (!v) return null;
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  const s = String(v).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) ? s : null;
+}
+const today = () => new Date().toISOString().slice(0, 10);
+/** A number as its column rounds it, where it fits; else null (the mirror's guard). */
+function fitting(v, { max, places }) {
+  const f = safeFloat(v);
+  if (f === null || !Number.isFinite(f)) return null;
+  const r = Number(f.toFixed(places));
+  return Math.abs(r) < max ? r : null;
+}
+/** A ticket's rate as its truck's row takes it (parseFloat || 0, to 4 places), or null where the column cannot hold it. */
+function rowRate(v) {
+  const m = RATE_LEAD_RE.exec(txt(v));
+  const f = m ? Number(m[1]) : 0;
+  const r = Number.isFinite(f) ? Math.round(f * 1e4) / 1e4 : 0;
+  return Math.abs(r) < ROW_MAX ? r : null;
+}
+const num4 = v => (Number(v) || 0).toFixed(4);
+const numOrZero = v => { const f = parseFloat(v); return Number.isFinite(f) ? f : 0; };
+const timeOrNull = v => (v && !Number.isNaN(Date.parse(String(v))) ? String(v) : null);
+
+/** A trucking_entries row as GET sends it (api/trucking.js dbToTR). */
+function ticketFromMirror(r) {
+  return {
+    id: r.id, tr_number: r.tr_number || '', driver: r.driver || '', truck_type: r.truck_type || '',
+    project_id: r.project_id || '', date: safeDate(r.date) || '', material_hauled: r.material_hauled || '',
+    loads: r.loads != null ? String(r.loads) : '', rate: r.rate != null ? String(r.rate) : '',
+    hours: r.hours != null ? String(r.hours) : '', status: r.status || 'pending', notes: r.notes || '',
+    cost_code: r.cost_code || '', sub_code: r.sub_code || '',
+    status_changed_at: r.status_changed_at ? String(r.status_changed_at) : undefined,
+    status_changed_by: r.status_changed_by || undefined, tr_row_id: r.tr_row_id || undefined,
+  };
+}
+async function readMirror(sql, co, division) {
+  const rows = await sql`
+    SELECT * FROM trucking_entries
+    WHERE  company_code = ${co} AND division = ${division}
+    ORDER  BY created_at ASC
+  `;
+  return rows.map(ticketFromMirror);
+}
+/**
+ * The list as stored: the blob's tickets, the mirror's only where the blob
+ * holds no list (no row yet, a list saved before the blob). A stored list
+ * of none is the list (its last ticket removed), never a failed read: the
+ * mirror rows an emptying save has yet to take away, or ones a list emptied
+ * before this change left, are never written back into it.
+ */
+async function listOf(sql, co, division, value) {
+  if (Array.isArray(value)) return value;
+  return readMirror(sql, co, division);
+}
+/**
+ * The PUT's empty-list check, again on the list a whole save's merge reads:
+ * an empty copy removes what is stored (blob-entries.js pr6Merge), so it
+ * never removes more than one entry without ?force=1, a list another login
+ * added to after the PUT's own check read it included. The count stored, or
+ * 0 where the copy may go on.
+ */
+function emptiesMany(store, req, sent, stored) {
+  if (sent.length || (req && req.query && req.query.force === '1')) return 0;
+  const n = (Array.isArray(stored) ? stored : []).filter(e => !E.isInjected(store, idOf(e))).length;
+  return n > 1 ? n : 0;
+}
+
+/**
+ * The mirror rows (trucking_entries) made the list written at `version`.
+ * Each statement holds to that version (AND EXISTS the list at it), so a
+ * sync a later write overtook does nothing and the later write's own sync
+ * stands: a ticket removed since is never put back in the mirror, where the
+ * GET of an emptied list, Daily Tracking's truck rates and Mathis would read
+ * it. A list of none empties the division's rows: in the four job divisions
+ * it is the list (its last ticket removed), not a failed read.
+ */
+async function syncMirrorAt(sql, co, division, list, version) {
+  if (!version || !Array.isArray(list)) return;
+  const key = `${co}:${bareKey(division)}`;
+  const ids = list.map(idOf).filter(Boolean);
+  await sql`
+    DELETE FROM trucking_entries
+     WHERE company_code = ${co} AND division = ${division} AND NOT (id = ANY(${ids}::text[]))
+       AND EXISTS (SELECT 1 FROM app_data WHERE key = ${key} AND updated_at = ${version}::timestamptz)
+  `;
+  for (const t of list) {
+    if (!idOf(t)) continue;
+    await sql`
+      INSERT INTO trucking_entries (
+        id, company_code, division, tr_number, driver, truck_type, project_id,
+        date, material_hauled, loads, rate, hours, status, notes,
+        cost_code, sub_code, tr_row_id, status_changed_at, status_changed_by, updated_at
+      )
+      SELECT ${idOf(t)}::text, ${co}::text, ${division}::text, ${t.tr_number || null}::text, ${t.driver || null}::text,
+             ${t.truck_type || null}::text, ${t.project_id || null}::text, ${safeDate(t.date)}::date, ${t.material_hauled || null}::text,
+             ${fitting(t.loads, LIMITS.loads)}::numeric, ${fitting(t.rate, LIMITS.rate)}::numeric, ${fitting(t.hours, LIMITS.hours)}::numeric,
+             ${t.status || 'pending'}::text, ${t.notes || null}::text, ${t.cost_code || null}::text, ${t.sub_code || null}::text,
+             ${linkOf(t)}::text, ${timeOrNull(t.status_changed_at)}::timestamptz, ${t.status_changed_by || null}::text, NOW()
+       WHERE EXISTS (SELECT 1 FROM app_data WHERE key = ${key} AND updated_at = ${version}::timestamptz)
+      ON CONFLICT (id) DO UPDATE SET
+        division = EXCLUDED.division, tr_number = EXCLUDED.tr_number, driver = EXCLUDED.driver, truck_type = EXCLUDED.truck_type,
+        project_id = EXCLUDED.project_id, date = EXCLUDED.date, material_hauled = EXCLUDED.material_hauled, loads = EXCLUDED.loads,
+        rate = EXCLUDED.rate, hours = EXCLUDED.hours, status = EXCLUDED.status, notes = EXCLUDED.notes,
+        cost_code = EXCLUDED.cost_code, sub_code = EXCLUDED.sub_code, tr_row_id = EXCLUDED.tr_row_id,
+        status_changed_at = EXCLUDED.status_changed_at, status_changed_by = EXCLUDED.status_changed_by, updated_at = NOW()
+       WHERE trucking_entries.company_code = EXCLUDED.company_code
+    `;
+  }
+}
+/** The list as it now stands and its version, for syncMirrorAt. */
+async function listNow(sql, co, division) {
+  const cur = await sql`
+    SELECT value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+      FROM app_data WHERE key = ${`${co}:${bareKey(division)}`}`;
+  return cur.length && Array.isArray(cur[0].value) ? { list: cur[0].value, version: cur[0].version } : null;
+}
+
+/** A daily_tracking row (as stored, or a tombstone's jsonb of it) as the job pages read it. */
+function rowOut(r) {
+  if (!r) return null;
+  const n = v => (v == null ? '' : (typeof v === 'number' ? num4(v) : String(v)));
+  const out = {
+    id: r.row_id, _projectId: r.project_id,
+    timesheet_entry_id: r.timesheet_entry_id != null ? String(r.timesheet_entry_id) : null,
+    date: r.date_text ? r.date_text : r.date instanceof Date ? r.date.toISOString().slice(0, 10) : txt(r.date).slice(0, 10),
+    field_type: r.field_type || '', employee: r.employee || '', cost_code: r.cost_code || '', sub_code: r.sub_code || '',
+    job_class: r.job_class || '', rate: n(r.rate), labor_hours: n(r.labor_hours), equipment: r.equipment || '',
+    equip_unit_cost: n(r.equip_unit_cost), equip_hours: n(r.equip_hours), material: r.material || '',
+    supplier: r.supplier || '', po_num: r.po_num != null ? String(r.po_num) : '', units_purchased: n(r.units_purchased),
+    unit_cost: n(r.unit_cost), material_cost: n(r.material_cost), quantity: n(r.quantity),
+  };
+  if (r.equip_total_override != null) out.equip_total_override = n(r.equip_total_override);
+  if (r.total_cost_override != null) out.total_cost = n(r.total_cost_override);
+  if (r.num_laborers != null) out.num_laborers = n(r.num_laborers);
+  return out;
+}
+const isTruckRowDb = r => Boolean(r) && r.timesheet_entry_id == null && isTruckRow(r);
+
+/** A job's record: 'ok', 'archived' or 'gone' (daily-row-ops.js jobState). */
+async function jobState(sql, co, division, projectId) {
+  const prefix = PROJECT_KEY_PREFIX[division];
+  if (!prefix) return 'ok';
+  const rows = await sql`
+    SELECT (value->'archived') = 'true'::jsonb AS archived FROM app_data
+    WHERE key = ${`${co}:${prefix}${txt(projectId)}`} AND jsonb_typeof(value) = 'object'
+  `;
+  if (!rows.length) return 'gone';
+  return rows[0].archived === true ? 'archived' : 'ok';
+}
+
+/** The next TR-nnnn over the list and the tickets tombstoned in the last 30 days (tracker.html nextTRNumber's rule over both). */
+function nextTRNumber(list, gone) {
+  const nums = (list || []).concat(gone || []).map(t => {
+    const m = /^TR-(\d+)$/.exec(txt(isObj(t) ? t.tr_number : t));
+    return m ? parseInt(m[1], 10) : 0;
+  });
+  const next = nums.length ? Math.max(...nums) + 1 : 1;
+  return 'TR-' + String(next).padStart(4, '0');
+}
+async function recentNumbers(sql, co, division) {
+  const rows = await sql`
+    SELECT COALESCE(snapshot->'ticket'->>'tr_number', snapshot->>'tr_number') AS tr_number FROM record_tombstones
+    WHERE company_code = ${co} AND kind = ${KIND} AND scope = ${bareKey(division)}
+      AND deleted_at > NOW() - make_interval(days => ${TOMB_DAYS}::int)
+  `;
+  return rows.map(r => r.tr_number);
+}
+
+/** A cost row id made here: never a payroll row's (ts<digits>-) nor a Mathis card's (m<card>-). */
+const newRowId = () => `tr-${crypto.randomUUID()}`;
+
+// ── Requests ─────────────────────────────────────────────────────────────
+
+/**
+ * The division of a POST, from the query only (a body's does not count):
+ * null where it is one of the four job divisions, else the 400's words.
+ * Nothing is read before it.
+ */
+function queryDivisionProblem(req) {
+  const q = (req && req.query) || {};
+  if (typeof q.division !== 'string' || q.division.trim() === '') return WORDS.division;
+  const d = normalizeDivision(q.division);
+  if (!d || d !== q.division) return WORDS.unknownDivision;
+  if (!DIVISIONS.includes(d)) return WORDS.notJob;
+  return null;
+}
+
+function ridProblem(req, rid) {
+  if (typeof rid !== 'string' || !RID_RE.test(rid)) return 'rid must be 1 to 200 letters, digits, ".", "_", ":" or "-".';
+  if (rid.startsWith('mathis.') && !(req && req[MATHIS_CALL] === true)) return 'rid must not begin "mathis.": those are a Mathis card\'s own.';
+  return null;
+}
+
+/**
+ * The fields of a `set` (op 'set') or the ticket of an `add`, checked before
+ * anything is read: { fields } or { status, body }. A server-own field in a
+ * `set` is refused (an add's are dropped: the server makes them); a key that
+ * is not a ticket's field is refused; the sales level never sends a rate; a
+ * number its column cannot hold is refused in plain words.
+ */
+function checkFields(obj, { op, tier }) {
+  if (!isObj(obj) || (op === 'set' && !Object.keys(obj).length)) {
+    return { status: 400, body: { error: 'Invalid', detail: op === 'set' ? 'fields must name at least one field to change.' : 'An add carries the ticket.' } };
+  }
+  const out = {};
+  for (const k of Object.keys(obj)) {
+    if (k === '__proto__') continue;
+    if (OWN_FIELDS.includes(k) || k.startsWith('_')) {
+      if (op === 'set') return { status: 400, body: { error: 'Invalid', detail: `"${k.slice(0, 60)}" is kept by the server; a change does not set it.` } };
+      continue;
+    }
+    if (!PAGE_FIELDS.includes(k)) return { status: 400, body: { error: 'Invalid', detail: `"${k.slice(0, 60)}" is not a field of a trucking ticket.` } };
+    if (k === 'rate' && tier === 'sales') return { status: 403, body: { error: WORDS.salesRate, field: 'rate' } };
+    const v = obj[k];
+    if (v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number') {
+      return { status: 400, body: { error: 'Invalid', detail: `${k} must be text.` } };
+    }
+    const s = v == null ? '' : String(v);
+    if (k === 'date' && s !== '' && !safeDate(s)) return { status: 400, body: { error: 'Invalid', detail: 'date must be a day, as YYYY-MM-DD.' } };
+    if (LIMITS[k]) {
+      if (s.length > 50) return { status: 400, body: { error: 'Invalid', detail: `${k} must be a number.` } };
+      const f = safeFloat(s);
+      if (f !== null && Number.isFinite(f) && Math.abs(Number(f.toFixed(LIMITS[k].places))) >= LIMITS[k].max) return { status: 400, body: TOO_LARGE };
+      if (f !== null && !Number.isFinite(f)) return { status: 400, body: TOO_LARGE };
+    } else if (s.length > (TEXT_MAX[k] || 255)) {
+      return { status: 400, body: { error: 'Invalid', detail: `${k} is too long.` } };
+    }
+    out[k] = typeof v === 'number' ? s : (v == null ? '' : v);
+  }
+  return { fields: out };
+}
+
+/** An answer as `tier` is sent it (the receipt keeps it whole): the ticket and the row redacted, `rates` to level 1 and 2 only. */
+function shownAnswer(answer, tier) {
+  if (!isObj(answer)) return answer;
+  const out = Object.assign({}, answer);
+  if (isObj(out.ticket)) out.ticket = ticketShown(out.ticket, tier);
+  if (isObj(out.row)) out.row = tier === 'sales' ? salesDailyRowShown(out.row) : tier === 'keeper' ? dailyRowShown(out.row) : out.row;
+  if (tier !== 'keeper') delete out.rates;
+  return out;
+}
+
+async function readReceipt(sql, co, division, rid) {
+  const r = await sql`
+    SELECT reason, snapshot, deleted_by FROM record_tombstones
+    WHERE company_code = ${co} AND kind = ${STORE.reqKind} AND scope = ${bareKey(division)} AND record_id = ${rid}
+  `;
+  return r.length ? r[0] : null;
+}
+
+// ── The steps after an op's statement ────────────────────────────────────
+/**
+ * Each on its own, in this order: the mirror sync and the linked rates as
+ * the PUT runs them, the orders of deleted rows that named a PO #, the
+ * orders of a row a `set` changed that names one, the inventory entries that
+ * linked a deleted row, the orders of a row put back that names one.
+ * Idempotent: a resume runs them again.
+ */
+async function afterSteps(ctx, steps) {
+  const { sql, companyCode: co, division, helpers } = ctx;
+  const key = `${co}:${bareKey(division)}`;
+  try {
+    const now = await listNow(sql, co, division);
+    if (now) await syncMirrorAt(sql, co, division, now.list, now.version);
+  } catch (err) { console.error('[linked-entries] mirror sync after a ticket write:', err.message); }
+  if (Array.isArray(steps.push) && steps.push.length && helpers && typeof helpers.pushLinkedRates === 'function') {
+    try { await helpers.pushLinkedRates(sql, co, division, key, steps.push); }
+    catch (err) { console.error('[linked-entries] linked rows not given their rate:', err.message); }
+  }
+  let po;
+  if (Array.isArray(steps.deletedPO) && steps.deletedPO.length) {
+    try {
+      const out = await poSync.syncRowsToOrders(sql, { companyCode: co, division, rowIds: [], deletedIds: steps.deletedPO });
+      if (out && out.orders && out.orders.length) po = { orders: out.orders, ...(out.updatedAt ? { updatedAt: out.updatedAt } : {}) };
+    } catch (err) { console.error('[linked-entries] could not carry a deleted row to its order:', err.message); }
+  }
+  if (Array.isArray(steps.rowIds) && steps.rowIds.length) {
+    try {
+      const out = await poSync.syncRowsToOrders(sql, { companyCode: co, division, rowIds: steps.rowIds, deletedIds: [] });
+      if (out && out.orders && out.orders.length) po = { orders: out.orders, ...(out.updatedAt ? { updatedAt: out.updatedAt } : {}) };
+    } catch (err) { console.error('[linked-entries] could not carry a changed row to its order:', err.message); }
+  }
+  if (Array.isArray(steps.deleted) && steps.deleted.length) {
+    try { await unlinkInventoryRows(sql, co, division, steps.deleted); }
+    catch (err) { console.error('[linked-entries] inventory entries not let go of a deleted row:', err.message); }
+  }
+  if (Array.isArray(steps.restoredPO) && steps.restoredPO.length) {
+    try {
+      const out = await poSync.syncRowsToOrders(sql, { companyCode: co, division, rowIds: steps.restoredPO, deletedIds: [] });
+      if (out && out.orders && out.orders.length) po = { orders: out.orders, ...(out.updatedAt ? { updatedAt: out.updatedAt } : {}) };
+    } catch (err) { console.error('[linked-entries] could not carry a restored row to its order:', err.message); }
+  }
+  return po;
+}
+
+/** The receipt settled (no longer pending), with its answer. Best effort. */
+async function settle(ctx, rid, answer, version) {
+  const { sql, companyCode: co, division, payload } = ctx;
+  try {
+    await E.finishReceipt(sql, STORE, { scopedKey: `${co}:${bareKey(division)}`, rid, who: whoOf(payload), answer, version });
+  } catch (err) { console.error('[linked-entries] could not settle a receipt:', err.message); }
+}
+
+/** A receipt found under the request's rid: refused where it is another login's or another change's; else answered from it, finishing it first where it is still pending. */
+async function replay(ctx, receipt, print, tier) {
+  const { res, payload } = ctx;
+  const snap = isObj(receipt.snapshot) ? receipt.snapshot : {};
+  if (receipt.deleted_by !== whoOf(payload) || txt(snap.uid) !== txt(uidOf(payload)) || (snap.print != null && snap.print !== print)) {
+    return res.status(409).json(E.RID_TAKEN);
+  }
+  let answer = isObj(snap.answer) ? snap.answer : {};
+  let po;
+  if (receipt.reason === 'pending') {
+    po = await afterSteps(ctx, isObj(snap.steps) ? snap.steps : {});
+    await settle(ctx, ctx.rid, answer, snap.version || null);
+  }
+  return res.json(Object.assign({}, shownAnswer(answer, tier), po ? { po } : {}, { ok: true, version: snap.version || null, replayed: true }));
+}
+
+// ── The op ───────────────────────────────────────────────────────────────
+
+/** POST /api/trucking?division=<d>: one op on one ticket. The division was checked (queryDivisionProblem) before. */
+async function handlePost(ctx) {
+  const { req, res, sql, payload, division, companyCode: co } = ctx;
+  const body = isObj(req.body) ? req.body : {};
+  const op = body.op;
+  if (!OPS.includes(op)) return res.status(400).json({ error: 'Invalid', detail: 'op must be add, set, remove or restore.' });
+  const rid = body.rid;
+  const ridBad = ridProblem(req, rid);
+  if (ridBad) return res.status(400).json({ error: 'Invalid', detail: ridBad });
+  const mathis = MATHIS_RID_RE.test(rid);
+  const tier = tierOf(payload, division);
+  const l2 = capabilities(payload, division).canUpload;
+  if (isSalesIn(payload, division) && !SALES_DIVISIONS.includes(division)) return res.status(403).json({ error: WORDS.editLevel });
+  if (mathis && !l2) return res.status(403).json({ error: WORDS.mathisLevel });
+  if (op !== 'set' && !l2) return res.status(403).json({ error: WORDS.addLevel });
+  if (body.expect !== undefined && body.expect !== null) {
+    if (!mathis) return res.status(400).json({ error: 'Invalid', detail: 'expect is sent by Mathis only; a page names the fields it changes.' });
+    if (!isObj(body.expect)) return res.status(400).json({ error: 'Invalid', detail: 'expect is the ticket as it was read.' });
+  }
+  const print = printOf({ op, id: body.id == null ? null : txt(body.id), ticket: body.ticket, fields: body.fields, expect: body.expect, of: body.of });
+  const full = Object.assign({}, ctx, { rid, mathis, tier, print, body });
+
+  const earlier = await readReceipt(sql, co, division, rid);
+  if (earlier) return replay(full, earlier, print, tier);
+
+  let fields = {};
+  if (op === 'set' || op === 'add') {
+    const checked = checkFields(op === 'set' ? body.fields : body.ticket, { op, tier });
+    if (checked.status) return res.status(checked.status).json(checked.body);
+    fields = checked.fields;
+    if (fields.truck_type) {
+      const [named] = await renameRecords(sql, co, division, [Object.assign({}, fields)], 'truck_type', null);
+      if (named && typeof named.truck_type === 'string') fields.truck_type = named.truck_type;
+    }
+  }
+  let id = body.id == null || body.id === '' ? null : txt(body.id);
+  if (op === 'add') {
+    const own = isObj(body.ticket) && body.ticket.id != null && body.ticket.id !== '' ? txt(body.ticket.id) : null;
+    if (id !== null && own !== null && id !== own) return res.status(400).json({ error: 'Invalid', detail: 'The ticket carries another id than the one named.' });
+    id = id || own || crypto.randomUUID();
+  }
+  if (id === null || id.length > 200) return res.status(400).json({ error: 'Invalid', detail: 'Name the ticket (id).' });
+  if (op === 'restore') {
+    const ofBad = ridProblem(Object.assign({ [MATHIS_CALL]: true }, {}), body.of);
+    if (ofBad) return res.status(400).json({ error: 'Invalid', detail: 'of must name the delete this Undo is of (its rid).' });
+  }
+  return runOp(Object.assign(full, { op, id, fields }));
+}
+
+/** The lists, read once a request needs them (a truck type picked below level 3, or a new row priced). */
+function listsOnce(ctx) {
+  let p = null;
+  return () => {
+    if (!p) p = readDivisionLists(ctx.sql, ctx.companyCode, ctx.division).catch(err => {
+      console.error('[linked-entries] equipment list unread, no rate filled from it:', err.message);
+      return null;
+    });
+    return p;
+  };
+}
+
+async function runOp(ctx) {
+  const { res, sql, companyCode: co, division, op, id, rid, tier } = ctx;
+  const bare = bareKey(division);
+  const scopedKey = `${co}:${bare}`;
+  const lists = listsOnce(ctx);
+  let missedAt, missedRow, lastBlocked = false;
+  for (let attempt = 0; attempt < poSync.CAS_ATTEMPTS; attempt++) {
+    if (attempt > 0) await E.waitBeforeAttempt(attempt, { mode: 'op', phase: 'race', scopedKey });
+    const read = await readVersioned(sql, scopedKey);
+    const [side] = await E.sideRead(sql, {
+      co, bare, scopedKey, rid, kind: KIND, reqKind: STORE.reqKind, wasKind: STORE.wasKind,
+      ids: [id], withNotes: false, notePrefix: `${bare}@`,
+    });
+    if (side.receipt) {
+      const r = await readReceipt(sql, co, division, rid);
+      if (r) return replay(ctx, r, ctx.print, tier);
+    }
+    const tomb = (Array.isArray(side.tombs) ? side.tombs : []).find(t => t.id === id) || null;
+    const list = await listOf(sql, co, division, read.exists ? read.value : null);
+    const plan = await planOp(ctx, { list, tomb, lists });
+    if (plan.status) return res.status(plan.status).json(plan.body);
+    if (missedAt !== undefined && !lastBlocked && read.version === missedAt && plan.rowVersion === missedRow
+      && !(side.lease_holder)) {
+      return res.status(409).json(E.REFUSED);
+    }
+    if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt, op, id, mode: 'op', read: read.exists ? read.version : null, scopedKey });
+    let row;
+    try {
+      [row] = await opStatement(sql, Object.assign({ co, bare, scopedKey, division, base: read.exists ? read.version : null }, plan.p));
+    } catch (err) {
+      if (err && err.code === '22003') return res.status(400).json(TOO_LARGE);
+      if (err && err.code === '23505' && plan.p.insertRow) { missedAt = undefined; continue; }   // a row id another company holds: a new one
+      if (err && err.code === '23505' && plan.p.restoreRow) return res.status(409).json({ error: 'Refused', detail: WORDS.idTaken });
+      console.error('[linked-entries] ticket op:', scopedKey, err.message);
+      return res.status(503).json(err && err.code ? E.UNAVAILABLE : E.UNAVAILABLE_MAYBE);
+    }
+    if (row && row.version) {
+      const answer = unPH(plan.answer, row.version);
+      if (typeof hooks._afterStatement === 'function') await hooks._afterStatement({ op, id, rid, version: row.version });
+      const po = await afterSteps(ctx, plan.steps);
+      await settle(ctx, rid, answer, row.version);
+      return res.json(Object.assign({}, shownAnswer(answer, tier), po ? { po } : {}, { ok: true, version: row.version }));
+    }
+    missedAt = read.exists ? read.version : null;
+    missedRow = plan.rowVersion;
+    lastBlocked = Boolean(row && row.blocked);
+  }
+  console.warn(`[linked-entries] ${scopedKey} op: Busy after ${poSync.CAS_ATTEMPTS} misses`);
+  return res.status(409).json(E.BUSY);
+}
+
+async function readRow(sql, co, division, rowId) {
+  const r = await sql`
+    SELECT d.*, to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
+           to_char(d.date, 'YYYY-MM-DD') AS date_text,
+           EXISTS (SELECT 1 FROM record_tombstones t WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                     AND t.scope = d.division AND t.record_id = d.row_id) AS tombstoned
+    FROM daily_tracking d
+    WHERE d.row_id = ${rowId} AND d.company_code = ${co} AND d.division = ${division}
+  `;
+  return r.length ? r[0] : null;
+}
+async function rowTombstoned(sql, co, division, rowId) {
+  const r = await sql`
+    SELECT record_id, via, snapshot, to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS deleted_at
+    FROM record_tombstones
+    WHERE company_code = ${co} AND kind = 'daily_row' AND scope = ${division} AND record_id = ${rowId}
+  `;
+  return r.length ? r[0] : null;
+}
+
+const jobWords = state => (state === 'archived' ? WORDS.archived : WORDS.noJob);
+const conflictOf = (cur, tier) => ({ error: 'Conflict', detail: 'That ticket was changed by someone else since it was read, so nothing was saved.', ticket: ticketShown(cur, tier) });
+const printTicket = (t, tier) => JSON.stringify(stable(omit(ticketShown(t, tier) || {}, ['_l'])));
+
+/** The note of a ticket's write: the fields it changed, before and after (stamps left out). */
+function noteOf(before, after) {
+  const b = {}, a = {};
+  const keys = new Set(Object.keys(before || {}).concat(Object.keys(after || {})));
+  for (const k of keys) {
+    if (k.startsWith('_')) continue;
+    const x = before ? before[k] : undefined, y = after ? after[k] : undefined;
+    if (JSON.stringify(stable(x === undefined ? null : x)) === JSON.stringify(stable(y === undefined ? null : y))) continue;
+    b[k] = x === undefined ? null : x;
+    a[k] = y === undefined ? null : y;
+  }
+  return Object.keys(a).length ? { before: b, after: a } : null;
+}
+
+/** The new row of an add with a job, or of a job change: the page's fields (tracker.html's job change), priced for the tier. */
+async function newRowFor(ctx, ticket, rowId) {
+  const { sql, companyCode: co, division, tier } = ctx;
+  const rate = rowRate(ticket.rate);
+  const row = {
+    id: rowId, date: safeDate(ticket.date) || today(), field_type: null, employee: ticket.driver || null,
+    cost_code: null, sub_code: null, job_class: 'Trucking', labor_hours: 0, equipment: ticket.truck_type || null,
+    equip_hours: numOrZero(ticket.hours), material: ticket.material_hauled || null, supplier: null, po_num: null,
+    units_purchased: 0, quantity: numOrZero(ticket.loads),
+    rate: 0, equip_unit_cost: rate === null ? 0 : rate, unit_cost: 0, material_cost: 0, equip_total_override: null, total_cost: null,
+  };
+  if (tier !== 'full') {
+    const asNew = { id: rowId, date: row.date, field_type: '', employee: ticket.driver || '', cost_code: '', sub_code: '',
+      job_class: 'Trucking', labor_hours: '', equipment: ticket.truck_type || '', equip_hours: String(row.equip_hours),
+      material: ticket.material_hauled || '', supplier: '', po_num: '', units_purchased: '', quantity: ticket.loads || '' };
+    const kctx = await dailyMoney.readKeeperContext(sql, { companyCode: co, division, projectId: txt(ticket.project_id), rows: [asNew], newRows: true });
+    if (rate !== null) kctx.links.set(rowId, rate);
+    const m = dailyMoney.priceNewRow(asNew, kctx);
+    Object.assign(row, {
+      rate: m.rate, equip_unit_cost: rate !== null ? rate : m.equip_unit_cost, unit_cost: m.unit_cost, material_cost: m.material_cost,
+      equip_total_override: m.equip_total_override, total_cost: m.total_cost,
+    });
+  }
+  return row;
+}
+
+// The page's map of a ticket's fields onto its row (tracker.html _syncTRRowField).
+const ROW_MAP = Object.freeze({
+  driver: 'employee', truck_type: 'equipment', date: 'date', material_hauled: 'material', loads: 'quantity',
+  rate: 'equip_unit_cost', hours: 'equip_hours', cost_code: 'cost_code', sub_code: 'sub_code',
+});
+
+/**
+ * What a `set` writes to the linked row (row as stored, `next` the ticket as
+ * this op leaves it, `sent` the fields set): the page's map, its money as the
+ * daily-row PUT would price the page's write for the tier. { set: {col: v} }.
+ */
+async function rowChange(ctx, row, next, sent) {
+  const { sql, companyCode: co, division, tier } = ctx;
+  const page = {};
+  for (const f of Object.keys(sent)) if (ROW_MAP[f]) page[ROW_MAP[f]] = next[f] || '';
+  if (has(sent, 'hours') || has(sent, 'rate')) {
+    page.equip_unit_cost = String(parseFloat(next.rate) || 0);
+    page.equip_hours = String(parseFloat(next.hours) || 0);
+  }
+  const set = {};
+  if (has(page, 'date')) set.date = safeDate(page.date) || today();
+  for (const k of ['employee', 'equipment', 'material', 'cost_code', 'sub_code']) if (has(page, k)) set[k] = page[k] || null;
+  if (has(page, 'quantity')) set.quantity = numOrZero(page.quantity);
+  if (has(page, 'equip_hours')) set.equip_hours = numOrZero(page.equip_hours);
+  const truck = isTruckRowDb(row);
+  const linkRate = rowRate(next.rate);
+  if (tier === 'full') {
+    // As the page sends it: the price it typed onto the row, or the row's own;
+    // a truck's row sent at 0 follows its ticket (the PUT's followsEntry).
+    let euc = has(page, 'equip_unit_cost') ? numOrZero(page.equip_unit_cost) : Number(row.equip_unit_cost);
+    if (truck && !(Number(euc) !== 0) && linkRate !== null) euc = linkRate;
+    if (Math.abs(euc) < ROW_MAX && Number(euc) !== Number(row.equip_unit_cost)) set.equip_unit_cost = euc;
+    return { set };
+  }
+  if (truck) {
+    if (linkRate !== null && linkRate !== Number(row.equip_unit_cost)) set.equip_unit_cost = linkRate;
+    return { set };
+  }
+  // A row an entry names that is not a truck's own: priced as any other
+  // (a new employee's rate, a new machine's price, from the lists).
+  const merged = Object.assign(rowOut(row), page, { id: row.row_id });
+  const kctx = await dailyMoney.readKeeperContext(sql, { companyCode: co, division, projectId: txt(row.project_id), rows: [merged], newRows: false });
+  const cand = dailyMoney.putCandidates(merged, kctx);
+  if (has(set, 'employee') && txt(set.employee) !== txt(row.employee) && cand.empOnList && cand.candRate != null) set.rate = cand.candRate;
+  if (has(set, 'equipment') && txt(set.equipment) !== txt(row.equipment) && cand.eqOnList) set.equip_unit_cost = cand.eqPrice;
+  return { set };
+}
+
+/**
+ * The op on the list as read: { status, body } refused, or { p, answer,
+ * steps, rowVersion } for the statement.
+ */
+async function planOp(ctx, { list, tomb, lists }) {
+  const { sql, payload, companyCode: co, division, op, id, tier, rid, fields, body, mathis } = ctx;
+  const who = whoOf(payload);
+  const at = list.findIndex(t => idOf(t) === id);
+  const cur = at >= 0 ? list[at] : null;
+  const items = list.slice();
+  const p = {
+    rid, who, via: mathis ? 'mathis' : 'op', print: ctx.print, uid: uidOf(payload),
+    rowCheckId: null, rowCheckVersion: null, update: null, insertRow: null, deleteRow: null, restoreRow: null, of: null,
+    mirror: null, mirrorDelete: false, tomb: null, lift: false, note: null, id, op,
+  };
+  const steps = { push: [], deleted: [], deletedPO: [], restoredPO: [], rowIds: [] };
+  const answer = { op, id };
+  let rowVersion = null;
+
+  if (op === 'set' || op === 'remove') {
+    if (!cur) return tomb ? { status: 409, body: E.GONE } : { status: 404, body: { error: 'Not found', detail: WORDS.notFound } };
+    if (body.expect !== undefined && body.expect !== null && printTicket(cur, tier) !== printTicket(body.expect, tier)) {
+      return { status: 409, body: conflictOf(cur, tier) };
+    }
+  }
+
+  if (op === 'add') {
+    if (cur) return { status: 409, body: E.ALREADY_THERE };
+    if (tomb) return { status: 409, body: E.WAS_REMOVED };
+    const base = { id, tr_number: '', driver: '', truck_type: '', project_id: '', date: today(), material_hauled: '',
+      loads: '', rate: '', hours: '', status: 'pending', notes: '', cost_code: '', sub_code: '' };
+    let next = Object.assign(base, fields);
+    next.tr_number = nextTRNumber(list, await recentNumbers(sql, co, division));
+    const kept = keepTruckingRates({ tier, sent: [next], stored: list, lists: listNeeded(tier, [next], list) ? await lists() : null });
+    next = kept.list[0];
+    if (tier === 'keeper' && Object.keys(kept.rates).length) answer.rates = kept.rates;
+    if (txt(next.project_id)) {
+      const state = await jobState(sql, co, division, next.project_id);
+      if (state !== 'ok') return { status: 409, body: { error: 'Refused', detail: jobWords(state) } };
+      const rowId = newRowId();
+      const row = await newRowFor(ctx, next, rowId);
+      p.insertRow = Object.assign({ project_id: txt(next.project_id) }, row);
+      next.tr_row_id = rowId;
+      steps.push.push(id);
+      answer.row = rowOut(Object.assign({ row_id: rowId, project_id: txt(next.project_id), total_cost_override: row.total_cost }, row));
+    }
+    next = Object.assign(next, { _c: E.PH, _t: E.PH, _e: E.PH });
+    items.push(next);
+    const n = noteOf({}, omit(next, ['id']));
+    p.note = n && Object.assign({ op }, n);
+    p.mirror = next;
+    answer.ticket = next;
+  } else if (op === 'set') {
+    let next = Object.assign({}, cur, fields);
+    if (has(fields, 'status') && txt(fields.status) !== txt(cur.status)) {
+      next.status_changed_at = new Date().toISOString();
+      next.status_changed_by = nameOf(payload);
+    }
+    // The rate rules of the PUT, where this set touches the rate or the
+    // truck: otherwise the rate and what the server kept of it stand.
+    let kept = { pushIds: [] };
+    if (has(fields, 'rate') || has(fields, 'truck_type')) {
+      kept = keepTruckingRates({ tier, sent: [next], stored: list, lists: listNeeded(tier, [next], list) ? await lists() : null });
+      next = kept.list[0];
+      if (tier === 'keeper' && Object.keys(kept.rates).length) answer.rates = kept.rates;
+    }
+    const jobChanged = has(fields, 'project_id') && txt(fields.project_id) !== txt(cur.project_id);
+    if (jobChanged) {
+      // The page's job change: the old row deleted, the codes cleared, a new
+      // row on the new job.
+      next.cost_code = '';
+      next.sub_code = '';
+      next.tr_row_id = null;
+      if (linkOf(cur) && txt(cur.project_id)) {
+        const old = await readRow(sql, co, division, linkOf(cur));
+        if (old && txt(old.project_id) === txt(cur.project_id) && old.timesheet_entry_id == null && !old.tombstoned) {
+          p.deleteRow = { id: linkOf(cur), job: txt(cur.project_id), via: VIA_JOB };
+          p.rowCheckId = linkOf(cur);
+          p.rowCheckVersion = old.version;
+          rowVersion = old.version;
+          steps.deleted.push(linkOf(cur));
+          if (txt(old.po_num).trim()) steps.deletedPO.push(linkOf(cur));
+          answer.deleted = [linkOf(cur)];
+        }
+      }
+      if (txt(next.project_id)) {
+        const state = await jobState(sql, co, division, next.project_id);
+        if (state !== 'ok') return { status: 409, body: { error: 'Refused', detail: jobWords(state) } };
+        const rowId = newRowId();
+        const row = await newRowFor(ctx, next, rowId);
+        p.insertRow = Object.assign({ project_id: txt(next.project_id) }, row);
+        next.tr_row_id = rowId;
+        if (!steps.push.includes(id)) steps.push.push(id);
+        answer.row = rowOut(Object.assign({ row_id: rowId, project_id: txt(next.project_id), total_cost_override: row.total_cost }, row));
+      }
+    } else {
+      if (kept.pushIds.includes(id)) steps.push.push(id);
+      const link = linkOf(cur);
+      if (link && txt(next.project_id)) {
+        const row = await readRow(sql, co, division, link);
+        const tombed = row ? row.tombstoned : Boolean(await rowTombstoned(sql, co, division, link));
+        if (tombed) {
+          // A link to a deleted row: let go of on the ticket; no row comes back.
+          next.tr_row_id = null;
+          const i = steps.push.indexOf(id);
+          if (i >= 0) steps.push.splice(i, 1);
+        } else if (row && txt(row.project_id) === txt(next.project_id) && row.timesheet_entry_id == null) {
+          const change = await rowChange(ctx, row, next, fields);
+          p.rowCheckId = link;
+          p.rowCheckVersion = row.version;
+          rowVersion = row.version;
+          if (Object.keys(change.set).length) {
+            p.update = { id: link, job: txt(next.project_id), set: change.set };
+            // Its delivery on the order it names follows it, as the page's
+            // row save carries it (daily-rows.js PUT, syncOrders).
+            if (txt(row.po_num).trim()) steps.rowIds.push(link);
+          }
+          const after = Object.assign({}, row, change.set, has(change.set, 'date') ? { date_text: change.set.date } : {});
+          answer.row = rowOut(after);
+        }
+      }
+    }
+    const n = noteOf(cur, next);
+    if (!n) {
+      // Nothing of the ticket changes: answered as it is, nothing written.
+      if (!p.update && !p.insertRow && !p.deleteRow) return { status: 200, body: Object.assign(shownAnswer(Object.assign(answer, { ticket: cur }), tier), { ok: true }) };
+    }
+    next = Object.assign(next, { _t: E.PH, _e: E.PH });
+    items[at] = next;
+    p.note = n && Object.assign({ op }, n);
+    p.mirror = next;
+    answer.ticket = next;
+  } else if (op === 'remove') {
+    items.splice(at, 1);
+    const link = linkOf(cur);
+    if (link && txt(cur.project_id)) {
+      const row = await readRow(sql, co, division, link);
+      if (row && txt(row.project_id) === txt(cur.project_id) && row.timesheet_entry_id == null && !row.tombstoned) {
+        p.deleteRow = { id: link, job: txt(cur.project_id), via: VIA_REMOVE };
+        p.rowCheckId = link;
+        p.rowCheckVersion = row.version;
+        rowVersion = row.version;
+        steps.deleted.push(link);
+        if (txt(row.po_num).trim()) steps.deletedPO.push(link);
+        answer.deleted = [link];
+      }
+    }
+    p.tomb = { ticket: cur };
+    p.mirrorDelete = true;
+  } else if (op === 'restore') {
+    const of = txt(body.of);
+    if (cur) return { status: 409, body: { error: 'Refused', detail: WORDS.present } };
+    if (!tomb) return { status: 409, body: { error: 'Refused', detail: WORDS.notBack } };
+    const snap = isObj(tomb.snapshot) ? tomb.snapshot : {};
+    if (tomb.via !== VIA_REMOVE || snap.rid !== of) return { status: 409, body: { error: 'Refused', detail: WORDS.notBack } };
+    if (tomb.by !== who || txt(snap.uid) !== txt(uidOf(payload)) || !(Number(tomb.age_ms) < RECEIPT_KEEP_HOURS * 3600 * 1000)) {
+      return { status: 409, body: { error: 'Refused', detail: WORDS.notYours } };
+    }
+    if (!isObj(snap.ticket)) return { status: 409, body: { error: 'Refused', detail: WORDS.notBack } };
+    let next = Object.assign({}, snap.ticket);
+    if (txt(next.project_id)) {
+      const state = await jobState(sql, co, division, next.project_id);
+      if (state !== 'ok') return { status: 409, body: { error: 'Refused', detail: jobWords(state) } };
+    }
+    const row = isObj(snap.row) ? snap.row : null;
+    if (row && row.row_id != null) {
+      const rowId = txt(row.row_id);
+      const t = await rowTombstoned(sql, co, division, rowId);
+      if (!t || t.via !== VIA_REMOVE || !isObj(t.snapshot) || t.snapshot._rid !== of) return { status: 409, body: { error: 'Refused', detail: WORDS.deletedAgain } };
+      const anywhere = await sql`SELECT 1 AS hit FROM daily_tracking WHERE row_id = ${rowId} LIMIT 1`;
+      if (anywhere.length) return { status: 409, body: { error: 'Refused', detail: WORDS.idTaken } };
+      const cleared = await codeClearedSince(sql, co, division, row, t.deleted_at);
+      if (cleared) return { status: 409, body: { error: 'Refused', detail: cleared } };
+      p.restoreRow = { id: rowId };
+      p.of = of;
+      if (txt(row.po_num).trim()) steps.restoredPO.push(rowId);
+      if (linkOf(next) === rowId) steps.push.push(id);
+      answer.row = rowOut(row);
+    } else if (linkOf(next)) {
+      // Its row was not this delete's (none on the job then): no link back.
+      next.tr_row_id = null;
+    }
+    next = Object.assign(next, { _r: E.PH, _t: E.PH, _e: E.PH });
+    items.push(next);
+    const n = noteOf({}, omit(next, ['id']));
+    p.note = n && Object.assign({ op }, n);
+    p.lift = true;
+    p.mirror = next;
+    answer.ticket = next;
+  }
+
+  // Numbers bound for a column (the mirror's are guarded there): the ticket's own as written.
+  const written = items.find(t => idOf(t) === id);
+  if (written && (op === 'set' || op === 'add')) {
+    for (const k of Object.keys(LIMITS)) {
+      if (!has(fields, k) && op === 'set') continue;
+      const f = safeFloat(written[k]);
+      if (f !== null && Math.abs(Number(f.toFixed(LIMITS[k].places))) >= LIMITS[k].max) return { status: 400, body: TOO_LARGE };
+    }
+  }
+  p.value = JSON.stringify(E.stampLatest(STORE, items));
+  // The ticket as stored: `_l` the version of this write, as on every ticket.
+  if (isObj(answer.ticket)) answer.ticket = Object.assign({}, answer.ticket, { _l: E.PH });
+  p.answer = JSON.stringify(answer);
+  p.steps = steps;
+  return { p, answer, steps, rowVersion };
+}
+
+/** Where the removed row's job, or its codes, were deleted whole after `since` (daily-row-ops.js's markers): the refusal's words, else null. */
+async function codeClearedSince(sql, co, division, snap, since) {
+  const { codeMarkerId, CODE_KIND } = require('./daily-row-ops');
+  const keys = [];
+  if (snap.project_id != null && snap.project_id !== '') keys.push({ what: 'job', id: codeMarkerId.job(snap.project_id) });
+  if (typeof snap.sub_code === 'string') {
+    if (typeof snap.cost_code === 'string') keys.push({ what: 'code', id: codeMarkerId.code(snap.cost_code, snap.sub_code) });
+    keys.push({ what: 'sub', id: codeMarkerId.sub(snap.sub_code) });
+  }
+  if (!keys.length || !since) return null;
+  const hit = await sql`
+    SELECT record_id FROM record_tombstones
+    WHERE company_code = ${co} AND kind = ${CODE_KIND} AND scope = ${division}
+      AND record_id = ANY(${keys.map(k => k.id)}) AND deleted_at > ${since}::timestamptz
+    LIMIT 1
+  `;
+  if (!hit.length) return null;
+  const k = keys.find(x => x.id === hit[0].record_id);
+  return k && k.what === 'job' ? WORDS.jobCleared : WORDS.codeCleared;
+}
+
+/**
+ * The op's one statement (header comment). `p` from planOp; nothing of it
+ * lands unless the list does, and the list lands only on the version read,
+ * with no lease live and the linked row as read.
+ */
+function opStatement(sql, p) {
+  const PHJ = E.PH_JSON;
+  const u = p.update ? p.update.set : {};
+  const S = k => Object.prototype.hasOwnProperty.call(u, k);
+  const V = k => (S(k) ? u[k] : null);
+  const ins = p.insertRow || {};
+  const m = p.mirror || {};
+  const divisor = hooks._breakRow ? 0 : 1;
+  const tombSnap = p.tomb ? JSON.stringify(p.tomb.ticket) : null;
+  const note = p.note ? JSON.stringify({ op: p.note.op, before: p.note.before, after: p.note.after }) : null;
+  const steps = JSON.stringify(p.steps || {});
+  return sql`
+    WITH s AS (
+      SELECT GREATEST(date_trunc('milliseconds', clock_timestamp()), date_trunc('milliseconds', app_data.updated_at) + interval '1 millisecond') AS at
+        FROM (SELECT 1) AS one LEFT JOIN app_data ON app_data.key = ${p.scopedKey}
+    ), v AS (
+      SELECT at, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
+             to_json(to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text AS vjson
+        FROM s
+    ), free AS (
+      SELECT NOT EXISTS (SELECT 1 FROM blob_write_leases l
+                          WHERE l.key = ${p.scopedKey} AND l.until > clock_timestamp()) AS ok
+    ), pre AS (
+      SELECT (${p.rowCheckId}::text IS NULL
+              OR EXISTS (SELECT 1 FROM daily_tracking d
+                          WHERE d.row_id = ${p.rowCheckId}::text AND d.company_code = ${p.co} AND d.division = ${p.division}
+                            AND to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') = ${p.rowCheckVersion}::text))
+         AND (${p.restoreRow ? p.restoreRow.id : null}::text IS NULL
+              OR EXISTS (SELECT 1 FROM record_tombstones t
+                          WHERE t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
+                            AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE}
+                            AND t.snapshot->>'_rid' = ${p.of}::text)) AS ok
+    ), wu AS (
+      UPDATE app_data a
+         SET value = replace(${p.value}::text, ${PHJ}::text, v.vjson)::jsonb, updated_at = v.at
+        FROM v, free, pre
+       WHERE a.key = ${p.scopedKey} AND ${p.base}::timestamptz IS NOT NULL AND a.updated_at = ${p.base}::timestamptz AND free.ok AND pre.ok
+      RETURNING to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    ), wi AS (
+      INSERT INTO app_data (key, value, updated_at)
+      SELECT ${p.scopedKey}, replace(${p.value}::text, ${PHJ}::text, v.vjson)::jsonb, v.at
+        FROM v, free, pre
+       WHERE ${p.base}::timestamptz IS NULL AND free.ok AND pre.ok
+      ON CONFLICT (key) DO NOTHING
+      RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    ), w AS (
+      SELECT version FROM wu UNION ALL SELECT version FROM wi
+    ), ru AS (
+      UPDATE daily_tracking d SET
+        date            = CASE WHEN ${S('date')}::boolean THEN ${V('date')}::date ELSE d.date END,
+        employee        = CASE WHEN ${S('employee')}::boolean THEN ${V('employee')}::text ELSE d.employee END,
+        equipment       = CASE WHEN ${S('equipment')}::boolean THEN ${V('equipment')}::text ELSE d.equipment END,
+        material        = CASE WHEN ${S('material')}::boolean THEN ${V('material')}::text ELSE d.material END,
+        cost_code       = CASE WHEN ${S('cost_code')}::boolean THEN ${V('cost_code')}::text ELSE d.cost_code END,
+        sub_code        = CASE WHEN ${S('sub_code')}::boolean THEN ${V('sub_code')}::text ELSE d.sub_code END,
+        quantity        = CASE WHEN ${S('quantity')}::boolean THEN ${V('quantity')}::numeric ELSE d.quantity END,
+        equip_hours     = CASE WHEN ${S('equip_hours')}::boolean THEN ${V('equip_hours')}::numeric ELSE d.equip_hours END,
+        equip_unit_cost = CASE WHEN ${S('equip_unit_cost')}::boolean THEN ${V('equip_unit_cost')}::numeric ELSE d.equip_unit_cost END,
+        rate            = CASE WHEN ${S('rate')}::boolean THEN ${V('rate')}::numeric ELSE d.rate END,
+        updated_at      = GREATEST(clock_timestamp(), d.updated_at + interval '1 microsecond')
+       WHERE ${Boolean(p.update)}::boolean AND 1 / ${divisor}::int = 1
+         AND d.row_id = ${p.update ? p.update.id : null}::text AND d.company_code = ${p.co} AND d.division = ${p.division}
+         AND d.project_id = ${p.update ? p.update.job : null}::text AND d.timesheet_entry_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM record_tombstones t
+                          WHERE t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division} AND t.record_id = d.row_id)
+         AND EXISTS (SELECT 1 FROM w)
+      RETURNING d.row_id
+    ), rd AS (
+      DELETE FROM daily_tracking d
+       WHERE ${Boolean(p.deleteRow)}::boolean AND 1 / ${divisor}::int = 1
+         AND d.row_id = ${p.deleteRow ? p.deleteRow.id : null}::text AND d.company_code = ${p.co} AND d.division = ${p.division}
+         AND d.project_id = ${p.deleteRow ? p.deleteRow.job : null}::text AND d.timesheet_entry_id IS NULL
+         AND EXISTS (SELECT 1 FROM w)
+      RETURNING d.row_id, d.po_num, to_jsonb(d.*) AS snap
+    ), rt AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, po_number, snapshot, deleted_by, via)
+      SELECT ${p.co}::text, 'daily_row', ${p.division}::text, rd.row_id, ${p.division}::text, 'deleted', rd.po_num,
+             rd.snap || jsonb_build_object('_rid', ${p.rid}::text), ${p.who}::text, ${p.deleteRow ? p.deleteRow.via : null}::text
+        FROM rd
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+        deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+        po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id, deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+      RETURNING 1
+    ), ri AS (
+      INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, employee, cost_code, sub_code,
+                                  job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours, material, supplier, po_num,
+                                  units_purchased, unit_cost, material_cost, quantity, equip_total_override, total_cost_override,
+                                  created_at, updated_at)
+      SELECT ${ins.id || null}::text, ${ins.project_id || ''}::text, ${p.co}::text, ${p.division}::text, ${ins.date || null}::date,
+             NULL, ${ins.employee || null}::text, NULL, NULL, 'Trucking', ${ins.rate || 0}::numeric, 0, ${ins.equipment || null}::text,
+             ${ins.equip_unit_cost || 0}::numeric, ${ins.equip_hours || 0}::numeric, ${ins.material || null}::text, NULL, NULL,
+             0, ${ins.unit_cost || 0}::numeric, ${ins.material_cost || 0}::numeric, ${ins.quantity || 0}::numeric,
+             ${ins.equip_total_override == null ? null : ins.equip_total_override}::numeric,
+             ${ins.total_cost == null ? null : ins.total_cost}::numeric, clock_timestamp(), clock_timestamp()
+       WHERE ${Boolean(p.insertRow)}::boolean AND 1 / ${divisor}::int = 1 AND EXISTS (SELECT 1 FROM w)
+      RETURNING row_id
+    ), rr AS (
+      INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, employee, cost_code, sub_code,
+                                  job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours, material, supplier, po_num,
+                                  units_purchased, unit_cost, material_cost, quantity, equip_total_override, total_cost_override,
+                                  num_laborers, is_haul, created_at, updated_at)
+      SELECT t.record_id, COALESCE(x.project_id, ''), ${p.co}::text, ${p.division}::text, x.date, x.field_type, x.employee,
+             x.cost_code, x.sub_code, x.job_class, COALESCE(x.rate, 0), COALESCE(x.labor_hours, 0), x.equipment,
+             COALESCE(x.equip_unit_cost, 0), COALESCE(x.equip_hours, 0), x.material, x.supplier, x.po_num,
+             COALESCE(x.units_purchased, 0), COALESCE(x.unit_cost, 0), COALESCE(x.material_cost, 0), COALESCE(x.quantity, 0),
+             x.equip_total_override, x.total_cost_override, x.num_laborers, x.is_haul, COALESCE(x.created_at, NOW()), clock_timestamp()
+        FROM record_tombstones t, jsonb_populate_record(NULL::daily_tracking, t.snapshot - '_rid') x
+       WHERE ${Boolean(p.restoreRow)}::boolean AND 1 / ${divisor}::int = 1
+         AND t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
+         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE} AND t.snapshot->>'_rid' = ${p.of}::text
+         AND EXISTS (SELECT 1 FROM w)
+      RETURNING row_id
+    ), rl AS (
+      DELETE FROM record_tombstones t
+       WHERE ${Boolean(p.restoreRow)}::boolean AND t.company_code = ${p.co} AND t.kind = 'daily_row' AND t.scope = ${p.division}
+         AND t.record_id = ${p.restoreRow ? p.restoreRow.id : null}::text AND t.via = ${VIA_REMOVE}
+         AND EXISTS (SELECT 1 FROM w)
+      RETURNING 1
+    ), mu AS (
+      INSERT INTO trucking_entries (
+        id, company_code, division, tr_number, driver, truck_type, project_id,
+        date, material_hauled, loads, rate, hours, status, notes,
+        cost_code, sub_code, tr_row_id, status_changed_at, status_changed_by, updated_at
+      )
+      SELECT ${p.id}::text, ${p.co}::text, ${p.division}::text, ${m.tr_number || null}::text, ${m.driver || null}::text,
+             ${m.truck_type || null}::text, ${m.project_id || null}::text, ${safeDate(m.date)}::date, ${m.material_hauled || null}::text,
+             ${fitting(m.loads, LIMITS.loads)}::numeric, ${fitting(m.rate, LIMITS.rate)}::numeric, ${fitting(m.hours, LIMITS.hours)}::numeric,
+             ${m.status || 'pending'}::text, ${m.notes || null}::text, ${m.cost_code || null}::text, ${m.sub_code || null}::text,
+             ${linkOf(m)}::text, ${timeOrNull(m.status_changed_at)}::timestamptz, ${m.status_changed_by || null}::text, NOW()
+       WHERE ${Boolean(p.mirror)}::boolean AND EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (id) DO UPDATE SET
+        division = EXCLUDED.division, tr_number = EXCLUDED.tr_number, driver = EXCLUDED.driver, truck_type = EXCLUDED.truck_type,
+        project_id = EXCLUDED.project_id, date = EXCLUDED.date, material_hauled = EXCLUDED.material_hauled, loads = EXCLUDED.loads,
+        rate = EXCLUDED.rate, hours = EXCLUDED.hours, status = EXCLUDED.status, notes = EXCLUDED.notes,
+        cost_code = EXCLUDED.cost_code, sub_code = EXCLUDED.sub_code, tr_row_id = EXCLUDED.tr_row_id,
+        status_changed_at = EXCLUDED.status_changed_at, status_changed_by = EXCLUDED.status_changed_by, updated_at = NOW()
+       WHERE trucking_entries.company_code = EXCLUDED.company_code
+      RETURNING 1
+    ), md AS (
+      DELETE FROM trucking_entries
+       WHERE ${p.mirrorDelete}::boolean AND company_code = ${p.co} AND division = ${p.division} AND id = ${p.id}::text
+         AND EXISTS (SELECT 1 FROM w)
+      RETURNING 1
+    ), tt AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${p.co}::text, ${KIND}::text, ${p.bare}::text, ${p.id}::text, ${p.division}::text, 'deleted',
+             jsonb_build_object('ticket', ${tombSnap}::jsonb, 'row', (SELECT rd.snap FROM rd LIMIT 1),
+                                'rid', ${p.rid}::text, 'uid', ${p.uid}::text),
+             v.at, ${p.who}::text, ${VIA_REMOVE}::text
+        FROM v
+       WHERE ${Boolean(p.tomb)}::boolean AND EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+        deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via,
+        snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason, division = EXCLUDED.division
+      RETURNING 1
+    ), tl AS (
+      DELETE FROM record_tombstones d
+       WHERE ${p.lift}::boolean AND d.company_code = ${p.co} AND d.kind = ${KIND}::text AND d.scope = ${p.bare}::text
+         AND d.record_id = ${p.id}::text AND EXISTS (SELECT 1 FROM w)
+      RETURNING 1
+    ), n AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${p.co}::text, ${STORE.wasKind}::text, ${p.bare}::text || '@' || v.version, ${p.id}::text, ${p.division}::text, 'changed',
+             jsonb_build_object('key', ${p.bare}::text, 'version', v.version, 'op', x.op, 'before', x.before, 'after', x.after),
+             v.at, ${p.who}::text, ${p.via}::text
+        FROM jsonb_to_record(${note}::jsonb) AS x(op text, before jsonb, after jsonb), v
+       WHERE ${note}::text IS NOT NULL AND EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+      RETURNING 1
+    ), r AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${p.co}::text, ${STORE.reqKind}::text, ${p.bare}::text, ${p.rid}::text, ${p.division}::text, 'pending',
+             jsonb_build_object('print', ${p.print}::text, 'uid', ${p.uid}::text, 'op', ${p.op}::text, 'version', v.version,
+                                'answer', replace(${p.answer}::text, ${PHJ}::text, v.vjson)::jsonb, 'steps', ${steps}::jsonb),
+             v.at, ${p.who}::text, ${p.via}::text
+        FROM v
+       WHERE EXISTS (SELECT 1 FROM w)
+      ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+      RETURNING 1
+    )
+    SELECT (SELECT version FROM w LIMIT 1) AS version, NOT (SELECT ok FROM free) AS blocked, (SELECT ok FROM pre) AS pre_ok,
+           (SELECT count(*) FROM ru)::int AS updated, (SELECT count(*) FROM rd)::int AS deleted,
+           (SELECT count(*) FROM ri)::int AS inserted, (SELECT count(*) FROM rr)::int AS restored,
+           (SELECT count(*) FROM rt)::int AS row_tombs, (SELECT count(*) FROM rl)::int AS row_lifts,
+           (SELECT count(*) FROM mu)::int AS mirrored, (SELECT count(*) FROM md)::int AS mirror_gone,
+           (SELECT count(*) FROM tt)::int AS tombs, (SELECT count(*) FROM tl)::int AS lifts,
+           (SELECT count(*) FROM n)::int AS notes, (SELECT count(*) FROM r)::int AS receipts`;
+}
+
+// ── The whole list (PUT) ─────────────────────────────────────────────────
+
+/**
+ * The links of the merged list (tr_row_id taken like a field), each one set
+ * or changed checked: to a row of the ticket's job and division that is
+ * there, or to a row not stored yet and never deleted (the page posts it
+ * with the job pick); below level 3 only to a truck's own row. A link to a
+ * deleted row, or any other, keeps the link stored. A cut is a cut.
+ */
+async function checkLinks(sql, co, division, tier, merged, storedById) {
+  const changed = new Set();
+  for (const e of merged) {
+    const id = idOf(e);
+    if (id === null) continue;
+    const link = linkOf(e);
+    if (link !== null && link !== linkOf(storedById.get(id))) changed.add(e);
+  }
+  if (!changed.size) return merged;
+  const ids = [...new Set([...changed].map(linkOf))];
+  const rows = await sql`
+    SELECT row_id, company_code, division, project_id, job_class, labor_hours, timesheet_entry_id
+    FROM daily_tracking WHERE row_id = ANY(${ids})
+  `;
+  const tombs = await sql`
+    SELECT record_id FROM record_tombstones
+    WHERE company_code = ${co} AND kind = 'daily_row' AND scope = ${division} AND record_id = ANY(${ids})
+  `;
+  const byRow = new Map(rows.map(r => [String(r.row_id), r]));
+  const dead = new Set(tombs.map(t => String(t.record_id)));
+  return merged.map(e => {
+    if (!changed.has(e)) return e;
+    const link = linkOf(e);
+    const r = byRow.get(link);
+    let ok;
+    if (dead.has(link)) ok = false;
+    else if (!r) ok = true;
+    else ok = r.company_code === co && r.division === division && txt(r.project_id) === txt(e.project_id)
+      && (tier === 'full' || isTruckRowDb(r));
+    if (ok) return e;
+    const was = storedById.get(idOf(e));
+    const out = Object.assign({}, e);
+    if (was && has(was, 'tr_row_id')) out.tr_row_id = was.tr_row_id; else delete out.tr_row_id;
+    return out;
+  });
+}
+
+// What goes with a field a whole save takes from its copy: a ticket's link
+// with its job, its status stamps with its status.
+const TIES = Object.freeze([['project_id', ['tr_row_id']], ['status', ['status_changed_at', 'status_changed_by']]]);
+/**
+ * The merged list with, on each ticket whose job (or status) the merge took
+ * from the copy, the link (or status stamps) the copy holds with it: none
+ * where the copy has none, as the copy's own save stored it (tracker.html
+ * addTR sends no link until a job is picked, and older tickets carry no
+ * status stamps). Else a save of an older job would leave the ticket off it
+ * yet linked to the newer job's row, or an older status stamped as another's.
+ */
+function withCopyTies(list, copy, storedById) {
+  const copyById = new Map(copy.filter(isObj).map(e => [idOf(e), e]));
+  return list.map(e => {
+    const c = isObj(e) ? copyById.get(idOf(e)) : null;
+    const s = isObj(e) ? storedById.get(idOf(e)) : null;
+    if (!c || !s) return e;
+    let out = e;
+    for (const [lead, keys] of TIES) {
+      if (!has(c, lead) || txt(e[lead]) === txt(s[lead])) continue;
+      for (const k of keys) {
+        if (has(c, k) || !has(out, k)) continue;
+        if (out === e) out = Object.assign({}, e);
+        delete out[k];
+      }
+    }
+    return out;
+  });
+}
+
+/**
+ * The merged list where no ticket a whole save adds, or renumbers, takes a
+ * number another of the list holds (`field`: tr_number, or an inventory
+ * entry's inv_number). A page numbers its add from its own copy, so two tabs
+ * adding at once send the same number: the new one takes the next number free,
+ * as an op's add does (`next.number` over the list and `next.gone()`, the
+ * numbers deleted in the last 30 days); one already stored keeps its number.
+ */
+async function numbersApart(list, stored, field, next) {
+  const was = new Map(stored.filter(isObj).map(e => [idOf(e), txt(e[field])]));
+  const out = list.slice();
+  let gone = null;
+  for (let i = 0; i < out.length; i++) {
+    const e = out[i];
+    if (!isObj(e) || idOf(e) === null) continue;
+    const num = txt(e[field]);
+    const before = was.has(idOf(e)) ? was.get(idOf(e)) : '';
+    if (num === '' || num === before) continue;
+    if (!out.some((o, j) => j !== i && isObj(o) && txt(o[field]) === num)) continue;
+    let to = before;
+    if (!to) {
+      if (gone === null) gone = await next.gone();
+      to = next.number(out, gone);
+    }
+    out[i] = Object.assign({}, e, { [field]: to });
+  }
+  return out;
+}
+
+/**
+ * PUT /api/trucking for the four job divisions, once the PUT's own checks
+ * (renamed machines, the empty-list 409, the wipe guard) passed: `sent` merged
+ * onto the list as stored (as GET reads it), under casBlob as a whole save.
+ * Answers { status, body }.
+ */
+async function saveWholeList(ctx) {
+  const { req, sql, payload, division, companyCode: co, sent, helpers } = ctx;
+  const tier = tierOf(payload, division);
+  const who = whoOf(payload);
+  const bare = bareKey(division);
+  const scopedKey = `${co}:${bare}`;
+  const lists = listsOnce(ctx);
+  const oldPage = !isCurrentPage(req, payload, division);
+  const copyIds = sent.map(idOf).filter(id => id !== null);
+  let last = null;
+  const mutate = async (value, mctx) => {
+    let stored, merged;
+    try {
+      stored = await listOf(sql, co, division, value);
+      stored = await renameRecords(sql, co, division, stored, 'truck_type', { field: 'project_id' });
+    } catch (err) {
+      console.error('[linked-entries] list unread before a whole save:', err.message);
+      return { status: 503, body: UNCHECKED };
+    }
+    const many = emptiesMany(STORE, req, sent, stored);
+    if (many) {
+      console.warn(`[trucking] refused empty PUT: would have wiped ${many} entries for ${scopedKey}`);
+      return { status: 409, body: {
+        error: 'Refusing to wipe trucking entries',
+        detail: `Cannot replace ${many} entries with an empty list. Pass ?force=1 to override.`,
+      } };
+    }
+    // The server's keys never come from a copy (the merge keeps them as
+    // stored); taken off it, and off what a tombstone kept of a ticket, so a
+    // copy holding a deleted ticket as it stood is not logged as an edit. A
+    // ticket an op removed keeps itself under `ticket` (with its row).
+    const drop = tier === 'sales' ? ['_e', 'rate_was', 'rate'] : ['_e', 'rate_was'];
+    const copy = sent.map(e => (isObj(e) ? omit(e, drop) : e));
+    const tombs = new Map();
+    for (const [id, t] of mctx.tombs) {
+      const snap = isObj(t.snapshot) && t.via === VIA_REMOVE && isObj(t.snapshot.ticket) ? t.snapshot.ticket : t.snapshot;
+      tombs.set(id, Object.assign({}, t, { snapshot: isObj(snap) ? omit(snap, drop) : snap }));
+    }
+    // A copy holding a ticket its own login's save added dates its read no
+    // later for it: it made the ticket (ownAddsUnread).
+    const m = E.mergeEntries(STORE, stored, copy, {
+      who, tier, tombs, notes: mctx.notes, horizon: mctx.horizon, base: undefined, readVersion: mctx.version, ownAddsUnread: true,
+    });
+    const storedById = new Map(stored.filter(isObj).map(e => [idOf(e), e]));
+    let list = withCopyTies(m.value, copy, storedById);
+    let linksKept = [];
+    try {
+      list = await numbersApart(list, stored, 'tr_number', { number: nextTRNumber, gone: () => recentNumbers(sql, co, division) });
+      list = await checkLinks(sql, co, division, tier, list, storedById);
+    } catch (err) {
+      console.error('[linked-entries] linked rows unread before a whole save:', err.message);
+      return { status: 503, body: UNCHECKED };
+    }
+    // A sales copy's rate never enters the list (the merge never saw it),
+    // but one sent and not taken still puts the linked row back to the
+    // stored rate, as the PUT does (trucking-keep.js: not taken).
+    let forKeep = list;
+    if (tier === 'sales') {
+      const sentRate = new Map();
+      for (const e of sent) if (isObj(e) && idOf(e) !== null && has(e, 'rate')) sentRate.set(idOf(e), e.rate);
+      if (sentRate.size) forKeep = list.map(e => (isObj(e) && sentRate.has(idOf(e)) ? Object.assign({}, e, { rate: sentRate.get(idOf(e)) }) : e));
+    }
+    const kept = keepTruckingRates({ tier, sent: forKeep, stored, lists: listNeeded(tier, forKeep, stored) ? await lists() : null });
+    merged = kept.list;
+    if (oldPage) {
+      try {
+        const r = await keepLinksOfOldPage(sql, co, division, merged, stored, 'tr_row_id');
+        merged = r.list;
+        linksKept = r.kept;
+      } catch (err) {
+        console.error('[linked-entries] linked rows unread before a whole save:', err.message);
+        return { status: 503, body: UNCHECKED };
+      }
+    }
+    last = { stored, merged, rates: kept.rates, pushIds: kept.pushIds, linksKept, deleted: m.deleted,
+      blobPrev: Array.isArray(value) && value.length ? value : null };
+    const answer = m.deleted.length ? { deleted: m.deleted } : {};
+    const same = JSON.stringify(stable(merged)) === JSON.stringify(stable(stored));
+    if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt: mctx.attempt, mode: 'whole', read: mctx.version, scopedKey });
+    if (same && !m.tombs.length && !m.lifts.length && !m.notes.length && !m.rejects.length && Array.isArray(value) && value.length) {
+      return { write: false, answer };
+    }
+    return { value: merged, tombs: m.tombs, lifts: m.lifts, notes: m.notes, rejects: m.rejects, answer };
+  };
+  const started = Date.now();
+  const out = await E.casBlob(sql, scopedKey, mutate, {
+    store: STORE, mode: 'whole', ids: copyIds, notes: true, who, userId: Number.isInteger(payload.userId) ? payload.userId : null,
+    tier, via: 'trucking-put', division,
+  });
+  if (out.status !== 200) {
+    if (out.status === 503 && out.body === E.UNAVAILABLE && Date.now() - started >= E.LONG_WAIT_MS) return { status: 409, body: E.BUSY };
+    return { status: out.status, body: out.body };
+  }
+  const written = out.landed ? out.value : (last ? last.merged : []);
+  const prev = last ? last.stored : [];
+  // Each on its own: one failing does not skip the rest. The mirror held to
+  // the version written (or, with nothing written, the list as it stands).
+  try {
+    const at = out.landed ? { list: written, version: out.version } : await listNow(sql, co, division);
+    if (at) await syncMirrorAt(sql, co, division, at.list, at.version);
+  } catch (err) { console.error('[trucking] normalize failed:', err.message); }
+  // The removed tickets' rows, held to the version written as the sync's
+  // statements are: a later write that put one back keeps its row.
+  const keptIds = new Set(written.map(idOf).filter(Boolean));
+  const removed = prev.map(idOf).filter(id => id !== null && !keptIds.has(id));
+  if (removed.length && out.landed && out.version) {
+    try {
+      await sql`
+        DELETE FROM trucking_entries
+         WHERE company_code = ${co} AND division = ${division} AND id = ANY(${removed})
+           AND EXISTS (SELECT 1 FROM app_data WHERE key = ${scopedKey} AND updated_at = ${out.version}::timestamptz)
+      `;
+    } catch (err) { console.error('[linked-entries] mirror rows of removed tickets left:', err.message); }
+  }
+  if (last && last.linksKept.length) {
+    try { await letGoOfGoneRows(sql, co, division, last.linksKept, unlinkTruckingRows); }
+    catch (err) { console.error('[row-links] trucking PUT', division, err.message); }
+  }
+  // As the PUT: the push ids kept, and those whose rate or link moved from
+  // the list the write replaced (the blob's; none where it was empty).
+  const pushIds = [...new Set([...(last ? last.pushIds : []), ...(last && last.blobPrev ? movedFrom(written, last.blobPrev) : [])])];
+  if (pushIds.length) {
+    try { if (helpers && typeof helpers.pushLinkedRates === 'function') await helpers.pushLinkedRates(sql, co, division, scopedKey, pushIds); }
+    catch (err) { console.error('[trucking] linked rows not given their rate:', err.message); }
+  }
+  const body = { ok: true };
+  if (tier === 'keeper' && last && Object.keys(last.rates).length) body.rates = last.rates;
+  if (last && last.deleted.length) body.deleted = last.deleted;
+  return { status: 200, body };
+}
+
+// ── Others writing the key ───────────────────────────────────────────────
+
+/**
+ * A ticket pointed back at a row an Undo of daily-row-ops.js brought back,
+ * written through the store as an op (the link, `_t`, `_e`, a note), so an
+ * old tab's whole save cannot cut it again. Answers as that file's relink:
+ * 'linked' (now, or already), 'gone', 'moved', 'taken' or 'left'.
+ */
+async function relinkTicket(sql, { companyCode: co, division, ticket, rowId, rawId, projectId, who }) {
+  if (!ticket || ticket.id == null) return 'none';
+  if (!DIVISIONS.includes(division)) return 'left';
+  let said = 'left';
+  try {
+    const out = await E.casBlob(sql, `${co}:${bareKey(division)}`, value => {
+      if (!Array.isArray(value)) { said = 'gone'; return { write: false }; }
+      const idx = value.findIndex(e => isObj(e) && e.id != null && String(e.id) === String(ticket.id));
+      if (idx === -1) { said = 'gone'; return { write: false }; }
+      const e = value[idx];
+      if (txt(e.project_id) !== txt(projectId)) { said = 'moved'; return { write: false }; }
+      const link = linkOf(e);
+      if (link === String(rowId)) { said = 'linked'; return { write: false }; }
+      if (link !== null) { said = 'taken'; return { write: false }; }
+      const next = value.slice();
+      next[idx] = Object.assign({}, e, { tr_row_id: rawId, _t: E.PH, _e: E.PH });
+      said = 'linked';
+      return { value: next, notes: [{ id: String(e.id), op: 'relink', before: { tr_row_id: e.tr_row_id === undefined ? null : e.tr_row_id }, after: { tr_row_id: rawId } }] };
+    }, { store: STORE, mode: 'op', who: who || null, division, via: 'op' });
+    if (out.status !== 200) return 'left';
+    if (out.landed) {
+      try {
+        await sql`UPDATE trucking_entries SET tr_row_id = ${String(rowId)}
+                  WHERE company_code = ${co} AND id = ${String(ticket.id)}
+                    AND (tr_row_id IS NULL OR tr_row_id = '')`;
+      } catch (err) { console.error('[linked-entries] re-link mirror', division, err.message); }
+    }
+    return said;
+  } catch (err) {
+    console.error('[linked-entries] could not re-link', division, err.message);
+    return 'left';
+  }
+}
+
+// ── The sweep (api/cron/mathis-actions-sweep.js) ─────────────────────────
+/** Ticket tombstones after 30 days (their receipts and notes are blob-entries.js's sweep's). */
+async function sweepLinkedEntries(sql) {
+  const gone = await sql`
+    DELETE FROM record_tombstones
+     WHERE kind = ${KIND} AND deleted_at < NOW() - make_interval(days => ${TOMB_DAYS}::int)
+    RETURNING 1 AS gone`;
+  return { linkedTombstonesSwept: gone.length };
+}
+
+module.exports = {
+  STORE, KIND, DIVISIONS, PAGE_FIELDS, OWN_FIELDS, HIDDEN_STAMPS, LIMITS, TOO_LARGE, WORDS, VIA_REMOVE, VIA_JOB,
+  ticketShown, tierOf, queryDivisionProblem, checkFields, nextTRNumber, handlePost, saveWholeList,
+  relinkTicket, sweepLinkedEntries, hooks,
+};

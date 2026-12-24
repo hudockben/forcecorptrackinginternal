@@ -203,13 +203,20 @@ const RESERVED_KINDS = Object.freeze([
 ]);
 // The stores later groups declare, by kind: each group adds its row here in
 // the commit that adds the store, so the sweep tidies every store's rows
-// whichever modules are loaded. Empty until the first store.
+// whichever modules are loaded.
 const STORES = Object.freeze({
   driver_login: 'fct_trucking_driver_logins',
   dispatch_haul: 'fct_trucking_schedule, fct_trucking_labor_schedule',
   sched_booking: 'fct_scheduler_assignments',
   sched_crew: 'fct_scheduler_crews',
   sched_time: 'fct_scheduler_assignments',
+  trucking_ticket: 'fct_trucking:<division>',
+});
+// The stores whose receipts and notes take a reserved kind of PR 6 rather
+// than <kind>_req / <kind>_was (defineStore's sideKinds, and the sweep):
+// only these, only these pairs.
+const SIDE_KINDS = Object.freeze({
+  trucking_ticket: Object.freeze({ reqKind: 'trucking_req', wasKind: 'trucking_was' }),
 });
 
 const KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
@@ -283,6 +290,12 @@ function mirrorGuardRefusal(fn) {
  *   addAt       'end' (default) or 'start': where an op adds an entry
  *   mirror      { sync(sql, { co, key, version, value }) }: every sql`...`
  *               statement of it carries the version guard (MIRROR_GUARD_RE)
+ *   sideKinds   true: its receipts and notes are the PR 6 kinds SIDE_KINDS
+ *               names for it (only a kind the table holds)
+ *   pr6Merge    true: the merge of PR 6's stores (tickets): no Undo of a
+ *               whole save's remove by a later whole save of the same login,
+ *               and a base gone only where an endpoint write since the
+ *               marker is known (its _e)
  */
 function defineStore(cfg) {
   if (!isObj(cfg)) throw new Error('defineStore: a store is an object');
@@ -308,8 +321,12 @@ function defineStore(cfg) {
   if (cfg.pageFields !== undefined && typeof cfg.pageFields !== 'function' && !Array.isArray(cfg.pageFields)) {
     throw new Error('defineStore: pageFields is a function of the tier, or a list');
   }
+  if (cfg.sideKinds !== undefined && cfg.sideKinds !== true) throw new Error('defineStore: sideKinds is true or left out');
+  if (cfg.sideKinds === true && !has(SIDE_KINDS, cfg.kind)) throw new Error(`defineStore: kind "${cfg.kind}" has no side kinds (SIDE_KINDS)`);
+  const side = cfg.sideKinds === true ? SIDE_KINDS[cfg.kind] : null;
   const store = Object.freeze({
-    kind: cfg.kind, wasKind: `${cfg.kind}_was`, reqKind: `${cfg.kind}_req`,
+    kind: cfg.kind, wasKind: side ? side.wasKind : `${cfg.kind}_was`, reqKind: side ? side.reqKind : `${cfg.kind}_req`,
+    pr6Merge: cfg.pr6Merge === true,
     key: cfg.key, division: cfg.division == null ? null : String(cfg.division),
     shape: cfg.shape, path, removedPath: pathOf(cfg.removedPath), entryShape,
     id: cfg.id, serverOnly: Object.freeze((cfg.serverOnly || []).map(String)),
@@ -735,7 +752,8 @@ async function casBlob(sql, scopedKey, mutate, opts = {}) {
         await hooks._beforeWrite({ attempt, phase, mode, read: ctx.version, key: bare, scopedKey, holder, holding });
       }
       const p = {
-        scopedKey, co, bare, kind: store.kind, wasKind: store.wasKind, reqKind: store.reqKind, division: store.division,
+        scopedKey, co, bare, kind: store.kind, wasKind: store.wasKind, reqKind: store.reqKind,
+        division: opts.division !== undefined ? opts.division : store.division,
         base: ctx.version, holder, who, via, rid, userId: Number.isInteger(opts.userId) ? opts.userId : null,
         print: opts.print === undefined ? null : String(opts.print), read: ctx.version,
         value: safe.text,
@@ -1044,8 +1062,8 @@ function runOp(sql, scopedKey, store, req, opts = {}) {
  * (as an `_l` it holds: a page whose copy no longer holds an entry of that
  * read), and `own`, the login sending the copy: then an `_a` of that login
  * is no lower bound, since the copy may hold the entry because it added it,
- * not because it read anything since (the Scheduler's saves; without `own`,
- * as before).
+ * not because it read anything since (the Scheduler's saves and the trucking
+ * tickets' whole saves; without `own`, as before).
  * { at, kind: 'exact' | 'lower' | 'none' }; 'none' is older than every stamp.
  */
 function markerOf(store, storedList, copyList, { base, readVersion, read, own } = {}) {
@@ -1114,7 +1132,7 @@ function mergeEntries(store, stored, copy, ctx) {
       const differ = fields.filter(f => has(c.entry, f) && !sameValue(c.entry[f], s.entry[f]));
       const entry = Object.assign({}, s.entry);
       const notes = notesFor.get(c.id) || [];
-      const baseGone = later(s.entry._t, marker.at) && oldMarker && (marker.kind === 'exact' || !notes.length);
+      const baseGone = later(store.pr6Merge ? s.entry._e : s.entry._t, marker.at) && oldMarker && (marker.kind === 'exact' || !notes.length);
       const stale = {};
       const taken = [];
       for (const f of differ) {
@@ -1152,7 +1170,7 @@ function mergeEntries(store, stored, copy, ctx) {
     const tomb = ctx.tombs && ctx.tombs.get(c.id);
     if (tomb) {
       const was = snapEntry(tomb);
-      if (tomb.via === VIA.whole && tomb.by === who && tombAgeOk(tomb, UNDO_HOURS)) {
+      if (tomb.via === VIA.whole && tomb.by === who && tombAgeOk(tomb, UNDO_HOURS) && !store.pr6Merge) {
         // The page's own Undo of its own whole save's remove.
         const keep = {};
         if (isObj(was)) for (const k of ['_c', '_a', '_ab']) if (has(was, k)) keep[k] = was[k];
@@ -1173,15 +1191,22 @@ function mergeEntries(store, stored, copy, ctx) {
 
   // Only stored: kept where the copy never saw it, else removed (with a
   // tombstone only where the copy saw it as it stands).
+  // pr6Merge: an empty copy (let through only where the save's own guards
+  // allow it: one entry stored, or a wipe asked for) removes what is stored
+  // (not another program's entries), each with its tombstone, as its delete
+  // of the last entry; and an entry no write of the engine has changed (no
+  // `_t`) stands as every copy saw it, so a copy that dates its read nowhere
+  // ('none') still leaves its tombstone.
+  const emptied = store.pr6Merge && !C.all.length;
   const kept = [];
   S.all.forEach((s, idx) => {
     if (s.id === null || copyIds.has(s.id)) return;
     const e = s.entry;
     const keep = isInjected(store, s.id) || later(e._c, marker.at) || later(e._r, marker.at)
       || (later(e._a, marker.at) && e._ab !== who);
-    if (keep) { kept.push({ idx, item: { id: s.id, entry: e, group: s.group } }); return; }
+    if (keep && !(emptied && !isInjected(store, s.id))) { kept.push({ idx, item: { id: s.id, entry: e, group: s.group } }); return; }
     out.changed = true;
-    if (marker.kind !== 'none' && !later(e._t, marker.at)) {
+    if (emptied || ((marker.kind !== 'none' || store.pr6Merge) && !later(e._t, marker.at))) {
       const snapshot = store.shape === 'map-of-arrays' ? { entry: e, group: s.group } : e;
       out.tombs.push({ id: s.id, snapshot, reason: 'deleted', via: VIA.whole });
     }
@@ -1415,7 +1440,8 @@ const missingTable = (err, table) => new RegExp(`${table}.*does not exist`, 'i')
  */
 async function sweepBlobEntries(sql, { kinds } = {}) {
   const all = [...new Set(Object.keys(STORES).concat(Array.isArray(kinds) ? kinds : []))].filter(k => kindRefusal(k) === null);
-  const reqKinds = all.map(k => `${k}_req`), wasKinds = all.map(k => `${k}_was`);
+  const side = k => (has(SIDE_KINDS, k) ? SIDE_KINDS[k] : { reqKind: `${k}_req`, wasKind: `${k}_was` });
+  const reqKinds = all.map(k => side(k).reqKind), wasKinds = all.map(k => side(k).wasKind);
   let receipts = [], notes = [], leases = [];
   if (all.length) {
     try {
@@ -1460,4 +1486,5 @@ module.exports = {
   syncMirror, sweepBlobEntries,
   BUSY, GONE, REFUSED, RID_TAKEN, NOT_YOURS, ALREADY_THERE, WAS_REMOVED, UNREADABLE_SHAPE, UNAVAILABLE, UNAVAILABLE_MAYBE,
   hooks,
+  SIDE_KINDS, PH_JSON, jsonSafe, stampLatest, sideRead, waitBeforeAttempt,
 };

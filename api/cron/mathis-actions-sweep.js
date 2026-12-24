@@ -84,6 +84,18 @@ module.exports = async (req, res) => {
     console.error('[mathis-actions-sweep] blob entries', err && err.message);
     answer.body.blobSweep = 'not finished';
   }
+  // The trucking tickets' tombstones after 30 days (api/lib/linked-entries.js;
+  // their receipts and notes are the part above's). Loaded here for the same
+  // reason.
+  try {
+    const { sweepLinkedEntries } = require('../lib/linked-entries');
+    const linked = await sweepLinkedEntries(sql);
+    console.log('[mathis-actions-sweep] linked entries', JSON.stringify(linked));
+    Object.assign(answer.body, linked);
+  } catch (err) {
+    console.error('[mathis-actions-sweep] linked entries', err && err.message);
+    answer.body.linkedSweep = 'not finished';
+  }
   let lists;
   try {
     lists = await sweepListRows(sql);
