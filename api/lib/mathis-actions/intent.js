@@ -641,8 +641,12 @@ function deleteTargets(text, families) {
   };
   for (const o of deleteObjects(joinScaleName(text))) {
     const { w, i, obj, head, p, container, containerHead, only } = o;
-    // "remove the contact from the Rebar #4 row": a field of that row.
-    if (ONE_RECORD.has(containerHead)) continue;
+    // "remove the contact from the Rebar #4 row": a field of that row. A
+    // change order on a bid line is the line's own record, never a field of
+    // it (PR 4 G4: "delete change order 2 on the bid line for cost code 2100 /
+    // 05", "… from the 2100 / 05 bid line"): the bid line's delete, no other.
+    const coOnLine = ONE_RECORD.has(containerHead) && families.includes('bid-line') && obj.some(x => /^changeorders?$/.test(x));
+    if (ONE_RECORD.has(containerHead) && !coOnLine) continue;
     const rest = w.slice(p).join(' ');
     const removing = /^remov/.test(w[i]);
     // "remove the Geotech Report.pdf from the Submittals folder": out of a
@@ -652,6 +656,7 @@ function deleteTargets(text, families) {
       const nouns = RECORD_NOUNS[f];
       if (!nouns) continue;
       if (only && only !== f) continue;
+      if (coOnLine && f !== 'bid-line') continue;
       // A list read on past its clause (G6) counts only when it ends on the
       // family's record noun, or is taken off the family's list by name; and
       // never when a member of it is a field ("remove the SCA status and dates
@@ -1062,6 +1067,30 @@ const JOB_NUMBER_ALL = new RegExp(JOB_NUMBER.source, 'g');
 // Pinwheel Park Field job"): the job's box (F0's cardBoxDelete), so the
 // job's change, never the list's delete.
 const jobBoxTakenOff = t => deleteObjects(t).some(o => cardBoxDelete(o) && (JOB_WORD.test(o.w.join(' ')) || JOB_NUMBER.test(t)));
+// One job's own Field Type or Scope of Work given a value, the job named
+// anywhere in the request: "On the Willow Bend Fields job set the field type
+// to Synthetic (and the scope of work to Full Conversion)", "set field type
+// Synthetic on the Willow Bend Fields job", "on the … job set the scope of
+// work to … and the field type to …". The box is said singular (the plural
+// is the list's), a set or change word gives it its value ("to Synthetic",
+// "as Synthetic", or the value right after it), and one job is named: its
+// number, or a word before "job" or "project" (F0's BOX_ONE_JOB: "the
+// Willow Bend Fields job", "this job"; never "the job card", "each job" or
+// "all jobs"). No list word ("the field type options", "the Scope of Work
+// list"), no Daily Tracking row (whose Field Type is the row's own), and no
+// record of another family but the pick list's, which "field type" opens
+// as it did (the list's tools stay beside the job's).
+const JOB_BOX_SET = new RegExp('\\b(?:set|sets|setting|change|changes|changing|make|makes|making|update|updates|updating|switch|switches|switching)\\s+'
+  + '(?:(?:the|its|their|this|that)\\s+)?(?:field[\\s-]+type|scope\\s+of\\s+work)\\s+(?:to\\s+(?:be\\s+)?|as\\s+)?'
+  + '(?!(?:on|for|of|in|from|at|by|with|and|or|to|into|onto|off|is|was|list|lists|drop[\\s-]?downs?|options|choices|menus?)\\b)[\\w"\'\u2018\u201c]', 'i');
+const JOB_BOX_LIST = /\b(?:drop[\s-]?downs?|lists?|choices|options|menus?|pickers?|manage[\s-]+lists?|pick[\s-]*lists?)\b/i;
+const JOB_BOX_NOT = /\bdaily\b|\brows?\b|\bentr(?:y|ies)\b|\btime\s*-?\s*sheets?\b|\bhauls?\b|\bloads?\b/i;
+const otherThanList = t => NOUN_RE.test(t) || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && f !== 'pick-list' && familyNamed(f, t));
+// Never some jobs or every job ("on every Turf job", "for each open job",
+// "for any new job"): a value for the jobs as a whole is the list's.
+const BOX_SOME_JOBS = /\b(?:every|each|all|any)\s+(?:[\w-]+\s+){0,2}(?:jobs?|projects?)\b/i;
+const jobBoxSet = t => JOB_BOX_SET.test(t) && !JOB_BOX_LIST.test(t) && !JOB_BOX_NOT.test(t) && !BOX_SOME_JOBS.test(t)
+  && (JOB_NUMBER.test(t) || BOX_ONE_JOB.test(clauseWords(t).join(' '))) && !BOX_ALL_JOBS.test(clauseWords(t).join(' ')) && !otherThanList(t);
 const JOB_SITE_PLACE = /\b(?:jobs?|projects?)[\s-]+sites?\b/gi;
 function jobNamed(t) {
   if (JOB_READ_ASK.test(t)) return false;
@@ -1076,7 +1105,7 @@ function jobNamed(t) {
   // field no row has is the job's ("in daily tracking change the field type
   // on job MR-101" is the rows').
   const attached = JOB_ATTACHED.test(tj.replace(JOB_SITE_PLACE, 'jobsite')) && !DAILY_ROW_NAMED.test(t);
-  return attached || JOB_STRONG.test(t) || !otherNamed(t);
+  return attached || JOB_STRONG.test(t) || jobBoxSet(t) || !otherNamed(t);
 }
 FAMILY_NOUNS.job = { test: t => jobNamed(t) };
 // A name put on or taken off a job's assigned list; a job put on hold or
@@ -1659,7 +1688,7 @@ const BOX_ALL_JOBS = new RegExp('\\b(?:the|a|an|each|every|all|our|any)\\s+(?:jo
   + '|\\b(?:field[\\s-]+types?|scopes?\\s+of\\s+works?)\\s+(?:for|of|on|in)\\s+(?:all\\s+|the\\s+|our\\s+)?(?:jobs|projects)\\b'
   + '|\\b(?:on|in|of|for|from)\\s+(?:the\\s+|each\\s+|every\\s+|a\\s+|all\\s+|our\\s+)?(?:jobs?|projects?)(?:\'s|s\')?[\\s-]+(?:cards?|details)\\b');
 const BOX_ONE_JOB = new RegExp('(?:^|\\s)(?!po-)[a-z]{1,5}-\\d{2,}(?=\\s|$)|\\b(?:job|project)\\s*#?\\s*[a-z0-9][\\w-]*\\d'
-  + '|(?:^|\\s)(?!(?:the|a|an|each|every|all|our|any|your|my|their|from|on|of|for|in|to|off|at|by|with|and|or|remove|removes|removing|delete|deletes|deleting'
+  + '|(?:^|\\s)(?!(?:the|a|an|each|every|all|our|any|your|my|their|new|next|no|open|active|from|on|of|for|in|to|off|at|by|with|and|or|remove|removes|removing|delete|deletes|deleting'
   + '|erase|erases|erasing|clear|clears|clearing|take|takes|taking|get|rid)\\s)[a-z0-9][\\w\'&.-]*\\s+(?:job|project)(?=\\s|$)');
 const BOX_DET = new Set(['the', 'a', 'an', 'its', 'this', 'that', 'their', 'his', 'her', 'my', 'our', 'your', 'job', 'jobs', 'project', 'projects', 'card', 'cards']);
 /** Is this delete object (deleteObjects) one job's own Field Type or Scope of Work, not a value off the list? */
@@ -1701,6 +1730,8 @@ const BID_LINE_WORD = /\blines?\b/i;
 const BID_LINE_FIELD = /\bunit\s+costs?\b|\bquantit(?:y|ies)\b|\bqty\b|\bcost[\s-]*codes?\b/i;
 const BID_LINE_STATE = /\bstart\s+date\b|\btarget\s+date\b|\b(?:in)?complete\b/i;
 const BID_QTY = /(?:^|\s)[+-]?\d[\d,]*(?:\.\d+)?\b/;
+const BID_CO_CODE = /\bcost[\s-]*codes?\s*#?\s*\d/i;
+const BID_LINE_OWN = /\bunit\s+costs?\b|\bquantit(?:y|ies)\b|\bqty\b/i;
 // Read as the gate reads them (familyNamed: "the Job Cost report" is a
 // report's though it names no custom report). Fuel Admin's statement and
 // match lines and the crew Scheduler's bookings, note lines and board rows
@@ -1713,6 +1744,14 @@ function bidNamed(t) {
   if (JOB_READ_ASK.test(t) || BID_NOT.test(t)) return false;
   if (FAMILY_NOUNS.planner && FAMILY_NOUNS.planner.test(t)) return false;
   if (BID_EXPLICIT.test(t)) return true;
+  // A change order, or a line's quantity, unit cost, dates or Complete, on a
+  // line's numbered cost code, its job named ("delete change order 2 on cost
+  // code 2100 / 05 of the … job", "change the unit cost of cost code 2100 to
+  // 45 on the … job", "mark cost code 2100 complete on job MR-101"): the
+  // line's, though "cost code" names the Manage Lists list too (its tools stay
+  // beside, as they did; a list entry has none of these fields).
+  if ((BID_CO.test(t) || BID_LINE_OWN.test(t) || BID_LINE_STATE.test(t)) && BID_CO_CODE.test(t) && jobPointed(t) && !BID_CO_ELSEWHERE.test(t)
+    && !NOUN_RE.test(t) && !PICK_LIST_NAMED.test(t) && !bidYields(t, 'pick-list')) return true;
   if (NOUN_RE.test(t) || bidYields(t)) return false;
   if (BID_CO.test(t)) return !BID_CO_ELSEWHERE.test(t) && (BID_STRONG.test(t) || BID_LINE_WORD.test(t) || BID_LINE_FIELD.test(t) || jobPointed(t) || BID_QTY.test(t));
   if (BID_STRONG.test(t)) return true;

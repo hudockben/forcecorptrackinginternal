@@ -87,6 +87,13 @@ function* eventsFor(turn) {
     yield { type: 'content_block_stop', index };
     index++;
   }
+  for (let i = 0; i < (turn.tools || []).length; i++) {
+    const t = turn.tools[i];
+    yield { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `tu_${i}_${index}`, name: t.name } };
+    yield { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.input || {}) } };
+    yield { type: 'content_block_stop', index };
+    index++;
+  }
   yield { type: 'message_delta', delta: { stop_reason: turn.stop || 'end_turn' } };
   yield { type: 'message_stop' };
 }
@@ -822,6 +829,106 @@ async function chat() {
     && (one.input_schema.required || []).includes('job') && /One line per card/.test(one.description), one && [Object.keys(one.input_schema.properties || {}), one.input_schema.required]);
 }
 
+// ── A change order's delete, asked for on its bid line or its line's cost code ──
+async function coDeleteAsked() {
+  section('The chat turn: a change order\'s delete asked for on the bid line, on the line by its codes, or on its cost code with the job named, offers its delete tool');
+  await seedAll();
+  const LD = 'propose_list_entry_delete';
+  // Before: the first three opened bid-line with no delete (a change order
+  // "on the bid line" read as a field of that line), the next two the Manage
+  // Lists tools alone ("cost code" names that list too).
+  const ASKED = [
+    'Delete change order 1 on the bid line for cost code 2100 / 05 on the Maple Run Fields job',
+    'Delete change order 1 from the 2100 / 05 bid line on the Maple Run Fields job',
+    'Remove change order 1 from the 05 line on job MR-101',
+    'Delete change order 1 on cost code 2100 / 05 of the Maple Run Fields job',
+    'Remove change order 1 from cost code 2100 / 05 on job MR-101',
+  ];
+  for (const t of ASKED) {
+    const r = intent.readIntent(t);
+    ok(`"${t}": bid-line, its delete; never a list's delete`, r.families.includes('bid-line') && same(r.delFamilies, ['bid-line']), r);
+  }
+  // As before: the line's own field off a line is no delete; a cost code
+  // taken off its list is the list's; a change order with no job named, or
+  // on an order, names no bid line (Default (d): a bid line by its codes
+  // with no "cost code" is asked which).
+  for (const [t, f, d] of [
+    ['Delete the quantity from the 2100 / 05 bid line on the Maple Run Fields job', ['bid-line'], []],
+    ['Delete cost code 2100 from the cost codes list', ['pick-list'], ['pick-list']],
+    ['Delete change order 1 on cost code 2100 / 05', ['pick-list'], []],
+    ['Delete change order 1 on cost code 2100 of PO-0043', [], []],
+  ]) ok(`(control) "${t}": ${f.join(', ') || 'nothing'}${d.length ? ', a delete of ' + d.join(', ') : ', no delete'}`, same(intent.readIntent(t).families, f)
+    && same(intent.readIntent(t).delFamilies, d), intent.readIntent(t));
+
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  for (const t of ASKED) {
+    for (const user of ['turf.level3', 'turf.admin']) {
+      await ask(user, { message: t, renders: CONSOLE, turnId: turnId() });
+      const got = offered();
+      ok(`${user} "${t}": ${CO_DEL}, never a list's delete`, got.includes(CO_DEL) && !got.includes(LD), got);
+    }
+  }
+
+  // The card through the model, confirmed typed: the change order off its line.
+  const msg = ASKED[0];
+  script = (body, i) => (i === 0 && (body.tools || []).some(x => x.name === CO_DEL)
+    ? { tools: [{ name: CO_DEL, input: { job: 'Maple Run Fields', cost_code: '2100', sub_code: '05', number: 1 } }], stop: 'tool_use' }
+    : { text: 'The card is ready.', stop: 'end_turn' });
+  await seedAll();
+  const r = await ask('turf.level3', { message: msg, renders: CONSOLE, turnId: turnId(), today: TODAY });
+  const p = r.body && r.body.proposals && r.body.proposals[0];
+  ok(`turf.level3 "${msg}": the red change order delete card, typed "05 CO 1"; nothing written yet`, Boolean(p) && p.kind === 'bid.co.delete' && p.status === 'proposed'
+    && p.danger === true && p.confirm && p.confirm.typed === '05 CO 1' && (await lineOf('turf', 'b1')).change_orders.length === 1,
+  p ? { kind: p.kind, status: p.status, confirm: p.confirm } : r.body);
+  const c = p ? await confirm('turf.level3', Object.assign({}, p, { thread: r.body.threadId })) : null;
+  ok('  confirmed typed: the change order off the 2100 / 05 line, the other lines as they were', done(c) && (await lineOf('turf', 'b1')).change_orders.length === 0
+    && same(((await job('turf')) || { bidItems: [] }).bidItems.slice(1), MAPLE().bidItems.slice(1)), [statusOfC(c), await lineOf('turf', 'b1')]);
+  script = null;
+}
+
+// ── Found in review: a line's own field on its numbered cost code; a change order's column in a report ──
+
+async function costCodeAsked() {
+  section('A line\'s quantity, unit cost, dates or Complete asked on its numbered cost code, the job named: the line\'s tools beside the list\'s');
+  // Before: the Manage Lists tools alone ("cost code" names that list), whose
+  // entries have none of these fields.
+  for (const t of [
+    'change the unit cost of cost code 2100 to 45 on the Maple Run Fields job', 'change the quantity of cost code 2100 on job MR-101 to 1200',
+    'set the qty for cost code 2100 / 05 on the Maple Run Fields job to 900', 'mark cost code 2100 complete on job MR-101',
+    'set the start date of cost code 2100 on job MR-101 to 2026-03-02',
+  ]) {
+    const r = intent.readIntent(t);
+    ok(`"${t}": bid-line, the pick list beside it, no delete`, same(r.families, ['pick-list', 'bid-line']) && same(r.delFamilies, []), r);
+  }
+  // As before: no job named, a list word, an order's code, the cost code itself changed or taken off.
+  for (const [t, f, d] of [
+    ['change the unit cost of cost code 2100 to 45', ['pick-list'], []], ['change the unit cost of cost code 2100 in the cost codes list to 45', ['pick-list'], []],
+    ['change the quantity on cost code 2100 for job MR-101 in Manage Lists to 1200', ['pick-list'], []], ['change the quantity of cost code 2100 on PO-0043 to 10', [], []],
+    ['change cost code 2100 on job MR-101 to 2200', ['pick-list'], []], ['remove cost code 2100 from job MR-101', ['pick-list'], ['pick-list']],
+  ]) ok(`(control) "${t}": ${f.join(', ') || 'neither'}${d.length ? ', its delete' : ''}`, same(intent.readIntent(t).families, f) && same(intent.readIntent(t).delFamilies, d), intent.readIntent(t));
+
+  section('A change order\'s column in a report, or a change order named beside another family, is never a bid line\'s delete (the families read as the gate reads them)');
+  // Before: bid-line and its red delete beside the report's (or Fuel Admin's) tools.
+  for (const [t, f] of [
+    ['delete change order 1 on cost code 2100 / 05 of job MR-101 from the Job Cost report', ['report', 'pick-list']],
+    ['remove the change order column for cost code 2100 on job MR-101 from the Job Cost report', ['report', 'pick-list']],
+    ['delete change order 1 on cost code 2100 for truck TR-104 on the October statement', ['fuel-admin', 'pick-list']],
+  ]) ok(`"${t}": ${f.join(', ')}; no bid line, no bid line delete`, same(intent.readIntent(t).families, f) && !intent.readIntent(t).delFamilies.includes('bid-line'), intent.readIntent(t));
+
+  await seedAll();
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  for (const [message, user, want] of [
+    ['change the quantity of cost code 2100 on job MR-101 to 1200', 'turf.level3', LINE], ['change the unit cost of cost code 2100 to 45 on the Maple Run Fields job', 'turf.admin', LINE],
+    ['mark cost code 2100 complete on job MR-101', 'turf.level2', COMPLETE],
+  ]) {
+    await ask(user, { message, renders: CONSOLE, turnId: turnId() });
+    ok(`${user} "${message}": ${want}`, offered().includes(want), offered());
+  }
+  await ask('turf.level3', { message: 'remove the change order column for cost code 2100 on job MR-101 from the Job Cost report', renders: CONSOLE, turnId: turnId() });
+  ok('turf.level3 "remove the change order column … from the Job Cost report": no bid line tool', !offered().some(n => G4_TOOL.test(n)), offered());
+  script = null;
+}
+
 // ── Found in review: the division asked at the asker's level; the families a bid line yields to ──
 
 async function askedAndYields() {
@@ -1118,7 +1225,7 @@ async function reviewed() {
   await q('DELETE FROM projects WHERE company_code = $1', [CO]).catch(() => {});
 }
 
-const STEPS = [wiring, handler, whoMay, kinds, tiers, chat, askedAndYields, guard, reviewed];
+const STEPS = [wiring, handler, whoMay, kinds, tiers, chat, coDeleteAsked, costCodeAsked, askedAndYields, guard, reviewed];
 (async () => {
   try {
     await setUp();

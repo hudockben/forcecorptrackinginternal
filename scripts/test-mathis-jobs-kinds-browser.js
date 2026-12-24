@@ -33,6 +33,10 @@
  *  - Turf: the owed read waits for a save of the page's own to another job
  *    (tried again until it has landed), and then for a box the person went
  *    into meanwhile to be left.
+ *  - Turf: a job's Field Type and Scope of Work asked for with the job named
+ *    first, or after the value, at level 2 and level 3: the job's card (never
+ *    a list's alone), confirmed, and the open job card shows both without a
+ *    reload.
  * And who is offered the tools: a floating panel on a page that does not list
  * 'job' none of them; one that does, the job fields; a level 1 none.
  *
@@ -149,6 +153,13 @@ function standIn(words) {
   if ((m = /^set the scope of work on the (.+?) job in (Turf Management|Paving) to (.+?)\s*$/i.exec(words))) {
     return { tool: 'propose_job_fields', input: { division: m[2], job: m[1], fields: { scope_of_work: m[3] } } };
   }
+  // The job named first, or after the value (section 9).
+  if ((m = /^on the (.+?) job in (Turf Management|Paving) set the field type to (.+?) and the scope of work to (.+?)\s*$/i.exec(words))) {
+    return { tool: 'propose_job_fields', input: { division: m[2], job: m[1], fields: { field_type: m[3], scope_of_work: m[4] } } };
+  }
+  if ((m = /^set field type (.+?) on the (.+?) job in (Turf Management|Paving)\s*$/i.exec(words))) {
+    return { tool: 'propose_job_fields', input: { division: m[3], job: m[2], fields: { field_type: m[1] } } };
+  }
   if ((m = /^in the projection planner for (.+?) in (Turf Management|Paving|Kiewit Pinetree|Kiewit Mansio) plan (.+?) on cost code (\S+) \/ (\S+) on (\d{4}-\d\d-\d\d)\s*$/i.exec(words))) {
     return { tool: 'propose_planner_day', input: { division: m[2], job: m[1], cost_code: m[4], sub_code: m[5], date: m[6], add_employees: [m[3]] } };
   }
@@ -182,6 +193,8 @@ const DIVS = ['turf', 'paving', 'kiewit', 'mansio'];
 const PEOPLE = {
   'lee.a':  { name: 'Lee A.',  roles: { turf: 'admin', paving: 'admin', kiewit: 'admin', mansio: 'admin' } },
   'kim.l1': { name: 'Kim L.',  roles: { turf: 'level1', paving: 'level1' } },
+  'tia.l2': { name: 'Tia M.',  roles: { turf: 'level2' } },
+  'max.l3': { name: 'Max R.',  roles: { turf: 'level3' } },
 };
 const IDS = {}, TOKENS = {};
 const PAGES = {
@@ -684,6 +697,52 @@ async function scopeShown(d) {
   await ctx.close();
 }
 
+// ── 9. A job's Field Type and Scope of Work asked for with the job named first, or after the value ──
+// Before, neither wording opened the job's tool: Turf level 2 got no tool, level 3 the Manage Lists tools alone.
+async function boxAsked(d) {
+  await seed();
+  await putKey(PAGES[d].prefix + 'project_' + JOB, Object.assign(JOBREC(), { 'field-type': 'Soccer', 'scope-of-work': 'Full Conversion' }));
+  const label = PAGES[d].label;
+  const SOW = `select[data-scope-of-work-job="${JOB}"]`, FT = `select[data-field-type-job="${JOB}"]`;
+  const valueOf = (tab, sel) => tab.page.evaluate(x => { const el = document.querySelector(x); return el ? el.value : null; }, sel);
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 }, deviceScaleFactor: 1 });
+  const T = await openJobPage(ctx, 'lee.a', d);
+  await T.page.evaluate(id => goToProject(id), JOB);
+  await T.page.evaluate(id => { const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, JOB);
+  await T.page.waitForSelector(SOW, { timeout: 10000 });
+  await T.page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+  await quiet(T);
+  const consoles = [];
+  for (const [user, words, want] of [
+    ['tia.l2', `On the Willow Bend Fields job in ${label} set the field type to Baseball and the scope of work to Resurface`, { ft: 'Baseball', sow: 'Resurface' }],
+    ['max.l3', `set field type Soccer on the Willow Bend Fields job in ${label}`, { ft: 'Soccer', sow: 'Resurface' }],
+  ]) {
+    const C = await openConsole(ctx, user);
+    consoles.push(C);
+    const lists0 = J(await getKey(PAGES[d].prefix + 'lists'));
+    await ask(C, words);
+    ok(`${user} "${words}": the job's tool offered${user === 'tia.l2' ? '' : ' (the Manage Lists tools beside it, as "field type" opens them), never a list delete'}`,
+      offeredLast().includes('propose_job_fields') && !offeredLast().includes('propose_list_entry_delete'), offeredLast());
+    let card = await waitCard(C, c => c.status === 'proposed', 8000);
+    const keys = card ? card.rows.map(r => r.k) : [];
+    ok(`  the job's card, green: Job, Division, ${want.sow === 'Resurface' && user === 'tia.l2' ? 'Field Type and Scope of Work' : 'Field Type'}, the value as asked`,
+      Boolean(card) && card.status === 'proposed' && hue(card.confirmBg) === 'green' && keys.includes('Job') && keys.includes('Field Type')
+      && card.rows.some(r => r.k === 'Field Type' && r.v.includes(want.ft)) && (user !== 'tia.l2' || card.rows.some(r => r.k === 'Scope of Work' && /Resurface/.test(r.v))),
+    card && [card.status, card.rows, card.text && card.text.slice(0, 300)]);
+    if (!card || card.status !== 'proposed') continue;
+    card = await confirmCard(C);
+    const s = await stored(d);
+    ok(`  confirmed: done, stored Field Type ${want.ft} and Scope of Work ${want.sow}; the lists untouched`, card && card.status === 'done' && s['field-type'] === want.ft
+      && s['scope-of-work'] === want.sow && J(await getKey(PAGES[d].prefix + 'lists')) === lists0, card && [card.status, card.res, card.err, s['field-type'], s['scope-of-work']]);
+    const shown = await until(async () => (await valueOf(T, FT)) === want.ft && (await valueOf(T, SOW)) === want.sow, 20000);
+    ok(`  the open job card shows Field Type ${want.ft} and Scope of Work ${want.sow} without a reload`, shown, [await valueOf(T, FT), await valueOf(T, SOW)]);
+    await shot(C, `job-box-asked-${d}-${user}`);
+  }
+  ok(`${label}: no save banner, no line, no script error on the page or the consoles`, (await saveError(T)) === '' && !(await lines(T)).length
+    && T.page.errors.length === 0 && consoles.every(C => C.errors.length === 0), [await saveError(T), await lines(T), T.page.errors, consoles.map(C => C.errors)]);
+  await ctx.close();
+}
+
 // ── 6. Who is offered these tools ───────────────────────────────────────────
 async function offered() {
   await seed();
@@ -722,6 +781,7 @@ async function offered() {
     await section('7. tracker.html: the owed read waits for a save of the page\'s own, then for the focus', ownSaveWaits);
     await section('8. paving.html: an open job card\'s Scope of Work shows what Mathis set, without a reload', () => scopeShown('paving'));
     await section('8b. tracker.html: the same', () => scopeShown('turf'));
+    await section('9. tracker.html: a job\'s Field Type and Scope of Work asked for with the job named first, or after the value (Turf level 2 and 3): the job\'s card', () => boxAsked('turf'));
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

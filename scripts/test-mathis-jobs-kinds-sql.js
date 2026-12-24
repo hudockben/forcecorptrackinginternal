@@ -1144,6 +1144,69 @@ async function chat() {
   script = null;
 }
 
+// ── T7b: one job's Field Type or Scope of Work asked for, the job named first or after the value ──
+
+async function boxAsked() {
+  section('T7b: one job\'s Field Type or Scope of Work given a value, the job named before it or after the value: the job\'s tool at Turf level 2 and 3, never a list\'s alone');
+  await seedAll();
+  const F = 'propose_job_fields', LT = 'propose_list_entry', LC = 'propose_list_entry_change', LD = 'propose_list_entry_delete';
+  // Before: none of these opened the job family (the pick list alone, which
+  // "field type" opens): no tool at level 2, the Manage Lists tools alone at level 3.
+  const ASKED = [
+    'On the Maple Run Fields job set the field type to Baseball',
+    'On the Maple Run Fields job set the field type to Baseball and the scope of work to Resurface',
+    'set field type Baseball on the Maple Run Fields job',
+    'set field type Baseball and scope of work Resurface on the Maple Run Fields job',
+    'on the Maple Run Fields job set the scope of work to Resurface and the field type to Baseball',
+    'Set the field type to Baseball on the Maple Run Fields job', 'For job MR-101 set the field type to Baseball', 'set field type Baseball on MR-101',
+  ];
+  for (const t of ASKED) {
+    const r = intent.readIntent(t);
+    ok(`"${t}": the job family, the pick list beside it as "field type" opens it; no delete`, same(r.families, ['pick-list', 'job']) && !r.delFamilies.length, r);
+  }
+  // A list meant, or no one job named: never the job family (Defaults 11 and 12).
+  for (const t of [
+    'Add Baseball to the field types on the Maple Run Fields job', 'Set the field type options to Baseball and Soccer for the Maple Run Fields job',
+    'Change the field type Baseball to Little League in the Field Types list', 'Change the field type Baseball to Little League on the job cards',
+    'Rename the field type Baseball to Little League on the Maple Run Fields job', 'Set the field type to Baseball for every job',
+    'Set the field type to Baseball on the job card', 'Add Resurface to the scope of work list for the Maple Run Fields job',
+    'Set the scope of work choices to Resurface for the Maple Run Fields job', 'Add Baseball as a field type for the Maple Run Fields job',
+    'set the field type to Baseball in Manage Lists for the Maple Run Fields job', 'Set the field type to Baseball on PO-0043',
+  ]) ok(`(control) "${t}": never the job family`, !intent.readIntent(t).families.includes('job'), intent.readIntent(t).families);
+
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  for (const [t, users] of ASKED.map((x, i) => [x, i < 5 ? ['turf.level2', 'turf.level3'] : ['turf.level2']])) {
+    for (const user of users) {
+      await ask(user, { message: t, renders: CONSOLE, turnId: turnId() });
+      const got = offered();
+      ok(`${user} "${t}": ${F}${user === 'turf.level2' ? ', no list tool' : ', never a list delete'}`, got.includes(F) && !got.includes(LD)
+        && (user !== 'turf.level2' || ![LT, LC].some(n => got.includes(n))), got);
+    }
+  }
+
+  // The card through the model, confirmed: the job's two boxes, the lists untouched.
+  const msg = 'On the Maple Run Fields job set the field type to Baseball and the scope of work to Resurface';
+  script = (body, i) => (i === 0 && (body.tools || []).some(x => x.name === F)
+    ? { tools: [{ name: F, input: { job: 'Maple Run Fields', fields: { field_type: 'Baseball', scope_of_work: 'Resurface' } } }], stop: 'tool_use' }
+    : { text: 'The card is ready.', stop: 'end_turn' });
+  for (const user of ['turf.level2', 'turf.level3']) {
+    await seedAll();
+    const before = flat(await job('turf'));
+    const r = await ask(user, { message: msg, renders: CONSOLE, turnId: turnId(), today: TODAY });
+    const p = r.body && r.body.proposals && r.body.proposals[0];
+    const row = k => (p && blockRow(p, k)) || {};
+    ok(`${user} "${msg}": the job's card, Field Type Soccer to Baseball and Scope of Work Full Conversion to Resurface; nothing written yet`,
+      Boolean(p) && p.kind === 'job.fields' && p.status === 'proposed' && row('field-type').before === 'Soccer' && row('field-type').after === 'Baseball'
+      && row('scope-of-work').before === 'Full Conversion' && row('scope-of-work').after === 'Resurface' && flat(await job('turf')) === before,
+    p ? { kind: p.kind, status: p.status, rows: rowsOf(p) } : r.body);
+    const c = p ? await confirm(user, Object.assign({}, p, { thread: r.body.threadId })) : null;
+    const j = await job('turf');
+    ok('  confirmed: both stored on the job; the Field Types and Scope of Work lists untouched', done(c) && j['field-type'] === 'Baseball' && j['scope-of-work'] === 'Resurface'
+      && same(await blob(LISTS_KEY.turf), LISTS()), [statusOfC(c), j && j['field-type'], j && j['scope-of-work']]);
+  }
+  script = null;
+}
+
 // ── T9: the readers ─────────────────────────────────────────────────────────
 
 async function readers() {
@@ -1287,6 +1350,26 @@ async function findings() {
     await ask(user, { message, renders: CONSOLE, turnId: turnId() });
     ok(`${user} "${message}": ${want ? 'propose_job_fields offered' : 'no job tool'}`, want ? offered().includes('propose_job_fields') : !offered().some(n => G2_TOOL.test(n)), offered());
   }
+  script = null;
+}
+
+// ── T7d: a Field Type set for some jobs or every job is the list's ─────────
+
+async function boxSomeJobs() {
+  section('T7d: a Field Type given a value for every, each, any or all jobs (a word between), or new, next or open jobs: the list\'s tools, never the job\'s');
+  const fam = t => intent.readIntent(t).families;
+  // Before: the job family beside the pick list (Turf level 2 offered propose_job_fields, which takes up to 25 jobs).
+  for (const t of [
+    'set the field type to Baseball on every Turf job', 'set the field type to Baseball on each Paving job', 'set the field type to Baseball for any new job',
+    'set the field type to Baseball for new job cards', 'set the field type to Baseball on every open job', 'change the field type to Baseball on every active project',
+    'set the field type to Baseball for the next job',
+  ]) ok(`"${t}": the pick list alone`, same(fam(t), ['pick-list']), fam(t));
+  for (const t of ['set the field type to Baseball on the Maple Run Fields job', 'On the Maple Run Fields job set the field type to Baseball', 'set field type Baseball on MR-101',
+    'set the field type to Baseball on the new Maple Run Fields job']) ok(`(control) "${t}": the job's, the pick list beside it`, same(fam(t), ['pick-list', 'job']), fam(t));
+  await seedAll();
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  await ask('turf.level2', { message: 'set the field type to Baseball on every Turf job', renders: CONSOLE, turnId: turnId() });
+  ok('turf.level2 "set the field type to Baseball on every Turf job": no job tool', !offered().some(n => G2_TOOL.test(n)), offered());
   script = null;
 }
 
@@ -1473,7 +1556,7 @@ async function guard() {
   }
 }
 
-const STEPS = [wiring, handler, whoMay, fields, homeYear, planner, staleAndUndo, chain, tiers, chat, findings, siteRowHalfDay, readers, guard];
+const STEPS = [wiring, handler, whoMay, fields, homeYear, planner, staleAndUndo, chain, tiers, chat, boxAsked, boxSomeJobs, findings, siteRowHalfDay, readers, guard];
 (async () => {
   try {
     await setUp();

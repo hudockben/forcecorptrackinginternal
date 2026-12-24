@@ -19,6 +19,9 @@
  *  - The Schedule tab's Mark Complete button does what it says: a line marked
  *    complete since the tab was drawn (a Mathis card, a colleague) is not
  *    unmarked by a click on the "Mark Complete" it still shows.
+ *  - tracker.html: a change order's delete asked for on the bid line by its
+ *    codes, or on its cost code with the job named: the red card, typed, and
+ *    the open bid view's CO button follows without a reload.
  *
  * Company MATHBIDBR; invented names and round figures; every row it stores is
  * deleted at the end.
@@ -129,6 +132,10 @@ function standIn(words) {
   }
   if ((m = /^mark sub code (\S+) complete on (.+?) in (Turf Management|Paving|Kiewit Pinetree|Kiewit Mansio)\s*$/i.exec(words))) {
     return { tool: 'propose_bid_line_complete', input: { division: m[3], job: m[2], sub_code: m[1] } };
+  }
+  // A change order's delete asked for on the bid line by its codes, or on its cost code (section 6).
+  if ((m = /^delete change order (\d+) (?:on the bid line for|on) cost code (\S+) \/ (\S+) (?:on|of) the (.+?) job in (Turf Management|Paving|Kiewit Pinetree|Kiewit Mansio)\s*$/i.exec(words))) {
+    return { tool: 'propose_bid_change_order_delete', input: { division: m[5], job: m[4], cost_code: m[2], sub_code: m[3], number: Number(m[1]) } };
   }
   return null;
 }
@@ -542,6 +549,58 @@ async function markWhatShown(d) {
   await ctx.close();
 }
 
+// 'green' or 'red' for a button's background (the app's green family, the delete red), else 'other'.
+function hue(rgb) {
+  const m = /rgba?\((\d+), (\d+), (\d+)/.exec(rgb || '');
+  if (!m) return 'other';
+  const [r, g, b] = m.slice(1).map(Number);
+  if (g > r + 40 && g > b + 20) return 'green';
+  if (r > g + 80 && r > b + 80) return 'red';
+  return 'other';
+}
+const offeredLast = () => ((sent[sent.length - 1] || {}).tools || []).map(t => t.name).filter(n => /^propose_/.test(n));
+// A change order deleted, asked for on the bid line by its codes or on its
+// cost code with the job named: the red card, typed; the open bid view's CO
+// button follows without a reload. Before, the first wording offered no
+// delete tool and the second the Manage Lists tools alone.
+const coButton = tab => tab.page.evaluate(id => { const tb = document.getElementById('btbody-' + id); if (!tb) return null;
+  const b = [...tb.querySelectorAll('button')].find(x => /showCOModal/.test(x.getAttribute('onclick') || '')); return b ? b.textContent.trim() : null; }, JOB);
+async function coDeleted(d) {
+  const label = PAGES[d].label;
+  for (const words of [`Delete change order 1 on the bid line for cost code 2100 / 05 on the Willow Bend Fields job in ${label}`,
+    `Delete change order 1 on cost code 2100 / 05 of the Willow Bend Fields job in ${label}`]) {
+    await seed();
+    const j = JOBREC();
+    j.bidItems[0].change_orders = [{ id: 'co1', date: '2026-05-01', qty_delta: 100, note: 'Corner sod' }];
+    await putKey(JKEY(d), j);
+    rowPuts.length = 0;
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 }, deviceScaleFactor: 1 });
+    const T = await openJobPage(ctx, 'lee.a', d);
+    const C = await openConsole(ctx, 'lee.a');
+    await T.page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+    await quiet(T);
+    await T.page.evaluate(id => openBidView(id), JOB);
+    await T.page.waitForTimeout(800);
+    ok(`${label}: the bid view open full screen shows the line's change order ("CO ×1")`, (await coButton(T)) === 'CO ×1', await coButton(T));
+    await ask(C, words);
+    ok(`  "${words}": the change order's delete tool offered, never a list's delete`, offeredLast().includes('propose_bid_change_order_delete')
+      && !offeredLast().includes('propose_list_entry_delete'), offeredLast());
+    let card = await waitCard(C, c => c.status === 'proposed', 8000);
+    ok('  the red card, typed "05 CO 1"', Boolean(card) && card.status === 'proposed' && hue(card.confirmBg) === 'red' && Boolean(card.typed)
+      && /05 CO 1/.test(card.text), card && [card.status, card.typed, card.text && card.text.slice(0, 300)]);
+    if (card && card.status === 'proposed') {
+      card = await confirmCard(C, '05 CO 1');
+      ok('  confirmed typed: done, the change order off the stored line', card && card.status === 'done' && !((await stored(d)).bidItems[0].change_orders || []).length,
+        card && [card.status, card.res, card.err]);
+      const shown = await until(async () => (await coButton(T)) === 'CO', 20000);
+      ok('  the open bid view shows the line with no change order ("CO") without a reload, and the page saved nothing of the job', shown
+        && writesOf(T, JKEY(d)).length === 0, [await coButton(T), writesOf(T, JKEY(d)).map(e => [e.m, e.status])]);
+    }
+    await clean(T, C, label);
+    await ctx.close();
+  }
+}
+
 (async () => {
   let launched = false;
   try {
@@ -554,6 +613,7 @@ async function markWhatShown(d) {
     await section('3. kiewit-pinetree.html: the open bid view and Schedule tab follow a Mathis bid-line change', () => bidFollows('kiewit'));
     await section('4. tracker.html: Mark Complete does what its button says', () => markWhatShown('turf'));
     await section('5. paving.html: Mark Complete does what its button says', () => markWhatShown('paving'));
+    await section('6. tracker.html: a change order deleted, asked for on the bid line by its codes or on its cost code: the red card, the open bid view follows', () => coDeleted('turf'));
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));
