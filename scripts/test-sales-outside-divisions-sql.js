@@ -431,8 +431,12 @@ async function main() {
   await seed();
   for (const name of ['DUST_L1', 'DUST_L2', 'DUST_L3', 'TRKS_DUST_L1']) {
     const g = await call(H.dustRows, 'GET', {}, undefined, U[name]);
-    assert(`${name}: reads the dust rows as before`,
-      g.statusCode === 200 && Array.isArray(g.body.dustRows) && g.body.dustRows.some(r => r.id === 'du1' && Number(r.v1_rate) === 140), show(g));
+    // du1's customer is billed through Intercompany: its rates are level 3
+    // only in Dust Control (api/lib/dust-money.js).
+    const sees = name === 'DUST_L3';
+    assert(`${name}: reads the dust rows as before${sees ? '' : ', without the rates of a row billed through Intercompany'}`,
+      g.statusCode === 200 && Array.isArray(g.body.dustRows) && g.body.dustRows.some(r => r.id === 'du1'
+        && (sees ? Number(r.v1_rate) === 140 : !('v1_rate' in r) && r._money_hidden === true)), show(g));
   }
 
   console.log('\n[Intercompany: a sales value there is refused everything]');

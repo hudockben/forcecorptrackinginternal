@@ -133,7 +133,7 @@ assert('dust-config: ensures the ub_rate column before reading or saving it',
 // ──────────────────────────────────────────────────────────────────────────
 section('B. ubRateForRow() — customer override wins, else global');
 
-const sandbox = { dustLists: { companies: [] }, ubRate: 0, rows: [] };
+const sandbox = { dustLists: { companies: [] }, ubRate: 0, rows: [], dustMoneyHidden: false, _icDustNames: new Set() };
 vm.createContext(sandbox);
 vm.runInContext(extractFn(dustHtml, 'function ubRateForRow(row)'), sandbox);
 // The back-fill skips payroll-injected rows, so it needs the same predicate the
@@ -143,6 +143,11 @@ vm.runInContext(extractFn(dustHtml, 'function ubRateForRow(row)'), sandbox);
 // reconciler uses directly on an entry's source_id.
 vm.runInContext(extractFn(dustHtml, 'function isInjectedRowId(id)'), sandbox);
 vm.runInContext(extractFn(dustHtml, 'function isInjectedRow(row)'),   sandbox);
+// The back-fill also leaves alone a row whose rates this login is not shown
+// (below level 3 in Dust Control): the server fills those.
+vm.runInContext(extractFn(dustHtml, 'function _moneyName(v)'), sandbox);
+vm.runInContext(extractFn(dustHtml, 'function _companyMoneyHidden(name)'), sandbox);
+vm.runInContext(extractFn(dustHtml, 'function rowMoneyHidden(row, name)'), sandbox);
 vm.runInContext(extractFn(dustHtml, 'function materializeCompanyVehicleRates()'), sandbox);
 
 sandbox.ubRate = 1.28;
@@ -200,6 +205,12 @@ r = runMaterialize([{ id: 'tsd-42-row', company: 'CNX', vehicle1: 'Truck A', v1_
 assert('payroll-injected row is NOT back-filled', r.rows[0].v1_rate === '' && r.changed === false);
 r = runMaterialize([{ id: 'k3x9', company: 'CNX', vehicle1: 'Truck A', v1_rate: '', vehicle2: '', v2_rate: '' }]);
 assert('a manually-added row with an id still IS back-filled', r.rows[0].v1_rate === 130 && r.changed === true);
+
+// rates not shown at this login's level → the server's, untouched here
+sandbox.dustMoneyHidden = true;
+r = runMaterialize([{ company: 'CNX', vehicle1: 'Truck A', v1_rate: '', vehicle2: '', v2_rate: '', _money_hidden: true }]);
+assert('a row whose rates are not shown at this level is NOT back-filled', r.rows[0].v1_rate === '' && r.changed === false);
+sandbox.dustMoneyHidden = false;
 
 // unknown company → untouched
 r = runMaterialize([{ company: 'Ghost', vehicle1: 'Truck A', v1_rate: '', vehicle2: '', v2_rate: '' }]);

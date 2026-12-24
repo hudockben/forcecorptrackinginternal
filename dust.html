@@ -593,6 +593,14 @@
       font-variant-numeric: tabular-nums;
     }
     .ic-pending-banner .ic-pending-hint { color: var(--muted); }
+    /* Money not sent to this login (below level 3 in Dust Control): the
+       server held it back, and says so — see dustMoneyHidden. */
+    .money-hidden { color: var(--muted); font-size: 0.62rem; font-style: italic; white-space: normal; line-height: 1.2; }
+    td.money-hidden-cell { color: var(--muted); }
+    #dustMoneyBanner { background: rgba(34,197,94,0.07); border-bottom-color: rgba(34,197,94,0.30); }
+    #dustMoneyBanner .ic-pending-count { color: #22c55e; }
+    /* The actual margin needs money this login is not shown: its figures go. */
+    #an-actual.apm-held > :not(:first-child), #an-actual.apm-held .pm-basis-row { display: none; }
     /* Config editors locked until the dust config loads — see renderDustConfigState. */
     #manageListsBtn:disabled, #repairBtn:disabled, .ub-rate-input:disabled, .pm-input:disabled,
     .pm-card-input:disabled, .pm-pill:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -1446,6 +1454,8 @@
        server refused to save it. Above the tabs because those editors live on
        several of them. Filled by renderDustConfigState(); hidden otherwise. -->
   <div class="ic-pending-banner" id="dustConfigBanner" hidden></div>
+  <!-- Amounts not shown at this login's level: filled by renderMoneyHiddenBanner(). -->
+  <div class="ic-pending-banner" id="dustMoneyBanner" hidden></div>
 
   <!-- ══════════════════════════════════════════════
        HOME TAB
@@ -2499,7 +2509,8 @@
         });
         if (r.status === 401) { signOut(); return null; }
         if (!r.ok) return null;
-        const { value } = await r.json();
+        const { value, moneyHidden } = await r.json();
+        if (DUST_MONEY_KEYS.has(key)) _noteMoneyHidden(moneyHidden);
         return value;
       } catch { return null; }
     }
@@ -2559,7 +2570,8 @@
       const init = {
         method: 'PUT',
         headers: AUTH_HDR(),
-        body: JSON.stringify({ value }),
+        // Built from a copy read without some money: the server keeps what it holds.
+        body: JSON.stringify(Object.assign({ value }, dustMoneyHidden && DUST_MONEY_KEYS.has(key) ? { moneyHidden: true } : {})),
       };
       // Page-unload flushes ask for keepalive so the browser doesn't cancel
       // the request when the tab navigates away — only while it fits beside
@@ -2581,6 +2593,7 @@
         if (r.status === 401) { signOut(); return null; }
         if (!r.ok) return null;
         const data = await r.json();
+        _noteMoneyHidden(data.moneyHidden);
         return Array.isArray(data.dustRows) ? data.dustRows : null;
       } catch { return null; }
     }
@@ -2805,6 +2818,32 @@
     //  • skip a row whose physical job key is already taken (IC collapses those),
     //  • never touch an entry whose company is no longer enrolled.
     // Returns what changed so the caller can update the UI after a good write.
+    // The fields of an Intercompany entry the server prices for a row whose
+    // money this login is not shown: kept as the entry has them (none on a
+    // new one; the server fills them in, api/lib/dust-money.js).
+    const IC_PRICED_DUST = ['v1_rate', 'v1_total', 'v2_rate', 'v2_total', 'ub_total', 'total'];
+    const IC_PRICED_OB   = ['price_per_unit', 'material_total', 'trucking_rate', 'trucking_total', 'total'];
+    const IC_PRICED_EES  = ['rate', 'total'];
+    function _keepIcPriced(entry, prev, fields) {
+      fields.forEach(f => {
+        if (prev && Object.prototype.hasOwnProperty.call(prev, f)) entry[f] = prev[f];
+        else delete entry[f];
+      });
+    }
+    // The customers enrolled for Dust in Intercompany, from a read of the list.
+    function _noteIcDustNames(coList) {
+      const next = new Set();
+      (Array.isArray(coList) ? coList : []).forEach(c => {
+        if (c && (c.divisions || []).includes('dust') && c.name) next.add(_moneyName(c.name));
+      });
+      const changed = next.size !== _icDustNames.size || [...next].some(n => !_icDustNames.has(n));
+      _icDustNames = next;
+      if (changed && dustMoneyHidden && !_isEditingAnyField()) {
+        [() => renderTable(), () => obRenderTable(), () => eeRenderTable()]
+          .forEach(draw => { try { draw(); } catch { /* not drawn yet */ } });
+      }
+    }
+
     function _reconcileDustBilling(entries, coByName) {
       const bySourceId  = new Map();
       const dustJobKeys = new Set();
@@ -2823,6 +2862,10 @@
       for (const row of rows) {
         const c    = calc(row);
         const prev = bySourceId.get(row.id);
+        // Its money held back from this login: the server prices the entry
+        // (api/lib/dust-money.js), so it is never voided here on a total this
+        // page cannot see, and goes with the figures it already has.
+        const moneyHidden = !!c.hidden;
 
         // UB gallons priced at $0 are taken for a missing rate, not free UB:
         // a tab still holding the $0 a blank config save left behind, a
@@ -2839,7 +2882,7 @@
         const sameCo = !!prev && (prev.company_name || '').trim().toLowerCase() === (row.company || '').trim().toLowerCase();
         const keepUb = sameCo && c.gallons > 0 && !(ubRateForRow(row) > 0) && (parseFloat(prev.ub_total) || 0) > 0;
 
-        if (!keepUb && !(c.invTotal > 0)) {
+        if (!moneyHidden && !keepUb && !(c.invTotal > 0)) {
           // Row is intrinsically no longer billable (rates/gallons cleared).
           // Void any stale entry so IC never bills a figure the row no longer has.
           if (prev) {
@@ -2886,6 +2929,7 @@
           entry.ub_total   = prev.ub_total;
           entry.total      = round2(c.vehTotal + (parseFloat(prev.ub_total) || 0));
         }
+        if (moneyHidden) _keepIcPriced(entry, prev, IC_PRICED_DUST);
 
         // Claiming a physical job key is manual-rows-only, here as above — see
         // _icJobKey. Without this the FIRST injected row of a multi-haul day
@@ -2938,6 +2982,7 @@
         if (await _loadIcSuppressions()) _repaintForSuppressions('tab-tracking', renderTable);
         const coData = await apiGet('fct_intercompany_companies');
         const coList = Array.isArray(coData) ? coData : [];
+        _noteIcDustNames(coList);
         if (!coList.length) return;              // no companies to match → nothing to do
 
         // company name (lowercased) → matched IC company, restricted to 'dust'
@@ -3045,7 +3090,7 @@
       const init = {
         method: 'PUT',
         headers: AUTH_HDR(),
-        body: JSON.stringify({ dustRows, deletedIds: sentDeleted }),
+        body: JSON.stringify(Object.assign({ dustRows, deletedIds: sentDeleted }, dustMoneyHidden ? { moneyHidden: true } : {})),
       };
       // Page-unload flushes ask for keepalive so the browser doesn't cancel
       // the request when the tab navigates away — only while it fits beside
@@ -3127,7 +3172,9 @@
         });
         if (r.status === 401) { signOut(); return null; }
         if (!r.ok) return null;
-        return await r.json();
+        const data = await r.json();
+        if (data) _noteMoneyHidden(data.moneyHidden);
+        return data;
       } catch { return null; }
     }
 
@@ -3206,6 +3253,7 @@
             (_pmBase == null || _pmKey(profitMargin) !== _pmBase) ? { profit_margin: profitMargin } : {}),
           lists,
           lists_removed: removed.map(([k]) => k),
+          ...(dustMoneyHidden ? { moneyHidden: true } : {}),
         }),
       };
       if (keepalive) init.keepalive = true;
@@ -3352,6 +3400,53 @@
        STATE
     ═══════════════════════════════════════════ */
     let rows       = [];
+    /* Money this login is not shown. Below level 3 in Dust Control the server
+       sends no employee pay rates (Product Cost rows' rates, the lists'
+       labor rates) and none of the rates, prices or totals of work billed
+       through Intercompany: each such row, and each customer enrolled for
+       Dust there, comes marked _money_hidden, and every answer says
+       moneyHidden. The page shows "Not shown at your level" in their place,
+       leaves them out of its totals, offers no input for them, and its saves
+       say moneyHidden so the server keeps what it holds. The figures stay the
+       server's: it fills and keeps them (api/lib/dust-money.js). */
+    let dustMoneyHidden = false;
+    const MONEY_NOT_SHOWN = 'Not shown at your level';
+    const DUST_MONEY_KEYS = new Set(['dust_product_cost_rows', 'dust_other_billing_rows', 'dust_ees_other_rows', 'dust_lists']);
+    // Names (lowercased) of the customers enrolled for Dust in Intercompany,
+    // as the last sync read them: a row moved onto one is hidden at once.
+    let _icDustNames = new Set();
+    function _noteMoneyHidden(flag) {
+      const was = dustMoneyHidden;
+      dustMoneyHidden = flag === true;
+      if (was !== dustMoneyHidden) renderMoneyHiddenBanner();
+    }
+    function _moneyName(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
+    function _companyMoneyHidden(name) {
+      if (!dustMoneyHidden || !name) return false;
+      if (_icDustNames.has(_moneyName(name))) return true;
+      const co = (dustLists.companies || []).find(c => c && c.name === name);
+      return !!(co && co._money_hidden);
+    }
+    // Whether this row's money is held back from this login. `name` is the
+    // customer field the row bills (Tracking: company; Other Billing:
+    // customer; EES: name or customer).
+    function rowMoneyHidden(row, name) {
+      if (!dustMoneyHidden || !row) return false;
+      return !!row._money_hidden || _companyMoneyHidden(name);
+    }
+    function moneyHiddenHtml() { return `<span class="money-hidden">${MONEY_NOT_SHOWN}</span>`; }
+    function hiddenCell(cls = '') { return `<td class="calc money-hidden-cell ${cls}" title="${MONEY_NOT_SHOWN}">${moneyHiddenHtml()}</td>`; }
+    function renderMoneyHiddenBanner() {
+      const el = document.getElementById('dustMoneyBanner');
+      if (!el) return;
+      if (!dustMoneyHidden) { el.hidden = true; el.innerHTML = ''; return; }
+      el.innerHTML =
+        `<span class="ic-pending-count">Some amounts are not shown at your level</span>` +
+        `<span class="ic-pending-hint">Employee pay rates, and the rates and totals of work billed through ` +
+        `Intercompany, are level 3 only. Totals, reports and charts on this page leave them out. ` +
+        `They are kept as they are when you save.</span>`;
+      el.hidden = false;
+    }
     // Whether /api/dust-rows has actually answered, mirroring obLoaded and
     // eeLoaded. The home dashboard reports this book's revenue and its share of
     // the division, so a failed read left as an empty list would show the
@@ -3954,6 +4049,8 @@
     function money(n) {
       return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
+    // A report's money for a line or a sum that holds money not shown at this level.
+    function reportMoney(o, n) { return o && o.hidden ? MONEY_NOT_SHOWN : money(n); }
 
     function numFmt(n, dec = 0) {
       return Number(n).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
@@ -3996,6 +4093,12 @@
     }
 
     function calc(row) {
+      // Held back from this login: its hours and gallons, no money.
+      if (rowMoneyHidden(row, row && row.company)) {
+        const t = calc(Object.assign({}, row, { _money_hidden: false, company: '', v1_rate: '', v2_rate: '', gallons_ub: '' }));
+        return { totalHours: t.totalHours, v1Total: 0, v2Total: 0, vehTotal: 0,
+                 gallons: parseFloat(row.gallons_ub) || 0, ubTotal: 0, invTotal: 0, hidden: true };
+      }
       const s = parseMins(row.start_time);
       const e = parseMins(row.end_time);
 
@@ -4200,21 +4303,21 @@
           ${injected ? ro(row.location,    'cw-loc') : `<td class="cw-loc">${cbHtml(idx, 'location',   row.location||'',    '— select —')}</td>`}
           ${injected ? ro(row.state,       'cw-st') : `<td class="cw-st">${cbHtml(idx, 'state',       row.state||'',       '—')}</td>`}
           ${injected ? ro(row.vehicle1,    'cw-veh') : `<td class="cw-veh">${cbHtml(idx, 'vehicle1',   row.vehicle1||'',    '— select —')}</td>`}
-          ${injected
+          ${c.hidden ? hiddenCell('cw-rate') : injected
             ? ro(row.v1_rate, 'cw-rate')
             : `<td class="cw-rate"><input type="number" data-field="v1_rate" step="0.01" min="0" value="${esc(row.v1_rate||'')}" oninput="_liveSet(${idx},'v1_rate',this.value)" onchange="set(${idx},'v1_rate',this.value)"></td>`}
-          ${calcCell(c.v1Total  ? money(c.v1Total)  : '', 'cw-vtot')}
+          ${c.hidden ? hiddenCell('cw-vtot') : calcCell(c.v1Total  ? money(c.v1Total)  : '', 'cw-vtot')}
           ${injected ? ro(row.vehicle2,    'cw-veh') : `<td class="cw-veh">${cbHtml(idx, 'vehicle2',   row.vehicle2||'',    '— select —')}</td>`}
-          ${injected
+          ${c.hidden ? hiddenCell('cw-rate') : injected
             ? ro(row.v2_rate, 'cw-rate')
             : `<td class="cw-rate"><input type="number" data-field="v2_rate" step="0.01" min="0" value="${esc(row.v2_rate||'')}" oninput="_liveSet(${idx},'v2_rate',this.value)" onchange="set(${idx},'v2_rate',this.value)"></td>`}
-          ${calcCell(c.v2Total  ? money(c.v2Total)  : '', 'cw-vtot')}
-          ${calcCell(c.vehTotal ? money(c.vehTotal) : '', 'cw-vgrt')}
+          ${c.hidden ? hiddenCell('cw-vtot') : calcCell(c.v2Total  ? money(c.v2Total)  : '', 'cw-vtot')}
+          ${c.hidden ? hiddenCell('cw-vgrt') : calcCell(c.vehTotal ? money(c.vehTotal) : '', 'cw-vgrt')}
           ${injected
             ? ro(row.gallons_ub, 'cw-gal')
             : `<td class="cw-gal"><input type="number" step="0.1" min="0" value="${esc(row.gallons_ub||'')}" oninput="_liveSet(${idx},'gallons_ub',this.value)" onchange="set(${idx},'gallons_ub',this.value)"></td>`}
-          ${calcCell(c.ubTotal  ? money(c.ubTotal)  : '', 'cw-ubt')}
-          <td class="calc cw-inv${c.invTotal ? '' : ' empty'}">${c.invTotal ? money(c.invTotal) : '—'}${badge}${icChip}${injected ? `<div style="margin-top:0.15rem">${tsBadge}</div>` : ''}</td>
+          ${c.hidden ? hiddenCell('cw-ubt') : calcCell(c.ubTotal  ? money(c.ubTotal)  : '', 'cw-ubt')}
+          <td class="calc cw-inv${c.invTotal || c.hidden ? '' : ' empty'}">${c.hidden ? moneyHiddenHtml() : c.invTotal ? money(c.invTotal) : '—'}${badge}${icChip}${injected ? `<div style="margin-top:0.15rem">${tsBadge}</div>` : ''}</td>
           ${injected
             ? `<td class="del-col"><span title="${lockTitle}" style="color:var(--muted);font-size:0.85rem">&#128274;</span></td>`
             : `<td class="del-col"><button class="del-btn" onclick="deleteRow(${idx})" title="Delete row">✕</button></td>`}
@@ -4316,6 +4419,14 @@
       const c  = calc(rows[idx]);
       const tr = document.querySelector(`#dustTbody tr[data-idx="${idx}"]`);
       if (!tr) return;
+      // The row's money went from shown to held back, or back: its cells
+      // change kind (input or not), so the table is drawn again.
+      if (!!c.hidden !== !!tr.querySelector('.money-hidden-cell')) { renderTable(); return; }
+      if (c.hidden) {
+        const td = tr.querySelectorAll('td.calc')[0];
+        if (td) { td.textContent = c.totalHours ? c.totalHours.toFixed(2) : '—'; td.classList.toggle('empty', !c.totalHours); }
+        return;
+      }
 
       // Calc cells in DOM order: Total Time (hrs), V1 Total, V2 Total, Veh Total, UB Total, Invoice Total
       const vals = [
@@ -4744,8 +4855,12 @@
       const oldCo = oldValue ? dustLists.companies.find(c => c.name === oldValue) : null;
       const tr = document.querySelector(`#dustTbody tr[data-idx="${idx}"]`);
       let ratesChanged = false;
+      // Rates held back from this login (either customer's) are the
+      // server's to set: it applies this same rule on the save.
+      const ratesHidden = rowMoneyHidden(rows[idx], value) || rowMoneyHidden(rows[idx], oldValue);
       [['v1_rate', co?.v1_rate, oldCo?.v1_rate],
        ['v2_rate', co?.v2_rate, oldCo?.v2_rate]].forEach(([field, newRate, oldRate]) => {
+        if (ratesHidden) return;
         const cur = rows[idx][field];
         const isBlank      = (cur === '' || cur == null);
         const matchesOldCo = (oldRate != null && cur != null && cur !== '' &&
@@ -4768,7 +4883,7 @@
       _cbSyncInput(idx, 'location',    rows[idx].location);
       _cbSyncInput(idx, 'state',       rows[idx].state);
 
-      if (ratesChanged) {
+      if (ratesChanged || ratesHidden) {
         refreshCalcCells(idx);
         refreshAllTotals();
       }
@@ -4811,7 +4926,8 @@
         ? coRate
         : (eq?.vehicle_rate != null ? eq.vehicle_rate : '');
       rows[idx][uField] = unitVal;
-      rows[idx][rField] = rateVal;
+      // A rate held back from this login is the server's to set, by this rule.
+      if (!rowMoneyHidden(rows[idx], rows[idx].company)) rows[idx][rField] = rateVal;
       const tr = document.querySelector(`#dustTbody tr[data-idx="${idx}"]`);
       if (tr) {
         const unitInput = tr.querySelector(`input[data-field="${uField}"]`);
@@ -4841,6 +4957,8 @@
         // to one here would be discarded by the server (it replays its own copy
         // of these columns) and would dirty the save for nothing.
         if (isInjectedRow(row)) return;
+        // Rates held back from this login: the server fills them by this rule.
+        if (rowMoneyHidden(row, row.company)) return;
         const co = dustLists.companies.find(c => c.name === row.company);
         if (!co) return;
         // Never retroactively re-rate a row that's already been invoiced —
@@ -4917,6 +5035,9 @@
     }
 
     function renderEmployeesPanel() {
+      // No pay rate is typed where pay rates are held back (the server keeps them).
+      const newRate = document.getElementById('new-emp-rate');
+      if (newRate) { newRate.hidden = dustMoneyHidden; if (dustMoneyHidden) newRate.value = ''; }
       const rates  = (dustLists.employee_rates && typeof dustLists.employee_rates === 'object') ? dustLists.employee_rates : {};
       const sorted = (dustLists.employees || []).slice().sort((a, b) => String(a).localeCompare(String(b)));
       document.getElementById('li-employees').innerHTML = sorted.length
@@ -4927,8 +5048,8 @@
             <div class="list-item">
               <span style="font-size:0.82rem;font-weight:600;color:var(--text);flex:1">${esc(name)}</span>
               <span class="list-item-lbl">Labor Rate $</span>
-              <input type="number" class="short" value="${rate != null ? esc(rate) : ''}" placeholder="0.00" min="0" step="0.01"
-                oninput="updateEmployeeRate('${safe}',this.value)" />
+              ${dustMoneyHidden ? moneyHiddenHtml() : `<input type="number" class="short" value="${rate != null ? esc(rate) : ''}" placeholder="0.00" min="0" step="0.01"
+                oninput="updateEmployeeRate('${safe}',this.value)" />`}
               <button class="remove-item" onclick="removeListItem('employees','${safe}')">✕</button>
             </div>`;
           }).join('')
@@ -5020,15 +5141,19 @@
               <div class="list-item company-item">
                 <div class="company-header">
                   <button class="company-chev${isOpen ? ' open' : ''}" onclick="toggleCompanyExpand('${cid}')" title="${isOpen ? 'Collapse' : 'Expand'}">▶</button>
-                  <input type="text" value="${esc(co.name)}" placeholder="Company name"
-                    oninput="updateListItem('companies','${cid}','name',this.value)" />
+                  ${co._money_hidden
+                    ? `<input type="text" value="${esc(co.name)}" readonly title="Billed through Intercompany: renamed at level 3" />`
+                    : `<input type="text" value="${esc(co.name)}" placeholder="Company name"
+                    oninput="updateListItem('companies','${cid}','name',this.value)" />`}
                   <span class="company-collapsed-meta">${meta}</span>
                   <span class="list-item-lbl">Tier</span>
                   <input type="text" class="short" value="${esc(co.tier||'')}" placeholder="Tier"
                     oninput="updateListItem('companies','${cid}','tier',this.value)" />
                   <button class="remove-item" onclick="removeListItem('companies','${cid}')">✕</button>
                 </div>
-                <div class="company-rates-row">
+                ${co._money_hidden ? `<div class="company-rates-row">
+                  <span class="list-item-lbl">Default rates</span>${moneyHiddenHtml()}
+                </div>` : `<div class="company-rates-row">
                   <span class="list-item-lbl">V1 Default $</span>
                   <input type="number" class="short" value="${co.v1_rate != null ? esc(co.v1_rate) : ''}" placeholder="0.00" min="0" step="0.01"
                     oninput="updateCompanyRate('${cid}','v1_rate',this.value)" />
@@ -5039,7 +5164,7 @@
                   <input type="number" class="short" value="${co.ub_rate != null ? esc(co.ub_rate) : ''}" placeholder="default" min="0" step="0.01"
                     title="Per-customer UB price per gallon. Blank = use the global UB Rate."
                     oninput="updateCompanyRate('${cid}','ub_rate',this.value)" onchange="onCompanyUbRateChange()" />
-                </div>
+                </div>`}
                 <div class="company-body" ${isOpen ? '' : 'hidden'}>
                   <div class="co-locations-section">
                     <div class="co-men-lbl">Company Men</div>
@@ -5595,7 +5720,9 @@
       ].map(custKey).filter(Boolean)).size;
       // Tracking revenue over tracking visits — the two halves of the ratio
       // have to come off the same book or it is not an average of anything.
-      const avgRevPerJob = ytdJobs ? trackingRevenue / ytdJobs : 0;
+      // Visits whose money is not shown at this level are not in either half.
+      const ytdShownJobs = ytd.filter(r => !r.hidden).length;
+      const avgRevPerJob = ytdShownJobs ? trackingRevenue / ytdShownJobs : 0;
 
       // Delivered quantity, per unit, never totalled: gallons of one thing and
       // bags of another do not add.
@@ -5619,10 +5746,11 @@
       // Work recorded with nobody's price on it. It totals $0 either way; the
       // point of counting it is that zero revenue on real hours is a gap to
       // close, not a fact about the job.
+      // A line whose price is held back from this login is not one of them.
       const unpricedCount =
-        obYtd.filter(r => (parseFloat(r.gallons_bags) || 0) > 0 && !(parseFloat(r.price_per_unit) || 0)
+        obYtd.filter(r => !r.hidden && (parseFloat(r.gallons_bags) || 0) > 0 && !(parseFloat(r.price_per_unit) || 0)
                        && !((parseFloat(r.trucking_hrs) || 0) && (parseFloat(r.trucking_rate) || 0))).length
-      + eeYtd.filter(r => eeIsBillable(r) && r.hrs > 0 && !r.rate).length;
+      + eeYtd.filter(r => !r.hidden && eeIsBillable(r) && r.hrs > 0 && !r.rate).length;
 
       // ── Monthly revenue bars (all 12 months of this year) ──
       // All three books, because the bars are labelled with the same revenue
@@ -5653,7 +5781,7 @@
       // way, and showing a spelling the office does not use is its own bug.
       const coMap = new Map();
       const NO_CUSTOMER = '— No customer —';
-      const bumpCo = (rawName, date, apply) => {
+      const bumpCo = (rawName, date, apply, held) => {
         // A row with no customer on it is still money, and this table's footer
         // now claims to total the division's revenue — so it buckets rather
         // than drops. Dropping is what it used to do, which left the footer
@@ -5668,6 +5796,7 @@
         });
         const c = coMap.get(key);
         apply(c);
+        if (held) c.held = true;
         // `|| ''` matters: a SQL NULL company, or a blob row with no customer
         // key at all, otherwise records the literal "null"/"undefined" as this
         // bucket's only spelling and the table labels it that. Same guard as
@@ -5691,17 +5820,17 @@
           else                       c.unpaid  += r.invTotal;
         }
         if (r.state) c.states.add(r.state);
-      }));
+      }, r.hidden));
       // The other two books carry no invoice dates, so their money cannot be
       // aged into overdue / unpaid / paid. It sits in its own column instead of
       // being guessed into one of those three.
       obYtd.forEach(r => bumpCo(r.customer, r.date, c => {
         c.rev += r.total; c.revOther += r.total; c.untracked += r.total;
         if (r.state) c.states.add(r.state);
-      }));
+      }, r.hidden));
       eeYtd.forEach(r => bumpCo(r.customer, r.date, c => {
         c.rev += r.total; c.revEes += r.total; c.untracked += r.total;
-      }));
+      }, r.hidden));
 
       const custRows = [...coMap.values()]
         .map(c => {
@@ -5745,7 +5874,7 @@
                 <td>${numFmt(c.jobs)}</td>
                 <td style="color:var(--blue)">${numFmt(Math.round(c.gallons))}</td>
                 <td style="color:var(--muted)">${numFmt(round2(c.hours), 1)}</td>
-                <td style="color:var(--amber)" title="${esc([
+                ${c.held ? `<td>${moneyHiddenHtml()}</td>`.repeat(6) : `<td style="color:var(--amber)" title="${esc([
                     `Dust Control Tracking ${money(c.revTracking)}`,
                     c.revOther ? `Other Billing ${money(c.revOther)}` : '',
                     c.revEes   ? `EES Other ${money(c.revEes)}` : '',
@@ -5754,7 +5883,7 @@
                 <td style="color:${c.overdue > 0.005 ? '#f87171' : 'var(--muted)'}">${money0(c.overdue)}</td>
                 <td style="color:${c.unpaid  > 0.005 ? 'var(--amber)' : 'var(--muted)'}">${money0(c.unpaid)}</td>
                 <td style="color:${c.paid    > 0.005 ? 'var(--green)' : 'var(--muted)'}">${money0(c.paid)}</td>
-                <td style="color:${c.untracked > 0.005 ? 'var(--blue)' : 'var(--muted)'}">${money0(c.untracked)}</td>
+                <td style="color:${c.untracked > 0.005 ? 'var(--blue)' : 'var(--muted)'}">${money0(c.untracked)}</td>`}
               </tr>`;
             }).join('')}</tbody>
             <tfoot><tr>
@@ -5780,20 +5909,29 @@
         .slice(0, 10);
 
       // ── Equipment activity (vehicles used this year) ──
+      // A truck that worked a row whose money is not shown at this level has
+      // no revenue to show (`held`): the sum of the rest would read as its
+      // whole, $0.00 where it worked only such rows. With any such truck the
+      // cards are ranked by jobs, then last use, not by a sum that leaves
+      // money out.
       const equipMap = {};
       ytd.forEach(r => {
         [[r.vehicle1, r.v1Total], [r.vehicle2, r.v2Total]].forEach(([name, rev]) => {
           if (!name) return;
-          if (!equipMap[name]) equipMap[name] = { jobs: 0, rev: 0, lastDate: '' };
+          if (!equipMap[name]) equipMap[name] = { jobs: 0, rev: 0, lastDate: '', held: false };
           equipMap[name].jobs++;
           equipMap[name].rev += rev || 0;
+          if (r.hidden) equipMap[name].held = true;
           if (!equipMap[name].lastDate || r.date > equipMap[name].lastDate)
             equipMap[name].lastDate = r.date || '';
         });
       });
-      const equipCards = Object.entries(equipMap)
-        .filter(([, e]) => e.lastDate.startsWith(thisYrStr))
-        .sort((a, b) => b[1].rev - a[1].rev)
+      const equipThisYear = Object.entries(equipMap).filter(([, e]) => e.lastDate.startsWith(thisYrStr));
+      const equipHeld = equipThisYear.some(([, e]) => e.held);
+      const equipCards = equipThisYear
+        .sort((a, b) => equipHeld
+          ? (b[1].jobs - a[1].jobs) || b[1].lastDate.localeCompare(a[1].lastDate)
+          : b[1].rev - a[1].rev)
         .slice(0, 6)
         .map(([name, e]) => ({ name, ...e }));
 
@@ -6032,7 +6170,7 @@
               : `${numFmt(daysSince)}d ago`;
             return `<div class="dash-equip-card">
               <div class="dash-equip-name" title="${esc(e.name)}">${esc(e.name)}</div>
-              <div class="dash-equip-rev">${money(e.rev)}</div>
+              <div class="dash-equip-rev">${e.held ? moneyHiddenHtml() : money(e.rev)}</div>
               <div class="dash-equip-meta">${numFmt(e.jobs)} job${e.jobs !== 1 ? 's' : ''} this year</div>
               ${lastLbl ? `<div class="dash-equip-last ${cls}">${lastLbl}</div>` : ''}
             </div>`;
@@ -6582,7 +6720,8 @@
                          + (String(r.vehicle2 || '').trim() ? 1 : 0);
         return { date: r.date, company: r.company || '', location: r.location || '',
                  hours, truckHrs: round2(hours * truckCount), gal: c.gallons || 0,
-                 v1: c.v1Total || 0, v2: c.v2Total || 0, ub: c.ubTotal || 0, total: c.invTotal || 0 };
+                 v1: c.v1Total || 0, v2: c.v2Total || 0, ub: c.ubTotal || 0, total: c.invTotal || 0,
+                 hidden: !!c.hidden };
       });
 
       return { start, end, selected, bodyRows };
@@ -6619,6 +6758,8 @@
         v2: arr.reduce((s, r) => s + r.v2,       0),
         ub: arr.reduce((s, r) => s + r.ub,       0),
         tc: arr.reduce((s, r) => s + r.total,    0),
+        // Money held back from this login in any of them: none of the sums shown.
+        hidden: arr.some(r => r.hidden),
       });
       const items = [];
       const names = [...new Set(bodyRows.map(r => r.company))];
@@ -6674,12 +6815,12 @@
               <td>${esc(fmtDate(r.date))}</td>
               ${showCo ? `<td>${esc(r.company)}</td>` : ''}
               <td>${esc(r.location)}</td>
-              ${cellNum(hrs(r.hours))}${cellNum(hrs(r.truckHrs))}${cellNum(gal(r.gal))}${cellNum(money(r.v1))}${cellNum(money(r.v2))}${cellNum(money(r.ub))}${cellNum(money(r.total))}
+              ${cellNum(hrs(r.hours))}${cellNum(hrs(r.truckHrs))}${cellNum(gal(r.gal))}${cellNum(reportMoney(r, r.v1))}${cellNum(reportMoney(r, r.v2))}${cellNum(reportMoney(r, r.ub))}${cellNum(reportMoney(r, r.total))}
             </tr>`;
             }
             return `<tr class="${it.type === 'sub' ? 'subtotal' : 'totals'}">
               <td colspan="${numStart}">${esc(it.label)}</td>
-              ${cellNum(hrs(it.h))}${cellNum(hrs(it.t))}${cellNum(gal(it.g))}${cellNum(money(it.v1))}${cellNum(money(it.v2))}${cellNum(money(it.ub))}${cellNum(money(it.tc))}
+              ${cellNum(hrs(it.h))}${cellNum(hrs(it.t))}${cellNum(gal(it.g))}${cellNum(reportMoney(it, it.v1))}${cellNum(reportMoney(it, it.v2))}${cellNum(reportMoney(it, it.ub))}${cellNum(reportMoney(it, it.tc))}
             </tr>`;
           }).join('')
         : `<tr><td colspan="${colCount}" class="empty">No entries found for this date range and customer.</td></tr>`;
@@ -6789,10 +6930,10 @@
                 <td style="${TDN}">${hrs(r.hours)}</td>
                 <td style="${TDN}">${hrs(r.truckHrs)}</td>
                 <td style="${TDN}">${gal(r.gal)}</td>
-                <td style="${TDN}">${money(r.v1)}</td>
-                <td style="${TDN}">${money(r.v2)}</td>
-                <td style="${TDN}">${money(r.ub)}</td>
-                <td style="${TDN}">${money(r.total)}</td>
+                <td style="${TDN}">${reportMoney(r, r.v1)}</td>
+                <td style="${TDN}">${reportMoney(r, r.v2)}</td>
+                <td style="${TDN}">${reportMoney(r, r.ub)}</td>
+                <td style="${TDN}">${reportMoney(r, r.total)}</td>
               </tr>`;
             }
             const base = it.type === 'sub' ? SUB : TOT;
@@ -6801,10 +6942,10 @@
                 <td style="${rt(base)}">${hrs(it.h)}</td>
                 <td style="${rt(base)}">${hrs(it.t)}</td>
                 <td style="${rt(base)}">${gal(it.g)}</td>
-                <td style="${rt(base)}">${money(it.v1)}</td>
-                <td style="${rt(base)}">${money(it.v2)}</td>
-                <td style="${rt(base)}">${money(it.ub)}</td>
-                <td style="${rt(base)}">${money(it.tc)}</td>
+                <td style="${rt(base)}">${reportMoney(it, it.v1)}</td>
+                <td style="${rt(base)}">${reportMoney(it, it.v2)}</td>
+                <td style="${rt(base)}">${reportMoney(it, it.ub)}</td>
+                <td style="${rt(base)}">${reportMoney(it, it.tc)}</td>
               </tr>`;
           }).join('')
         : `<tr><td colspan="${colCount}" style="${TD}text-align:center;color:#888;padding:20px;font-style:italic;">No entries found for this date range and customer.</td></tr>`;
@@ -6903,8 +7044,9 @@
       anRows.forEach(row => {
         const name = row.company || '(Unassigned)';
         const c = calc(row);
-        if (!coMap[name]) coMap[name] = { name, visits:0, hours:0, gallons:0, vehTotal:0, ubTotal:0, invTotal:0, locations:{}, men:{} };
+        if (!coMap[name]) coMap[name] = { name, visits:0, hours:0, gallons:0, vehTotal:0, ubTotal:0, invTotal:0, locations:{}, men:{}, held:false };
         const co = coMap[name];
+        if (c.hidden) co.held = true;
         co.visits++;
         co.hours    += c.totalHours || 0;
         co.gallons  += c.gallons    || 0;
@@ -6944,7 +7086,9 @@
           <div class="an-card-sub">combined invoice total</div>
         </div>`;
 
-      buildBars('an-bar-invoice', cos.map(c=>({label:c.name, v:c.invTotal})), 'amber', v => money(v));
+      // A customer with a row not shown at this level shows no money, nor a
+      // tier or an invoice bar worked out from it.
+      buildBars('an-bar-invoice', cos.filter(c => !c.held).map(c=>({label:c.name, v:c.invTotal})), 'amber', v => money(v));
       buildBars('an-bar-hours',   cos.map(c=>({label:c.name, v:c.hours})),    'blue',  v => numFmt(v,1)+' hrs');
       buildBars('an-bar-gallons', cos.map(c=>({label:c.name, v:c.gallons})),  'green', v => fmtGal(v)+' gal');
 
@@ -6961,6 +7105,7 @@
         _tierMap[c.name] = share >= 10 ? 'Critical' : share >= 3 ? 'Moderate' : 'Low';
       });
       const tierBadge = name => {
+        if ((coMap[name] || {}).held) return moneyHiddenHtml();
         const t = _tierMap[name] || 'Low';
         const s = {
           Critical: 'background:rgba(239,68,68,0.15);color:#f87171;border:1px solid rgba(239,68,68,0.3)',
@@ -6977,9 +7122,8 @@
           <td>${numFmt(round2(c.hours), 2)}</td>
           <td class="muted">${c.visits ? numFmt(round2(c.hours/c.visits), 2) : '—'}</td>
           <td>${fmtGal(c.gallons)}</td>
-          <td>${money(c.vehTotal)}</td>
-          <td>${money(c.ubTotal)}</td>
-          <td class="hi">${money(c.invTotal)}</td>
+          ${c.held ? `<td>${moneyHiddenHtml()}</td><td>${moneyHiddenHtml()}</td><td class="hi">${moneyHiddenHtml()}</td>`
+            : `<td>${money(c.vehTotal)}</td><td>${money(c.ubTotal)}</td><td class="hi">${money(c.invTotal)}</td>`}
         </tr>`).join('');
 
       /* ── Top locations ── */
@@ -7041,7 +7185,8 @@
         const co = row.company || '(Unassigned)';
         const c  = calc(row);
 
-        if (!byYear[y]) byYear[y] = { inv:0, veh:0, ub:0, hrs:0, gal:0, jobs:0 };
+        if (!byYear[y]) byYear[y] = { inv:0, veh:0, ub:0, hrs:0, gal:0, jobs:0, shownJobs:0 };
+        if (!c.hidden) byYear[y].shownJobs++;
         byYear[y].inv  += c.invTotal;
         byYear[y].veh  += c.vehTotal;
         byYear[y].ub   += c.ubTotal;
@@ -7052,7 +7197,8 @@
         byYearMo[ym] = (byYearMo[ym] || 0) + c.invTotal;
 
         if (!byYearCo[y])     byYearCo[y]     = {};
-        if (!byYearCo[y][co]) byYearCo[y][co] = { inv:0, veh:0, ub:0, hrs:0, jobs:0 };
+        if (!byYearCo[y][co]) byYearCo[y][co] = { inv:0, veh:0, ub:0, hrs:0, jobs:0, held:false };
+        if (c.hidden) byYearCo[y][co].held = true;
         byYearCo[y][co].inv  += c.invTotal;
         byYearCo[y][co].veh  += c.vehTotal;
         byYearCo[y][co].ub   += c.ubTotal;
@@ -7094,7 +7240,7 @@
           </div>
           <div class="an-card">
             <div class="an-card-lbl">${y} Avg / Job</div>
-            <div class="an-card-val">${d.jobs ? money(d.inv/d.jobs) : '—'}</div>
+            <div class="an-card-val">${d.shownJobs ? money(d.inv/d.shownJobs) : '—'}</div>
             <div class="an-card-sub">avg invoice per job</div>
           </div>`;
       }).join('');
@@ -7137,12 +7283,15 @@
         const cells = years.map(y => {
           const d = byYearCo[y]?.[co];
           return d
-            ? `<td class="hi">${money(d.inv)}</td><td class="muted">${numFmt(d.jobs)}</td><td class="muted">${numFmt(d.hrs, 1)}</td>`
+            ? `<td class="hi">${d.held ? moneyHiddenHtml() : money(d.inv)}</td><td class="muted">${numFmt(d.jobs)}</td><td class="muted">${numFmt(d.hrs, 1)}</td>`
             : `<td class="muted">—</td><td class="muted">—</td><td class="muted">—</td>`;
         }).join('');
 
         let growthCell = '';
-        if (years.length >= 2) {
+        const coHeld = years.some(y => byYearCo[y]?.[co]?.held);
+        if (years.length >= 2 && coHeld) {
+          growthCell = `<td class="muted">${moneyHiddenHtml()}</td>`;
+        } else if (years.length >= 2) {
           const first = byYearCo[years[0]]?.[co]?.inv  || 0;
           const last  = byYearCo[lastYear]?.[co]?.inv   || 0;
           if (first && last) {
@@ -7301,12 +7450,19 @@
       set('pm-cost-to-make', costToMake > 0 ? money(costToMake) : '—');
 
       // ── Customer charge from tracking (respects year filter) ──
+      // A row whose money is not shown at this level is left out whole, its
+      // gallons with its revenue: either alone would make a $/gal that is
+      // neither figure.
       const anRows = getAnRows();
-      let invSum = 0, ubSum = 0, galSum = 0, jobs = 0;
+      let invSum = 0, ubSum = 0, galSum = 0, jobs = 0, heldJobs = 0;
       anRows.forEach(r => {
         const c = calc(r);
+        if (c.hidden) { heldJobs++; return; }
         invSum += c.invTotal; ubSum += c.ubTotal; galSum += c.gallons; jobs++;
       });
+      const heldNote = heldJobs
+        ? ` <span style="color:var(--muted)">${numFmt(heldJobs)} job${heldJobs === 1 ? '' : 's'} not shown at your level left out.</span>`
+        : '';
       const trackInv = galSum > 0 ? invSum / galSum : 0; // invoice total ÷ gallons
       const trackUb  = galSum > 0 ? ubSum  / galSum : 0; // UB revenue ÷ gallons
       const yrLabel  = _anYear || 'all years';
@@ -7317,8 +7473,10 @@
           ? `From Dust Control Tracking (${esc(yrLabel)}): ` +
             `Invoice Total ÷ Gallons = <b>${rate4(trackInv)}/gal</b> · ` +
             `UB Revenue ÷ Gallons = <b>${rate4(trackUb)}/gal</b> ` +
-            `<span style="color:var(--muted)">(${numFmt(jobs)} jobs · ${numFmt(Math.round(galSum))} gal · ${money(round2(invSum))} invoiced)</span>`
-          : 'No tracking data yet — add rows in the Dust Control Tracking tab, or enter a custom charge.';
+            `<span style="color:var(--muted)">(${numFmt(jobs)} jobs · ${numFmt(Math.round(galSum))} gal · ${money(round2(invSum))} invoiced)</span>` + heldNote
+          : heldJobs
+            ? 'The tracking rows here are not shown at your level, so no charge comes from them — enter a custom charge.'
+            : 'No tracking data yet — add rows in the Dust Control Tracking tab, or enter a custom charge.';
       }
 
       // Effective charge per the selected basis (also to the cent)
@@ -7446,6 +7604,15 @@
 
       // Data-source note
       const note = document.getElementById('apm-note');
+      // Labor dollars or Intercompany-billed revenue held back from this
+      // login: a margin without them would be wrong, so none is shown.
+      const held = dustMoneyHidden && (pcAll.some(r => (parseFloat(r && r.hours) || 0) > 0) || dcAll.some(r => calc(r).hidden));
+      const actualEl = document.getElementById('an-actual');
+      if (actualEl) actualEl.classList.toggle('apm-held', held);
+      if (held) {
+        if (note) note.innerHTML = `Actual profit margin: ${moneyHiddenHtml()}. It needs employee pay rates and the amounts of work billed through Intercompany, which are level 3 only.`;
+        return;
+      }
       if (note) {
         note.innerHTML = (cost.count > 0 || rev.gal > 0)
           ? `Cost from Product Cost Tracking (${esc(yrLabel)}): <b>${money(round2(cost.cost))}</b> over ` +
@@ -7615,6 +7782,8 @@
     const obIcSent   = new Map(); // row.id → sent_at
 
     function obCalc(row) {
+      // Held back from this login: no money.
+      if (rowMoneyHidden(row, row && row.customer)) return { matTotal: 0, trkTotal: 0, total: 0, hidden: true };
       const qty   = parseFloat(row.gallons_bags)        || 0;
       const price = parseFloat(row.price_per_unit)      || 0;
       const hrs   = parseFloat(row.trucking_hrs)        || 0;
@@ -7636,6 +7805,7 @@
         if (r.status === 401) { signOut(); return false; }
         if (!r.ok) return false;
         const body = await r.json();
+        if (body) _noteMoneyHidden(body.moneyHidden);
         const v = body ? body.value : null;
         // A stored value that is not an array is malformed, not empty.
         if (v != null && !Array.isArray(v)) return false;
@@ -8141,6 +8311,10 @@
         const stSel = tr.querySelector('td.cw-st select');
         if (stSel) stSel.value = '';
       }
+      // Moved onto or off a customer billed through Intercompany: its money
+      // shows or is held back.
+      obRefreshCalcCells(idx);
+      obRefreshTotals();
       obScheduleSave();
     }
 
@@ -8381,17 +8555,17 @@
           ${obInjected
             ? obRo(row.mu, 'cw-mu')
             : `<td class="cw-mu"><select onchange="obSet(${idx},'mu',this.value)">${muOpts}</select></td>`}
-          ${obInjected
+          ${c.hidden ? hiddenCell('cw-rate') : obInjected
             ? `<td class="cw-rate ob-ovr"><input type="number" id="ob-price-${idx}" step="0.01" min="0" value="${esc(row.price_per_unit == null ? '' : String(row.price_per_unit))}" placeholder="0.00" title="${obPriceTitle}" oninput="_obLivePriceOverride(${idx},this.value)" onchange="obSetPriceOverride(${idx},this.value)"><div class="ob-ovr-note" id="ob-price-ovr-${idx}">${_obPriceNote(row, idx)}</div></td>`
             : `<td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.price_per_unit||'')}" oninput="_obLiveSet(${idx},'price_per_unit',this.value)" onchange="obSet(${idx},'price_per_unit',this.value)"></td>`}
           ${obInjected
             ? obRo(row.trucking_hrs, 'cw-rate')
             : `<td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.trucking_hrs||'')}" oninput="_obLiveSet(${idx},'trucking_hrs',this.value)" onchange="obSet(${idx},'trucking_hrs',this.value)"></td>`}
-          ${obInjected
+          ${c.hidden ? hiddenCell('cw-rate') : obInjected
             ? `<td class="cw-rate ob-ovr"><input type="number" id="ob-trate-${idx}" step="0.01" min="0" value="${esc(row.trucking_rate == null ? '' : String(row.trucking_rate))}" placeholder="0.00" title="${obTrkRateTitle}" oninput="_obLiveTruckingRateOverride(${idx},this.value)" onchange="obSetTruckingRateOverride(${idx},this.value)"><div class="ob-ovr-note" id="ob-trate-ovr-${idx}">${_obTrkRateNote(row, idx)}</div></td>`
             : `<td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.trucking_rate||'')}" oninput="_obLiveSet(${idx},'trucking_rate',this.value)" onchange="obSet(${idx},'trucking_rate',this.value)"></td>`}
           <td class="cw-loc"><input type="text" value="${esc(row.comments||'')}" placeholder="Notes…" oninput="obSet(${idx},'comments',this.value)"></td>
-          <td class="calc cw-inv${c.total ? '' : ' empty'}">${c.total ? money(c.total) : '—'}${icChip}${obInjected ? `<div style="margin-top:0.15rem">${obTsBadge}</div>` : ''}</td>
+          <td class="calc cw-inv${c.total || c.hidden ? '' : ' empty'}">${c.hidden ? (row._money_hidden ? moneyHiddenHtml() : `<span class="money-hidden">Priced by level 3</span>`) : c.total ? money(c.total) : '—'}${icChip}${obInjected ? `<div style="margin-top:0.15rem">${obTsBadge}</div>` : ''}</td>
           ${obInjected
             ? `<td class="del-col"><span title="${obLockTitle}" style="color:var(--muted);font-size:0.85rem">&#128274;</span></td>`
             : `<td class="del-col"><button class="del-btn" onclick="obDeleteRow(${idx})" title="Delete row">✕</button></td>`}
@@ -8415,6 +8589,9 @@
       const c  = obCalc(obRows[idx]);
       const tr = document.querySelector(`#obTbody tr[data-idx="${idx}"]`);
       if (!tr) return;
+      // Money held back now, or shown again: the cells change kind.
+      if (!!c.hidden !== !!tr.querySelector('.money-hidden-cell')) { obRenderTable(); return; }
+      if (c.hidden) return;
       const totalCell = tr.querySelector('td.calc.cw-inv');
       if (totalCell) {
         // Only the money in this cell is text; everything else in it is an
@@ -8552,8 +8729,12 @@
         if (!row || !row.id) continue;
         const c    = obCalc(row);
         const prev = bySourceId.get(row.id);
+        // Its money held back from this login: the entry keeps the figures
+        // it has (the server prices it, api/lib/dust-money.js), is never
+        // voided here, and a new one waits for level 3 to price the row.
+        if (c.hidden && !prev) continue;
 
-        if (!(c.total > 0)) {
+        if (!c.hidden && !(c.total > 0)) {
           // Row is no longer billable (qty/rates cleared). Void any stale entry
           // so IC never bills a figure the row no longer has.
           if (prev) {
@@ -8593,6 +8774,7 @@
           sent_at: sentAt,
           sent_by: (user?.username) || '',
         };
+        if (c.hidden) _keepIcPriced(entry, prev, IC_PRICED_OB);
 
         if (prev) {
           if (_icObEntrySig(prev) !== _icObEntrySig(entry)) {
@@ -8623,6 +8805,7 @@
         if (await _loadIcSuppressions()) _repaintForSuppressions('tab-other-billing', obRenderTable);
         const coData = await apiGet('fct_intercompany_companies');
         const coList = Array.isArray(coData) ? coData : [];
+        _noteIcDustNames(coList);
 
         // customer name (lowercased) → matched IC company, restricted to 'dust'.
         // An empty map is NOT an early exit: voids and deletes are driven by
@@ -8796,6 +8979,8 @@
       // function does — and the difference matters now that payroll can post a
       // customer haul here as Non-Billable.)
       const total = eeIsBillable(row) ? round2(hrs * rate) : 0;
+      // Held back from this login: its hours, no money.
+      if (rowMoneyHidden(row, row && (row.name || row.customer))) return { hrs, rate: 0, total: 0, hidden: true };
       return { hrs, rate, total };
     }
 
@@ -8805,6 +8990,7 @@
         if (r.status === 401) { signOut(); return false; }
         if (!r.ok) return false;
         const body = await r.json();
+        if (body) _noteMoneyHidden(body.moneyHidden);
         const v = body ? body.value : null;
         if (v != null && !Array.isArray(v)) return false;
         eeRows      = Array.isArray(v) ? v : [];
@@ -8845,6 +9031,8 @@
           const r = await fetch(`/api/data/${EE_KEY}`, {
             method: 'PUT',
             headers: AUTH_HDR(),
+            // No moneyHidden here: each row whose rate this login is not
+            // shown comes back marked, and the server keeps its rate by that.
             body: JSON.stringify({ value: eeRows, baseUpdatedAt: eeUpdatedAt }),
           });
           if (r.status === 401) { signOut(); return false; }
@@ -8985,11 +9173,11 @@
           <td class="cw-loc ro">${esc(row.name || '')}</td>
           <td class="cw-unit ro">${esc(row.job_number || '')}</td>
           <td class="cw-st ro"${billable ? ' style="color:#22c55e"' : ''}>${esc(row.billing || '')}</td>
-          <td class="cw-rate">${billable
+          ${c.hidden ? hiddenCell('cw-rate') : `<td class="cw-rate">${billable
             ? `<input type="number" step="0.01" min="0" value="${esc(row.rate||'')}" oninput="_eeLiveSet(${idx},'rate',this.value)" onchange="eeSet(${idx},'rate',this.value)">`
-            : '<span class="ro" style="display:block">—</span>'}</td>
+            : '<span class="ro" style="display:block">—</span>'}</td>`}
           <td class="cw-loc ro">${esc(row.comments || '')}</td>
-          <td class="calc cw-inv${c.total ? '' : ' empty'}">${c.total ? money(c.total) : '—'}${icChip}</td>
+          <td class="calc cw-inv${c.total || c.hidden ? '' : ' empty'}">${c.hidden ? moneyHiddenHtml() : c.total ? money(c.total) : '—'}${icChip}</td>
         </tr>`;
       }).join('');
 
@@ -9017,6 +9205,7 @@
       const c  = eeCalc(row);
       const tr = document.querySelector(`#eeTbody tr[data-idx="${idx}"]`);
       if (!tr) return;
+      if (c.hidden) return;
       const totalCell = tr.querySelector('td.calc.cw-inv');
       if (totalCell) {
         const chip = totalCell.querySelector('.ic-sent-chip');
@@ -9126,6 +9315,9 @@
           sent_at: sentAt,
           sent_by: (user?.username) || '',
         };
+        // Its rate held back from this login: the entry keeps the figures it
+        // has, and a new one goes without (the server prices it).
+        if (c.hidden) _keepIcPriced(entry, prev, IC_PRICED_EES);
 
         if (prev) {
           if (_icEesEntrySig(prev) !== _icEesEntrySig(entry)) {
@@ -9158,6 +9350,7 @@
         if (await _loadIcSuppressions()) _repaintForSuppressions('tab-ees-other', eeRenderTable);
         const coData = await apiGet('fct_intercompany_companies');
         const coList = Array.isArray(coData) ? coData : [];
+        _noteIcDustNames(coList);
         const coByName = new Map();
         coList.forEach(c => {
           if ((c.divisions || []).includes('dust')) {
@@ -9256,6 +9449,11 @@
       const laborTotal = round2(hours * rate);
       const matTotal   = round2(units * unitCost);
       const total      = round2(laborTotal + matTotal);
+      // Pay rates held back from this login: no labor dollars, and no row
+      // total where there are labor hours in it. Material as it is.
+      if (dustMoneyHidden) {
+        return { laborTotal: 0, matTotal, total: hours > 0 ? 0 : matTotal, hidden: true, totalHidden: hours > 0 };
+      }
       return { laborTotal, matTotal, total };
     }
 
@@ -9268,6 +9466,7 @@
         if (r.status === 401) { signOut(); return false; }
         if (!r.ok) return false;
         const body = await r.json();
+        if (body) _noteMoneyHidden(body.moneyHidden);
         const v = body ? body.value : null;
         // A stored value that is not an array is malformed, not empty.
         if (v != null && !Array.isArray(v)) return false;
@@ -9371,7 +9570,8 @@
       pcRows[idx].employee = value;
       const rates = (dustLists.employee_rates && typeof dustLists.employee_rates === 'object') ? dustLists.employee_rates : {};
       const rate  = rates[value];
-      if (rate != null && rate !== '' && !isNaN(parseFloat(rate))) {
+      // Pay rates held back from this login: the server fills the employee's.
+      if (!dustMoneyHidden && rate != null && rate !== '' && !isNaN(parseFloat(rate))) {
         pcRows[idx].rate = parseFloat(rate);
         const tr = document.querySelector(`#pcTbody tr[data-idx="${idx}"]`);
         const rateInput = tr && tr.querySelector('input[data-role="pc-rate"]');
@@ -9496,22 +9696,20 @@
           <td class="cw-mu"><select onchange="pcSet(${idx},'mix_type',this.value)">${mixOpts}</select></td>
           <td class="cw-veh"><select onchange="pcSetCostCode(${idx},this.value)">${ccOpts}</select></td>
           <td class="cw-veh"><select data-role="pc-subcode" onchange="pcSet(${idx},'sub_code',this.value)">${scOpts}</select></td>
-          <td class="cw-rate"><input type="number" step="0.01" min="0" data-role="pc-rate" value="${esc(row.rate||'')}" oninput="_pcLiveSet(${idx},'rate',this.value)" onchange="pcSet(${idx},'rate',this.value)"></td>
+          ${c.hidden ? hiddenCell('cw-rate') : `<td class="cw-rate"><input type="number" step="0.01" min="0" data-role="pc-rate" value="${esc(row.rate||'')}" oninput="_pcLiveSet(${idx},'rate',this.value)" onchange="pcSet(${idx},'rate',this.value)"></td>`}
           <td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.hours||'')}" oninput="_pcLiveSet(${idx},'hours',this.value)" onchange="pcSet(${idx},'hours',this.value)"></td>
-          <td class="calc cw-inv${c.laborTotal ? '' : ' empty'}" data-calc="labor">${c.laborTotal ? money(c.laborTotal) : '—'}</td>
+          ${c.hidden ? `<td class="calc cw-inv money-hidden-cell" data-calc="labor">${moneyHiddenHtml()}</td>` : `<td class="calc cw-inv${c.laborTotal ? '' : ' empty'}" data-calc="labor">${c.laborTotal ? money(c.laborTotal) : '—'}</td>`}
           <td class="cw-veh"><input type="text" value="${esc(row.material||'')}" placeholder="Material…" oninput="pcSet(${idx},'material',this.value)"></td>
           <td class="cw-loc"><input type="text" value="${esc(row.supplier||'')}" placeholder="Supplier…" oninput="pcSet(${idx},'supplier',this.value)"></td>
           <td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.units||'')}" oninput="_pcLiveSet(${idx},'units',this.value)" onchange="pcSet(${idx},'units',this.value)"></td>
           <td class="cw-rate"><input type="number" step="0.01" min="0" value="${esc(row.unit_cost||'')}" oninput="_pcLiveSet(${idx},'unit_cost',this.value)" onchange="pcSet(${idx},'unit_cost',this.value)"></td>
           <td class="calc cw-inv${c.matTotal ? '' : ' empty'}" data-calc="material">${c.matTotal ? money(c.matTotal) : '—'}</td>
-          <td class="calc cw-inv${c.total ? '' : ' empty'}" data-calc="total">${c.total ? money(c.total) : '—'}</td>
+          ${c.totalHidden ? `<td class="calc cw-inv money-hidden-cell" data-calc="total">${moneyHiddenHtml()}</td>` : `<td class="calc cw-inv${c.total ? '' : ' empty'}" data-calc="total">${c.total ? money(c.total) : '—'}</td>`}
           <td class="del-col"><button class="del-btn" onclick="pcDeleteRow(${idx})" title="Delete row">✕</button></td>
         </tr>`;
       }).join('');
 
-      document.getElementById('pc-tot-labor').textContent = totLabor ? money(totLabor) : '—';
-      document.getElementById('pc-tot-mat').textContent   = totMat   ? money(totMat)   : '—';
-      document.getElementById('pc-tot-grand').textContent = totGrand ? money(totGrand) : '—';
+      _pcShowTotals(totLabor, totMat, totGrand);
 
       const total = pcRows.length, shown = visibleIdxs.length;
       document.getElementById('pcRowCount').textContent = shown < total
@@ -9523,15 +9721,32 @@
       const c  = pcCalc(pcRows[idx]);
       const tr = document.querySelector(`#pcTbody tr[data-idx="${idx}"]`);
       if (!tr) return;
-      const setCell = (role, val) => {
+      const setCell = (role, val, hidden) => {
         const cell = tr.querySelector(`td[data-calc="${role}"]`);
         if (!cell) return;
+        cell.classList.toggle('money-hidden-cell', !!hidden);
+        if (hidden) { cell.innerHTML = moneyHiddenHtml(); cell.classList.remove('empty'); return; }
         cell.textContent = val ? money(val) : '—';
         cell.classList.toggle('empty', !val);
       };
-      setCell('labor',    c.laborTotal);
+      setCell('labor',    c.laborTotal, c.hidden);
       setCell('material', c.matTotal);
-      setCell('total',    c.total);
+      setCell('total',    c.total, c.totalHidden);
+    }
+
+    // The totals bar: labor dollars, and a grand total with labor in it, are
+    // not shown where the pay rates are held back.
+    function _pcShowTotals(totLabor, totMat, totGrand) {
+      const anyLabor = dustMoneyHidden && pcRows.some(r => (parseFloat(r && r.hours) || 0) > 0);
+      const put = (id, val, hidden) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (hidden) el.innerHTML = moneyHiddenHtml();
+        else el.textContent = val ? money(val) : '—';
+      };
+      put('pc-tot-labor', totLabor, dustMoneyHidden);
+      put('pc-tot-mat',   totMat,   false);
+      put('pc-tot-grand', totGrand, anyLabor);
     }
 
     function pcRefreshTotals() {
@@ -9542,9 +9757,7 @@
         totMat   += c.matTotal;
         totGrand += c.total;
       });
-      document.getElementById('pc-tot-labor').textContent = totLabor ? money(totLabor) : '—';
-      document.getElementById('pc-tot-mat').textContent   = totMat   ? money(totMat)   : '—';
-      document.getElementById('pc-tot-grand').textContent = totGrand ? money(totGrand) : '—';
+      _pcShowTotals(totLabor, totMat, totGrand);
     }
 
     // Load Product Cost rows in the background after main init
@@ -9740,6 +9953,9 @@
         } else {
           details = '<div class="audit-snap-summary">—</div>';
         }
+        // A row billed through Intercompany, below level 3: its rates and
+        // prices were left out by the server.
+        if (e.money_hidden) details += `<div class="audit-snap-summary">Rates and prices: ${moneyHiddenHtml()}</div>`;
         return `<tr>
           <td>${esc(when)}</td>
           <td>${who}</td>
@@ -9787,6 +10003,7 @@
           const snap = e.snapshot ? JSON.stringify(e.snapshot) : '';
           rows.push([when, who, srcLbl, action, e.row_id || '', '', '', '', snap]);
         }
+        if (e.money_hidden) rows.push([when, who, srcLbl, action, e.row_id || '', 'Rates and prices', MONEY_NOT_SHOWN, MONEY_NOT_SHOWN, '']);
       });
       const csv = rows.map(r => r.map(csvEsc).join(',')).join('\n');
       const blob = new Blob([csv], { type: 'text/csv' });
@@ -10076,6 +10293,7 @@
           const r = await fetch(`/api/data/${EE_KEY}`, { headers: { 'Authorization': `Bearer ${token}` } });
           if (!r.ok) return;
           const body = await r.json();
+          if (body) _noteMoneyHidden(body.moneyHidden);
           const incoming = body ? body.value : null;
           if (!Array.isArray(incoming)) return;
           if (_isEditing() || eeHasPendingSave()) return;

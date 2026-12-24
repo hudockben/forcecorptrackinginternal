@@ -14,6 +14,9 @@
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+// Rates and prices of rows billed through Intercompany, below level 3 in
+// Dust Control: not sent (api/lib/dust-money.js auditForCaller).
+const DM = require('./lib/dust-money');
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -77,7 +80,12 @@ module.exports = async (req, res) => {
       LIMIT ${limit}
     `;
 
-    return res.json({ entries: rows });
+    // Below level 3, an entry about a row billed through Intercompany goes
+    // without its rates and prices and says money_hidden; the answer says
+    // moneyHidden. Not kept by the browser, at any level.
+    DM.noStore(res);
+    const shown = await DM.auditForCaller(sql, payload, rows);
+    return res.json(Object.assign({ entries: shown.entries }, shown.moneyHidden ? { moneyHidden: true } : {}));
   } catch (err) {
     console.error('[dust-audit]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });

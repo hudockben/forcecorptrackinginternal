@@ -15,6 +15,9 @@
 
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+// Pay rates and the rates of customers billed through Intercompany, below
+// level 3 in Dust Control: not sent, and kept on a save.
+const DM = require('./lib/dust-money');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -83,14 +86,30 @@ module.exports = async (req, res) => {
       // rate, nothing else. A caller without dust access gets only those:
       // not the employee rates, cost codes, equipment and customer contacts
       // that /api/data refuses them as dust_lists.
-      const answer = (settings, lists) => res.json(canDust ? { settings, lists } : {
-        settings: { ub_rate: settings.ub_rate },
-        lists: {
-          companies: (Array.isArray(lists.companies) ? lists.companies : [])
-            .filter(co => co && typeof co === 'object')
-            .map(co => ({ name: co.name, ub_rate: co.ub_rate ?? null })),
-        },
-      });
+      // Below level 3 in Dust Control a dust login is sent no employee pay
+      // rates, and each customer enrolled for Dust in Intercompany without
+      // its default rates, marked (api/lib/dust-money.js configForCaller);
+      // the answer says moneyHidden. Not kept by the browser, at any level.
+      const answer = async (settings, lists) => {
+        DM.noStore(res);
+        if (!canDust) {
+          return res.json({
+            settings: { ub_rate: settings.ub_rate },
+            lists: {
+              companies: (Array.isArray(lists.companies) ? lists.companies : [])
+                .filter(co => co && typeof co === 'object')
+                .map(co => ({ name: co.name, ub_rate: co.ub_rate ?? null })),
+            },
+          });
+        }
+        try {
+          const shown = await DM.configForCaller(sql, payload, lists);
+          return res.json(Object.assign({ settings, lists: shown.lists }, shown.moneyHidden ? { moneyHidden: true } : {}));
+        } catch (err) {
+          console.error('[dust-config]', err.message);
+          return res.status(500).json({ error: 'Database error', detail: err.message });
+        }
+      };
 
       const [settingsRows, equipRows, empRows, matRows, stateRows, muRows, coRows] = await Promise.all([
         sql`SELECT ub_rate FROM dust_settings WHERE company_code = ${companyCode}`,
@@ -248,6 +267,25 @@ module.exports = async (req, res) => {
       const storedRate = rateRows.length ? (parseFloat(rateRows[0].ub_rate) || 0)
                                          : (safeFloat(prevSettings.ub_rate) ?? 0);
 
+      // Below level 3 in Dust Control, or from a copy read without them: the
+      // employee pay rates as stored, and the stored rates of customers
+      // billed through Intercompany, whatever was sent; merged before the
+      // size check, so a copy without them never reads as a wipe. The
+      // company's own records only (api/lib/dust-money.js keepLists).
+      const dustBelow = !DM.seesDustMoney(payload);
+      const dustHiddenRead = body.moneyHidden === true;
+      const dustMarked = !!lists && Array.isArray(lists.companies)
+        && lists.companies.some(co => co && typeof co === 'object' && Object.prototype.hasOwnProperty.call(co, DM.HIDDEN));
+      if (lists && (dustBelow || dustHiddenRead || dustMarked)) {
+        try {
+          const [own, enrol] = await Promise.all([DM.readOwnLists(sql, companyCode), DM.readEnrolment(sql, companyCode)]);
+          Object.assign(lists, DM.keepLists(lists, own, enrol, dustBelow, dustHiddenRead));
+        } catch (err) {
+          console.error(`[dust-config] ${companyCode}: stored rates unread, save refused:`, err.message);
+          return res.status(503).json({ error: 'Try again', detail: 'The dust settings could not be checked against what is stored, so they were not saved. Try again in a moment.' });
+        }
+      }
+
       const refused = [];
       const emptied = [];
 
@@ -278,7 +316,7 @@ module.exports = async (req, res) => {
           key, label,
           stored:   Math.max(_size(prevLists[key]), normCount),
           incoming: _size(lists[key]),
-        }));
+        })).filter(s => !(s.key === 'employee_rates' && (dustBelow || dustHiddenRead || dustMarked)));   // the server's own (above)
 
         // A save where every list is empty is never a real edit once anything
         // is stored: deleting the last item of one list still sends the

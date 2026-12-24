@@ -563,6 +563,15 @@ module.exports = async (req, res) => {
     // PM (scheduleForCaller above).
     keys.filter(k => JV.isScheduleKey(k) && Object.prototype.hasOwnProperty.call(result, k))
       .forEach(k => { result[k] = scheduleForCaller(k, result[k], payload); });
+    // Nor of the Dust Control money below level 3 in Dust Control, as on a
+    // single read (api/lib/dust-money.js); those keys named under moneyHidden.
+    // The old Dust Control rows record, below level 3 there: left out and
+    // named under refused.
+    if (keys.some(k => require('../lib/dust-money').isMoneyKey(k) || k === 'dust_rows')) {
+      noStore(res);
+      moneyHidden.push(...await require('../lib/dust-money').batchHide(sql, payload, keys, result));
+      require('../lib/dust-money').batchRefused(keys, payload).forEach(k => { delete result[k]; refused.push(k); });
+    }
     const versioned = withVersions
       ? Object.assign({ versions, ages }, await renamesFor(sql, payload.companyCode, Object.keys(result).filter(k => PROJECT_BLOB_RE.test(k))))
       : {};
@@ -650,6 +659,12 @@ module.exports = async (req, res) => {
   if (level3Only && !keepsInventory && ['GET', 'PUT', 'PATCH'].includes(req.method) && belowLevel3For(key, payload)) {
     return refuseLevel3(res, level3Only, req.method !== 'GET');
   }
+  // Below level 3 in Dust Control: the dust lists and settings saved here,
+  // and the old Dust Control rows record read or saved, refused. No page
+  // does either; the Dust Control page saves its lists through
+  // /api/dust-config, which keeps the pay rates (api/lib/dust-money.js).
+  const dustRefused = require('../lib/dust-money').refusesData(key, req.method, payload);
+  if (dustRefused) return res.status(dustRefused.status).json(dustRefused.body);
   // The CRM and Lucius, read or saved whole below the levels whose page shows
   // them (CRM_ONLY): refused, in the same shape. No page of those levels
   // saves them (they have no CRM tab), so a save is never taken in blind,
@@ -736,6 +751,20 @@ module.exports = async (req, res) => {
       } catch (err) {
         console.error('[dust-ob-injected] GET sweep failed:', err.message);
       }
+    }
+
+    // Dust Control money below level 3 in Dust Control (api/lib/dust-money.js):
+    // Product Cost pay rates, the lists' pay rates, and the amounts of rows
+    // billed through Intercompany are not sent, and the answer says so
+    // (moneyHidden) at that level, even an empty one. Its updated_at as
+    // stored. Not kept by the browser, at any level.
+    if (require('../lib/dust-money').isMoneyKey(key)) {
+      noStore(res);
+      const shown = await require('../lib/dust-money').dataForCaller(sql, payload, key, value);
+      return res.json(Object.assign({
+        value: shown.value,
+        updated_at: rows.length && rows[0].updated_at ? new Date(rows[0].updated_at).toISOString() : null,
+      }, shown.moneyHidden ? { moneyHidden: true } : {}, await versioned(false)));
     }
 
     // The old trucking list: without rates to the sales level (above).
@@ -1045,6 +1074,20 @@ module.exports = async (req, res) => {
       return _prevValue;
     }
 
+    // The bulk-wipe check (below): an empty array never replaces a stored
+    // list of more than one entry without ?force=1. True where it answered.
+    async function refuseEmptyList() {
+      if (!(Array.isArray(value) && value.length === 0 && req.query.force !== '1')) return false;
+      const prev = await _loadPrev();
+      if (!(Array.isArray(prev) && prev.length > 1)) return false;
+      console.warn(`[data] refused empty-array PUT for ${scopedKey}: ${prev.length} items would have been wiped`);
+      res.status(409).json({
+        error: 'Refusing to wipe data',
+        detail: `Cannot replace ${prev.length} items in "${key}" with an empty array. Pass ?force=1 to override.`,
+      });
+      return true;
+    }
+
     let _obOldValue = null;
     if (key === 'dust_other_billing_rows') {
       _obOldValue = await _loadPrev();
@@ -1089,6 +1132,29 @@ module.exports = async (req, res) => {
       }
       _baseMatched = true;
     }
+
+    // An empty list in place of a stored one of more than one entry, without
+    // ?force=1: refused (refuseEmptyList, above). For the Intercompany
+    // billing list it is weighed here, on the list as sent: the dust keep
+    // next puts entries back into it, and a save that sent none would
+    // otherwise go through with every other division's entries gone.
+    if (key === 'fct_intercompany_billing_entries' && await refuseEmptyList()) return;
+
+    // Dust Control money (api/lib/dust-money.js): below level 3 in Dust
+    // Control a save keeps the pay rates and the amounts billed through
+    // Intercompany it was not sent, and so does one built from a copy read
+    // without them; the Intercompany billing list saved by a login with dust
+    // access has its dust entries priced by the server, and none removed
+    // while its row still bills, nor replaced by something that is not a
+    // list (409). 503 where what it keeps cannot be read. Where it kept
+    // anything, the write is made on the value it read (keptWrite, below).
+    const DUST_MONEY = require('../lib/dust-money');
+    const sentBeforeDustKeep = value;
+    const dustKept = await DUST_MONEY.keepOnSave(sql, payload, key, value, req.body);
+    if (dustKept && dustKept.status) return res.status(dustKept.status).json(dustKept.body);
+    if (dustKept && dustKept.same) return res.json({ ok: true, updated_at: dustKept.updatedAt });
+    if (dustKept) value = dustKept.value;
+    let dustReprice = dustKept && dustKept.reprice ? dustKept.reprice : null;
 
     // A job's construction schedule: the version first, then the wipe check
     // below, against the schedule as it stands at that version. Weighed
@@ -1155,16 +1221,7 @@ module.exports = async (req, res) => {
     // a frontend race or stale poll that submits `[]` would silently
     // wipe everything. Single-row deletes still work because the count==1
     // case is allowed. Pass `?force=1` to override for genuine wipes.
-    if (Array.isArray(value) && value.length === 0 && req.query.force !== '1') {
-      const prev = await _loadPrev();
-      if (Array.isArray(prev) && prev.length > 1) {
-        console.warn(`[data] refused empty-array PUT for ${scopedKey}: ${prev.length} items would have been wiped`);
-        return res.status(409).json({
-          error: 'Refusing to wipe data',
-          detail: `Cannot replace ${prev.length} items in "${key}" with an empty array. Pass ?force=1 to override.`,
-        });
-      }
-    }
+    if (await refuseEmptyList()) return;
 
     // The same protection one level down, for the pick-list blobs. Those are
     // objects, so the check above never saw them — and a turf page whose read
@@ -1234,7 +1291,7 @@ module.exports = async (req, res) => {
     value = moneyKept.value;
     // Where money was kept, the write is made on the value the keep read
     // (keptWrite, below): `again` merges the save afresh, as here, onto a
-    // value saved in between.
+    // value saved in between. The dust keep above the same way.
     let keptWrite = null;
     if (moneyKept.kept) {
       keptWrite = {
@@ -1246,14 +1303,27 @@ module.exports = async (req, res) => {
           catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); return { status: 503 }; }
         },
       };
+    } else if (dustKept && dustKept.kept) {
+      keptWrite = {
+        stamp: dustKept.stamp,
+        again: async () => {
+          const k = await DUST_MONEY.keepOnSave(sql, payload, key, sentBeforeDustKeep, req.body);
+          if (!k || k.status) return { status: 503 };
+          if (k.same) return { same: true, updated_at: k.updatedAt };
+          if (k.reprice) dustReprice = k.reprice;
+          try { return { value: await guardInjectedBlobWrite(sql, payload.companyCode, key, k.value), stamp: k.stamp }; }
+          catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); return { status: 503 }; }
+        },
+      };
     }
 
     let stored = value;
     try { stored = await guardInjectedBlobWrite(sql, payload.companyCode, key, value); }
     catch (err) {
       console.error('[injected-blob-guard] PUT', key, err.message);
-      // Where money was kept, the copy as sent holds none for the rows the
-      // guard owns (payroll's): stored as sent, they lost it. Refused.
+      // Where money was kept (here or by the dust keep), the copy as sent
+      // holds none for the rows the guard owns (payroll's tsq- and tso-):
+      // stored as sent, they lost it. Refused.
       if (keptWrite) return refuseUnchecked(res, key);
     }
 
@@ -1597,12 +1667,13 @@ module.exports = async (req, res) => {
       if (!made.length) return LE.listMissAnswer(sql, scopedKey, res, { base: null, key });
       writtenVersion = made[0].version;
     } else if (keptWrite) {
-      // Money kept as stored (api/lib/page-money.js): written only where the
-      // value is still the one the keep read (a compare-and-set on its
-      // updated_at), so a save landing in between, a level 3 one changing a
-      // rate, is never written over with the rate this save read. Missed,
-      // the save is merged afresh onto what is there now and tried again,
-      // KEPT_WRITE_TRIES times in all; then refused, nothing written.
+      // Money kept as stored (api/lib/page-money.js, api/lib/dust-money.js):
+      // written only where the value is still the one the keep read (a
+      // compare-and-set on its updated_at), so a save landing in between, a
+      // level 3 one changing a rate, is never written over with the rate this
+      // save read. Missed, the save is merged afresh onto what is there now
+      // and tried again, KEPT_WRITE_TRIES times in all; then refused, nothing
+      // written.
       let next = stored, stamp = keptWrite.stamp, written = false;
       for (let attempt = 1; !written; attempt++) {
         const wrote = stamp === null || stamp === undefined
@@ -1683,6 +1754,10 @@ module.exports = async (req, res) => {
         await auditObChanges(sql, payload, _obOldValue, stored);
       } catch (err) { console.error('[dust-ob-audit] PUT', err.message); }
     }
+
+    // Dust rows saved where their money is the server's: the Intercompany
+    // entries of the rows whose pricing changed, repriced (api/lib/dust-money.js).
+    if (dustReprice) await dustReprice();
 
     // A job saved where its money is kept (below level 3, or a page that
     // draws none): the answer says what each bid line now weighs in percent
