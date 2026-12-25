@@ -686,7 +686,9 @@ async function run() {
         `${fired} ${r.statusCode} ${JSON.stringify(s.settingsBlob.profit_margin)}`);
     }
 
-    // A company whose settings are still only in the legacy unscoped blob.
+    // A company with no settings of its own, and the bare key saved before
+    // companies were separated holding another company's margin: that margin
+    // is no company's to take on, on the save or the read after it.
     await seed(FULL);
     await q(`DELETE FROM app_data WHERE key = $1`, [`${CO}:dust_settings`]);
     await q(`INSERT INTO app_data (key, value) VALUES ('dust_settings', $1::jsonb)`,
@@ -694,9 +696,10 @@ async function run() {
     r = await put(noPm());
     s = await snapshot();
     g = await call('GET');
-    assert('legacy blob only: the first scoped settings blob takes its margin',
-      r.statusCode === 200 && same(s.settingsBlob.profit_margin, PM_FULL) && same(g.body.settings.profit_margin, PM_FULL),
-      `${r.statusCode} ${JSON.stringify(s.settingsBlob)}`);
+    assert('old unscoped blob only: the first scoped settings blob does not take its margin',
+      r.statusCode === 200 && s.settingsBlob && s.settingsBlob.profit_margin === undefined
+        && (g.body.settings.profit_margin === null || g.body.settings.profit_margin === undefined),
+      `${r.statusCode} ${JSON.stringify(s.settingsBlob)} ${JSON.stringify(g.body && g.body.settings)}`);
 
     await seed(FULL);
     r = await put(fromLoaded(b => { b.settings.profit_margin = PM_NEW; }));

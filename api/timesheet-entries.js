@@ -2327,16 +2327,17 @@ const truckFee = normalizeHaulFee;
    Rates have no normalized table (dropdown_lists stores a customer as a bare
    name), so the lists blob is the only place they exist. Read exactly as
    api/truck-division.js's ?lists=1 route reads them — the company's own key
-   first, the legacy global one behind it — and normalized the same way: a rate
+   only, never the bare one saved before companies were separated (another
+   company's prices; lib/own-records.js) — and normalized the same way: a rate
    that is blank or non-numeric is not a price, and a fee filled in from one
    would read as a figure somebody is being charged. */
 async function truckCustomerRates(sql, companyCode) {
-  const [scopedRows, legacyRows] = await Promise.all([
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`,
-  ]);
+  const { readOwn } = require('./lib/own-records');
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own prices, used as on production.
+  const scopedRows = await readOwn(sql, companyCode, 'fct_truck_division_lists');
   const asObj = v => (v && typeof v === 'object' && !Array.isArray(v)) ? v : null;
-  const lists = asObj(scopedRows[0]?.value) || asObj(legacyRows[0]?.value);
+  const lists = asObj(scopedRows[0]?.value);
   const raw   = asObj(lists && lists.rates) || {};
   const rates = {};
   for (const key of Object.keys(raw)) {
@@ -2465,15 +2466,15 @@ async function matchTruckingDriver(sql, companyCode, name) {
   if (!n) return name || '';
   // Roster source of truth is the fct_truck_division_lists blob (the
   // dropdown_lists mirror can lag in serverless — same reason api/timesheet-jobs
-  // reads the blob for the customer picker). Read the blob first, fall back to
-  // the mirror for older data.
-  const [scopedRows, legacyRows] = await Promise.all([
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`,
-  ]);
+  // reads the blob for the customer picker). Read the company's own blob first
+  // (never the bare key saved before companies were separated:
+  // lib/own-records.js), fall back to the mirror for older data.
+  const { readOwn } = require('./lib/own-records');
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own roster, used as on production.
+  const scopedRows = await readOwn(sql, companyCode, 'fct_truck_division_lists');
   const scoped = (scopedRows[0]?.value && typeof scopedRows[0].value === 'object') ? scopedRows[0].value : null;
-  const legacy = (legacyRows[0]?.value && typeof legacyRows[0].value === 'object') ? legacyRows[0].value : null;
-  const lists  = scoped || legacy || null;
+  const lists  = scoped || null;
   let names = (lists && Array.isArray(lists.drivers))
     ? lists.drivers.map(v => String(v || '')).filter(Boolean)
     : null;
@@ -2559,6 +2560,8 @@ async function upsertTruckDivisionEntry(sql, companyCode, e, version = null) {
       invoice_status    = EXCLUDED.invoice_status,
       date_paid         = EXCLUDED.date_paid,
       updated_at        = NOW()
+    -- Ids are one key across companies: another company's row is never written.
+    WHERE truck_division_entries.company_code = EXCLUDED.company_code
   `;
 }
 
@@ -4041,19 +4044,22 @@ function legHours(start, end) {
  * Read the way api/dust-config.js resolves the list: the normalized dropdown
  * rows unioned with the dust_lists blob's copy, because the blob is rewritten
  * whole on every save and holds names a past concurrent-write race dropped from
- * the table. An unmatched name is returned as it came — a driver missing from
- * the roster is an answer for Manage Lists, not grounds to post a blank.
+ * the table. The company's own blob only, never the bare key saved before
+ * companies were separated (lib/own-records.js). An unmatched name is returned
+ * as it came — a driver missing from the roster is an answer for Manage Lists,
+ * not grounds to post a blank.
  */
 async function dustRosterNames(sql, companyCode, listName, blobField) {
-  const [rows, scoped, legacy] = await Promise.all([
+  const { readOwn } = require('./lib/own-records');
+  const [rows, scoped] = await Promise.all([
     sql`SELECT value FROM dropdown_lists
         WHERE company_code = ${companyCode} AND list_name = ${listName}
         ORDER BY sort_order, value`,
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'dust_lists'`,
+    readOwn(sql, companyCode, 'dust_lists'),
   ]);
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own roster, used as on production.
   const blob = (scoped[0]?.value && typeof scoped[0].value === 'object') ? scoped[0].value
-             : (legacy[0]?.value && typeof legacy[0].value === 'object') ? legacy[0].value
              : null;
   const out  = rows.map(r => String(r.value || '')).filter(Boolean);
   const seen = new Set(out);

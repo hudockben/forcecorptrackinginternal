@@ -164,9 +164,12 @@ console.log('\n[a fee nobody answered]');
   assert('and prices the hauls nobody answered for from the customer\'s rate',
     /const rates = await truckCustomerRates\(sql, companyCode\);/.test(API)
     && /truckFee\(truckRateFor\(rates, row\.customer\)\)/.test(API));
+  // Both read the company's own blob through lib/own-records.js (never the
+  // bare key saved before companies were separated).
   assert('reading them off the same lists blob the ?lists=1 route reads',
     /async function truckCustomerRates\(sql, companyCode\)/.test(API)
-    && /companyCode \+ ':fct_truck_division_lists'/.test(API));
+    && /readOwn\(sql, companyCode, 'fct_truck_division_lists'\)/.test(API)
+    && /readOwn\(sql, companyCode, 'fct_truck_division_lists'\)/.test(read('api/truck-division.js')));
   assert('and matching the customer the way both pages match one',
     /const _truckRateKey = v => String\(v == null \? '' : v\)\.trim\(\)\.toLowerCase\(\);/.test(API));
 }

@@ -289,13 +289,14 @@ const ubDay = (n = 1) => ({ dustLegs: Array.from({ length: n }, () => ({ dest: '
     assert('jobs: id equals the customer name', jobs.every(j => j.id === j.label));
   }
   {
-    // Legacy unscoped blob is used when the scoped key is absent.
+    // The bare key saved before companies were separated is no company's: a
+    // company with no list of its own is not offered its customers.
     const { sql } = makeSql({
       appData: { [LISTS_BLOB]: { drivers: [], customers: ['Legacy Co'], units: [] } },
     });
     const jobs = await truckingJobs(sql, CO);
-    assert('jobs: falls back to the legacy unscoped blob',
-      jobs.length === 1 && jobs[0].label === 'Legacy Co');
+    assert('jobs: never falls back to the old unscoped blob',
+      !jobs.some(j => j.label === 'Legacy Co'));
   }
   {
     // No blob at all → fall back to the dropdown_lists mirror.
@@ -484,11 +485,14 @@ const ubDay = (n = 1) => ({ dustLegs: Array.from({ length: n }, () => ({ dest: '
       }
     }
     {
+      // The bare key saved before companies were separated holds another
+      // company's prices: a haul is never priced from it.
       const { sql } = makeSql({
         appData: { [LISTS_BLOB]: { drivers: [], customers: [], units: [], rates: { 'Acme Materials': '99' } } },
       });
-      assert('the legacy unscoped lists blob is read too',
-        (await insertTruckingRow(sql, CO, entry())).haul_fee === 99);
+      const fee = (await insertTruckingRow(sql, CO, entry())).haul_fee;
+      assert('the old unscoped lists blob is never read for a price',
+        fee !== 99 && fee !== '99', JSON.stringify(fee));
     }
     {
       // A split day prices each haul from its OWN customer, which is the whole

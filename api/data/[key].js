@@ -688,6 +688,16 @@ module.exports = async (req, res) => {
   // /api/dust-config, which keeps the pay rates (api/lib/dust-money.js).
   const dustRefused = require('../lib/dust-money').refusesData(key, req.method, payload);
   if (dustRefused) return res.status(dustRefused.status).json(dustRefused.body);
+  // The main workspace's Dust Control records from before companies were
+  // separated (api/lib/own-records.js), saved here at level 3: from a
+  // preview, while the old record is still to be copied to it on the live
+  // site, refused as the Dust Control page's own save is (written there, a
+  // record of its own would stop the copy for good); on the live site the
+  // copy is made first and the save lands on it. No page saves them here.
+  if ((req.method === 'PUT' || req.method === 'PATCH') && (key === 'dust_lists' || key === 'dust_settings')) {
+    const notOnPreview = await require('../lib/own-records').ownerSaveRefusal(sql, payload.companyCode, [key]);
+    if (notOnPreview) return res.status(409).json({ error: 'Not saved on a preview', detail: notOnPreview });
+  }
   // The CRM and Lucius, read or saved whole below the levels whose page shows
   // them (CRM_ONLY): refused, in the same shape. No page of those levels
   // saves them (they have no CRM tab), so a save is never taken in blind,
@@ -1197,6 +1207,20 @@ module.exports = async (req, res) => {
     // while its row still bills, nor replaced by something that is not a
     // list (409). 503 where what it keeps cannot be read. Where it kept
     // anything, the write is made on the value it read (keptWrite, below).
+    // Trucking entries for the hauls saved before companies were separated
+    // (api/lib/own-records.js): one for an old haul this company does not
+    // hold is left out, and from a preview the main workspace's trucking
+    // entries are not changed while its haul list is still to be copied.
+    if (key === 'fct_intercompany_billing_entries') {
+      const icKept = await require('../lib/own-records').keepIcTruckEntries(sql, payload.companyCode, value);
+      if (icKept && icKept.status) return res.status(icKept.status).json(icKept.body);
+      if (icKept && icKept.same) return res.json({ ok: true, updated_at: icKept.updatedAt });
+      if (icKept) {
+        value = icKept.value;
+        if (await refuseEmptyList()) return;
+      }
+    }
+
     const DUST_MONEY = require('../lib/dust-money');
     const sentBeforeDustKeep = value;
     const dustKept = await DUST_MONEY.keepOnSave(sql, payload, key, value, req.body);

@@ -174,7 +174,7 @@ const billedIn = (enrol, book, row) => !enrol.ok || !!enrol.companyFor(book, row
 
 /**
  * The company's own dust lists, as the page is given them: customers and
- * equipment from the tables (the blob's copy where the tables hold none),
+ * equipment from the tables, with the blob's where the tables lack them,
  * employee pay rates from the blob, and the division's UB rate.
  */
 async function readOwnLists(sql, companyCode) {
@@ -187,11 +187,21 @@ async function readOwnLists(sql, companyCode) {
   ]);
   const blob = blobRows.length && isObj(blobRows[0].value) ? blobRows[0].value : {};
   const n = v => (v == null || v === '' ? null : (Number.isFinite(parseFloat(v)) ? parseFloat(v) : null));
+  // The tables first, and beside them the blob's entries whose ids the tables
+  // lack: a copy another company's table rows hold the id of (its sync never
+  // writes those rows, api/lib/own-records.js) or one the sync has yet to
+  // write. Read from the tables alone, such a customer's rates read as none,
+  // and a save below level 3 stored them blank.
+  const besideTables = (rows, list) => {
+    const inTables = new Set(rows.map(r => String(r.id)));
+    return (Array.isArray(list) ? list.filter(isObj) : []).filter(x => x.id != null && !inTables.has(String(x.id)));
+  };
   const companies = coRows.length
-    ? coRows.map(c => ({ id: c.id, name: c.name, v1_rate: n(c.v1_rate), v2_rate: n(c.v2_rate), ub_rate: n(c.ub_rate) }))
+    ? [...coRows.map(c => ({ id: c.id, name: c.name, v1_rate: n(c.v1_rate), v2_rate: n(c.v2_rate), ub_rate: n(c.ub_rate) })),
+       ...besideTables(coRows, blob.companies)]
     : (Array.isArray(blob.companies) ? blob.companies.filter(isObj) : []);
   const equipment = eqRows.length
-    ? eqRows.map(e => ({ id: e.id, name: e.name, vehicle_rate: n(e.vehicle_rate) }))
+    ? [...eqRows.map(e => ({ id: e.id, name: e.name, vehicle_rate: n(e.vehicle_rate) })), ...besideTables(eqRows, blob.equipment)]
     : (Array.isArray(blob.equipment) ? blob.equipment.filter(isObj) : []);
   const settingsBlob = setBlob.length && isObj(setBlob[0].value) ? setBlob[0].value : {};
   const ubRate = setRows.length ? num(setRows[0].ub_rate) : num(settingsBlob.ub_rate);

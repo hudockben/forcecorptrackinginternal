@@ -229,21 +229,22 @@ const UNIT_LIST = UNIT_ROWS.map(u => ({ name: u.name, number: u.number, type: u.
       && Object.keys(r.body.lists.rates).length === 0, JSON.stringify(r.body.lists));
   }
 
-  console.log('\n[legacy unscoped key still readable]');
+  console.log('\n[the bare key saved before companies were separated is no company\'s]');
   {
-    // Companies that predate the company-scoped keys keep their lists under the
-    // bare key; the full GET reads it, so this must too.
+    // The lists saved under the bare key before companies were separated
+    // belong to one company, and nothing says which: a company with none of
+    // its own gets the empty state, not another company's units and prices.
     install({
       appData: { 'fct_truck_division_lists': {
-        drivers: [], customers: [], units: [{ name: 'OLD-1', number: '1' }], rates: { Kinkead: '121' },
+        drivers: [], customers: [], units: [{ name: 'OLD-1', number: '1' }], rates: { 'Example Customer A': '100' },
       } },
       unitRows: [], drivers: [], customers: [],
     });
     const r = await get({ lists: '1' });
-    assert('the legacy roster comes back',
-      r.body.lists.units.length === 1 && r.body.lists.units[0].name === 'OLD-1',
+    assert('the old roster does not come back',
+      r.statusCode === 200 && Array.isArray(r.body.lists.units) && r.body.lists.units.length === 0,
       JSON.stringify(r.body.lists.units));
-    assert('and its rates with it', r.body.lists.rates.Kinkead === '121',
+    assert('nor its rates', r.body.lists.rates && !('Example Customer A' in r.body.lists.rates),
       JSON.stringify(r.body.lists.rates));
   }
 
