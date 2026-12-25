@@ -7,12 +7,18 @@
  *   GET ?division=paving&year=2027  one division's machines (those it is home
  *                                   to, and those that worked for it): the
  *                                   panel on its Equipment Utilization tab.
- *                                   Access to the division.
+ *                                   Access to the division. Trucking too
+ *                                   (?division=trucking): its hours are
+ *                                   Truck Tracking's, by unit number.
  *   PUT { hoursPerDay }             the company's hours per work day.
  *                                   Company admins.
  *
  * GET → { ok, year, years, today, period, hoursPerDay, costs, focus, labels,
- *         registerCount, machines, fleet, byDivision }
+ *         registerCount, machines, fleet, byDivision, trucking }
+ *
+ * `trucking` (the company's view and Trucking's only) says how Truck
+ * Tracking's rows were matched to machines: the units no machine answers to,
+ * those several do, and the hours set aside as already logged on a job.
  *
  * Ownership cost, rate, break-even and recovery go only to those who see a
  * division's costs in full: company admins, a division's admins and level 3,
@@ -63,7 +69,7 @@ module.exports = async (req, res) => {
   const focus = String(q.division || 'all').toLowerCase();
   if (focus === 'all') {
     if (!hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
-  } else if (!M.HOUR_DIVISIONS.includes(focus)) {
+  } else if (!M.FOCUS_DIVISIONS.includes(focus)) {
     return res.status(400).json({ ok: false, error: 'Unknown division' });
   } else if (!hasDivisionAccess(payload, focus)) {
     return res.status(403).json({ ok: false, error: 'You do not have access to this division' });
@@ -76,9 +82,10 @@ module.exports = async (req, res) => {
 
   try {
     const per = M.periodFor(year, today);
-    const [settings, units, hours, first] = await Promise.all([
-      M.readSettings(sql, co), M.readRegister(sql, co), M.readHours(sql, co, per), M.firstYear(sql, co),
+    const [settings, units, first] = await Promise.all([
+      M.readSettings(sql, co), M.readRegister(sql, co), M.firstYear(sql, co),
     ]);
+    const { hours, trucking } = await M.readAllHours(sql, co, per, units);
     const report = M.buildReport({ units, hours, per, hoursPerDay: settings.hoursPerDay, focus, costs });
     const years = [];
     for (let y = Math.max(first || thisYear, thisYear - 9); y <= thisYear + 1; y++) years.push(y);
@@ -89,6 +96,7 @@ module.exports = async (req, res) => {
       period: per, hoursPerDay: settings.hoursPerDay, canEditSettings: isCompanyAdmin(payload),
       labels: M.LABELS, registerCount: units.length,
       machines: report.machines, fleet: report.fleet, byDivision: report.byDivision,
+      trucking: focus === 'all' || focus === 'trucking' ? trucking : null,
     });
   } catch (err) {
     console.error('[equipment-utilization]', err.message);

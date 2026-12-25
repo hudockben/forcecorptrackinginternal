@@ -1114,6 +1114,7 @@
 <script src="report-branding.js" defer></script>
 <script src="report-tab.js" defer></script>
 <script src="mathis.js" defer></script>
+<script src="equipment-cost.js?v=3" defer></script>
 </head>
 <body>
 
@@ -1215,7 +1216,12 @@
     </div>
     <div class="sub-tab-panel active" id="sub-customer-data"></div>
     <div class="sub-tab-panel" id="sub-financials"></div>
-    <div class="sub-tab-panel" id="sub-equipment-utilization"></div>
+    <div class="sub-tab-panel" id="sub-equipment-utilization">
+      <!-- The register's cost recovery for Trucking's machines, by unit
+           number (equipment-cost.js); the table by unit below it. -->
+      <div id="equip-recovery" style="padding:1.25rem 1.25rem 0"></div>
+      <div id="equip-util-body"></div>
+    </div>
     <div class="sub-tab-panel" id="sub-driver-performance"></div>
   </div>
 
@@ -9145,7 +9151,10 @@
        ANALYTICS — EQUIPMENT UTILIZATION
     ═══════════════════════════════════════════ */
     function renderEquipmentUtilization() {
-      const root = document.getElementById('sub-equipment-utilization');
+      // The register's cost recovery above the table (drawn once; its own
+      // year picker and ↻ read it again).
+      if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('equip-recovery'), 'trucking');
+      const root = document.getElementById('equip-util-body');
       if (!root) return;
 
       const esc      = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');

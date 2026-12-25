@@ -22,7 +22,9 @@
   'use strict';
   if (window.EquipCost) return;
 
-  const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+  // Where machines log hours: the job divisions, the quarry, and Trucking
+  // (its Truck Tracking hauls, by unit number).
+  const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'trucking'];
   const STATE = {
     covering:         { label: 'Covering its cost',  cls: 'ok',    rank: 4 },
     short:            { label: 'Below break-even',   cls: 'warn',  rank: 1 },
@@ -58,6 +60,9 @@
       let data = null;
       try { data = await res.json(); } catch { data = null; }
       if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || `The server answered ${res.status}.`);
+      // An answer without the figures (a stand-in server, a proxy's page) is
+      // said as an error on the card, never drawn half.
+      if (!Array.isArray(data.machines) || !data.fleet || !data.period) throw new Error('The server\'s answer had no figures in it.');
       return data;
     });
     cache.set(key, p);
@@ -166,6 +171,8 @@
       .ec-spark { display: inline-flex; align-items: flex-end; gap: 1px; height: 16px; vertical-align: middle; }
       .ec-spark b { width: 4px; background: #60a5fa; border-radius: 1px 1px 0 0; min-height: 1px; opacity: 0.85; }
       .ec-spark b.z { background: var(--border, #2a2a3a); }
+      .ec-units { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+      .ec-units li { margin: 0.1rem 0; }
       @media print {
         .ec, .ec-card, .ec-tile, .ec th, .ec tfoot td { background: #fff !important; color: #111 !important; border-color: #bbb !important; }
         .ec-controls .ec-btn, .ec-controls select, .ec-controls input, .ec-link, .ec-noprint { display: none !important; }
@@ -232,6 +239,30 @@
     || (m.onRegister ? '' : 'On no row of the equipment register'))}</small>`;
   const label = (r, d) => (r.labels && r.labels[d]) || d;
 
+  // How Truck Tracking's units were matched to machines (r.trucking, the
+  // company's view and Trucking's): what the office can fix is said by unit.
+  function truckNote(r) {
+    const t = r.trucking;
+    if (!t || !t.rows) return '';
+    const unitName = u => (u.unit ? `Unit ${u.unit}` : 'Rows with no unit');
+    const hw = h => `${hrs(h)} ${h === 1 ? 'hr' : 'hrs'}`;
+    const lines = [];
+    lines.push(`Truck Tracking: ${num(t.matchedRows)} of ${num(t.rows)} hauls matched to a machine by unit number (the last four of its VIN), ${hw(t.matchedHours)} counted.`
+      + (t.setAside && t.setAside.hours ? ` ${hw(t.setAside.hours)} on ${num(t.setAside.days)} ${t.setAside.days === 1 ? 'day' : 'days'} were also logged on a job by hand and are counted once.` : ''));
+    const items = [];
+    for (const u of t.unmatched || []) {
+      items.push(`<li><b>${esc(unitName(u))}</b> · ${hw(u.hours)}, ${num(u.rows)} ${u.rows === 1 ? 'haul' : 'hauls'}: ${u.notTrucks && u.notTrucks.length
+        ? `only ${esc(u.notTrucks.join(', '))} ${u.notTrucks.length === 1 ? 'has' : 'have'} that number, and it is no truck`
+        : u.unit ? 'no machine on the register has that number' : 'pick the unit on those rows'}</li>`);
+    }
+    for (const u of t.several || []) {
+      items.push(`<li><b>${esc(unitName(u))}</b> · ${hw(u.hours)}, ${num(u.rows)} ${u.rows === 1 ? 'haul' : 'hauls'}: ${esc(u.machines.join(' and '))} both end in that number</li>`);
+    }
+    return `<div class="ec-note">${esc(lines[0])}${items.length
+      ? ` These units' hours are listed as not on the register until they match one machine (the unit number is the last four of the VIN):<ul class="ec-units">${items.join('')}</ul>`
+      : ''}</div>`;
+  }
+
   // ── The division panel ───────────────────────────────────────────────────
 
   function panel(el, division, opts) {
@@ -297,7 +328,10 @@
         ${sorted.length > LIMIT ? `<div style="margin-top:0.45rem"><button class="ec-link ec-all">${st.all ? 'Show fewer' : `Show all ${num(sorted.length)}`}</button></div>` : ''}
         <div class="ec-note">Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
           ? 'Ownership cost is the register\'s yearly payment or depreciation, insurance, registration and other costs, spread over the year\'s work days; break-even is that cost ÷ the internal rate, and a machine covers its cost when its hours reach break-even. Totals count this division\'s own machines; a machine that also works elsewhere is counted where it is based.'
-          : 'Totals count this division\'s own machines.'} Dust and the Trucking division's units are not counted yet.</div>
+          : 'Totals count this division\'s own machines.'} ${division === 'trucking'
+          ? 'Trucking\'s hours are Truck Tracking\'s, each haul matched to the machine whose VIN ends in its unit number.'
+          : 'The Trucking division\'s hours are Truck Tracking\'s, matched to machines by unit number.'} Dust is not counted yet.</div>
+        ${truckNote(r)}
       </div>`;
       el.querySelector('.ec-year').addEventListener('change', e => go(Number(e.target.value)));
       el.querySelector('.ec-reload').addEventListener('click', () => go(st.year, true));
@@ -394,7 +428,7 @@
         mcols.push({ key: 'rec', label: 'Recovery', num: true, get: m => m.recovery, cell: m => `${bar(m.recovery == null ? null : Math.min(1, m.recovery), recoveryCls(m.recovery))}${pct(m.recovery)}` });
         mcols.push({ key: 'short', label: 'Short by', num: true, get: m => m.shortfall, cell: m => (m.shortfall ? `<span class="ec-warn">${money(m.shortfall)}</span>` : '—') });
       }
-      mcols.push({ key: 'charged', label: 'Charged to jobs', num: true, get: m => m.charged, title: 'The daily rows\' equipment totals (the quarry charges none)', cell: m => money(m.charged) });
+      mcols.push({ key: 'charged', label: 'Charged to jobs', num: true, get: m => m.charged, title: 'The daily rows\' equipment totals and Truck Tracking\'s hours × haul fee (the quarry charges none)', cell: m => money(m.charged) });
       mcols.push({ key: 'last', label: 'Last used', get: m => m.lastUsed, cell: m => esc(dateText(m.lastUsed)) });
       mcols.push({ key: 'state', label: 'Status', get: m => (STATE[m.state] || STATE.used).rank, cell: m => tag(m.state) });
       const rows = filtered(r);
@@ -421,9 +455,10 @@
           <span class="ec-sub ec-count">${num(rows.length)} of ${num(r.machines.length)}</span>
         </div>
         <div class="ec-machines">${table(rows, mcols, st.sort)}</div>
-        <div class="ec-note">Hours are what the jobs recorded: every daily row (archived jobs too), Trucking-tab entries with no daily row, and the quarry's daily entries; Turf, Paving and Kiewit (Pinetree and Mansio) charge them to jobs at the row's rate. Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
+        <div class="ec-note">Hours are what the jobs recorded: every daily row (archived jobs too), Trucking-tab entries with no daily row, the quarry's daily entries and the Trucking division's Truck Tracking; Turf, Paving and Kiewit (Pinetree and Mansio) charge them to jobs at the row's rate, and Truck Tracking bills its hauls at the haul fee. Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
           ? 'Ownership cost is the register\'s yearly payment or depreciation, insurance, registration and other costs, spread over the year\'s work days; break-even is that cost ÷ the internal rate, and recovery is hours ÷ break-even hours. A division\'s totals count the machines based there; the hours columns show where each one worked. Ownership only: the rate also has to pay for fuel and repairs.'
-          : ''} Dust and the Trucking division's units are not counted yet.</div>
+          : ''} Trucking's hours are Truck Tracking's hauls, each matched to the machine whose VIN ends in its unit number; on a day a machine is also logged by hand on a job, only the hours beyond the job's are added, so one haul is not counted twice. Dust is not counted yet.</div>
+        ${truckNote(r)}
       </div>`;
 
       el.querySelector('.ec-year').addEventListener('change', e => go(Number(e.target.value)));
