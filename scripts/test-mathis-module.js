@@ -1200,9 +1200,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // F2, still m26 here: the console also claims 'tags' (the tag cards,
   // Shared with me) and sends it in its caps; the panel's are as before.
   // docs8 F3, m27: the library's trash (library.trash, for the drawer's
-  // Trash view).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, by its own URL (v=m27)',
-    /<script src="mathis\.js\?v=m27" defer><\/script>/.test(pageHtml) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // Trash view). m28: a picture too large to read points to Read again,
+  // refused in the floating panel or gone on as "file only" in the console.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, and the too-large line pointing to Read again, by its own URL (v=m28)',
+    /<script src="mathis\.js\?v=m28" defer><\/script>/.test(pageHtml) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)

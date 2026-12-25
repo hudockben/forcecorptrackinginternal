@@ -41,8 +41,11 @@
  *   a crew with hours: the Schedule tab, the Daily PM report (on screen and
  *   printed) and the schedule PDF say the hours left are "Not shown at your
  *   level" (never a dash), name no crew or machine, draw no dash where the
- *   crew was, and mark the pace trend as by the quantity a day; level 1 on
- *   the same job sees the hours left, the crew and the trend by the hour
+ *   crew was, and mark the pace trend as by the quantity a day; the emailed
+ *   Daily PM (its build and what the Email button hands the email window)
+ *   has no Crew or Equipment line at all, in Turf and, since the owner's
+ *   answer of 2026-12-25, in Paving; level 1 on the same job sees the hours
+ *   left, the crew and the trend by the hour, and its email names the crew
  *   (the control).
  *
  * The pages are read from git: a clone missing either commit prints SKIP and
@@ -513,6 +516,11 @@ async function scheduleWords(who, page0, sales) {
     pm.querySelectorAll('.det-row').forEach(r => { const l = r.querySelector('.det-lbl'); if (l) det[t(l)] = t(r).slice(t(l).length).trim(); });
     _pmrProjId = job;
     const printed = printDailyPMReport({ returnHtml: true });
+    // What the Email button hands the email window.
+    let button = null;
+    const wasModal = window.openReportEmailModal;
+    window.openReportEmailModal = o => { button = { type: o.reportType, html: o.getHTML() }; };
+    try { emailDailyPMReport(); } finally { window.openReportEmailModal = wasModal; }
     // The report printed from the page (not the emailed build).
     let win = null;
     const wasTab = window.dwReportTab;
@@ -526,7 +534,8 @@ async function scheduleWords(who, page0, sales) {
     try { await printSchedulePDF(); } finally { window.dwReportTab = was; }
     const text = h => { const d = document.createElement('div'); d.innerHTML = h || ''; return t(d); };
     return { cols: tds.length, trend: t(tds[6]), hours: t(tds[8]), codeLines: tds[0] ? [...tds[0].querySelectorAll('div')].map(t) : null,
-      det, pmText: t(pm), printed: text(printed && printed.html), win: text(win), pdf: text(pdf) };
+      det, pmText: t(pm), printed: text(printed && printed.html), win: text(win), pdf: text(pdf),
+      button: button && { type: button.type, text: text(button.html) } };
   }, JOB);
   const NOT = 'Not shown at your level';
   if (sales) {
@@ -538,14 +547,16 @@ async function scheduleWords(who, page0, sales) {
       got.det.Crew === NOT && got.det.Equipment === NOT && got.det['Est. Hrs Remaining'] === NOT, J(got.det));
     assert(`${label}: Daily PM report: the trend marked by the quantity a day; no crew named`,
       /\(quantity\/day\)/.test(got.pmText) && !/Ann Example|Bo Example|Loader 1/.test(got.pmText), got.pmText.slice(0, 600));
-    // Turf sales' emailed Daily PM report leaves the Crew and Equipment lines
-    // out (the owner's "Use recommendations" of 2026-12-23); the report printed
-    // from the page keeps them, "Not shown at your level". Paving's is as it was.
-    const emailed = page0.division === 'turf'
-      ? !/\bCrew\b|\bEquipment\b/.test(got.printed) && !got.printed.includes('Crew ' + NOT)
-      : new RegExp('Crew\\s*' + NOT).test(got.printed);
-    assert(`${label}: Daily PM report emailed: ${page0.division === 'turf' ? 'no Crew or Equipment line' : `crew "${NOT}"`}, the trend by the quantity a day, no crew named`,
+    // Turf and Paving sales' emailed Daily PM report leaves the Crew and
+    // Equipment lines out (the owner's "Use recommendations" of 2026-12-23
+    // for Turf and 2026-12-25 for Paving); the report printed from the page
+    // keeps them, "Not shown at your level".
+    const emailed = !/\bCrew\b|\bEquipment\b/.test(got.printed) && !got.printed.includes('Crew ' + NOT);
+    assert(`${label}: Daily PM report emailed: no Crew or Equipment line, the trend by the quantity a day, no crew named`,
       emailed && /\(quantity\/day\)/.test(got.printed) && !/Ann Example|Bo Example|Loader 1/.test(got.printed), got.printed.slice(0, 800));
+    assert(`${label}: the Email button hands the email window the ${page0.division}_daily_pm report with no Crew or Equipment line, no "${NOT}", no crew named`,
+      got.button && got.button.type === page0.division + '_daily_pm' && !/\bCrew\b|\bEquipment\b/.test(got.button.text) && !got.button.text.includes(NOT)
+        && /\(quantity\/day\)/.test(got.button.text) && !/Ann Example|Bo Example|Loader 1/.test(got.button.text), J(got.button && { type: got.button.type, text: got.button.text.slice(0, 800) }));
     assert(`${label}: Daily PM report printed from the page: crew and equipment "${NOT}", no crew named`,
       new RegExp('Crew\\s*' + NOT).test(got.win) && new RegExp('Equipment\\s*' + NOT).test(got.win) && !/Ann Example|Bo Example|Loader 1/.test(got.win), String(got.win).slice(0, 800));
     assert(`${label}: schedule PDF: the hours left "${NOT}", the trend by the quantity a day`,
@@ -556,6 +567,9 @@ async function scheduleWords(who, page0, sales) {
       && got.codeLines.some(x => /Ann Example/.test(x)), J({ trend: got.trend, codeLines: got.codeLines }));
     assert(`${label}: Daily PM report: the crew named, the hours left a figure (control)`, /Ann Example/.test(got.det.Crew || '')
       && /^~\d+ hrs?$/.test(got.det['Est. Hrs Remaining'] || '') && !got.pmText.includes(NOT), J(got.det));
+    assert(`${label}: the Email button's report names the crew under Crew and Equipment (control)`,
+      got.button && got.button.type === page0.division + '_daily_pm' && /Crew\s*(Ann Example|Bo Example)/.test(got.button.text) && /Equipment\s*Loader 1/.test(got.button.text),
+      J(got.button && { type: got.button.type, text: got.button.text.slice(0, 800) }));
     assert(`${label}: schedule PDF: the hours left a figure (control)`, /~\d+ hrs?/.test(got.pdf || '') && !String(got.pdf).includes(NOT), String(got.pdf).slice(0, 800));
   }
   assert(`${label}: no page error`, tab.errors.length === 0, J(tab.errors));

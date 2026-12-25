@@ -1267,12 +1267,24 @@
   }
   function thousands(n) { return String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   /* Why: how: 'text' (it goes as its read text), 'file' (as "file only"),
-   * 'refused' (it cannot go with a question here). */
-  function tooBigLine(px, how) {
+   * 'refused' (it cannot go with a question here). A refused picture the
+   * library says this login may have read again (doc.canReread, from the
+   * server) is pointed to Read again, which is in the Library on the Mathis
+   * page (the owner's "Use recommendations", 2026-12-25); any other, to a
+   * smaller copy. One gone on as "file only" on the Mathis page itself is
+   * pointed to its Library's Read again the same way (the owner's yes,
+   * 2026-12-26); any other keeps the line it had. */
+  function tooBigLine(px, how, doc) {
     var head = 'This picture is ' + (px && px.width ? thousands(px.width) + ' \u00d7 ' + thousands(px.height) + ' pixels: too big' : 'too big') +
       ' for Mathis to look at (' + MAX_SIDE_WORDS + ')';
     if (how === 'text') return head + ', so Mathis reads the text in it instead.';
-    if (how === 'file') return head + ', and no text could be read from it. Mathis can file it onto an order or into Documents, but cannot read it.';
+    if (how === 'file') {
+      return head + ', and no text could be read from it. Mathis can file it onto an order or into Documents' +
+        (doc && doc.canReread === true ? '. Open it in the Library and use Read again to read it.' : ', but cannot read it.');
+    }
+    if (doc && doc.canReread === true) {
+      return head + ', and no text could be read from it. It is kept in your library. Open it in the Library on the Mathis page and use Read again to read it.';
+    }
     return head + ', and no text could be read from it. It is kept in your library, but it cannot go with a question. Attach a smaller copy instead.';
   }
 
@@ -1451,7 +1463,7 @@
         if (attachable(doc) && big) {
           // A picture too big to look at: as its read text, or (in the
           // console) as "file only", and the line says why. Not a refusal.
-          var why = tooBigLine(big, readable(doc) ? 'text' : 'file');
+          var why = tooBigLine(big, readable(doc) ? 'text' : 'file', doc);
           setUp(why, false);
           if (addAttachment(doc, fit && fit.smaller)) {
             keepLocal(doc, sent);
@@ -1472,7 +1484,7 @@
           }
           return { err: attachState.lineErr ? attachState.line : '' };
         }
-        var kept = big ? tooBigLine(big, 'refused') : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+        var kept = big ? tooBigLine(big, 'refused', doc) : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' It is kept in your library, but it cannot go with a question.';
         setUp(kept, true);
         return { err: kept };

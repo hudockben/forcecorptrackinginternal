@@ -158,7 +158,8 @@ function startServer() {
   const page = fs.readFileSync(root('mathis.html'), 'utf8');
   ok('the widget reads the trash (library.trash: GET ?trash=1), and refuses an answer without the list',
     /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)\.then\(function \(j\) \{\s*if \(!j \|\| !Array\.isArray\(j\.trash\)\)/.test(WIDGET));
-  ok('the page loads widget m27', /<script src="mathis\.js\?v=m27" defer><\/script>/.test(page));
+  // m27 (this lane) or a later one (m28: the too-large picture line points to Read again).
+  ok('the page loads widget m27 or later', (m => Boolean(m) && Number(m[1]) >= 27)(/<script src="mathis\.js\?v=m(\d+)" defer><\/script>/.exec(page)));
   ok('(setup) the old widget served here has no library.trash', !/\btrash: function \(\) \{/.test(OLD_WIDGET) && OLD_WIDGET !== WIDGET);
   ok('the drawer has a Trash button and a Trash view', /id="libTrashOpen"/.test(page) && /id="libTrash"/.test(page) && /id="libTrashList"/.test(page));
   ok('the trash view draws every value as text (no innerHTML in it)', (() => {

@@ -6,7 +6,7 @@
 // delivered (and so before its PDF is made). Pages stay open for days, so an
 // email can come from a tab built before the line it carries was left out;
 // and a schedule's build is the page's, run as the schedule's login. Each
-// strip acts on one report type only and only ever removes lines.
+// strip acts on its own report types only and only ever removes lines.
 
 /**
  * A Turf Construction Schedule emailed from a sales tab opened before its
@@ -46,37 +46,39 @@ function withoutHiddenSchedulePm(reportType, html, senderIsSales) {
 
 
 /**
- * A Turf Daily PM Report emailed by a sales login: no Crew line and no
- * Equipment line.
+ * A Turf or Paving Daily PM Report emailed by a sales login: no Crew line
+ * and no Equipment line.
  *
- * The sales level in Turf is not sent who worked or which machines
- * (api/daily-rows.js), and the Turf page's emailed Daily PM Report leaves
- * both lines out for it, label and all (tracker.html printDailyPMReport,
- * returnHtml). The page on screen and the print window still say "Not
- * shown at your level" there. A page opened before this still builds the
- * lines, one of two ways:
+ * The sales level in Turf and in Paving is not sent who worked or which
+ * machines (api/daily-rows.js), and each page's emailed Daily PM Report
+ * leaves both lines out for it, label and all (tracker.html and paving.html
+ * printDailyPMReport, returnHtml; Paving's since the owner's "Use
+ * recommendations" of 2026-12-25). The page on screen and the print window
+ * still say "Not shown at your level" there. A page opened before this
+ * still builds the lines, one of two ways:
  *
  *   - "Not shown at your level": a page opened since the crew was held back
  *     from sales (2026-12-22). That line, as the page builds it, is taken
- *     out of every turf_daily_pm email: no page builds it for a level that
- *     is sent the crew.
+ *     out of every turf_daily_pm and paving_daily_pm email: no page builds
+ *     it for a level that is sent the crew.
  *   - Names, or a dash: a page opened before then (its rows read with who
  *     worked), or one whose read came without them. Those lines are the
  *     ones a level that sees the crew sends, so they are taken out only when
- *     the sender is a sales login in Turf now.
+ *     the sender is a sales login in that report's division (Turf or
+ *     Paving) now.
  *
- * Each line is the page's own markup, once per bid item: a flex row, its
- * 9px label "Crew" or "Equipment", then the value, which the page escapes
- * (no "<"), so no name can make or stretch a line. The line break and
- * indent before the row go with it, which leaves the email exactly as a page
- * that leaves the lines out builds it. Nothing else in the email, no other
- * report (Paving's Daily PM Report included), and nothing a level that sees
- * the crew sends, is touched.
+ * Each line is the page's own markup, once per bid item (the same on both
+ * pages): a flex row, its 9px label "Crew" or "Equipment", then the value,
+ * which the page escapes (no "<"), so no name can make or stretch a line.
+ * The line break and indent before the row go with it, which leaves the
+ * email exactly as a page that leaves the lines out builds it. Nothing else
+ * in the email, no other report (Kiewit's Daily PM Report included: it has
+ * no sales level), and nothing a level that sees the crew sends, is touched.
  */
 const HIDDEN_WORDS = 'Not shown at your level';
 const PM_CREW_LINE = /(?:\n[ \t]*)?<div style="display:flex;gap:8px">\s*<span style="font-size:9px;color:#777;text-transform:uppercase;min-width:58px">(?:Crew|Equipment)<\/span>\s*<span style="font-size:10px">([^<]*)<\/span>\s*<\/div>/g;
 function withoutDailyPmCrew(reportType, html, senderIsSales) {
-  if (reportType !== 'turf_daily_pm' || typeof html !== 'string') return html;
+  if ((reportType !== 'turf_daily_pm' && reportType !== 'paving_daily_pm') || typeof html !== 'string') return html;
   let sales = null;
   return html.replace(PM_CREW_LINE, (line, value) => {
     if (value === HIDDEN_WORDS) return '';
