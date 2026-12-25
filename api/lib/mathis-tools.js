@@ -163,6 +163,11 @@ const RENDER_FOR_TOOL = {
 // docs8 D: saving a file Mathis made draws its own card, for a console that
 // claims 'make' (written after the spreads above, which would claim it as 'action').
 RENDER_FOR_TOOL.propose_save_document = 'make';
+// docs8 E: tagging people on a library file (and taking tags off) draws its
+// own card, for a console that claims 'tags' (none does until F2).
+RENDER_FOR_TOOL.propose_tag_people = 'tags';
+RENDER_FOR_TOOL.propose_untag = 'tags';
+RENDER_CAPS.push('tags');
 // How many claims are read from a request's `renders` (the console sends nine).
 const MAX_RENDERS = 16;
 
@@ -1536,6 +1541,8 @@ async function runToolCall(c, name, input) {
     if (c.previews === true && wantsFile(name, i)) opts.maxChars = library.READ_MIN || 2000;
     const r = await library.readDocument(c, c.authz, i.id, opts);
     if (!r) return { error: 'There is no library document with that id that this user can open. Say so — do not guess what it was.' };
+    // docs8 E: a file someone tagged this login on reads as seen once read.
+    await require('./mathis-tags').seenQuietly(library._plans.sqlOf(c), c.authz, r.document && r.document.id);
     // docs8 D: a saved made file's read keys what it was made from too.
     if (Array.isArray(r.madeKeys)) return withMadeUsed(c, name, input, { digest: readDigest(r) }, r.madeKeys);
     return { digest: readDigest(r) };

@@ -77,6 +77,23 @@
  *                            was, else at the top at exactly the filing it
  *                            had; 404 for anything this login may not put back
  *
+ *   Shared with me (docs8 E, api/lib/mathis-tags.js): files someone tagged
+ *   this login on. A tag never opens a file: each is listed only while the
+ *   library's own rule lets this login read it now.
+ *   GET    ?tagged=1         → { tagged: [{ id, document, sharedBy, note,
+ *                            sharedAt, seen }], unseen }, newest first
+ *   GET    ?tagged=count     → { unseen }
+ *   GET    ?tags=N           → { tags: [{ username, status: 'Opened'|'Not
+ *                            yet' }] }: the people this login tagged on file
+ *                            N, only for a login that manages it; anyone
+ *                            else gets an empty list
+ *   POST   { action: 'tag_seen', id }   → { ok, id }: marked as seen
+ *   POST   { action: 'untag', id }      → { ok, id }: off this login's list
+ *   POST   { action: 'untag_undo', id } → { ok, id }: back on it (24 hours,
+ *                            only while it can still read the file)
+ *   The listing gains tagged: { unseen } when there are some. Downloading
+ *   part 0, the Text view and Mathis's read mark a tagged file seen.
+ *
  *   The folder upload (folder-upload.js on the page; limits carry have:
  *   { maxHashes } and byFolder: true where this server has these):
  *   POST   { action: 'start', …, uploadRef }
@@ -291,6 +308,7 @@ const plans = require('../lib/mathis-plans');
 const planReview = require('../lib/plan-review');
 const planMatch = require('../lib/plan-match');
 const planDiff = require('../lib/plan-diff');
+const tagsLib = require('../lib/mathis-tags');
 
 function bodyOf(req) {
   let b = req.body;
@@ -373,12 +391,18 @@ module.exports = async (req, res) => {
         return res.status(200).json(await planReview.getReview(sql, authz, q.id));
       }
       if (has(q, 'id') && has(q, 'part')) {
-        return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
+        const part = await lib.readPart(sql, authz, q.id, q.part);
+        // docs8 E: a file someone tagged this login on reads as seen once its first part is downloaded.
+        if (Number(q.part) === 0) await tagsLib.seenQuietly(sql, authz, q.id);
+        return res.status(200).json(part);
       }
       if (has(q, 'id') && has(q, 'text')) {
         // The stored text, a page of chunks at a time, for the widget's Text
         // view: under ?part's rule, so no more than Download reaches.
-        return res.status(200).json(await lib.textPages(sql, authz, q.id, q.from));
+        const pages = await lib.textPages(sql, authz, q.id, q.from);
+        // docs8 E: and read as seen, as a download is (its first page: the view always opens there).
+        if (!Number(q.from)) await tagsLib.seenQuietly(sql, authz, q.id);
+        return res.status(200).json(pages);
       }
       if (has(q, 'id') && has(q, 'head')) {
         // The first lines of the stored text (at most lib.HEAD_CHARS), for a
@@ -400,7 +424,19 @@ module.exports = async (req, res) => {
       if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
       if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));
       if (has(q, 'trash')) return res.status(200).json(await lib.trashList(sql, authz));
-      return res.status(200).json(await lib.listing(sql, authz));
+      // docs8 E: Shared with me, its unseen count, and a manager's Opened / Not yet.
+      if (has(q, 'tagged')) {
+        if (String(q.tagged) === 'count') return res.status(200).json({ unseen: await tagsLib.taggedCount(sql, authz) });
+        return res.status(200).json(await tagsLib.taggedList(sql, authz));
+      }
+      if (has(q, 'tags')) return res.status(200).json(await tagsLib.tagStatus(sql, authz, q.tags));
+      const listing = await lib.listing(sql, authz);
+      // docs8 E: how many files shared with this login it has not opened yet,
+      // only when there are some (a count, never the files): the listing
+      // itself is exactly as it was.
+      let unseen = 0;
+      try { unseen = await tagsLib.taggedCount(sql, authz); } catch (err) { console.error('[mathis-library] tags not counted:', err && err.message); }
+      return res.status(200).json(unseen > 0 ? Object.assign(listing, { tagged: { unseen } }) : listing);
     }
 
     const body = bodyOf(req);
@@ -489,10 +525,15 @@ module.exports = async (req, res) => {
       if (body.action === 'restore') {
         return res.status(200).json(await lib.restoreDoc(sql, authz, body.id));
       }
+      // docs8 E: a file shared with this login: mark it seen, take it off its list, or put it back.
+      if (body.action === 'tag_seen') return res.status(200).json(await tagsLib.seenAction(sql, authz, body.id));
+      if (body.action === 'untag') return res.status(200).json(await tagsLib.removeMine(sql, authz, body.id));
+      if (body.action === 'untag_undo') return res.status(200).json(await tagsLib.untagUndo(sql, authz, body.id));
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
         + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', 'plan_review', "
         + "'plan_link', 'plan_unlink', 'plan_match', 'plan_match_set', 'plan_unmatch', 'plan_replaces', 'plan_diff', "
-        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check', 'folder_clear' or 'restore'." });
+        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check', 'folder_clear', 'restore', "
+        + "'tag_seen', 'untag' or 'untag_undo'." });
     }
 
     if (req.method === 'PUT') {

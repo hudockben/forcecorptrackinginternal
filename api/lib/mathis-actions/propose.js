@@ -85,6 +85,8 @@ async function propose(ctx, toolName, input) {
     places: Boolean(ctx.places),
     // docs8 D: a pressed Save… button's draft (the chat handler checked it is a live draft of this login here).
     saveDraft: ctx.saveDraft || null,
+    // docs8 E: a plan set was read earlier on this turn (a tag card's note loses its amounts).
+    planTurn: ctx.planTurn === true,
   });
   // Lane G: the order (or delivery) and the document it was read from, on
   // one card, for a console that draws it ('po-file').

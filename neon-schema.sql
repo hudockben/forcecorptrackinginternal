@@ -3793,6 +3793,38 @@ ALTER TABLE mathis_made_drafts
 ALTER TABLE mathis_usage
   ADD COLUMN IF NOT EXISTS made_drafts INTEGER NOT NULL DEFAULT 0;
 
+-- The day's count of name lookups for tagging people on a library file
+-- (api/lib/mathis-tags.js, 200 a day), counted in the same statement that
+-- checks the day's limit.
+ALTER TABLE mathis_usage
+  ADD COLUMN IF NOT EXISTS tag_lookups INTEGER NOT NULL DEFAULT 0;
+
+-- Each confirmed change of tags on a library file (api/lib/mathis-tags.js),
+-- one row an attempt, written in the same statement that checks the hour's
+-- limit: `counted` is what it counts toward the 30 an hour (the people a tag
+-- or a put-back names, a removal counts 0), `ref` the change card it came
+-- from, so a card cut off after its change was saved still reads as done.
+-- A login deleted takes its rows with it; each login's rows older than 7
+-- days are cleared as it writes new ones.
+CREATE TABLE IF NOT EXISTS mathis_tag_changes (
+    id            BIGSERIAL    PRIMARY KEY,
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    user_id       INTEGER      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    doc_id        BIGINT       NOT NULL,
+    counted       INTEGER      NOT NULL DEFAULT 0,
+    ref           TEXT,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+-- The hour's count for one login.
+CREATE INDEX IF NOT EXISTS idx_mathis_tag_changes_user
+  ON mathis_tag_changes (company_code, user_id, created_at);
+
+-- A change card's attempt, read when the card is settled.
+CREATE INDEX IF NOT EXISTS idx_mathis_tag_changes_ref
+  ON mathis_tag_changes (ref)
+  WHERE ref IS NOT NULL;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY — outside documents Mathis can search and read
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
@@ -4280,6 +4312,40 @@ ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref
   ON mathis_library_folders (company_code, owner_id, create_ref)
   WHERE create_ref IS NOT NULL;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS LIBRARY TAGS — people told about a library file
+-- (api/lib/mathis-tags.js, api/lib/mathis-actions/kinds/tags.js)
+-- ─────────────────────────────────────────────────
+-- A tag is a pointer, never a grant: it puts a file on someone's "Shared
+-- with me" list and nothing else. Every read still runs the library's own
+-- rule for that person, so a tag on a file they cannot open shows them
+-- nothing. A tag is removed by setting removed_at (a tombstone, so Undo can
+-- put it back). A file deleted for good or a login deleted takes its tags
+-- with it. seen_at is set when the person opens, downloads or reads it.
+CREATE TABLE IF NOT EXISTS mathis_library_tags (
+    id             BIGSERIAL    PRIMARY KEY,
+    company_code   TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    doc_id         BIGINT       NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+    user_id        INTEGER      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tagged_by      INTEGER,
+    tagged_by_name TEXT,
+    note           TEXT,
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    seen_at        TIMESTAMPTZ,
+    removed_at     TIMESTAMPTZ,
+    removed_by     INTEGER
+);
+
+-- One live tag per person per file.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_tags_live
+  ON mathis_library_tags (doc_id, user_id)
+  WHERE removed_at IS NULL;
+
+-- A person's Shared with me list and its count.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_tags_person
+  ON mathis_library_tags (company_code, user_id)
+  WHERE removed_at IS NULL;
 
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY TRASH — a deleted file is kept 30 days, then purged

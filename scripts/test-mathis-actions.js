@@ -400,6 +400,9 @@ ROW_ALL.push(...DOCS8B_KINDS);
 // docs8 D: a file Mathis made, saved in its maker's library, and that save's Undo (kinds/library-save.js).
 const DOCS8D_KINDS = ['library.save', 'library.trash'];
 ROW_ALL.push(...DOCS8D_KINDS);
+// docs8 E: people tagged on a library file, and tags taken off (kinds/tags.js).
+const DOCS8E_KINDS = ['tag.add', 'tag.remove'];
+ROW_ALL.push(...DOCS8E_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -425,6 +428,9 @@ for (const k of ROW_ALL) {
   // A saved made file (docs8 D) is one's own file in one's own library: the same card at every tier, and never a figure.
   else if (DOCS8D_KINDS.includes(k)) ok(`${k}: the same card at every tier (the file, where, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
     && JSON.stringify(K.cardFields.sales.rows.slice(0, 3)) === '["file","where","who"]', K.cardFields.sales);
+  // A tag (docs8 E) points at a file in one's own library: the same card at every tier, sales included, and never a figure.
+  else if (DOCS8E_KINDS.includes(k)) ok(`${k}: the same card at every tier (the file, the people)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows.slice(0, 2)) === '["file","people"]' && !K.danger, K.cardFields.sales);
   else if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
   // A job's invoices, shares and split (PR 4 G3): not sent to sales, so not shown to it at all (the hidden card).
@@ -1714,6 +1720,8 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     places: /or in their library's folders, the Safety Center or the report logo, with a card/,
     // docs8 D: a file Mathis made, saved to the library.
     make: /A file you made in this conversation is saved to the user's library only with a card/,
+    // docs8 E: people tagged on a library file.
+    tags: /People are tagged on a file in the user's library only with a card \(propose_tag_people, propose_untag\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));

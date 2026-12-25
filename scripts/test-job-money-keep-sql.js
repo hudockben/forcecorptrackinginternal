@@ -967,9 +967,11 @@ async function testMathis() {
   // A library filing (docs8 B: library.file) is the Mathis library's own
   // table, through its own module; the report logo (branding.logo) and a
   // Safety Center post are the branding's and the Safety Center's, as above.
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin|library)\./;
+  // A tag on a library file (docs8 E: tag.*) is the library's tag table,
+  // through its own module.
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin|library|tag)\./;
   const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record, bid line or Mathis library one',
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record, bid line, Mathis library or library tag one',
     kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
   assert('  (control) a stray Construction Schedule kind named cs.row, or a cs.* kind beside the templates\', is not one of them',
     !kindsOk(kinds.concat('cs.row')) && !kindsOk(kinds.concat('cs.header')) && kindsOk(kinds.concat('cs.template.add')));

@@ -1606,5 +1606,7 @@ module.exports = {
   definition, run, readDraft, sweepDrafts, insertDraft, sourcesOf,
   // saving a draft (docs8 D)
   draftForSave, liveDraftsOf,
+  // a typed note on a tag card in a conversation that read plans (docs8 E)
+  scrubMoney,
   _deps,
 };

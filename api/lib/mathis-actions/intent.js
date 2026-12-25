@@ -1878,6 +1878,7 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   out.makeHelp = makeHelp;
   out.filesHelp = filesHelp;
   if (readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft })) return out;
+  if (readTags(out, { message, renders, threadOwned, shared, needs })) return out;
   // Filing words with no file on this turn ("save this file", "how do I
   // upload a file to documents?"): the handler says where files can go.
   out.filesAsked = !choice && filesAskedOf(message, fileCount);
@@ -1950,7 +1951,7 @@ function gatePO({ message, renders, threadOwned, shared, needs, records, makeHel
   // docs8 B: an open question about a place (the library, the logo) reopens
   // its tool through gate's places path alone, never as a row family's.
   const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind)
-    && !PLACE_ROW_KINDS.includes(needs.kind) && !SAVE_ROW_KINDS.includes(needs.kind) ? needs : null;
+    && !PLACE_ROW_KINDS.includes(needs.kind) && !SAVE_ROW_KINDS.includes(needs.kind) && !TAG_ROW_KINDS.includes(needs.kind) ? needs : null;
   // A choice button's text is the server's or a record's (a job's name, an
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
@@ -2120,6 +2121,89 @@ function readSave(out, { message, renders, threadOwned, shared, needs, fileCount
   return true;
 }
 
+// ── Tagging people on a library file (docs8 E) ──────────────────────────
+// For a console that claims 'tags' (and 'action'), in the user's own unshared
+// conversation: "tag demo.l2 on it", "untag demo.l2", "take demo.l2 off the
+// spec", "share this file with demo.l2" offer the tag tools alone
+// (gate.tags): no purchase-order, family, filing or places tool. Sharing with
+// a division, a level, the company or everyone is a filing (B's), never a
+// tag; a conversation shared is the sharing stack's. Never when the same
+// words ask for a file to be made (save it first). An open question of a tag
+// card's kind reopens its tool on one of its own choices, or on a reply of
+// names alone to a question that has none. Every other console reads
+// exactly as before.
+const TAG_ROW_KINDS = ['tag.add', 'tag.remove'];
+// A person: a username ("demo.l2"), or a crew name of two or three words an
+// admin linked to a login ("Sample Person"; letters only, no little words).
+const TAG_NAME = '@?[a-z0-9][a-z0-9._-]{0,59}';
+const TAG_STOP = '(?:on|in|to|onto|into|and|with|for|off|from|of|at|by|as|the|a|an|it|this|that|these|those|my|our|your|their|his|her|'
+  + 'every|each|all|any|some|no|none|please|too|also|now|then|never|mind|cancel|stop|forget|thanks|thank|yes|yeah|ok|okay|sure|'
+  + 'what|who|why|how|when|where|which|is|are|was|do|does|did|can|could|would|should|will|i|me|you|we|they)';
+const TAG_WORD = `(?!${TAG_STOP}\\b)[a-z][a-z'\u2019-]*`;
+const TAG_PERSON = `(?:${TAG_WORD}(?:\\s+${TAG_WORD}){1,2}|${TAG_NAME})`;
+const TAG_MORE = `((?:\\s*(?:&|\\band\\b)\\s*${TAG_PERSON})*)`;
+const TAG_NOT_NAME = /^@?(?:it|this|that|these|those|the|a|an|my|our|your|their|his|her|them|him|me|myself|us|everyone|everybody|anyone|all|people|files?|documents?|docs?)$/i;
+// "tag demo.l2", "tag demo.l2 and demo.l3 on the spec", "tag Sample Person on it": names, then only "on/in/to …".
+const TAG_ADD_RE = new RegExp(`^${SAVE_LEAD}(?:tag|mention)\\s+(${TAG_PERSON})${TAG_MORE}(?:\\s+(?:on|in|to|onto)\\s+.*)?\\s*[.!]?$`, 'i');
+const TAG_OFF_RE = new RegExp(`^${SAVE_LEAD}(?:(?:remove|take)\\s+(${TAG_PERSON})${TAG_MORE}\\s+(?:off|from)\\s+(?:it|this|that|the\\s+(?:file|document|doc|pdf|spreadsheet|drawing)|my\\s+(?:file|document))\\b)`, 'i');
+// "untag tg.l3", "untag Sample Person", "untag me": the verb, unless the
+// clause names a record of another kind ("untag the Sample School
+// opportunity" is the CRM's Tag field, never a file's tag).
+const TAG_UNTAG_RE = new RegExp(`^${SAVE_LEAD}un-?tag\\b`, 'i');
+// "remove my tag", "remove the tag from it", "delete the tags on the file",
+// "remove the tag for tg.l3": the bare words count only for a tag of one's
+// own, with the file pointed at, or with a name shaped like a login, and
+// nothing after. "remove the tag from the Sample Co opportunity", "remove the
+// tags from the PO" and "delete the tag from the safety document" are
+// changes to those records (the CRM's Tag field and the like).
+const TAG_FILE_PTR = '(?:it|this|that|(?:the|this|that|my)\\s+(?:file|document|doc|pdf|spreadsheet|drawing))';
+const TAG_OFF_BARE_RE = new RegExp(`^${SAVE_LEAD}(?:remove|take|delete)\\s+(?:(the|my|their|his|her)\\s+)?tags?(?:\\s+(?:for|of)\\s+(${TAG_NAME}))?(?:\\s+(?:off|from|on)\\s+(${TAG_FILE_PTR}))?(?:\\s+off)?\\s*[.!]?$`, 'i');
+const TAG_RECORD_RE = /\b(?:crm|opportunit(?:y|ies)|contacts?|compan(?:y|ies)|schools?|leads?|deals?|prospects?|procurement|purchase\s+orders?|p\.?\s?o\.?s?|po[\s#-]*\d+|suppliers?|vendors?|safety|rows?|records?|entr(?:y|ies)|trucks?|equipment)\b/i;
+// "take demo.l2 off it" reads as an untag only for a name shaped like a
+// login (a dot, a digit, an underscore or an @), or with the word "tag":
+// "remove gravel from it" is a change to something else.
+const TAG_LOGIN_SHAPED = /[._@0-9]/;
+const TAG_WORD_RE = /\btags?\b/i;
+// "share this file with demo.l2": a file shared with people named, and nothing after the names.
+const TAG_SHARE_RE = new RegExp(`^${SAVE_LEAD}share\\s+(?:it|this|that|(?:the|this|that|my)\\s+(?:file|document|doc|pdf|spreadsheet|drawing|workbook|report|spec|specs|plans?|letter|memo|list)|(?:the|my)\\s+[^,;:!?\\n]{1,60}?)\\s+with\\s+(${TAG_PERSON})${TAG_MORE}\\s*[.!]?$`, 'i');
+// Sharing with a place, a level or everyone: a filing (B), or the sharing stack's.
+const TAG_SHARE_NOT = /^@?(?:the|whole|entire|company|everyone|everybody|anyone|all|team|crew|office|me|myself|us|them|him|her|turf|paving|kiewit|pinetree|mansio|quarry|trucking|dust|safety|purchasing|central|general|level|levels|sales|admins?|management|division|divisions|executive|executives)$/i;
+const TAG_CONVERSATION_RE = /\b(?:conversation|chat|thread|answer|question|link)s?\b/i;
+const TAG_NAMES_ONLY_RE = new RegExp(`^\\s*${TAG_PERSON}${TAG_MORE}\\s*[.!]?\\s*$`, 'i');
+const tagNames = (first, more) => [first].concat(String(more || '').split(/\s*(?:&|\band\b)\s*/i).map(x => x.trim()).filter(Boolean));
+// A name of several words is a crew name: none of its words may be a place, a level or a pronoun.
+const tagNotPerson = n => TAG_NOT_NAME.test(n) || (/\s/.test(n) && n.split(/\s+/).some(w => TAG_NOT_NAME.test(w) || TAG_SHARE_NOT.test(w)));
+function tagWordsOf(message) {
+  const t = textOf(message);
+  if (!t) return null;
+  for (const c0 of t.split(SAVE_CLAUSE_RE)) {
+    const c = c0.trim();
+    const add = TAG_ADD_RE.exec(c);
+    if (add && !tagNames(add[1], add[2]).some(tagNotPerson)) return 'add';
+    const off = TAG_OFF_RE.exec(c);
+    if (off && !tagNames(off[1], off[2]).some(tagNotPerson)
+      && (tagNames(off[1], off[2]).every(n => TAG_LOGIN_SHAPED.test(n)) || TAG_WORD_RE.test(c))) return 'remove';
+    if (TAG_UNTAG_RE.test(c) && !TAG_RECORD_RE.test(c)) return 'remove';
+    const bare = TAG_OFF_BARE_RE.exec(c);
+    if (bare && (String(bare[1] || '').toLowerCase() === 'my' || bare[3] || (bare[2] && TAG_LOGIN_SHAPED.test(bare[2])))) return 'remove';
+    const share = TAG_SHARE_RE.exec(c);
+    if (share && !tagNames(share[1], share[2]).some(n => tagNotPerson(n) || TAG_SHARE_NOT.test(n)) && !TAG_CONVERSATION_RE.test(c)) return 'add';
+  }
+  return null;
+}
+function readTags(out, { message, renders, threadOwned, shared, needs }) {
+  if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('tags') || !threadOwned || shared) return false;
+  const open = needs && typeof needs === 'object' && TAG_ROW_KINDS.includes(needs.kind) ? needs : null;
+  const asked = open && open.card && open.card.needs;
+  const answer = Boolean(open && (isChoiceAnswer(message, open)
+    || (asked && !(Array.isArray(asked.choices) && asked.choices.length) && TAG_NAMES_ONLY_RE.test(textOf(message)) && !TAG_NOT_NAME.test(textOf(message).trim()))));
+  const words = !out.make && tagWordsOf(message);
+  if (!answer && !words) return false;
+  Object.assign(out, { tags: true, tagKinds: answer ? [open.kind] : null, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {},
+    po: false, files: false, fileKinds: null, places: false, placeKinds: null, placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+  return true;
+}
+
 // ── A document given with a named order (lane G) ─────────────────────────────
 // "enter this invoice on PO-0120" books a delivery from it, with the file on
 // it; "attach this to PO-0120" only attaches; "add this invoice to PO-0120"
@@ -2138,7 +2222,9 @@ function readPoFile(message) {
 module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake,
   readPoFile,
   // docs8 D
-  SAVE_ROW_KINDS, saveWordsOf };
+  SAVE_ROW_KINDS, saveWordsOf,
+  // docs8 E
+  TAG_ROW_KINDS, tagWordsOf };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

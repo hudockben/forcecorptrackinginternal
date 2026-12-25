@@ -534,7 +534,8 @@ const SNAPSHOT = {
     await unchanged('an answer that quoted a library document in a folder, both still readable', TURF2, 'level2', [
       { q: 'What does the sample spec say?', a: 'It says 6 inches.', keys: docKeys },
     ], (res, statements) => {
-      const lib = statements.filter(s => /mathis_library/.test(s.text));
+      // docs8 E: the turn's count of files shared with this login (one read of mathis_library_tags) is not the check.
+      const lib = statements.filter(s => /mathis_library/.test(s.text) && !/mathis_library_tags/.test(s.text));
       assert('  …with the library checked in batched statements: the folders and the documents, nothing for what is readable',
         lib.length === 2, lib.map(s => s.text.slice(0, 80)));
     });

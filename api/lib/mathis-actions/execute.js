@@ -85,6 +85,11 @@ const NEEDS_CAP = {
 NEEDS_CAP['library.save'] = 'make';
 NEEDS_CAP['library.trash'] = 'make';
 const OLD_MAKE = 'This card saves a file Mathis made. This Mathis tab is out of date: reload the page, then try again.';
+// docs8 E: tagging people on a library file, and taking tags off: only from
+// a console that draws the tag cards ('tags'). Its words go without the card.
+NEEDS_CAP['tag.add'] = 'tags';
+NEEDS_CAP['tag.remove'] = 'tags';
+const OLD_TAGS = 'This card tags people on a file. This Mathis tab is out of date: reload the page, then try again.';
 const OLD_PLACES = 'This card files a document where this Mathis tab cannot show it. This Mathis tab is out of date: reload the page, then try again.';
 function capFor(row, items) {
   return NEEDS_CAP[row.kind] || (registry.isFileCard(row.kind, items) ? 'files' : null);
@@ -96,6 +101,7 @@ function oldConsoleFor(row, items, caps) {
 function oldConsoleWords(row, items) {
   const cap = capFor(row, items);
   if (cap === 'make') return OLD_MAKE;
+  if (cap === 'tags') return OLD_TAGS;
   return cap === 'places' ? OLD_PLACES : OLD_CONSOLE;
 }
 // A Confirm refused for an older tab. A tab from before the places (m23)
@@ -105,6 +111,7 @@ function oldConsoleWords(row, items) {
 function oldConsoleConfirm(row, items, authz) {
   const error = oldConsoleWords(row, items);
   if (['places', 'make'].includes(capFor(row, items))) return { status: 409, body: { ok: false, error } };
+  if (capFor(row, items) === 'tags') return { status: 409, body: { ok: false, error } };
   return { status: 409, body: { ok: false, error, card: clientCard(row, authz) } };
 }
 // G6, the same for a card of several records (m18 sends caps 'multi'): an
@@ -1388,6 +1395,10 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
   if ((row.status === 'interrupted' || row.status === 'releasing') && NEEDS_CAP[row.kind] === 'make' && oldConsoleFor(row, null, caps)) {
     return { status: 409, body: { ok: false, error: OLD_MAKE } };
   }
+  // docs8 E: a tag card's interrupted card, from a tab without its claim (its words, without the card).
+  if ((row.status === 'interrupted' || row.status === 'releasing') && NEEDS_CAP[row.kind] === 'tags' && oldConsoleFor(row, null, caps)) {
+    return { status: 409, body: { ok: false, error: OLD_TAGS } };
+  }
   if (row.status === 'interrupted' && rowKinds.isRowKind(row.kind) && oldMultiFor(caps) && isMultiRow(row, await store.getItems(sql, row.id))) {
     return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
   }
@@ -1482,6 +1493,8 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
     return files.takeBack({ sql, authz, authorization }, row, { threadId, seq, mode });
   }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
+  // docs8 E: a tag card's Undo from a tab without its claim: its words, without the card.
+  if (NEEDS_CAP[row.kind] === 'tags' && oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_TAGS } };
   // docs8 B: a place's row card (the library, the logo) is undone only from
   // a console that claims the place.
   if (NEEDS_CAP[row.kind] && oldConsoleFor(row, null, caps)) return refuse(409, oldConsoleWords(row, null));
@@ -2155,7 +2168,7 @@ function statusLines(rows, authz) {
 module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
   undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
-  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES, OLD_MAKE,
+  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES, OLD_MAKE, OLD_TAGS,
   // Lane G's runner (./composite.js) reads these.
   landed, currentOrder, linkFor, buildRevert, unclaimRelease, compositeDefault,
 };

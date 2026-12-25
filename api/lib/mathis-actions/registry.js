@@ -702,6 +702,19 @@ function makeToolsFor(authz) {
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
 }
 
+/**
+ * docs8 E: tagging people on a library file and taking tags off ('tags'),
+ * only with a Mathis library. Never by family words, never in placeToolsFor
+ * or makeToolsFor. The chat handler asks only for a console that claims it,
+ * on the gate's tag turn; `kinds` narrows to an open question's own kind.
+ */
+function tagToolsFor(authz, { kinds } = {}) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  const want = Array.isArray(kinds) ? new Set(kinds) : null;
+  return ROW_TOOLS.filter(t => t.own === 'tags' && (!want || want.has(t.kind)))
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
+}
+
 function isActionTool(name) {
   return BY_NAME.has(name);
 }
@@ -774,4 +787,6 @@ module.exports = {
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
   RECORDS_KINDS, recordsOfTool,
   makeToolsFor,
+  // docs8 E
+  tagToolsFor,
 };
