@@ -29,6 +29,7 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('../lib/auth');
 const { readPeopleRoster } = require('../lib/roster');
 const { readEquipmentRoster } = require('../lib/equipment');
+const { todayIn } = require('../lib/equipment-metrics');
 
 // Same "live job" definition the Timesheet job picker uses; empty/missing
 // status is included so older jobs without a status still surface.
@@ -663,14 +664,14 @@ async function readBookingFacts(sql, companyCode, todayStr) {
  * who is behind and who is double-booked, and the only way to guarantee that is
  * to run the same function rather than a second reading of the same blobs.
  */
-async function buildBoard(sql, companyCode, todayStr) {
+async function buildBoard(sql, companyCode, todayStr, haulsFrom) {
   const unreadable = [];
   const [roster, equipment, timeOff, dustEes, trucking, ...divisionProjects] = await Promise.all([
     readEmployees(sql, companyCode, unreadable),
     readEquipment(sql, companyCode, unreadable),
     readTimeOff(sql, companyCode, todayStr, unreadable),
     readDustAndEes(sql, companyCode, unreadable),
-    readTruckingBoards(sql, companyCode, todayStr, unreadable),
+    readTruckingBoards(sql, companyCode, haulsFrom && haulsFrom > todayStr ? haulsFrom : todayStr, unreadable),
     ...SOURCE_DIVISIONS.map(s => readProjects(sql, companyCode, s.prefix, s.index,
       () => noteUnreadable(unreadable, s.division + ' job list'))),
   ]);
@@ -829,11 +830,15 @@ module.exports = async (req, res) => {
 
   const todayStr = (typeof req.query.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.today))
     ? req.query.today : new Date().toISOString().slice(0, 10);
+  // Trucking's hauls never from earlier than the day before the office's day
+  // (a page one zone behind New York asks with its own today), whatever day
+  // is asked: a page is never handed a past haul to send back.
+  const haulsFrom = new Date(Date.parse(todayIn('America/New_York', new Date(Date.now())) + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10);
   const sql = neon(process.env.DATABASE_URL);
   const companyCode = payload.companyCode;
 
   try {
-    const board = await buildBoard(sql, companyCode, todayStr);
+    const board = await buildBoard(sql, companyCode, todayStr, haulsFrom);
     // What was deleted, for the page's replay of its unsaved cache. Read here,
     // not in buildBoard, which the assistant's digest also runs.
     const gone = await readGoneLists(sql, companyCode, board.unreadable);

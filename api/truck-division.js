@@ -293,6 +293,9 @@ module.exports = async (req, res) => {
             // tables would quietly undo every deletion. Same for the per-customer
             // rates: the tables store a customer as a bare name.
             removed:   (blobLists && blobLists.removed) || undefined,
+            // And the Manage Lists renames, which let a level 1 or 2 save carry
+            // a merge onto hauls outside its reach (lib/dispatch-entries.js).
+            renamed:   (blobLists && blobLists.renamed) || undefined,
             rates:     (blobLists && blobLists.rates)   || undefined,
             // And the same again for the sign-ins the office has said are not
             // drivers: no table records that answer, so dropping it here would

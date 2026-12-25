@@ -459,6 +459,44 @@ const escAttr = s => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g, "\\'").
 const pad = n => String(n).padStart(2, '0');
 const dstr = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
 const todayStr = () => dstr(new Date());
+// ── Which hauls this login changes ──────────────────────────────────────────
+// A haul on this board is a row of Trucking's dispatch board, changed through
+// /api/scheduler/trucking at the login's Scheduler level: level 1 changes no
+// haul, level 2 hauls dated the office's day or later, level 3 and admin any.
+// The server refuses the rest whatever is sent (api/lib/dispatch-entries.js);
+// these keep the board from offering it. The office's day is New York's, the
+// server's — also sent as the board's ?today= — while todayStr() stays this
+// computer's, for the calendar.
+function officeDay() {
+  try {
+    const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date());
+    const g = t => (p.find(x => x.type === t) || {}).value;
+    return g('year') + '-' + g('month') + '-' + g('day');
+  } catch { return todayStr(); }
+}
+// What the server last said this login's Scheduler level reaches, when a save
+// was answered with hauls it did not change: a level lowered since this page
+// opened then offers and says what is so, without a reload.
+let _haulReachSaid = null;
+function haulReach() {
+  if (_haulReachSaid) return _haulReachSaid;
+  if (!user) return 'none';
+  if (user.isPlatformAdmin) return 'any';
+  const lv = user.divisionRoles && user.divisionRoles.scheduler;
+  return lv === 'level3' || lv === 'admin' ? 'any' : lv === 'level2' ? 'from' : 'none';
+}
+function haulInReach(date) {
+  const r = haulReach();
+  return r === 'any' || (r === 'from' && /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) && date >= officeDay());
+}
+// Said when the board does not do a haul change, and (with "Not saved: ")
+// when the server did not take one.
+function haulLevelLine() { return haulReach() === 'none' ? 'Your level views hauls.' : 'Your level changes hauls dated today or later.'; }
+function haulNotSavedLine() { return haulReach() === 'none' ? 'Not saved: your level views hauls.' : 'Not saved: your level changes hauls dated today or later.'; }
+// Whether this booking may be moved, copied or taken off from `date`: every
+// booking of the board's own, and a haul on a day the level changes.
+function canTouch(a, date) { return !isForeign(a) || haulInReach(date); }
 function fmtNum(n, dp=1) { if (n == null || isNaN(n)) return '—'; const v = Number(n); return (v % 1 === 0) ? String(v) : v.toFixed(dp); }
 function shortDate(ds) { return new Date(ds+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'}); }
 // "06:30" → "6:30 AM" (long) / "6:30a" (compact). Empty string for blanks.
@@ -548,7 +586,7 @@ async function api(path, opts = {}) {
 async function loadAll() {
   try {
     const [board, asn, crews, rows] = await Promise.all([
-      api('/api/scheduler/board?today=' + todayStr()),
+      api('/api/scheduler/board?today=' + officeDay()),
       // A failed read is noted, not just emptied: Auto Reports must not send
       // (or skip) a dispatch with every crew missing as if that were the day.
       api('/api/data/' + ASSIGN_KEY).catch(err => ({ value:null, readError: (err && err.message) || 'failed' })),
@@ -781,19 +819,54 @@ function truckPayloads() {
   });
   return out;
 }
+// Hauls whose change from `held` this login's level does not make — the day
+// they were on or the day they would go to is outside its reach — put back in
+// `map` as `held` has them; `map` is changed in place. Compared as Trucking
+// would store them (haulRowOf). Answers how many.
+function _holdHauls(map, held) {
+  if (haulReach() === 'any') return 0;
+  const key = a => a.src.key + '\u00a6' + a.src.id;
+  const index = m => { const out = new Map(); for (const d in (m || {})) (m[d] || []).forEach(a => { if (isForeign(a) && a.src.id) out.set(key(a), { d, a }); }); return out; };
+  const was = index(held), now = index(map);
+  let n = 0;
+  new Set([...was.keys(), ...now.keys()]).forEach(k => {
+    const b = was.get(k), c = now.get(k);
+    if (b && c && b.d === c.d && JSON.stringify(haulRowOf(b.a)) === JSON.stringify(haulRowOf(c.a))) return;
+    if ((!b || haulInReach(b.d)) && (!c || haulInReach(c.d))) return;
+    if (c) { const l = (map[c.d] || []).filter(x => x !== c.a); if (l.length) map[c.d] = l; else delete map[c.d]; }
+    if (b) (map[b.d] = map[b.d] || []).push(JSON.parse(JSON.stringify(b.a)));
+    n++;
+  });
+  return n;
+}
+// The hauls as Trucking handed them over, for every change this login's level
+// does not make. Every way in refuses those already; this is the last word
+// before anything goes, so one missed never sends what the server refuses.
+function _fenceHauls() {
+  let base = {}; try { base = JSON.parse(_foreignBase) || {}; } catch {}
+  return _holdHauls(state.assignments, base);
+}
 async function flushTrucking() {
+  if (_fenceHauls()) { render(); toast(haulLevelLine()); }
   if (!truckDirty()) return;
   // Snapshotted before the first request, so an edit made while they are in
   // flight is still dirty afterwards and goes out on the next flush.
   const sent = JSON.stringify(foreignRows(state.assignments));
   const setAside = new Set();
+  let notSaved = 0;
   for (const body of truckPayloads()) {
     const r = await api('/api/scheduler/trucking', { method: 'POST', body: JSON.stringify(body) });
     // Hauls the server set aside: someone deleted them since this board read
     // them. Dropped from the board and from the base, so they are neither
     // shown nor sent again.
     if (r && Array.isArray(r.deleted)) r.deleted.forEach(id => setAside.add(body.key + '\u00a6' + id));
+    // Hauls it did not change for this login's level (ids, never a date).
+    // The rest of the save stands; once it is through, the board is read
+    // again, which shows those hauls as stored, and the line says why.
+    if (r && Array.isArray(r.notSaved)) notSaved += r.notSaved.length;
+    if (r && Array.isArray(r.notSaved) && r.notSaved.length && (r.reach === 'none' || r.reach === 'from')) _haulReachSaid = r.reach;
   }
+  if (notSaved) setTimeout(() => { refreshData().then(() => toast(haulNotSavedLine())); }, 0);
   // Only once every board is through. A throw above leaves the base where it
   // was, so the retry sends the same difference again rather than losing it.
   if (!setAside.size) { _foreignBase = sent; return; }
@@ -821,6 +894,7 @@ function _dropRows(map, test) {
 // the request was dropped, the next load sends the same difference again, and
 // if it landed it is a no-op replayed.
 function flushTruckingKeepalive() {
+  _fenceHauls();
   truckPayloads().forEach(body => {
     fetch('/api/scheduler/trucking', { method: 'POST', keepalive: true,
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-FCT-Page-Rev': FCT_PAGE_REV },
@@ -848,8 +922,12 @@ function _canon(v) {
 function _undoSnap() { return JSON.stringify(state.assignments); }
 function pushUndo() { _undo.push(_undoSnap()); if (_undo.length > 50) _undo.shift(); _redo = []; updateUndoButtons(); }
 function updateUndoButtons() { const u=document.getElementById('undoBtn'), r=document.getElementById('redoBtn'); if (u) u.disabled = !_undo.length; if (r) r.disabled = !_redo.length; }
-function undo() { if (!_undo.length) return; _redo.push(_undoSnap()); state.assignments = JSON.parse(_undo.pop()); if (state.assignCtx) closeAssign(); _dirtyAssign = true; _scheduleFlush(); render(); }
-function redo() { if (!_redo.length) return; _undo.push(_undoSnap()); state.assignments = JSON.parse(_redo.pop()); if (state.assignCtx) closeAssign(); _dirtyAssign = true; _scheduleFlush(); render(); }
+// Ctrl+Z and Ctrl+Y put back the hauls this login's level changes; any other
+// haul keeps what the board shows now (_holdHauls) — a step back past a
+// refresh would otherwise send an old copy of a haul the level cannot change.
+function _stepTo(snap) { const next = JSON.parse(snap); _holdHauls(next, state.assignments); state.assignments = next; }
+function undo() { if (!_undo.length) return; _redo.push(_undoSnap()); _stepTo(_undo.pop()); if (state.assignCtx) closeAssign(); _dirtyAssign = true; _scheduleFlush(); render(); }
+function redo() { if (!_redo.length) return; _undo.push(_undoSnap()); _stepTo(_redo.pop()); if (state.assignCtx) closeAssign(); _dirtyAssign = true; _scheduleFlush(); render(); }
 function _scheduleFlush() { _writeLocal(false); if (_saveState !== 'saving') setSaveStatus('pending'); clearTimeout(_saveTimer); _saveTimer = setTimeout(() => flushSaves(false), 500); }
 function saveAssignments() { _dirtyAssign = true; _scheduleFlush(); }
 function saveCrews() { _dirtyCrews = true; _scheduleFlush(); }
@@ -1014,7 +1092,7 @@ async function flushSaves(keepalive) {
 }
 async function refreshData() {
   try {
-    const [board, got, rows] = await Promise.all([ api('/api/scheduler/board?today=' + todayStr()), _getRead(ASSIGN_KEY), _getVal(ROWS_KEY) ]);
+    const [board, got, rows] = await Promise.all([ api('/api/scheduler/board?today=' + officeDay()), _getRead(ASSIGN_KEY), _getVal(ROWS_KEY) ]);
     const sv = got && got.value;
     state.board = board;
     takeRowChoices(rows);
@@ -1198,8 +1276,9 @@ function jobCrewOn(date, division, jobId) {
 // can schedule over a whole approved day off. A part day is not refused: he is
 // on the job for the rest of it, which is what the hours on the entry are for.
 // Somebody kept off the Scheduler is refused on every date ('kept').
-// Returns 'added' | 'retagged' | 'exists' | 'blocked' | 'kept'; callers do
-// their own messaging.
+// Returns 'added' | 'retagged' | 'exists' | 'blocked' | 'kept' | 'haul' (a new
+// haul on a day outside what this login's level changes); callers do their
+// own messaging.
 function placeOnJob(date, job, costCode, proto) {
   const cc = costCode || '';
   if (keptOff(proto.resource, proto.kind)) return 'kept';
@@ -1212,6 +1291,9 @@ function placeOnJob(date, job, costCode, proto) {
   // a second one. The board is job > employee, so a man cannot be on one job
   // twice in a day however many codes get mentioned.
   if (mine.length) { if (!cc) return 'exists'; mine[0].costCode = cc; return 'retagged'; }
+  // A person put on a trucking job is a new haul (stampHaul): only on a day
+  // this login's level changes hauls on.
+  if (job.src && job.src.key && proto.kind !== 'equip' && !haulInReach(date)) return 'haul';
   const o = { id: uid(), resource: proto.resource, kind: proto.kind, division: job.division, jobId: job.id,
               jobName: job.name, costCode: cc, half: !!proto.half };
   if (proto.op) o.op = proto.op;
@@ -1231,13 +1313,14 @@ function addAssignmentSpan(resource, kind, job, costCode, dates) {
   if (n) saveAssignments();
   return n;
 }
-function removeAssignment(date, id) { if ((state.assignments[date]||[]).some(a => a.id === id)) pushUndo(); state.assignments[date] = (state.assignments[date] || []).filter(a => a.id !== id); if (!state.assignments[date].length) delete state.assignments[date]; saveAssignments(); }
+function removeAssignment(date, id) { const hit = (state.assignments[date]||[]).find(a => a.id === id); if (hit && !canTouch(hit, date)) { toast(haulLevelLine()); return; } if (hit) pushUndo(); state.assignments[date] = (state.assignments[date] || []).filter(a => a.id !== id); if (!state.assignments[date].length) delete state.assignments[date]; saveAssignments(); }
 // Removing a person also drops any equipment paired to them in the same cell so
 // a machine never dangles with no operator after its driver is taken off.
 function removePersonAssignment(date, id) {
   const list = state.assignments[date] || [];
   const person = list.find(a => a.id === id);
   if (!person) return;
+  if (!canTouch(person, date)) { toast(haulLevelLine()); return; }
   pushUndo();
   state.assignments[date] = list.filter(a => a.id !== id &&
     !(a.kind === 'equip' && a.op === person.resource && a.division === person.division && a.jobId === person.jobId &&
@@ -2156,14 +2239,17 @@ function chip(a, conf, date, showJob, offDay) {
   const col = divColor(a.division);
   // data-res is what the trace below reads: a chip knew its assignment id but
   // never said whose it was, so the board could not answer "where else is he".
-  const dd = ' draggable="true" data-aid="'+esc(a.id)+'" data-adate="'+esc(date||'')+'" data-res="'+esc(a.resource)+'"';
+  // A haul on a day this login's level does not change is not offered a drag.
+  const touch = canTouch(a, date);
+  const dd = ' draggable="'+(touch?'true':'false')+'" data-aid="'+esc(a.id)+'" data-adate="'+esc(date||'')+'" data-res="'+esc(a.resource)+'"';
+  const tip = touch ? DRAG_TIP : ' — ' + haulLevelLine();
   const cls = 'asn'+(a.kind==='equip'?' equip':'')+(conf?' conflict':'')+(a.half?' half':'')+(isForeign(a)?' haul':'')+(offDay?' offday':'');
   const offNote = offDay ? ' — approved off this day' : '';
   const half = a.half ? ' ½' : '';
   // Each name carries its own fill grip. The cell handle repeats the WHOLE
   // crew; this repeats the one man you grabbed, which is the thing a scheduler
   // wants far more often — "Dave is on this all week".
-  const grip = '<span class="chip-grip" draggable="true" data-pfill="1" data-aid="'+esc(a.id)+'" data-adate="'+esc(date||'')+'"'+
+  const grip = (isForeign(a) && haulReach() === 'none') ? '' : '<span class="chip-grip" draggable="true" data-pfill="1" data-aid="'+esc(a.id)+'" data-adate="'+esc(date||'')+'"'+
     ' onclick="event.stopPropagation()" title="'+esc('Drag across the row to put '+a.resource+' on those days')+'"></span>';
   const open = '<span class="'+cls+'" style="border-left-color:'+col+'"'+dd+' title=';
   // On the By Crew board the row already names the man, so repeating his name
@@ -2171,14 +2257,14 @@ function chip(a, conf, date, showJob, offDay) {
   // on — and the cost code, if anyone named one.
   if (showJob) {
     const label = (a.kind==='equip'?'🚜 ':isForeign(a)?'🚚 ':'')+esc(a.jobName)+(a.costCode?' <span class="cc">'+esc(a.costCode)+'</span>':'');
-    const title = a.jobName+(a.costCode?' · '+a.costCode:'')+(a.kind==='equip'&&a.op?' — operated by '+a.op:'')+haulNote(a)+offNote+DRAG_TIP;
+    const title = a.jobName+(a.costCode?' · '+a.costCode:'')+(a.kind==='equip'&&a.op?' — operated by '+a.op:'')+haulNote(a)+offNote+tip;
     return open+'"'+esc(title)+'">'+label+half+grip+'</span>';
   }
   if (a.kind === 'equip') {
     const label = '🚜 '+esc(a.resource)+(a.op?' · '+esc(a.op):'');
-    return open+'"'+esc(a.resource+(a.op?' — operated by '+a.op:'')+' — '+a.jobName+DRAG_TIP)+'">'+label+half+grip+'</span>';
+    return open+'"'+esc(a.resource+(a.op?' — operated by '+a.op:'')+' — '+a.jobName+tip)+'">'+label+half+grip+'</span>';
   }
-  return open+'"'+esc(a.resource+' — '+a.jobName+(a.costCode?' · '+a.costCode:'')+haulNote(a)+offNote+DRAG_TIP)+'">'+(isForeign(a)?'🚚 ':'')+esc(a.resource)+(a.costCode?' <span class="cc">'+esc(a.costCode)+'</span>':'')+half+grip+'</span>';
+  return open+'"'+esc(a.resource+' — '+a.jobName+(a.costCode?' · '+a.costCode:'')+haulNote(a)+offNote+tip)+'">'+(isForeign(a)?'🚚 ':'')+esc(a.resource)+(a.costCode?' <span class="cc">'+esc(a.costCode)+'</span>':'')+half+grip+'</span>';
 }
 
 // ── By Job board ────────────────────────────────────────────────
@@ -2837,7 +2923,12 @@ function onDragStart(e) {
   traceResource(null);
   const t = _el(e.target); if (!t) return;
   const pf = t.closest('[data-pfill]');
+  // Whatever is grabbed, a haul whose day this login's level does not change
+  // is not dragged (its grip copies it, an add on the days it reaches).
+  const grabbed = (id, date) => (state.assignments[date] || []).find(x => x.id === id);
   if (pf) {
+    const g = grabbed(pf.dataset.aid, pf.dataset.adate);
+    if (g && isForeign(g) && haulReach() === 'none') { e.preventDefault(); return; }
     _drag = { type:'pfill', id:pf.dataset.aid, date:pf.dataset.adate };
     e.dataTransfer.effectAllowed = 'copy'; e.dataTransfer.setData('text/plain', 'pfill');
     return;
@@ -2862,6 +2953,8 @@ function onDragStart(e) {
     return;
   }
   const c = t.closest('.asn[data-aid]'); if (!c) return;
+  const g = grabbed(c.dataset.aid, c.dataset.adate);
+  if (g && !canTouch(g, c.dataset.adate)) { e.preventDefault(); return; }
   _drag = { type:'asn', id:c.dataset.aid, date:c.dataset.adate };
   c.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', c.dataset.aid);
@@ -2920,11 +3013,17 @@ function dropOnJobCell(srcDate, id, tgt, copy) {
     toast(a.resource + ' is on a haul — take him off it first (right-click), then put him here'); return;
   }
   if (foreignLocked(a)) { toast('This haul has no id in Trucking — open Trucking and re-save it'); return; }
+  // Moving a haul changes it on the day it leaves and the day it lands.
+  if (isForeign(a) && !copy && (!haulInReach(srcDate) || !haulInReach(tgt.date))) { toast(haulLevelLine()); return; }
   // Kept off the Scheduler: the booking stays where it is until somebody takes
   // it off. Moving it would be booking them again, somewhere new.
   if (keptOffBooking(a)) { toast(keptOffWhy(a.kind === 'equip' ? a.op : a.resource) + ' — right-click to take it off'); return; }
   const job = jobFor(tgt.division, tgt.jobId, a.jobName);
   const movers = [a].concat(_pairedEquip(list, a));
+  // A person onto a trucking job is a new haul there (placeOnJob): not on a
+  // day outside what this login's level changes. Asked before anything moves,
+  // so a man is never taken off his job with only his machine landing.
+  if ((!isForeign(a) || copy) && job.src && job.src.key && movers.some(m => m.kind !== 'equip') && !haulInReach(tgt.date)) { toast(haulLevelLine()); return; }
   if (movers.every(m => isBlockedOff(m.resource, m.kind, tgt.date))) { toast(a.resource + ' is approved off ' + shortDate(tgt.date) + ' — not moved'); return; }
   pushUndo();
   // Moving a haul is the SAME haul on another day or another customer — not a
@@ -2944,12 +3043,15 @@ function dropOnJobCell(srcDate, id, tgt, copy) {
     toast('Moved ' + a.resource + ' → ' + job.name + ' · ' + shortDate(tgt.date));
     return;
   }
-  let added = 0;
+  let added = 0, hauls = 0;
   movers.forEach(m => {
     const cc = tgt.costCode || (m.division === tgt.division && m.jobId === tgt.jobId ? (m.costCode || '') : '');
     const r = placeOnJob(tgt.date, job, cc, m);
-    if (r === 'added' || r === 'retagged') added++;
+    if (r === 'added' || r === 'retagged') added++; else if (r === 'haul') hauls++;
   });
+  // Nothing placed because the day is outside what the level changes on a
+  // trucking job: the booking stays where it was, moved or copied.
+  if (hauls && !added) { _undo.pop(); updateUndoButtons(); toast(haulLevelLine()); return; }
   if (copy && !added) { _undo.pop(); updateUndoButtons(); toast(a.resource + ' is already there'); return; }
   if (!copy) {
     const ids = new Set(movers.map(m => m.id));
@@ -2976,6 +3078,7 @@ function dropOnResCell(srcDate, id, tgt, copy) {
   if (isForeign(a) && !copy) {
     if (foreignLocked(a)) { toast('This haul has no id in Trucking — open Trucking and re-save it'); return; }
     if ((tgt.rkind || 'emp') !== 'emp') { toast('A haul goes to a driver, not a machine'); return; }
+    if (!haulInReach(srcDate) || !haulInReach(tgt.date)) { toast(haulLevelLine()); return; }
     pushUndo();
     state.assignments[srcDate] = list.filter(x => x.id !== a.id);
     if (!state.assignments[srcDate].length) delete state.assignments[srcDate];
@@ -2988,6 +3091,9 @@ function dropOnResCell(srcDate, id, tgt, copy) {
   const where = { division:a.division, jobId:a.jobId, costCode:a.costCode||'' };
   if (_hasAt(tgt.date, where, tgt.resource, a.kind === 'equip' ? a.op : '')) { toast(tgt.resource + ' is already on that'); return; }
   const movers = [a].concat(_pairedEquip(list, a));
+  // A haul handed on here is a second haul: only onto a day this login's level
+  // changes, and then with the machines that go with it, never them alone.
+  if (movers.some(isForeign) && !haulInReach(tgt.date)) { toast(haulLevelLine()); return; }
   pushUndo();
   let added = 0;
   movers.forEach(m => {
@@ -3027,7 +3133,7 @@ function fillFromCell(src, tgt) {
   if (!dates.length) return;
   const job = jobFor(tgt.division, tgt.jobId, crew[0].jobName);
   pushUndo();
-  let added = 0, blocked = 0;
+  let added = 0, blocked = 0, hauls = 0;
   // Counted by the person, not by the day: one kept off across five days is one.
   const kept = new Set();
   dates.forEach(d => crew.forEach(a => {
@@ -3037,9 +3143,9 @@ function fillFromCell(src, tgt) {
     // target's code when dragging onto a cost-code row.
     const cc = tgt.costCode || (src.costCode ? tgt.costCode : (a.costCode || ''));
     const r = placeOnJob(d, job, cc, a);
-    if (r === 'blocked') blocked++; else if (r === 'added' || r === 'retagged') added++;
+    if (r === 'blocked') blocked++; else if (r === 'haul') hauls++; else if (r === 'added' || r === 'retagged') added++;
   }));
-  if (!added) { _undo.pop(); updateUndoButtons(); toast((blocked ? 'Those crew are approved off — nothing added' : kept.size ? 'Nothing added' : 'Already scheduled on those days') + keptOffNote(kept.size)); return; }
+  if (!added) { _undo.pop(); updateUndoButtons(); toast(hauls ? haulLevelLine() : (blocked ? 'Those crew are approved off — nothing added' : kept.size ? 'Nothing added' : 'Already scheduled on those days') + keptOffNote(kept.size)); return; }
   saveAssignments(); render();
   const repeated = crew.filter(a => !keptOffBooking(a)).length;
   toast('Repeated ' + repeated + (repeated === 1 ? ' resource' : ' resources') + ' across ' + dates.length + ' day' + (dates.length > 1 ? 's' : '') + (blocked ? ' · skipped ' + blocked + ' approved off' : '') + keptOffNote(kept.size));
@@ -3065,6 +3171,7 @@ function railDrop(drag, tgt) {
   if (r === 'added' || r === 'retagged') { saveAssignments(); render(); toast(drag.resource + ' \u2192 ' + job.name + ' \u00b7 ' + shortDate(tgt.date)); return; }
   _undo.pop(); updateUndoButtons();
   toast(r === 'kept'    ? keptOffWhy(drag.resource)
+      : r === 'haul'    ? haulLevelLine()
       : r === 'blocked' ? drag.resource + ' is approved off ' + shortDate(tgt.date)
                         : drag.resource + ' is already on ' + job.name + ' that day');
 }
@@ -3097,13 +3204,13 @@ function personFill(src, tgt) {
   } else return;
   if (!dates.length) return;
   pushUndo();
-  let added = 0, blocked = 0;
+  let added = 0, blocked = 0, hauls = 0;
   dates.forEach(d => movers.forEach(m => {
     const r = placeOnJob(d, job, forceCode === null ? (m.costCode || '') : forceCode, m);
-    if (r === 'blocked') blocked++; else if (r === 'added' || r === 'retagged') added++;
+    if (r === 'blocked') blocked++; else if (r === 'haul') hauls++; else if (r === 'added' || r === 'retagged') added++;
   }));
   if (!added) { _undo.pop(); updateUndoButtons();
-    toast(blocked ? a.resource + ' is approved off those days' : a.resource + ' is already on those days'); return; }
+    toast(hauls ? haulLevelLine() : blocked ? a.resource + ' is approved off those days' : a.resource + ' is already on those days'); return; }
   saveAssignments(); render();
   toast(a.resource + ' \u2192 ' + job.name + ' \u00b7 ' + dates.length + ' day' + (dates.length > 1 ? 's' : '') + (blocked ? ' \u00b7 skipped ' + blocked + ' off' : ''));
 }
@@ -3113,12 +3220,13 @@ function crewDrop(drag, tgt) {
   const job = dropJob(tgt);
   if (!crew || !job) return;
   pushUndo();
-  let n = 0, blocked = 0, kept = 0;
+  let n = 0, blocked = 0, kept = 0, hauls = 0;
   crew.members.forEach(m => {
     const r = placeOnJob(tgt.date, job, tgt.costCode, { resource:m.name, kind:m.kind || 'emp' });
-    if (r === 'added' || r === 'retagged') n++; else if (r === 'blocked') blocked++; else if (r === 'kept') kept++;
+    if (r === 'added' || r === 'retagged') n++; else if (r === 'blocked') blocked++; else if (r === 'kept') kept++; else if (r === 'haul') hauls++;
   });
   if (!n) { _undo.pop(); updateUndoButtons();
+    if (hauls) { toast(haulLevelLine()); return; }
     toast((blocked ? crew.name + ' are approved off ' + shortDate(tgt.date) : kept ? 'Nobody added from ' + crew.name : crew.name + ' is already on ' + job.name) + keptOffNote(kept)); return; }
   saveAssignments(); render();
   toast(crew.name + ' \u2192 ' + job.name + ' \u00b7 ' + shortDate(tgt.date) + ' (' + n + ')' + (blocked ? ' \u00b7 skipped ' + blocked + ' off' : '') + keptOffNote(kept));
@@ -3127,6 +3235,7 @@ function crewDrop(drag, tgt) {
 // opposite gesture, and the one people try.
 function railRemove(drag) {
   const a = (state.assignments[drag.date] || []).find(x => x.id === drag.id); if (!a) return;
+  if (!canTouch(a, drag.date)) { toast(haulLevelLine()); return; }
   if (a.kind === 'equip') removeAssignment(drag.date, drag.id); else removePersonAssignment(drag.date, drag.id);
   render(); toast('Took ' + a.resource + ' off ' + a.jobName + ' \u00b7 Ctrl+Z to undo');
 }
@@ -3136,6 +3245,7 @@ function onChipContext(e) {
   e.preventDefault();
   const date = c.dataset.adate, id = c.dataset.aid;
   const a = (state.assignments[date] || []).find(x => x.id === id); if (!a) return;
+  if (!canTouch(a, date)) { toast(haulLevelLine()); return; }
   if (a.kind === 'equip') removeAssignment(date, id); else removePersonAssignment(date, id);
   render(); toast('Removed ' + a.resource + ' · Ctrl+Z to undo');
 }
@@ -3279,7 +3389,7 @@ function assignedHereHtml(ctx) {
   const equips = current.filter(a => a.kind === 'equip');
   const present = new Set(people.map(p => p.resource));
   const halfBtn = a => '<button class="btn mini" title="Half day" onclick="toggleHalf(\'' + ctx.date + '\',\'' + a.id + '\');afterMutate()">' + (a.half ? '½ day' : 'full') + '</button>';
-  const delBtn  = a => '<button class="btn mini" onclick="removeAssignment(\'' + ctx.date + '\',\'' + a.id + '\');afterMutate()">✕</button>';
+  const delBtn  = a => canTouch(a, ctx.date) ? '<button class="btn mini" onclick="removeAssignment(\'' + ctx.date + '\',\'' + a.id + '\');afterMutate()">✕</button>' : '';
   // On the whole-job view a man's cost code is worth seeing — it is the only
   // place the tag shows once you are not looking at that code's row.
   const codeTag = a => (!ctx.costCode && a.costCode) ? ' <span class="code-tag">' + esc(a.costCode) + '</span>' : '';
@@ -3287,7 +3397,7 @@ function assignedHereHtml(ctx) {
   people.forEach(p => {
     html += '<div class="cur-asn"><span class="grow">' + esc(p.resource) + codeTag(p) + '</span>' + halfBtn(p) +
       '<button class="btn mini" title="Pair equipment to ' + escAttr(p.resource) + '" onclick="toggleEquipPick(\'' + escAttr(p.resource) + '\')">🚜+</button>' +
-      '<button class="btn mini" onclick="removePersonAssignment(\'' + ctx.date + '\',\'' + p.id + '\');afterMutate()">✕</button></div>';
+      (canTouch(p, ctx.date) ? '<button class="btn mini" onclick="removePersonAssignment(\'' + ctx.date + '\',\'' + p.id + '\');afterMutate()">✕</button>' : '') + '</div>';
     equips.filter(e => e.op === p.resource).forEach(e => {
       html += '<div class="cur-asn equip-sub"><span class="grow">↳ 🚜 ' + esc(e.resource) + '</span>' + halfBtn(e) + delBtn(e) + '</div>';
     });
@@ -3474,7 +3584,7 @@ function updatePickList() {
 }
 // Apply one placement decision across the span and say what happened.
 function placeSpan(resource, kind, job, costCode, dates) {
-  const r = { added:0, retagged:0, exists:0, blocked:0, kept:0 };
+  const r = { added:0, retagged:0, exists:0, blocked:0, kept:0, haul:0 };
   dates.forEach(d => { r[placeOnJob(d, job, costCode, { resource, kind })]++; });
   return r;
 }
@@ -3485,7 +3595,8 @@ function pickAdd(name, kind) {
   pushUndo();
   const r = placeSpan(name, kind, job, ctx.costCode, dates);
   if (!r.added && !r.retagged) { _undo.pop(); updateUndoButtons();
-    if (r.kept) toast(keptOffWhy(name));
+    if (r.haul) toast(haulLevelLine());
+    else if (r.kept) toast(keptOffWhy(name));
     else if (r.blocked) { const o = isOff(name, dates.find(d => isBlockedOff(name, kind, d))); toast(name+' is approved off for the whole day ('+((o&&o.type)||'time off')+') — not scheduled'); }
     else toast(name+' is already on this job'); return; }
   saveAssignments();
@@ -3500,9 +3611,9 @@ function applyCrewFromPicker() {
   const job = jobFor(ctx.division, ctx.jobId);
   const dates = spanDates(ctx.date);
   pushUndo();
-  let changed = 0, blocked = 0, kept = 0;
-  crew.members.forEach(m => { const r = placeSpan(m.name, m.kind||'emp', job, ctx.costCode, dates); changed += r.added + r.retagged; blocked += r.blocked; if (r.kept) kept++; });
-  if (!changed) { _undo.pop(); updateUndoButtons(); toast((blocked ? 'Crew are approved off for the whole day — nothing scheduled' : kept ? 'Nobody added from '+crew.name : 'Crew are already on this job') + keptOffNote(kept)); return; }
+  let changed = 0, blocked = 0, kept = 0, hauls = 0;
+  crew.members.forEach(m => { const r = placeSpan(m.name, m.kind||'emp', job, ctx.costCode, dates); changed += r.added + r.retagged; blocked += r.blocked; hauls += r.haul; if (r.kept) kept++; });
+  if (!changed) { _undo.pop(); updateUndoButtons(); if (hauls) { toast(haulLevelLine()); return; } toast((blocked ? 'Crew are approved off for the whole day — nothing scheduled' : kept ? 'Nobody added from '+crew.name : 'Crew are already on this job') + keptOffNote(kept)); return; }
   saveAssignments();
   toast('Added '+crew.name+' ('+changed+' assignment'+(changed>1?'s':'')+')'+(blocked?' · skipped full days off':'')+keptOffNote(kept));
   afterMutate();
@@ -3522,7 +3633,7 @@ function modalResourceHtml(ctx) {
   const current = assignmentsFor(ctx.date, ctx.resource);
   const conf = conflictResourcesOn(ctx.date).has(ctx.resource);
   const off = isOff(ctx.resource, ctx.date);
-  const curHtml = current.length ? current.map(a => { const col = divColor(a.division); return '<div class="cur-asn"><span class="div-badge" style="color:'+col+';border-color:'+col+'">'+esc(divLabel(a.division))+'</span><span class="grow">'+esc(a.jobName)+(a.costCode?' <span class="code-tag">'+esc(a.costCode)+'</span>':'')+'</span><button class="btn mini" onclick="toggleHalf(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">'+(a.half?'½ day':'full')+'</button><button class="btn mini" onclick="removeAssignment(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">✕</button></div>'; }).join('') : '<div class="muted" style="font-size:0.78rem">Not scheduled this day.</div>';
+  const curHtml = current.length ? current.map(a => { const col = divColor(a.division); return '<div class="cur-asn"><span class="div-badge" style="color:'+col+';border-color:'+col+'">'+esc(divLabel(a.division))+'</span><span class="grow">'+esc(a.jobName)+(a.costCode?' <span class="code-tag">'+esc(a.costCode)+'</span>':'')+'</span><button class="btn mini" onclick="toggleHalf(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">'+(a.half?'½ day':'full')+'</button>'+(canTouch(a, ctx.date)?'<button class="btn mini" onclick="removeAssignment(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">✕</button>':'')+'</div>'; }).join('') : '<div class="muted" style="font-size:0.78rem">Not scheduled this day.</div>';
   const jobs = visibleJobs();
   const jobOpts = '<option value="">Select job…</option>' + (state.board.sourceDivisions||[]).map(div => { const inDiv = jobs.filter(j => j.division === div); if (!inDiv.length) return ''; return '<optgroup label="'+esc(divTitle(div).toUpperCase())+'">'+inDiv.map(j => '<option value="'+esc(j.division)+'::'+esc(j.id)+'">'+esc(j.name)+(j.jobNumber?' (#'+esc(j.jobNumber)+')':'')+'</option>').join('')+'</optgroup>'; }).join('');
   // Kept off the Scheduler: what they are booked on, to take off, and nothing
@@ -3554,7 +3665,7 @@ function rConfirmAdd() { const sel = document.getElementById('rJob').value; if (
   pushUndo();
   const r = placeSpan(ctx.resource, ctx.kind, job, cc, dates);
   if (!r.added && !r.retagged) { _undo.pop(); updateUndoButtons();
-    toast(r.kept ? keptOffWhy(ctx.resource) : r.blocked ? ctx.resource+' is approved off for the whole day — not scheduled' : ctx.resource+' is already on that job'); return; }
+    toast(r.haul ? haulLevelLine() : r.kept ? keptOffWhy(ctx.resource) : r.blocked ? ctx.resource+' is approved off for the whole day — not scheduled' : ctx.resource+' is already on that job'); return; }
   saveAssignments();
   toast('Added to '+job.name+(cc?' · '+cc:'')+(dates.length>1?' · '+(r.added+r.retagged)+' days':'')+(r.blocked?' · skipped '+r.blocked+' full day'+(r.blocked>1?'s':'')+' off':''));
   afterMutate();
@@ -3651,7 +3762,7 @@ function deleteCrew(id) {
 // ── Copy week ───────────────────────────────────────────────────────────────
 function copyWeekForward() {
   pushUndo();
-  const wk = fullWeekDateStrs(); let added = 0, blocked = 0, hauls = 0;
+  const wk = fullWeekDateStrs(); let added = 0, blocked = 0, hauls = 0, held = 0;
   const kept = new Set();   // by the person: one kept off all week is one
   wk.forEach(d => { const items = state.assignments[d] || []; const nd = addDays(d, 7);
     items.forEach(a => { if (keptOffBooking(a)) { kept.add(a.kind === 'equip' ? a.op : a.resource); return; } // switched off since this week was planned — not carried on
@@ -3662,14 +3773,17 @@ function copyWeekForward() {
       // own id there: carrying the original's would file one row under two
       // dates and leave trucking keeping whichever it merged last. The load
       // travels with it, which is what repeating a week means.
+      // A haul repeated onto a day this login's level does not change is
+      // not copied (level 1: none).
+      if (isForeign(a) && !haulInReach(nd)) { held++; return; }
       if (isForeign(a)) { delete o.src; if (!stampHaul(o, jobById('trucking', a.jobId), a)) return; hauls++; }
       dayList(nd).push(o); added++; }); });
   if (added) { saveAssignments();
     // Hauls are said out loud: this button writes them into Trucking's own
     // schedule, and a bulk write into another division should never be silent.
-    toast('Copied '+added+' assignment'+(added>1?'s':'')+' into next week'+(hauls?' · '+hauls+' booked in Trucking':'')+(blocked?' · skipped '+blocked+' full days off':'')+keptOffNote(kept.size));
+    toast('Copied '+added+' assignment'+(added>1?'s':'')+' into next week'+(hauls?' · '+hauls+' booked in Trucking':'')+(held?' · '+held+' haul'+(held>1?'s':'')+' left: '+haulLevelLine().toLowerCase():'')+(blocked?' · skipped '+blocked+' full days off':'')+keptOffNote(kept.size));
     state.weekAnchor.setDate(state.weekAnchor.getDate()+7); state.weekAnchor = new Date(state.weekAnchor); render(); }
-  else { _undo.pop(); updateUndoButtons(); toast((blocked ? 'Next week is all approved-off for those crew' : kept.size ? 'Nothing copied' : 'Nothing to copy (next week already matches)')+keptOffNote(kept.size)); }
+  else { _undo.pop(); updateUndoButtons(); toast(held && !blocked && !kept.size ? haulLevelLine() : (blocked ? 'Next week is all approved-off for those crew' : kept.size ? 'Nothing copied' : 'Nothing to copy (next week already matches)')+keptOffNote(kept.size)); }
 }
 
 // ── Import division plans ───────────────────────────────────────────────────

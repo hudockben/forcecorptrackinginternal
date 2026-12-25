@@ -1446,7 +1446,10 @@ async function reviewFixes() {
   await blobSet('fct_scheduler_rows', Object.assign({}, (await rowsValue()) || {}, { [hkey]: 'show' }));
   const hb = await propose('sam.t', 'propose_board_row', { job: 'Valley Aggregates', on: false }, { message: 'take Valley Aggregates off the scheduler board' });
   ok('(setup) a card to take Valley Aggregates off, no haul yet', hb.card && hb.card.status === 'proposed', hb.error || (hb.card && hb.card.needs) || hb);
-  await blobSet('fct_trucking_schedule', { assignments: { '2026-12-21': [{ id: 'h1', driver: 'Sam Ortiz', customer: 'Valley Aggregates', project: 'Valley Aggregates' }] } });
+  // Dated the office's day: the board serves no haul before the day before it,
+  // whatever day is asked (api/scheduler/board.js).
+  const haulDay = require(path.join(ROOT, 'api/lib/equipment-metrics')).todayIn('America/New_York');
+  await blobSet('fct_trucking_schedule', { assignments: { [haulDay]: [{ id: 'h1', driver: 'Sam Ortiz', customer: 'Valley Aggregates', project: 'Valley Aggregates' }] } });
   const hc = hb.card ? await confirm('sam.t', hb.card) : null;
   ok('the confirm: stale (a haul is booked now), the row still shown', hc && hc.statusCode === 409 && hc.body.card.status === 'stale'
     && /booked/.test(hc.body.card.result && hc.body.card.result.message || flat(hc.body)) && ((await rowsValue()) || {})[hkey] === 'show', hc && [hc.statusCode, hc.body.card && hc.body.card.status, ((await rowsValue()) || {})[hkey]]);

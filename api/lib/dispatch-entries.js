@@ -57,21 +57,45 @@
  * the copy holds at the value it had when read is stale and the board's
  * stands; any other value is the tab's change and is taken.
  *
- * Who may change what:
- *   ops           Truck Tracking level 2, 3 or admin: any date. Scheduler
- *                 level 2, 3 or admin: only hauls on or after the office's
- *                 day (America/New_York), the old date and any new one, which
- *                 is what the Scheduler board shows; a haul dated before that
- *                 day is answered to such a login as an id the board never
- *                 held. Each needs an explicit role in its division; a
- *                 platform admin passes. Level 1 in both, sales, no access
- *                 and a login with no role map: 403.
- *   the call      any Scheduler level, any date, as today (kept; named for
- *                 the owner), answered with the board's days from the
- *                 office's day on. Mathis never uses it.
- *   whole PUTs    anyone api/data/[key].js lets save the key (Truck Tracking
- *                 level 1 too, which the page offers), as today (kept;
- *                 named for the owner).
+ * Who may change what (the owner's answer of 2026-12-25: level 1 changes no
+ * haul, level 2 only hauls dated today onward, on the crew Scheduler and on
+ * Truck Tracking; "today" is the office's day, America/New_York). One reach
+ * per way in (reachOf): 'any' date, 'from' the office's day on (a haul's old
+ * date and any new one), or 'none'.
+ *   whole PUTs    by the Truck Tracking level (levelFor: a login with no role
+ *                 map by its account role, as the page and api/data read
+ *                 it). Level 3, admin, platform admin: any. Level 2: from.
+ *                 Level 1, sales, no access: none.
+ *   the call      by the Scheduler level, with an explicit role map (the
+ *                 page opens only with one). Level 3, admin, platform admin:
+ *                 any, as before. Level 2: from. Anyone else: none. A stored
+ *                 haul dated before the office's day is, to a level 2, an id
+ *                 the board never held (answered as not saved, no date).
+ *   ops           (no page sends one) the wider of the two divisions, each
+ *                 by an explicit role map: Truck Tracking level 3 or admin,
+ *                 or a platform admin, any date; Truck Tracking level 2, or
+ *                 Scheduler level 2, 3 or admin, from the office's day (a
+ *                 Scheduler-only login is answered about a haul dated before
+ *                 that day as about an id the board never held; a Truck
+ *                 Tracking level 2 gets the date refusal). Level 1 in both,
+ *                 sales, no access and a login with no role map: 403.
+ * A whole save or the call is never refused for the level: what is in reach
+ * is stored, and each change out of reach is left as stored (a refused add
+ * is not stored, a refused delete leaves the haul, so a driver's report keeps
+ * it) and answered in `notSaved` (ids only, never a date) with the `reach`
+ * the save was weighed at ('none' or 'from'); a refused add's id also comes
+ * back in `deleted`, so a page opened before this change drops it.
+ * A refused change leaves no tombstone, archive entry or history note. Below
+ * level 3 a whole save's new archive entry is taken only with a delete taken
+ * in that save (level 2: also a tab's add-then-delete dated from the office's
+ * day); never for a haul live on the board or in the copy. Level 1 does not
+ * change which drivers are hidden. A whole save's change out of reach that
+ * only renames a driver, customer or unit is taken when it is a Manage Lists
+ * merge or unit rename of the whole name, saved after its lists save: the
+ * company's stored Truck Tracking lists hold the new name, not the old, and
+ * record the old as renamed into the new or as removed, and the copy renames
+ * every haul the board holds on the old name (fencedWhole). Refusals go to
+ * the server log.
  * No haul carries money; nothing here is redacted.
  */
 
@@ -92,6 +116,11 @@ const OP_FIELDS = Object.freeze(['driver', 'division', 'project_id', 'project', 
 const MAX_TEXT = 1000;
 const MAX_ID = 200;
 const EDIT_LEVELS = Object.freeze(['level2', 'level3', 'admin']);
+// The levels whose changes to a haul reach every date.
+const ANY_LEVELS = Object.freeze(['level3', 'admin']);
+// The fields a Manage Lists merge or unit rename changes on a haul, and the
+// Truck Tracking list each is checked against.
+const RENAME_FIELDS = Object.freeze({ driver: 'drivers', customer: 'customers', unit: 'units' });
 // A Mathis card's request is marked in-process by the action layer
 // (api/lib/mathis-actions/invoke.js); a card's rid from anywhere else is not
 // the card's (list-entries.js does the same).
@@ -147,7 +176,7 @@ const PATCH_REFUSED = Object.freeze({
 });
 const NO_ARM = Object.freeze({
   error: 'Forbidden',
-  detail: 'Changing a haul one at a time takes level 2 or above in Truck Tracking, or in the Scheduler for hauls from today on.',
+  detail: 'Changing a haul one at a time takes level 2 or above in Truck Tracking or the Scheduler (level 2: hauls dated today or later).',
 });
 const OLD_DELETE = Object.freeze({
   error: 'Refused',
@@ -258,37 +287,66 @@ const snapOf = t => (isObj(t.snapshot) && has(t.snapshot, 'entry') ? t.snapshot 
 // ── Who ───────────────────────────────────────────────────────────────────
 /**
  * What this login may change one haul at a time: per division, 'edit' (level
- * 2, 3 or admin, with an explicit role there), 'view', or null. A platform
- * admin edits both.
+ * 2, 3 or admin, with an explicit role there), 'view', or null; `truckingAny`
+ * where its Truck Tracking edit reaches every date (level 3 or admin). A
+ * platform admin edits both, on any date.
  */
 function armsOf(payload) {
   if (!payload) return { trucking: null, scheduler: null };
-  if (payload.isPlatformAdmin) return { trucking: 'edit', scheduler: 'edit', platform: true };
-  const arm = division => {
+  if (payload.isPlatformAdmin) return { trucking: 'edit', scheduler: 'edit', platform: true, truckingAny: true };
+  const level = division => {
     const dr = payload.divisionRoles;
     const own = isObj(dr) ? dr[division] : null;
     if (!own || own === 'no_access' || !hasDivisionAccess(payload, division)) return null;
-    return EDIT_LEVELS.includes(levelFor(payload, division)) ? 'edit' : 'view';
+    return levelFor(payload, division);
   };
-  return { trucking: arm('trucking'), scheduler: arm('scheduler') };
+  const t = level('trucking'), s = level('scheduler');
+  const arm = l => (l === null ? null : EDIT_LEVELS.includes(l) ? 'edit' : 'view');
+  return { trucking: arm(t), scheduler: arm(s), truckingAny: ANY_LEVELS.includes(t) };
 }
 const canEditSome = arms => arms.trucking === 'edit' || arms.scheduler === 'edit';
+/**
+ * How far this login's changes to a haul reach on one way in: 'any' date,
+ * 'from' the office's day on, or 'none' (the header).
+ *   'whole'  trucking.html's whole saves: the Truck Tracking level, read as
+ *            the page and api/data read it (a login with no role map by its
+ *            account role);
+ *   'call'   the crew Scheduler's save: the Scheduler level, with a role map;
+ *   'op'     the wider of the two, each by a role map (armsOf).
+ */
+function reachOf(payload, path) {
+  if (!payload) return 'none';
+  if (payload.isPlatformAdmin) return 'any';
+  if (path === 'op') {
+    const arms = armsOf(payload);
+    return arms.truckingAny ? 'any' : canEditSome(arms) ? 'from' : 'none';
+  }
+  const division = path === 'call' ? 'scheduler' : 'trucking';
+  if (!hasDivisionAccess(payload, division)) return 'none';
+  if (path === 'call' && !isObj(payload.divisionRoles)) return 'none';
+  const level = levelFor(payload, division);
+  return ANY_LEVELS.includes(level) ? 'any' : level === 'level2' ? 'from' : 'none';
+}
+/** Whether a reach takes a haul dated `date` (an old date or a new one). */
+const inReach = (reach, today) => date => reach === 'any'
+  || (reach === 'from' && typeof date === 'string' && DATE_RE.test(date) && date >= today);
 /** The office's day now. */
 const officeDay = () => todayIn(OFFICE_TZ, new Date(Date.now()));
 /**
- * Null where `arms` may put a haul on every one of `dates`, else the answer.
- * Only ever given the caller's own dates (an add's, a move's new one): a
- * stored haul outside a Scheduler login's window is answered as not there
- * (opMutate), never with its date.
+ * Null where `arms` may change a haul on every one of `dates`, else the
+ * answer. Only ever given dates the caller may see: its own (an add's, a
+ * move's new one), or a stored haul's where its Truck Tracking level shows
+ * the whole board; a stored haul outside a Scheduler-only login's window is
+ * answered as not there (opMutate), never with its date.
  */
 function dateRefusal(arms, dates, today) {
-  if (arms.trucking === 'edit') return null;
-  if (arms.scheduler !== 'edit') return { status: 403, body: NO_ARM };
+  if (arms.truckingAny) return null;
+  if (!canEditSome(arms)) return { status: 403, body: NO_ARM };
   const early = dates.filter(d => typeof d !== 'string' || d < today);
   if (!early.length) return null;
   return {
     status: 403,
-    body: { error: 'Forbidden', detail: `The Scheduler changes hauls dated today (${today}) or later; this change reaches ${early[0]}, so it was not saved.` },
+    body: { error: 'Forbidden', detail: `Your level changes hauls dated today (${today}) or later; this change reaches ${early[0]}, so it was not saved.` },
   };
 }
 
@@ -405,7 +463,7 @@ function opMutate(req, { who, arms, today }) {
     if (req.op === 'set') {
       if (!cur || unseen(cur.group)) return { status: 409, body: BE.GONE };
       const to = has(req.fields, 'date') ? req.fields.date : cur.group;
-      const why = to === cur.group ? null : dateRefusal(arms, [to], today);
+      const why = dateRefusal(arms, to === cur.group ? [cur.group] : [cur.group, to], today);
       if (why) return why;
       const miss = expectMiss();
       if (miss) return miss;
@@ -433,6 +491,8 @@ function opMutate(req, { who, arms, today }) {
     }
     if (req.op === 'remove') {
       if (!cur || unseen(cur.group)) return { status: 409, body: BE.GONE };
+      const why = dateRefusal(arms, [cur.group], today);
+      if (why) return why;
       const miss = expectMiss();
       if (miss) return miss;
       // The archive's entry for this delete, in place of any older one (left
@@ -451,6 +511,10 @@ function opMutate(req, { who, arms, today }) {
       return { status: 409, body: isObj(e) && !unseen(archivedDate(e)) ? OLD_DELETE : BE.GONE };
     }
     if (unseen(snapDate(tomb))) return { status: 409, body: BE.GONE };
+    if (snapDate(tomb) !== null) {
+      const why = dateRefusal(arms, [snapDate(tomb)], today);
+      if (why) return why;
+    }
     if (tomb.by !== who || !tombAgeOk(tomb)) return { status: 409, body: BE.NOT_YOURS };
     const snap = snapOf(tomb);
     if (!isObj(snap.entry) || typeof snap.group !== 'string') return { status: 409, body: BE.REFUSED };
@@ -511,8 +575,12 @@ const fieldsOf = row => Object.keys(row).filter(f => f !== 'id' && !STAMPS.inclu
  *     shows this delete's who, when and haul) and leaves a whole-save
  *     tombstone.
  */
-function callMutate({ base, rows, who }) {
+function callMutate({ base, rows, who, reach = 'any', today = officeDay() }) {
   const B = flatRows(base), R = flatRows(rows);
+  // The Scheduler level's reach (reachOf 'call'), weighed per haul on the
+  // board as stored: a change out of it is left as stored and named in
+  // `notSaved` (a refused add also in `deleted`); nothing of it is written.
+  const ok = inReach(reach, today);
   return (stored, ctx) => {
     const board = boardOf(stored);
     const got = BE.listEntries(STORE, board.value);
@@ -520,11 +588,15 @@ function callMutate({ base, rows, who }) {
     const byId = new Map(items.filter(x => x.id !== null).map(x => [x.id, x]));
     const tombs = tombsOf(ctx.tombs, board, byId);
     const archive = Object.assign({}, board.deleted);
-    const out = { tombs: [], lifts: [], notes: [], rejects: [], deleted: [] };
+    const out = { tombs: [], lifts: [], notes: [], rejects: [], deleted: [], notSaved: [] };
     let changed = false;
     const setAside = (id, r) => {
       out.deleted.push(id);
       out.rejects.push({ id, answer: 'deleted', payload: Object.assign({}, r.row, { _d: r.date }) });
+    };
+    const refuse = (id, add) => {
+      out.notSaved.push(id);
+      if (add) out.deleted.push(id);
     };
     for (const [id, r] of R) {
       const b = B.get(id);
@@ -544,6 +616,7 @@ function callMutate({ base, rows, who }) {
         let group = cur.group;
         if ((!b || b.date !== r.date) && r.date !== cur.group) { before[DATE_NOTE] = cur.group; after[DATE_NOTE] = r.date; group = r.date; }
         if (!Object.keys(after).length) continue;
+        if (!ok(cur.group) || !ok(group)) { refuse(id); continue; }
         entry._t = PH;
         const i = items.indexOf(cur);
         items.splice(i, 1);
@@ -556,10 +629,13 @@ function callMutate({ base, rows, who }) {
       }
       if (b) {
         // An edit of a haul no longer on the board: not put back.
-        if (!sameValue(b.row, r.row) || b.date !== r.date) setAside(id, r);
+        if (!sameValue(b.row, r.row) || b.date !== r.date) {
+          if (!ok(b.date) || !ok(r.date)) refuse(id); else setAside(id, r);
+        }
         continue;
       }
       const tomb = tombs.get(id);
+      if (!ok(r.date) || (tomb && !ok(snapOf(tomb).group))) { refuse(id, true); continue; }
       if (tomb) {
         if (tomb.via === VIA.whole && tomb.by === who && tombAgeOk(tomb)) {
           const was = snapOf(tomb).entry;
@@ -580,6 +656,7 @@ function callMutate({ base, rows, who }) {
       if (R.has(id)) continue;
       const cur = byId.get(id);
       if (!cur) continue;
+      if (!ok(cur.group)) { refuse(id); continue; }
       items.splice(items.indexOf(cur), 1);
       byId.delete(id);
       out.tombs.push({ id, snapshot: { entry: cur.entry, group: cur.group }, reason: 'deleted', via: VIA.whole });
@@ -589,7 +666,8 @@ function callMutate({ base, rows, who }) {
       changed = true;
     }
     const value = Object.assign(withItems(board.value, items), { version: 1, hidden: board.hidden, deleted: archive });
-    const answer = Object.assign({ assignments: value.assignments }, out.deleted.length ? { deleted: out.deleted } : {});
+    const answer = Object.assign({ assignments: value.assignments }, out.deleted.length ? { deleted: out.deleted } : {},
+      out.notSaved.length ? { notSaved: out.notSaved } : {});
     if (!changed && !out.rejects.length) return { write: false, answer };
     return { value, tombs: out.tombs, lifts: out.lifts, notes: out.notes, rejects: out.rejects, answer };
   };
@@ -606,7 +684,8 @@ function callMutate({ base, rows, who }) {
 async function saveCall(sql, payload, key, base, rows) {
   const who = String(payload.username || '') || null;
   const ids = [...new Set([...flatRows(base).keys(), ...flatRows(rows).keys()])];
-  const out = await BE.casBlob(sql, `${payload.companyCode}:${key}`, callMutate({ base, rows, who }), {
+  const reach = reachOf(payload, 'call');
+  const out = await BE.casBlob(sql, `${payload.companyCode}:${key}`, callMutate({ base, rows, who, reach, today: officeDay() }), {
     store: STORE, mode: 'whole', who, userId: Number.isInteger(payload.userId) ? payload.userId : null, via: VIA.whole, ids,
   });
   if (out.status !== 200) return { status: out.status, body: out.body };
@@ -617,7 +696,19 @@ async function saveCall(sql, payload, key, base, rows) {
   for (const d of Object.keys(isObj(all) ? all : {})) if (DATE_RE.test(d) && d >= today) assignments[d] = all[d];
   const body = { ok: true, assignments };
   if (Array.isArray(out.body.deleted) && out.body.deleted.length) body.deleted = out.body.deleted;
+  if (Array.isArray(out.body.notSaved) && out.body.notSaved.length) {
+    body.notSaved = out.body.notSaved;
+    // The reach the save was weighed at ('none' or 'from'): a page whose
+    // login's level was lowered since it opened offers and says what is so.
+    body.reach = reach;
+    logRefused(key, payload, 'call', reach, body.notSaved);
+  }
   return { status: 200, body };
+}
+/** A save's changes out of the login's reach, to the server log (not the reject log). */
+function logRefused(key, payload, path, reach, ids) {
+  console.warn(`[dispatch-entries] ${key}: ${ids.length} haul change${ids.length === 1 ? '' : 's'} not saved at the level of `
+    + `${payload.username || payload.userId} (${path}, reach ${reach}): ${ids.slice(0, 50).join(', ')}`);
 }
 
 // ── trucking.html's whole saves ───────────────────────────────────────────
@@ -768,59 +859,261 @@ function changeNotes(live, value) {
  *   - `hidden`: the copy's, as today (the stored one where the copy has none);
  *   - a history note of what it changed of each haul.
  */
-function wholeMutate(copy) {
-  const C = boardOf(copy);
-  return (stored, ctx) => {
-    const S = boardOf(stored);
-    const live = liveOf(S.value);
+function wholeMutate(copy, fence) {
+  const raw = boardOf(copy);
+  return (stored, ctx) => (fence && fence.reach !== 'any'
+    ? fencedWhole(raw, stored, ctx, fence)
+    : mergeWhole(raw, stored, ctx));
+}
+/** The merge of a whole save's copy (`C`, a boardOf) onto the stored board, as above. */
+function mergeWhole(C, stored, ctx) {
+  const S = boardOf(stored);
+  const live = liveOf(S.value);
+  const copyLive = liveOf(C.value);
+  const explicit = [];
+  for (const id of Object.keys(C.deleted)) {
+    const e = C.deleted[id];
+    if (!isObj(e) || !live.has(id) || copyLive.has(id)) continue;
+    if (has(S.deleted, id) && sameValue(S.deleted[id], e)) continue;
+    if (madeBeforeRestore(live.get(id).entry, e)) continue;
+    explicit.push(id);
+  }
+  const kept = BE.listEntries(STORE, S.value).all.filter(x => !(x.id !== null && explicit.includes(x.id)));
+  const storedForMerge = explicit.length ? BE.rebuild(STORE, S.value, kept) : S.value;
+  const liveForMerge = liveOf(storedForMerge);
+  const tombs = tombsOf(ctx.tombs, S, live);
+  // The copy's read, from the hauls it read back only. A haul it holds with
+  // no `_l` is the tab's own add (saved since with no read between: a hidden
+  // tab saving on its way out twice) or the editor's rebuild, and the stamps
+  // the board gave it date no read of this tab's. Counted, a tab's own add
+  // moved its read past a colleague's add made before it, which the next
+  // such save then dropped as seen and deleted (tombstoned, so it could not
+  // be changed or added again), and weighed an edited haul against too few
+  // notes. The engine's merge is given the same read.
+  const readBack = [...copyLive.values()].filter(x => isObj(x.entry) && BE.later(x.entry._l, null));
+  const marker = BE.markerOf(STORE, [...liveForMerge.values()], readBack, {});
+  const weighed = weighShared(C.value, liveForMerge, ctx.notes, marker, ctx.horizon);
+  // The hauls both hold are weighed above, so the engine is given no notes
+  // or horizon to weigh them again; and no login of the caller's: its two
+  // same-login rules (a haul that login added dropped by its older tab, a
+  // whole-save delete of its own put back by one) do not hold on a board
+  // whose only removal is an explicit Delete and that has no Undo of one.
+  const m = BE.mergeEntries(STORE, storedForMerge, weighed.value, { who: NO_LOGIN, tombs, notes: [], horizon: null, marker });
+  for (const id of explicit) {
+    const s = live.get(id);
+    m.tombs.push({ id, snapshot: { entry: s.entry, group: s.group }, reason: 'deleted', via: VIA.whole });
+  }
+  const archive = Object.assign({}, S.deleted);
+  for (const id of Object.keys(C.deleted)) if (!has(archive, id) && isObj(C.deleted[id])) archive[id] = C.deleted[id];
+  for (const id of explicit) archive[id] = C.deleted[id];
+  const value = Object.assign(withoutAb(withoutEmptyDays(m.value)), {
+    hidden: Array.isArray(C.raw.hidden) ? C.raw.hidden : S.hidden,
+    deleted: archive,
+  });
+  const notes = changeNotes(live, value);
+  const rejects = weighed.rejects.concat(m.rejects);
+  const answer = m.deleted.length ? { deleted: m.deleted } : {};
+  if (!m.tombs.length && !m.lifts.length && !notes.length && !rejects.length
+    && sameValue(withoutLatest(value), withoutLatest(S.raw))) return { write: false, answer, value };
+  return { value, tombs: m.tombs, lifts: m.lifts, notes, rejects, answer };
+}
+
+/**
+ * A whole save from a login whose reach is less than every date (reachOf
+ * 'whole'; fence = { reach, today, lists }): the copy merged as above, and
+ * every change that merge would make to a haul out of reach (an add, a
+ * delete, a change of fields, a move: its old date and its new one) taken
+ * back out of the copy, then merged again, until the merge makes none. A
+ * refused add is left out of the copy; a refused delete or change has the
+ * haul as stored put back in it (with the copy's own read of it, so the
+ * merge's idea of when the copy read the board does not move). What lands is
+ * the copy's changes in reach, merged exactly as any whole save's are; the
+ * refused ones write no tombstone, archive entry or history note. Named in
+ * the answer's `notSaved` (ids only); a refused add's id also in `deleted`.
+ *
+ * A change out of reach that only renames a driver, customer or unit is
+ * taken where it is a Manage Lists merge or unit rename of the whole name,
+ * saved after its lists: the company's stored Truck Tracking lists hold the
+ * new name and not the old, and record the old one as renamed into the new
+ * (lists.renamed, which trucking.html notes with each merge and rename) or
+ * as removed (lists.removed: what a merge has always noted, which is how
+ * pages opened before lists.renamed send theirs); and every haul the board
+ * holds on the old name is on the new one in the copy, which holds none on
+ * the old. A name that was never on the list (a crew Scheduler roster name,
+ * a job's label, a unit typed in), a name still on it, or one haul of a name
+ * is no list rename, and stays as stored.
+ */
+function fencedWhole(raw, stored, ctx, fence) {
+  const S = boardOf(stored);
+  const live = liveOf(S.value);
+  const ok = inReach(fence.reach, fence.today);
+  const refused = new Set(), refusedAdds = new Set();
+  // The copy as sent: the list rename below is weighed on it, every round.
+  const copyLive = liveOf(raw.value);
+  // Whether the lists record `was` as renamed into `now`, or as removed.
+  const recorded = (k, was, now) => {
+    const ren = fence.lists.renamed && fence.lists.renamed[k];
+    if (ren && ren.get(was) === now) return true;
+    const rem = fence.lists.removed && fence.lists.removed[k];
+    return Boolean(rem && rem.has(was));
+  };
+  // Every haul the board holds on `was` is on `now` in the copy, and no haul
+  // of the copy is left on `was`: the whole name renamed, as a merge does.
+  const whole = new Map();
+  const wholeName = (f, was, now) => {
+    const key = JSON.stringify([f, was, now]);
+    if (whole.has(key)) return whole.get(key);
+    let all = true;
+    for (const [id, s] of live) {
+      if (!isObj(s.entry) || trimName(s.entry[f]) !== was) continue;
+      const x = copyLive.get(id);
+      if (!x || !isObj(x.entry) || trimName(x.entry[f]) !== now) { all = false; break; }
+    }
+    if (all) for (const x of copyLive.values()) if (isObj(x.entry) && trimName(x.entry[f]) === was) { all = false; break; }
+    whole.set(key, all);
+    return all;
+  };
+  const renameOnly = (s, x) => {
+    if (!fence.lists || s.group !== x.group || !isObj(s.entry) || !isObj(x.entry)) return false;
+    const diff = [...new Set(fieldsOf(s.entry).concat(fieldsOf(x.entry)))]
+      .filter(f => !sameValue(fieldOf(s.entry, f), fieldOf(x.entry, f)));
+    return diff.length > 0 && diff.every(f => {
+      if (!has(RENAME_FIELDS, f)) return false;
+      const k = RENAME_FIELDS[f], list = fence.lists[k];
+      const was = trimName(s.entry[f]), now = trimName(x.entry[f]);
+      return Boolean(list && was && now && !list.has(was) && list.has(now)
+        && recorded(k, was, now) && wholeName(f, was, now));
+    });
+  };
+  // Each change the merge's value makes to a haul out of reach.
+  const outOfReach = value => {
+    const after = liveOf(value);
+    const bad = [];
+    for (const [id, x] of after) {
+      const s = live.get(id);
+      if (!s) { if (!ok(x.group)) bad.push({ id, add: true }); continue; }
+      const moved = s.group !== x.group;
+      const changed = moved || !isObj(s.entry) || !isObj(x.entry)
+        || [...new Set(fieldsOf(s.entry).concat(fieldsOf(x.entry)))].some(f => !sameValue(fieldOf(s.entry, f), fieldOf(x.entry, f)));
+      if (!changed || (ok(s.group) && ok(x.group)) || renameOnly(s, x)) continue;
+      bad.push({ id });
+    }
+    for (const [id, s] of live) if (!after.has(id) && !ok(s.group)) bad.push({ id });
+    return bad;
+  };
+  // The copy with `bad` taken back out of it.
+  const fenceItems = (C, bad) => {
+    let items = BE.listEntries(STORE, C.value).all.map(x => ({ id: x.id, entry: x.entry, group: x.group }));
+    for (const b of bad) {
+      refused.add(b.id);
+      const prev = items.find(x => x.id === b.id);
+      items = items.filter(x => x.id !== b.id);
+      if (b.add) { refusedAdds.add(b.id); continue; }
+      const s = live.get(b.id);
+      const entry = Object.assign({}, s.entry);
+      delete entry._l;
+      if (prev && isObj(prev.entry) && has(prev.entry, '_l')) entry._l = prev.entry._l;
+      items.push({ id: b.id, entry, group: s.group });
+    }
+    return withCopyItems(C, items);
+  };
+  // Rows with no id are not this save's to change below level 3: the board's stand.
+  const withStoredRows = C => {
+    const own = BE.listEntries(STORE, C.value).all;
+    const keep = BE.listEntries(STORE, S.value).all.filter(x => x.id === null);
+    const mine = own.filter(x => x.id === null);
+    if (sameValue(mine.map(x => [x.group, x.entry]), keep.map(x => [x.group, x.entry]))) return C;
+    return withCopyItems(C, own.filter(x => x.id !== null).concat(keep).map(x => ({ id: x.id, entry: x.entry, group: x.group })));
+  };
+  // The copy's archive: a new entry only with a delete in reach (the merge's
+  // value then weighs that delete's date), or at level 2 a tab's
+  // add-then-delete dated from the office's day; the hidden drivers as
+  // stored at level 1.
+  const fenceArchive = C => {
     const copyLive = liveOf(C.value);
-    const explicit = [];
+    const deleted = {};
     for (const id of Object.keys(C.deleted)) {
       const e = C.deleted[id];
-      if (!isObj(e) || !live.has(id) || copyLive.has(id)) continue;
-      if (has(S.deleted, id) && sameValue(S.deleted[id], e)) continue;
-      if (madeBeforeRestore(live.get(id).entry, e)) continue;
-      explicit.push(id);
+      if (!isObj(e)) continue;
+      const same = has(S.deleted, id) && sameValue(S.deleted[id], e);
+      const take = same || (!copyLive.has(id) && (live.has(id)
+        ? fence.reach !== 'none'
+        : fence.reach === 'from' && !has(S.deleted, id) && ok(e._d)));
+      if (take) deleted[id] = e;
+      else if (has(S.deleted, id)) deleted[id] = S.deleted[id];
     }
-    const kept = BE.listEntries(STORE, S.value).all.filter(x => !(x.id !== null && explicit.includes(x.id)));
-    const storedForMerge = explicit.length ? BE.rebuild(STORE, S.value, kept) : S.value;
-    const liveForMerge = liveOf(storedForMerge);
-    const tombs = tombsOf(ctx.tombs, S, live);
-    // The copy's read, from the hauls it read back only. A haul it holds with
-    // no `_l` is the tab's own add (saved since with no read between: a hidden
-    // tab saving on its way out twice) or the editor's rebuild, and the stamps
-    // the board gave it date no read of this tab's. Counted, a tab's own add
-    // moved its read past a colleague's add made before it, which the next
-    // such save then dropped as seen and deleted (tombstoned, so it could not
-    // be changed or added again), and weighed an edited haul against too few
-    // notes. The engine's merge is given the same read.
-    const readBack = [...copyLive.values()].filter(x => isObj(x.entry) && BE.later(x.entry._l, null));
-    const marker = BE.markerOf(STORE, [...liveForMerge.values()], readBack, {});
-    const weighed = weighShared(C.value, liveForMerge, ctx.notes, marker, ctx.horizon);
-    // The hauls both hold are weighed above, so the engine is given no notes
-    // or horizon to weigh them again; and no login of the caller's: its two
-    // same-login rules (a haul that login added dropped by its older tab, a
-    // whole-save delete of its own put back by one) do not hold on a board
-    // whose only removal is an explicit Delete and that has no Undo of one.
-    const m = BE.mergeEntries(STORE, storedForMerge, weighed.value, { who: NO_LOGIN, tombs, notes: [], horizon: null, marker });
-    for (const id of explicit) {
-      const s = live.get(id);
-      m.tombs.push({ id, snapshot: { entry: s.entry, group: s.group }, reason: 'deleted', via: VIA.whole });
-    }
-    const archive = Object.assign({}, S.deleted);
-    for (const id of Object.keys(C.deleted)) if (!has(archive, id) && isObj(C.deleted[id])) archive[id] = C.deleted[id];
-    for (const id of explicit) archive[id] = C.deleted[id];
-    const value = Object.assign(withoutAb(withoutEmptyDays(m.value)), {
-      hidden: Array.isArray(C.raw.hidden) ? C.raw.hidden : S.hidden,
-      deleted: archive,
-    });
-    const notes = changeNotes(live, value);
-    const rejects = weighed.rejects.concat(m.rejects);
-    const answer = m.deleted.length ? { deleted: m.deleted } : {};
-    if (!m.tombs.length && !m.lifts.length && !notes.length && !rejects.length
-      && sameValue(withoutLatest(value), withoutLatest(S.raw))) return { write: false, answer };
-    return { value, tombs: m.tombs, lifts: m.lifts, notes, rejects, answer };
+    const raw2 = Object.assign({}, C.raw, { assignments: C.value.assignments, deleted });
+    if (fence.reach === 'none') raw2.hidden = S.hidden;
+    return boardOf(raw2);
   };
+  let C = fenceArchive(withStoredRows(raw));
+  for (let round = 0; round < 6; round++) {
+    let out = mergeWhole(C, structuredClone(stored), ctx);
+    const bad = outOfReach(out.value);
+    if (!bad.length) {
+      // No new archive entry for a haul the board still holds live.
+      if (out.write !== false && isObj(out.value) && isObj(out.value.deleted)) {
+        const after = liveOf(out.value);
+        for (const id of Object.keys(out.value.deleted)) {
+          if (!after.has(id) || (has(S.deleted, id) && sameValue(S.deleted[id], out.value.deleted[id]))) continue;
+          if (has(S.deleted, id)) out.value.deleted[id] = S.deleted[id]; else delete out.value.deleted[id];
+        }
+        if (!out.tombs.length && !out.lifts.length && !out.notes.length && !out.rejects.length
+          && sameValue(withoutLatest(out.value), withoutLatest(S.raw))) out = { write: false, answer: out.answer, value: out.value };
+      }
+      const deleted = [...new Set([].concat((out.answer && out.answer.deleted) || [], [...refusedAdds]))];
+      const notSaved = [...refused];
+      const answer = Object.assign({}, deleted.length ? { deleted } : {}, notSaved.length ? { notSaved } : {});
+      return Object.assign({}, out, { answer });
+    }
+    C = fenceArchive(fenceItems(C, bad));
+  }
+  // Never settled (not expected): nothing written, every haul it held named.
+  return { write: false, answer: { notSaved: [...new Set([...refused, ...liveOf(raw.value).keys()])] } };
+}
+const trimName = v => String(v == null ? '' : v).trim();
+/** A boardOf with its hauls replaced by `items` (rows of any day, ids or none). */
+function withCopyItems(C, items) {
+  const value = BE.rebuild(STORE, C.value, items.map(x => ({ entry: x.entry, group: x.group })));
+  return boardOf(Object.assign({}, C.raw, { assignments: value.assignments }));
+}
+/**
+ * The company's stored Truck Tracking lists, as sets of trimmed names (the
+ * list-rename rule above): api/lib/own-records.js readOwn where this build
+ * has it, else what api/truck-division.js serves (the company's own record,
+ * else the one saved before companies were separated). Null when unreadable.
+ */
+let ownRecords;
+async function readTruckLists(sql, co) {
+  try {
+    if (ownRecords === undefined) {
+      try { ownRecords = require('./own-records'); }
+      catch (err) { if (err && err.code === 'MODULE_NOT_FOUND' && /own-records/.test(String(err.message))) ownRecords = null; else throw err; }
+    }
+    let rows;
+    if (ownRecords && typeof ownRecords.readOwn === 'function') rows = await ownRecords.readOwn(sql, co, 'fct_truck_division_lists');
+    else {
+      rows = await sql`SELECT value FROM app_data WHERE key = ${co + ':fct_truck_division_lists'}`;
+      if (!rows.length || !isObj(rows[0].value)) rows = await sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`;
+    }
+    const v = rows.length && isObj(rows[0].value) ? rows[0].value : {};
+    const set = (list, nameOf) => new Set((Array.isArray(list) ? list : []).map(nameOf).map(trimName).filter(Boolean));
+    const removed = isObj(v.removed) ? v.removed : {};
+    const renamed = isObj(v.renamed) ? v.renamed : {};
+    const map = m => new Map(Object.keys(isObj(m) ? m : {}).map(w => [trimName(w), trimName(m[w])]).filter(([w, n]) => w && n));
+    return {
+      drivers: set(v.drivers, x => x),
+      customers: set(v.customers, x => x),
+      units: set(v.units, u => (isObj(u) ? u.name : u)),
+      // The record of names taken off each list (a merge, a delete) and of
+      // names renamed into another (trucking.html _noteRenamed).
+      removed: { drivers: set(removed.drivers, x => x), customers: set(removed.customers, x => x), units: set(removed.units, x => x) },
+      renamed: { drivers: map(renamed.drivers), customers: map(renamed.customers), units: map(renamed.units) },
+    };
+  } catch (err) {
+    console.error('[dispatch-entries] lists', co, err.message);
+    return null;
+  }
 }
 
 /**
@@ -833,14 +1126,20 @@ function wholeMutate(copy) {
 async function saveWhole(sql, req, res, payload, key, scopedKey, value) {
   const why = boardShapeRefusal(value);
   if (why) return res.status(400).json(why);
-  const out = await mergeWholeBoard(sql, scopedKey, value, payload);
+  const reach = reachOf(payload, 'whole');
+  const fence = reach === 'any' ? null
+    : { reach, today: officeDay(), lists: await readTruckLists(sql, payload.companyCode) };
+  const out = await mergeWholeBoard(sql, scopedKey, value, payload, fence);
   if (out.status !== 200) return res.status(out.status).json(out.body);
   if (out.landed) await mirror(sql, payload.companyCode, key, out.value);
-  return res.json(Object.assign({ ok: true }, Array.isArray(out.body.deleted) && out.body.deleted.length ? { deleted: out.body.deleted } : {}));
+  const notSaved = Array.isArray(out.body.notSaved) && out.body.notSaved.length ? out.body.notSaved : null;
+  if (notSaved) logRefused(key, payload, 'whole', reach, notSaved);
+  return res.json(Object.assign({ ok: true }, Array.isArray(out.body.deleted) && out.body.deleted.length ? { deleted: out.body.deleted } : {},
+    notSaved ? { notSaved, reach } : {}));
 }
-function mergeWholeBoard(sql, scopedKey, value, payload) {
+function mergeWholeBoard(sql, scopedKey, value, payload, fence) {
   const who = String(payload.username || '') || null;
-  return BE.casBlob(sql, scopedKey, wholeMutate(value), {
+  return BE.casBlob(sql, scopedKey, wholeMutate(value, fence), {
     store: STORE, mode: 'whole', who, userId: Number.isInteger(payload.userId) ? payload.userId : null, via: VIA.whole,
     ids: [...liveOf(boardOf(value).value).keys()], notes: true,
   });
@@ -859,6 +1158,6 @@ module.exports = {
   STORE, KEYS, KEY_RE, OP_FIELDS, OFFICE_TZ,
   isBoardKey: key => KEY_RE.test(String(key || '')),
   handleOp, saveCall, saveWhole, refusePatch, mergeWholeBoard,
-  readOp, armsOf, dateRefusal, officeDay, archiveEntry, boardOf,
+  readOp, armsOf, reachOf, dateRefusal, officeDay, archiveEntry, boardOf,
   opMutate, callMutate, wholeMutate, weighShared, madeBeforeRestore,
 };

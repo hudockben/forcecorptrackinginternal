@@ -30,7 +30,10 @@
  * its read and its write sends it round again, and nothing of theirs is lost.
  * An edit takes only the fields the Scheduler changed; a haul someone deleted
  * is not put back (answered in `deleted`), except the same login's own Ctrl+Z
- * within 24 hours; the stamps a row carries are the server's.
+ * within 24 hours; the stamps a row carries are the server's. Only the hauls
+ * the login's Scheduler level reaches are changed (level 1 none, level 2 those
+ * dated from the office's day on; dispatch-entries.js reachOf): the others
+ * stay as stored, answered in `notSaved`, and the save still lands.
  *
  * The same POST with an `op` changes one haul (add, set, remove, restore) on
  * the board as stored, at the levels dispatch-entries.js handleOp names. No

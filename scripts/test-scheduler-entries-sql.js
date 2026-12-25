@@ -385,9 +385,11 @@ async function testUndo() {
   const bOld = (await readVal(U.B, AK));
   // A's tab: loads, deletes u1 (removeAssignment pushes the map first), saves, then Ctrl+Z.
   const aRead = (await readVal(U.A, AK));
-  const P = pageFns(['_undoSnap', 'pushUndo', 'undo'], {
+  const P = pageFns(['_undoSnap', 'pushUndo', '_stepTo', 'undo'], {
     state: { assignments: clone(aRead.assignments), assignCtx: null }, _undo: [], _redo: [],
     updateUndoButtons() {}, closeAssign() {}, _scheduleFlush() {}, render() {}, _dirtyAssign: false,
+    // No haul on this board: none is held back from the step.
+    _holdHauls() { return 0; },
   });
   P.pushUndo();
   P.state.assignments[D(3)] = P.state.assignments[D(3)].filter(b => b.id !== 'u1');

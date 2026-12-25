@@ -600,6 +600,9 @@
     .sch-viewbtn.active { background: var(--orange); color: #fff; }
     .sch-status { font-size: 0.68rem; color: var(--muted); white-space: nowrap; }
     .sch-status.err { color: var(--orange); }
+    /* What the server did not take, said plainly beside the save state. */
+    .sch-note { font-size: 0.68rem; color: var(--orange); }
+    .sch-ro-note { font-size: 0.7rem; color: var(--muted); margin: 0.2rem 0 0.4rem; }
     .sch-warn {
       font-size: 0.68rem; font-weight: 600; color: #0a0a0f;
       background: var(--amber); border-radius: 3px;
@@ -652,6 +655,11 @@
       padding: 0.15rem 0; cursor: pointer; line-height: 1.3;
     }
     .sch-cell:hover .sch-add { border-color: var(--border); color: var(--muted); }
+    /* A day this login's level does not change: nothing to click into. */
+    .sch-cell.is-ro { cursor: default; }
+    .sch-cell.is-ro:hover { background: transparent; }
+    .sch-cell.is-ro.is-today:hover { background: rgba(250,204,21,0.035); }
+    .sch-cell.is-ro.is-weekend:hover { background: rgba(0,0,0,0.22); }
 
     .sch-driver-cell.is-hidden { color: var(--muted); font-weight: 500; }
     .sch-hidtag {
@@ -723,6 +731,7 @@
         var(--border) 0, var(--border) 1px, transparent 1px, transparent var(--hw));
     }
     .sch-tl-track:hover { background-color: rgba(255,255,255,0.012); }
+    .sch-tl-track.is-ro { cursor: default; }
     .sch-tl-bar {
       position: absolute; box-sizing: border-box;
       background: var(--surface2); border: 1px solid var(--border);
@@ -792,6 +801,8 @@
       font-size: 0.75rem; color: var(--muted); cursor: pointer;
     }
     .sch-open-chip:hover { color: var(--text); border-color: #555; }
+    .sch-open-chip.is-ro { cursor: default; }
+    .sch-open-chip.is-ro:hover { color: var(--muted); border-color: var(--border); }
 
     /* ── Driver picker ── */
     .sch-pick-bulk { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.5rem; }
@@ -2185,6 +2196,130 @@
        to anyone reading the panel, so they delete together. */
     const _remKey = v => String(v == null ? '' : v).trim();
 
+    /* A merge or a unit rename in Manage Lists renames hauls on both dispatch
+       boards, at every level, and a driver merge moves the driver's sign-ins
+       to the new name (the phone finds hauls by name, api/driver/schedule.js).
+       Level 3 and admin change any haul: the boards are marked for saving at
+       once and the sign-ins sent at once, as before levels — a close then
+       carries the boards (schedFlushKeepalive).
+       Below level 3 the server takes the rename on a haul outside the login's
+       reach (schedReach) only once the stored lists record it: the new name
+       on the list, the old one off it and noted as renamed into the new
+       (lists.renamed, _noteRenamed) or removed (api/lib/dispatch-entries.js).
+       So the boards wait for the lists save to be answered, and so do the
+       sign-ins: a sign-in moved while the hauls kept the old name showed the
+       driver none of them. Answered OK: the boards are marked for saving and
+       the sign-ins sent. Not taken, or no answer: the hauls and sign-ins are
+       put back to the old name and the panel says so. The lists may still
+       land (a close sends a lost save again), which leaves the list merged
+       and every haul and sign-in on the old name — the driver still sees his
+       hauls, and the office redoes the merge from the list (Put back, then
+       merge). While a rename waits, the boards' own saves wait too
+       (schedFlush), and a close sends a board with that rename taken back out
+       (schedFlushKeepalive): a board that went first had its hauls in reach
+       renamed and the sign-ins not.
+       `ren`: { field, was, now, sched: [{ board, d, id }], logins: [usernames], undo }. */
+    const _schedRenames = [];      // renames waiting on their lists save
+    const _schedRenamed = [];      // renames the lists took, until a save of their board lands
+    function _schedAfterLists(boards, saved, ren) {
+      const logins = (ren && ren.logins) || [];
+      if (schedReach() === 'any') {
+        boards.forEach(b => schedMarkDirty(b));
+        if (logins.length) saveDriverLogins();
+        return;
+      }
+      if (!boards.length && !logins.length) return;
+      const rec = Object.assign({ boards }, ren);
+      _schedRenames.push(rec);
+      Promise.resolve(saved).catch(() => false).then(ok => {
+        const i = _schedRenames.indexOf(rec);
+        if (i >= 0) _schedRenames.splice(i, 1);
+        if (ok) {
+          // A haul named the old way that this board learns of on its save's
+          // read (a colleague's, added since this tab read the board) takes
+          // the new name too, as the merge means (schedFlush).
+          boards.forEach(b => {
+            _schedRenamed.push({ board: b, field: rec.field, was: rec.was, now: rec.now });
+            _schedRenameHauls(b, rec.field, rec.was, rec.now, rec.sched);
+            schedMarkDirty(b);
+          });
+          if (logins.length) saveDriverLogins();
+          return;
+        }
+        boards.forEach(b => _schedRenameHauls(b, rec.field, rec.now, rec.was, rec.sched));
+        logins.forEach(u => { if (driverLoginMap && _remKey(driverLoginMap[u]) === _remKey(rec.now)) driverLoginMap[u] = rec.was; });
+        // Nothing on the boards or sign-ins to undo now: an Undo puts the
+        // list back, which is offered at every level.
+        if (rec.undo) { rec.undo.sched = []; rec.undo.logins = []; }
+        _listsNote = `Not renamed on the boards: the lists did not save, so the hauls${logins.length ? ' and sign-ins' : ''} keep ${rec.was}. Try again once the lists save.`;
+        renderListsPanel();
+        if (schedIsActive()) renderScheduler();
+      });
+    }
+    /** Whether a rename of board `b`'s hauls waits on its lists save. */
+    function _schedRenameWaiting(b) { return _schedRenames.some(r => r.boards.includes(b)); }
+    /** `field` from `from` to `to` on board `b`'s hauls: those named in
+     *  `sched` (by id), or with no ids every haul. */
+    function _schedRenameHauls(b, field, from, to, sched) {
+      const st = schedS(b);
+      if (!st.loaded || !field) return 0;
+      const ids = sched ? new Set(sched.filter(x => (x.board || 'trucking') === b).map(x => x.id)) : null;
+      let n = 0;
+      Object.keys(st.assignments || {}).forEach(d => (st.assignments[d] || []).forEach(a => {
+        if (a && (!ids || ids.has(a.id)) && _remKey(a[field]) === _remKey(from)) { a[field] = to; n++; }
+      }));
+      return n;
+    }
+    /** Board `b`'s hauls as a save may carry them while a rename waits on its
+     *  lists save: that rename taken back out (schedFlushKeepalive). */
+    function _schedWithoutWaiting(b, assignments) {
+      const recs = _schedRenames.filter(r => r.boards.includes(b));
+      if (!recs.length) return assignments;
+      const out = JSON.parse(JSON.stringify(assignments || {}));
+      recs.forEach(r => {
+        const ids = new Set((r.sched || []).filter(x => (x.board || 'trucking') === b).map(x => x.id));
+        Object.keys(out).forEach(d => (out[d] || []).forEach(a => {
+          if (a && ids.has(a.id) && _remKey(a[r.field]) === _remKey(r.now)) a[r.field] = r.was;
+        }));
+      });
+      return out;
+    }
+    /** The lists' record of a name renamed into another (a merge, a unit
+     *  rename or its undo): what lets the server take the rename on hauls
+     *  outside a level 2 or level 1 login's reach. Kept short. */
+    function _noteRenamed(key, was, now) {
+      if (!divTruckLists.renamed || typeof divTruckLists.renamed !== 'object') divTruckLists.renamed = {};
+      const m = Object.assign({}, divTruckLists.renamed[key] || {});
+      const w = _remKey(was), n = _remKey(now);
+      delete m[n];
+      delete m[w];
+      if (w && n) m[w] = n;
+      const keys = Object.keys(m);
+      keys.slice(0, Math.max(0, keys.length - 200)).forEach(k => { delete m[k]; });
+      divTruckLists.renamed[key] = m;
+    }
+    function _forgetRenamed(key, was) {
+      const m = divTruckLists.renamed && divTruckLists.renamed[key];
+      if (m && typeof m === 'object') delete m[_remKey(was)];
+    }
+    function _normRenamed(r) {
+      const out = {};
+      if (r && typeof r === 'object' && !Array.isArray(r)) {
+        ['drivers', 'customers', 'units'].forEach(k => {
+          const m = r[k];
+          if (!m || typeof m !== 'object' || Array.isArray(m)) return;
+          out[k] = {};
+          Object.keys(m).forEach(w => { const n = _remKey(m[w]); if (_remKey(w) && n) out[k][_remKey(w)] = n; });
+        });
+      }
+      return out;
+    }
+    const UNDO_MERGE_NEEDS = 'Undo needs a level 3 login: some of these hauls are outside what your level changes.';
+    /** Whether every haul a merge renamed is one this login's level changes. */
+    function _undoMergeInReach(u) {
+      return (u.sched || []).every(x => schedCanChange(x.d));
+    }
+
     /* ── Customer rates ──
        What a company is billed per hour. A rate is only ever read forward, onto
        a row whose Haul Fee is still blank — correcting a rate must not silently
@@ -2504,6 +2639,7 @@
         if (tl.removed && typeof tl.removed === 'object') divTruckLists.removed = _normRemoved(tl.removed);
         if (tl.rates   && typeof tl.rates   === 'object') divTruckLists.rates   = _normRates(tl.rates);
         if (Array.isArray(tl.notDrivers)) divTruckLists.notDrivers = _normNotDrivers(tl.notDrivers);
+        if (tl.renamed && typeof tl.renamed === 'object') divTruckLists.renamed = _normRenamed(tl.renamed);
         // Only when it is really there: absent has to stay absent, or the
         // default would be written into the blob on the first save and an
         // emptied list could never be told from an untouched one.
@@ -2589,8 +2725,9 @@
       }
     }
 
+    // Resolves true once the server has taken the lists (tdDivPut).
     function saveTruckLists() {
-      tdDivPut();
+      return tdDivPut();
     }
 
 
@@ -2967,10 +3104,13 @@
                 ? ` — ${u.uses} row${u.uses === 1 ? '' : 's'} keep it and still total the same.`
                 : ' — no rows used it.'
             }`;
+        // A merge whose hauls reach past what this login's level changes is
+        // not offered an Undo the server would not take.
+        const canUndo = u.kind !== 'merge' || _undoMergeInReach(u);
         return `
           <div class="lists-undo">
-            <span class="u-txt">${txt}</span>
-            <button onclick="undoListChange()">Undo</button>
+            <span class="u-txt">${txt}${canUndo ? '' : ` <span class="u-why">${esc(UNDO_MERGE_NEEDS)}</span>`}</span>
+            ${canUndo ? '<button onclick="undoListChange()">Undo</button>' : ''}
           </div>`;
       };
 
@@ -3546,6 +3686,10 @@
     function undoListChange() {
       const u = _listsUndo;
       if (!u) return;
+      // Undo of a merge puts the old name back on hauls while the new one
+      // stays on the list: below level 3 the server takes that only on hauls
+      // the login's level changes, so it is offered only when all are.
+      if (u.kind === 'merge' && !_undoMergeInReach(u)) { renderListsPanel(); return; }
       _listsUndo = null;
       if (u.kind === 'merge') _undoMerge(u);
       else if (u.kind === 'rename') _undoRename(u);
@@ -3936,20 +4080,20 @@
         }
 
         // A sign-in points at a driver by name, so a merged name leaves the phone
-        // matching nothing and the driver seeing an empty board.
+        // matching nothing and the driver seeing an empty board. Saved with the
+        // boards (_schedAfterLists).
         const logins = [];
         if (key === 'drivers') {
           Object.keys(driverLoginMap || {}).forEach(u => {
             if (_remKey(driverLoginMap[u]) === _remKey(src)) { driverLoginMap[u] = dst; logins.push(u); }
           });
-          if (logins.length) saveDriverLogins();
         }
 
         // The boards name the same people and companies — both of them, so the
         // rename is applied to each rather than to whichever sub-tab happens to
         // be open. Loaded first on purpose: renaming an empty board and marking
         // it dirty is how a merge could cost someone their week's assignments.
-        const sched = [];
+        const sched = [], touched = [];
         if (MERGE_FIELD[key] && (field === 'driver' || field === 'customer' || field === 'unit')) {
           for (const cfg of SCHED_BOARDS) {
             try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
@@ -3963,14 +4107,17 @@
                 }
               });
             });
-            if (hit) schedMarkDirty(cfg.id);
+            if (hit) touched.push(cfg.id);
           }
         }
 
         _listsUndo = { kind: 'merge', key, field, from: src, to: dst,
                        ids, locked, rateMoved, logins, sched };
         _listsMerge = null;
-        saveTruckLists();
+        if (key === 'drivers' || key === 'customers' || key === 'units') _noteRenamed(key, src, dst);
+        // The boards and sign-ins go as _schedAfterLists says.
+        _schedAfterLists(touched, saveTruckLists(),
+          { field, was: src, now: dst, sched, logins: logins.slice(), undo: _listsUndo });
       } finally { _divHeld--; }
       renderListsPanel();
       renderTrackingTab();
@@ -3980,6 +4127,7 @@
     /** Unpick a merge: every row, link and assignment it renamed carried the
      *  same old name, so putting them back is setting that name again. */
     function _undoMerge(u) {
+      if (!_undoMergeInReach(u)) return;
       const idSet = new Set(u.ids);
       divEntries.forEach(e => { if (idSet.has(e.id)) e[u.field] = u.from; });
       (u.logins || []).forEach(usr => { if (driverLoginMap) driverLoginMap[usr] = u.from; });
@@ -3996,6 +4144,7 @@
         schedMarkDirty(cfg.id);
       });
       if (u.rateMoved) setCustomerRate(u.to, '');
+      _forgetRenamed(u.key, u.from);
       // Last, because it is what saves the whole undo and redraws behind it.
       restoreToList(u.key, u.from);
     }
@@ -4167,7 +4316,7 @@
       try {
         // Both boards name the truck. Loaded first on purpose: renaming an empty
         // board and marking it dirty is how this could cost a week of work.
-        const sched = [];
+        const sched = [], touched = [];
         for (const cfg of SCHED_BOARDS) {
           try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
           const st = schedS(cfg.id);
@@ -4178,7 +4327,7 @@
               if (a && _remKey(a.unit) === from) { a.unit = to; hit++; sched.push({ board: cfg.id, d, id: a.id }); }
             });
           });
-          if (hit) schedMarkDirty(cfg.id);
+          if (hit) touched.push(cfg.id);
         }
 
         // Only when something the rename could not reach still names it: the
@@ -4191,7 +4340,8 @@
         divTruckLists.units.sort((a, b) => String(a.name).localeCompare(String(b.name)));
         _listsNote = '';
         _listsUndo = { kind: 'rename', key: 'units', field: 'unit', from, to, ids, locked, sched, removed: !!locked };
-        saveTruckLists();
+        _noteRenamed('units', from, to);
+        _schedAfterLists(touched, saveTruckLists(), { field: 'unit', was: from, now: to, sched, undo: _listsUndo });
       } finally { _divHeld--; }
       renderListsPanel();
       renderTrackingTab();
@@ -4203,6 +4353,7 @@
     function _undoRename(u) {
       const idSet = new Set(u.ids);
       divEntries.forEach(e => { if (idSet.has(e.id)) e[u.field] = u.from; });
+      const touched = [];
       SCHED_BOARDS.forEach(cfg => {
         const ids = (u.sched || []).filter(x => (x.board || 'trucking') === cfg.id);
         const st  = schedS(cfg.id);
@@ -4210,13 +4361,16 @@
         const back = new Set(ids.map(x => x.id));
         Object.keys(st.assignments || {}).forEach(d =>
           (st.assignments[d] || []).forEach(a => { if (a && back.has(a.id)) a[u.field] = u.from; }));
-        schedMarkDirty(cfg.id);
+        touched.push(cfg.id);
       });
       const rec = unitRecord(u.to);
       if (rec) rec.name = u.from;
       if (u.removed) { _setRemovedName('units', u.from, false); _forgetRemovedUnit(u.from); }
       (divTruckLists.units || []).sort((a, b) => String(a.name).localeCompare(String(b.name)));
-      saveTruckLists();
+      // The unit's old name back on the list first, then the boards: the same
+      // order as the rename (_schedAfterLists).
+      _noteRenamed('units', u.to, u.from);
+      _schedAfterLists(touched, saveTruckLists(), { field: u.field, was: u.to, now: u.from, sched: u.sched });
       renderListsPanel();
       renderTrackingTab();
       if (schedIsActive()) renderScheduler();
@@ -5270,6 +5424,10 @@
         // nothing in the app removes one — so a merge is a union.
         deleted:         {},
         deletedBaseline: '{}',
+        // The last save's hauls the server did not take, said in the toolbar
+        // for a few seconds (schedNotSaved).
+        note:            '',
+        noteTimer:       null,
       };
     }
     const _schedStates = {};
@@ -5293,6 +5451,46 @@
     function schedParse(ds) { return new Date(ds + 'T12:00:00'); }
     function schedAddDays(ds, n) { const d = schedParse(ds); d.setDate(d.getDate() + n); return schedStr(d); }
     function schedTodayStr() { return schedStr(new Date()); }
+
+    /* ── Which hauls this login changes ──
+       Read from the login's Truck Tracking level as the server reads it
+       (levelFor, api/lib/auth.js): level 1 views the boards and changes no
+       haul; level 2 changes hauls dated the office's day or later; level 3
+       and admin any haul. The server refuses the rest whatever a page sends
+       (api/lib/dispatch-entries.js); this keeps the page from offering it.
+       The office's day is New York's, as the server's: this computer's own
+       date, an hour west or after midnight, is not the day the server
+       holds the line on. */
+    function schedOfficeDay() {
+      try {
+        const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
+          year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+        const g = t => (p.find(x => x.type === t) || {}).value;
+        return `${g('year')}-${g('month')}-${g('day')}`;
+      } catch { return schedTodayStr(); }
+    }
+    // What the server last said this login's level reaches, when a save of
+    // the board was answered with hauls it did not take: a level lowered
+    // since this page opened then offers and says what is so, without a
+    // reload.
+    let _schedReachSaid = null;
+    function schedReach() {
+      if (_schedReachSaid) return _schedReachSaid;
+      if (!user) return 'none';
+      if (user.isPlatformAdmin) return 'any';
+      const dr = user.divisionRoles;
+      const lv = dr && typeof dr === 'object' && dr.trucking && dr.trucking !== 'no_access'
+        ? dr.trucking : (user.role || 'level1');
+      return lv === 'level3' || lv === 'admin' ? 'any' : lv === 'level2' ? 'from' : 'none';
+    }
+    /** Whether a haul dated `date` is one this login's level changes. */
+    function schedCanChange(date) {
+      const r = schedReach();
+      return r === 'any' || (r === 'from' && /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) && date >= schedOfficeDay());
+    }
+    function schedLevelLine() {
+      return schedReach() === 'none' ? 'Your level views hauls.' : 'Your level changes hauls dated today or later.';
+    }
     function schedMonday(ds) {
       const d = schedParse(ds), dow = d.getDay();
       d.setDate(d.getDate() + (dow === 0 ? -6 : 1 - dow));
@@ -5623,6 +5821,40 @@
       schedSetStatus('saved', b);
     }
 
+    /** A save of the board answered 200 with hauls the server did not take
+     *  (`notSaved`: ids, the changes outside what this login's level
+     *  changes). Everything else in the save stands. Said plainly; this
+     *  tab's own archive entries for those hauls are dropped (a refused
+     *  delete leaves the haul on the board); and the board is saved again
+     *  at once, which reads the server's copy first and puts those hauls back
+     *  as stored — the sent board is the base (schedSaved), so they read as
+     *  the server's own change. Never a fresh load while dirty: that would
+     *  drop edits still waiting. `known`: the archive the server held when
+     *  the save went, whose entries are not this tab's to drop. */
+    async function schedNotSaved(st, b, r, known) {
+      let ids = [];
+      try {
+        const j = await r.clone().json();
+        ids = Array.isArray(j && j.notSaved) ? j.notSaved.filter(x => typeof x === 'string') : [];
+        if (ids.length && (j.reach === 'none' || j.reach === 'from')) _schedReachSaid = j.reach;
+      } catch { ids = []; }
+      if (!ids.length) return;
+      // Up long enough to be read, whatever is done meanwhile.
+      st.note = 'Not saved: ' + (schedReach() === 'none' ? 'your level views hauls.' : 'your level changes hauls dated today or later.');
+      clearTimeout(st.noteTimer);
+      st.noteTimer = setTimeout(() => { st.note = ''; schedRerender(b); }, 12000);
+      let dropped = false;
+      const next = { ...st.deleted };
+      ids.forEach(id => { if (next[id] && !(known && Object.prototype.hasOwnProperty.call(known, id))) { delete next[id]; dropped = true; } });
+      if (dropped) st.deleted = next;
+      st.dirty = true;
+      st.editSeq++;
+      schedSetStatus('pending', b);
+      clearTimeout(st.saveTimer);
+      st.saveTimer = setTimeout(() => schedFlush(b), 0);
+      schedRerender(b);
+    }
+
     async function schedFlush(board) {
       const b   = board || schedBoard;
       const st  = schedS(b);
@@ -5631,8 +5863,9 @@
       st.saveTimer = null;
       if (!st.dirty) return;
       // A save already out owns the board; queue behind it rather than
-      // racing a second read-modify-write against the same key.
-      if (st.out > 0) { st.saveTimer = setTimeout(() => schedFlush(b), 300); return; }
+      // racing a second read-modify-write against the same key. So does a
+      // Manage Lists rename waiting on its lists save (_schedAfterLists).
+      if (st.out > 0 || _schedRenameWaiting(b)) { st.saveTimer = setTimeout(() => schedFlush(b), 300); return; }
       // The bases the read below is merged against, as they stand when it
       // goes. A save answered while the read is out — a close's keepalive, on
       // a page that lives on — moves st.baseline to what it sent, which the
@@ -5640,6 +5873,10 @@
       // colleague's removal and was dropped, a deleted haul came back, a
       // hidden driver showed again.
       const base = st.baseline, hiddenBase = st.hiddenBaseline;
+      let serverDel = {};
+      // Manage Lists renames this save carries onto hauls its read brings
+      // (_schedAfterLists); done with once it is answered.
+      const renaming = _schedRenamed.filter(x => x.board === b);
       st.out++;
       try {
         // Inside the try whose finally gives the count back: a throw before it
@@ -5660,6 +5897,12 @@
             st.assignments = schedMerge(base, st.assignments, theirs);
             schedRerender(b);
           }
+          // A haul that still carries a name a Manage Lists merge or rename of
+          // this tab's took off the list — a colleague's, added since this tab
+          // read the board — takes the new name with the rest: the server takes
+          // a rename outside this login's reach only when no haul is left on
+          // the old name (api/lib/dispatch-entries.js).
+          renaming.forEach(x => { if (_schedRenameHauls(b, x.field, x.was, x.now)) schedRerender(b); });
           // The hidden set is one small list rather than keyed rows, so there is
           // nothing to merge per-item: whoever last changed it wins. If we have
           // not touched ours since the last read, theirs is the newer answer.
@@ -5681,6 +5924,7 @@
               schedRerender(b);
             }
           }
+          serverDel = del && typeof del === 'object' && !Array.isArray(del) ? del : {};
           // The board now holds that read with this tab's edits on top: it is
           // the base for the next merge. Left at the base from before it, a
           // retry after the PUT below failed read a colleague's haul this
@@ -5699,7 +5943,9 @@
         });
         await _handleSaveResponse(r, 'schedFlush');
         if (!r.ok) throw new Error('HTTP ' + r.status);
+        renaming.forEach(x => { const i = _schedRenamed.indexOf(x); if (i >= 0) _schedRenamed.splice(i, 1); });
         schedSaved(st, b, seq, sent);
+        await schedNotSaved(st, b, r, serverDel);
       } catch {
         // Left dirty on purpose so the next edit — or the retry below — picks
         // it back up instead of the change being silently dropped.
@@ -5744,10 +5990,20 @@
         // closing may not live to see that through — but sent as it is, past
         // the read, the board went back over every haul a colleague had added
         // or removed since this tab last read it.
-        const body = JSON.stringify({ value: schedBlobValue(st) });
+        // A Manage Lists rename still waiting on its lists save is not this
+        // save's to carry (_schedAfterLists): sent first, it renamed the hauls
+        // in this login's reach and left the rest, the driver's sign-in on
+        // the old name.
+        const value = schedBlobValue(st);
+        const waiting = _schedWithoutWaiting(b, st.assignments);
+        if (waiting !== st.assignments) value.assignments = waiting;
+        const body = JSON.stringify({ value });
         const release = _keepaliveTake(body);
         if (!release) { schedFlush(b); return; }
         const seq = st.editSeq, sent = schedSnapshot(st, b);
+        if (waiting !== st.assignments) sent.assignments = JSON.stringify(waiting);
+        let known = {};
+        try { known = JSON.parse(st.deletedBaseline || '{}') || {}; } catch { known = {}; }
         let req;
         try {
           req = fetch(`${API_BASE}/data/${cfg.key}`, {
@@ -5763,6 +6019,7 @@
           await _handleSaveResponse(r, 'schedFlushKeepalive');
           if (!r.ok) throw new Error('HTTP ' + r.status);
           schedSaved(st, b, seq, sent);
+          await schedNotSaved(st, b, r, known);
         }).catch(() => {
           // As schedFlush's: dirty still, and tried again — merged this time.
           schedSetStatus('error', b);
@@ -5904,6 +6161,7 @@
           ${clash.units.size ? `<span class="sch-warn" title="A truck is booked on two hauls over the same hours">${
             clash.units.size} truck conflict${clash.units.size === 1 ? '' : 's'}</span>` : ''}
           <span style="flex:1"></span>
+          ${schedS().note ? `<span class="sch-note" id="sched-note">${schedEsc(schedS().note)}</span>` : ''}
           <span id="sched-status" class="sch-status"></span>
           <button class="btn-manage-lists" onclick="schedOpenPlanReport()"
             title="Print, save as PDF, or email this schedule">PDF / Email</button>
@@ -5965,15 +6223,17 @@
         const load = dates.reduce((n, d) => n + schedFor(d, dr).length, 0);
         const cells = dates.map(d => {
           const dow  = schedParse(d).getDay();
-          const cls  = [ 'sch-cell', d === today ? 'is-today' : '', (dow === 0 || dow === 6) ? 'is-weekend' : '' ]
+          // A day this login's level does not change offers no add.
+          const can  = schedCanChange(d);
+          const cls  = [ 'sch-cell', d === today ? 'is-today' : '', (dow === 0 || dow === 6) ? 'is-weekend' : '', can ? '' : 'is-ro' ]
                          .filter(Boolean).join(' ');
           const clashes = conflictsByDate[d];
           const rows = schedFor(d, dr)
             .map(a => schedChipHTML({ ...a, _d: d }, clashes.ids.get(a.id)))
             .join('');
-          return `<td class="${cls}" onclick="schedAddAssign('${d}',${di})">
+          return can ? `<td class="${cls}" onclick="schedAddAssign('${d}',${di})">
             ${rows}<button class="sch-add" onclick="event.stopPropagation();schedAddAssign('${d}',${di})">+</button>
-          </td>`;
+          </td>` : `<td class="${cls}">${rows}</td>`;
         }).join('');
         // A hidden driver still appears on the days they hold work. Marked so
         // that reads as "kept because it is scheduled" rather than as the hide
@@ -5996,7 +6256,9 @@
           </table>
         </div>
         <p style="margin-top:0.6rem;font-size:0.7rem;color:var(--muted)">
-          Click a cell to assign · click an assignment to edit it · the count beside each driver is their assignments this week.
+          ${schedReach() === 'none' ? 'Click an assignment to see it · your level views hauls'
+            : schedReach() === 'from' ? 'Click a cell from today on to assign · click an assignment to see or edit it · your level changes hauls dated today or later'
+            : 'Click a cell to assign · click an assignment to edit it'} · the count beside each driver is their assignments this week.
         </p>`;
     }
 
@@ -6113,6 +6375,7 @@
       });
 
       const prepared = drivers.map(d => ({ driver: d, ...schedPlace(byDriver.get(d) || []) }));
+      const canAdd = schedCanChange(date);
       const { h0, h1 } = schedDayRange(prepared.flatMap(p => p.placed));
       const hours  = h1 - h0;
       const trackW = hours * SCH_HOUR_W;
@@ -6163,8 +6426,8 @@
             <div class="sch-tl-name${hid ? ' is-hidden' : isOpen ? ' is-open' : ''}">
               ${schedEsc(p.driver)}${hid ? '<span class="sch-hidtag">hidden</span>' : ''}
             </div>
-            <div class="sch-tl-track" style="width:${trackW}px;height:${h}px"
-                 onclick="schedTimelineAdd(event,${di},${h0})">
+            <div class="sch-tl-track${canAdd ? '' : ' is-ro'}" style="width:${trackW}px;height:${h}px"${
+                 canAdd ? ` onclick="schedTimelineAdd(event,${di},${h0})"` : ''}>
               ${bars}${nowIn ? `<div class="sch-tl-now" style="left:${x(nowM)}px"></div>` : ''}
             </div>
           </div>`;
@@ -6183,6 +6446,7 @@
     /** Clicking empty track opens a new assignment for that driver, started at
      *  the hour under the pointer. */
     function schedTimelineAdd(ev, driverIdx, h0) {
+      if (!schedCanChange(schedS().anchor)) return;
       const r = ev.currentTarget.getBoundingClientRect();
       const h = h0 + Math.floor((ev.clientX - r.left) / SCH_HOUR_W);
       schedAddAssign(schedS().anchor, driverIdx, schedPad(Math.max(0, Math.min(23, h))) + ':00');
@@ -6249,11 +6513,13 @@
 
       const assigned = new Set(items.map(a => a.driver));
       const open     = drivers.filter(d => !assigned.has(d));
+      const canAdd   = schedCanChange(date);
 
       return `
         <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:0.6rem">
-          <button class="sch-btn primary" onclick="schedAddAssign('${date}',-1)">+ Add assignment</button>
-          <span style="font-size:0.7rem;color:var(--muted)">Click a driver's row at the hour you want to start them.</span>
+          ${canAdd ? `<button class="sch-btn primary" onclick="schedAddAssign('${date}',-1)">+ Add assignment</button>
+          <span style="font-size:0.7rem;color:var(--muted)">Click a driver's row at the hour you want to start them.</span>`
+            : `<span style="font-size:0.7rem;color:var(--muted)">${schedEsc(schedLevelLine())} Click a haul to see it.</span>`}
         </div>
         ${schedTimelineHTML(date, drivers, clashes)}
         <p class="home-section-title">Dispatch Sheet</p>
@@ -6278,8 +6544,9 @@
         </div>
         <p class="home-section-title">Open Drivers <span style="font-weight:400;text-transform:none;letter-spacing:0">(${open.length} of ${drivers.length})</span></p>
         ${open.length
-          ? `<div class="sch-open-list">${open.map(d =>
-              `<button class="sch-open-chip" onclick="schedAddAssign('${date}',${drivers.indexOf(d)})">${schedEsc(d)} +</button>`
+          ? `<div class="sch-open-list">${open.map(d => canAdd
+              ? `<button class="sch-open-chip" onclick="schedAddAssign('${date}',${drivers.indexOf(d)})">${schedEsc(d)} +</button>`
+              : `<span class="sch-open-chip is-ro">${schedEsc(d)}</span>`
             ).join('')}</div>`
           : `<div style="color:var(--muted);font-size:0.8rem">Every driver on the roster is scheduled.</div>`}`;
     }
@@ -7102,13 +7369,16 @@
       const q      = schedS().pickQuery.trim().toLowerCase();
       const rows   = all.filter(n => !q || n.toLowerCase().includes(q));
       const shown  = all.filter(n => !schedS().hidden.has(n)).length;
+      // Which drivers the board shows is the board's own setting, saved with
+      // it: level 1 views it and does not change it.
+      const canPick = schedReach() !== 'none';
 
       const list = rows.length ? rows.map(n => {
         const i = all.indexOf(n);
         const c = totals.get(n) || 0;
         return `
           <label class="sch-pick-row" title="${schedEsc(n)}">
-            <input type="checkbox" ${schedS().hidden.has(n) ? '' : 'checked'} onchange="schedTogglePick(${i})">
+            <input type="checkbox" ${schedS().hidden.has(n) ? '' : 'checked'}${canPick ? ` onchange="schedTogglePick(${i})"` : ' disabled'}>
             <span class="nm">${schedEsc(n)}</span>
             ${c ? `<span class="ct" title="${c} assignment${c === 1 ? '' : 's'} on the board">${c}</span>` : ''}
           </label>`;
@@ -7121,8 +7391,9 @@
                  value="${schedEsc(schedS().pickQuery)}" oninput="schedPickSearch(this.value)">
         </div>
         <div class="sch-pick-bulk">
-          <button class="sch-btn" onclick="schedPickAll(true)">Show all</button>
-          <button class="sch-btn" onclick="schedPickAll(false)">Hide all</button>
+          ${canPick ? `<button class="sch-btn" onclick="schedPickAll(true)">Show all</button>
+          <button class="sch-btn" onclick="schedPickAll(false)">Hide all</button>`
+            : `<span style="font-size:0.68rem;color:var(--muted)">Your level views which drivers the board shows.</span>`}
           <span style="flex:1"></span>
           <span style="font-size:0.68rem;color:var(--muted)">${shown} of ${all.length} shown</span>
         </div>
@@ -7147,6 +7418,7 @@
     // Toggled by roster index rather than by name — a driver called
     // O'Neil, D. would otherwise have to survive quoting into an attribute.
     function schedTogglePick(i) {
+      if (schedReach() === 'none') return;
       const name = schedAllDrivers()[i];
       if (!name) return;
       if (schedS().hidden.has(name)) schedS().hidden.delete(name); else schedS().hidden.add(name);
@@ -7156,6 +7428,7 @@
     }
 
     function schedPickAll(show) {
+      if (schedReach() === 'none') return;
       const all = schedAllDrivers();
       const q   = schedS().pickQuery.trim().toLowerCase();
       // Applies to what the search is showing, so "hide all" after a search
@@ -7233,7 +7506,7 @@
         ? `<option value="${schedEsc(keepId || keepLabel)}" data-label="${schedEsc(keepLabel || '')}" selected>${schedEsc(keepLabel || keepId)} (closed)</option>`
         : '';
       const err = schedJobsErr.get(division);
-      sel.disabled = false;
+      sel.disabled = !!(schedCtx && schedCtx.readOnly);
       sel.innerHTML =
         `<option value="">${err ? '— could not load jobs —' : '— select —'}</option>` +
         extra +
@@ -7261,6 +7534,7 @@
        Driver is passed by roster index rather than by name so a name carrying
        a quote or an ampersand can't break out of the inline handler. */
     function schedAddAssign(date, driverIdx, startHint) {
+      if (!schedCanChange(date)) return;
       const roster = schedDrivers(schedS().view === 'week' ? schedWeekDates() : [date]);
       const driver = driverIdx >= 0 ? (roster[driverIdx] || '') : '';
       schedOpenEditor(date, null, driver, startHint);
@@ -7270,7 +7544,12 @@
     function schedOpenEditor(date, id, driverHint, startHint) {
       const a = id ? (schedS().assignments[date] || []).find(x => x.id === id) : null;
       if (id && !a) return;
-      schedCtx = { board: schedBoard, date, id: id || null };
+      // A haul on a day this login's level does not change opens to be read:
+      // no Save, no Delete, nothing to type into.
+      const ro = !schedCanChange(date);
+      if (!a && ro) return;
+      schedCtx = { board: schedBoard, date, id: id || null, readOnly: ro };
+      const minDay = schedReach() === 'from' ? schedOfficeDay() : '';
 
       // Hidden drivers stay out of the picker list, except the one already on
       // the assignment being edited — it must remain selectable to be saved.
@@ -7287,11 +7566,11 @@
       const opts      = [...new Set([...roster, driver].filter(Boolean))]
         .sort((x, y) => String(x).localeCompare(String(y)));
 
-      document.getElementById('sched-modal-title').textContent = a ? 'Edit assignment' : 'New assignment';
+      document.getElementById('sched-modal-title').textContent = ro ? 'Assignment' : a ? 'Edit assignment' : 'New assignment';
       document.getElementById('sched-modal-body').innerHTML = `
         <div class="sch-fld" style="max-width:190px">
           <label for="sched-f-date">Date</label>
-          <input type="date" id="sched-f-date" value="${schedEsc(date)}">
+          <input type="date" id="sched-f-date" value="${schedEsc(date)}"${minDay && !ro ? ` min="${minDay}"` : ''}>
         </div>
         <div class="sch-fld-row">
           <div class="sch-fld">
@@ -7355,12 +7634,17 @@
           <textarea id="sched-f-notes" placeholder="Material, origin → destination, instructions…">${schedEsc(a ? (a.notes || '') : '')}</textarea>
         </div>
         <div class="sch-modal-err" id="sched-modal-err"></div>
+        ${ro ? `<p class="sch-ro-note">${schedEsc(schedLevelLine())}</p>
         <div class="sch-modal-actions">
+          <button class="sch-btn" onclick="schedCloseEditor()">Close</button>
+        </div>` : `<div class="sch-modal-actions">
           <button class="sch-btn primary" onclick="schedSaveEditor()">${a ? 'Save' : 'Add'}</button>
           <button class="sch-btn" onclick="schedCloseEditor()">Cancel</button>
           <span style="flex:1"></span>
           ${a ? `<button class="sch-btn danger" onclick="schedDeleteEditor()">Delete</button>` : ''}
-        </div>`;
+        </div>`}`;
+      if (ro) document.querySelectorAll('#sched-modal-body input, #sched-modal-body select, #sched-modal-body textarea')
+        .forEach(el => { el.disabled = true; });
 
       document.getElementById('sched-backdrop').classList.add('open');
       schedFillProjects(curDivision, a ? (a.project_id || '') : '',
@@ -7397,6 +7681,12 @@
       const driver = v('sched-f-driver').trim();
       if (!driver)              { if (err) err.textContent = 'Pick a driver.'; return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { if (err) err.textContent = 'Pick a valid date.'; return; }
+      // Neither the day it was on nor the day it goes to may be outside what
+      // this login's level changes: the server would not take it.
+      if (schedCtx.readOnly || (schedCtx.id && !schedCanChange(schedCtx.date)) || !schedCanChange(date)) {
+        if (err) err.textContent = schedLevelLine() + (schedReach() === 'from' ? ' Pick a date from ' + schedOfficeDay() + ' on.' : '');
+        return;
+      }
 
       const prevRec  = schedCtx.id
         ? (st.assignments[schedCtx.date] || []).find(x => x.id === schedCtx.id)
@@ -7434,6 +7724,7 @@
 
     function schedDeleteEditor() {
       if (!schedCtx || !schedCtx.id) return;
+      if (schedCtx.readOnly || !schedCanChange(schedCtx.date)) return;
       // Archived first, then removed. Both land in the same save, so a haul
       // can never leave the board without its record going with it.
       schedArchiveRemoval(schedCtx.board, schedCtx.date, schedCtx.id);
@@ -9722,6 +10013,7 @@
           if (tl.removed && typeof tl.removed === 'object') divTruckLists.removed = _normRemoved(tl.removed);
           if (tl.rates   && typeof tl.rates   === 'object') divTruckLists.rates   = _normRates(tl.rates);
           if (Array.isArray(tl.notDrivers)) divTruckLists.notDrivers = _normNotDrivers(tl.notDrivers);
+          if (tl.renamed && typeof tl.renamed === 'object') divTruckLists.renamed = _normRenamed(tl.renamed);
           if (Array.isArray(tl.icKeep)) divTruckLists.icKeep = tl.icKeep;
           const tab = _activeTabId();
           if (tab === 'dashboard')      renderDashboard();

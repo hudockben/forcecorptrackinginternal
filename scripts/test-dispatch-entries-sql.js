@@ -169,6 +169,12 @@ const PEOPLE = {
   sales:  { roles: { turf: 'sales', scheduler: 'sales', trucking: 'sales' } },
   legacy: { roles: null, divisions: ['scheduler', 'trucking'], role: 'level3' },
   plat:   { roles: {}, platform: true },
+  // The owner's answer of 2026-12-25 (T7-T10).
+  legacy1:  { roles: null, divisions: ['trucking'], role: 'level1' },
+  legacyAd: { roles: null, divisions: ['trucking'], role: 'admin' },
+  t3s1:     { roles: { trucking: 'level3', scheduler: 'level1' } },
+  t1s3:     { roles: { trucking: 'level1', scheduler: 'level3' } },
+  schedAd:  { roles: { scheduler: 'admin' } },
 };
 const U = {};
 async function teardown() {
@@ -596,7 +602,17 @@ async function t2b() {
   r = await add(U.schedA, 'p5', NEXT);
   assert('Scheduler level 2 adding on a forward day: lands', r.statusCode === 200, show(r));
   r = await set(U.dispA, 'p2', { notes: 'T2 past' });
-  assert('Truck Tracking level 2 on a past-dated haul: lands', r.statusCode === 200, show(r));
+  assert('Truck Tracking level 2 on a past-dated haul: 403, its date named (the page shows it), and it stays',
+    r.statusCode === 403 && /today \(2026-06-15\) or later; this change reaches 2026-06-14/.test(JSON.stringify(r.body)), show(r));
+  r = await at(() => op(U.dispA, { key: K, op: 'remove', id: 'p2' }));
+  assert('…and removing it: 403, and it stays', r.statusCode === 403 && hauls(await blob(K)).p2, show(r));
+  r = await set(U.dispA, 'p1', { notes: 'T2 today' });
+  assert('Truck Tracking level 2 on a haul dated the office\'s today: lands', r.statusCode === 200, show(r));
+  r = await set(U.dispA, 'p1', { date: PAST });
+  assert('…moving it back to a past day: 403', r.statusCode === 403, show(r));
+  r = await set(U.dispB, 'p2', { notes: 'T3 past' });
+  assert('Truck Tracking level 3 on a past-dated haul: lands (any date, as before)', r.statusCode === 200, show(r));
+  r = await set(U.schedA, 'p1', { notes: 'S2 today' });
   r = await set(U.disp1, 'p3', { notes: 'T1' });
   assert('Truck Tracking level 1: 403', r.statusCode === 403, show(r));
   r = await set(U.mixed, 'p3', { notes: 'mixed forward' });
@@ -623,11 +639,14 @@ async function t2b() {
   assert('…its restore once the haul\'s day is past: refused, as an id never held, and not put back', asUnknown(r) && !hauls(await blob(K)).p1, show(r));
   r = await at(() => op(U.schedA, { key: K, op: 'restore', id: 'p1' }));
   assert('…the same restore while the day is still the office\'s today: lands', r.statusCode === 200 && hauls(await blob(K)).p1, show(r));
-  // The call keeps today's reach.
+  // The call, by the Scheduler level (the owner's answer of 2026-12-25).
   const legacyCall = await truck(U.legacy, { key: K, base: { [PAST]: [bare(h.p2.row)] }, rows: { [PAST]: [Object.assign(bare(h.p2.row), { notes: 'legacy call' })] } });
-  assert('the legacy login\'s call lands as today', legacyCall.statusCode === 200 && hauls(await blob(K)).p2.row.notes === 'legacy call', show(legacyCall));
+  assert('a login with no role map: its call stores nothing (200, the id in notSaved, no date in the answer)',
+    legacyCall.statusCode === 200 && hauls(await blob(K)).p2.row.notes === 'platform' && Array.isArray(legacyCall.body.notSaved)
+      && legacyCall.body.notSaved.includes('p2') && !JSON.stringify(legacyCall.body).includes(PAST), show(legacyCall));
   const l1Call = await truck(U.sched1, { key: K, base: {}, rows: { [PAST]: [{ id: 'p6', driver: 'Driver Seven' }] } });
-  assert('a Scheduler level 1 call lands as today, on any date', l1Call.statusCode === 200 && hauls(await blob(K)).p6, show(l1Call));
+  assert('a Scheduler level 1 call stores nothing: 200, its add\'s id in deleted and notSaved',
+    l1Call.statusCode === 200 && !hauls(await blob(K)).p6 && l1Call.body.deleted.includes('p6') && l1Call.body.notSaved.includes('p6'), show(l1Call));
   const noSched = await truck(U.dispA, { key: K, base: {}, rows: {} });
   assert('the call still takes Scheduler access', noSched.statusCode === 403, show(noSched));
 }
@@ -1051,7 +1070,7 @@ async function t2e() {
   const today = DE.officeDay();
   const past = '2020-01-06';
   await seed(K, board({ [past]: [haul('hp', { driver: 'Driver Two' })], [D1]: [haul('h1')] }), '2 hours');
-  r = await truck(U.sched1, { key: K, base: {}, rows: { [D2]: [{ id: 'hn', driver: 'Driver Seven' }] } });
+  r = await truck(U.schedA, { key: K, base: {}, rows: { [D2]: [{ id: 'hn', driver: 'Driver Seven' }] } });
   assert('T2e the call\'s answer holds the days from the office\'s day on, and no day before',
     r.statusCode === 200 && isObj(r.body.assignments) && !(past in r.body.assignments) && Boolean(hauls({ assignments: r.body.assignments }).hn)
     && Object.keys(r.body.assignments).every(d => d >= today) && hauls(await blob(K)).hp, show(r));
@@ -1204,10 +1223,377 @@ async function others() {
     && JSON.stringify((await blob(KL)).hidden) === JSON.stringify(['Driver Three', 'Driver Two']), JSON.stringify((await blob(KL)).hidden));
 }
 
+// ── Truck hauls by level (the owner's answer of 2026-12-25) ─────────────
+// Level 1 changes no haul; level 2 only hauls dated from the office's day
+// on; level 3, admin and a platform admin any date. On trucking.html's whole
+// saves by the Truck Tracking level, on the crew Scheduler's call by the
+// Scheduler level. A whole save or a call is never refused: what is out of
+// reach stays as stored and is named in `notSaved`.
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const boardShape = v => JSON.stringify(Object.entries(hauls(v)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, x]) => [id, x.date, bare(x.row)]));
+const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const idsIn = (r, f) => (r && r.body && Array.isArray(r.body[f]) ? r.body[f].slice().sort().join(',') : '');
+const sideRows = async (key, ids) => {
+  const t = await q(`SELECT record_id, kind FROM record_tombstones WHERE company_code = $1 AND kind IN ('dispatch_haul', 'dispatch_haul_was')
+    AND (scope = $2 OR scope LIKE $3) AND record_id = ANY($4::text[])`, [CO, key, key + '@%', ids]);
+  return t.map(x => `${x.kind}:${x.record_id}`).sort().join(',');
+};
+// Each part starts from a board seeded fresh, with no tombstones or history
+// notes left from the part before (a note of an earlier part would read the
+// same change as stale).
+const clearSide = () => q(`DELETE FROM record_tombstones WHERE company_code = $1 AND kind IN ('dispatch_haul', 'dispatch_haul_was')`, [CO]);
+const lists = (drivers, customers, units, extra = {}) => seed('fct_truck_division_lists', Object.assign({ drivers, customers, units: units.map(name => ({ name, number: '', type: '' })) }, extra), '1 hour');
+
+async function t7() {
+  console.log('\nT7  trucking.html\'s whole saves by the Truck Tracking level');
+  const T = DE.officeDay(), P = addDays(T, -2), F = addDays(T, 3), F2 = addDays(T, 4);
+  const seedBoard = () => clearSide().then(() => seed(K, board({
+    [P]: [haul('k1'), haul('k2', { driver: 'Driver Two' })],
+    [T]: [haul('k3', { driver: 'Driver Three' })],
+    [F]: [haul('k4', { driver: 'Driver Four' }), haul('k5', { driver: 'Driver Five' })],
+  }, { hidden: ['Driver Nine'] }), '2 hours'));
+  await lists(['Driver One', 'Driver Two', 'Driver Three', 'Driver Four', 'Driver Five', 'Driver Six'], ['Test Job 100'], ['T-10']);
+
+  // Level 1: every change to a haul is left as stored.
+  await seedBoard();
+  let before = await blob(K);
+  let a = await new Tab(U.disp1, K).load();
+  a.edit(P, 'k1', { notes: 'L1 past edit' });
+  a.edit(F, 'k4', { notes: 'L1 forward edit' });
+  a.edit(T, 'k3', {}, F2);                                   // a move
+  a.add(F, haul('k6', { driver: 'Driver Six' }));            // an add
+  a.del(F, 'k5');                                            // a delete (archive entry and all)
+  a.st.deleted.k2 = Object.assign(bare(haul('k2', { driver: 'Driver Two' })), { _d: P, removedAt: new Date().toISOString(), removedBy: U.disp1.username });
+  a.st.hidden.add('Driver Eight');
+  let r = await a.flush();
+  let v = await blob(K);
+  assert('T7 level 1: the save is answered 200', r.statusCode === 200 && r.body && r.body.ok === true, show(r));
+  assert('T7 level 1: no haul changes (edits, a move, an add and a delete all left as stored)', boardShape(v) === boardShape(before), boardShape(v));
+  assert('T7 level 1: every refused change named in notSaved (ids only), the add also in deleted',
+    idsIn(r, 'notSaved') === 'k1,k3,k4,k5,k6' && idsIn(r, 'deleted') === 'k6' && !JSON.stringify(r.body).includes(P), show(r));
+  assert('T7 level 1: no tombstone, history note or archive entry for any of them',
+    await sideRows(K, ['k1', 'k2', 'k3', 'k4', 'k5', 'k6']) === '' && JSON.stringify(v.deleted || {}) === '{}', `${await sideRows(K, ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'])} ${JSON.stringify(v.deleted)}`);
+  assert('T7 level 1: the hidden drivers stay as stored', JSON.stringify(v.hidden) === JSON.stringify(['Driver Nine']), JSON.stringify(v.hidden));
+
+  // Level 2: from the office's day on.
+  await seedBoard();
+  await q(`DELETE FROM trucking_driver_reports WHERE company_code = $1`, [CO]);
+  await q(`INSERT INTO trucking_driver_reports (assignment_id, company_code, work_date, driver_name, username, tons, loads, notes, submitted_at)
+           VALUES ('k2', $1, $2, 'Driver Two', 'dq_driver', 100, 5, 'Five loads', clock_timestamp())`, [CO, P]);
+  a = await new Tab(U.dispA, K).load();
+  a.edit(P, 'k1', { notes: 'L2 past edit' });
+  a.edit(T, 'k3', { notes: 'L2 today edit' });
+  a.edit(F, 'k4', {}, P);                                    // forward -> past
+  a.edit(P, 'k1', {}, F2);                                   // past -> forward (the same haul again)
+  a.add(F, haul('k6', { driver: 'Driver Six' }));
+  a.add(P, haul('k7', { driver: 'Driver Six' }));
+  a.del(P, 'k2');
+  a.del(F, 'k5');
+  a.st.hidden.add('Driver Eight');
+  r = await a.flush();
+  v = await blob(K);
+  const h = hauls(v);
+  assert('T7 level 2: answered 200', r.statusCode === 200 && r.body.ok === true, show(r));
+  assert('T7 level 2: a past haul\'s edit and its move forward are not stored', h.k1 && h.k1.date === P && h.k1.row.notes === '', JSON.stringify(h.k1));
+  assert('T7 level 2: a haul dated the office\'s today is changed', h.k3 && h.k3.row.notes === 'L2 today edit', JSON.stringify(h.k3));
+  assert('T7 level 2: a forward haul moved back to a past day stays where it was', h.k4 && h.k4.date === F, JSON.stringify(h.k4));
+  assert('T7 level 2: a forward add lands; a past add does not', Boolean(h.k6) && h.k6.date === F && !h.k7, haulIds(v));
+  assert('T7 level 2: a forward delete lands, archived and tombstoned', !h.k5 && isObj(v.deleted.k5) && (await tombsOf(K, 'k5')).length === 1,
+    `${haulIds(v)} ${JSON.stringify(v.deleted)}`);
+  assert('T7 level 2: a past delete leaves the haul, with no archive entry or tombstone', h.k2 && h.k2.date === P && !has(v.deleted, 'k2')
+    && (await tombsOf(K, 'k2')).length === 0, `${haulIds(v)} ${JSON.stringify(v.deleted)}`);
+  const rep = await q(`SELECT assignment_id FROM trucking_driver_reports WHERE company_code = $1`, [CO]);
+  const day = await driverSched.assignmentsFor(sqlTag, CO, 'Driver Two', P, P);
+  assert('T7 level 2: the driver\'s report keeps its haul (the phone still lists it)', rep.length === 1 && (day[P] || []).some(x => x.id === 'k2'),
+    JSON.stringify([rep, day]));
+  assert('T7 level 2: the refused ones named (k1, k2, k4, k7), the past add also in deleted', idsIn(r, 'notSaved') === 'k1,k2,k4,k7'
+    && idsIn(r, 'deleted') === 'k7' && !JSON.stringify(r.body).includes(P), show(r));
+  assert('T7 level 2: no history note for a refused change', !/dispatch_haul_was:k[1247]\b/.test(await sideRows(K, ['k1', 'k2', 'k4', 'k7'])),
+    await sideRows(K, ['k1', 'k2', 'k4', 'k7']));
+  assert('T7 level 2: the hidden drivers are taken (level 2 and up, as before)', JSON.stringify(v.hidden) === JSON.stringify(['Driver Eight', 'Driver Nine']), JSON.stringify(v.hidden));
+
+  // A tab's add-then-delete: archived only from the office's day on.
+  await seedBoard();
+  a = await new Tab(U.dispA, K).load();
+  a.add(F, haul('k8', { driver: 'Driver Six' })); a.del(F, 'k8');
+  a.add(P, haul('k9', { driver: 'Driver Six' })); a.del(P, 'k9');
+  a.st.deleted.k3 = Object.assign(bare(haul('k3')), { _d: T, removedAt: new Date().toISOString(), removedBy: U.dispA.username });
+  a.st.assignments = JSON.parse(JSON.stringify(a.st.assignments));
+  r = await a.keepalive();
+  v = await blob(K);
+  assert('T7 level 2: a tab\'s add-then-delete is archived from the office\'s day on, not before it; no entry for a haul still live',
+    r.statusCode === 200 && isObj(v.deleted.k8) && !has(v.deleted, 'k9') && !has(v.deleted, 'k3') && hauls(v).k3, `${show(r)} ${JSON.stringify(v.deleted)}`);
+
+  // Level 3 and a platform admin: as before.
+  await seedBoard();
+  a = await new Tab(U.dispB, K).load();
+  a.edit(P, 'k1', { notes: 'L3 past edit' });
+  a.del(P, 'k2');
+  r = await a.flush();
+  v = await blob(K);
+  assert('(guard) T7 level 3: a past edit and a past delete land, nothing in notSaved', r.statusCode === 200 && !r.body.notSaved
+    && hauls(v).k1.row.notes === 'L3 past edit' && !hauls(v).k2 && isObj(v.deleted.k2), `${show(r)} ${haulIds(v)}`);
+  await seedBoard();
+  a = await new Tab(U.plat, K).load();
+  a.add(P, haul('k7', { driver: 'Driver Six' }));
+  r = await a.flush();
+  assert('(guard) T7 a platform admin adds on a past day', r.statusCode === 200 && Boolean(hauls(await blob(K)).k7), show(r));
+}
+
+async function t8() {
+  console.log('\nT8  old pages, no role map, and logins with two levels');
+  const T = DE.officeDay(), P = addDays(T, -2), F = addDays(T, 3);
+  const seedBoard = () => clearSide().then(() => seed(K, board({ [P]: [haul('m1'), haul('m2', { driver: 'Driver Two' })], [F]: [haul('m3', { driver: 'Driver Three' })] }), '2 hours'));
+
+  // An old trucking.html (956b1778: reads only r.ok, merges on its next save):
+  // a refused level 1 delete, then the same page's next save carrying the
+  // haul live again with its archive entry.
+  await seedBoard();
+  const old = await new Tab(U.disp1, K).load();
+  old.del(P, 'm2');
+  let r = await old.flush();
+  assert('T8 an old page\'s level 1 delete: 200, the haul stays', r.statusCode === 200 && hauls(await blob(K)).m2, show(r));
+  old.edit(F, 'm3', { notes: 'later edit' });
+  r = await old.flush();
+  let v = await blob(K);
+  assert('T8 (its next save carries the haul back with its archive entry)', hauls({ assignments: old.st.assignments }).m2 && isObj(old.st.deleted.m2),
+    JSON.stringify(old.st.deleted));
+  assert('T8 …which is not taken: no archive entry, tombstone or note for it, and the haul stays', r.statusCode === 200 && hauls(v).m2
+    && !has(v.deleted || {}, 'm2') && await sideRows(K, ['m2']) === '', `${show(r)} ${JSON.stringify(v.deleted)} ${await sideRows(K, ['m2'])}`);
+  assert('T8 …and its edit is not stored either (level 1)', hauls(v).m3.row.notes === '', JSON.stringify(hauls(v).m3));
+
+  // An old page at level 2: a past edit not stored, a forward one stored,
+  // and its next read (the merge of its next save) shows the stored haul.
+  await seedBoard();
+  const old2 = await new Tab(U.dispA, K).load();
+  old2.edit(P, 'm1', { notes: 'past' });
+  old2.edit(F, 'm3', { notes: 'forward' });
+  r = await old2.flush();
+  v = await blob(K);
+  assert('T8 an old page at level 2: 200, the forward edit stored, the past one not', r.statusCode === 200 && hauls(v).m3.row.notes === 'forward'
+    && hauls(v).m1.row.notes === '', `${show(r)} ${JSON.stringify(hauls(v))}`);
+  r = await old2.flush();
+  assert('T8 …its next save is answered 200, and its merge takes the stored haul back', r.statusCode === 200 && hauls(await blob(K)).m1.row.notes === ''
+    && hauls({ assignments: old2.st.assignments }).m1.row.notes === '' && hauls({ assignments: old2.st.assignments }).m3.row.notes === 'forward', show(r));
+
+  // A login with no role map, trucking by its division list: by its account role.
+  await seedBoard();
+  let a = await new Tab(U.legacy1, K).load();
+  a.edit(F, 'm3', { notes: 'legacy level 1' });
+  a.add(F, haul('m4', { driver: 'Driver Four' }));
+  r = await a.flush();
+  v = await blob(K);
+  assert('T8 no role map, account role level 1: changes no haul (200, notSaved)', r.statusCode === 200 && hauls(v).m3.row.notes === '' && !hauls(v).m4
+    && idsIn(r, 'notSaved') === 'm3,m4', `${show(r)} ${haulIds(v)}`);
+  a = await new Tab(U.legacyAd, K).load();
+  a.edit(P, 'm1', { notes: 'legacy admin' });
+  r = await a.flush();
+  assert('(guard) T8 no role map, account role admin: any date', r.statusCode === 200 && hauls(await blob(K)).m1.row.notes === 'legacy admin', show(r));
+
+  // Two levels: each page's save by that page's level.
+  await seedBoard();
+  a = await new Tab(U.mixed, K).load();                      // Truck Tracking 1, Scheduler 2
+  a.edit(F, 'm3', { notes: 'mixed whole' });
+  r = await a.flush();
+  assert('T8 Truck Tracking level 1 with Scheduler level 2: the whole save changes nothing', r.statusCode === 200
+    && hauls(await blob(K)).m3.row.notes === '' && idsIn(r, 'notSaved') === 'm3', show(r));
+  const s31 = await new Sched(U.t3s1, T).load();             // Truck Tracking 3, Scheduler 1
+  s31.booking('m3').b.resource = 'Driver Seven';
+  r = await s31.flush(K);
+  assert('T8 Truck Tracking level 3 with Scheduler level 1: the call changes nothing', r.statusCode === 200
+    && hauls(await blob(K)).m3.row.driver === 'Driver Three' && idsIn(r, 'notSaved') === 'm3', show(r));
+  r = await truck(U.t1s3, { key: K, base: { [P]: [bare(haul('m1'))] }, rows: { [P]: [Object.assign(bare(haul('m1')), { notes: 'S3 past call' })] } });
+  assert('T8 Truck Tracking level 1 with Scheduler level 3: a past call lands (Scheduler level 3, any date, as before)', r.statusCode === 200
+    && hauls(await blob(K)).m1.row.notes === 'S3 past call' && !r.body.notSaved, show(r));
+}
+
+async function t9() {
+  console.log('\nT9  the crew Scheduler\'s call by the Scheduler level; the board from the office\'s day');
+  const T = DE.officeDay(), P = addDays(T, -2), F = addDays(T, 3), F2 = addDays(T, 4);
+  await clearSide();
+  await seed(K, board({ [P]: [haul('n1')], [T]: [haul('n2', { driver: 'Driver Two' })], [F]: [haul('n3', { driver: 'Driver Three' }), haul('n4', { driver: 'Driver Four' })] }), '2 hours');
+  // An old scheduler.html (956b1778): drops what `deleted` names, nothing else.
+  const s2 = await new Sched(U.schedA, T).load();
+  s2.booking('n2').b.resource = 'Driver Six';                // today: in reach
+  const b4 = s2.booking('n4');
+  s2.view[b4.date] = s2.view[b4.date].filter(x => x !== b4.b); // a forward take-off
+  let r = await s2.flush(K);
+  let v = await blob(K);
+  assert('T9 Scheduler level 2: a change today and a forward take-off land', r.statusCode === 200 && hauls(v).n2.row.driver === 'Driver Six'
+    && !hauls(v).n4 && !r.body.notSaved, show(r));
+  // A call naming a haul stored on a past day (the page's day was behind the office's).
+  r = await truck(U.schedA, { key: K, base: { [P]: [bare(haul('n1'))] }, rows: { [F2]: [bare(haul('n1'))] } });
+  v = await blob(K);
+  assert('T9 Scheduler level 2: a haul stored on a past day is not moved; its id in notSaved, no past date anywhere in the answer',
+    r.statusCode === 200 && hauls(v).n1.date === P && idsIn(r, 'notSaved') === 'n1' && !JSON.stringify(r.body).includes(P), show(r));
+  r = await truck(U.schedA, { key: K, base: {}, rows: { [P]: [{ id: 'n5', driver: 'Driver Five' }] } });
+  assert('T9 Scheduler level 2: an add on a past day is not stored, its id in deleted and notSaved', r.statusCode === 200 && !hauls(await blob(K)).n5
+    && idsIn(r, 'deleted') === 'n5' && idsIn(r, 'notSaved') === 'n5', show(r));
+  r = await truck(U.schedA, { key: K, base: { [F]: [bare(haul('n3', { driver: 'Driver Three' }))] }, rows: { [P]: [bare(haul('n3', { driver: 'Driver Three' }))] } });
+  assert('T9 Scheduler level 2: a forward haul moved to a past day stays', r.statusCode === 200 && hauls(await blob(K)).n3.date === F && idsIn(r, 'notSaved') === 'n3', show(r));
+  r = await truck(U.schedB, { key: K, base: { [F]: [bare(haul('n3', { driver: 'Driver Three' }))] }, rows: { [F2]: [bare(haul('n3', { driver: 'Driver Three' }))] } });
+  assert('(guard) T9 Scheduler level 3: a move lands, as before', r.statusCode === 200 && hauls(await blob(K)).n3.date === F2 && !r.body.notSaved, show(r));
+  r = await truck(U.schedAd, { key: K, base: {}, rows: { [P]: [{ id: 'n6', driver: 'Driver Six' }] } });
+  assert('(guard) T9 Scheduler admin: an add on any date lands, as before', r.statusCode === 200 && Boolean(hauls(await blob(K)).n6), show(r));
+
+  // The board the Scheduler reads: never a day before the office's day less one.
+  const asked = addDays(T, -30);
+  const g = await run(schedBoard, { method: 'GET', query: { today: asked }, body: {}, headers: headersOf(U.schedA) });
+  const days = Object.keys((g.body && g.body.truckingAssignments) || {});
+  assert('T9 the board asked for "today" a month back serves no trucking day before the day before the office\'s',
+    g.statusCode === 200 && days.length > 0 && days.every(d => d >= addDays(T, -1)) && !days.includes(P), `${g.statusCode} ${JSON.stringify(days)}`);
+}
+
+async function t10() {
+  console.log('\nT10 a Manage Lists merge or unit rename lands at every level, after the lists save');
+  const T = DE.officeDay(), P = addDays(T, -2), F = addDays(T, 3);
+  const seedBoards = async () => {
+    await clearSide();
+    await seed(K, board({ [P]: [haul('r1', { driver: 'Drvier One' })], [F]: [haul('r2', { driver: 'Drvier One' }), haul('r3', { driver: 'Driver Two', unit: 'T-10' })] }), '2 hours');
+    await seed(KL, board({ [P]: [haul('r4', { driver: 'Drvier One', unit: 'T-10' })] }), '2 hours');
+  };
+  const rename = (t, field, from, to) => {
+    for (const d of Object.keys(t.st.assignments)) for (const x of t.st.assignments[d]) if (x[field] === from) x[field] = to;
+  };
+  // A merge of the misspelt "Drvier One" into "Driver One", as a 956b1778
+  // trucking.html sends it: the lists first (the old name noted as removed),
+  // then each board.
+  await seedBoards();
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10'], { removed: { drivers: ['Drvier One'] } });
+  for (const key of [K, KL]) {
+    const t = await new Tab(U.disp1, key).load();
+    rename(t, 'driver', 'Drvier One', 'Driver One');
+    const r = await t.flush();
+    assert(`T10 level 1 merge (an old page's), ${key === K ? 'haul' : 'labor'} board: answered 200, nothing in notSaved`, r.statusCode === 200 && !r.body.notSaved, show(r));
+  }
+  let v = await blob(K), vl = await blob(KL);
+  assert('T10 level 1 merge: every haul renamed, past and forward, on both boards', hauls(v).r1.row.driver === 'Driver One' && hauls(v).r2.row.driver === 'Driver One'
+    && hauls(vl).r4.row.driver === 'Driver One', JSON.stringify([hauls(v), hauls(vl)]));
+  const mine = await driverSched.assignmentsFor(sqlTag, CO, 'Driver One', P, F);
+  const got = Object.keys(mine).sort().flatMap(d => mine[d].map(x => x.id)).sort().join(',');
+  assert('T10 …and the driver\'s phone under the new name lists them all', got === 'r1,r2,r4', got);
+
+  // The same merge as this build's page sends it: the lists note it as renamed.
+  await seedBoards();
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10'], { renamed: { drivers: { 'Drvier One': 'Driver One' } } });
+  {
+    const t = await new Tab(U.disp1, K).load();
+    rename(t, 'driver', 'Drvier One', 'Driver One');
+    const r = await t.flush();
+    assert('T10 level 1 merge (this page\'s, noted as renamed): lands on the past haul too', r.statusCode === 200 && !r.body.notSaved
+      && hauls(await blob(K)).r1.row.driver === 'Driver One', show(r));
+  }
+
+  // A unit rename at level 1 (noted as renamed; the old name is not "removed").
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-11'], { renamed: { units: { 'T-10': 'T-11' } } });
+  for (const key of [K, KL]) {
+    const t = await new Tab(U.disp1, key).load();
+    rename(t, 'unit', 'T-10', 'T-11');
+    await t.flush();
+  }
+  v = await blob(K); vl = await blob(KL);
+  assert('T10 level 1 unit rename: every haul naming the unit renamed, on both boards', hauls(v).r1.row.unit === 'T-11' && hauls(v).r3.row.unit === 'T-11'
+    && hauls(vl).r4.row.unit === 'T-11', JSON.stringify([hauls(v), hauls(vl)]));
+
+  // A level 2 rename reaching a past haul.
+  await seedBoards();
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10'], { removed: { drivers: ['Drvier One'] } });
+  let t = await new Tab(U.dispA, K).load();
+  rename(t, 'driver', 'Drvier One', 'Driver One');
+  let r = await t.flush();
+  assert('T10 level 2 merge reaching a past haul: lands', r.statusCode === 200 && hauls(await blob(K)).r1.row.driver === 'Driver One' && !r.body.notSaved, show(r));
+
+  // Refused: not a rename the lists record.
+  await seedBoards();
+  await lists(['Driver One', 'Drvier One', 'Driver Two'], ['Test Job 100'], ['T-10']);
+  t = await new Tab(U.disp1, K).load();
+  t.st.assignments[P][0].driver = 'Driver Two';              // one haul, to a listed name, the old one still listed
+  r = await t.flush();
+  assert('T10 refused: a level 1 change of one haul\'s driver while the old name is still on the list', r.statusCode === 200
+    && hauls(await blob(K)).r1.row.driver === 'Drvier One' && idsIn(r, 'notSaved') === 'r1', show(r));
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10'], { removed: { drivers: ['Drvier One'] } });
+  t = await new Tab(U.disp1, K).load();
+  t.st.assignments[P][0].driver = 'Driver One';              // r2 still names the old one
+  r = await t.flush();
+  assert('T10 refused: a rename whose copy leaves another haul on the old name', r.statusCode === 200
+    && hauls(await blob(K)).r1.row.driver === 'Drvier One' && idsIn(r, 'notSaved') === 'r1', show(r));
+  t = await new Tab(U.disp1, K).load();
+  t.st.assignments[P][0].driver = 'Driver One';
+  t.st.assignments[F] = t.st.assignments[F].filter(x => x.id !== 'r2');   // r2 left out of the copy, not renamed
+  r = await t.flush();
+  v = await blob(K);
+  assert('T10 refused: one haul of a removed name renamed, the board\'s other haul on it left out of the copy', r.statusCode === 200
+    && hauls(v).r1.row.driver === 'Drvier One' && hauls(v).r2 && hauls(v).r2.row.driver === 'Drvier One' && idsIn(r, 'notSaved') === 'r1,r2', `${show(r)} ${JSON.stringify(hauls(v))}`);
+  t = await new Tab(U.disp1, K).load();
+  rename(t, 'driver', 'Drvier One', 'Driver One');
+  t.st.assignments[P][0].notes = 'and a note';
+  r = await t.flush();
+  v = await blob(K);
+  assert('T10 refused: a name change with a notes change on a past haul (the other haul, renamed only, lands)', r.statusCode === 200
+    && hauls(v).r1.row.driver === 'Drvier One' && hauls(v).r1.row.notes === '' && hauls(v).r2.row.driver === 'Driver One' && idsIn(r, 'notSaved') === 'r1',
+    `${show(r)} ${JSON.stringify(hauls(v))}`);
+  // The old name still on the list, even with a record of it renamed (a
+  // name put back): every haul renamed is no merge.
+  await seedBoards();
+  await lists(['Driver One', 'Drvier One', 'Driver Two'], ['Test Job 100'], ['T-10'],
+    { renamed: { drivers: { 'Drvier One': 'Driver One' } }, removed: { drivers: ['Drvier One'] } });
+  t = await new Tab(U.disp1, K).load();
+  rename(t, 'driver', 'Drvier One', 'Driver One');
+  r = await t.flush();
+  assert('T10 refused: every haul of a name renamed while that name is still on the list', r.statusCode === 200
+    && hauls(await blob(K)).r1.row.driver === 'Drvier One' && /r1/.test(idsIn(r, 'notSaved')), show(r));
+  // The lists say the old name went into another: only that one is taken.
+  await seedBoards();
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10'], { renamed: { drivers: { 'Drvier One': 'Driver One' } } });
+  t = await new Tab(U.disp1, K).load();
+  rename(t, 'driver', 'Drvier One', 'Driver Two');
+  r = await t.flush();
+  assert('T10 refused: the lists say "Drvier One" went into "Driver One"; a save putting it on "Driver Two" leaves the past haul', r.statusCode === 200
+    && hauls(await blob(K)).r1.row.driver === 'Drvier One' && /r1/.test(idsIn(r, 'notSaved')), show(r));
+
+  // Names that were never on the list: a crew Scheduler roster name, a job's
+  // label as the customer, a unit typed in. Each haul names the old value
+  // alone, and the new value is listed: still no list rename.
+  await clearSide();
+  await seed(K, board({ [P]: [haul('x1', { driver: 'Casual Driver', customer: 'One Off Job', unit: 'Hired 7' })], [F]: [haul('x2', { driver: 'Driver One' })] }), '2 hours');
+  await lists(['Driver One', 'Driver Two'], ['Test Job 100'], ['T-10']);
+  for (const [who, lv] of [[U.disp1, 1], [U.dispA, 2]]) {
+    for (const [field, to] of [['driver', 'Driver Two'], ['customer', 'Test Job 100'], ['unit', 'T-10']]) {
+      t = await new Tab(who, K).load();
+      t.st.assignments[P][0][field] = to;
+      r = await t.flush();
+      const h = hauls(await blob(K)).x1.row;
+      assert(`T10 refused: level ${lv}, a past haul's ${field} never on the list ("${field === 'driver' ? 'Casual Driver' : field === 'customer' ? 'One Off Job' : 'Hired 7'}") put on a listed one`,
+        r.statusCode === 200 && h.driver === 'Casual Driver' && h.customer === 'One Off Job' && h.unit === 'Hired 7' && idsIn(r, 'notSaved') === 'x1', `${show(r)} ${JSON.stringify(h)}`);
+    }
+  }
+}
+
+// ── T11: the crew Scheduler's call takes off no haul outside its reach ─────
+async function t11() {
+  console.log('\nT11 the crew Scheduler\'s call: a take-off outside the level\'s reach is not stored');
+  const T = DE.officeDay(), P = addDays(T, -2), F = addDays(T, 3);
+  await clearSide();
+  await seed(K, board({ [P]: [haul('c1', { driver: 'Driver One' })], [F]: [haul('c2', { driver: 'Driver Two' })] }), '2 hours');
+  const tombsBefore = (await q('SELECT count(*)::int AS n FROM record_tombstones WHERE company_code = $1', [CO]))[0].n;
+  let r = await truck(U.sched1, { key: K, base: { [F]: [bare(haul('c2', { driver: 'Driver Two' }))] }, rows: {} });
+  let v = await blob(K);
+  assert('T11 Scheduler level 1: a forward haul taken off stays; its id in notSaved', r.statusCode === 200 && Boolean(hauls(v).c2)
+    && idsIn(r, 'notSaved') === 'c2' && !(v.deleted && v.deleted.c2), show(r));
+  r = await truck(U.schedA, { key: K, base: { [P]: [bare(haul('c1', { driver: 'Driver One' }))] }, rows: {} });
+  v = await blob(K);
+  assert('T11 Scheduler level 2: a past haul taken off stays, not archived; its id in notSaved', r.statusCode === 200 && Boolean(hauls(v).c1)
+    && idsIn(r, 'notSaved') === 'c1' && !(v.deleted && v.deleted.c1), show(r));
+  const tombsAfter = (await q('SELECT count(*)::int AS n FROM record_tombstones WHERE company_code = $1', [CO]))[0].n;
+  assert('T11 …and no tombstone written for either', tombsAfter === tombsBefore, `${tombsBefore} -> ${tombsAfter}`);
+  r = await truck(U.schedA, { key: K, base: { [F]: [bare(haul('c2', { driver: 'Driver Two' }))] }, rows: {} });
+  assert('(guard) T11 Scheduler level 2: a forward take-off lands', r.statusCode === 200 && !hauls(await blob(K)).c2 && !r.body.notSaved, show(r));
+}
+
 (async () => {
   try {
     await setup();
-    for (const t of [t1, t1b, t1a, t1c, t1e, t1d, t2, t2c, t2a, t2b, t2d, t2e, t3, t3a, t3b, t4, t5, t6, others]) {
+    for (const t of [t1, t1b, t1a, t1c, t1e, t1d, t2, t2c, t2a, t2b, t2d, t2e, t3, t3a, t3b, t4, t5, t6, others, t7, t8, t9, t10, t11]) {
       try { await t(); }
       catch (err) { failed++; Object.assign(console, CONSOLE); console.error(`  ✗ ${t.name} threw: ${err.stack}`); }
       finally { before = null; }

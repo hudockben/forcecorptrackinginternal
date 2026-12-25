@@ -50,6 +50,9 @@ function page(board, assignments, siteTimes = {}) {
     NOTE_MAX: 200, _clientTag: 'ctest', _uid: 0,
     state: { board, assignments, siteTimes },
     toasts: [], saves: 0, undos: 0,
+    // A login whose Scheduler level changes every haul (scheduler.html
+    // haulInReach): the rules compared here are the ones beside the level's.
+    haulInReach: () => true, canTouch: () => true, haulLevelLine: () => '',
   });
   vm.runInContext('function toast(m) { toasts.push(m); } function saveAssignments() { saves++; } function pushUndo() { undos++; }\n'
     + LIFT.map(n => requireFn(PAGE, n, 'scheduler.html')).join('\n'), ctx);

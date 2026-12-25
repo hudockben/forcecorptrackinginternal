@@ -736,11 +736,13 @@ console.log('\n── Wiring ──');
     /if \(b !== schedBoard \|\| schedView !== schedBoard\) return;/.test(TRUCKING));
   assert('and schedIsActive says so too',
     /if \(schedView !== schedBoard\) return false;/.test(TRUCKING));
-  // The three board-scoped redraws — a board finishing its load, and either
-  // end of a save flush — go through schedRerender, which is what wakes
-  // Records when the boards change underneath it.
+  // The board-scoped redraws — a board finishing its load, either end of a
+  // save flush, a Manage Lists rename taken onto hauls a save's read brings,
+  // and a save some of whose hauls were not taken (its line up, and the line
+  // going) — go through schedRerender, which is what wakes Records when the
+  // boards change underneath it.
   eq('every board-scoped redraw goes through schedRerender',
-    (TRUCKING.match(/schedRerender\(b\);/g) || []).length, 4);
+    (TRUCKING.match(/schedRerender\(b\);/g) || []).length, 7);
   assert('and schedRerender is the only thing left calling renderScheduler(b)',
     (TRUCKING.match(/schedIsActive\(b\)\) renderScheduler\(b\);/g) || []).length === 1);
 
@@ -835,6 +837,8 @@ console.log('\n── The archive ──');
   p.schedRemoveById(DAY, 'd1', 'trucking');   // the other half of the delete
 
   /* ── Delete does both, in that order ── */
+  // At level 3: a haul on any day is one the login changes (schedCanChange).
+  p.user.role = 'level3';
   p.__setCtx({ board: 'trucking', date: DAY, id: 'd2' });
   p.schedDeleteEditor();
   assert('the Delete button archives as well as removes',
@@ -957,8 +961,11 @@ console.log('\n── The archive survives a save ──');
   // the archive on every unload.
   const flush = slice(TRUCKING, '    async function schedFlush(board)', '    function schedStep(n)', 'flush',
                       'function schedFlushKeepalive(');
+  // The keepalive takes a Manage Lists rename still waiting on its lists
+  // save back out of the hauls first (_schedWithoutWaiting); the shape is the
+  // same.
   eq('the debounced save and the keepalive write the same shape',
-    (flush.match(/JSON\.stringify\(\{ value: schedBlobValue\(st\) \}\)/g) || []).length, 2);
+    (flush.match(/JSON\.stringify\(\{ value: schedBlobValue\(st\) \}\)|const value = schedBlobValue\(st\);/g) || []).length, 2);
   assert('and nothing writes the blob by hand any more',
     !/value: \{ version: 1, assignments/.test(TRUCKING));
 

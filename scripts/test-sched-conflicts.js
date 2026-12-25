@@ -100,6 +100,8 @@ function renderDay(items, units) {
     // state for the toolbar's status pill. Neither is what this is about.
     window: { addEventListener() {} },
     document: { getElementById: () => null, addEventListener() {} },
+    // A level 3 login: every day offers its adds (schedReach).
+    user: { role: 'level3' },
   };
   vm.createContext(sandbox);
   evalSlice(DAYVIEW, sandbox, 'the day view', { filename: 'trucking.html' });
