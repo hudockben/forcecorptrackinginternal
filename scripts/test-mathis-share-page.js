@@ -34,6 +34,9 @@
  *   - Remove from my list asks first, and Cancel sends nothing;
  *   - the badge from the list, the count and a done frame;
  *   - old copies both ways; a phone; no purple anywhere;
+ *   - the bar at its fullest from 320 px up (Share, Changes, the synced dot,
+ *     History's count, and the Library's green dot on its corner): nothing
+ *     past the screen's edge and nothing on two lines;
  *   - a follow-up (sharing plan PR 6): under a shared view whose answer
  *     says followUp the prompt is on with the hint, the question goes with
  *     seedFrom and no threadId, so it starts a new conversation and never
@@ -377,6 +380,10 @@ function startStub() {
     if (p === '/api/ai/mathis-library') {
       S.lib.push({ method: req.method, url: req.url });
       if (S.library && req.method === 'GET' && u.searchParams.get('probe')) return json(res, 200, { library: true });
+      // Shared with me (docs8 F2): files tagged on this login, none opened yet
+      // (taggedUnseen), for the green dot on the Library button.
+      if (S.taggedUnseen != null && req.method === 'GET' && u.searchParams.get('tagged') === 'count') return json(res, 200, { unseen: S.taggedUnseen });
+      if (S.taggedUnseen != null && req.method === 'GET' && u.searchParams.get('tagged') === '1') return json(res, 200, { tagged: [], unseen: S.taggedUnseen });
       return json(res, 403, { error: 'No library for this login.' });
     }
     if (p === '/mathis.html') return file(res, S.page === 'old' ? OLD_PAGE : S.page === 's5' ? S5_PAGE : src('mathis.html'), 'text/html; charset=utf-8');
@@ -422,6 +429,7 @@ async function main(chromium) {
     S.refuse = null; S.noTurns = false; S.listFails = false;
     S.countFails = false; S.countIs = null; S.listUnseen = null; S.doneUnseen = null;
     S.library = Boolean(o.library); S.companyTarget = Boolean(o.companyTarget); S.lib = [];
+    S.taggedUnseen = o.taggedUnseen == null ? null : o.taggedUnseen;
     S.followUp = Boolean(o.followUp);
   }
   async function tab(o = {}) {
@@ -1376,13 +1384,17 @@ async function main(chromium) {
     // admin), the synced dot (drawn as it is once the figures answer) and a
     // count on History. Nothing past the screen's edge, no sideways scroll,
     // and no button broken onto a second line (610: the count beside
-    // History again, above a phone's width).
-    for (const [w, admin] of [[320, true], [330, true], [344, true], [350, true], [360, true], [375, true], [481, true], [610, true],
-      [320, false], [345, false], [360, false], [375, false], [414, false], [610, false]]) {
-      reset({ admin });
+    // History again, above a phone's width). Each width again with the
+    // Library's green dot (files shared with this login not opened yet),
+    // which sits on the button's corner as History's count does.
+    const widths = [[320, true], [330, true], [344, true], [350, true], [360, true], [375, true], [481, true], [610, true],
+      [320, false], [345, false], [360, false], [375, false], [414, false], [610, false]];
+    for (const [w, admin, dot] of widths.map(x => x.concat(null)).concat(widths.map(x => x.concat(12)))) {
+      reset({ admin, taggedUnseen: dot });
       S.listUnseen = 12;
       const b = await tab({ viewport: { width: w, height: 760 }, phone: true, admin });
       await openOwn(b, 204);
+      if (dot != null) await until(b, () => b.evaluate(() => !document.getElementById('libDot').hidden), 3000);
       const m = await b.evaluate(() => {
         const sy = document.getElementById('synced');
         sy.hidden = false;
@@ -1394,11 +1406,16 @@ async function main(chromium) {
           over: vis.filter(e => e.getBoundingClientRect().right > vw + 0.5).map(e => e.id || e.textContent.trim()),
           tall: vis.filter(e => e.classList.contains('btn') && e.getBoundingClientRect().height > 34).map(e => e.id || e.textContent.trim()),
           changes: !document.getElementById('openLog').hidden, share: !document.getElementById('shareThread').hidden,
-          badge: document.getElementById('historyBadge').hidden ? '' : document.getElementById('historyBadge').textContent };
+          badge: document.getElementById('historyBadge').hidden ? '' : document.getElementById('historyBadge').textContent,
+          library: !document.getElementById('openLibrary').hidden,
+          dot: document.getElementById('libDot').hidden ? '' : document.getElementById('libDot').textContent,
+          dotOn: (() => { const d = document.getElementById('libDot'), r = d.getBoundingClientRect(), l = document.getElementById('openLibrary').getBoundingClientRect();
+            return !d.hidden && r.width > 0 && r.right > l.right - 12 && r.right <= l.right + 6 && r.top < l.top + 6; })() };
       });
-      ok(`${w} px${admin ? ', with Changes' : ''}: the bar fits, Share and the count shown, nothing on two lines`,
-        m.share && m.changes === admin && m.badge === '9+' && m.sw <= m.vw && !m.over.length && !m.tall.length, JSON.stringify(m));
-      if (w === 320 && admin) await shot(b, 'share-bar-320-admin');
+      ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the bar fits, Share and the count shown, nothing on two lines`,
+        m.share && m.changes === admin && m.badge === '9+' && m.library && m.dot === (dot != null ? String(dot) : '')
+          && m.sw <= m.vw && !m.over.length && !m.tall.length && (dot == null || w > 600 || m.dotOn), JSON.stringify(m));
+      if (w === 320 && admin) await shot(b, dot != null ? 'share-bar-320-admin-libdot' : 'share-bar-320-admin');
       await close(b);
     }
   });

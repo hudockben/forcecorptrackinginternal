@@ -87,6 +87,10 @@
  *                            yet' }] }: the people this login tagged on file
  *                            N, only for a login that manages it; anyone
  *                            else gets an empty list
+ *   GET    ?tags=mine        → { files: [{ id, tags: [{ username, status }] }] }:
+ *                            the same for every file this login tagged
+ *                            people on and manages now (docs8 F2, the
+ *                            drawer's rows), in one read
  *   POST   { action: 'tag_seen', id }   → { ok, id }: marked as seen
  *   POST   { action: 'untag', id }      → { ok, id }: off this login's list
  *   POST   { action: 'untag_undo', id } → { ok, id }: back on it (24 hours,
@@ -429,6 +433,8 @@ module.exports = async (req, res) => {
         if (String(q.tagged) === 'count') return res.status(200).json({ unseen: await tagsLib.taggedCount(sql, authz) });
         return res.status(200).json(await tagsLib.taggedList(sql, authz));
       }
+      // docs8 F2: the same for every file this login tagged people on and manages, in one read (the drawer's rows).
+      if (has(q, 'tags') && String(q.tags) === 'mine') return res.status(200).json(await tagsLib.tagStatusMine(sql, authz));
       if (has(q, 'tags')) return res.status(200).json(await tagsLib.tagStatus(sql, authz, q.tags));
       const listing = await lib.listing(sql, authz);
       // docs8 E: how many files shared with this login it has not opened yet,

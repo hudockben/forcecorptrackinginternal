@@ -491,6 +491,9 @@
     '.mathis-card-v s{color:#646c79}.mathis-card-v .arr{color:#646c79;margin:0 6px}.mathis-card-v .chg{font-weight:600}',
     '.mathis-card-new{margin-left:6px;font:600 11.5px/1.5 system-ui,-apple-system,sans-serif;padding:1px 6px;border-radius:5px;background:#e8f7ee;color:#15803d}',
     '.mathis-card-src{margin-top:2px;font-size:11.5px;color:#5b6572}',
+    // docs8 F2: a tag card's people, one chip each (tagChips; not the scope row's .mathis-chip).
+    '.mathis-tag-chips{display:flex;flex-wrap:wrap;gap:4px 6px}',
+    '.mathis-tag-chip{display:inline-block;max-width:100%;padding:1px 9px;border:1px solid #bbf7d0;border-radius:999px;background:#f0fdf4;color:#15803d;font:500 13px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}',
     '.mathis-card-sec{margin-top:12px}',
     '.mathis-card-sec .h{font:600 13px/1.4 system-ui,-apple-system,sans-serif;color:#38414d}',
     '.mathis-card-sec ul{list-style:none;margin:4px 0 0;padding:0}',
@@ -1975,6 +1978,10 @@
       /* Called after the paperclip has uploaded something, so a page showing
        * the library can re-read it. */
       onLibrary: null,
+      /* docs8 F2: called after every answer with the count of files shared
+       * with this login it has not opened yet (a number), or null when the
+       * answer did not carry one. The Mathis page draws its dot from it. */
+      onTagged: null,
       /* The library, for the page around the panel. The same upload and
        * download the paperclip and the sources list use. */
       library: {
@@ -1986,6 +1993,47 @@
          * Promise<{ document }>; a refusal rejects with the endpoint's own
          * sentence. For the trash view to come (nothing calls it yet). */
         restore: function (id) { return libFetch('POST', '', { action: 'restore', id: Number(id) }); },
+        /* Shared with me (docs8 F2): files someone tagged this login on that
+         * it can open now, newest first. A tag never opens a file: each is
+         * listed only while the library's own rule lets this login read it.
+         *   tagged() → Promise<{ tagged: [{ id, document, sharedBy, note,
+         *     sharedAt, seen }], unseen }>
+         *   taggedCount() → Promise<number>: the unseen ones, the same rows
+         *   tagStatus(id) → Promise<{ tags: [{ username, status: 'Opened' |
+         *     'Not yet' }] }>: the people this login tagged on a file it
+         *     manages; anyone else gets an empty list
+         *   tagStatuses() → Promise<{ files: [{ id, tags }] }>: the same for
+         *     every file this login tagged people on, in one read
+         *   markSeen(id), untag(id) ("Remove from my list"), untagUndo(id)
+         *     → Promise<{ ok, id }>; a refusal rejects with the server's sentence.
+         * The page offers Shared with me only where these are here. */
+        tagged: function () {
+          return libFetch('GET', '?tagged=1').then(function (j) {
+            if (!j || !Array.isArray(j.tagged)) throw new Error('Shared with me isn\u2019t available just now.');
+            return j;
+          });
+        },
+        taggedCount: function () {
+          return libFetch('GET', '?tagged=count').then(function (j) {
+            var n = j && Number(j.unseen);
+            if (!j || !isFinite(n) || n < 0) {
+              // older: an answer that is not a count (a server from before Shared with me sends its listing).
+              var e = new Error('Shared with me isn\u2019t available just now.');
+              e.older = true;
+              throw e;
+            }
+            return Math.floor(n);
+          });
+        },
+        tagStatus: function (id) {
+          return libFetch('GET', '?tags=' + encodeURIComponent(id)).then(function (j) { return { tags: listOf(j && j.tags) }; });
+        },
+        tagStatuses: function () {
+          return libFetch('GET', '?tags=mine').then(function (j) { return { files: listOf(j && j.files) }; });
+        },
+        markSeen: function (id) { return libFetch('POST', '', { action: 'tag_seen', id: Number(id) }); },
+        untag: function (id) { return libFetch('POST', '', { action: 'untag', id: Number(id) }); },
+        untagUndo: function (id) { return libFetch('POST', '', { action: 'untag_undo', id: Number(id) }); },
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },
@@ -6032,7 +6080,8 @@
   function rendersNow() {
     // 'po-file' (lane G): a card that makes an order and attaches its file.
     // 'make' (docs8 F1): a file Mathis made, as a card (drawMade), and its save card.
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file', 'make']);
+    // 'tags' (docs8 F2): the cards that tag people on a library file (tagChips), and the page's Shared with me.
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file', 'make', 'tags']);
     return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
@@ -6068,8 +6117,9 @@
       // cards of several records, never file cards. The console draws the
       // library, Safety Center and logo cards too (docs8 B: 'places'), and
       // the cards that make an order and attach its file (lane G: 'po-file'),
-      // and the card that saves a file Mathis made, with its Undo (docs8 F1: 'make').
-      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make'] : ['multi'];
+      // and the card that saves a file Mathis made, with its Undo (docs8 F1: 'make'),
+      // and the cards that tag people on a library file, with theirs (docs8 F2: 'tags').
+      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make', 'tags'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -6156,6 +6206,26 @@
     b.setAttribute('data-k', key);
     b.onclick = onClick;
     return b;
+  }
+
+  /* docs8 F2: a tag card's people (tag.add, tag.remove), one chip a person,
+   * where the server sent them one by one (the row's chips: the same names
+   * as its words). Any other row, or a card without chips, is left as drawn.
+   * Every name is text. */
+  var TAG_CARD_KINDS = { 'tag.add': true, 'tag.remove': true };
+  function tagChips(c, r, v) {
+    if (!TAG_CARD_KINDS[c && c.kind] || r.key !== 'people' || Object.prototype.hasOwnProperty.call(r, 'before')) return;
+    var list = listOf(r.chips).map(str).filter(Boolean);
+    if (!list.length) return;
+    while (v.firstChild) v.removeChild(v.firstChild);
+    var box = node('span', 'mathis-tag-chips');
+    box.setAttribute('role', 'list');
+    list.forEach(function (name) {
+      var chip = node('span', 'mathis-tag-chip', name);
+      chip.setAttribute('role', 'listitem');
+      box.appendChild(chip);
+    });
+    v.appendChild(box);
   }
 
   /* Drawn again, whole, on every change of state, in its own element; the
@@ -6249,6 +6319,7 @@
           if (r.badge) v.appendChild(node('span', 'mathis-card-new', str(r.badge)));
         }
         if (r.source) v.appendChild(node('div', 'mathis-card-src', str(r.source)));
+        tagChips(c, r, v);
         row.appendChild(v);
         b.appendChild(row);
       });
@@ -7960,12 +8031,23 @@
       add('it', 'That earlier conversation is no longer kept, so I answered this as a new one ' +
                 'without what was said before.').classList.add('mathis-note');
     }
+    noteTagged(payload);
     if (payload.answerTruncated) add('err', 'That answer was cut short — try a narrower question.');
     if (typeof payload.turnsRemaining === 'number' && payload.turnsRemaining <= 5) {
       add('it', payload.turnsRemaining + ' question' +
         (payload.turnsRemaining === 1 ? '' : 's') + ' left today.')
         .classList.add('mathis-note');
     }
+  }
+
+  /* docs8 F2: the done frame's count of files shared with this login that it
+   * has not opened yet (sent only when there are some), handed to the page
+   * for its dot: a number, or null when the frame has none (the page reads
+   * the count again if its dot shows one). */
+  function noteTagged(payload) {
+    if (!api || typeof api.onTagged !== 'function') return;
+    var n = payload && Number(payload.tagged);
+    try { api.onTagged(isFinite(n) && n > 0 ? Math.floor(n) : null); } catch (e) {}
   }
 
   // Only for signed-in users: the login page has no token and no division, and

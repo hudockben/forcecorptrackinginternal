@@ -310,6 +310,8 @@ function filterCard(card, authz) {
         if (r.before !== undefined) o.before = txt(r.before);
         if (r.badge) o.badge = txt(r.badge);
         if (r.source) o.source = txt(r.source);
+        // docs8 F2: a tag card's people, each on its own (the same names as `after`).
+        if (Array.isArray(r.chips) && r.chips.length) o.chips = r.chips.map(txt).filter(Boolean).slice(0, 50);
         return o;
       }),
   })).filter(bl => bl.rows.length || bl.summary);

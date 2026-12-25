@@ -514,15 +514,18 @@ async function claims() {
   const at = tag ? html.indexOf(tag[0]) : -1;
   const comment = at > 0 ? html.slice(html.lastIndexOf('<!--', at), at) : '';
   const named = (comment.match(/\bm(\d+):/g) || []).map(s => Number(s.slice(1, -1)));
-  ok('the page loads the newest widget version its comment names (m26)', tag && Number(tag[1]) === 26 && named.length > 0
-    && Math.max(...named) === Number(tag[1]), [tag && tag[1], named.slice(-4)]);
+  // m26 (this lane, after the branch's m24 and m25) or a later one: the newest the comment names.
+  const v = tag ? Number(tag[1]) : 0;
+  ok('the page loads the newest widget version its comment names (m26 or later)', tag && v >= 26 && named.length > 0
+    && Math.max(...named) === v, [tag && tag[1], named.slice(-4)]);
   const pins = ['scripts/test-mathis-module.js', 'scripts/test-mathis-neurons-page.js', 'scripts/test-mathis-preview-widget-browser.js', 'scripts/test-plan-upload-browser.js'];
-  const pinOf = f => { const s = fs.readFileSync(path.join(ROOT, f), 'utf8'); return /mathis\\?\.js\\?\?v=m26|mathis\.js\?v=m26/.test(s) && !/mathis\\?\.js\\?\?v=m25|mathis\.js\?v=m25/.test(s); };
-  ok('  …and the four tests that pin it agree (m26, no m25)', pins.every(pinOf), pins.filter(f => !pinOf(f)));
+  const pinRe = n => new RegExp('mathis\\\\?\\.js\\\\?\\?v=m' + n + '\\b|mathis\\.js\\?v=m' + n + '\\b');
+  const pinOf = f => { const s = fs.readFileSync(path.join(ROOT, f), 'utf8'); return pinRe(v).test(s) && !pinRe(v - 1).test(s); };
+  ok('  …and the four tests that pin it agree (the page\'s version, not the one before)', pins.every(pinOf), pins.filter(f => !pinOf(f)));
   const widget = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
   ok('the panel\'s questions claim as at the start (byte for byte)',
     widget.includes("return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);"));
-  ok('  …and its caps', /payload\.caps = inConsole\(\) \? \[[^\]]*'make'\] : \['multi'\];/.test(widget));
+  ok('  …and its caps', /payload\.caps = inConsole\(\) \? \[[^\]]*'make'[^\]]*\] : \['multi'\];/.test(widget));
 
   const { ctx, page } = await openConsole('mc.lee');
   await ask(page, 'what jobs are open?');
@@ -777,9 +780,10 @@ async function olderTab() {
   const row = (await q("SELECT id, status FROM mathis_actions WHERE company_code = $1 AND kind = 'library.save' AND status = 'proposed' ORDER BY created_at DESC LIMIT 1", [CO]))[0];
   // The build before: the same console, claiming 'make' neither on its questions nor in its caps.
   const src = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
-  const old = src.replace("'places', 'po-file', 'make']);", "'places', 'po-file']);")
-    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make']", "payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file']");
-  ok('(setup) a console that does not claim \'make\'', old !== src && !/'po-file', 'make'\]/.test(old));
+  // (docs8 F2's 'tags', after it, which a tab from before 'make' never claimed either.)
+  const old = src.replace("'places', 'po-file', 'make', 'tags']);", "'places', 'po-file']);")
+    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make', 'tags']", "payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file']");
+  ok('(setup) a console that does not claim \'make\'', old !== src && !/'po-file', 'make'/.test(old));
   const pb = await newPage(ctx, 'mc.lee');
   const kept = await page.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(sessionStorage))));
   await pb.addInitScript(k => { const o = JSON.parse(k); Object.keys(o).forEach(x => sessionStorage.setItem(x, o[x])); }, kept);

@@ -1347,6 +1347,24 @@
     @media (max-width: 900px) {
       .exec-entry.mathis-entry { margin-top: 0; }
     }
+    /* docs8 F2: files someone tagged this login on in the Mathis library that
+       it has not opened yet, counted beside the name (green, never purple). */
+    .mathis-entry-dot {
+      display: inline-block;
+      min-width: 1.35em;
+      margin-left: 0.45rem;
+      padding: 0 0.35em;
+      border-radius: 999px;
+      background: #16a34a;
+      color: #fff;
+      font-size: 0.62rem;
+      font-weight: 700;
+      line-height: 1.55;
+      text-align: center;
+      vertical-align: 0.12em;
+      letter-spacing: 0;
+    }
+    .mathis-entry-dot[hidden] { display: none; }
 
     .welcome {
       text-align: center;
@@ -2492,7 +2510,7 @@
       <div class="exec-entry-logo"><span class="mathis-entry-mark" aria-hidden="true">M</span></div>
       <div class="exec-entry-text">
         <div class="exec-entry-eyebrow">Ask Anything</div>
-        <div class="exec-entry-name">Mathis</div>
+        <div class="exec-entry-name">Mathis<span class="mathis-entry-dot" id="mathisTagDot" aria-hidden="true" hidden></span></div>
         <div class="exec-entry-sub">Questions across every division you can see</div>
       </div>
     </a>
@@ -2926,6 +2944,60 @@
     if (visibleDivisions.some(d => !FIELD_SIDE.includes(d))) {
       const mathisEntry = document.getElementById('mathisEntry');
       if (mathisEntry) mathisEntry.style.display = 'flex';
+    }
+    // docs8 F2: the green dot, once the door is drawn.
+    {
+      const mathisDoor = document.getElementById('mathisEntry');
+      if (mathisDoor && mathisDoor.style.display === 'flex') watchMathisTags(mathisDoor);
+    }
+
+    // ── Mathis entry dot (docs8 F2) ── how many files someone tagged this
+    // login on in its Mathis library it has not opened yet: the same count
+    // as the Library's Shared with me (GET ?tagged=count, read by the
+    // library's own rule for this login now; a tag never opens a file). Read
+    // now, when the tab is shown again, and every 10 minutes while it shows.
+    // A login with no library (403) gets no dot; any other failure leaves
+    // the dot as it was. A count only: never a file's name.
+    function watchMathisTags(entry) {
+      const POLL_MS = 10 * 60 * 1000;
+      const GAP_MS = 5000;
+      // A server from before Shared with me answers with its whole listing, not a count: then once an hour.
+      const OLDER_MS = 60 * 60 * 1000;
+      const dot = document.getElementById('mathisTagDot');
+      if (!dot) return;
+      const label = entry.getAttribute('aria-label') || 'Open Mathis, the company assistant';
+      let timer = null, readAt = 0, asked = 0, older = false;
+      const draw = n => {
+        const c = Math.max(0, Math.floor(Number(n) || 0));
+        dot.hidden = c < 1;
+        dot.textContent = c > 99 ? '99+' : String(c);
+        entry.setAttribute('aria-label', c > 0 ? `${label}. ${c} ${c === 1 ? 'file' : 'files'} shared with you not opened yet.` : label);
+      };
+      const read = async () => {
+        const mine = ++asked;
+        readAt = Date.now();
+        try {
+          const res = await fetch('/api/ai/mathis-library?tagged=count', { headers: { Authorization: `Bearer ${token}` } });
+          if (mine !== asked) return;
+          if (res.status === 403) { draw(0); return; }
+          if (!res.ok) return;
+          const data = await res.json();
+          const n = Number(data && data.unseen);
+          older = !Number.isFinite(n);
+          if (!older) draw(n);
+        } catch {
+          // Network or server error: the dot stays as it was.
+        }
+      };
+      const arm = () => {
+        clearTimeout(timer);
+        timer = document.visibilityState === 'hidden' ? null : setTimeout(() => { read().then(arm); }, older ? OLDER_MS : POLL_MS);
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { clearTimeout(timer); timer = null; return; }
+        if (Date.now() - readAt >= (older ? OLDER_MS : GAP_MS)) read().then(arm); else arm();
+      });
+      read().then(arm);
     }
 
     // ── Render cards ────────────────────────────────────────────────────────

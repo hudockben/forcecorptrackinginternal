@@ -187,6 +187,16 @@ async function peopleWords(b, s, people, links) {
   });
 }
 
+/**
+ * docs8 F2: the card's people row: the names in words (what the model and
+ * an older console read), and each name on its own as `chips`, which the
+ * console draws as one chip a person. The same names, nothing more.
+ */
+function peopleRow(P, label, words) {
+  const list = (words || []).map(w => txt(w)).filter(Boolean);
+  return P.row('people', label, listWords(list), list.length ? { chips: list } : undefined);
+}
+
 /** The file the words name, as this login reads it now. → { s, row, docId } | a build answer. */
 async function whichFile(b, inp, kind) {
   const F = files();
@@ -278,7 +288,8 @@ async function buildAdd(b, input) {
     record: title, summary: `${title} \u00b7 ${listWords(names)}` });
   card.blocks.push({ heading: 'Library', rows: [
     P.row('file', 'File', title),
-    P.row('people', names.length === 1 ? 'Person' : 'People', listWords(await peopleWords(b, s, shown, who.links))),
+    // docs8 F2: each person also on its own (chips), for the console that draws them so.
+    peopleRow(P, names.length === 1 ? 'Person' : 'People', await peopleWords(b, s, shown, who.links)),
     n.note ? P.row('note', 'Note', n.note) : null,
   ].filter(Boolean) });
   if (manager) P.section(card, 'cant_open', 'Not tagged', cantLines);
@@ -342,7 +353,7 @@ async function buildRemove(b, input) {
   const card = P.baseCard(b, { kind, division, title: `Take ${names.length === 1 ? names[0] : plural(names.length, 'person', 'people')} off ${title}`,
     record: title, summary: `${title} \u00b7 ${listWords(names)}` });
   card.blocks.push({ heading: 'Library', rows: [P.row('file', 'File', title),
-    P.row('people', names.length === 1 ? 'Person' : 'People', listWords(await peopleWords(b, s, who.people, who.links)))] });
+    peopleRow(P, names.length === 1 ? 'Person' : 'People', await peopleWords(b, s, who.people, who.links))] });
   P.section(card, 'afterwards', 'Afterwards', [
     manager ? 'It leaves their Shared with me list. Whoever could open it still can' : 'Only tags you made are taken off. Whoever could open it still can',
     'Undo (for 24 hours) puts the tags back, for anyone who can still open the file',
@@ -540,10 +551,12 @@ async function buildUndo(b, row, item, check) {
   const tagIds = idsOf(after.tagIds);
   const rows = manager ? await T.peopleRows(b.sql, b.authz, idsOf(after.userIds)) : [];
   const who = manager ? (rows.length ? listWords(rows.map(r => txt(r.username))) : 'No one') : (reqOf(item).mode === 'me' ? 'You' : 'The people this card named');
+  // docs8 F2: the people by name, as chips, only where the card names them (a manager's).
+  const whoRow = manager && rows.length ? peopleRow(P, 'People', rows.map(r => txt(r.username))) : P.row('people', 'People', who);
   if (row.kind === ADD) {
     const kind = REMOVE;
     const card = P.baseCard(b, { kind, division: DIVISION, title: `Take the tags off ${title}`, record: title, summary: `${title} \u00b7 ${who}` });
-    card.blocks.push({ heading: 'Library', rows: [P.row('file', 'File', title), P.row('people', 'People', who)] });
+    card.blocks.push({ heading: 'Library', rows: [P.row('file', 'File', title), whoRow] });
     P.section(card, 'afterwards', 'Afterwards', ['It leaves their Shared with me list. Whoever could open it still can',
       'Undo (for 24 hours) puts the tags back, for anyone who can still open the file']);
     return {
@@ -554,7 +567,7 @@ async function buildUndo(b, row, item, check) {
   }
   const kind = ADD;
   const card = P.baseCard(b, { kind, division: DIVISION, title: `Put the tags back on ${title}`, record: title, summary: `${title} \u00b7 ${who}` });
-  card.blocks.push({ heading: 'Library', rows: [P.row('file', 'File', title), P.row('people', 'People', who)] });
+  card.blocks.push({ heading: 'Library', rows: [P.row('file', 'File', title), whoRow] });
   P.section(card, 'afterwards', 'Afterwards', [manager ? 'Only people who can still open the file get their tag back' : T.ONLY_OPENERS,
     'A tag never lets anyone open a file', 'Undo (for 24 hours) takes the tags off']);
   return {

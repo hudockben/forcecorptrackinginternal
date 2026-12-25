@@ -549,6 +549,62 @@ async function status(ctx) {
   ok('"tag_seen" for a file one cannot open: 404, as a missing file', ts.statusCode === 404, [ts.statusCode, ts.body]);
 }
 
+async function drawerStatus(ctx) {
+  section('docs8 F2: ?tags=mine, the drawer\'s Opened / Not yet in one read, by tagStatus\'s own rule; the card\'s people as chips');
+  const d = ctx.spec;
+  if (!d || !ctx.memo) { ok('the files from T(E)1 and T(E)2', false); return; }
+  await age();
+  const mine = async u => drawer('GET', '/api/ai/mathis-library?tags=mine', null, u);
+  const one = async (u, id) => ((await drawer('GET', `/api/ai/mathis-library?tags=${id}`, null, u)).body || {}).tags;
+  const r = await mine('tg.owner');
+  const files = (r.body && r.body.files) || [];
+  ok('the owner: a list of files, each exactly as ?tags=<id> gives it', r.statusCode === 200 && Array.isArray(r.body && r.body.files) && files.length > 0
+    && (await Promise.all(files.map(async f => flat(f.tags) === flat(await one('tg.owner', f.id))))).every(Boolean), [r.statusCode, r.body]);
+  ok('  the spec among them, with tg.l3', files.some(f => f.id === d.id && f.tags.some(t => t.username === 'tg.l3')), files);
+  ok('  no time anywhere in it', !/\d{4}-\d{2}-\d{2}|seen_at|seenAt|created/.test(flat(r.body)));
+  const t2 = await mine('tg.t2');
+  ok('tg.t2 (tagged people on a file it reads but does not manage): an empty list', t2.statusCode === 200 && flat(t2.body) === flat({ files: [] }), [t2.statusCode, t2.body]);
+  const l3 = await mine('tg.l3');
+  ok('tg.l3 (tagged nobody): an empty list', l3.statusCode === 200 && flat(l3.body) === flat({ files: [] }), [l3.statusCode, l3.body]);
+  const fld = await mine('tg.field');
+  ok('a field-only login (no library): 403, as the rest of the drawer', fld.statusCode === 403, [fld.statusCode, fld.body]);
+  // A file the owner tagged on, then moved to the trash: left out, as ?tags=<id> answers it.
+  const gone = await paving3('Status Trash Spec');
+  await plantTag(gone.id, 'tg.l3', 'tg.owner');
+  const withIt = (((await mine('tg.owner')).body || {}).files || []).some(f => f.id === gone.id);
+  await lib.deleteDoc(sql, await authzOf('tg.owner'), gone.id, {});
+  const without = (((await mine('tg.owner')).body || {}).files || []).some(f => f.id === gone.id);
+  ok('  a file it tagged on is listed, and left out once it is in the trash', withIt && !without && flat(await one('tg.owner', gone.id)) === flat([]), [withIt, without]);
+  // A login demoted out of managing the file: its tags on it leave its list.
+  const pv = await paving3('Status Demote Spec', { owner: 'tg.l3y' });
+  await plantTag(pv.id, 'tg.l3', 'tg.l3y');
+  const before = (((await mine('tg.l3y')).body || {}).files || []).some(f => f.id === pv.id);
+  const roles = ROLES['tg.l3y'];
+  await setRolesNow('tg.l3y', { turf: 'level1' });
+  const after = await mine('tg.l3y');
+  await setRolesNow('tg.l3y', roles);
+  ok('  a file it can no longer read now: left out (read by the login\'s rule now)', before && after.statusCode === 200
+    && !((after.body && after.body.files) || []).some(f => f.id === pv.id), [before, after.statusCode, after.body]);
+  // The card's people row: the names in words, and each on its own as chips (the console draws one chip a person).
+  const c = await paving3('Chip Spec');
+  const p = await tagIt('tg.owner', c, ['tg.l3', 'tg.l3y']);
+  const row = p.card ? rowOf(p.card, 'people') : {};
+  ok('the tag card\'s people row: chips, the same names as its words', Array.isArray(row.chips) && flat(row.chips) === flat(['tg.l3', 'tg.l3y'])
+    && row.after === 'tg.l3 and tg.l3y', row);
+  const pv2 = require(root('api/lib/mathis-actions/preview.js'));
+  const filtered = pv2.filterCard(p.card || {}, await authzOf('tg.owner'));
+  const fr = (filtered.blocks || []).flatMap(b => b.rows || []).find(x => x.key === 'people') || {};
+  ok('  filterCard passes them on (text only)', flat(fr.chips) === flat(['tg.l3', 'tg.l3y']), fr);
+  const dirty = JSON.parse(JSON.stringify(p.card || {}));
+  for (const b of dirty.blocks || []) for (const x of b.rows || []) if (x.key === 'people') x.chips = [123, null, '', 'tg.l3'].concat(Array.from({ length: 60 }, (_, i) => `tg.z${i}`));
+  const dr = (pv2.filterCard(dirty, await authzOf('tg.owner')).blocks || []).flatMap(b => b.rows || []).find(x => x.key === 'people') || {};
+  ok('  chips that are not all text (a number, null, an empty one, 64 in all): text only, none empty, at most 50', Array.isArray(dr.chips) && dr.chips.length === 50
+    && dr.chips.every(x => typeof x === 'string' && x.length > 0) && dr.chips[0] === '123' && dr.chips[1] === 'tg.l3', dr.chips);
+  const one1 = await tagIt('tg.owner', c, ['tg.l3']);
+  ok('  one person: one chip, and the words as before', flat((one1.card ? rowOf(one1.card, 'people') : {}).chips) === flat(['tg.l3'])
+    && (one1.card ? rowOf(one1.card, 'people') : {}).after === 'tg.l3', one1.card && rowOf(one1.card, 'people'));
+}
+
 async function madeFiles() {
   section('T(E)3: a made file whose keys need Turf level 3, filed "Turf, level 1 and up" (a fixture: D2 forbids it)');
   await age();
@@ -1312,7 +1368,7 @@ async function schemaPins() {
   try {
     await setUp();
     const ctx = {};
-    const steps = [guardBefore, guards, tagBasics, noWidening, status, madeFiles, demoted, people, fromFiles, notes, atConfirm, untagging, limits, removals, edges,
+    const steps = [guardBefore, guards, tagBasics, noWidening, status, drawerStatus, madeFiles, demoted, people, fromFiles, notes, atConfirm, untagging, limits, removals, edges,
       fileLife, oldConsoles, intentProbes, planTurnNote, counts, readerShape, schemaPins];
     for (const step of steps) {
       try { await step(ctx); } catch (e) { ok(`${step.name} ran to its end`, false, e && (e.stack || e.message)); }

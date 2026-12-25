@@ -768,9 +768,9 @@ async function olderTab() {
   // questions nor in its caps.
   const src = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
   // (With docs8 B's 'places' before it in both lists, and docs8 F1's
-  // 'make' after it, which a tab from before 'po-file' never claimed either.)
-  const old = src.replace("'compare', 'places', 'po-file', 'make'])", "'compare', 'places'])")
-    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make']", "payload.caps = inConsole() ? ['files', 'multi', 'places']");
+  // 'make' and F2's 'tags' after it, which a tab from before 'po-file' never claimed either.)
+  const old = src.replace("'compare', 'places', 'po-file', 'make', 'tags'])", "'compare', 'places'])")
+    .replace("payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make', 'tags']", "payload.caps = inConsole() ? ['files', 'multi', 'places']");
   ok('(setup) a console that does not claim \'po-file\'', old !== src && !/'po-file'(?:, '[a-z-]+')*\]/.test(old));
   const pb = await newPage(ctx, 'alex.r');
   // The same conversation, as a second tab of it would open it.

@@ -977,6 +977,46 @@
     #mathis-module .mathis-cbtn.mathis-made-save { background: #16a34a; border-color: #16a34a; color: #fff; font-weight: 600; }
     #mathis-module .mathis-cbtn.mathis-made-save:hover:not([disabled]) { background: #15803d; border-color: #15803d; }
 
+    /* Shared with me (docs8 F2): files someone tagged this login on, above
+       the folders; the Library button's dot counts the ones not opened yet.
+       Green on white, slate text; Remove in the drawer's red. */
+    .lib-dot { display: inline-block; min-width: 1.35em; margin-left: 0.4rem; padding: 0 0.35em; border-radius: 999px;
+      background: #16a34a; color: #fff; font: 700 0.68rem/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: center; vertical-align: 0.1em; }
+    .lib-dot[hidden] { display: none; }
+    /* With Share in the bar, on a phone or small tablet the dot sits on the
+       Library button's corner, as the count on History does, taking no room
+       of its own: the bar still fits 320 px. */
+    @media (max-width: 600px) {
+      body.can-share #openLibrary { position: relative; }
+      body.can-share .bar .lib-dot { position: absolute; top: -3px; right: -3px; margin: 0; min-width: 15px; height: 15px; padding: 0 3px;
+        line-height: 15px; font-size: 0.6rem; }
+    }
+    .lib-shared { margin: 0 1.1rem 0.7rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; min-width: 0; }
+    .lib-shared[hidden], #libDrawer.finding #libShared { display: none; }
+    .lib-shared-h { margin: 0; font: 600 0.8rem/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    .lib-shared-h button { display: flex; align-items: center; gap: 0.45rem; width: 100%; padding: 0.55rem 0.75rem; background: none; border: none;
+      border-radius: 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+    .lib-shared-h button:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    .lib-shared-h button::after { content: ""; margin-left: auto; width: 0.42rem; height: 0.42rem; border-right: 2px solid #64748b;
+      border-bottom: 2px solid #64748b; transform: rotate(45deg); transition: transform 0.15s; }
+    .lib-shared-h button[aria-expanded="false"]::after { transform: rotate(-45deg); }
+    .lib-shared-n { padding: 0 0.45rem; border-radius: 999px; background: #e8f7ee; color: #15803d; font-size: 0.7rem; font-weight: 600; }
+    .lib-shared-n[hidden] { display: none; }
+    .lib-shared-list { list-style: none; margin: 0; padding: 0 0.75rem; max-height: 40vh; overflow-y: auto; }
+    .lib-shared-list[hidden] { display: none; }
+    .lib-shared-list li { padding: 0.6rem 0; border-top: 1px solid #edf0f4; min-width: 0; }
+    .lib-shared-new { margin-left: 0.4rem; padding: 0 0.4rem; border-radius: 5px; background: #e8f7ee; color: #15803d; font-size: 0.68rem; font-weight: 600; }
+    .lib-shared-note { margin-top: 0.3rem; padding-left: 0.6rem; border-left: 3px solid #e2e8f0; font-size: 0.76rem; line-height: 1.45; color: #334155;
+      white-space: pre-wrap; overflow-wrap: anywhere; }
+    .lib-shared-line { padding: 0 0.75rem 0.55rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.7rem; }
+    .lib-shared-line:empty { display: none; }
+    .lib-shared-line.err { color: var(--red); }
+    .lib-shared-line .btn { font-size: 0.76rem; padding: 0.05rem 0; color: var(--link); font-weight: 500; }
+    /* A row this login tagged people on: who opened it (no times). */
+    .lib-tagst { margin-top: 0.3rem; font-size: 0.72rem; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+    .lib-tagst b { font-weight: 600; color: #334155; }
+    .lib-tagst .on { color: #15803d; font-weight: 600; }
+
     @media print {
       .bar, .scrim, .drawer { display: none !important; }
       body { height: auto; }
@@ -1051,11 +1091,14 @@
        the Turf and Paving sales jobs table shows the job alone; m26: a chat
        file filed into the library's folders, the Safety Center or the
        report logo, claimed as 'places', a card that makes a purchase order
-       and attaches the file it was read from, claimed as 'po-file', and a
-       file Mathis made drawn as a card to preview, download or save, and
-       its save card, claimed as 'make', all sent in the caps of Confirm,
-       Cancel and Undo, so a reload after this push gets the widget that
-       claims them). -->
+       and attaches the file it was read from, claimed as 'po-file', a file
+       Mathis made drawn as a card to preview, download or save, and its
+       save card, claimed as 'make', and files someone tagged this login
+       on — tagged, taggedCount, tagStatus, tagStatuses, markSeen, untag and
+       untagUndo, which Shared with me, the Library dot and a row's Opened /
+       Not yet need — and the tag cards with their people as chips, claimed
+       as 'tags', all sent in the caps of Confirm, Cancel and Undo, so a
+       reload after this push gets the widget that claims them). -->
   <script src="mathis.js?v=m26" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
@@ -1085,7 +1128,7 @@
          one (openShared), for a conversation of this person's own with an
          answer in it. -->
     <button class="btn" id="shareThread" type="button" aria-controls="sharePop" aria-expanded="false" hidden>Share</button>
-    <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
+    <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library<span class="lib-dot" id="libDot" aria-hidden="true" hidden></span></button>
     <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History<span class="h-badge" id="historyBadge" aria-hidden="true" hidden></span></button>
     <!-- A division's change log: its administrators and platform admins only (the server decides). -->
     <button class="btn" id="openLog" type="button" aria-controls="logDrawer" aria-expanded="false" hidden>Changes</button>
@@ -1139,6 +1182,17 @@
       <button class="btn lib-q-x" id="libQClear" type="button" aria-label="Clear the search" hidden>&times;</button>
     </div>
     <div class="lib-sr" id="libFindLive" role="status" aria-live="polite"></div>
+    <!-- Shared with me (docs8 F2): files someone tagged this login on, newest
+         first, only while this login can open them now (the server's own
+         rule: a tag never opens a file). Each shows who shared it and their
+         note, with Open, Mark as seen and Remove from my list. Shown only
+         where the widget has library.tagged and there is something on it;
+         the search's results step it aside. -->
+    <section class="lib-shared" id="libShared" aria-labelledby="libSharedHead" hidden>
+      <h3 class="lib-shared-h"><button type="button" id="libSharedHead" aria-expanded="true" aria-controls="libSharedList">Shared with me<span class="lib-shared-n" id="libSharedNew" hidden></span></button></h3>
+      <ul class="lib-shared-list" id="libSharedList"></ul>
+      <div class="lib-s lib-shared-line" id="libSharedLine" role="status" aria-live="polite"></div>
+    </section>
     <!-- Where the drawer is, inside a folder: each folder above is a way back. -->
     <nav class="lib-crumbs" id="libCrumbs" aria-label="Where you are in the library" hidden><ol></ol></nav>
     <!-- Who can read what is added here: a file, or a new folder. Inside a
@@ -2660,6 +2714,7 @@
         catalogRetry = false;
         drawAccess();
         if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
+        if (window.libShared) window.libShared.catalog(catalog);   // docs8 F2
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
         // Choosing became possible (or stopped being): the map is built
@@ -4639,6 +4694,8 @@
         w.textContent = DRAWING_LINE;
         li.appendChild(w);
       }
+      // docs8 F2: who opened it, for a file this login tagged people on and manages (the Shared with me script below).
+      if (window.libShared) window.libShared.rowStatus(li, d);
       const msg = document.createElement('div');
       msg.className = 'lib-s err';
       if (libNote && libNote.key === key) { msg.textContent = libNote.text; libNote.shown = true; }
@@ -7041,6 +7098,8 @@
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
         loadLibrary();
+        // docs8 F2: Shared with me and the rows' Opened / Not yet, read again with it.
+        if (window.libShared) window.libShared.opened();
         document.getElementById('closeLibrary').focus();
       }
     }
@@ -7537,6 +7596,8 @@
         drawAccess();
         // A login with only its own entries has no library to open.
         if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
+        // docs8 F2: Shared with me starts reading once the page knows the login has a library.
+        if (window.libShared) window.libShared.catalog(catalog);
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
         mapWidget = M;
@@ -7577,6 +7638,306 @@
       window.addEventListener('resize', fit);
       fit();
     }
+  </script>
+  <!-- docs8 F2: Shared with me, the Library dot, and a row's Opened / Not
+       yet. Its own script: it drives #libShared, #libDot and the rows'
+       .lib-tagst through window.Mathis.library alone, and the drawer's
+       script above calls it in two places (opening the drawer, drawing a
+       file's row). Every value is set as text. -->
+  <script>
+    (() => {
+      // Read on load, when the tab is shown again, and every 10 minutes while it shows.
+      const POLL_MS = 10 * 60 * 1000;
+      // Tabs switched back and forth quickly ask once.
+      const GAP_MS = 5000;
+      // A server from before Shared with me answers the count with its whole listing: then once an hour.
+      const OLDER_MS = 60 * 60 * 1000;
+      // on: this page and widget have Shared with me; started: reading (once the catalogue says the
+      // login has a library; a field-only login's is never asked); cat: 'ok' or 'field' once known.
+      const sh = { on: false, started: false, cat: null, list: null, unseen: 0, status: new Map(), removed: null, line: '', lineErr: false,
+                   expanded: true, timer: null, readAt: 0, askedList: 0, askedCount: 0, askedStatus: 0, older: false };
+      const $ = id => document.getElementById(id);
+      const L = () => window.Mathis && window.Mathis.library;
+      const drawerOpen = () => document.body.classList.contains('library');
+      const el = (tag, cls, text) => {
+        const x = document.createElement(tag);
+        if (cls) x.className = cls;
+        if (text != null) x.textContent = String(text);
+        return x;
+      };
+      const dayWords = iso => {
+        const d = iso ? new Date(iso) : null;
+        return d && !isNaN(d) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+      };
+      const listUnseen = () => (sh.list || []).filter(t => t && !t.seen).length;
+
+      // The dot on the Library button: the unseen count, the list's own (one server function).
+      function setDot(n) {
+        sh.unseen = Math.max(0, Math.floor(Number(n) || 0));
+        const dot = $('libDot');
+        const btn = $('openLibrary');
+        if (!dot || !btn) return;
+        dot.hidden = sh.unseen < 1;
+        dot.textContent = sh.unseen > 99 ? '99+' : String(sh.unseen);
+        if (sh.unseen > 0) btn.setAttribute('aria-label', 'Library, ' + sh.unseen + (sh.unseen === 1 ? ' file' : ' files') + ' shared with you not opened yet');
+        else btn.removeAttribute('aria-label');
+      }
+
+      function say(text, isErr) { sh.line = text || ''; sh.lineErr = Boolean(isErr); sh.removed = null; draw(); }
+
+      function readList() {
+        const asked = ++sh.askedList;
+        return L().tagged().then(j => {
+          if (asked !== sh.askedList || !sh.started) return;
+          sh.list = j.tagged.filter(t => t && t.document && typeof t.document === 'object');
+          setDot(Number(j.unseen) >= 0 ? j.unseen : listUnseen());
+          draw();
+        }, err => {
+          if (asked !== sh.askedList) return;
+          // No library (403): nothing listed and no dot. Anything else keeps what was shown.
+          if (err && err.status === 403) { sh.list = []; setDot(0); draw(); return; }
+          if (drawerOpen() && sh.list && sh.list.length) { sh.line = 'Could not read Shared with me just now.'; sh.lineErr = true; draw(); }
+        });
+      }
+
+      function readCount() {
+        const asked = ++sh.askedCount;
+        return L().taggedCount().then(n => {
+          if (asked !== sh.askedCount || !sh.started) return;
+          sh.older = false;
+          // The list on screen is read again when it no longer says the same, so the two always agree.
+          if (drawerOpen() && sh.list && n !== listUnseen()) return readList();
+          setDot(n);
+        }, err => {
+          if (asked !== sh.askedCount) return;
+          if (err && err.status === 403) setDot(0);
+          // An answer that is not a count (a server from before this): asked again once an hour, not every 10 minutes.
+          sh.older = Boolean(err && err.older);
+        });
+      }
+
+      function readStatuses() {
+        if (typeof L().tagStatuses !== 'function') return Promise.resolve();
+        const asked = ++sh.askedStatus;
+        return L().tagStatuses().then(j => {
+          if (asked !== sh.askedStatus) return;
+          sh.status = new Map((j.files || []).filter(f => f && Array.isArray(f.tags)).map(f => [Number(f.id), f.tags]));
+          document.querySelectorAll('#libList li.lib-i').forEach(li => { if (li._tagSt) fillStatus(li._tagSt, li._tagDoc); });
+        }, () => {});
+      }
+
+      function refresh() {
+        sh.readAt = Date.now();
+        return drawerOpen() ? Promise.all([readList(), readStatuses()]) : readCount();
+      }
+      function arm() {
+        clearTimeout(sh.timer);
+        sh.timer = !sh.started || document.visibilityState === 'hidden' ? null : setTimeout(tick, sh.older ? OLDER_MS : POLL_MS);
+      }
+      function tick() { return refresh().then(arm, arm); }
+
+      // ── A file row's Opened / Not yet: only one this login manages and tagged people on ──
+      function fillStatus(box, d) {
+        const tags = d && d.canManage ? sh.status.get(Number(d.id)) : null;
+        box.textContent = '';
+        box.hidden = !(tags && tags.length);
+        if (box.hidden) return;
+        box.appendChild(el('b', null, 'Tagged: '));
+        tags.forEach((t, i) => {
+          if (i) box.appendChild(document.createTextNode(' \u00b7 '));
+          box.appendChild(document.createTextNode(String(t.username || '') + ' \u2014 '));
+          box.appendChild(el('span', t.status === 'Opened' ? 'on' : null, t.status === 'Opened' ? 'Opened' : 'Not yet'));
+        });
+      }
+      function rowStatus(li, d) {
+        if (!sh.started || !li || !d) return;
+        const box = el('div', 'lib-tagst');
+        li._tagSt = box;
+        li._tagDoc = d;
+        fillStatus(box, d);
+        li.appendChild(box);
+      }
+
+      // ── Shared with me ──
+      function entry(t, i) {
+        const d = t.document;
+        const li = el('li');
+        li.dataset.tag = String(Number(d.id));
+        const title = el('div', 'lib-t', d.title || d.filename || 'Untitled');
+        if (!t.seen) title.appendChild(el('span', 'lib-shared-new', 'New'));
+        li.appendChild(title);
+        const when = dayWords(t.sharedAt);
+        li.appendChild(el('div', 'lib-m', (t.sharedBy ? 'Shared by ' + t.sharedBy : 'Shared with you') + (when ? ' \u00b7 ' + when : '')));
+        if (t.note) li.appendChild(el('div', 'lib-shared-note', '\u201c' + t.note + '\u201d'));
+        const msg = el('div', 'lib-s err');
+        const acts = el('div', 'lib-acts');
+        const btn = (label, part, go, cls) => {
+          const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label);
+          b.type = 'button';
+          b.dataset.part = part;
+          // The line under the list speaks for the last action only.
+          b.onclick = () => { sh.line = ''; go(b); };
+          acts.appendChild(b);
+          return b;
+        };
+        const lib = L();
+        const canPreview = typeof lib.preview === 'function' && typeof lib.previewable === 'function' && lib.previewable(d);
+        if (canPreview || d.downloadable) {
+          const open = btn(canPreview ? 'Open' : 'Download', 'open', b => {
+            msg.textContent = '';
+            const shown = canPreview ? lib.preview(d, { from: b }) : lib.download(d.id);
+            Promise.resolve(shown).then(r => {
+              if (r && r.ok === false && r.error && r.error !== 'closed' && !document.querySelector('.mpv-root')) msg.textContent = r.error;
+            }, err => { msg.textContent = (err && err.message) || 'The download did not finish.'; });
+            // Opened: seen, whatever the reader asks for first. The list is read again once the reader
+            // is up (and drawn again once it closes), so the Open it gives the focus back to is still there.
+            if (!t.seen) Promise.all([lib.markSeen(d.id).catch(() => null), Promise.resolve(shown).catch(() => null)]).then(() => readList());
+          }, canPreview ? null : 'lib-dl');
+          open.setAttribute('aria-label', (canPreview ? 'Open ' : 'Download ') + (d.title || 'the file'));
+        }
+        if (!t.seen) {
+          btn('Mark as seen', 'seen', b => {
+            b.disabled = true;
+            msg.textContent = '';
+            lib.markSeen(d.id).then(() => { sh.focus = { id: Number(d.id), part: 'open' }; return readList(); },
+              err => { b.disabled = false; msg.textContent = (err && err.message) || 'Could not mark it as seen.'; if (err && err.status === 404) readList(); });
+          });
+        }
+        btn('Remove from my list', 'remove', b => {
+          if (!confirm('Remove "' + (d.title || 'this file') + '" from your Shared with me list? Nothing else changes: if you can open it now, you still can.')) return;
+          b.disabled = true;
+          msg.textContent = '';
+          lib.untag(d.id).then(() => {
+            const next = (sh.list || [])[i + 1] || (sh.list || [])[i - 1];
+            sh.focus = next ? { id: Number(next.document.id), part: 'remove' } : { undo: true };
+            sh.removed = { id: Number(d.id), title: d.title || d.filename || 'the file' };
+            sh.line = '';
+            return readList();
+          }, err => { b.disabled = false; msg.textContent = (err && err.message) || 'Could not take it off your list.'; if (err && err.status === 404) readList(); });
+        });
+        li.appendChild(acts);
+        li.appendChild(msg);
+        return li;
+      }
+
+      function undoRemove(b) {
+        const r = sh.removed;
+        if (!r) return;
+        b.disabled = true;
+        L().untagUndo(r.id).then(() => {
+          sh.focus = { id: r.id, part: 'remove' };
+          say('Back on your list: \u201c' + r.title + '\u201d.', false);
+          return readList();
+        }, err => { say((err && err.message) || 'Could not put it back.', true); });
+      }
+
+      // The reader open over the page (it hands the focus back to the button that opened it):
+      // the list is drawn once it closes, never under it.
+      const readerOpen = () => Boolean(document.querySelector('body > .mpv-root'));
+      let afterReader = null;
+      function drawAfterReader() {
+        if (afterReader) return;
+        afterReader = new MutationObserver(() => {
+          if (readerOpen()) return;
+          afterReader.disconnect();
+          afterReader = null;
+          draw();
+        });
+        afterReader.observe(document.body, { childList: true });
+      }
+
+      function draw() {
+        const box = $('libShared');
+        if (!box || !sh.started) return;
+        if (readerOpen()) { drawAfterReader(); return; }
+        const list = sh.list || [];
+        const unseen = listUnseen();
+        box.hidden = !(list.length || sh.removed || sh.line);
+        // Open until the person folds it; then as they left it.
+        const head = $('libSharedHead');
+        const expanded = sh.expanded !== false;
+        head.setAttribute('aria-expanded', String(expanded));
+        const n = $('libSharedNew');
+        n.hidden = unseen < 1;
+        n.textContent = unseen + ' new';
+        const ul = $('libSharedList');
+        // The entry and button that have the focus now keep it across the redraw.
+        const had = ul.contains(document.activeElement) ? document.activeElement.closest('li[data-tag]') : null;
+        const keep = had ? { id: Number(had.dataset.tag), part: document.activeElement.dataset.part || '' } : null;
+        ul.hidden = !expanded || !list.length;
+        ul.textContent = '';
+        list.forEach((t, i) => ul.appendChild(entry(t, i)));
+        const line = $('libSharedLine');
+        line.textContent = '';
+        line.classList.toggle('err', Boolean(sh.line) && sh.lineErr);
+        if (sh.removed) {
+          line.appendChild(el('span', null, 'Removed \u201c' + sh.removed.title + '\u201d from your list.'));
+          const u = el('button', 'btn', 'Undo');
+          u.type = 'button';
+          u.id = 'libSharedUndo';
+          u.onclick = () => undoRemove(u);
+          line.appendChild(u);
+        } else if (sh.line) line.textContent = sh.line;
+        // Where the focus goes after an action on the list: the next entry, or Undo.
+        const f = sh.focus || keep;
+        sh.focus = null;
+        if (f && drawerOpen()) {
+          const row = f.id != null ? ul.querySelector('li[data-tag="' + f.id + '"]') : null;
+          const target = (row && (row.querySelector('[data-part="' + f.part + '"]') || row.querySelector('button')))
+            || (f.undo && $('libSharedUndo')) || head;
+          if (target && !box.hidden) target.focus();
+        }
+      }
+
+      function start() {
+        if (!sh.on || sh.started || sh.cat !== 'ok') return;
+        sh.started = true;
+        tick();
+      }
+
+      function onTagged(n) {
+        if (!sh.started) return;
+        if (typeof n === 'number') {
+          if (drawerOpen() && sh.list && n !== listUnseen()) readList();
+          else setDot(n);
+        } else if (sh.unseen > 0) readCount();
+      }
+
+      window.libShared = {
+        rowStatus,
+        opened() { if (sh.started) { sh.readAt = Date.now(); readList(); readStatuses(); } },
+        // The page's catalogue, read (or read again): a field-only login has no library, so
+        // nothing is asked and nothing drawn; any other (or one not read) starts the reads.
+        catalog(c) {
+          sh.cat = c && c.fieldOnly ? 'field' : 'ok';
+          if (sh.cat === 'ok') { start(); return; }
+          sh.started = false;
+          clearTimeout(sh.timer);
+          sh.timer = null;
+          sh.list = null;
+          setDot(0);
+          const box = $('libShared');
+          if (box) box.hidden = true;
+        },
+      };
+
+      document.addEventListener('DOMContentLoaded', () => {
+        const M = window.Mathis;
+        const lib = M && M.library;
+        // Signed in, with a widget that has Shared with me (an older cached one has none: no dot, no list).
+        if (!localStorage.getItem('fct_token') || !lib || typeof lib.list !== 'function') return;
+        if (typeof lib.tagged !== 'function' || typeof lib.taggedCount !== 'function' || typeof lib.markSeen !== 'function') return;
+        sh.on = true;
+        M.onTagged = onTagged;
+        $('libSharedHead').onclick = () => { sh.expanded = $('libSharedHead').getAttribute('aria-expanded') !== 'true'; draw(); };
+        document.addEventListener('visibilitychange', () => {
+          if (!sh.started) return;
+          if (document.visibilityState === 'hidden') { clearTimeout(sh.timer); sh.timer = null; return; }
+          if (Date.now() - sh.readAt >= (sh.older ? OLDER_MS : GAP_MS)) tick(); else arm();
+        });
+        start();
+      });
+    })();
   </script>
 </body>
 </html>

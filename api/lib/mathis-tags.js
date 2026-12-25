@@ -12,6 +12,7 @@
  *   taggedList / taggedCount                      Shared with me, and its unseen count
  *   markSeen(sql, authz, docId)                   opened, downloaded or read
  *   tagStatus(sql, authz, docId)                  "Opened" / "Not yet", to a manager
+ *   tagStatusMine(sql, authz)                     the same for every file it tagged people on (F2's drawer)
  *   lookUp, rosterLinks, opensFor                 the card's picker and its checks
  *
  * Every read still runs the library's own rule for the person reading
@@ -714,6 +715,40 @@ async function tagStatus(sql, authz, docId) {
   return { tags: rowsOf(r).map(x => ({ username: txt(x.username), status: x.seen === true || x.seen === 't' ? 'Opened' : 'Not yet' })) };
 }
 
+/**
+ * docs8 F2: tagStatus for every file this login tagged people on and manages
+ * now, in one read, for the Library drawer's rows (one request, not one per
+ * row). The same rule as tagStatus, file by file: the file read by this
+ * login's own rule now (readableRows with the folder chain, a made file's
+ * keys through madeSeen), managed by it (manageableBy), and only the tags it
+ * made, with no times. Any other file is left out, as tagStatus answers it
+ * with an empty list. → { files: [{ id, tags: [{ username, status }] }] }
+ */
+async function tagStatusMine(sql, authz) {
+  const L = lib();
+  const s0 = L.libraryScope(authz);
+  if (!s0) return { files: [] };
+  const mine = rowsOf(await sql`SELECT DISTINCT doc_id FROM mathis_library_tags
+    WHERE company_code = ${s0.companyCode} AND tagged_by = ${s0.userId} AND removed_at IS NULL
+    ORDER BY doc_id DESC LIMIT ${LIST_MAX}`).map(r => Number(r.doc_id));
+  if (!mine.length) return { files: [] };
+  const s = await L.withFolders(sql, s0);
+  const rows = await L._made.madeSeen(sql, authz, await L.readableRows(sql, s, mine));
+  const ids = rows.filter(r => L.manageableBy(s, r)).map(r => Number(r.id));
+  if (!ids.length) return { files: [] };
+  const r = await sql`SELECT t.doc_id, u.username, t.seen_at IS NOT NULL AS seen
+    FROM mathis_library_tags t JOIN users u ON u.id = t.user_id
+    WHERE t.company_code = ${s.companyCode} AND t.doc_id = ANY(${ids}::bigint[]) AND t.tagged_by = ${s.userId} AND t.removed_at IS NULL
+    ORDER BY t.doc_id DESC, lower(u.username), t.id`;
+  const byDoc = new Map();
+  for (const x of rowsOf(r)) {
+    const id = Number(x.doc_id);
+    if (!byDoc.has(id)) byDoc.set(id, []);
+    byDoc.get(id).push({ username: txt(x.username), status: x.seen === true || x.seen === 't' ? 'Opened' : 'Not yet' });
+  }
+  return { files: [...byDoc.entries()].map(([id, tags]) => ({ id, tags })) };
+}
+
 // ── A conversation that read plans (the note's money scrub) ─────────────────
 
 /**
@@ -752,6 +787,8 @@ module.exports = {
   readerOf, cleanNote, scrubNote, peopleRows, lookUp, rosterLinks, rowsByUsername, sharingWords, cantOpenLine, opensFor, readFile,
   tagPeople, untag, restoreTags, landedTags, liveTags, attempted,
   taggedRows, taggedList, taggedCount, markSeen, seenQuietly, seenAction, removeMine, untagUndo, tagStatus,
+  // docs8 F2
+  tagStatusMine,
   planConversation,
   _test: { ACCESS_PRINT, ROSTER_DIVISION },
 };
