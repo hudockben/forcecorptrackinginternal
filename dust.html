@@ -3287,6 +3287,12 @@
         const stored = parseFloat(body.settings && body.settings.ub_rate);
         ubRateBase = isFinite(stored) ? stored : sentUb;
         if (sentPm) _pmBase = sentPm;   // the margin it carried, or (none carried) _pmBase already
+        // The margin it carried was not stored: the server left out the old
+        // shared records' margin this browser had cached, because the company
+        // holds none of its own (api/dust-config.js marginLeftOut). Forgotten
+        // here, unless it was changed since the save went out — a margin the
+        // company saves is never touched.
+        if (body.marginLeftOut === true && sentPm && _pmKey(profitMargin) === sentPm) _pmForgetCached();
         if (isFinite(stored) && Math.abs(stored - sentUb) > 1e-9
             && Math.abs(ubRate - sentUb) <= 1e-9) {
           ubRate = stored;
@@ -7346,6 +7352,18 @@
       try { const v = JSON.parse(localStorage.getItem(PM_LS_KEY)); return (v && typeof v === 'object') ? v : null; }
       catch { return null; }
     }
+    // The cached margin the server left out (see _dustConfigAnswer): off this
+    // browser, and the calculator back to blank, which is what the server
+    // holds. pmScheduleSave does not cache it again (marginLeftOut).
+    function _pmForgetCached() {
+      try { localStorage.removeItem(PM_LS_KEY); } catch { /* storage blocked — non-fatal */ }
+      PM_NUM_FIELDS.forEach(f => { profitMargin[f] = null; });
+      profitMargin.charge_basis = 'invoice';
+      _pmBase = _pmKey(profitMargin);
+      pmInitInputs();
+      const pmPanel = document.getElementById('an-profit');
+      if (pmPanel && pmPanel.style.display !== 'none') renderProfitMargin();
+    }
     function _pmLsSave(markSynced) {
       try {
         const prev = _pmLsGet() || {};
@@ -7366,7 +7384,9 @@
       pmSaveTimer = setTimeout(async () => {
         pmSaveTimer = null;
         const ok = await dustConfigPut();
-        if (ok) _pmLsSave(true);   // server now holds the current inputs
+        // The server now holds the current inputs — unless it left the margin
+        // out (marginLeftOut), and the cache was forgotten with it.
+        if (ok && ok.marginLeftOut !== true) _pmLsSave(true);
         setSaveState(ok ? 'saved' : 'error');
         _fadeSaved();
       }, 900);

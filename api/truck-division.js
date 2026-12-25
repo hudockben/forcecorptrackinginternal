@@ -145,6 +145,12 @@ module.exports = async (req, res) => {
       const blobHasAny = !!fromBlob && (
         arr(fromBlob.units).length || arr(fromBlob.drivers).length || arr(fromBlob.customers).length);
 
+      // The rates only at Payroll level 3 and admin, and never from a cache
+      // (api/lib/dust-haul-pay.js): below that the approve window is not
+      // shown them, and the server prices the haul itself.
+      const DH = require('./lib/dust-haul-pay');
+      res.setHeader('Cache-Control', 'private, no-store');
+
       // What each company is billed per hour, as set in the Trucking tab's
       // Manage Lists. Payroll pre-fills a haul's fee from it, so a day is
       // approved at the rate the office agreed rather than at whatever the
@@ -167,14 +173,14 @@ module.exports = async (req, res) => {
       }
 
       return res.json({
-        lists: blobHasAny
+        ...DH.listsForCaller({ lists: blobHasAny
           ? { drivers: arr(fromBlob.drivers), customers: arr(fromBlob.customers), units: arr(fromBlob.units), rates }
           : {
               drivers:   driverRows.map(r => r.value),
               customers: customerRows.map(r => r.value),
               units:     unitRows.map(r => ({ name: r.name, number: r.number || '', type: r.type || '' })),
               rates,
-            },
+            } }, payload),
       });
     }
 

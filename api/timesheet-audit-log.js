@@ -82,7 +82,9 @@ module.exports = async (req, res) => {
       ORDER  BY created_at DESC, id DESC
       LIMIT  ${limit}
     `;
-    return res.json({ events: rows });
+    // Below Payroll level 3, no haul price on a split row an entry sent to
+    // Trucking or Dust Control (api/lib/dust-haul-pay.js).
+    return res.json({ events: require('./lib/dust-haul-pay').auditEventsForCaller(rows, payload) });
   } catch (err) {
     console.error('[timesheet-audit-log]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });

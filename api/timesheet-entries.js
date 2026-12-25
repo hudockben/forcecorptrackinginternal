@@ -5411,6 +5411,15 @@ const handlePayroll = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+  // Below Payroll level 3, an entry in any answer here carries no price on a
+  // split row it sent to Trucking or Dust Control (api/lib/dust-haul-pay.js).
+  {
+    const DH = require('./lib/dust-haul-pay');
+    if (!DH.seesHaulPrices(payload)) {
+      const json = res.json.bind(res);
+      res.json = body => json(DH.entryAnswerForCaller(body, payload));
+    }
+  }
 
   const { companyCode, userId, username } = payload;
   const canSubmit  = hasDivisionAccess(payload, 'timesheet');
@@ -5454,6 +5463,24 @@ const handlePayroll = async (req, res) => {
       catch (err) {
         console.error('[timesheet-entries] quarry list rate unread:', err.message);
         return res.status(503).json({ error: 'Unavailable', detail: 'The quarry rates could not be read, so nothing was approved. Try again in a moment.' });
+      }
+    }
+  }
+  // Haul prices on the same terms (api/lib/dust-haul-pay.js): below Payroll
+  // level 3 — or from a window that was opened there — every haul fee,
+  // vehicle rate and Other Billing price in an approval or re-split is set
+  // here, from the posted hauls and the lists, whatever was sent.
+  if (req.method === 'POST' && (req.query.action === 'approve' || req.query.action === 'resplit') && canAdmin) {
+    const DH = require('./lib/dust-haul-pay');
+    if (!DH.seesHaulPrices(payload) || (req.body && req.body.moneyHidden === true)) {
+      try {
+        await DH.priceBodyForCaller(sql, companyCode, safeInt(req.query.id), req.body, {
+          needsTruckTrackingRow, needsDustTrackingRow, legDest,
+          truckingSplitForEntry, dustSplitForEntry, obSplitForEntry, dustOptionsForEntry,
+        });
+      } catch (err) {
+        console.error('[timesheet-entries] haul prices unread:', err.message);
+        return res.status(503).json({ error: 'Unavailable', detail: 'The haul prices could not be read, so nothing was approved. Try again in a moment.' });
       }
     }
   }
@@ -7795,7 +7822,9 @@ const handlePayroll = async (req, res) => {
             options, companies,
           };
         }
-        return res.json(answer);
+        // Below Payroll level 3 without a price on it (api/lib/dust-haul-pay.js).
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.json(require('./lib/dust-haul-pay').splitForCaller(answer, payload));
       }
 
       const rows = await sql`
@@ -7854,7 +7883,7 @@ const handlePayroll = async (req, res) => {
       // See timesheet_entries.split_destinations.
       const storedRaw = entryRow ? entryRow.split_destinations : null;
       const stored = Array.isArray(storedRaw) ? storedRaw : [];
-      return res.json({ split: daily.concat(stored) });
+      return res.json({ split: daily.concat(require('./lib/dust-haul-pay').splitDestsForCaller(stored, payload)) });
     }
 
     // ── PUT — update fields ───────────────────────────────────────────────

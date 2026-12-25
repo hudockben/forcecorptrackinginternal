@@ -512,7 +512,17 @@ module.exports = async (req, res) => {
 
       // The page keeps this as its next ub_rate_base: the rate dust_settings
       // holds now, as stored, not the one this request read or sent.
-      return res.json({ ok: true, settings: { ub_rate: savedRate ?? storedRate } });
+      // marginLeftOut: the save carried a profit margin and it was not stored
+      // (api/lib/own-records.js leaves out the old shared records' margin a
+      // browser cached, for a company that holds none of its own). The page
+      // then forgets its cached copy (dust.html _dustConfigAnswer). Never
+      // for the main workspace: the old margin is its own, and a browser's
+      // copy is how it gets back, so the copy is kept even where a save
+      // leaves it out (a preview).
+      const marginLeftOut = isObj(body.settings) && Object.prototype.hasOwnProperty.call(body.settings, 'profit_margin')
+        && !(storeSettings && Object.prototype.hasOwnProperty.call(storeSettings, 'profit_margin'))
+        && !holdsOldRecords(companyCode);
+      return res.json({ ok: true, settings: { ub_rate: savedRate ?? storedRate }, ...(marginLeftOut ? { marginLeftOut: true } : {}) });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });
@@ -773,4 +783,12 @@ async function _syncCompanies(sql, companyCode, companies) {
       `;
     }
   }
+}
+
+// Whether `companyCode` is the main workspace, the company the old shared
+// records belong to (api/lib/own-records.js names it; before that change no
+// margin is ever left out, and no company is).
+function holdsOldRecords(companyCode) {
+  try { return require('./lib/own-records').isOldRecordsOwner(companyCode) === true; }
+  catch { return false; }
 }

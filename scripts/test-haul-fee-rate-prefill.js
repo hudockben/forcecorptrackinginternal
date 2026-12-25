@@ -247,6 +247,9 @@ function makeSandbox({ entry, rates, dust }) {
     // Wires a modal's backdrop to its close handler. The gate slice calls it
     // at evaluation time for the EES modal; nothing here is about backdrops.
     bindBackdropClose: () => {},
+    // Declared near the top of payroll.html, outside every slice: the window
+    // as Payroll level 3 sees it (every price box shown, the fee pre-filled).
+    haulMoneyHidden: false,
     // The roster as truckListsLoad leaves it. null = still in flight.
     truckLists: rates === null ? null : { units: [], customers: [], rates },
     document: {

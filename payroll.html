@@ -3307,7 +3307,7 @@
       </div>
       <div class="split-summary" id="bulkSummary"></div>
       <div class="bulk-intro">
-        Set the cost code / sub code (or haul fee, rate) <strong>once per project</strong>
+        <span id="bulkIntroSet">Set the cost code / sub code (or haul fee, rate)</span> <strong>once per project</strong>
         below — each day is approved with its own hours injected automatically, so
         you never re-enter the same task. Turf &amp; Paving put all work hours on the
         labor row and add a travel row for any day with travel hours (same cost/sub code).
@@ -3367,6 +3367,14 @@
     // server refuses him either way; this is so he never sees a door to try.
     const payrollLevel   = (user && user.divisionRoles && user.divisionRoles.payroll) || '';
     const isPayrollCoder = !isPlatformAdmin && payrollLevel === 'level2';
+    // Haul prices in the approve window — haul fees, the customers' haul and
+    // vehicle rates, Other Billing prices — are Payroll level 3, admin and
+    // platform admin only (api/lib/dust-haul-pay.js). Below that every price
+    // box reads "Not shown at your level" and the window sends no price: the
+    // server prices each haul as level 3 would. Also set when an answer from
+    // the server says so (moneyHidden, ratesHidden): a login moved below
+    // level 3 while this page was open.
+    let haulMoneyHidden = !(isPlatformAdmin || payrollLevel === 'level3' || payrollLevel === 'admin');
 
     // The first load's promise, for Auto Reports (see SCHEDULED REPORTS at the
     // foot of this script). Declared here, above the gate, because init() runs
@@ -14250,7 +14258,13 @@
     let truckLists        = null;   // { units: [{name, number}], customers: [string], rates: {name: '121'} }
     let truckListsPromise = null;
     function truckListsLoad() {
-      if (truckLists) return Promise.resolve(truckLists);
+      // Kept for the session once this login is shown no rates. While it is
+      // shown them, every open asks again: a login lowered since the page
+      // opened is answered without them (ratesHidden), and no card or box is
+      // filled from rates it no longer sees. Until that answer is in, the
+      // rates already held are not used.
+      if (truckLists && haulMoneyHidden) return Promise.resolve(truckLists);
+      if (truckLists && !truckListsPromise) truckLists = { ...truckLists, rates: null };
       if (!truckListsPromise) {
         // Started inside a promise so that even a synchronous throw becomes a
         // rejection the catch below swallows: the dropdowns are a convenience,
@@ -14264,6 +14278,8 @@
             // list never arrived would be worse than saying nothing — and lets
             // the next open try again.
             if (!j || !j.lists) { truckListsPromise = null; return null; }
+            if (j.ratesHidden === true) haulMoneyHidden = true;
+            truckListsPromise = null;   // the next open asks again, while rates are shown
             const units = Array.isArray(j.lists.units) ? j.lists.units : [];
             const customers = Array.isArray(j.lists.customers) ? j.lists.customers : [];
             // Normalized the way trucking.html's own _normRates does, and for
@@ -14654,6 +14670,7 @@
     // sends whatever is in it, so a blank here is saved as a deliberate blank
     // and the server's own fallback never gets to fire.
     function dustRateFor(vehicleName, coRate) {
+      if (haulMoneyHidden) return '';   // no rate is shown at this level
       const name = legStr(vehicleName).trim();
       if (!name) return '';
       if (coRate != null) return String(coRate);
@@ -14832,7 +14849,8 @@
             <label style="${TK_LABEL}"><span>Hours</span>
               <input type="number" id="hl_${leg.key}_hours" min="0" step="0.25" value="${hours ? num2(hours) : ''}"
                 placeholder="0.00" style="${TK_INPUT}" onchange="haulSetHours(${leg.key}, this.value)"></label>
-            ${split && posts ? `<label style="${TK_LABEL}"><span>Haul Fee <span style="font-weight:400;color:var(--muted)">($/hr)</span></span>
+            ${split && posts && haulMoneyHidden ? haulPriceHidden('Haul Fee ($/hr)') : ''}
+            ${split && posts && !haulMoneyHidden ? `<label style="${TK_LABEL}"><span>Haul Fee <span style="font-weight:400;color:var(--muted)">($/hr)</span></span>
               <input type="number" id="hl_${leg.key}_haulFee" min="0" step="0.01" value="${escapeHtml(leg.haul_fee)}"
                 placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'haul_fee')}>
               <span id="hl_${leg.key}_haulFeeHint" style="font-weight:400;font-size:11px;line-height:1.3;text-transform:none;letter-spacing:0"></span></label>` : ''}
@@ -14859,16 +14877,16 @@
             <input type="text" id="hl_${leg.key}_vehicle1" list="hl_vehOptions" autocomplete="off" maxlength="200"
               value="${escapeHtml(leg.vehicle1)}" placeholder="e.g. Distributor Truck 4000" style="${TK_INPUT}"
               ${haulIn(leg, 'vehicle1')}></label>
-          <label style="${TK_LABEL}"><span>Vehicle 1 Rate ($/hr)</span>
+          ${haulMoneyHidden ? haulPriceHidden('Vehicle 1 Rate ($/hr)') : `<label style="${TK_LABEL}"><span>Vehicle 1 Rate ($/hr)</span>
             <input type="number" id="hl_${leg.key}_v1Rate" min="0" step="0.01" value="${escapeHtml(leg.v1_rate)}"
-              placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'v1_rate')}></label>
+              placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'v1_rate')}></label>`}
           <label style="${TK_LABEL}"><span>Vehicle 2 <span style="font-weight:400;color:var(--muted)">(escort)</span></span>
             <input type="text" id="hl_${leg.key}_vehicle2" list="hl_vehOptions" autocomplete="off" maxlength="200"
               value="${escapeHtml(leg.vehicle2)}" placeholder="none" style="${TK_INPUT}"
               ${haulIn(leg, 'vehicle2')}></label>
-          <label style="${TK_LABEL}"><span>Vehicle 2 Rate ($/hr)</span>
+          ${haulMoneyHidden ? haulPriceHidden('Vehicle 2 Rate ($/hr)') : `<label style="${TK_LABEL}"><span>Vehicle 2 Rate ($/hr)</span>
             <input type="number" id="hl_${leg.key}_v2Rate" min="0" step="0.01" value="${escapeHtml(leg.v2_rate)}"
-              placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'v2_rate')}></label>`}
+              placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'v2_rate')}></label>`}`}
           ${!dust || !ob ? '' : `
           <label style="${TK_LABEL}"><span>Destination <span style="font-weight:400;color:var(--muted)">(where it was dropped)</span></span>
             <input type="text" id="hl_${leg.key}_location" list="hl_${leg.key}_locOptions" autocomplete="off" maxlength="500"
@@ -14898,13 +14916,13 @@
               <input type="text" id="hl_${leg.key}_mu" list="hl_muOptions" autocomplete="off" maxlength="100"
                 value="${escapeHtml(leg.mu)}" placeholder="unit" style="${TK_INPUT}" ${haulIn(leg, 'mu')}></label>
           </div>
-          <label style="${TK_LABEL}"><span>Price per Gal / Bag</span>
+          ${haulMoneyHidden ? haulPriceHidden('Price per Gal / Bag') + haulPriceHidden('Trucking $ / hr') : `<label style="${TK_LABEL}"><span>Price per Gal / Bag</span>
             <input type="number" id="hl_${leg.key}_pricePerUnit" min="0" step="0.01" value="${escapeHtml(leg.price_per_unit)}"
               placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'price_per_unit')}></label>
           <label style="${TK_LABEL}"><span>Trucking $ / hr</span>
             <input type="number" id="hl_${leg.key}_truckingRate" min="0" step="0.01" value="${escapeHtml(leg.trucking_rate)}"
               placeholder="0.00" style="${TK_INPUT}" ${haulIn(leg, 'trucking_rate')}>
-            <span style="font-weight:400;font-size:11px;line-height:1.3;color:var(--muted);text-transform:none;letter-spacing:0">Billed against this haul's ${num2(hours)} h — the window above.</span></label>`}
+            <span style="font-weight:400;font-size:11px;line-height:1.3;color:var(--muted);text-transform:none;letter-spacing:0">Billed against this haul's ${num2(hours)} h — the window above.</span></label>`}`}
           ${!ees ? '' : `
           <label style="${TK_LABEL}"><span>Location <span style="font-weight:400;color:var(--muted)">(where the work was)</span></span>
             <input type="text" id="hl_${leg.key}_location" list="hl_${leg.key}_locOptions" autocomplete="off" maxlength="500"
@@ -15203,6 +15221,7 @@
     // wins over the vehicle's own — the rule dust.html's setVehicle applies —
     // and the vehicle's rate is only the fallback when the customer has none.
     function dustCascadeVehicle(leg, num) {
+      if (haulMoneyHidden) return;      // the server sets the rate
       const co  = dustCoFor(leg.company);
       const val = legStr(num === 1 ? leg.vehicle1 : leg.vehicle2).trim();
       if (!val) return;
@@ -15242,6 +15261,7 @@
     /** Fill every fee this pre-fill owns from its customer's rate.
      *  Returns true if anything moved, so the caller knows to re-render. */
     function haulRateApply() {
+      if (haulMoneyHidden) return false;                    // the server prices the fee
       if (!truckLists || !truckLists.rates) return false;   // roster not in yet
       let changed = false;
       for (const leg of haulLegs) {
@@ -15493,6 +15513,10 @@
       byLeg.forEach((row, index) => {
         const leg = haulLegs[index - 1];
         if (!leg) return;
+        leg.postedLeg = index;   // which posted haul this is (haulBodyWithoutMoney)
+        // …and that haul as it was read, so the server can tell it is still
+        // the one posted there.
+        leg.postedTruckAs = { start: hhmm(row.actual_start), end: hhmm(row.actual_end), company: legStr(row.customer) };
         const fee = (row.haul_fee == null || row.haul_fee === '') ? '' : String(row.haul_fee);
         haulSet(leg, 'haul_fee', 'haulFee', fee);
         // On a dust haul the customer and the window are the DUST row's to
@@ -15577,6 +15601,8 @@
       posted.forEach((row, i) => {
         const leg = haulLegs[i];
         if (!leg || !row) return;
+        leg.postedLeg = i + 1;   // which posted haul this is (haulBodyWithoutMoney)
+        leg.postedAs = { start: legStr(row.start_time).slice(0, 5), end: legStr(row.end_time).slice(0, 5), company: legStr(row.company) };
         // The grid the haul was posted into, unless the approver has already
         // moved it — this whole pre-fill can land after they have started, and
         // putting the destination back would be the one late write that changes
@@ -15594,6 +15620,34 @@
     }
 
     const TK_LABEL = 'display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;letter-spacing:.02em;color:#cbd5e1';
+    // A price box below Payroll level 3 (haulMoneyHidden): a read-only cell
+    // that says so, never a number and never $0.
+    const HAUL_NOT_SHOWN = 'Not shown at your level';
+    function haulPriceHidden(label) {
+      return `<label style="${TK_LABEL}"><span>${escapeHtml(label)}</span>
+        <span data-money-hidden="1" title="${HAUL_NOT_SHOWN}" style="padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#94a3b8;font-size:13px;font-weight:400;letter-spacing:0;text-transform:none">${HAUL_NOT_SHOWN}</span></label>`;
+    }
+    // The prices a save from this window would send, taken off when it was
+    // shown none: the server prices each haul as level 3 would, keeping a
+    // posted haul's price while it bills the same customer. Each haul says
+    // which posted haul it was built from (posted_leg) and what that haul was
+    // when this window read it (posted_as: its window and customer), so a haul
+    // removed above it, a retry, or another tab's save since, never hands it
+    // another haul's price (claimPosted in api/lib/dust-haul-pay.js).
+    const HAUL_PRICE_FIELDS = ['haul_fee', 'v1_rate', 'v2_rate', 'price_per_unit', 'trucking_rate', 'trucking_rate_shown'];
+    function haulBodyWithoutMoney(body) {
+      body.moneyHidden = true;
+      const t = body.trucking;
+      if (t) delete t.haul_fee;
+      const mark = asKey => (row, i) => {
+        for (const f of HAUL_PRICE_FIELDS) delete row[f];
+        const leg = haulLegs[i];
+        if (leg && leg.postedLeg && leg[asKey]) { row.posted_leg = leg.postedLeg; row.posted_as = { ...leg[asKey] }; }
+      };
+      ((t && t.rows) || []).forEach(mark('postedTruckAs'));
+      ((body.dust && body.dust.rows) || []).forEach(mark('postedAs'));
+      return body;
+    }
     const TK_INPUT = 'padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:14px;width:100%;box-sizing:border-box';
     // Mirrors EES_JOB_IDS in api/timesheet-entries.js and timesheet.html. A dust
     // entry on one of these goes to the dust EES Other tab, not Truck Tracking.
@@ -15791,7 +15845,8 @@
           <input type="text" id="tk_unit" list="tk_unitOptions" autocomplete="off" maxlength="100" value="${escapeHtml(String(unit))}" placeholder="Truck / unit #" style="${TK_INPUT}">
           <datalist id="tk_unitOptions">${truckUnitOptionsHtml()}</datalist>
           <span id="tk_unitHint" style="font-weight:400;font-size:11px;line-height:1.3;min-height:14px;text-transform:none;letter-spacing:0"></span></label>
-        ${split || !posts ? '' : `<label style="${TK_LABEL}"><span>Haul Fee ($/hr)</span>
+        ${split || !posts || !haulMoneyHidden ? '' : haulPriceHidden('Haul Fee ($/hr)')}
+        ${split || !posts || haulMoneyHidden ? '' : `<label style="${TK_LABEL}"><span>Haul Fee ($/hr)</span>
           <input type="number" id="tk_haulFee" min="0" step="0.01" value="${escapeHtml(String(fee))}" placeholder="0.00" style="${TK_INPUT}"
             ${legOne ? `oninput="haulEdit(${legOne.key},'haul_fee',this.value)"` : ''}>
           <span id="tk_haulFeeHint" style="font-weight:400;font-size:11px;line-height:1.3;min-height:14px;text-transform:none;letter-spacing:0"></span></label>`}
@@ -15868,6 +15923,7 @@
       // lands. The customer list is the trucking office's own, and is what a
       // trucking day's hauls are split across; a dust haul is split across the
       // dust customer directory instead and ignores it.
+      const hidAtOpen = haulMoneyHidden;
       truckListsLoad().then(() => {
         const dl = document.getElementById('tk_unitOptions');
         if (dl) dl.innerHTML = truckUnitOptionsHtml();
@@ -15883,6 +15939,10 @@
         // landing late would put one entry's rate in another entry's form.
         if (seq !== truckingFetchSeq) return;
         if (haulRateApply()) truckingRenderFields(lastTruckingRow);
+        // The login was lowered below Payroll level 3 since the page opened
+        // (haulRateApply fills nothing then): the price boxes drawn for this
+        // open go, as they would at that level.
+        else if (!hidAtOpen && haulMoneyHidden) truckingRenderFields(lastTruckingRow);
         else truckFeeHintRefresh();
       });
       // Re-edit pre-fills the unit, the division column and each haul's fee from
@@ -15914,6 +15974,7 @@
           // OPTIONS are safe to take even once payroll has typed — they only
           // ever fill dropdowns and boxes still untouched (see dustApplyOptions).
           if (seq !== truckingFetchSeq) return;
+          if (j && j.moneyHidden === true) haulMoneyHidden = true;
           const row = j && j.trucking && j.trucking.row ? j.trucking.row : null;
           // Every Truck Tracking row this entry has posted, so a split day's
           // per-haul fees come back on the hauls they belong to. Falling back to
@@ -16250,6 +16311,7 @@
               }),
         };
       }
+      if (haulMoneyHidden) haulBodyWithoutMoney(body);
       const action = truckingMode === 'approve' ? 'approve' : 'resplit';
       // Truck Tracking is named only when a haul actually posted there — an
       // all-UB day bills off the dust office's grid alone, and saying otherwise
@@ -17074,13 +17136,17 @@
             also posts a Truck Tracking row — or approve these hauls one at a time instead.</div>` : `
           <div class="bulk-fields">
             <div class="bulk-field"><span>Haul Fee ($/hr) <span style="text-transform:none;font-weight:400">(optional)</span></span>${
+              haulMoneyHidden ? `<span data-money-hidden="1" title="${HAUL_NOT_SHOWN}" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--muted);font-size:13px;font-weight:400;letter-spacing:0;text-transform:none">${HAUL_NOT_SHOWN}</span>` :
               _bulkNum(idx, 'haul_fee', g.template.haul_fee,
                 ratedN ? "auto · each customer's rate" : '0.00', fromRate
                 ? { className: 'auto-code', title: `${rateCustomer ? rateCustomer + "'s rate" : 'The rate every customer here is billed at'}, from Trucking → Manage Lists. Type over it to bill these days at something else.` }
                 : null)}</div>
             <div class="bulk-field"><span>Division <span style="text-transform:none;font-weight:400">(optional)</span></span>${_bulkText(idx, 'division_col', g.template.division_col, 'e.g. Paving')}</div>
           </div>
-          <div class="bulk-note">${fromRate ? (rateCustomer
+          <div class="bulk-note">${haulMoneyHidden
+            ? `Each day bills <strong>its own customer's rate</strong> from the trucking office's
+               <strong>Manage Lists</strong>, set when it is approved. `
+            : fromRate ? (rateCustomer
             ? `The fee is <strong>${escapeHtml(rateCustomer)}</strong>'s rate, filled in from the trucking
                office's <strong>Manage Lists</strong> — every day on this card hauls for them. Type over it to
                bill these days at something else. `
@@ -17102,7 +17168,7 @@
             `No rate is set for ${days === 1 ? 'this customer' : 'these customers'} in the trucking office's
              <strong>Manage Lists</strong>, so a fee left empty posts ${days === 1 ? 'this day' : 'these days'}
              unpriced — type one here, or set the rate beside the customer's name and approve. `
-          )}Haul fee &amp; division apply to every day here. Driver, unit, hours &amp;
+          )}${haulMoneyHidden ? 'Division applies' : 'Haul fee &amp; division apply'} to every day here. Driver, unit, hours &amp;
             customer come from each timesheet — a day whose unit is blank keeps it that way;
             fill it in from Edit Row afterwards.</div>`;
       } else {
@@ -17242,6 +17308,15 @@
     }
 
     function renderBulkGroups() {
+      // Below Payroll level 3 no card asks for a haul fee — each day bills its
+      // own customer's rate when it is approved — so the intro does not ask
+      // for one either. The quarry cards' rate box is still set here. Redone
+      // on every paint: haulMoneyHidden can turn on while the card is open,
+      // when the rates' answer says this login no longer sees them.
+      const introSet = document.getElementById('bulkIntroSet');
+      if (introSet) introSet.textContent = haulMoneyHidden
+        ? 'Set the cost code / sub code (or quarry rate)'
+        : 'Set the cost code / sub code (or haul fee, rate)';
       const wrap = document.getElementById('bulkGroupsWrap');
       const focus = _bulkFocusSnapshot();
       const cards = bulkGroups.map((g, idx) => bulkGroupCard(g, idx));
@@ -17558,6 +17633,8 @@
         // own customer's agreed rate. The unit is left off for the same reason.
         const fee = String(g.template.haul_fee == null ? '' : g.template.haul_fee).trim();
         const trucking = { division: g.template.division_col };
+        // Below Payroll level 3 no fee goes: the server prices each day.
+        if (haulMoneyHidden) return { trucking, moneyHidden: true };
         if (fee !== '') trucking.haul_fee = fee;
         return { trucking };
       }
