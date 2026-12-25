@@ -3,7 +3,14 @@
  * Equipment utilization and cost recovery (api/lib/equipment-metrics.js).
  *
  *   GET ?division=all&year=2027     the whole company: the Executive
- *                                   division's Equipment tab. Executive access.
+ *                                   division's Equipment tab, and the Usage tab
+ *                                   of the Equipment page. Executive access or
+ *                                   a company admin. `vehicles` adds the
+ *                                   Trucking and Dust vehicles (null when they
+ *                                   could not be read).
+ *   GET ?division=all&year=2027&machine=KEY
+ *                                   → { ok, jobs }: that machine's work, job
+ *                                   by job. The same access.
  *   GET ?division=paving&year=2027  one division's machines (those it is home
  *                                   to, and those that worked for it): the
  *                                   panel on its Equipment Utilization tab.
@@ -12,7 +19,7 @@
  *                                   Company admins.
  *
  * GET → { ok, year, years, today, period, hoursPerDay, costs, focus, labels,
- *         registerCount, machines, fleet, byDivision }
+ *         registerCount, machines, fleet, byDivision, vehicles }
  *
  * Ownership cost, rate, break-even and recovery go only to those who see a
  * division's costs in full: company admins, a division's admins and level 3,
@@ -62,7 +69,7 @@ module.exports = async (req, res) => {
   const q = req.query || {};
   const focus = String(q.division || 'all').toLowerCase();
   if (focus === 'all') {
-    if (!hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
+    if (!isCompanyAdmin(payload) && !hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
   } else if (!M.HOUR_DIVISIONS.includes(focus)) {
     return res.status(400).json({ ok: false, error: 'Unknown division' });
   } else if (!hasDivisionAccess(payload, focus)) {
@@ -76,10 +83,26 @@ module.exports = async (req, res) => {
 
   try {
     const per = M.periodFor(year, today);
+    if (q.machine != null) {
+      if (focus !== 'all') return res.status(400).json({ ok: false, error: 'A machine\'s jobs are in the company view.' });
+      const [units, hours] = await Promise.all([M.readRegister(sql, co), M.readHours(sql, co, per)]);
+      const jobs = await M.readMachineJobs(sql, co, per, { units, hours, key: String(q.machine) });
+      if (!jobs) return res.status(404).json({ ok: false, error: 'That machine is not listed any more. Read the figures again.' });
+      return res.json({ ok: true, year, jobs });
+    }
     const [settings, units, hours, first] = await Promise.all([
       M.readSettings(sql, co), M.readRegister(sql, co), M.readHours(sql, co, per), M.firstYear(sql, co),
     ]);
     const report = M.buildReport({ units, hours, per, hoursPerDay: settings.hoursPerDay, focus, costs });
+    // Trucking's and Dust's vehicles, which stand apart from the figures above:
+    // failing to read them says so, and leaves the rest.
+    let vehicles;
+    if (focus === 'all') {
+      vehicles = await M.readVehicles(sql, co, per, settings.hoursPerDay).catch(err => {
+        console.error('[equipment-utilization] vehicles', err.message);
+        return null;
+      });
+    }
     const years = [];
     for (let y = Math.max(first || thisYear, thisYear - 9); y <= thisYear + 1; y++) years.push(y);
     if (!years.includes(year)) years.push(year);
@@ -88,7 +111,7 @@ module.exports = async (req, res) => {
       ok: true, year, years, today, focus, costs,
       period: per, hoursPerDay: settings.hoursPerDay, canEditSettings: isCompanyAdmin(payload),
       labels: M.LABELS, registerCount: units.length,
-      machines: report.machines, fleet: report.fleet, byDivision: report.byDivision,
+      machines: report.machines, fleet: report.fleet, byDivision: report.byDivision, vehicles,
     });
   } catch (err) {
     console.error('[equipment-utilization]', err.message);

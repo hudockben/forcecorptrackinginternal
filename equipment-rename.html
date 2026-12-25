@@ -4,10 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='38' fill='%230a0f1e' stroke='%2322c55e' stroke-width='6'/><circle cx='50' cy='50' r='12' fill='%2322c55e'/></svg>">
-  <title>DataWatch — Rename Equipment</title>
+  <title>DataWatch — Equipment</title>
   <!--
-    Rename the company's machines from the equipment register, in one pass
-    (api/equipment-rename.js). Company admins only.
+    The company's equipment, in two tabs. Company admins only.
+
+    Usage: every division's equipment hours in one place, machine by machine
+    (EquipCost.executive in equipment-cost.js, the view the Executive division's
+    Equipment tab shows too). Each division keeps its own usage on its page.
+
+    Rename (#rename in the address): the company's machines renamed from the
+    equipment register, in one pass (api/equipment-rename.js).
 
     The register is the 2027 sheet: one row per machine, its new name
     ("Cat 315 Excavator - 1234", the last 4 of its VIN), and the name each
@@ -128,6 +134,18 @@
       #callSheet td.blank { width: 32%; }
     }
     .hidden { display: none !important; }
+    main.wide { max-width: 1700px; }
+    .tabs { display: flex; gap: 0.35rem; border-bottom: 1px solid var(--border); margin-bottom: 1.25rem; }
+    .tab { font: inherit; font-size: 0.85rem; font-weight: 600; color: var(--muted); background: none; border: none;
+      border-bottom: 2px solid transparent; padding: 0.55rem 0.9rem; margin-bottom: -1px; cursor: pointer; }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--green); border-bottom-color: var(--green); }
+    #usageView .ec th { position: static; }
+    @media print {
+      body:not(.print-calls) { background: #fff; color: #111; }
+      body:not(.print-calls) header, body:not(.print-calls) .tabs, body:not(.print-calls) .lede { display: none; }
+      body:not(.print-calls) main { max-width: none; padding: 0; }
+    }
     @media (max-width: 640px) { header { padding: 0.75rem 1rem; } main { padding: 1rem 0.75rem 3rem; } }
   </style>
 </head>
@@ -137,12 +155,20 @@
     <a class="hlink" href="divisions.html">← Divisions</a>
   </header>
   <main>
-    <h1>Rename equipment</h1>
-    <p class="lede">Makes the equipment register the equipment list in each division, in one pass. Every machine on the sheet goes on its divisions' lists under its new name and rate, and the old names no row claims come off. A machine the sheet renames takes its past daily rows, timesheets, jobs, planner days, scheduler bookings, inventory and Trucking-tab entries with it. Old entries under a name taken off keep that name. From then on, names and rates are changed in the sheet: load it here again after an edit.</p>
+    <h1>Equipment</h1>
 
     <div id="denied" class="card hidden"></div>
 
+    <div class="tabs hidden" id="tabs">
+      <button type="button" class="tab" data-view="usage">Usage</button>
+      <button type="button" class="tab" data-view="rename">Rename</button>
+    </div>
+
+    <div id="usageView" class="hidden"></div>
+
     <div id="app" class="hidden">
+    <p class="lede">Makes the equipment register the equipment list in each division, in one pass. Every machine on the sheet goes on its divisions' lists under its new name and rate, and the old names no row claims come off. A machine the sheet renames takes its past daily rows, timesheets, jobs, planner days, scheduler bookings, inventory and Trucking-tab entries with it. Old entries under a name taken off keep that name. From then on, names and rates are changed in the sheet: load it here again after an edit.</p>
+
       <section class="card">
         <h2>1 · Load the register</h2>
         <ol class="steps">
@@ -219,6 +245,7 @@
     </div>
   </main>
   <div id="callSheet" class="callsheet"></div>
+  <script src="equipment-cost.js?v=3"></script>
 
 <script>
 'use strict';
@@ -634,7 +661,7 @@ $('applyBtn').addEventListener('click', async () => {
     $('applyMsg').textContent = `Done. ${renames ? `${plural(renames, 'machine')} renamed; ` : ''}${plural(total, 'record')} changed. Open pages pick up the new lists on their next refresh.`;
     preview = null;
     $('applyNote').textContent = '';
-    loadHistory();
+    loadHistory(); usageChanged();
     loadTies();
   } catch (err) {
     $('applyMsg').className = 'msg err';
@@ -698,7 +725,7 @@ $('histBody').addEventListener('click', async e => {
   } catch (err) {
     $('histMsg').className = 'msg err';
     $('histMsg').textContent = err.message;
-  } finally { busy = false; loadHistory(); }
+  } finally { busy = false; loadHistory(); usageChanged(); }
 });
 
 // ── Tie past hours to machines ─────────────────────────────────────────────
@@ -852,7 +879,7 @@ $('tiePrint').addEventListener('click', () => {
   if (!ties) return;
   const rows = callRows();
   const parts = [`<h1>Call sheet: which machine was on which job</h1>
-    <p>Printed ${esc(new Date().toLocaleDateString())}. For each job, ask the foreman which machine it was and write it in. Then pick it on the Rename Equipment page.</p>`];
+    <p>Printed ${esc(new Date().toLocaleDateString())}. For each job, ask the foreman which machine it was and write it in. Then pick it on the Equipment page, Rename tab.</p>`];
   let lastDiv = null, lastName = null;
   for (const { dv, g, j } of rows) {
     if (dv.key !== lastDiv) { if (lastName !== null) parts.push('</tbody></table>'); parts.push(`<h2>${esc(dv.label)}</h2>`); lastDiv = dv.key; lastName = null; }
@@ -930,7 +957,7 @@ $('tieApply').addEventListener('click', async () => {
     msg.innerHTML = esc(`Done. ${plural(r.tied, 'job')} tied; ${plural(total, 'entry', 'entries')} moved to their machines.`)
       + (skipped.length ? ` <span class="note">${esc(plural(skipped.length, 'pick'))} not applied:</span>${skippedHtml}` : '');
     staleCheck();
-    loadHistory();
+    loadHistory(); usageChanged();
     await loadTies();
   } catch (err) {
     msg.className = 'msg err';
@@ -938,10 +965,50 @@ $('tieApply').addEventListener('click', async () => {
   } finally { tieBusy = false; tieButtons(); }
 });
 
+// The two tabs. Each is read when it is first opened: Usage unless the address
+// says #rename.
+let renameRead = false;
+// A rename, a tie or an undo moves hours between names: Usage reads them again.
+function usageChanged() { if (window.EquipCost) EquipCost.invalidate(); }
+function showView(view) {
+  if (view !== 'rename') view = 'usage';
+  document.querySelectorAll('#tabs .tab').forEach(b => {
+    const on = b.getAttribute('data-view') === view;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  $('app').classList.toggle('hidden', view !== 'rename');
+  $('usageView').classList.toggle('hidden', view !== 'usage');
+  document.querySelector('main').classList.toggle('wide', view === 'usage');
+  try { history.replaceState(null, '', view === 'rename' ? '#rename' : location.pathname + location.search); } catch { /* the address stays */ }
+  if (view === 'rename') {
+    if (!renameRead) { renameRead = true; loadHistory(); loadTies(); }
+  } else if (typeof EquipCost !== 'undefined') {
+    EquipCost.executive($('usageView'));
+  } else {
+    $('usageView').innerHTML = '<div class="card">The usage figures could not load. Reload the page to try again.</div>';
+  }
+}
+
+// The hours a work day changed from a Mathis card in another tab: read the
+// usage again, as the Executive page does.
+try {
+  if (typeof BroadcastChannel === 'function') {
+    new BroadcastChannel('fct-records').addEventListener('message', ev => {
+      const d = ev && ev.data;
+      if (d && d.kind === 'equipment-hours' && d.division === 'company' && window.EquipCost) EquipCost.invalidate();
+    });
+  }
+} catch { /* no channel in this browser: the ↻ reads it again */ }
+
 if (user && (user.role === 'admin' || user.isPlatformAdmin || user.is_platform_admin)) {
-  $('app').classList.remove('hidden');
-  loadHistory();
-  loadTies();
+  $('tabs').classList.remove('hidden');
+  $('tabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-view]');
+    if (b) showView(b.getAttribute('data-view'));
+  });
+  window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
+  showView(location.hash.slice(1));
 } else if (user) {
   $('denied').classList.remove('hidden');
   $('denied').innerHTML = 'Renaming equipment is for company admins. <a class="hlink" href="divisions.html">Back to Divisions</a>';

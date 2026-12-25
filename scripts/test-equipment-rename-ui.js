@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * The Rename Equipment page (equipment-rename.html), in a real browser, over
+ * The Equipment page's Rename tab (equipment-rename.html#rename), in a real browser, over
  * the real handler (api/equipment-rename.js), the real sign-in check and a
  * real Postgres.
  *
@@ -9,7 +9,7 @@
  *      (skips cleanly with no Playwright, no Chromium or no test Postgres)
  *
  * Checked:
- *   - Divisions shows "Rename Equipment" to a company admin, not to anyone else;
+ *   - Divisions shows "Equipment" to a company admin, not to anyone else;
  *     the page itself turns a non-admin away;
  *   - a Register tab downloaded as .xlsx is read in the browser: the heading
  *     row found under a title row, "(auto)" columns skipped, the New Name
@@ -341,8 +341,8 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
       const page = await signedInPage(browser, admin);
       await page.goto(base + '/divisions.html');
       await page.waitForSelector('#eqRenameBtn', { state: 'visible', timeout: 15000 }).catch(() => {});
-      ok('a company admin sees Rename Equipment', await page.locator('#eqRenameBtn').isVisible());
-      ok('... and it goes to the rename page', (await page.locator('#eqRenameBtn').getAttribute('href')) === 'equipment-rename.html');
+      ok('a company admin sees Equipment', await page.locator('#eqRenameBtn').isVisible());
+      ok('... and it goes to the equipment page', (await page.locator('#eqRenameBtn').getAttribute('href')) === 'equipment-rename.html');
       ok('... next to Manage System', await page.locator('#addUserBtn').isVisible());
       await page.context().close();
 
@@ -351,7 +351,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
       await page2.waitForSelector('#userLabel', { timeout: 15000 });
       await page2.waitForTimeout(800);
       ok('somebody who is not an admin does not see it', !(await page2.locator('#eqRenameBtn').isVisible()));
-      await page2.goto(base + '/equipment-rename.html');
+      await page2.goto(base + '/equipment-rename.html#rename');
       await page2.waitForSelector('#denied:not(.hidden)', { timeout: 10000 }).catch(() => {});
       ok('... and the page turns them away', /for company admins/.test(await text(page2, '#denied')) && !(await page2.locator('#app').isVisible()));
       await page2.context().close();
@@ -360,7 +360,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     const page = await signedInPage(browser, admin);
     const dialogs = [];
     page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
-    await page.goto(base + '/equipment-rename.html');
+    await page.goto(base + '/equipment-rename.html#rename');
 
     console.log('\nThe page, before a file');
     await until(page, () => document.querySelectorAll('#divs input').length > 0);
@@ -582,7 +582,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
       const tp = await signedInPage(browser, admin);
       const tdialogs = [];
       tp.on('dialog', d => { tdialogs.push(d.message()); d.accept(); });
-      await tp.goto(base + '/equipment-rename.html');
+      await tp.goto(base + '/equipment-rename.html#rename');
       await until(tp, () => /Pickup/.test(document.getElementById('ties').textContent));
       const sums = await tp.$$eval('#ties details.tie summary', els => els.map(e => e.innerText.replace(/\s+/g, ' ')));
       ok('each name not in the register is listed, with its hours and jobs to tie', sums.some(s => /^Pickup 8 equip\. hrs · 2 jobs to tie/.test(s))
@@ -675,7 +675,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     console.log('\nA phone');
     {
       const phone = await signedInPage(browser, admin, { width: 390, height: 844 });
-      await phone.goto(base + '/equipment-rename.html');
+      await phone.goto(base + '/equipment-rename.html#rename');
       await until(phone, () => /Undo of/.test(document.getElementById('histBody').textContent));
       await phone.setInputFiles('#file', xlsxPath);
       await until(phone, () => /Read 4/.test(document.getElementById('fileMsg').textContent));

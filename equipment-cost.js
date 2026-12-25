@@ -10,9 +10,11 @@
  *                                   opts.costs === false it draws hours and
  *                                   utilization only, whatever the server
  *                                   sent (the page's own level rule).
- *   EquipCost.executive(el)         the Executive division's Equipment tab:
- *                                   the whole company, by division and
- *                                   machine by machine.
+ *   EquipCost.executive(el)         the whole company, by division and
+ *                                   machine by machine, each opening to its
+ *                                   jobs, and the Trucking and Dust vehicles:
+ *                                   the Executive division's Equipment tab and
+ *                                   the Equipment page's Usage tab.
  *
  * Everything lives in this closure and under the `ec-` class prefix: the
  * pages that load it declare hundreds of globals of their own. Every name
@@ -23,6 +25,8 @@
   if (window.EquipCost) return;
 
   const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+  // The divisions whose vehicles stand apart from the register's machines.
+  const VDIVS = ['trucking', 'dust'];
   const STATE = {
     covering:         { label: 'Covering its cost',  cls: 'ok',    rank: 4 },
     short:            { label: 'Below break-even',   cls: 'warn',  rank: 1 },
@@ -159,6 +163,12 @@
       .ec-tag.ok { color: #4ade80; border-color: rgba(74,222,128,0.4); } .ec-tag.warn { color: #fbbf24; border-color: rgba(251,191,36,0.4); }
       .ec-tag.bad { color: #f87171; border-color: rgba(248,113,113,0.4); } .ec-tag.info { color: #93c5fd; border-color: rgba(147,197,253,0.4); }
       .ec-tag.muted { color: var(--ec-muted); border-color: var(--border, #2a2a3a); }
+      .ec-open { background: none; border: none; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 0; }
+      .ec-open::before { content: '▸'; display: inline-block; width: 1em; color: var(--ec-muted); }
+      .ec-open[aria-expanded=true]::before { content: '▾'; }
+      .ec-open:hover { text-decoration: underline; }
+      .ec tr.ec-detail > td { white-space: normal; background: var(--surface2, #1a1a26); padding: 0.55rem 0.8rem 0.8rem 1.6rem; }
+      .ec tr.ec-detail table { width: auto; min-width: 26rem; }
       .ec-msg { padding: 0.9rem 0.2rem; color: var(--ec-muted); }
       .ec-msg.err { color: #f87171; }
       .ec-good { color: #4ade80; } .ec-bad { color: #f87171; } .ec-warn { color: #fbbf24; }
@@ -200,7 +210,8 @@
   }
 
   // A sortable table. `cols`: [{ key, label, num, get(row) for sorting, cell(row) → html, foot }].
-  function table(rows, cols, sort, foot) {
+  // `open`: { key(row), isOpen(key), html(row) } gives a row a detail row under it.
+  function table(rows, cols, sort, foot, open) {
     const s = sort || {};
     const col = cols.find(c => c.key === s.key);
     const list = col && col.get ? rows.slice().sort((a, b) => {
@@ -214,10 +225,34 @@
       const cls = [c.num ? 'n' : '', c.key === s.key ? 'on' : '', c.key === s.key && s.asc ? 'asc' : ''].filter(Boolean).join(' ');
       return `<th${cls ? ` class="${cls}"` : ''}${c.get ? ` data-sort="${c.key}"` : ''}${c.title ? ` title="${esc(c.title)}"` : ''}>${esc(c.label)}</th>`;
     }).join('');
-    const body = list.map(r => `<tr>${cols.map(c => `<td${c.num ? ' class="n"' : c.cls ? ` class="${c.cls}"` : ''}>${c.cell(r)}</td>`).join('')}</tr>`).join('');
+    const body = list.map(r => `<tr>${cols.map(c => `<td${c.num ? ' class="n"' : c.cls ? ` class="${c.cls}"` : ''}>${c.cell(r)}</td>`).join('')}</tr>`
+      + (open && open.isOpen(open.key(r)) ? `<tr class="ec-detail"><td colspan="${cols.length}">${open.html(r)}</td></tr>` : '')).join('');
     const tf = foot ? `<tfoot><tr>${cols.map(c => `<td${c.num ? ' class="n"' : ''}>${c.foot != null ? c.foot : ''}</td>`).join('')}</tr></tfoot>` : '';
     return `<div class="ec-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}" class="ec-sub">No machines.</td></tr>`}</tbody>${tf}</table></div>`;
   }
+  // A click on a name opens or shuts its detail row in place, so the table
+  // keeps its scroll and the name its focus. onOpen(key, cell) once opened.
+  function openable(root, rows, set, open, onOpen) {
+    root.querySelectorAll('.ec-open').forEach(b => b.addEventListener('click', () => {
+      const key = b.getAttribute('data-open');
+      const tr = b.closest('tr');
+      if (set.has(key)) {
+        set.delete(key);
+        if (tr.nextElementSibling && tr.nextElementSibling.classList.contains('ec-detail')) tr.nextElementSibling.remove();
+      } else {
+        set.add(key);
+        const row = rows.find(r => open.key(r) === key);
+        const d = document.createElement('tr');
+        d.className = 'ec-detail';
+        d.innerHTML = `<td colspan="${tr.children.length}">${open.html(row)}</td>`;
+        tr.after(d);
+        if (onOpen) onOpen(key);
+      }
+      b.setAttribute('aria-expanded', String(set.has(key)));
+    }));
+  }
+  const opener = (key, name, on) => `<button type="button" class="ec-open" data-open="${esc(key)}" aria-expanded="${on}">${esc(name)}</button>`;
+
   // Clicking a heading sorts by it; again, the other way.
   function sortable(root, sort, redraw) {
     root.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => {
@@ -228,7 +263,7 @@
   }
 
   const miles = m => (m.odometer == null ? '' : `${Number(m.odometer).toLocaleString(undefined, { maximumFractionDigits: 0 })} mi${m.odometerAsOf ? ` (${m.odometerAsOf})` : ''}`);
-  const nameCell = m => `${esc(m.name)}<small>${esc([m.vin ? `VIN ${m.vin}` : '', m.type, miles(m), m.status && m.status !== 'Active' ? m.status : ''].filter(Boolean).join(' · ')
+  const nameCell = (m, name) => `${name || esc(m.name)}<small>${esc([m.vin ? `VIN ${m.vin}` : '', m.type, miles(m), m.status && m.status !== 'Active' ? m.status : ''].filter(Boolean).join(' · ')
     || (m.onRegister ? '' : 'On no row of the equipment register'))}</small>`;
   const label = (r, d) => (r.labels && r.labels[d]) || d;
 
@@ -263,7 +298,7 @@
         tiles.push(['Below break-even', num(f.belowBreakEven), f.shortfall ? `Short ${money(f.shortfall)} to date` : 'None short']);
       }
       const cols = [
-        { key: 'name', label: 'Machine', cls: 'nm', get: m => m.name.toLowerCase(), cell: nameCell },
+        { key: 'name', label: 'Machine', cls: 'nm', get: m => m.name.toLowerCase(), cell: m => nameCell(m) },
         { key: 'here', label: `Hours, ${label(r, division)}`, num: true, get: here, cell: m => hrs(here(m)) },
         { key: 'other', label: 'Other divisions', num: true, get: m => (m.hours || 0) - here(m), title: 'Hours the machine worked for other divisions this year',
           cell: m => { const o = (m.hours || 0) - here(m); return o > 0 ? `${hrs(o)}<span class="ec-sub"> · ${esc(Object.keys(m.byDivision).filter(d => d !== division && m.byDivision[d]).map(d => label(r, d)).join(', '))}</span>` : '—'; } },
@@ -291,7 +326,7 @@
         <div class="ec-head"><span class="ec-title">Cost recovery</span>
           <span class="ec-controls">${yearSelect(r, 'ec-year')}<button class="ec-btn ec-reload" title="Read the figures again">↻</button></span></div>
         <div class="ec-sub">${esc(periodLine(r))}</div>
-        ${r.registerCount ? '' : `<div class="ec-note ec-warn">The equipment register has not been loaded yet (Divisions → Rename Equipment), so no machine has its VIN or costs here: the hours below are by the names on the jobs.</div>`}
+        ${r.registerCount ? '' : `<div class="ec-note ec-warn">The equipment register has not been loaded yet (Divisions → Equipment → Rename), so no machine has its VIN or costs here: the hours below are by the names on the jobs.</div>`}
         <div class="ec-tiles">${tiles.map(([l, v, s]) => `<div class="ec-tile"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join('')}</div>
         ${html}
         ${sorted.length > LIMIT ? `<div style="margin-top:0.45rem"><button class="ec-link ec-all">${st.all ? 'Show fewer' : `Show all ${num(sorted.length)}`}</button></div>` : ''}
@@ -317,7 +352,9 @@
     go(null);
   }
 
-  // ── The Executive division's Equipment tab ───────────────────────────────
+  // ── The whole company ────────────────────────────────────────────────────
+  // The Executive division's Equipment tab, and the Usage tab of the
+  // Equipment page (equipment-rename.html).
 
   function executive(el) {
     if (!el) return;
@@ -325,7 +362,70 @@
     if (el.getAttribute('data-ec') === 'all') { settle(staleFor(el)); return; }
     el.setAttribute('data-ec', 'all');
     el.classList.add('ec');
-    const st = { year: null, division: '', state: '', search: '', sort: { key: 'short', asc: false }, data: null, editing: false };
+    const st = { year: null, division: '', state: '', search: '', sort: { key: 'short', asc: false }, vsort: { key: 'hours', asc: false }, data: null, editing: false,
+      open: new Set(), vopen: new Set(), jobs: new Map() };
+
+    // One machine's jobs, read when its name is first clicked: st.jobs keeps
+    // { jobs } or { error } by machine, and starts over with the figures.
+    const jobsHtml = m => {
+      const r = st.data, got = st.jobs.get(m.key);
+      if (!got || got.loading) return '<span class="ec-sub">Reading its jobs…</span>';
+      if (got.error) return `<span class="ec-bad">Its jobs could not be read: ${esc(got.error)}</span> <button type="button" class="ec-link ec-jobs-retry">Try again</button>`;
+      if (!got.jobs.length) return `<span class="ec-sub">No hours in ${r.year}.</span>`;
+      return `<table><thead><tr><th>Division</th><th>Job</th><th class="n">Hours</th><th class="n">Days</th><th class="n">Charged</th><th>Last used</th></tr></thead><tbody>${got.jobs.map(j =>
+        `<tr><td>${esc(label(r, j.division))}</td><td>${esc([j.number, j.name || (j.id ? `Job ${j.id}` : (j.division === 'quarry' ? 'No location set' : 'No job set'))].filter(Boolean).join(' · '))}</td>`
+        + `<td class="n">${hrs(j.hours)}</td><td class="n">${num(j.days)}</td><td class="n">${money(j.charged)}</td><td>${esc(dateText(j.last))}</td></tr>`).join('')}</tbody></table>`;
+    };
+    const mOpen = { key: m => m.key, isOpen: k => st.open.has(k), html: jobsHtml };
+    function showJobs(key) {
+      const b = [...el.querySelectorAll('.ec-machines .ec-open')].find(x => x.getAttribute('data-open') === key);
+      const d = b && b.closest('tr').nextElementSibling;
+      const m = st.data && st.data.machines.find(x => x.key === key);
+      if (!m || !d || !d.classList.contains('ec-detail')) return;
+      d.firstElementChild.innerHTML = jobsHtml(m);
+      const again = d.querySelector('.ec-jobs-retry');
+      if (again) again.addEventListener('click', () => { st.jobs.delete(key); readJobs(key); showJobs(key); });
+    }
+    function readJobs(key) {
+      if (st.jobs.has(key)) { showJobs(key); return; }
+      const jobs = st.jobs;
+      jobs.set(key, { loading: true });
+      const done = v => { jobs.set(key, v); if (jobs === st.jobs) showJobs(key); };
+      fetch(`/api/equipment-utilization?division=all&year=${st.data.year}&machine=${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('fct_token') || ''}` },
+      }).then(async res => {
+        const j = await res.json().catch(() => null);
+        if (!res.ok || !j || !j.ok) throw new Error((j && j.error) || `The server answered ${res.status}.`);
+        done({ jobs: j.jobs });
+      }).catch(err => done({ error: err.message }));
+    }
+
+    // Trucking's and Dust's vehicles, and what each worked for.
+    const vKey = v => v.name.toLowerCase();
+    const vOpen = { key: vKey, isOpen: k => st.vopen.has(k), html: v => `<table><thead><tr><th>Division</th><th>Customer</th><th class="n">Hours</th><th class="n">Days</th><th>Last used</th></tr></thead><tbody>${v.customers.map(c =>
+      `<tr><td>${esc(label(st.data, c.division))}</td><td>${esc(c.name || 'No customer set')}</td><td class="n">${hrs(c.hours)}</td><td class="n">${num(c.days)}</td><td>${esc(dateText(c.last))}</td></tr>`).join('')}</tbody></table>` };
+    const vehiclesShown = r => (r.vehicles ? r.vehicles.list.filter(v => {
+      const q = st.search.toLowerCase();
+      return !q || [v.name, ...v.units].some(x => String(x).toLowerCase().includes(q));
+    }) : []);
+    const vCols = r => [
+      { key: 'name', label: 'Vehicle', cls: 'nm', get: v => v.name.toLowerCase(),
+        cell: v => `${opener(vKey(v), v.name, st.vopen.has(vKey(v)))}${v.units.length ? `<small>Unit ${esc(v.units.join(', '))}</small>` : ''}` },
+      ...VDIVS.map(d => ({ key: `d-${d}`, label: label(r, d), num: true, get: v => v.byDivision[d] || 0, cell: v => (v.byDivision[d] ? hrs(v.byDivision[d]) : '<span class="ec-sub">—</span>') })),
+      { key: 'hours', label: 'Total hrs', num: true, get: v => v.hours, cell: v => `<b>${hrs(v.hours)}</b>` },
+      { key: 'months', label: 'By month', cell: v => spark(v.months, r.year) },
+      { key: 'util', label: 'Utilization', num: true, get: v => v.utilization, title: 'Its hours ÷ its available hours; blank where one name is several unit numbers', cell: v => `${bar(v.utilization)}${pct(v.utilization)}` },
+      { key: 'days', label: 'Days used', num: true, get: v => v.days, cell: v => num(v.days) },
+      { key: 'last', label: 'Last used', get: v => v.lastUsed, cell: v => esc(dateText(v.lastUsed)) },
+    ];
+    const vehiclesHtml = r => {
+      if (!r.vehicles) return '<div class="ec-note ec-bad">Trucking\'s and Dust\'s vehicles could not be read, so they are missing here. Press ↻ to try again.</div>';
+      const none = VDIVS.filter(d => r.vehicles.noUnit[d] > 0).map(d => `${hrs(r.vehicles.noUnit[d])} ${label(r, d)}`);
+      return `<div class="ec-vehicles">${r.vehicles.list.length ? table(vehiclesShown(r), vCols(r), st.vsort, false, vOpen)
+        : '<div class="ec-sub">No Trucking or Dust hours in this period.</div>'}</div>
+        ${none.length ? `<div class="ec-note ec-warn">${esc(none.join(' and '))} hours are on entries that name no vehicle.</div>` : ''}
+        <div class="ec-note">From the Trucking division's log and Dust Control Tracking. These hours are not in the totals above: a haul for one of our own jobs can be on that job too, and would count twice.</div>`;
+    };
 
     const filtered = r => r.machines.filter(m => {
       if (st.division && m.homeDivision !== st.division && !((m.byDivision || {})[st.division] > 0)) return false;
@@ -352,6 +452,7 @@
         tiles.push(['Earned at internal rates', money(f.earned), `Recovery ${pct(f.recovery)}`]);
         tiles.push(['Below break-even', `${num(f.belowBreakEven)} of ${num(f.costed)}`, f.shortfall ? `Short ${money(f.shortfall)} to date` : 'None short']);
       }
+      if (r.vehicles) tiles.push(['Trucking & Dust vehicles', num(r.vehicles.list.length), `${hrs(r.vehicles.hours)} hrs, counted separately`]);
       tiles.push(['Not on the register', num(f.unregistered), f.unregistered ? `${hrs(f.unregisteredHours)} hrs under other names` : 'Every name matched']);
 
       // By division.
@@ -380,7 +481,7 @@
       // Machine by machine.
       const divs = shownDivs(r);
       const mcols = [
-        { key: 'name', label: 'Machine', cls: 'nm', get: m => m.name.toLowerCase(), cell: nameCell },
+        { key: 'name', label: 'Machine', cls: 'nm', get: m => m.name.toLowerCase(), title: 'Click a machine for its jobs', cell: m => nameCell(m, opener(m.key, m.name, st.open.has(m.key))) },
         { key: 'home', label: 'Based', get: m => label(r, m.homeDivision), cell: m => esc(label(r, m.homeDivision) || '—') },
         ...divs.map(d => ({ key: `d-${d}`, label: label(r, d), num: true, get: m => (m.byDivision || {})[d] || 0, cell: m => ((m.byDivision || {})[d] ? hrs(m.byDivision[d]) : '<span class="ec-sub">—</span>') })),
         { key: 'hours', label: 'Total hrs', num: true, get: m => m.hours, cell: m => `<b>${hrs(m.hours)}</b>` },
@@ -406,7 +507,7 @@
         <div class="ec-hpd-edit ec-noprint" style="display:${st.editing ? 'flex' : 'none'};gap:0.5rem;align-items:center;margin-top:0.5rem">
           <span class="ec-sub">Hours a work day</span><input type="number" min="0.5" max="24" step="0.5" value="${esc(r.hoursPerDay)}" class="ec-hpd-in">
           <button class="ec-btn ec-hpd-save">Save</button><button class="ec-link ec-hpd-cancel">Cancel</button><span class="ec-sub ec-hpd-msg"></span></div>
-        ${r.registerCount ? '' : `<div class="ec-note ec-warn">The equipment register has not been loaded yet (Divisions → Rename Equipment). Until it is, no machine has its VIN or costs: the hours below are by the names on the jobs.</div>`}
+        ${r.registerCount ? '' : `<div class="ec-note ec-warn">The equipment register has not been loaded yet (Divisions → Equipment → Rename). Until it is, no machine has its VIN or costs: the hours below are by the names on the jobs.</div>`}
         ${r.period.started ? '' : `<div class="ec-note">Pick an earlier year to see figures.</div>`}
         <div class="ec-tiles">${tiles.map(([l, v, s]) => `<div class="ec-tile"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join('')}</div>
         <h3>By division</h3>
@@ -420,10 +521,12 @@
           <input type="search" class="ec-f-search" placeholder="Name, VIN or type" value="${esc(st.search)}" aria-label="Search">
           <span class="ec-sub ec-count">${num(rows.length)} of ${num(r.machines.length)}</span>
         </div>
-        <div class="ec-machines">${table(rows, mcols, st.sort)}</div>
+        <div class="ec-machines">${table(rows, mcols, st.sort, false, mOpen)}</div>
         <div class="ec-note">Hours are what the jobs recorded: every daily row (archived jobs too), Trucking-tab entries with no daily row, and the quarry's daily entries; Turf, Paving and Kiewit (Pinetree and Mansio) charge them to jobs at the row's rate. Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
           ? 'Ownership cost is the register\'s yearly payment or depreciation, insurance, registration and other costs, spread over the year\'s work days; break-even is that cost ÷ the internal rate, and recovery is hours ÷ break-even hours. A division\'s totals count the machines based there; the hours columns show where each one worked. Ownership only: the rate also has to pay for fuel and repairs.'
-          : ''} Dust and the Trucking division's units are not counted yet.</div>
+          : ''} Click a machine for its jobs.</div>
+        <h3>Trucking and Dust vehicles</h3>
+        ${vehiclesHtml(r)}
       </div>`;
 
       el.querySelector('.ec-year').addEventListener('change', e => go(Number(e.target.value)));
@@ -442,6 +545,10 @@
         try { again.setSelectionRange(pos, pos); } catch { /* not a text field */ }
       });
       sortable(el.querySelector('.ec-machines'), st.sort, draw);
+      openable(el.querySelector('.ec-machines'), rows, st.open, mOpen, readJobs);
+      rows.forEach(m => { if (st.open.has(m.key)) readJobs(m.key); });
+      const veh = el.querySelector('.ec-vehicles');
+      if (veh) { sortable(veh, st.vsort, draw); openable(veh, r.vehicles.list, st.vopen, vOpen); }
       sortable(el.querySelector('.ec-div'), dsort, draw);
       const hpd = el.querySelector('.ec-hpd');
       if (hpd) {
@@ -475,16 +582,26 @@
         if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
         return /[",\n\r]/.test(s) || s !== String(v) ? `"${s.replace(/"/g, '""')}"` : s;
       };
-      const head = ['Machine', 'VIN', 'Make', 'Model', 'Type', 'Odometer (miles)', 'Odometer as of', 'Based', 'Register status', ...divs.map(d => `Hours ${label(r, d)}`), 'Total hours',
+      // Trucking's and Dust's vehicles follow the machines, where there are any.
+      const vehicles = vehiclesShown(r);
+      const vdivs = vehicles.length ? VDIVS : [];
+      const head = ['Machine', 'VIN', 'Make', 'Model', 'Type', 'Odometer (miles)', 'Odometer as of', 'Based', 'Register status', ...divs.map(d => `Hours ${label(r, d)}`), ...vdivs.map(d => `Hours ${label(r, d)}`), 'Total hours',
         'Available hours', 'Utilization %'];
       if (r.costs) head.push('Internal rate', 'Ownership cost a year', 'Ownership cost to date', 'Break-even hours a year', 'Break-even hours to date', 'Earned at rate', 'Recovery %', 'Short by');
       head.push('Charged to jobs', 'Days used', 'Last used', 'Status');
       const lines = [head.map(q).join(',')];
       for (const m of rows) {
-        const line = [m.name, m.vin, m.make, m.model, m.type, m.odometer == null ? '' : m.odometer, m.odometerAsOf || '', label(r, m.homeDivision), m.status, ...divs.map(d => (m.byDivision || {})[d] || 0), m.hours,
+        const line = [m.name, m.vin, m.make, m.model, m.type, m.odometer == null ? '' : m.odometer, m.odometerAsOf || '', label(r, m.homeDivision), m.status, ...divs.map(d => (m.byDivision || {})[d] || 0), ...vdivs.map(() => ''), m.hours,
           m.availableHours, m.utilization == null ? '' : (m.utilization * 100).toFixed(1)];
         if (r.costs) line.push(m.rate, m.annualCost, m.costToDate, m.breakEvenYear, m.breakEvenToDate, m.earned, m.recovery == null ? '' : (m.recovery * 100).toFixed(1), m.shortfall);
         line.push(m.charged, m.days, m.lastUsed, (STATE[m.state] || STATE.used).label);
+        lines.push(line.map(q).join(','));
+      }
+      for (const v of vehicles) {
+        const line = [v.name, '', '', '', '', '', '', Object.keys(v.byDivision).map(d => label(r, d)).join(' + '), v.units.length ? `Unit ${v.units.join(', ')}` : '',
+          ...divs.map(() => ''), ...vdivs.map(d => v.byDivision[d] || 0), v.hours, v.availableHours, v.utilization == null ? '' : (v.utilization * 100).toFixed(1)];
+        if (r.costs) line.push('', '', '', '', '', '', '', '');
+        line.push('', v.days, v.lastUsed, 'Trucking / Dust vehicle');
         lines.push(line.map(q).join(','));
       }
       const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
@@ -499,7 +616,7 @@
     const go = (year, fresh) => {
       st.year = year;
       if (!st.data) el.innerHTML = '<div class="ec-card"><div class="ec-msg">Reading the equipment figures…</div></div>';
-      load('all', year, fresh).then(r => { st.data = r; st.year = r.year; draw(); }, err => {
+      load('all', year, fresh).then(r => { st.data = r; st.year = r.year; st.jobs = new Map(); draw(); }, err => {
         el.innerHTML = `<div class="ec-card"><div class="ec-msg err">The equipment figures could not be read: ${esc(err.message)} <button class="ec-link ec-retry">Try again</button></div></div>`;
         el.querySelector('.ec-retry').addEventListener('click', () => go(year, true));
       });
