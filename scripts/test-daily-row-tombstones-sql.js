@@ -35,6 +35,8 @@
  *  17  another company's rows (guard: never reached)
  *  18  what the reject log keeps: what was sent, as its sender may see it
  *  19  no delete without its tombstone
+ *  25  a new row deleted before its POST landed: the page drops it and says
+ *      so (build 8's drPost and drPostBulk), not "Saved"
  *
  * (10, the adopt stamp, is in scripts/test-po-splits-sql.js, beside the race
  * that makes an adopted row.)
@@ -1071,6 +1073,63 @@ const entryRows = id => q('SELECT row_id, division FROM daily_tracking WHERE com
     ok(`  in under 2 seconds (${ms} ms)`, ms < 2000, ms);
     await q(`DELETE FROM record_tombstones WHERE company_code = $1 AND record_id LIKE 'big%'`, [CO]);
     await q(`DELETE FROM app_data WHERE key LIKE $1`, [`${CO}:${PREFIX.turf}job-big%`]);
+  });
+
+  await section('[25] a new row deleted before its POST landed: the page drops it and says so (build 8\'s drPost, drPostBulk)', async () => {
+    // Deleted in another tab, or taken with its ticket or inventory entry by
+    // a whole save, before this tab's POST of it landed: the server skips it
+    // and names it in removedIds ([3]). The tab must not show it as saved.
+    const L2 = { canSeeJobCost: false, canDeleteProject: false };
+    const ids = list => P => P.run('projectsList[0].dailyRows.map(r => r.id).join()') === list;
+    const gone = ['dt-lt1', 'dt-lt3', 'dt-lt4', 'dt-lt6'];
+    for (const id of gone) { await addRow(id); await delRow(id); }
+
+    const P = page('t_l2', L2);
+    P.ctx.projectsList.push({ id: 'job-a', dailyRows: [ROW('dt-lt0', { _projectId: 'job-a' }), ROW('dt-lt1', { _projectId: 'job-a', quantity: '15' })] });
+    P.run(`drPost('job-a', projectsList[0].dailyRows[1])`);
+    await P.settle();
+    const post = P.answers.find(a => a.method === 'POST');
+    ok('drPost of a deleted row: answered 200 with it in removedIds (as [3])', post && post.status === 200
+      && (post.body.removedIds || []).includes('dt-lt1'), P.answers);
+    ok('  the row is still gone', !(await rowById('dt-lt1')));
+    ok('  the page drops its copy and says the row was removed, not "Saved"', P.label() === REMOVED && P.state() === 'save-indicator error'
+      && ids('dt-lt0')(P), [P.state(), P.label(), P.run('projectsList[0].dailyRows.map(r => r.id).join()')]);
+    ok('  nothing is left in the write-ahead log to send again', P.run('Object.keys(_walRead()).length') === 0, P.run('JSON.stringify(_walRead())'));
+
+    // Control: a row nobody deleted is saved and kept.
+    const P2 = page('t_l2', L2);
+    P2.ctx.projectsList.push({ id: 'job-a', dailyRows: [ROW('dt-lt2', { _projectId: 'job-a' })] });
+    P2.run(`drPost('job-a', projectsList[0].dailyRows[0])`);
+    await P2.settle();
+    ok('drPost of a new row (control): "Saved", kept on the page and on the job', P2.label() === 'Saved' && P2.state() === 'save-indicator saved'
+      && ids('dt-lt2')(P2) && Boolean(await rowById('dt-lt2')) && P2.run('Object.keys(_walRead()).length') === 0, [P2.state(), P2.label(), P2.answers]);
+
+    // drPostBulk (a mass add, a Daily Entry submit): two of three deleted.
+    const P3 = page('t_l2', L2);
+    P3.ctx.projectsList.push({ id: 'job-a', dailyRows: ['dt-lt3', 'dt-lt5', 'dt-lt4'].map(id => ROW(id, { _projectId: 'job-a' })) });
+    await P3.run(`drPostBulk('job-a', projectsList[0].dailyRows.slice())`);
+    await P3.settle();
+    const bulk = P3.answers.find(a => a.method === 'POST');
+    ok('drPostBulk with two deleted rows of three: answered 200 naming both', bulk && bulk.status === 200
+      && [...(bulk.body.removedIds || [])].sort().join() === 'dt-lt3,dt-lt4', P3.answers);
+    ok('  the page drops those two, keeps the new one, and says two rows were removed', ids('dt-lt5')(P3)
+      && P3.label() === '2 cost rows were removed' && P3.state() === 'save-indicator error',
+      [P3.state(), P3.label(), P3.run('projectsList[0].dailyRows.map(r => r.id).join()')]);
+    ok('  the new one landed; the two are still gone; the log is empty', Boolean(await rowById('dt-lt5')) && !(await rowById('dt-lt3'))
+      && !(await rowById('dt-lt4')) && P3.run('Object.keys(_walRead()).length') === 0);
+    const P4 = page('t_l2', L2);
+    P4.ctx.projectsList.push({ id: 'job-a', dailyRows: ['dt-lt6', 'dt-lt7'].map(id => ROW(id, { _projectId: 'job-a' })) });
+    await P4.run(`drPostBulk('job-a', projectsList[0].dailyRows.slice())`);
+    await P4.settle();
+    ok('drPostBulk with one deleted row: the same, in the words for one row', ids('dt-lt7')(P4) && P4.label() === REMOVED
+      && Boolean(await rowById('dt-lt7')), [P4.label(), P4.run('projectsList[0].dailyRows.map(r => r.id).join()')]);
+    // Control: none deleted.
+    const P5 = page('t_l2', L2);
+    P5.ctx.projectsList.push({ id: 'job-a', dailyRows: ['dt-lt8', 'dt-lt9'].map(id => ROW(id, { _projectId: 'job-a' })) });
+    await P5.run(`drPostBulk('job-a', projectsList[0].dailyRows.slice())`);
+    await P5.settle();
+    ok('drPostBulk with none deleted (control): "Saved", both kept and landed', ids('dt-lt8,dt-lt9')(P5) && P5.label() === 'Saved'
+      && Boolean(await rowById('dt-lt8')) && Boolean(await rowById('dt-lt9')), [P5.label(), P5.answers]);
   });
 
   await wipe();

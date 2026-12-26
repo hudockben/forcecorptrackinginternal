@@ -44,7 +44,9 @@
  * that write; a ticket removed by a tab that saw it stays deleted (its edit
  * to the reject log); another login's add the copy never saw is kept. The
  * link and rate rules of the PUT apply to the merged list. Past eight
- * seconds under the lease: 409 Busy.
+ * seconds under the lease: 409 Busy. A ticket the save removes with a
+ * tombstone takes its cost row, at level 2 and up, as an op's remove does
+ * (takeRemovedRows, after the write; the inventory's whole save the same).
  */
 
 const crypto = require('crypto');
@@ -1334,8 +1336,8 @@ async function saveWholeList(ctx) {
         return { status: 503, body: UNCHECKED };
       }
     }
-    last = { stored, merged, rates: kept.rates, pushIds: kept.pushIds, linksKept, deleted: m.deleted,
-      blobPrev: Array.isArray(value) && value.length ? value : null };
+    last = { stored, merged, rates: kept.rates, pushIds: kept.pushIds, linksKept, deleted: m.deleted, tombs: m.tombs,
+      dated: m.marker.kind !== 'none' || !copy.length, blobPrev: Array.isArray(value) && value.length ? value : null };
     const answer = m.deleted.length ? { deleted: m.deleted } : {};
     const same = JSON.stringify(stable(merged)) === JSON.stringify(stable(stored));
     if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt: mctx.attempt, mode: 'whole', read: mctx.version, scopedKey });
@@ -1385,10 +1387,146 @@ async function saveWholeList(ctx) {
     try { if (helpers && typeof helpers.pushLinkedRates === 'function') await helpers.pushLinkedRates(sql, co, division, scopedKey, pushIds); }
     catch (err) { console.error('[trucking] linked rows not given their rate:', err.message); }
   }
+  // The cost rows of the tickets it removed with a tombstone, as an op's
+  // remove takes them (takeRemovedRows).
+  const rowsDeleted = out.landed && out.version && last ? await takeRemovedRows(sql, {
+    payload, co, division, scopedKey, bare, kind: KIND, store: STORE, field: 'tr_row_id', via: VIA_REMOVE, tombs: last.tombs, dated: last.dated,
+    after: async (ids, poIds) => {
+      try { await unlinkInventoryRows(sql, co, division, ids); }
+      catch (err) { console.error('[linked-entries] inventory entries not let go of a removed ticket\'s row:', err.message); }
+      if (poIds.length) {
+        try { await poSync.syncRowsToOrders(sql, { companyCode: co, division, rowIds: [], deletedIds: poIds }); }
+        catch (err) { console.error('[linked-entries] could not carry a removed ticket\'s row to its order:', err.message); }
+      }
+    },
+  }) : [];
   const body = { ok: true };
   if (tier === 'keeper' && last && Object.keys(last.rates).length) body.rates = last.rates;
   if (last && last.deleted.length) body.deleted = last.deleted;
+  if (rowsDeleted.length) body.rowsDeleted = rowsDeleted;
   return { status: 200, body };
+}
+
+/**
+ * A whole save's removes take their cost rows (tickets and inventory
+ * entries alike), as an op's remove does: right after the list was written,
+ * for the entries the merge removed with a tombstone (`tombs` of the attempt
+ * written: a copy that saw the entry as it stands, or an emptied list). An
+ * entry removed with none keeps its row: another copy can bring it back,
+ * linked to it. Level 2 and up in the division only (the op remove's rule);
+ * below that the rows stay, as before. Nor where the copy dates its read
+ * nowhere (`dated` false: no stamp of a read, and not an emptied list): a
+ * tab whose read of the list failed shows none, and its first add removes
+ * an entry stored before the stamps as if it had seen it; the row stays.
+ *
+ * One statement for them all, each row deleted only where, as it runs: it is
+ * the entry's link, on the entry's job, company and division, not payroll's
+ * (nor an injected row's id) and not tombstoned; the entry is still off the
+ * list, its whole-save tombstone with that link stands, and no entry of the
+ * list links the row. Neither the list's version nor the row's is held: a
+ * save landing in between is routine. Each row's daily_row tombstone names
+ * the remove's via (a later save of the row is told it was removed), with no
+ * `_rid` (no op Undo takes it) and the entry's id as `_of`. A link to a row
+ * stored nowhere yet (its tab's post still on its way) is tombstoned the same
+ * (marked `_unstored`), so the post, when it lands, is skipped, as any post
+ * of a deleted row is. A statement that fails is tried once more, and the
+ * try again also counts the rows this save's first try deleted (its answer
+ * lost after it ran); then the rows are left as before and logged. Then
+ * `after(ids, poIds)`: the other kind's entries let go of the rows, the
+ * orders of those that named a PO #. Answers the row ids deleted.
+ */
+async function takeRemovedRows(sql, { payload, co, division, scopedKey, bare, kind, store, field, via, tombs, dated, after }) {
+  if (!dated || !Array.isArray(tombs) || !tombs.length || !capabilities(payload, division).canUpload) return [];
+  const picks = [];
+  const seen = new Set();
+  for (const t of tombs) {
+    const e = t && isObj(t.snapshot) ? t.snapshot : null;
+    const id = t ? txt(t.id) : '';
+    const link = e && e[field] !== undefined && e[field] !== null && String(e[field]) !== '' ? String(e[field]) : null;
+    const job = e ? txt(e.project_id) : '';
+    if (!id || link === null || !job || E.isInjected(store, id) || poSync.isInjectedRowId(link) || seen.has(link)) continue;
+    seen.add(link);
+    picks.push({ id, row_id: link, job });
+  }
+  if (!picks.length) return [];
+  const items = JSON.stringify(picks);
+  const who = whoOf(payload);
+  let got = null;
+  for (let attempt = 0; attempt < 2 && got === null; attempt++) {
+    try {
+      got = await sql`
+        WITH x AS (
+          SELECT * FROM jsonb_to_recordset(${items}::jsonb) AS x(id text, row_id text, job text)
+        ), list AS (
+          SELECT e FROM app_data a,
+                 jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS e
+           WHERE a.key = ${scopedKey}
+        ), ok AS (
+          SELECT x.id, x.row_id, x.job FROM x
+           WHERE EXISTS (SELECT 1 FROM record_tombstones t
+                          WHERE t.company_code = ${co} AND t.kind = ${kind}::text AND t.scope = ${bare}::text
+                            AND t.record_id = x.id AND t.via = ${E.VIA.whole}::text AND t.snapshot->>${field}::text = x.row_id)
+             AND NOT EXISTS (SELECT 1 FROM list WHERE list.e->>'id' = x.id OR list.e->>${field}::text = x.row_id)
+        ), rd AS (
+          DELETE FROM daily_tracking d USING ok
+           WHERE d.row_id = ok.row_id AND d.company_code = ${co} AND d.division = ${division}
+             AND d.project_id = ok.job AND d.timesheet_entry_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM record_tombstones t
+                              WHERE t.company_code = ${co} AND t.kind = 'daily_row' AND t.scope = ${division} AND t.record_id = d.row_id)
+          RETURNING d.row_id, d.po_num, to_jsonb(d.*) AS snap, ok.id AS of
+        ), nw AS (
+          SELECT ok.id AS of, ok.row_id, ok.job FROM ok
+           WHERE NOT EXISTS (SELECT 1 FROM daily_tracking d WHERE d.row_id = ok.row_id)
+             AND NOT EXISTS (SELECT 1 FROM record_tombstones t
+                              WHERE t.company_code = ${co} AND t.kind = 'daily_row' AND t.scope = ${division} AND t.record_id = ok.row_id)
+        ), rt AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, po_number, snapshot, deleted_by, via)
+          SELECT ${co}::text, 'daily_row', ${division}::text, rd.row_id, ${division}::text, 'deleted', rd.po_num,
+                 rd.snap || jsonb_build_object('_of', rd.of), ${who}::text, ${via}::text
+            FROM rd
+          UNION ALL
+          SELECT ${co}::text, 'daily_row', ${division}::text, nw.row_id, ${division}::text, 'deleted', NULL,
+                 jsonb_build_object('row_id', nw.row_id, 'project_id', nw.job, 'company_code', ${co}::text, 'division', ${division}::text,
+                                    '_of', nw.of, '_unstored', true), ${who}::text, ${via}::text
+            FROM nw
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id, deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+          RETURNING 1
+        ), was AS (
+          SELECT t.record_id AS row_id, t.po_number AS po_num FROM ok, record_tombstones t
+           WHERE ${attempt > 0}::boolean AND t.company_code = ${co} AND t.kind = 'daily_row' AND t.scope = ${division}
+             AND t.record_id = ok.row_id AND t.via = ${via}::text AND t.snapshot->>'_of' = ok.id AND NOT (t.snapshot ? '_unstored')
+             AND t.deleted_at > NOW() - INTERVAL '10 minutes'
+             AND NOT EXISTS (SELECT 1 FROM daily_tracking d WHERE d.row_id = t.record_id)
+        )
+        SELECT 'took' AS k, row_id, po_num FROM rd
+        UNION ALL SELECT 'took', row_id, po_num FROM was
+        UNION ALL SELECT 'held', row_id, NULL FROM nw
+        UNION ALL SELECT 'left', x.row_id, NULL FROM x
+         WHERE EXISTS (SELECT 1 FROM daily_tracking d WHERE d.row_id = x.row_id AND d.company_code = ${co} AND d.division = ${division})
+           AND NOT EXISTS (SELECT 1 FROM rd WHERE rd.row_id = x.row_id)`;
+    } catch (err) {
+      console.error(`[linked-entries] ${scopedKey}: the cost rows of a whole save's removes not deleted${attempt ? '; left as they are' : ', trying once more'}:`, err.message);
+    }
+  }
+  if (got === null) return [];
+  const of = k => got.filter(r => r.k === k).map(r => String(r.row_id));
+  const named = ids => ids.map(id => `${id} (${(picks.find(p => p.row_id === id) || {}).id || '?'})`).join(', ');
+  const gone = got.filter(r => r.k === 'took');
+  const ids = gone.map(r => String(r.row_id));
+  if (of('left').length) {
+    console.warn(`[linked-entries] ${scopedKey}: cost rows not taken with their removed entries (on another job, payroll's, linked again or already tombstoned):`,
+      named(of('left')));
+  }
+  if (of('held').length) {
+    console.warn(`[linked-entries] ${scopedKey}: cost rows of removed entries not stored yet, marked removed so they do not land:`, named(of('held')));
+  }
+  if (ids.length && typeof after === 'function') {
+    try { await after(ids, gone.filter(r => txt(r.po_num).trim() !== '').map(r => String(r.row_id))); }
+    catch (err) { console.error('[linked-entries] the steps after a whole save\'s row deletes:', err.message); }
+  }
+  return ids;
 }
 
 // ── Others writing the key ───────────────────────────────────────────────
@@ -2031,7 +2169,7 @@ async function saveWholeInventory({ req, sql, payload, key, sent, linksKept = []
       console.error('[linked-entries] linked rows unread before an inventory save:', err.message);
       return { status: 503, body: UNCHECKED };
     }
-    last = { merged, kept, deleted: m.deleted };
+    last = { merged, kept, deleted: m.deleted, tombs: m.tombs, dated: m.marker.kind !== 'none' || !copy.length };
     const answer = m.deleted.length ? { deleted: m.deleted } : {};
     const same = JSON.stringify(stable(merged)) === JSON.stringify(stable(stored));
     if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ attempt: mctx.attempt, mode: 'whole', read: mctx.version, scopedKey });
@@ -2056,8 +2194,23 @@ async function saveWholeInventory({ req, sql, payload, key, sent, linksKept = []
     try { await letGoOfGoneRows(sql, co, division, gone, unlinkInventoryRows); }
     catch (err) { console.error('[row-links] inventory PUT', key, err.message); }
   }
+  // The cost rows of the entries it removed with a tombstone, as an op's
+  // remove takes them; then the tickets and orders as the Daily Tracking
+  // delete leaves them (takeRemovedRows).
+  const rowsDeleted = out.landed && out.version && last ? await takeRemovedRows(sql, {
+    payload, co, division, scopedKey, bare: key, kind: INV_KIND, store: INV_STORE, field: 'inv_row_id', via: VIA_INV_REMOVE, tombs: last.tombs, dated: last.dated,
+    after: async (ids, poIds) => {
+      try { await unlinkTruckingRows(sql, co, division, ids); }
+      catch (err) { console.error('[linked-entries] tickets not let go of a removed inventory entry\'s row:', err.message); }
+      if (poIds.length) {
+        try { await require('../daily-rows').kit.syncOrders(sql, co, division, [], poIds); }
+        catch (err) { console.error('[linked-entries] could not carry a removed inventory entry\'s row to its order:', err.message); }
+      }
+    },
+  }) : [];
   const body = { ok: true };
   if (last && last.deleted.length) body.deleted = last.deleted;
+  if (rowsDeleted.length) body.rowsDeleted = rowsDeleted;
   return { status: 200, body };
 }
 

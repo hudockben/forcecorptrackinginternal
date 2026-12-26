@@ -35,6 +35,31 @@
  *   T16 two syncs of the mirror on the same version at once: its rows once
  *   T17 an empty copy over a list another login added to while the save
  *       ran: 409, both kept (the PUT's own check read the list before)
+ *   T18 an entry a whole save removes with its tombstone takes its cost row,
+ *       as an op's remove does: an old tab's [] over an entry it never saw
+ *       (delete wins), the last entry, ?force=1 (never a payroll row); the
+ *       answer's rowsDeleted
+ *   T19 below level 3 the list and its rows are kept; Paving and Kiewit
+ *       level 3 take the rows
+ *   T20 an entry removed with no tombstone keeps its row, and a later copy
+ *       brings it back linked to it
+ *   T21 an op moving the entry to a new row while the save runs: the save
+ *       goes round and deletes neither row
+ *   T22 a save landing between the list write and the row delete: the row
+ *       still goes; a delete that fails twice leaves the row, logged, and
+ *       the save still lands
+ *   T23 after the delete: a ticket lets go of the row, the order loses its
+ *       delivery
+ *   T24 the page's own delete (deleteINV) in either arrival order: one
+ *       tombstone, both 200, the order's line off once, and the DELETE's
+ *       answer carries the order as it now stands
+ *   T25 a copy that dates its read nowhere removes an entry stored before
+ *       the stamps: its row stays; an emptied list still takes it
+ *   T26 the row delete ran but its answer was lost: the try again counts the
+ *       row, and the ticket and the order follow
+ *   T27 a removed entry's row posted after the save: it never lands
+ *   T28 the take checked: a line raised on the order is detached; a row an
+ *       entry still on the list links stays
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-inventory-entry-ops-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -905,10 +930,344 @@ async function t17() {
     && Boolean(await H.tombOf('inventory_entry', INV, 'E1')) && Boolean(await H.tombOf('inventory_entry', INV, 'E2')), [f.statusCode, f.body]);
 }
 
+// ── T18-T24: a whole save's removes take their cost rows ─────────────────
+const rowTomb = (rowId, division = 'turf') => H.tombOf('daily_row', division, rowId);
+/** The row went as an op's remove takes it: gone, its tombstone via inventory-remove, no `_rid`, the entry as `_of`. */
+async function tookRow(rowId, entryId, division = 'turf') {
+  const t = await rowTomb(rowId, division);
+  return !(await rowOf(rowId)) && Boolean(t) && t.via === 'inventory-remove' && Boolean(t.snapshot)
+    && !has(t.snapshot, '_rid') && t.snapshot._of === entryId;
+}
+const rowStands = async rowId => Boolean(await rowOf(rowId)) && !(await rowTomb(rowId));
+const putForce = (list, as, key = INV) => H.call(dataKey, 'PUT', `/api/data/${key}?key=${key}&force=1`, { value: list }, { as });
+const TAKE_SQL = /AS x\(id text, row_id text, job text\)/;
+async function errorsDuring(fn) {
+  const lines = [];
+  const was = console.error;
+  console.error = (...a) => { lines.push(a.map(String).join(' ')); };
+  try { return { out: await fn(), lines }; } finally { console.error = was; }
+}
+/** console.error's and console.warn's lines while `fn` runs. */
+async function logsDuring(fn) {
+  const lines = [];
+  const was = [console.error, console.warn];
+  console.error = console.warn = (...a) => { lines.push(a.map(String).join(' ')); };
+  try { return { out: await fn(), lines }; } finally { [console.error, console.warn] = was; }
+}
+const addOp = (id, extra = {}, as = 'admin') => op({ op: 'add', entry: Object.assign(sendable(entry(id, extra)), { id }) }, { as });
+
+async function t18() {
+  console.log('\nT18 an entry a whole save removes with its tombstone takes its cost row');
+  // An old tab read [E1]; E1 removed elsewhere since and another login added
+  // E2 (with its row) through the endpoint; the tab deletes E1: it sends [].
+  for (const as of ['t_l3', 'admin']) {
+    await cleanInv();
+    await addOp('E1', { project_id: '' });
+    const tab = await get({ as });
+    const r1 = await op({ op: 'remove', id: 'E1' }, { as: 'admin' });
+    const a2 = await addOp('E2', { inv_number: 'INV-0002', rubber_type: 'Green' }, 't_l3b');
+    const row2 = a2.body && a2.body.entry ? a2.body.entry.inv_row_id : null;
+    ok(`(${as}: the tab read [E1]; E1 removed and E2 added with its row since)`, Array.isArray(tab.body.value) && tab.body.value.length === 1
+      && r1.statusCode === 200 && a2.statusCode === 200 && Boolean(row2) && Boolean(await rowOf(row2)), [r1.body, a2.body]);
+    const del = await put([], { as });
+    const t2 = await H.tombOf('inventory_entry', INV, 'E2');
+    ok(`${as}: the save of [] removes E2 with its whole-save tombstone (delete wins)`, del.statusCode === 200 && (await entriesOf()).length === 0
+      && Boolean(t2) && t2.via === 'whole-save' && t2.snapshot.inv_row_id === row2, [del.statusCode, del.body]);
+    ok(`${as}: E2's cost row is gone, its tombstone via inventory-remove with E2 as _of and no _rid`, await tookRow(row2, 'E2'),
+      [await rowOf(row2), await rowTomb(row2)]);
+    ok(`${as}: the answer names the row under rowsDeleted; deleted names no row`, same(del.body.rowsDeleted, [row2])
+      && !(del.body.deleted || []).includes(row2), del.body);
+    ok(`${as}: Turf's mirror holds no entry`, (await mirror()).length === 0, await mirror());
+  }
+  // The last entry, deleted at level 3 (one stored, [] without ?force=1).
+  await cleanInv();
+  await seedInvRow('r-w');
+  await put([entry('W', { inv_row_id: 'r-w' })], { as: 'admin' });
+  const w = await put([], { as: 't_l3' });
+  ok('level 3 deletes the last entry: W and its row go', w.statusCode === 200 && !(await entryOf('W')) && await tookRow('r-w', 'W')
+    && same(w.body.rowsDeleted, ['r-w']), [w.statusCode, w.body]);
+  // A row the tab made on its own job pick: its id a number.
+  await cleanInv();
+  await put([entry('N1', { project_id: '' })], { as: 'admin' });
+  const pick = await oldTab('admin', { projects: { 'job-100': { dailyRows: [] } } });
+  pick.jobChange('N1', 'job-100');
+  await pick.flush();
+  const n1 = await entryOf('N1');
+  const n1Row = n1 ? String(n1.inv_row_id) : null;
+  ok('(the tab\'s job pick links N1 to a row it made, its id a number)', Boolean(n1) && typeof n1.inv_row_id === 'number'
+    && Boolean(await rowOf(n1Row)), n1);
+  const sn = await put([], { as: 'admin' });
+  ok('a row the tab made (its id a number) goes with its entry', sn.statusCode === 200 && await tookRow(n1Row, 'N1')
+    && same(sn.body.rowsDeleted, [n1Row]), [sn.body, n1Row]);
+  // ?force=1 over three: one plain row, one payroll's, one entry with no job.
+  await cleanInv();
+  const [ts] = await q(`INSERT INTO timesheet_entries (company_code, user_id, username, entry_type, work_date)
+                        VALUES ($1, $2, 'test.l3', 'daily', '2026-12-10') RETURNING id`, [CO, H.USER_IDS.t_l3]);
+  try {
+    await seedInvRow('r-f1');
+    await seedInvRow('r-f2');
+    await q('UPDATE daily_tracking SET timesheet_entry_id = $2 WHERE row_id = $1 AND company_code = $3', ['r-f2', ts.id, CO]);
+    await seedList([entry('f1', { inv_row_id: 'r-f1' }), entry('f2', { inv_number: 'INV-0002', inv_row_id: 'r-f2' }),
+      entry('f3', { inv_number: 'INV-0003', project_id: '' })]);
+    const f = await putForce([], 'admin');
+    ok('?force=1 over three entries: all removed, each with its tombstone; the plain row goes', f.statusCode === 200
+      && (await entriesOf()).length === 0 && (await Promise.all(['f1', 'f2', 'f3'].map(id => H.tombOf('inventory_entry', INV, id)))).every(Boolean)
+      && await tookRow('r-f1', 'f1') && same(f.body.rowsDeleted, ['r-f1']), [f.statusCode, f.body]);
+    ok('…the payroll row stays, with no tombstone', await rowStands('r-f2'));
+  } finally {
+    await q('DELETE FROM daily_tracking WHERE timesheet_entry_id = $1', [ts.id]);
+    await q('DELETE FROM timesheet_entries WHERE id = $1', [ts.id]);
+  }
+}
+
+async function t19() {
+  console.log('\nT19 levels: below level 3 the list is kept, rows too (guard); Paving and Kiewit level 3 take the rows');
+  await cleanInv();
+  await seedInvRow('r-k');
+  await put([entry('K', { inv_row_id: 'r-k' })], { as: 'admin' });
+  const l2 = await put([], { as: 't_l2' });
+  ok('a level 2 save of []: the entry and its row kept, as before', Boolean(await entryOf('K')) && await rowStands('r-k')
+    && !has(l2.body, 'rowsDeleted'), [l2.statusCode, l2.body]);
+  for (const [key, as, job, division] of [['fct_paving_inventory', 'p_l3', 'job-500', 'paving'], ['fct_kiewit_inventory', 'admin', 'job-700', 'kiewit']]) {
+    await seedInvRow(`r-${division}`, { project_id: job, division });
+    await put([entry('D1', { project_id: job, inv_row_id: `r-${division}` })], { as, key });
+    const d = await put([], { as, key });
+    ok(`${key} at level 3: [] over its one entry takes the entry's row`, d.statusCode === 200 && (await entriesOf(key)).length === 0
+      && await tookRow(`r-${division}`, 'D1', division) && same(d.body.rowsDeleted, [`r-${division}`]), [d.statusCode, d.body]);
+  }
+}
+
+async function t20() {
+  console.log('\nT20 an entry removed with no tombstone keeps its row; a later copy brings it back linked (guard)');
+  await cleanInv();
+  await addOp('W', { project_id: '' });
+  const tab1 = await oldTab('admin');
+  const tab2 = await oldTab('admin');
+  await seedInvRow('R-X', { project_id: 'job-200' });
+  tab1.entries.push(entry('X', { inv_number: 'INV-0009', project_id: 'job-200', inv_row_id: 'R-X' }));
+  const s1 = await save(tab1);
+  ok('(tab 1 adds X on Job 200, linked to R-X)', s1.status === 200 && (await entryOf('X') || {}).inv_row_id === 'R-X', s1);
+  tab2.find('W').supplier = 'Edited in tab 2';
+  const s2 = await save(tab2);
+  ok('tab 2 of the same login, read before X, saves an edit of W: X goes with no tombstone, R-X stays', s2.status === 200
+    && !(await entryOf('X')) && !(await H.tombOf('inventory_entry', INV, 'X')) && await rowStands('R-X') && !has(s2.body, 'rowsDeleted'),
+  [s2, await entriesOf()]);
+  const s3 = await save(tab1);
+  ok('tab 1\'s next save brings X back, still linked to R-X', s3.status === 200 && (await entryOf('X') || {}).inv_row_id === 'R-X'
+    && await rowStands('R-X'), [s3, await entryOf('X')]);
+}
+
+async function t21() {
+  console.log('\nT21 an op moving the entry to a new row while the save runs: the save deletes neither row (guard)');
+  await cleanInv();
+  await addOp('W', { project_id: '' });
+  await addOp('X', { inv_number: 'INV-0002' });
+  const oldRow = (await entryOf('X')).inv_row_id;
+  const tab = await oldTab('t_l3');
+  tab.entries.splice(tab.entries.findIndex(e => e.id === 'X'), 1);
+  let moved = null;
+  LH._beforeWrite = async info => {
+    if (info.mode !== 'whole' || info.attempt !== 0 || moved) return;
+    moved = await op({ op: 'set', id: 'X', fields: { project_id: 'job-200' } }, { as: 'admin' });
+  };
+  const s = await save(tab);
+  LH._beforeWrite = null;
+  const newRow = moved && moved.body && moved.body.entry ? moved.body.entry.inv_row_id : null;
+  const oldTomb = await rowTomb(oldRow);
+  ok('(the op moved X to Job 200 between the save\'s read and its write: a new row; the old one deleted by the job change)',
+    Boolean(moved) && moved.statusCode === 200 && Boolean(newRow) && newRow !== oldRow && Boolean(oldTomb) && oldTomb.via === 'inventory-job-change',
+    moved && moved.body);
+  ok('the save went round: 200, X removed with no tombstone', s.status === 200 && !(await entryOf('X'))
+    && !(await H.tombOf('inventory_entry', INV, 'X')), [s, await entriesOf()]);
+  ok('the save deleted neither row: the new row stands, the old row\'s tombstone is still the job change\'s', await rowStands(newRow)
+    && (await rowTomb(oldRow)).via === 'inventory-job-change' && !has((await rowTomb(oldRow)).snapshot, '_of') && !has(s.body, 'rowsDeleted'),
+  [s.body, await rowTomb(oldRow)]);
+}
+
+async function t22() {
+  console.log('\nT22 a save landing between the list write and the row delete; a delete that fails');
+  await cleanInv();
+  await seedInvRow('r-x');
+  await put([entry('W', { project_id: '' }), entry('X', { inv_number: 'INV-0002', inv_row_id: 'r-x' })], { as: 'admin' });
+  const second = await oldTab('t_l3b');
+  const first = await oldTab('t_l3');
+  first.entries.splice(first.entries.findIndex(e => e.id === 'X'), 1);
+  let fired = false, inHook = false, s2 = null;
+  H.state.sqlHook = async text => {
+    if (fired || inHook || !TAKE_SQL.test(String(text))) return;
+    fired = inHook = true;
+    try { second.find('W').supplier = 'Saved in between'; s2 = await save(second); } finally { inHook = false; }
+  };
+  const s1 = await save(first);
+  H.state.sqlHook = null;
+  ok('(another tab, holding X, saved between the first save\'s list write and its row delete: X set aside)', fired && Boolean(s2)
+    && s2.status === 200 && same(s2.body.deleted, ['X']) && (await entryOf('W')).supplier === 'Saved in between', [s1, s2]);
+  ok('the row still goes, as the first save\'s', s1.status === 200 && !(await entryOf('X')) && await tookRow('r-x', 'X')
+    && same(s1.body.rowsDeleted, ['r-x']), [s1, await rowOf('r-x'), await rowTomb('r-x')]);
+  await cleanInv();
+  await seedInvRow('r-e');
+  await put([entry('E', { inv_row_id: 'r-e' })], { as: 'admin' });
+  let tries = 0;
+  H.state.sqlHook = async text => { if (TAKE_SQL.test(String(text))) { tries++; throw new Error('test: the row delete fails'); } };
+  const twice = await errorsDuring(() => put([], { as: 'admin' }));
+  H.state.sqlHook = null;
+  ok('a row delete that fails twice: the save still lands (200, E removed with its tombstone), the row left as before (guard)',
+    twice.out.statusCode === 200 && !(await entryOf('E')) && Boolean(await H.tombOf('inventory_entry', INV, 'E')) && await rowStands('r-e')
+    && !has(twice.out.body, 'rowsDeleted'), [twice.out.statusCode, twice.out.body]);
+  ok('…tried twice, then logged as left', tries === 2 && twice.lines.some(l => /left as they are/.test(l)), [tries, twice.lines]);
+}
+
+async function t23() {
+  console.log('\nT23 after the delete: a ticket lets go of the row; the order loses its delivery');
+  await cleanInv();
+  await seedInvRow('r-s');
+  await put([entry('S', { inv_row_id: 'r-s' })], { as: 'admin' });
+  await H.seedTickets('turf', [H.ticket('T1', { tr_row_id: 'r-s' }), H.ticket('T2', { tr_number: 'TR-0002', tr_row_id: 'r-other' })]);
+  const s = await put([], { as: 'admin' });
+  const tickets = await H.ticketsOf('turf');
+  ok('an inventory row a ticket also links: the row goes, the ticket lets go of it, the other ticket keeps its link',
+    s.statusCode === 200 && await tookRow('r-s', 'S') && tickets[0].tr_row_id === null && tickets[1].tr_row_id === 'r-other', [s.body, tickets]);
+  await cleanInv();
+  const made = await seedOrder();
+  const a = await addOp('O', { po_num: 'PO-0001', units_purchased: '10' });
+  const b = await addOp('O2', { inv_number: 'INV-0002', po_num: 'PO-0001', units_purchased: '10' });
+  const r1 = (await entryOf('O')).inv_row_id, r2 = (await entryOf('O2')).inv_row_id;
+  ok('(PO-0001 counts the deliveries of both entries\' rows)', made && made.ok && a.statusCode === 200 && b.statusCode === 200
+    && Boolean(await lineOf(r1)) && Boolean(await lineOf(r2)), (await orderOf()).lines);
+  const tab = await oldTab('admin');
+  tab.entries.splice(tab.entries.findIndex(e => e.id === 'O'), 1);
+  const so = await save(tab);
+  ok('a whole save removing O takes its row: its delivery leaves PO-0001; O2\'s stays', so.status === 200 && await tookRow(r1, 'O')
+    && !(await lineOf(r1)) && Boolean(await lineOf(r2)), [so, (await orderOf()).lines]);
+}
+
+async function t24() {
+  console.log('\nT24 the page\'s own delete (deleteINV), in either arrival order');
+  for (const [order, first, via] of [['lifo', 'the whole save', 'inventory-remove'], ['fifo', 'the row\'s DELETE', 'daily-delete']]) {
+    await cleanInv();
+    const made = await seedOrder();
+    await addOp('O', { po_num: 'PO-0001', units_purchased: '10' });
+    await addOp('O2', { inv_number: 'INV-0002', po_num: 'PO-0001', units_purchased: '10' });
+    const r1 = (await entryOf('O')).inv_row_id, r2 = (await entryOf('O2')).inv_row_id;
+    const tab = await oldTab('admin', { projects: { 'job-100': { dailyRows: [await frontRow(r1), await frontRow(r2)] } } });
+    tab.api.deleteINV('O');
+    const logged = await logsDuring(() => tab.flush(order));
+    const tombs = await q(`SELECT * FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = $2`, [CO, r1]);
+    ok(`${first} first: both requests 200`, made && made.ok && tab.sent.length === 2 && tab.sent.every(x => x.status === 200)
+      && tab.sent[0].method === (order === 'lifo' ? 'PUT' : 'DELETE'), tab.sent.map(x => [x.method, x.status, x.body]));
+    ok(`${first} first: O gone with its tombstone, its row gone with one tombstone via ${via}`, !(await entryOf('O'))
+      && Boolean(await H.tombOf('inventory_entry', INV, 'O')) && !(await rowOf(r1)) && tombs.length === 1 && tombs[0].via === via, tombs);
+    ok(`${first} first: the order loses O's delivery, keeps O2's; O2 and its row stand`, !(await lineOf(r1)) && Boolean(await lineOf(r2))
+      && Boolean(await entryOf('O2')) && await rowStands(r2), (await orderOf()).lines);
+    // The page takes on the order from the DELETE's answer (drDelete's _drAdoptPO): it names PO-0001 as it now stands.
+    const delAnswer = (tab.sent.find(x => x.method === 'DELETE') || {}).body || {};
+    const told = delAnswer.po && Array.isArray(delAnswer.po.orders) ? delAnswer.po.orders.find(o => o && o.id === 'po-1') : null;
+    ok(`${first} first: the DELETE's answer carries PO-0001 without O's delivery, with O2's, and its version`, Boolean(told)
+      && !told.lines.some(l => String(l.po_row_id) === String(r1)) && told.lines.some(l => String(l.po_row_id) === String(r2))
+      && typeof delAnswer.po.updatedAt === 'string' && delAnswer.po.updatedAt !== '', delAnswer);
+    ok(`${first} first: nothing logged as a row left behind`, !logged.lines.some(l => /cost rows (left|not taken)/.test(l)), logged.lines);
+  }
+}
+
+async function t25() {
+  console.log('\nT25 a copy that dates its read nowhere leaves the rows; an emptied list takes them');
+  await cleanInv();
+  await seedInvRow('r-l1');
+  await seedList([entry('L1', { inv_row_id: 'r-l1' })]);              // stored before the stamps
+  const s = await put([entry('N', { inv_number: 'INV-0002', project_id: '' })], { as: 't_l3' });
+  ok('(the add lands; L1 is taken off the list with its tombstone, as before this change)', s.statusCode === 200 && Boolean(await entryOf('N'))
+    && !(await entryOf('L1')) && Boolean(await H.tombOf('inventory_entry', INV, 'L1')), [s.statusCode, s.body]);
+  ok('L1\'s cost row stays, with no tombstone, and the answer names no row', await rowStands('r-l1') && !has(s.body, 'rowsDeleted'), s.body);
+  await cleanInv();
+  await seedInvRow('r-l2');
+  await seedList([entry('L2', { inv_row_id: 'r-l2' })]);
+  const e = await put([], { as: 't_l3' });
+  ok('an emptied list over an entry stored before the stamps: the entry and its row go', e.statusCode === 200 && !(await entryOf('L2'))
+    && await tookRow('r-l2', 'L2') && same(e.body.rowsDeleted, ['r-l2']), [e.statusCode, e.body]);
+}
+
+async function t26() {
+  console.log('\nT26 the row delete ran but its answer was lost: the try again counts the row, and the steps after it run');
+  await cleanInv();
+  const made = await seedOrder();
+  await addOp('O', { po_num: 'PO-0001', units_purchased: '10' });
+  await addOp('O2', { inv_number: 'INV-0002', po_num: 'PO-0001', units_purchased: '10' });
+  const r1 = (await entryOf('O')).inv_row_id, r2 = (await entryOf('O2')).inv_row_id;
+  await H.seedTickets('turf', [H.ticket('T1', { tr_row_id: r1 }), H.ticket('T2', { tr_number: 'TR-0002', tr_row_id: r2 })]);
+  ok('(PO-0001 counts both rows\' deliveries; T1 links O\'s row)', made && made.ok && Boolean(await lineOf(r1)) && Boolean(await lineOf(r2)),
+    (await orderOf()).lines);
+  const tab = await oldTab('admin');
+  tab.entries.splice(tab.entries.findIndex(e => e.id === 'O'), 1);
+  let tries = 0;
+  H.state.sqlHook = async (text, values) => {
+    if (!TAKE_SQL.test(String(text)) || ++tries !== 1) return;
+    await H.pool.query(text, values);
+    throw new Error('test: the connection dropped after the statement ran');
+  };
+  const run = await logsDuring(() => save(tab));
+  H.state.sqlHook = null;
+  const tickets = await H.ticketsOf('turf');
+  ok('(the first try ran and its answer was lost; tried again)', tries === 2 && run.lines.some(l => /trying once more/.test(l)), [tries, run.lines]);
+  ok('200: O removed, its row gone with one tombstone via inventory-remove, named under rowsDeleted', run.out.status === 200
+    && !(await entryOf('O')) && await tookRow(r1, 'O') && same(run.out.body.rowsDeleted, [String(r1)]), run.out);
+  ok('T1 lets go of the row; T2 keeps O2\'s', tickets[0].tr_row_id === null && String(tickets[1].tr_row_id) === String(r2), tickets);
+  ok('PO-0001 loses O\'s delivery and keeps O2\'s', !(await lineOf(r1)) && Boolean(await lineOf(r2)), (await orderOf()).lines);
+  ok('nothing logged as a row left behind', !run.lines.some(l => /cost rows (left|not taken)/.test(l)), run.lines);
+}
+
+async function t27() {
+  console.log('\nT27 a removed entry\'s row posted after the save took the entry: it never lands');
+  await cleanInv();
+  const b = await put([entry('Y', { inv_row_id: 'r-late' })], { as: 'admin' });
+  ok('(Y stored, linked to r-late, a row not stored yet)', b.statusCode === 200 && (await entryOf('Y') || {}).inv_row_id === 'r-late'
+    && !(await rowOf('r-late')), [b.statusCode, b.body]);
+  const a = await logsDuring(() => put([], { as: 't_l3' }));
+  const t = await rowTomb('r-late');
+  ok('the save of []: Y removed; r-late marked removed (via inventory-remove, Y as _of, its job); no rowsDeleted', a.out.statusCode === 200
+    && !(await entryOf('Y')) && Boolean(t) && t.via === 'inventory-remove' && t.snapshot._of === 'Y' && t.snapshot.project_id === 'job-100'
+    && !has(a.out.body, 'rowsDeleted') && a.lines.some(l => /not stored yet/.test(l)), [a.out.body, t, a.lines]);
+  const post = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-100', row: { id: 'r-late', date: '2026-12-01',
+    employee: 'Driver A', job_class: 'Driver', material: 'Black Rubber Infill', quantity: '10' } }, { as: 'admin' });
+  ok('its post is skipped: nothing on Job 100', post.statusCode === 200 && post.body.inserted === 0 && same(post.body.removedIds, ['r-late'])
+    && !(await rowOf('r-late')), post.body);
+}
+
+async function t28() {
+  console.log('\nT28 the take checked: a raised line detached; a row an entry still on the list links stays');
+  await cleanInv();
+  const POKEY = `${CO}:fct_purchase_orders:turf`;
+  const lineById = async lid => (((await H.poSync.readPOBlob(H.SQL, POKEY)).list.find(p => p.id === 'po-1') || {}).lines || []).find(l => l.id === lid) || null;
+  await q('DELETE FROM app_data WHERE key = $1', [POKEY]);
+  const made = await H.poSync.upsertPO(H.SQL, { companyCode: CO, division: 'turf', po: { id: 'po-1', po_number: 'PO-0001', project_id: 'job-100',
+    cost_code: 'Materials', sub_code: 'Infill', title: 'Test Infill', supplier: 'Supplier A', status: 'ordered', date_created: '2026-12-01', lines: [
+      { id: 'l-a', date: '2026-12-01', qty: '10', unit_cost: '5' }, { id: 'l-b', date: '2026-12-02', qty: '10', unit_cost: '5' }] },
+  username: 'test.admin', userId: H.USER_IDS.admin, via: 'po-save' });
+  const ra = (await lineById('l-a') || {}).po_row_id, rb = (await lineById('l-b') || {}).po_row_id;
+  ok('(PO-0001 has the raised lines l-a and l-b, each with its own row)', Boolean(made && made.ok) && Boolean(ra) && Boolean(await rowOf(ra))
+    && Boolean(await rowOf(rb)), [made, ra, rb]);
+  await seedList([entry('A', { inv_row_id: ra })]);
+  const sa = await put([], { as: 't_l3' });
+  const la = await lineById('l-a'), lb = await lineById('l-b');
+  ok('the whole save takes l-a\'s row; l-a stays on the order, detached; l-b keeps its row', sa.statusCode === 200 && await tookRow(ra, 'A')
+    && Boolean(la) && !la.po_row_id && Boolean(lb) && String(lb.po_row_id) === String(rb), [sa.body, la, lb]);
+  // Two entries link one row; one stays on the list.
+  await cleanInv();
+  await seedInvRow('r-both');
+  await seedInvRow('r-mine');
+  await put([entry('A', { inv_row_id: 'r-both' }), entry('B', { inv_number: 'INV-0002', inv_row_id: 'r-both' }),
+    entry('C', { inv_number: 'INV-0003', inv_row_id: 'r-mine' })], { as: 'admin' });
+  const tab = await oldTab('t_l3');
+  tab.sandbox.inventoryEntries = tab.entries.filter(e => e.id === 'B');
+  const sb = await save(tab);
+  ok('a tab keeps B and deletes A and C: only C\'s row goes; r-both, which B still links, stays', sb.status === 200
+    && same((await entriesOf()).map(e => e.id), ['B']) && await tookRow('r-mine', 'C') && await rowStands('r-both')
+    && same(sb.body.rowsDeleted, ['r-mine']), [sb.body, (await entriesOf()).map(e => e.id)]);
+}
+
 (async () => {
   try {
     await H.setUp();
-    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17]) {
+    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28]) {
       try { await t(); } catch (err) { ok(`${t.name} ran to its end`, false, err && err.stack); }
     }
   } catch (err) {

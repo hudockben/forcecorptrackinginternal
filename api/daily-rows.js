@@ -50,6 +50,36 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
 
+// A row a ticket's or inventory entry's delete took a few minutes ago, with
+// its delivery (api/lib/linked-entries.js: an op's remove, or a whole save's
+// takeRemovedRows): the job page deleting the entry sends the row's own
+// delete just after its save, and finds nothing left to take off the order,
+// so the answer carries the order as it stands (its PO #, as the row named
+// it), for the page to show without the delivery at once. Undefined where
+// there is none; never fails the delete it answers.
+async function ordersOfTakenRow(sql, companyCode, division, id) {
+  try {
+    const [t] = await sql`
+      SELECT po_number FROM record_tombstones
+      WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division} AND record_id = ${String(id)}
+        AND via IN ('trucking-remove', 'inventory-remove') AND COALESCE(TRIM(po_number), '') <> ''
+        AND deleted_at > NOW() - INTERVAL '10 minutes'
+    `;
+    if (!t) return undefined;
+    const num = String(t.po_number).trim().toLowerCase();
+    const [blob] = await sql`
+      SELECT value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at
+      FROM app_data WHERE key = ${poSync.blobKeyFor(companyCode, division)}
+    `;
+    const orders = blob && Array.isArray(blob.value)
+      ? blob.value.filter(o => o && String(o.po_number == null ? '' : o.po_number).trim().toLowerCase() === num) : [];
+    return orders.length ? { orders, ...(blob.at ? { updatedAt: blob.at } : {}) } : undefined;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not read the order of a row a delete took:', err.message);
+    return undefined;
+  }
+}
+
 // ── Deleted stays deleted ──────────────────────────────────────────────────
 // Every cost row deleted, by any path, is tombstoned in the statement that
 // deletes it (record_tombstones, kind daily_row, scope its division:
@@ -1597,7 +1627,10 @@ module.exports = async (req, res) => {
         await letGoOfRows(gone);
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
-        const po = await syncOrders(sql, companyCode, division, [], [String(id)]);
+        // Taken a moment ago with its ticket or inventory entry: the order as
+        // that left it (ordersOfTakenRow).
+        const po = (await syncOrders(sql, companyCode, division, [], [String(id)]))
+          || (Array.isArray(gone) && gone.length ? undefined : await ordersOfTakenRow(sql, companyCode, division, id));
         return res.json({ ok: true, ...(po ? { po } : {}) });
       } else if (projectId) {
         // Every row of the job in this division, a payroll row's too (as

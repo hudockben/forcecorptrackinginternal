@@ -4302,8 +4302,17 @@ function drPost(projectId, row) {
   }).then(r => {
     if (r.ok || r.status === 409) {
       _walRemove(walId);
-      _drSaveOk();
       _drAdoptPO(r);   // the orders this row is a delivery on
+      // A row deleted before this POST landed (in another tab, or taken with
+      // its ticket or inventory entry) is skipped and named in the answer's
+      // removedIds: it is on no job, so it leaves this page too, and the
+      // banner says so instead of "Saved".
+      if (!r.ok || typeof r.clone !== 'function') { _drSaveOk(); return; }
+      return Promise.resolve().then(() => r.clone().json()).catch(() => null).then(j => {
+        if (!(j && Array.isArray(j.removedIds) && j.removedIds.some(x => String(x) === String(row.id)))) { _drSaveOk(); return; }
+        _drDropRowLocally(row.id);
+        _drSaveFail('This cost row was removed');
+      });
     } else {
       console.warn('[daily-rows] POST failed:', r.status);
       if (r.status >= 400 && r.status < 500) _walRemove(walId);
@@ -4345,8 +4354,15 @@ async function drPostBulk(projectId, allRows) {
     const r = await req;
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     walIds.forEach(id => _walRemove(id));
-    _drSaveOk();
     _drAdoptPO(r);
+    // Rows deleted before this POST landed are skipped and named in the
+    // answer's removedIds (see drPost): they leave this page too.
+    const j = typeof r.clone === 'function' ? await Promise.resolve().then(() => r.clone().json()).catch(() => null) : null;
+    const gone = new Set(j && Array.isArray(j.removedIds) ? j.removedIds.map(String) : []);
+    const dropped = toSend.filter(row => gone.has(String(row.id)));
+    dropped.forEach(row => _drDropRowLocally(row.id));
+    if (!dropped.length) _drSaveOk();
+    else _drSaveFail(dropped.length === 1 ? 'This cost row was removed' : `${dropped.length} cost rows were removed`);
   } catch (err) {
     _drSaveFail('Bulk save failed');
     throw err;
