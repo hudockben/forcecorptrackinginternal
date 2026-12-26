@@ -206,16 +206,21 @@ const PAGES = {
 const JOB = 'g2bjob';
 const JKEY = d => PAGES[d].prefix + 'project_' + JOB;
 const isoOf = t => new Date(t).toISOString().slice(0, 10);
-// A weekday two to three weeks out (the planner fills from today).
-const PLAN_DAY = (() => { let t = Date.now() + 14 * 86400000; while ([0, 6].includes(new Date(t).getUTCDay())) t += 86400000; return isoOf(t); })();
+// A weekday two to three weeks out (the planner fills from today). plannerOpen moves it
+// past a holiday the page knows (a holiday is filled as a no-work day, not from the pace).
+let PLAN_DAY = (() => { let t = Date.now() + 14 * 86400000; while ([0, 6].includes(new Date(t).getUTCDay())) t += 86400000; return isoOf(t); })();
 const JOBREC = () => ({ id: JOB, 'project-name': 'Willow Bend Fields', 'job-number': 'WB-404', status: 'In Progress', client: 'Brookside Parks', notes: '',
   'end-date': '2027-06-30', bidItems: [{ id: 'b1', cost_code: '2100', sub_code: '05', description: 'Sod install', quantity: '1000', unit: 'SF', unit_cost: '3' }] });
 // A job card's Field Type offers Field Types, its Scope of Work the Scope of Work list.
 const SOW0 = ['Tear Out and Replace', 'Full Conversion', 'Resurface'];
 const LISTS = () => ({ employees: [{ name: 'Pat Rowe' }, { name: 'Sam Hale' }], equipment: [], suppliers: [], field_types: ['Soccer', 'Baseball'], scope_of_work: SOW0.slice(),
   job_classes: [], infill_types: [], cost_codes: [], _crm_lists_seeded: true });
-// One Daily Tracking row of the job (served by the stand-in below).
-const ROWS = () => [{ id: 'r1', _projectId: JOB, date: '2026-12-01', employee: 'Pat Rowe', cost_code: '2100', sub_code: '05', labor_hours: '8', quantity: '100' }];
+// One Daily Tracking row of the job (served by the stand-in below). A pace of 10 SF a day
+// against 1000 SF bid leaves 99 working days, so the planner fills every working day of
+// its 90-day window, the plan day and the days after it, whatever weekday the suite runs
+// on (at 100 a day it filled 9 working days, which reached the plan day only when two
+// holidays fell in between).
+const ROWS = () => [{ id: 'r1', _projectId: JOB, date: '2026-12-01', employee: 'Pat Rowe', cost_code: '2100', sub_code: '05', labor_hours: '8', quantity: '10' }];
 const rowPuts = [];
 
 async function cleanUp() {
@@ -580,6 +585,9 @@ async function plannerOpen(d) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 }, deviceScaleFactor: 1 });
   const T = await openJobPage(ctx, 'lee.a', d);
   const C = await openConsole(ctx, 'lee.a');
+  PLAN_DAY = await T.page.evaluate(ds => { const t = new Date(ds + 'T12:00:00');
+    while ([0, 6].includes(t.getDay()) || _isHoliday(_localDateStr(t))) t.setDate(t.getDate() + 1);
+    return _localDateStr(t); }, PLAN_DAY);
   await T.page.evaluate(id => { _pp.projId = id; _pp.biKey = '2100||05'; _ppOpen(); }, JOB);
   const filled = await T.page.evaluate(ds => JSON.parse(JSON.stringify((_pp.schedule['2100||05'] || {})[ds] || null)), PLAN_DAY);
   ok('(setup) the planner open on the job; the day filled from the crew\'s pace (Pat Rowe), the job holding none', filled && J(filled.employees) === J(['Pat Rowe'])
