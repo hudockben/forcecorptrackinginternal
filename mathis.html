@@ -352,13 +352,16 @@
     /* With Share in the bar no button breaks onto a second line (the
        synced words give way first), and on a phone or small tablet the
        count on History sits on the button's corner, taking no room of its
-       own. "Divisions" gives way where the bar has no room for it (the
-       mark goes there too): up to 520 px beside Changes, up to 480 px
-       for everyone. */
+       own: inside the button (right: 0), since the bar's gap there is
+       under 2 px (none under 375 px beside Changes), and a count past the
+       edge would reach into the next button, whose tap and hover would
+       take that part of it. "Divisions" gives way where the bar has no
+       room for it (the mark goes there too): up to 520 px beside Changes,
+       up to 480 px for everyone. */
     body.can-share .bar .btn { white-space: nowrap; }
     @media (max-width: 600px) {
       body.can-share #openHistory { position: relative; }
-      body.can-share .bar .h-badge { position: absolute; top: -3px; right: -3px; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; font-size: 0.6rem; }
+      body.can-share .bar .h-badge { position: absolute; top: -3px; right: 0; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; font-size: 0.6rem; }
     }
     @media (max-width: 520px) {
       body.can-share.can-log .bar > a.btn[href="divisions.html"] { display: none; }
@@ -1012,11 +1015,12 @@
       background: #16a34a; color: #fff; font: 700 0.68rem/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: center; vertical-align: 0.1em; }
     .lib-dot[hidden] { display: none; }
     /* With Share in the bar, on a phone or small tablet the dot sits on the
-       Library button's corner, as the count on History does, taking no room
-       of its own: the bar still fits 320 px. */
+       Library button's corner, inside it, as the count on History does,
+       taking no room of its own and never reaching into History: the bar
+       still fits 320 px. */
     @media (max-width: 600px) {
       body.can-share #openLibrary { position: relative; }
-      body.can-share .bar .lib-dot { position: absolute; top: -3px; right: -3px; margin: 0; min-width: 15px; height: 15px; padding: 0 3px;
+      body.can-share .bar .lib-dot { position: absolute; top: -3px; right: 0; margin: 0; min-width: 15px; height: 15px; padding: 0 3px;
         line-height: 15px; font-size: 0.6rem; }
     }
     .lib-shared { margin: 0 1.1rem 0.7rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; min-width: 0; }

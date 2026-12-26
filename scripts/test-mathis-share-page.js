@@ -36,7 +36,8 @@
  *   - old copies both ways; a phone; no purple anywhere;
  *   - the bar at its fullest from 320 px up (Share, Changes, the synced dot,
  *     History's count, and the Library's green dot on its corner): nothing
- *     past the screen's edge and nothing on two lines;
+ *     past the screen's edge, nothing on two lines, and neither the dot nor
+ *     the count reaching into the next button;
  *   - a follow-up (sharing plan PR 6): under a shared view whose answer
  *     says followUp the prompt is on with the hint, the question goes with
  *     seedFrom and no threadId, so it starts a new conversation and never
@@ -1386,7 +1387,10 @@ async function main(chromium) {
     // and no button broken onto a second line (610: the count beside
     // History again, above a phone's width). Each width again with the
     // Library's green dot (files shared with this login not opened yet),
-    // which sits on the button's corner as History's count does.
+    // which sits on the button's corner as History's count does, and
+    // neither reaches into the button beside it (the bar's gap is 1.6 px
+    // up to 480 px and none under 375 px beside Changes, so a corner 3 px
+    // past the edge sat on History, Changes or the synced dot).
     const widths = [[320, true], [330, true], [344, true], [350, true], [360, true], [375, true], [481, true], [610, true],
       [320, false], [345, false], [360, false], [375, false], [414, false], [610, false]];
     for (const [w, admin, dot] of widths.map(x => x.concat(null)).concat(widths.map(x => x.concat(12)))) {
@@ -1410,11 +1414,32 @@ async function main(chromium) {
           library: !document.getElementById('openLibrary').hidden,
           dot: document.getElementById('libDot').hidden ? '' : document.getElementById('libDot').textContent,
           dotOn: (() => { const d = document.getElementById('libDot'), r = d.getBoundingClientRect(), l = document.getElementById('openLibrary').getBoundingClientRect();
-            return !d.hidden && r.width > 0 && r.right > l.right - 12 && r.right <= l.right + 6 && r.top < l.top + 6; })() };
+            return !d.hidden && r.width > 0 && r.right > l.right - 12 && r.right <= l.right + 6 && r.top < l.top + 6; })(),
+          // The Library's dot and History's count stay on their own button:
+          // none reaches into the next one (History, Changes), where its
+          // edge would take the tap and the next button's hover would
+          // paint over it.
+          into: (() => {
+            const out = [];
+            for (const id of ['libDot', 'historyBadge']) {
+              const d = document.getElementById(id);
+              if (d.hidden || !d.getClientRects().length) continue;
+              const r = d.getBoundingClientRect();
+              for (const e of vis) {
+                if (e === d.parentElement) continue;
+                const o = e.getBoundingClientRect();
+                const x = Math.min(r.right, o.right) - Math.max(r.left, o.left), y = Math.min(r.bottom, o.bottom) - Math.max(r.top, o.top);
+                if (x > 0.25 && y > 0.25) out.push(id + ' into ' + (e.id || e.textContent.trim()) + ' (' + x.toFixed(1) + ' x ' + y.toFixed(1) + ')');
+              }
+            }
+            return out;
+          })() };
       });
       ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the bar fits, Share and the count shown, nothing on two lines`,
         m.share && m.changes === admin && m.badge === '9+' && m.library && m.dot === (dot != null ? String(dot) : '')
           && m.sw <= m.vw && !m.over.length && !m.tall.length && (dot == null || w > 600 || m.dotOn), JSON.stringify(m));
+      ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the dot and the count stay on their own buttons, none reaching into the next`,
+        !m.into.length, JSON.stringify(m.into));
       if (w === 320 && admin) await shot(b, dot != null ? 'share-bar-320-admin-libdot' : 'share-bar-320-admin');
       await close(b);
     }
