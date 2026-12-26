@@ -518,7 +518,11 @@ async function cleanUp() {
           i4.code === 200 && i4.body.listKept === true && idx4._ts === 2500 && same(idx4.ids, ['j1']), JSON.stringify(i4) + ' ' + JSON.stringify(idx4));
         const i5 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3000 }, B('5'));
         const idx5 = await stored('fct_projects_index');
-        assert('level 2: (control) build 5\'s is stored', i5.code === 200 && same(idx5.ids, ['j1', 'j9']) && idx5._ts === 3000, JSON.stringify(idx5));
+        // Below level 3 a current page's save of the index keeps the lists
+        // too (no page below level 3 makes, deletes or archives a job:
+        // scripts/test-job-archive-levels-sql.js); taken, never refused.
+        assert('level 2: (control) build 5\'s is taken, the stamp moved, its lists as stored as below level 3 on any build',
+          i5.code === 200 && same(idx5.ids, ['j1']) && idx5._ts === 3000, JSON.stringify(idx5));
 
         await fresh();
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
@@ -563,6 +567,12 @@ async function cleanUp() {
         assert('Turf level 3: (control) and a bid line with its price', l5.code === 200 && line && Number(line.unit_cost) === 2.5, JSON.stringify(l5) + ' ' + JSON.stringify(line));
         const t2 = await putFrom('fct_project_j1', noted(job, 'level 3, build 2'), B('2'));
         assert('Turf level 3: a page of build 2 is still refused', isReload(t2), JSON.stringify(t2));
+        const ti4 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3500 }, B('4'));
+        assert('Turf level 3: its save of the index from build 4 moves the stamp alone',
+          ti4.code === 200 && ti4.body.listKept === true && same((await stored('fct_projects_index')).ids, ['j1']), JSON.stringify(await stored('fct_projects_index')));
+        const ti5 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 4000 }, B('5'));
+        const tidx5 = await stored('fct_projects_index');
+        assert('Turf level 3: (control) its save of the index from build 5 is stored', ti5.code === 200 && same(tidx5.ids, ['j1', 'j9']) && tidx5._ts === 4000, JSON.stringify(tidx5));
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
         assert('the same person at level 2 in Paving: build 3 refused there', isReload(pv3) && same(await stored('fct_paving_project_p1'), pjob), JSON.stringify(pv3));
       });

@@ -274,6 +274,18 @@ function refuseOldJobList(res) {
   });
 }
 const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
+// Who archives or restores a job by saving its record whole: whom a job page
+// offers Archive Job and Restore. Turf level 3 and admin (tracker.html,
+// perm.canDeleteProject; a platform admin is admin there); no one in Paving,
+// Kiewit Pinetree or Kiewit Mansio, whose pages keep no archive (an archived
+// record leaves their job list, paving.html _jobFileAs, and nothing there
+// brings it back). The owner's call, 26 December. Anyone else's save that
+// would archive or restore a job is refused (403) in the write's own
+// statement (the PUT handler; api/lib/job-version.js archiveChange). A save
+// that leaves the archive as stored, or that the archive conditions refuse
+// already (a copy from before an archive or a restore: 409 Archived), is
+// answered as before.
+const mayArchiveJob = (payload, division) => division === 'turf' && mayPriceBid(payload, division);
 // Turf's trucking entries as they were kept before each division had its own
 // list (api/trucking.js). Nothing current reads or saves it here, but it is
 // still readable, under the Trucking division's grant (auth.js). Its rates are
@@ -1008,7 +1020,30 @@ module.exports = async (req, res) => {
     // other pages read the jobs and rows again. But the list is the stored
     // one's: this page's was read before a colleague made a job, or archived
     // one, and saved, took that job off everyone's list.
-    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
+    // So too a save of the index by a login below level 3 in its division
+    // (mayPriceBid), from any page, in each of the four job divisions. No
+    // page below level 3 makes, deletes, archives or restores a job (Add
+    // Project and Delete are level 3's and admin's on all four job pages,
+    // Archive Job and Restore Turf's level 3's and admin's alone:
+    // perm.canDeleteProject), so its lists change nothing of its own.
+    // Stored as sent, a job it left off `ids`, or listed under `archived`,
+    // went off the server's readers of the index (the timesheet job picker,
+    // the Scheduler board, the reports, the purchase orders' job list) as if
+    // archived, until another page's save wrote it back: an archive by a
+    // level that may not make one (mayArchiveJob). Where no index is stored
+    // at all, or one in an older shape with no list of jobs (a bare list), its
+    // save makes one as before: a page that finds the jobs with no index
+    // lists them (tracker.html loadProjects).
+    const indexDivision = JOB_INDEX_KEYS.has(key) ? (divisionForKey(key) || 'turf') : null;
+    const indexOldPage = indexDivision !== null && !isCurrentPage(req, payload, indexDivision);
+    let indexKept = indexOldPage;
+    let indexHeld;   // the index as stored, where read below
+    if (indexDivision !== null && !indexOldPage && !mayPriceBid(payload, indexDivision)) {
+      const cur = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
+      indexHeld = cur.length ? cur[0].value : null;
+      indexKept = Boolean(indexHeld) && typeof indexHeld === 'object' && !Array.isArray(indexHeld) && Array.isArray(indexHeld.ids);
+    }
+    if (indexKept) {
       const ts = Number(value && typeof value === 'object' && !Array.isArray(value) ? value._ts : NaN);
       // A stamp is a time in milliseconds: one the column cannot hold is none.
       if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
@@ -1020,23 +1055,53 @@ module.exports = async (req, res) => {
         // the next read found it missing again, and the page saved again: a
         // save a minute for as long as it stayed open, every page reading
         // the jobs again after each.
-        const sentIds = Array.isArray(value.ids) ? value.ids.filter(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id)) : [];
-        let back = [];
-        if (sentIds.length) {
-          const cur = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
-          const was = cur.length ? cur[0].value : null;
+        // A current page is sent the archived jobs too, and its scan lists
+        // one the stored lists have not as well: Turf's under `archived`
+        // (tracker.html _archivedBack), so there it is listed again under
+        // `archived`, and a live job it names there under the jobs, each
+        // where its record files it; the other divisions' pages keep no list
+        // of archived jobs and list it with the jobs (their scan of the
+        // records), so there it is listed again with the jobs, as their save
+        // stored it before. So too a job of the old single list with no
+        // record yet, which its scan lists (pass 1). Only a job the stored
+        // lists have not: nothing listed is moved or taken off.
+        const idsOf = list => (Array.isArray(list) ? list.filter(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id)) : []);
+        const turfIndex = key === 'fct_projects_index';
+        const sentIds = idsOf(value.ids);
+        const sentArchived = !indexOldPage && turfIndex ? idsOf(value.archived) : [];
+        let back = [], backArchived = [];
+        if (sentIds.length || sentArchived.length) {
+          let was = indexHeld;
+          if (was === undefined) {
+            const cur = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
+            was = cur.length ? cur[0].value : null;
+          }
           if (was && typeof was === 'object' && !Array.isArray(was) && Array.isArray(was.ids)) {
             const listed = new Set([...was.ids, ...(Array.isArray(was.archived) ? was.archived : [])].map(String));
-            const missing = [...new Set(sentIds.filter(id => !listed.has(id)))];
+            const missing = [...new Set(sentIds.concat(sentArchived).filter(id => !listed.has(id)))];
             if (missing.length) {
               const prefix = `${payload.companyCode}:${JOB_RECORD_PREFIX[key]}`;
-              const live = await sql`
-                SELECT key FROM app_data
-                WHERE key = ANY(${missing.map(id => prefix + id)}) AND jsonb_typeof(value) = 'object'
-                  AND value->'archived' IS DISTINCT FROM 'true'::jsonb
+              const found = await sql`
+                SELECT key, jsonb_typeof(value) AS kind, (value->'archived' IS NOT DISTINCT FROM 'true'::jsonb) AS is_archived FROM app_data
+                WHERE key = ANY(${missing.map(id => prefix + id)})
               `;
-              const has = new Set(live.map(r => r.key));
-              back = missing.filter(id => has.has(prefix + id));
+              const idOf = r => String(r.key).slice(prefix.length);
+              const archivedOf = new Map(found.filter(r => r.kind === 'object').map(r => [idOf(r), r.is_archived === true]));
+              // And, for a current page, a job of the old single list (fct_projects
+              // and its like) with no record of its own at all, not a deleted one:
+              // its scan puts that job back on its list (tracker.html loadProjects,
+              // pass 1) at every read, and gives it a record where its level may.
+              let fromOldList = new Set();
+              const noRow = indexOldPage ? [] : missing.filter(id => !found.some(r => idOf(r) === id));
+              if (noRow.length) {
+                const old = await sql`SELECT value FROM app_data WHERE key = ${`${payload.companyCode}:${key.replace(/_index$/, '')}`}`;
+                const list = old.length && Array.isArray(old[0].value) ? old[0].value : [];
+                const onList = new Set(list.filter(j => j && typeof j === 'object' && j.id != null).map(j => String(j.id)));
+                fromOldList = new Set(noRow.filter(id => onList.has(id)));
+              }
+              back = missing.filter(id => archivedOf.get(id) === false || (archivedOf.get(id) === true && !indexOldPage && !turfIndex)
+                || fromOldList.has(id));
+              backArchived = missing.filter(id => archivedOf.get(id) === true && !indexOldPage && turfIndex);
             }
           }
         }
@@ -1049,6 +1114,13 @@ module.exports = async (req, res) => {
                        SELECT jsonb_agg(to_jsonb(x)) FROM unnest(${back}::text[]) AS x
                        WHERE NOT ((app_data.value->'ids') ? x)
                          AND NOT COALESCE((app_data.value->'archived') ? x, false)), '[]'::jsonb))
+                       || (CASE WHEN cardinality(${backArchived}::text[]) > 0
+                                THEN jsonb_build_object('archived',
+                                  (CASE WHEN jsonb_typeof(value->'archived') = 'array' THEN value->'archived' ELSE '[]'::jsonb END) || COALESCE((
+                                    SELECT jsonb_agg(to_jsonb(x)) FROM unnest(${backArchived}::text[]) AS x
+                                    WHERE NOT ((app_data.value->'ids') ? x)
+                                      AND NOT COALESCE((app_data.value->'archived') ? x, false)), '[]'::jsonb))
+                                ELSE '{}'::jsonb END)
                      ELSE value END,
                 '{_ts}', to_jsonb(${Math.trunc(ts)}::bigint)),
               updated_at = NOW()
@@ -1420,6 +1492,9 @@ module.exports = async (req, res) => {
 
     // Turf's job index, each job filed by its record (fileJobsByRecord). A
     // failed read files nothing: the index is stored as the page sent it.
+    // Only level 3's and admin's come here, and a save made where no index
+    // with a list of jobs was stored: a save below level 3 keeps the lists as
+    // stored (above).
     if (key === 'fct_projects_index' && stored && typeof stored === 'object' && !Array.isArray(stored) && Array.isArray(stored.ids)) {
       try { stored = await fileJobsByRecord(sql, payload.companyCode, stored); }
       catch (err) { console.error('[projects-index] filing by record failed:', err.message); }
@@ -1471,6 +1546,14 @@ module.exports = async (req, res) => {
     // So over an archived record a whole save lands only as its restore. A
     // restore is never undone by a clock: the names are compared as they
     // stand, not as times, which each page stamps by its own computer's.
+    // And the archive and the restore are made only by whom the pages let
+    // make them (mayArchiveJob above: Turf level 3 and admin): anyone else's
+    // save lands only where the record's archive stays as stored — an edit
+    // of a job not archived. One that would archive or restore the job is
+    // refused, in the same statement, and answered 403 (job-version.js weigh,
+    // 'archive-level' / 'restore-level'), its login and the key logged. The
+    // copies the conditions above refuse are answered 409 Archived as before.
+    const mayArchive = PROJECT_BLOB_RE.test(key) && mayArchiveJob(payload, divisionForKey(key) || 'turf');
     const savesArchived = Boolean(stored && typeof stored === 'object' && stored.archived === true);
     const savesArchiveName = String((stored && typeof stored === 'object' && stored.archivedAt) || '');
     const savesRestoreName = String((stored && typeof stored === 'object' && stored.restoredAt) || '');
@@ -1491,7 +1574,8 @@ module.exports = async (req, res) => {
     // told why not. A job's delete (its null) names no version: it deletes
     // the job as it stands, as the person asked (its typed name).
     const onVersion = baseVersion !== null;
-    const versionOpts = { base: baseVersion, key, archive: { whole: JV.archiveOf(stored) } };
+    const versionOpts = { base: baseVersion, key, archive: { whole: JV.archiveOf(stored), mayChange: mayArchive },
+      who: `user ${payload.username || payload.userId} (${payload.companyCode})` };
     // The record as it stands, with its version.
     const readNowOnVersion = () => sql`
       SELECT value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
@@ -1512,6 +1596,8 @@ module.exports = async (req, res) => {
                       AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName}
                  ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
             END
+        AND (${mayArchive}::boolean
+             OR COALESCE(app_data.value->'archived' = 'true'::jsonb, false) = ${savesArchived}::boolean)
       RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
     `;
     // A record made by a save that names no version: written where there is
@@ -1706,6 +1792,8 @@ module.exports = async (req, res) => {
                         AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName}
                    ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
               END
+          AND (${mayArchive}::boolean
+               OR COALESCE(app_data.value->'archived' = 'true'::jsonb, false) = ${savesArchived}::boolean)
         RETURNING (SELECT bid FROM prev) AS bid_before,
                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
       ` : await createOnly(stored);
@@ -1974,6 +2062,16 @@ module.exports = async (req, res) => {
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
+    }
+    // Nor the lists of a job index (`ids`, `archived`), below level 3 in its
+    // division: a whole save of the index keeps them as stored there (see the
+    // PUT handler), and a merge would store the caller's, a job it left off
+    // `ids` gone from the server's readers of the index as if archived. No
+    // page merges into a job index at any level.
+    if (JOB_INDEX_KEYS.has(key) && ['ids', 'archived'].some(k => Object.prototype.hasOwnProperty.call(fields, k))
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      console.warn(`[data] refused a merge of the job lists of ${key}: user ${payload.username || payload.userId} (${payload.companyCode})`);
+      return res.status(403).json({ error: 'Refused', detail: 'The job list is changed by level 3 and admin only, so this was not saved.' });
     }
     // Nor by a level whose page shows no Construction tab: level 1, and
     // Turf's level 2 (scheduleWriteRefusal). Before the version is asked

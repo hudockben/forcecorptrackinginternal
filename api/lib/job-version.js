@@ -168,6 +168,42 @@ function archiveRefusal(cur, archive) {
   return null;
 }
 
+/**
+ * What a whole save would do to the archive of the stored record `cur` were
+ * it written under the archive rules (archiveRefusal lets it through):
+ * 'archive' (a record not archived, archived), 'restore' (an archived record
+ * brought back under its own archive's name), or null — an edit of the
+ * record as it stands, or a save those rules refuse already (a copy from
+ * before an archive or a restore, which is told so: 409 Archived), never
+ * this. `whole` is archiveOf(sent).
+ */
+function archiveChange(cur, whole) {
+  if (!whole || !isObj(cur)) return null;
+  const archived = cur.archived === true;
+  const name = jsonText(cur, 'archivedAt');
+  if (whole.archived) return !archived && name !== whole.archivedAt && jsonText(cur, 'restoredAt') === whole.restoredAt ? 'archive' : null;
+  return archived && name === whole.archivedAt ? 'restore' : null;
+}
+
+// The division of a job record's key, for the words below.
+const JOB_DIVISION_RE = /^fct_(paving|kiewit|mansio)_project_/;
+const DIVISION_NAME = Object.freeze({ turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' });
+/**
+ * What a login that may not archive or restore a job (api/data/[key].js
+ * mayArchiveJob) is told where its save would have (archiveChange): 403.
+ * Turf archives and restores at level 3 and admin, on Archive Job and
+ * Restore; the other job divisions' pages keep no archive at any level.
+ */
+function archiveLevelBody(key, change) {
+  const m = JOB_DIVISION_RE.exec(String(key || ''));
+  const d = m ? m[1] : 'turf';
+  const doing = change === 'restore' ? 'Restoring an archived job' : 'Archiving a job';
+  const why = d === 'turf'
+    ? `in ${DIVISION_NAME.turf} a job is ${change === 'restore' ? 'restored' : 'archived'} by level 3 and admin only`
+    : `${DIVISION_NAME[d]} keeps no job archive`;
+  return { error: 'Refused', detail: `${doing} is not something your login can do here: ${why}, so this was not saved.` };
+}
+
 // ── What the caller is told ─────────────────────────────────────────────
 // Deleted and Archived in the words a save on no version is told
 // (api/data/[key].js jobDeleted and jobRefused, api/bid-items.js).
@@ -208,8 +244,10 @@ const REFUSED = Object.freeze({
  * nothing refuses it, else one of 'missing' (no row), 'deleted' (a job's
  * stored null), 'archived' / 'restored' (archiveRefusal, before the version:
  * a copy from before an archive is told so at once, not sent round a read),
- * or 'conflict' (another version). `key` is the key saved (company prefix
- * off).
+ * 'archive-level' / 'restore-level' (a whole save on a version that would
+ * archive or restore the job, by a login that may not: `archive.mayChange`
+ * false; told so at once too, whatever the version), or 'conflict' (another
+ * version). `key` is the key saved (company prefix off).
  */
 function weigh(row, { base, key, archive, nulled }) {
   if (!row || !row.exists) return 'missing';
@@ -218,6 +256,12 @@ function weigh(row, { base, key, archive, nulled }) {
   // unless the caller answers it itself (`nulled`).
   if ((job || nulled) && (row.value === null || row.value === undefined)) return 'deleted';
   if (job) { const why = archiveRefusal(row.value, archive); if (why) return why; }
+  // A save that names no version makes a record only, and so never archives
+  // or restores one: answered as before.
+  if (job && base !== null && base !== undefined && archive && archive.whole && archive.mayChange === false) {
+    const change = archiveChange(row.value, archive.whole);
+    if (change) return `${change}-level`;
+  }
   return row.version === base ? null : 'conflict';
 }
 
@@ -227,12 +271,19 @@ function weigh(row, { base, key, archive, nulled }) {
  * Deleted, and no row of any other key a Conflict (its version moved from
  * the base to none).
  */
-function answer(res, what, { key, missing, nulled } = {}) {
+function answer(res, what, { key, missing, nulled, who } = {}) {
   const job = isJobRecordKey(key);
   if (what === 'missing' && missing) return missing(res);
   if (what === 'deleted' && nulled) return nulled(res);
   if (what === 'missing' || what === 'deleted') return job ? res.status(409).json(DELETED) : res.status(409).json(conflictBody(key));
   if (what === 'archived' || what === 'restored') return res.status(409).json(ARCHIVED[what]);
+  // A login that may not archive or restore a job (weigh): logged, with who
+  // it was (`who`, the caller's words for it), and refused.
+  if (what === 'archive-level' || what === 'restore-level') {
+    const change = what === 'archive-level' ? 'archive' : 'restore';
+    console.warn(`[data] refused ${change === 'archive' ? 'an archive' : 'a restore'} of ${key} by a job save: ${who || 'a login'} may not ${change} a job there`);
+    return res.status(403).json(archiveLevelBody(key, change));
+  }
   if (what === 'conflict') return res.status(409).json(conflictBody(key));
   return res.status(409).json(REFUSED);
 }
@@ -293,6 +344,6 @@ module.exports = {
   VERSIONED_KEY_RES, isVersionedKey, isJobRecordKey, isScheduleKey, isBonusKey,
   VERSION_SQL, STAMP_SQL, AGE_SQL, CREATE_STAMP_SQL, isVersion, wantsVersions, readBase,
   SEND_BASE_VERSION, NEEDS_BASE_VERSION,
-  archiveOf, archiveRefusal, weigh, refuseOnBase, refuseCreate, rowOf, readVersioned, missAnswer, answerConflict,
+  archiveOf, archiveRefusal, archiveChange, archiveLevelBody, weigh, refuseOnBase, refuseCreate, rowOf, readVersioned, missAnswer, answerConflict,
   DELETED, ARCHIVED, REFUSED, conflictBody,
 };

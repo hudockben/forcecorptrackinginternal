@@ -424,7 +424,7 @@ async function handler() {
     && /only by its archive or its restore/.test(a.body.detail || '') && same(await job('turf', 'g5j1'), WILLOW()), [a.status, a.body, a3.status]);
   const pv = await versionOf(jobKey('paving', 'g5j1'));
   a = await mathisCall('paving.level3', 'PUT', jobKey('paving', 'g5j1'), { value: arch, baseVersion: pv });
-  ok('Paving level 3, a marked whole PUT of a Paving job changing only the archive fields: 403 (Paving, Kiewit and Mansio archive as before, on their pages)', a.status === 403
+  ok('Paving level 3, a marked whole PUT of a Paving job changing only the archive fields: 403 (Paving, Kiewit and Mansio keep no archive)', a.status === 403
     && /Turf job/.test(a.body.detail || '') && !(await job('paving', 'g5j1')).archived, [a.status, a.body]);
   a = await mathisCall('turf.level3', 'PUT', K, { value: arch });
   ok('Turf level 3, a marked archive with no version: 403 ("on the version it was read at")', a.status === 403 && /version it was read at/.test(a.body.detail || ''), [a.status, a.body]);

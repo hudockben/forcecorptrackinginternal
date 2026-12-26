@@ -236,11 +236,12 @@ async function createJob(sql, req, res, payload, key, value, sync) {
  * Tightening (G5): a Mathis whole save of a job's record. No kind sends one
  * but a Turf job's archive or restore (kinds/jobs.js), so any other is
  * refused, with or without a `mathis` object: a Paving, Kiewit or Mansio
- * job's (their archive is the page's alone); one below level 3 or admin in
- * Turf (the page's Archive Job is theirs); one that names no version (it
- * would make a record: a new job is the create knob's); and one that
- * changes anything but the archive's fields (ARCHIVE_FIELDS) of the record
- * at the version it names. Weighed with both sides renamed: the handler
+ * job's (their pages keep no archive, and the handler refuses their archive
+ * and restore at every level: api/data/[key].js mayArchiveJob); one below
+ * level 3 or admin in Turf (the page's Archive Job is theirs); one that
+ * names no version (it would make a record: a new job is the create knob's);
+ * and one that changes anything but the archive's fields (ARCHIVE_FIELDS) of
+ * the record at the version it names. Weighed with both sides renamed: the handler
  * renames old machine names in what is sent (equipment-rename.js
  * renameForSave), and the stored record may still hold them. A record that
  * is not there at that version is left to the write, which is told what the
