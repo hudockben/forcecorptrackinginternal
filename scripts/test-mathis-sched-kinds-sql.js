@@ -307,7 +307,7 @@ async function propose(user, tool, input, o = {}) {
   const openNeeds = await actions.store.openNeeds(pool_sql, { companyCode: CO, userId: IDS[user], threadId: thread });
   const out = await quiet(() => actions.propose({
     sql: pool_sql, authz, authorization: 'Bearer ' + TOKENS[user], threadId: thread, turnId: o.turnId || turnId(),
-    message: o.message, today: TODAY, attachments: [], openNeeds, multi: o.multi !== false,
+    message: o.message, today: o.today || TODAY, attachments: [], openNeeds, multi: o.multi !== false,
   }, tool, input));
   return Object.assign(out, { thread });
 }
@@ -1021,6 +1021,10 @@ async function chat() {
     ['send 12 loads with 300 tons to Test Haul Customer tomorrow', 's.admin', CONSOLE, [], null],
     // An older widget: none.
     ['book Pat Example on Test Job 100 tomorrow', 's.admin', OLD, [], null],
+    // A weekday (the owner's answer of 26 December): offered as any day; an older widget none.
+    ['put Pat Example on Test Job 100 next Monday', 's.level2', CONSOLE, [BOOK], [BDEL]],
+    ['put Pat Example on Test Job 100 Monday to Wednesday', 's.level2', CONSOLE, [BOOK], [BDEL]],
+    ['put Pat Example on Test Job 100 Monday', 's.admin', OLD, [], null],
   ];
   for (const [message, user, renders, want, unwanted] of cases) {
     await ask(user, { message, renders, turnId: turnId() });
@@ -1030,6 +1034,11 @@ async function chat() {
     if (unwanted === null) ok(`${label}: none of these tools`, mine.length === 0, got);
     else ok(`${label}: ${want.length ? want.join(', ') : 'not ' + unwanted.join(', ')}`, want.every(n => got.includes(n)) && unwanted.every(n => !got.includes(n)), got);
   }
+  await ask('s.level2', { message: 'put Pat Example on Test Job 100 Monday', renders: CONSOLE, turnId: turnId() });
+  const sys = sent[0] && Array.isArray(sent[0].system) ? sent[0].system.map(x => x && x.text).join('\n') : String((sent[0] && sent[0].system) || '');
+  ok('the model is told to pass a day as the user typed it, a weekday too, and that "next Monday" is asked',
+    /Pass each day as the user typed it \(a date, today, tomorrow, or a weekday such as Monday\)/.test(sys)
+    && /"next Monday" could be either of two Mondays/.test(sys), offered());
   // A panel on a page that lists what it reads again.
   await ask('s.admin', { message: 'book Pat Example on Test Job 100 tomorrow', renders: CONSOLE, listens: ['sched-rows', 'people'], turnId: turnId() });
   ok('a panel whose page does not read bookings again (an old Scheduler tab): no booking tool', !offered().some(n => G3_TOOL.test(n)), offered());
@@ -1416,7 +1425,372 @@ async function jobBeside() {
   }
 }
 
-const STEPS = [wiring, whoMay, cards, rules, stale, idempotent, undos, crewDelete, retag, paired, multiDays, withNote, moves, putBack, edges, chat, readers, guard, jobBeside];
+// ── The owner's answer (26 December): a weekday name on the Scheduler's cards ─
+//
+// "Monday" is the next Monday after the card's today (the office's day), read
+// from the user's own typed words; on a Monday it is a week from today.
+// "next Monday" is asked, the coming Monday or the one a week later, each a
+// button. A run of weekdays goes through from/to; "every Monday" is asked
+// which days. The model may pass the weekday or the date, and a date only
+// where it is what the user's words read as. Every card shows the weekday and
+// the date before Confirm, and that date is the one saved. Each "today" here
+// is fixed: a week well after every seeded day, on each of its seven days.
+
+const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WDL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const wdOf = ds => new Date(ds + 'T12:00:00Z').getUTCDay();
+const dayLong = ds => `${WD3[wdOf(ds)]} ${monD(ds)}`;
+const SUN0 = (() => { let d = addDays(TODAY, 28); while (wdOf(d) !== 0) d = addDays(d, 1); return d; })();
+const dayOn = wd => addDays(SUN0, wd);
+const nextAfter = (today, wd) => addDays(today, ((wd - wdOf(today) + 6) % 7) + 1);
+const dayRows = card => rowsOf(card).filter(r => r.key === 'date').map(r => r.after);
+const needsOf = r => (r && r.card && r.card.status === 'needs' ? r.card.needs : null);
+const itemDays = async card => (await itemsOf(card.id)).map(i => i.request && i.request.date);
+const asks = (r, a, b) => { const n = needsOf(r); return Boolean(n) && same((n.choices || []).map(c => [c.label, c.value]), [[dayLong(a), dayLong(a)], [dayLong(b), dayLong(b)]]); };
+const pat100 = (date, extra) => Object.assign({ resource: 'Pat Example', job: 'Test Job 100', date }, extra || {});
+
+async function weekdays() {
+  section('Weekday names: "Monday" is the next Monday after the card\'s today, for today on each day of the week');
+  await seedAll();
+  for (let t = 0; t < 7; t++) {
+    const today = dayOn(t);
+    for (const wd of [1, t, (t + 3) % 7]) {
+      const p = await propose('s.level2', BOOK, pat100(WDL[wd]), { message: `put Pat Example on Test Job 100 ${WDL[wd]}`, today });
+      const want = nextAfter(today, wd);
+      ok(`today ${dayLong(today)}, "${WDL[wd]}": a card for ${dayLong(want)}${wd === t ? ' (a week from today)' : ''}, the weekday and date on it`,
+        isCard(p) && same(dayRows(p.card), [dayLong(want)]) && same(await itemDays(p.card), [want]) && p.card.summary.endsWith(dayLong(want)),
+        p.error || (p.card && [dayRows(p.card), p.card.status]));
+      if (p.card) await cancel('s.level2', p.card);
+    }
+  }
+  const SAT = dayOn(6), MON = dayOn(1), TUE = dayOn(2), WED = dayOn(3);
+  for (const [said, value] of [['Mon', 'Mon'], ['on Monday', 'on Monday'], ['this Monday', 'this Monday'], ['this coming Monday', 'Monday'], ['Monday', 'monday']]) {
+    const p = await propose('s.level2', BOOK, pat100(value), { message: `book Pat Example on Test Job 100 ${said}`, today: SAT });
+    ok(`"${said}" (the model passes "${value}"), today a Saturday: ${dayLong(nextAfter(SAT, 1))}`, isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  let p = await propose('s.level2', BOOK, pat100('today'), { message: 'book Pat Example on Test Job 100 today', today: MON });
+  ok('"today" on a Monday is still today', isCard(p) && same(await itemDays(p.card), [MON]) && same(dayRows(p.card), [dayLong(MON)]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100('Sat'), { message: 'book Pat Example on Test Job 100 Sat', today: TUE });
+  ok('"Sat" with a capital S: the next Saturday', isCard(p) && same(await itemDays(p.card), [nextAfter(TUE, 6)]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100('sat'), { message: 'Pat Example sat out, book him on Test Job 100 on sat', today: TUE });
+  ok('…a lower-case "sat" is a word, not a day: no card', !isCard(p) && /not a day this card can read/.test(p.error || ''), p.error || (p.card && p.card.status));
+
+  section('Weekday names: the model may pass the date, only where it is what the user\'s words read as');
+  const mon = nextAfter(SAT, 1);
+  p = await propose('s.level2', BOOK, pat100(mon), { message: 'put Pat Example on Test Job 100 Monday', today: SAT });
+  ok('"Monday", the model passes its date (ISO): the card', isCard(p) && same(await itemDays(p.card), [mon]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100(md(mon).replace(/\/\d{4}$/, '')), { message: 'put Pat Example on Test Job 100 Monday', today: SAT });
+  ok('…or as a short date (12/28): the card', isCard(p) && same(await itemDays(p.card), [mon]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  for (const [wrong, why] of [[addDays(mon, 1), 'the Tuesday after'], [addDays(mon, 7), 'the Monday a week later'], [SAT, 'today']]) {
+    p = await propose('s.level2', BOOK, pat100(wrong), { message: 'put Pat Example on Test Job 100 Monday', today: SAT });
+    ok(`…a wrong date (${why}): no card, and the model is told what "Monday" reads as`, !isCard(p) && /Use the user's own day/.test(p.error || '')
+      && (p.error || '').includes(`"Monday" is ${dayLong(mon)}`), p.error || (p.card && p.card.status));
+  }
+  p = await propose('s.level2', BOOK, pat100(MON), { message: 'put Pat Example on Test Job 100 Monday', today: MON });
+  ok('…on a Monday, the model\'s "today" for "Monday": no card (Monday is a week from today)', !isCard(p) && (p.error || '').includes(`"Monday" is ${dayLong(addDays(MON, 7))}`), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, pat100('Monday'), { message: 'put Pat Example on Test Job 100 tomorrow', today: SAT });
+  ok('…a weekday the user never typed: no card', !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, pat100('last Monday'), { message: 'put Pat Example on Test Job 100 last Monday', today: SAT });
+  ok('…"last Monday" is not read: no card', !isCard(p) && /not a day this card can read/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, pat100('Monday after next'), { message: 'put Pat Example on Test Job 100 Monday after next', today: SAT });
+  ok('…nor "Monday after next"', !isCard(p) && /not a day this card can read/.test(p.error || ''), p.error || (p.card && p.card.status));
+
+  section('Weekday names: "next Monday" is asked, two buttons, the coming Monday and the one a week later');
+  for (const today of [SAT, MON, WED]) {
+    const a = nextAfter(today, 1), b = addDays(a, 7);
+    for (const value of ['next Monday', 'Monday', a, b]) {
+      p = await propose('s.level2', BOOK, pat100(value), { message: 'put Pat Example on Test Job 100 next Monday', today });
+      ok(`today ${dayLong(today)}, "next Monday" (the model passes "${value}"): asked, ${dayLong(a)} or ${dayLong(b)}; no card`, asks(p, a, b)
+        && /could be/.test(needsOf(p).question) && !(await itemsOf(p.card.id)).length, p.error || (p.card && [p.card.status, p.card.needs]));
+      if (p.card) await cancel('s.level2', p.card);
+    }
+  }
+  p = await propose('s.level2', BOOK, pat100('Monday next week'), { message: 'put Pat Example on Test Job 100 Monday next week', today: WED });
+  ok('"Monday next week": asked the same way', asks(p, nextAfter(WED, 1), addDays(nextAfter(WED, 1), 7)), p.error || (p.card && p.card.needs));
+  if (p.card) await cancel('s.level2', p.card);
+  // The owner's rule: "this Monday" is the next Monday after today, as "Monday" is; on a Monday, a week from today.
+  for (const value of ['this Monday', 'Monday', addDays(MON, 7)]) {
+    p = await propose('s.level2', BOOK, pat100(value), { message: 'put Pat Example on Test Job 100 this Monday', today: MON });
+    ok(`"this Monday" said on a Monday (the model passes "${value}"): the card for a week from today, ${dayLong(addDays(MON, 7))}, no question`,
+      isCard(p) && same(await itemDays(p.card), [addDays(MON, 7)]) && same(dayRows(p.card), [dayLong(addDays(MON, 7))]), p.error || (p.card && [p.card.status, p.card.needs]));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, pat100(MON), { message: 'put Pat Example on Test Job 100 this Monday', today: MON });
+  ok('…the model passes today for it: no card', !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+
+  section('Weekday names: the button pressed makes the card, and its date is the one saved');
+  const A = nextAfter(SAT, 1), B = addDays(A, 7);
+  let q1 = await propose('s.level2', BOOK, pat100('next Monday'), { message: 'put Pat Example on Test Job 100 next Monday', today: SAT });
+  ok('(setup) the question', asks(q1, A, B), q1.error);
+  const later = needsOf(q1) ? needsOf(q1).choices[1].value : dayLong(B);
+  // The button is sent as the next message, as if typed; the model passes the weekday again.
+  p = await propose('s.level2', BOOK, pat100('next Monday'), { message: later, thread: q1.thread, today: SAT });
+  ok(`"${later}" pressed, the model passes "next Monday" again: the card for ${dayLong(B)}`, isCard(p) && same(await itemDays(p.card), [B]) && same(dayRows(p.card), [dayLong(B)]),
+    p.error || (p.card && [p.card.status, p.card.needs]));
+  let c = isCard(p) ? await confirm('s.level2', p.card) : null;
+  ok('…confirmed: Pat Example is booked on that day, and on no other', done(c) && (await onDay(B, 'Pat Example')).length === 1 && !(await onDay(A, 'Pat Example')).length,
+    [statusOfC(c), (await bookings()).filter(x => x.resource === 'Pat Example').map(x => x._d)]);
+  // Each answer on a question of its own (a card made from one closes it).
+  for (const [value, want] of [[dayLong(A), A], [A, A], [md(A).replace(/\/\d{4}$/, ''), A], [B, null]]) {
+    q1 = await propose('s.level2', BOOK, pat100('next Monday', { job: 'Test Job 200' }), { message: 'put Pat Example on Test Job 200 next Monday', today: SAT });
+    p = await propose('s.level2', BOOK, pat100(value, { job: 'Test Job 200' }), { message: dayLong(A), thread: q1.thread, today: SAT });
+    if (want) ok(`"${dayLong(A)}" pressed, the model passes "${value}": the card for ${dayLong(want)}`, isCard(p) && same(await itemDays(p.card), [want]), p.error || (p.card && p.card.status));
+    else ok(`…the model passes the other Monday (${value}) after "${dayLong(A)}" was pressed: no card`, !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+
+  section('Weekday names: a date typed with another weekday beside it is asked');
+  await seedAll();
+  const tue = nextAfter(SAT, 2);
+  const mis = addDays(tue, 6);   // a Monday, typed as "Tuesday"
+  p = await propose('s.level2', BOOK, pat100(md(mis)), { message: `put Pat Example on Test Job 100 Tuesday ${md(mis)}`, today: SAT });
+  ok(`"Tuesday ${md(mis)}" (a Monday): asked, ${dayLong(mis)} or ${dayLong(addDays(mis, 1))}`, asks(p, mis, addDays(mis, 1)) && /not the same day/.test(needsOf(p).question),
+    p.error || (p.card && p.card.needs));
+  const q2 = p;
+  p = await propose('s.level2', BOOK, pat100(md(mis)), { message: dayLong(addDays(mis, 1)), thread: q2.thread, today: SAT });
+  ok('…the user picks the Tuesday, the model still passes the typed date: asked again, no card', !isCard(p) && needsOf(p), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, pat100(dayLong(addDays(mis, 1))), { message: dayLong(addDays(mis, 1)), thread: q2.thread, today: SAT });
+  ok('…the model passes the Tuesday picked: the card for it', isCard(p) && same(await itemDays(p.card), [addDays(mis, 1)]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100(md(mis)), { message: `put Pat Example on Test Job 100 Monday ${md(mis)}`, today: SAT });
+  ok('…a date typed with its own weekday: the card, no question', isCard(p) && same(await itemDays(p.card), [mis]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+
+  section('Weekday names: a run of days through from and to; "every Monday" is asked which days');
+  await seedAll();
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: 'Monday', to: 'Wednesday' }, { message: 'put Pat Example on Test Job 100 Monday to Wednesday', today: TUE });
+  const run = [0, 1, 2].map(i => addDays(nextAfter(TUE, 1), i));
+  ok(`"Monday to Wednesday", today a Tuesday: ${run.map(dayLong).join(', ')} (the Wednesday after that Monday), each with its weekday and date`, isCard(p)
+    && same(await itemDays(p.card), run) && same(dayRows(p.card), run.map(dayLong)), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: nextAfter(TUE, 1), to: addDays(nextAfter(TUE, 1), 2) },
+    { message: 'put Pat Example on Test Job 100 Monday through Wednesday', today: TUE });
+  ok('…the model passes both dates (ISO): the same card', isCard(p) && same(await itemDays(p.card), run), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: nextAfter(TUE, 1), to: addDays(nextAfter(TUE, 1), 9) },
+    { message: 'put Pat Example on Test Job 100 Monday through Wednesday', today: TUE });
+  ok('…a last day a week too late: no card', !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: 'Monday', to: 'Friday', weekdays: true }, { message: 'put Pat Example on Test Job 100 Monday through Friday', today: SAT });
+  ok('"Monday through Friday", today a Saturday: five days', isCard(p) && same(await itemDays(p.card), [0, 1, 2, 3, 4].map(i => addDays(nextAfter(SAT, 1), i))), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: 'next Monday', to: 'Wednesday' }, { message: 'put Pat Example on Test Job 100 next Monday to Wednesday', today: SAT });
+  ok('"next Monday to Wednesday": the first day asked first', asks(p, nextAfter(SAT, 1), addDays(nextAfter(SAT, 1), 7)), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  for (const [said, input] of [['every Monday', { date: 'every Monday' }], ['every Monday', { date: 'Monday' }], ['Mondays', { date: 'Mondays' }],
+    ['every Monday', { dates: [nextAfter(SAT, 1), addDays(nextAfter(SAT, 1), 7)] }]]) {
+    p = await propose('s.level2', BOOK, Object.assign({ resource: 'Pat Example', job: 'Test Job 100' }, input), { message: `put Pat Example on Test Job 100 ${said}`, today: SAT });
+    ok(`"${said}" (the model passes ${JSON.stringify(input)}): asked which days, no buttons, no card`, Boolean(needsOf(p)) && /Which days\?/.test(needsOf(p).question)
+      && !(needsOf(p).choices || []).length && !(await itemsOf(p.card.id)).length, p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, { resources: ['Pat Example', 'Sam Sample'], job: 'Test Job 200', date: 'Thursday' }, { message: 'put Pat Example and Sam Sample on Test Job 200 Thursday', today: SAT });
+  ok('two people on one day: the card\'s title and each booking show the weekday and date', isCard(p) && p.card.title.endsWith(dayLong(nextAfter(SAT, 4)))
+    && same(dayRows(p.card), [dayLong(nextAfter(SAT, 4)), dayLong(nextAfter(SAT, 4))]), p.error || (p.card && [p.card.title, dayRows(p.card)]));
+  if (p.card) await cancel('s.level2', p.card);
+
+  section('Weekday names: the delete and the site time cards read them the same way');
+  await seedAll();
+  const thu = nextAfter(SAT, 4);
+  await seedKey(AK, { version: 1, assignments: { [thu]: [bk('wk1', 'Lee Sample', J100, '100')] }, siteTimes: {} });
+  p = await propose('s.level2', BDEL, { resource: 'Lee Sample', date: 'Thursday' }, { message: 'delete Lee Sample\'s booking on Thursday', today: SAT });
+  ok('a delete, "Thursday": the card for Lee Sample\'s booking that day, its weekday and date shown', isCard(p) && same(dayRows(p.card), [dayLong(thu)]), p.error || (p.card && p.card.status));
+  c = isCard(p) ? await confirm('s.level2', p.card, { confirmText: 'Lee Sample' }) : null;
+  ok('…confirmed: that day\'s booking is gone', done(c) && !(await byId('wk1')), statusOfC(c));
+  p = await propose('s.level2', BDEL, { resource: 'Lee Sample', date: 'next Thursday' }, { message: 'delete Lee Sample\'s booking next Thursday', today: SAT });
+  ok('…"next Thursday" on a delete: asked, two buttons', asks(p, thu, addDays(thu, 7)), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', TIME, { job: 'Test Job 100', date: 'Thursday', what: 'site', value: '6:30' }, { message: 'set the site time for Test Job 100 Thursday to 6:30', today: SAT });
+  ok('a site time, "Thursday": the card for that day', isCard(p) && same(dayRows(p.card), [dayLong(thu)]), p.error || (p.card && p.card.status));
+  c = isCard(p) ? await confirm('s.level2', p.card) : null;
+  ok('…confirmed: stored on that day', done(c) && (await timeAt(thu, 'turf::tj100')) === '06:30', statusOfC(c));
+
+  section('Weekday names: a stale card made again keeps its day');
+  await seedAll();
+  p = await propose('s.level2', BOOK, pat100('Friday'), { message: 'book Pat Example on Test Job 100 Friday', today: SAT });
+  const fri = nextAfter(SAT, 5);
+  await pagePost('s.other', AK, { op: 'add', date: fri, id: 'wkf', booking: bk('wkf', 'Pat Example', J200, '300') });
+  c = isCard(p) ? await confirm('s.level2', p.card) : null;
+  const nxt = c && c.body && c.body.next;
+  ok('changed on the page since: stale, and the card made again shows the same day', statusOfC(c) === 'stale' && nxt && same(dayRows(nxt), [dayLong(fri)]),
+    [statusOfC(c), nxt && dayRows(nxt)]);
+  const c2 = nxt ? await confirm('s.level2', Object.assign({ thread: p.thread }, nxt)) : null;
+  ok('…confirmed: booked on that day', done(c2) && (await onDay(fri, 'Pat Example')).some(x => x.jobId === 'tj100'), statusOfC(c2));
+
+  section('Weekday names: an older console, and the levels as before');
+  await seedAll();
+  p = await propose('s.level2', BOOK, pat100('Monday'), { message: 'put Pat Example on Test Job 100 Monday', today: SAT, multi: false });
+  ok('a console that draws one record a card: the weekday card', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100('next Monday'), { message: 'put Pat Example on Test Job 100 next Monday', today: SAT, multi: false });
+  ok('…and the two-button question (a question every console draws)', asks(p, nextAfter(SAT, 1), addDays(nextAfter(SAT, 1), 7)), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Test Job 100', from: 'Monday', to: 'Wednesday' }, { message: 'put Pat Example on Test Job 100 Monday to Wednesday', today: SAT, multi: false });
+  ok('…a run of days there: told to reload, as any card of several', !isCard(p) && /cannot show a card of several records/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', BOOK, pat100(md(D(2))), { message: `book Pat Example on Test Job 100 on ${md(D(2))}`, today: SAT });
+  ok('a date typed as before: the card as before', isCard(p) && same(await itemDays(p.card), [D(2)]), p.error);
+  if (p.card) await cancel('s.level2', p.card);
+  for (const user of ['s.level1', 's.sales', 's.none', 'role.admin', 'legacy.admin']) {
+    for (const said of ['Monday', 'next Monday', 'every Monday']) {
+      p = await propose(user, BOOK, pat100(said), { message: `put Pat Example on Test Job 100 ${said}`, today: SAT });
+      ok(`${user}, "${said}": refused before any question or card`, !p.card && typeof p.error === 'string', p.error || (p.card && p.card.status));
+    }
+  }
+  for (const user of ['s.level3', 's.admin', 'plat.a']) {
+    p = await propose(user, BOOK, pat100('Monday'), { message: 'put Pat Example on Test Job 100 Monday', today: SAT });
+    ok(`${user}, "Monday": the card`, isCard(p), p.error);
+    if (p.card) await cancel(user, p.card);
+  }
+
+  section('Weekday names: a weekday inside a job, crew, person or machine name, or the note\'s own text, is not a day the user said');
+  await seedAll();
+  await seedKey('fct_projects_index', { ids: ['tj100', 'tj200', 'tjsun', 'tjmon'], _ts: 3 });
+  await seedKey('fct_project_tjsun', JOB('tjsun', 'Sunday Park Fields', 'SP-1', [['100', 7]]));
+  await seedKey('fct_project_tjmon', JOB('tjmon', 'Mon Valley Turf', 'MV-1', [['100', 7]]));
+  await seedKey(CK, { version: 1, crews: [{ id: 'cF1', name: 'Friday Crew', members: [{ name: 'Kim Placeholder', kind: 'emp' }, { name: 'Lee Sample', kind: 'emp' }] }] });
+  for (const [msg, input] of [
+    ['put Pat Example on Sunday Park Fields', { resource: 'Pat Example', job: 'Sunday Park Fields', date: 'Sunday' }],
+    ['put Pat Example on Sunday Park Fields', { resource: 'Pat Example', job: 'Sunday Park Fields', date: nextAfter(SAT, 0) }],
+    ['put Pat Example on Sunday Park Fields', { resource: 'Pat Example', job: 'Sunday Park Fields', date: nextAfter(SAT, 3) }],
+    ['put Pat Example on Mon Valley Turf', { resource: 'Pat Example', job: 'Mon Valley Turf', date: nextAfter(SAT, 1) }],
+    ['book the Friday Crew on Test Job 100', { crew: 'Friday Crew', job: 'Test Job 100', date: 'Friday' }],
+    // A name shortened as people type it.
+    ['put Pat Example on Sunday Park', { resource: 'Pat Example', job: 'Sunday Park', date: 'Sunday' }],
+    ['put Pat Example on Mon Valley', { resource: 'Pat Example', job: 'Mon Valley', date: 'Monday' }],
+  ]) {
+    p = await propose('s.level2', BOOK, input, { message: msg, today: SAT });
+    ok(`"${msg}" (the model passes ${JSON.stringify(input.date)}): no card, a name is not a day, and no day is offered to the model`,
+      !isCard(p) && /Use the user's own day/.test(p.error || '') && !/The user's "/.test(p.error || ''), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Sunday Park Fields', date: 'Monday' }, { message: 'put Pat Example on Sunday Park Fields Monday', today: SAT });
+  ok('…a day typed beside that name still reads', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]) && same(dayRows(p.card), [dayLong(nextAfter(SAT, 1))]),
+    p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Sunday Park', date: 'Monday' }, { message: 'put Pat Example on Sunday Park Monday', today: SAT });
+  ok('…and beside a shortened name', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, pat100('Sunday'), { message: 'put Pat Example on Test Job 100 Sunday, park the roller', today: SAT });
+  ok('…a weekday followed by a word of such a name in another sense ("Sunday, park the roller") still reads', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 0)]),
+    p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', BOOK, { resource: 'Pat Example', job: 'Sunday Park Fields', date: 'Sunday' }, { message: 'put Pat Example on Sunday Park Fields on Sunday', today: SAT });
+  ok('…and that name\'s own weekday, typed again as the day, reads', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 0)]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  p = await propose('s.level2', TIME, { job: 'Sunday Park Fields', date: 'Sunday', what: 'site', value: '6:30' }, { message: 'set the site time on Sunday Park Fields to 6:30', today: SAT });
+  ok('a site time on that job, the model passes "Sunday": no card', !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', TIME, { job: 'Test Job 100', date: 'Monday', what: 'note', line: 1, value: 'crew meeting Monday' },
+    { message: `set note line 1 on Test Job 100 for ${md(D(2))} to crew meeting Monday`, today: SAT });
+  ok('a weekday inside the note\'s own text is not the note\'s day', !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+  p = await propose('s.level2', TIME, { job: 'Test Job 100', date: md(D(2)), what: 'note', line: 1, value: 'crew meeting Monday' },
+    { message: `set note line 1 on Test Job 100 for ${md(D(2))} to crew meeting Monday`, today: SAT });
+  ok('…the date the user typed for it: the card', isCard(p) && same(dayRows(p.card), [dayLong(D(2))]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  const JSUN = { division: 'turf', id: 'tjsun', name: 'Sunday Park Fields' };
+  for (const [job, where] of [[JSUN, 'booked on that job'], [J100, 'booked on another job']]) {
+    await seedKey(AK, { version: 1, assignments: { [nextAfter(SAT, 0)]: [bk('wsun', 'Lee Sample', job, '100')] }, siteTimes: {} });
+    p = await propose('s.level2', BDEL, { resource: 'Lee Sample', date: 'Sunday' }, { message: 'take Lee Sample off Sunday Park Fields', today: SAT });
+    ok(`a delete, "take Lee Sample off Sunday Park Fields" with no day (Lee ${where} that Sunday), the model passes "Sunday": no card`,
+      !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BDEL, { resource: 'Lee Sample', date: 'Sunday' }, { message: 'take Lee Sample off his Sunday booking', today: SAT });
+  ok('…"his Sunday booking": the card for that Sunday', isCard(p) && same(dayRows(p.card), [dayLong(nextAfter(SAT, 0))]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  // Through the chat handler, with a scripted stand-in model that passes the weekday in the job's name.
+  script = (body, i) => (i === 0 ? { tools: [{ name: BOOK, input: { resource: 'Pat Example', job: 'Sunday Park Fields', date: 'Sunday' } }], stop: 'tool_use' }
+    : { text: 'Which day?', stop: 'end_turn' });
+  const rn = await ask('s.level2', { message: 'put Pat Example on Sunday Park Fields', renders: CONSOLE, turnId: turnId() });
+  const tr = JSON.stringify(sent[1] && sent[1].messages && sent[1].messages[sent[1].messages.length - 1]);
+  ok('…through the chat: no card, and the model is told the day is not in what the user typed', rn.statusCode === 200
+    && !((rn.body && rn.body.proposals) || []).some(x => x && x.status === 'proposed') && /is_error/.test(tr) && /Use the user's own day/.test(tr), [rn.statusCode, tr.slice(0, 300)]);
+  script = null;
+  await seedAll();
+
+  section('Weekday names: a weekday moved by the words around it is not the coming one');
+  for (const [said, val] of [['a week from Monday', 'Monday'], ['a week from Monday', 'a week from Monday'], ['Monday week', 'Monday'], ['two weeks from Friday', 'Friday'],
+    ['Monday in two weeks', 'Monday'], ['the first Monday in January', 'Monday'], ['the second Tuesday of March', 'Tuesday'], ["the Monday after New Year's", 'Monday'],
+    ['the day before Friday', 'Friday']]) {
+    p = await propose('s.level2', BOOK, pat100(val), { message: `put Pat Example on Test Job 100 ${said}`, today: SAT });
+    ok(`"${said}" (the model passes "${val}"): not read as the coming one, no card, no day offered`, !isCard(p) && !/The user's "/.test(p.error || ''), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, pat100(addDays(nextAfter(SAT, 1), 7)), { message: 'put Pat Example on Test Job 100 a week from Monday', today: SAT });
+  ok('…the model\'s own date for "a week from Monday" is not steered to the coming Monday', !isCard(p) && !(p.error || '').includes(dayLong(nextAfter(SAT, 1))), p.error || (p.card && p.card.status));
+  for (const said of ['Monday after lunch', 'Monday before 7', 'Monday in Marysville', 'Monday after work', 'Monday weekly crew']) {
+    p = await propose('s.level2', BOOK, pat100('Monday'), { message: `put Pat Example on Test Job 100 ${said}`, today: SAT });
+    ok(`"${said}": still the coming Monday`, isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+
+  section('Weekday names: "Monday 1/2 day" is a half day on Monday, not Jan 2');
+  const halfToday = '2026-12-26';
+  p = await propose('s.level2', BOOK, pat100('Monday', { half: true }), { message: 'put Pat Example on Test Job 100 Monday 1/2 day', today: halfToday });
+  ok('"Monday 1/2 day": the card for the Monday (Mon Dec 28), a half day', isCard(p) && same(await itemDays(p.card), ['2026-12-28']) && same(dayRows(p.card), ['Mon Dec 28']),
+    p.error || (p.card && p.card.needs));
+  if (p.card) await cancel('s.level2', p.card);
+  for (const val of ['1/2', 'Monday 1/2']) {
+    p = await propose('s.level2', BOOK, pat100(val, { half: true }), { message: 'put Pat Example on Test Job 100 Monday 1/2 day', today: halfToday });
+    ok(`…the model passes "${val}": no card, no question offering Jan 2 or Jan 4, and told the user's Monday`, !isCard(p) && !needsOf(p) && /"Monday" is Mon Dec 28/.test(p.error || ''),
+      p.error || (p.card && [p.card.status, p.card.needs]));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, pat100('1/2', { half: true }), { message: 'put Pat Example on Test Job 100 for a 1/2 day', today: halfToday });
+  ok('"a 1/2 day" with no day: no card for Jan 2', !isCard(p) && !needsOf(p), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+  const shortD2 = md(D(2)).replace(/\/\d{4}$/, '');
+  p = await propose('s.level2', BOOK, pat100(shortD2), { message: `put Pat Example on Test Job 100 for the ${shortD2} day shift`, today: SAT });
+  ok(`a date followed by "day shift" ("${shortD2} day shift") still reads as that date`, isCard(p) && same(await itemDays(p.card), [D(2)]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+
+  section('Weekday names: "c\'mon" is not Monday');
+  for (const msg of ["c'mon, put Pat Example on Test Job 100", 'c\u2019mon, put Pat Example on Test Job 100']) {
+    p = await propose('s.level2', BOOK, pat100('Monday'), { message: msg, today: SAT });
+    ok(`"${msg.slice(0, 6)}…" (the model passes "Monday"): no card`, !isCard(p) && /Use the user's own day/.test(p.error || ''), p.error || (p.card && p.card.status));
+    if (p.card) await cancel('s.level2', p.card);
+  }
+  p = await propose('s.level2', BOOK, pat100('Mon'), { message: "c'mon, put Pat Example on Test Job 100 Mon", today: SAT });
+  ok('…a "Mon" typed after it still reads', isCard(p) && same(await itemDays(p.card), [nextAfter(SAT, 1)]), p.error || (p.card && p.card.status));
+  if (p.card) await cancel('s.level2', p.card);
+
+  section('Weekday names: only the Scheduler\'s cards read them');
+  const R_ = require(path.join(ROOT, 'api/lib/mathis-actions/resolve.js'));
+  ok('dateValue reads no weekday, for every other card', ['Monday', 'next Monday', 'Mon', 'this Monday'].every(v => R_.dateValue(v, SAT) === null));
+  ok('anchoredDate without the Scheduler\'s option takes no weekday', !R_.anchoredDate(nextAfter(SAT, 1), ['put Pat Example on Test Job 100 Monday'], SAT)
+    && R_.anchoredDate(nextAfter(SAT, 1), ['put Pat Example on Test Job 100 Monday'], SAT, { weekdays: true }));
+  const ye = R_.weekdaysIn('put Pat Example on Test Job 100 next Monday', '2026-12-26')[0] || {};
+  ok('across the year\'s end (today Sat Dec 26 2026): "Monday" is 2026-12-28; "next Monday" asks Dec 28 or 2027-01-04; "Mon Jan 4" reads 2027-01-04',
+    (R_.weekdaysIn('Monday', '2026-12-26')[0] || {}).iso === '2026-12-28' && same(ye.isos, ['2026-12-28', '2027-01-04'])
+    && (R_.dayValue('Mon Jan 4', '2026-12-26') || {}).iso === '2027-01-04', [R_.weekdaysIn('Monday', '2026-12-26'), ye, R_.dayValue('Mon Jan 4', '2026-12-26')]);
+  const lab = t => (R_.weekdaysIn(t, '2026-12-26')[0] || {});
+  ok('a weekday beside a date is its label, either side ("Mon Dec 28", "Monday: 12/28", "12/28 (Mon)"); a wrong one is marked',
+    ['Mon Dec 28', 'Monday: 12/28', '12/28 (Mon)', 'Dec 28, Monday'].every(t => lab(t).kind === 'label' && lab(t).iso === '2026-12-28' && lab(t).ok)
+    && lab('Tuesday 12/28').kind === 'label' && lab('Tuesday 12/28').ok === false && lab('12/28 (Tue)').ok === false
+    // A run's last date is not the label of the weekday after it.
+    && ['12/28-12/30 Monday to Wednesday', '12/28 - 12/30 Monday'].every(t => lab(t).kind === 'day' && lab(t).iso === '2026-12-28'),
+    ['Mon Dec 28', 'Monday: 12/28', '12/28 (Mon)', 'Dec 28, Monday', 'Tuesday 12/28', '12/28 (Tue)', '12/28 - 12/30 Monday'].map(lab));
+  const kindOf = (t, today) => (R_.weekdaysIn(t, today || '2026-12-26')[0] || {}).kind || null;
+  ok('unit: a weekday moved by the words around it is not read; "c\'mon" is no weekday; a place or a time beside it leaves it the coming one',
+    ['a week from Monday', 'Monday week', 'two weeks from Friday', 'Monday in two weeks', 'the first Monday in January', 'the Monday after New Year\'s', 'the day before Friday']
+      .every(t => kindOf(t) === 'unread')
+    && !R_.weekdaysIn("c'mon", '2026-12-26').length && !R_.weekdaysIn('c\u2019mon', '2026-12-26').length
+    && ['Monday after lunch', 'Monday in Marysville', 'Monday of Decatur week', 'Monday weekly', 'Monday before 7'].every(t => kindOf(t) === 'day')
+    && kindOf('this Monday', '2027-01-04') === 'day' && (R_.weekdaysIn('this Monday', '2027-01-04')[0] || {}).iso === '2027-01-11',
+    ['a week from Monday', 'Monday week', 'Monday in Marysville', 'Monday of Decatur week', 'Monday weekly', 'this Monday'].map(t => [t, R_.weekdaysIn(t, '2026-12-26')]));
+  const users = [];
+  const walk = dir => { for (const f of fs.readdirSync(dir)) { const full = path.join(dir, f); if (fs.statSync(full).isDirectory()) walk(full); else if (f.endsWith('.js')) users.push(full); } };
+  walk(path.join(ROOT, 'api'));
+  const readers_ = users.filter(f => /weekdays:\s*true|\.dayValue\(|\.weekdaysIn\(|\.weekdayAnswer\(|\.weekdayOpen\(|\.weekdayConflict\(/.test(fs.readFileSync(f, 'utf8'))
+    && !f.endsWith(path.join('mathis-actions', 'resolve.js'))).map(f => path.relative(ROOT, f));
+  ok('…the weekday reading is used by kinds/sched-bookings.js alone', same(readers_, ['api/lib/mathis-actions/kinds/sched-bookings.js']), readers_);
+}
+
+const STEPS = [wiring, whoMay, cards, rules, stale, idempotent, undos, crewDelete, retag, paired, multiDays, withNote, moves, putBack, edges, weekdays, chat, readers, guard, jobBeside];
 (async () => {
   try {
     await setUp();

@@ -359,32 +359,111 @@ function pickJob(b, board, input, ref, field, kind) {
   return { job: pick.hit };
 }
 const weekday = iso => new Date(`${iso}T12:00:00Z`).getUTCDay();
-/** The days the user named: { dates } | { error } | { out } (a question). */
-function datesOf(b, input, kind) {
+/**
+ * The user's typed words as datesOf reads a day from them: the names that
+ * hold a weekday ("Sunday Park Fields", "Friday Crew", "Mon Valley Turf", a
+ * person or a machine, the note's own text), whole or shortened ("Sunday
+ * Park"), blanked out, for a name is not a day the user said; and "1/2 day"
+ * (a half day, likewise 1/4 and 3/4) blanked, for it is not Jan 2. A day
+ * typed beside a name still reads.
+ */
+const SMALL_WORD = /^(?:the|a|an|on|at|of|in|to|for|and|by|this|next|every|each|last)$/i;
+/** What of a name that holds a weekday stands for the name when typed: all of it, and its weekday with a word of the name beside it ("Sunday Park"), or alone where it is more than the weekday ("Mon-Valley"). */
+function namePhrases(name) {
+  const n = shown(name);
+  const ANY = '2000-01-03';
+  if (!n || !R.weekdaysIn(n, ANY).length) return [];
+  const out = [n];
+  const toks = n.split(' ');
+  toks.forEach((t, i) => {
+    const w = R.weekdaysIn(t, ANY);
+    if (!w.length) return;
+    if (!w.every(x => x.words.toLowerCase() === t.replace(/\.$/, '').toLowerCase())) out.push(t);
+    if (toks[i + 1] && !SMALL_WORD.test(toks[i + 1])) out.push(`${t} ${toks[i + 1]}`);
+    if (toks[i - 1] && !SMALL_WORD.test(toks[i - 1])) out.push(`${toks[i - 1]} ${t}`);
+  });
+  return out;
+}
+function dayWords(b, names) {
+  const blank = x => ' '.repeat(x.length);
+  const typed = b.typed.map(t => String(t == null ? '' : t)
+    .replace(/(?<![\d/.])(?:1\/2|1\/4|3\/4)(?![\d/])(?=\s*-?\s*(?:days?|shifts?|hrs?|hours?)\b)/gi, blank));
+  const list = [...new Set((names || []).flatMap(namePhrases))].sort((x, y) => y.length - x.length);
+  if (!list.length) return typed;
+  const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const re = new RegExp(`(?<![A-Za-z0-9])(?:${list.map(esc).join('|')})(?![A-Za-z0-9])`, 'gi');
+  return typed.map(t => t.replace(re, blank));
+}
+/** The names a day is not read from: the board's jobs (names and numbers), people and machines, and the saved crews. */
+async function dayNames(b, board, cs) {
+  const crews = cs || await readCrews(b.sql, b.co);
+  return [].concat(board && !board.error ? [].concat(board.jobs.flatMap(j => [j.name, j.jobNumber]), board.people, board.off, board.machines) : [],
+    crews.all.map(x => x.entry && x.entry.name));
+}
+/**
+ * The days the user named: { dates } | { error } | { out } (a question).
+ * A weekday is read from the user's own typed words, relative to the card's
+ * today (R.weekdaysIn: "Monday" is the next Monday after today); the model
+ * may pass the word or the date, and a date only where it is what the user's
+ * words read as. "next Monday" (two readings), a date typed with another
+ * weekday beside it, and "every Monday" are asked.
+ */
+function datesOf(b, input, kind, names) {
   const P = C.preview();
   const today = txt(b.today).slice(0, 10);
-  const one = v => {
+  const typed = dayWords(b, names);
+  const ask = (field, question, isos) => ({ out: Object.assign(P.needs(field, question,
+    (isos || []).map(d => ({ label: DAY_LONG(d), value: DAY_LONG(d) }))), { kind, division: DIVISION }) });
+  const twoWays = (field, r) => ask(field, `"${r.words.slice(0, 40)}" could be ${DAY_LONG(r.ask[0])} or ${DAY_LONG(r.ask[1])}. Which day?`, r.ask);
+  const everyWeek = (field, r) => {
+    const first = R.shiftIso(today, ((r.wd - R.weekdayOf(today) + 6) % 7) + 1);
+    return ask(field, `"${r.words.slice(0, 40)}" is not one day. Which days? Name each one, for example ${DAY_LONG(first)} and ${DAY_LONG(R.shiftIso(first, 7))}.`);
+  };
+  // What the user's weekdays read as, for a correction to the model.
+  const readings = () => {
+    const ws = typed.flatMap(t => R.weekdaysIn(t, today)).filter(w => w.kind === 'day');
+    return ws.length ? ` The user's ${[...new Set(ws.map(w => `"${w.words}" is ${DAY_LONG(w.iso)}`))].slice(0, 3).join(', ')}.` : '';
+  };
+  const one = (v, field, after) => {
     const s = txt(v).trim();
-    const iso = R.dateValue(s, today);
-    if (!iso) return { error: `"${s.slice(0, 40)}" is not a day this card can read. Ask the user which day.` };
-    if (!R.anchoredDate(iso, b.typed, today)) return { error: `Use the user's own day: "${s.slice(0, 40)}" is not in what they typed.` };
+    const r = R.dayValue(s, today, { after });
+    if (!r || r.unread) return { error: `"${s.slice(0, 40)}" is not a day this card can read. Ask the user which day.` };
+    if (r.every) return everyWeek(field, r);
+    if (r.ask) {
+      const picked = R.weekdayAnswer(r.ask, typed, today);
+      if (!picked) return twoWays(field, r);
+      return { iso: picked };
+    }
+    const iso = r.iso;
+    if (!R.anchoredDate(iso, typed, today, { weekdays: true, after })) {
+      // A day the model worked out where the user's own words leave it open.
+      const open = R.weekdayOpen(iso, typed, today);
+      if (open && open.ask) return twoWays(field, open);
+      if (open && open.every) return everyWeek(field, open);
+      return { error: `Use the user's own day: "${s.slice(0, 40)}" is not in what they typed.${readings()} Pass the day as the user typed it.` };
+    }
+    // A date the user typed with another weekday beside it ("Tuesday 12/28", a Monday).
+    const cf = R.weekdayConflict(iso, typed, today);
+    if (cf) return ask(field, `"${cf.words.slice(0, 20)}" and ${dayText(iso)} are not the same day: ${dayText(iso)} is a ${R.WEEKDAY_NAMES[R.weekdayOf(iso)]}. Which day?`, [iso, cf.other].sort());
     return { iso };
   };
   let out = [];
   if (Array.isArray(input.dates) && input.dates.length) {
-    for (const v of input.dates) { const x = one(v); if (x.error) return x; out.push(x.iso); }
+    for (const v of input.dates) { const x = one(v, 'dates'); if (!x.iso) return x; out.push(x.iso); }
   } else if (input.from || input.to) {
-    const a = one(input.from), z = one(input.to);
-    if (a.error) return a;
-    if (z.error) return z;
+    const a = one(input.from, 'from');
+    if (!a.iso) return a;
+    // The last day of a run: a weekday is the first such day on or after the first day ("Monday to Wednesday").
+    const z = one(input.to, 'to', a.iso);
+    if (!z.iso) return z;
     if (z.iso < a.iso) return { error: 'The last day comes before the first. Ask the user for the days.' };
     for (let d = a.iso; d <= z.iso; d = R.shiftIso(d, 1)) {
       if (out.length > 400) break;
       if (!input.weekdays || ![0, 6].includes(weekday(d))) out.push(d);
     }
   } else if (input.date) {
-    const x = one(input.date);
-    if (x.error) return x;
+    const x = one(input.date, 'date');
+    if (!x.iso) return x;
     out.push(x.iso);
   } else {
     return { out: Object.assign(P.needs('date', 'Which day?', []), { kind, division: DIVISION }) };
@@ -610,8 +689,9 @@ async function buildBooking(b, input) {
   // Who.
   const pool = resourcePool(board);
   const named = [];
+  let cs = null;
   if (txt(input.crew).trim()) {
-    const cs = await readCrews(b.sql, b.co);
+    cs = await readCrews(b.sql, b.co);
     const crews = cs.all.filter(x => x.id !== null);
     const pick = C.pickNamed(b, crews, input.crew, { names: x => [shown(x.entry.name)], label: x => shown(x.entry.name), what: 'saved crew', where: 'on the Scheduler' });
     if (!pick.hit) return Object.assign(P.needs('crew', pick.question, pick.choices.slice(0, R.MAX_CHOICES).map(x => ({ label: shown(x.entry.name), value: shown(x.entry.name) }))), { kind, division: DIVISION });
@@ -636,7 +716,7 @@ async function buildBooking(b, input) {
   }
   for (const x of named) if (x.off) return { refused: `${x.name} is off the Scheduler (Manage System \u2192 Scheduler).`, kind, division: DIVISION };
   // When.
-  const dd = datesOf(b, input, kind);
+  const dd = datesOf(b, input, kind, (await dayNames(b, board, cs)).concat([input.note]));
   if (!dd.dates) return dd.out || dd;
   if (named.length > 1 && dd.dates.length > 1) return { error: 'One card books one person or machine across several days, or several on one job and one day. Make one card at a time.' };
   if (named.length * dd.dates.length > MAX) return { error: `A card makes at most ${MAX} bookings.` };
@@ -694,7 +774,7 @@ async function buildBooking(b, input) {
     return { error: `${already.join(', ')} ${already.length === 1 ? 'is' : 'are'} already booked as asked on ${job.name}. Nothing was prepared.${note ? ' Set the note on its own card (propose_sched_time).' : ''}` };
   }
   let out = outs.length === 1 ? outs[0] : KM.merge(b, outs, { noun: 'bookings', one: 'booking',
-    title: n => (named.length > 1 ? `Book ${n} on ${job.name} \u00b7 ${dayText(dd.dates[0])}` : `Book ${named[0].name} on ${job.name} \u00b7 ${n} days`) });
+    title: n => (named.length > 1 ? `Book ${n} on ${job.name} \u00b7 ${DAY_LONG(dd.dates[0])}` : `Book ${named[0].name} on ${job.name} \u00b7 ${n} days`) });
   if (out.error) return out;
   if (already.length) out.card.notes.push(`Already booked as asked, so not on this card: ${already.join(', ')}.`);
   return out;
@@ -712,7 +792,9 @@ async function buildBookingDelete(b, input, preset) {
     x = byId(st, preset.id);
     if (!x) return { error: 'That booking is no longer on the board.' };
   } else {
-    const dd = datesOf(b, { date: input.date }, kind);
+    // The names on the board and on every stored booking: a board that cannot be read just now leaves the stored ones.
+    const names = (await dayNames(b, await readBoard(b).catch(() => null))).concat(st.all.flatMap(y => [y.entry.resource, y.entry.jobName, y.entry.op]));
+    const dd = datesOf(b, { date: input.date }, kind, names);
     if (!dd.dates) return dd.out || dd;
     const date = dd.dates[0];
     const day = dayOf(st, date);
@@ -878,7 +960,7 @@ async function buildTime(b, input, preset) {
     if (!pj.job) return pj.out;
     job = pj.job;
     if (job.division === 'trucking') return { refused: HAUL, kind, division: DIVISION };
-    const dd = datesOf(b, { date: input.date }, kind);
+    const dd = datesOf(b, { date: input.date }, kind, (await dayNames(b, board)).concat([input.what === 'note' ? input.value : null]));
     if (!dd.dates) return dd.out || dd;
     date = dd.dates[0];
     what = ['site', 'shop', 'note'].includes(input.what) ? input.what : 'site';
