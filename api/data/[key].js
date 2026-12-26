@@ -38,6 +38,9 @@ const {
   crmReaderIn,
   // A caller's level in a division (who changes a construction schedule).
   levelFor,
+  // What a level may do in a division: canUpload is level 2 and up, the
+  // pages' perm.canEdit (who changes a job's Field Type and Scope of Work).
+  capabilities,
 } = require('../lib/auth');
 // Trucking and daily-row money the sales level is not sent, and what is sent
 // below level 3 of Cost Tracking's rows, of a job's record and of a
@@ -70,7 +73,11 @@ const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHi
   // entry, and a construction schedule it read is without its PM, marked
   // pmHidden: a save of either keeps the stored ones (the PUT and PATCH
   // handlers).
-  hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker } = require('../lib/job-money-keep');
+  hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker,
+  // A job's Field Type and Scope of Work below level 2: kept as stored by a
+  // whole save, named in the answer with their stored values, refused in a
+  // partial update.
+  CARD_PICK_KEYS, keepCardPicks, cardPicksChanged, cardPicksStored, picksKeptDetail, PICKS_MERGE_REFUSAL } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
@@ -1522,6 +1529,10 @@ module.exports = async (req, res) => {
     // The keys of a job's contract and invoices a sales save sent other than
     // as stored, kept as stored (below): named in the answer.
     let salesKept = [];
+    // The job's Field Type and Scope of Work a save below level 2 sent other
+    // than as stored, kept as stored (below): named in the answer, with the
+    // stored values (picksBack), which a page puts back in place of its pick.
+    let picksNamed = [], picksBack = null;
     if (keepsMoney && savesJob) {
       // A copy read by the sales level carries each line's change orders as
       // one net entry (money-redact.js salesBidLineShown), so its lines'
@@ -1535,6 +1546,12 @@ module.exports = async (req, res) => {
       // here. So does a copy read by the sales level, whoever saves it (a tab
       // opened as sales, its login moved up since): kept the same way.
       const salesKeeps = salesCopy || salesFor(key, payload);
+      // Below level 2, not the sales level nor its copy (owner's answer of
+      // 2026-12-25): a stored job's Field Type and Scope of Work kept as
+      // stored, whatever the save sends, and named where it sent one other
+      // than as stored (api/lib/job-money-keep.js keepCardPicks). The rest
+      // of the save lands. A job with no record is made as sent.
+      const picksKept = !salesKeeps && !capabilities(payload, moneyDivision).canUpload;
       // One read of the record and its version, the keep worked out against
       // it, and one write on that version. The record read is the record a
       // write on the version replaces, so nothing the keep did not see is
@@ -1575,7 +1592,8 @@ module.exports = async (req, res) => {
         // The Daily Tracking rows the record carries: the stored ones it
         // still lists, none added (keepCarriedRows). No read markers. A sales
         // save: the contract and the invoices as stored (keepSalesHidden).
-        const next = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(salesKeeps ? keepSalesHidden(kept.value, was) : kept.value, was)));
+        const next = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(salesKeeps ? keepSalesHidden(kept.value, was)
+          : picksKept ? keepCardPicks(kept.value, was) : kept.value, was)));
         // What a sales login's save sent of them other than as stored: named
         // in the answer, which the job pages show. A tab opened at level 1 or
         // 2, its login moved down to sales since, still offers the job card,
@@ -1584,6 +1602,8 @@ module.exports = async (req, res) => {
         // keep, which gives each year of the split its bid budget as stored
         // (a copy read below level 3 holds none).
         salesKept = salesFor(key, payload) ? salesKeysChanged(kept.value, was) : [];
+        picksNamed = picksKept ? cardPicksChanged(kept.value, was) : [];
+        picksBack = picksNamed.length ? cardPicksStored(was, picksNamed) : null;
         // Written once, on the version, or told why not.
         const wrote = await writeJobOnVersion(next);
         if (!wrote.length) return JV.missAnswer(sql, scopedKey, res, versionOpts);
@@ -1822,9 +1842,13 @@ module.exports = async (req, res) => {
     // it reads its own change — a quantity, a change order — without reading
     // the job again. Never a price.
     // And where a sales save sent the contract or the invoices other than as
-    // stored, which ones (`kept`), with the line the pages show. And, asked
-    // with versions=1, the version a save on a version wrote.
-    const keptSaid = Object.assign(salesKept.length ? { kept: salesKept, detail: salesKeptDetail(salesKept) } : {},
+    // stored, which ones (`kept`), with the line the pages show; where a save
+    // below level 2 sent the Field Type or Scope of Work other than as
+    // stored, which ones, with its line and their stored values (`picks`, a
+    // box the record has none of left out), which the pages put back. And,
+    // asked with versions=1, the version a save on a version wrote.
+    const keptSaid = Object.assign(salesKept.length ? { kept: salesKept, detail: salesKeptDetail(salesKept) }
+      : picksNamed.length ? { kept: picksNamed, detail: picksKeptDetail(picksNamed), picks: picksBack } : {},
       moneyKept.payKept ? { payKept: true } : {});
     const versionWritten = answerVersion ? { version: writtenVersion } : {};
     if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
@@ -2017,6 +2041,14 @@ module.exports = async (req, res) => {
       const card = SALES_CARD_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(fields, k)).length;
       const money = SALES_HIDDEN_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(fields, k)).length - card;
       return res.status(403).json({ error: `Your level in this division cannot change a job's ${money && card ? 'contract, invoices or card' : card ? 'card' : 'contract or invoices'}.` });
+    }
+    // Nor, below level 2, a job's Field Type or Scope of Work (owner's answer
+    // of 2026-12-25; the PUT handler keeps them as stored). No page merges
+    // them in at any level. Weighed after the sales level's refusal, which
+    // keeps its own words.
+    if (isJob && CARD_PICK_KEYS.some(k => Object.prototype.hasOwnProperty.call(fields, k)) && !salesFor(key, payload)
+        && !capabilities(payload, divisionForKey(key) || 'turf').canUpload) {
+      return res.status(403).json({ error: PICKS_MERGE_REFUSAL });
     }
     // Nor, by anyone, the mark a copy read by the sales level carries, which
     // is never stored (see the PUT handler). No page merges it.

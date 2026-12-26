@@ -684,6 +684,59 @@ function salesKeptDetail(kept) {
   if (!card) return SALES_KEPT_DETAIL;
   return card === kept.length ? SALES_KEPT_CARD_DETAIL : SALES_KEPT_BOTH_DETAIL;
 }
+
+// ── A job's Field Type and Scope of Work below level 2 ─────────────────
+// Owner's answer of 2026-12-25: level 2, level 3 and admin change them, on
+// the job card (perm.canEdit, Turf and Paving) and through the server; level
+// 1 reads them and changes neither. A whole save of a stored record by a
+// login below level 2 (not the sales level, nor a copy read by it: those keep
+// them by keepSalesHidden above) keeps both as stored, whatever it sends, and
+// the rest of it lands: never refused as a whole, so a tab opened before the
+// page drew the boxes read-only keeps saving. A box it sent other than as
+// stored is named in the answer (`kept`), with picksKeptDetail's line, which
+// the job pages show as a notice, and its stored value handed back
+// (cardPicksStored), which the pages put back in place of the pick. Level 1
+// reads both, so naming them tells it nothing it is not shown. A job with no
+// record is made as sent (a level 1 page gives a job it loads without one its
+// record, from its own copy). A stored record that is not one (the old merge
+// fault's list, read as no job) holds neither. A partial update naming either
+// below level 2 is refused (PICKS_MERGE_REFUSAL).
+const CARD_PICK_KEYS = Object.freeze(['field-type', 'scope-of-work']);
+// The stored record as one that holds the boxes: anything else holds neither.
+const picksOf = stored => (isObj(stored) ? stored : {});
+/** The record `sent` with CARD_PICK_KEYS as `stored` holds them (absent where it does not, or where it is not a record); `sent` as it is where it is not a record. */
+function keepCardPicks(sent, stored) {
+  if (!isObj(sent)) return sent;
+  const from = picksOf(stored);
+  const out = Object.assign({}, sent);
+  for (const k of CARD_PICK_KEYS) {
+    if (has(from, k)) out[k] = from[k];
+    else delete out[k];
+  }
+  return out;
+}
+/** The keys of CARD_PICK_KEYS `sent` carries other than as `stored` holds them (blank, null and absent the same). */
+function cardPicksChanged(sent, stored) {
+  if (!isObj(sent)) return [];
+  const from = picksOf(stored);
+  const norm = v => (v === undefined || v === null || v === '' ? null : v);
+  return CARD_PICK_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(from[k])));
+}
+/** The stored values of the boxes `named` (those cardPicksChanged named), where the record holds them: what the page puts back. */
+function cardPicksStored(stored, named) {
+  const from = picksOf(stored), out = {};
+  for (const k of named) if (CARD_PICK_KEYS.includes(k) && has(from, k)) out[k] = from[k];
+  return out;
+}
+/** The line a save is told with: the boxes it named, and that anything else in it was saved. */
+function picksKeptDetail(named) {
+  const ft = named.includes('field-type'), sw = named.includes('scope-of-work');
+  const what = ft && sw ? 'Field Type or Scope of Work, so they were kept as they were'
+    : sw ? 'Scope of Work, so it was kept as it was' : 'Field Type, so it was kept as it was';
+  return `Your level in this division cannot change a job's ${what}. Anything else you changed was saved.`;
+}
+const PICKS_KEPT_DETAIL = picksKeptDetail(CARD_PICK_KEYS);
+const PICKS_MERGE_REFUSAL = 'Your level in this division cannot change a job\'s Field Type or Scope of Work.';
 // 'Reload' is what the pages show as not kept (apiPut, _doBidItemPut), so the
 // banner says to make the change again; 'Refused' as kept on the page.
 const REFUSALS = Object.freeze({
@@ -763,4 +816,5 @@ module.exports = {
   keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
   hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker,
   SALES_KEPT_DETAIL, SALES_KEPT_CARD_DETAIL, SALES_KEPT_BOTH_DETAIL, salesKeptDetail, REFUSALS, refuseMoney,
+  CARD_PICK_KEYS, keepCardPicks, cardPicksChanged, cardPicksStored, picksKeptDetail, PICKS_KEPT_DETAIL, PICKS_MERGE_REFUSAL,
 };

@@ -11890,6 +11890,10 @@ async function _jobCycle(id, req) {
 // re-applies), the base copy then what it wrote.
 function _jobLanded(id, base, kind, sent, ans, lineId) {
   const q = _jobQueue(id);
+  // What the server kept of the Field Type and Scope of Work, put back
+  // before the copy sent becomes the base, on a page that draws those boxes
+  // (its own _jobPicksBack, after this block).
+  if (kind === 'whole' && typeof _jobPicksBack === 'function') _jobPicksBack(id, sent, ans.body);
   let carried = null;
   if (!base || _jobBase[id] === base) {
     carried = new Set(_jobDiff(_jobPrep(base ? base.copy : {}), _jobPrep(sent), _JOB_SHAPE, [], []).map(_jobOpKey));
@@ -11912,7 +11916,8 @@ function _jobLanded(id, base, kind, sent, ans, lineId) {
     if (_jobCostFree() && (j.weights || (kind === 'line' && typeof j.priced === 'boolean'))) _bidTakeMarks(id, j, kind === 'line' ? lineId : undefined);
   } catch { /* saved either way */ }
   // A save whose contract or invoices the server kept as stored (the login
-  // moved down to sales since this page loaded) says which: told, not failed.
+  // moved down to sales since this page loaded), or its Field Type or Scope
+  // of Work (below level 2), says which: told, not failed.
   if (Array.isArray(j.kept) && j.kept.length && j.detail) _jobNotice(id + ':kept', `${_jobNameOf(id)}: ${String(j.detail).slice(0, 300)}`, { info: true });
 }
 function _jobPark(id, kind) {
@@ -12299,6 +12304,37 @@ function _jobAdoptRead(blobs, got, seqAtRead, all) {
   return out;
 }
 /* ══ JOB SAVES: end ═══════════════════════════════════════════════════════ */
+
+// A hook of the block on this page, which draws a job's Field Type and
+// Scope of Work boxes (Kiewit's pages have none, and no such hook): the
+// boxes a whole save sent and the server kept as stored (a login below
+// level 2 on a page that drew them open: one loaded at level 2, its login
+// moved down since). Their stored values, which the answer hands back
+// (`picks`; a box it names in `kept` and leaves out of them is one the job
+// has none of), are put on the copy sent, which becomes the base, and on
+// the job where the person has not picked again since, and the job's boxes
+// are drawn again. Left as sent, the page went on showing the pick it was
+// told was kept, and a later save, its login moved back up, stored it.
+function _jobPicksBack(id, sent, j) {
+  if (!_jobIsObj(j) || !Array.isArray(j.kept) || !_jobIsObj(j.picks) || !_jobIsObj(sent)) return;
+  const p = getProj(id);
+  let shown = false;
+  ['field-type', 'scope-of-work'].filter(k => j.kept.includes(k)).forEach(k => {
+    const was = sent[k], has = Object.prototype.hasOwnProperty.call(j.picks, k);
+    if (has) sent[k] = j.picks[k]; else delete sent[k];
+    if (!p || _jobCanon(p[k]) !== _jobCanon(was)) return;
+    if (has) p[k] = j.picks[k]; else delete p[k];
+    shown = true;
+  });
+  if (!shown) return;
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+  // Not under the cursor: a box in use is drawn again once it is left.
+  _CARD_PICKS.forEach(([attr, key, opts]) => document.querySelectorAll(`select[${attr}]`).forEach(el => {
+    if (el.getAttribute(attr) !== String(id)) return;
+    const draw = () => { const now = getProj(id); if (now) el.innerHTML = opts(now[key]); };
+    if (el === document.activeElement) el.addEventListener('blur', draw, { once: true }); else draw();
+  }));
+}
 
 
 // The block's hooks on this page. A job filed where its record now is
@@ -19837,6 +19873,9 @@ function toggleBidSection(titleEl) {
 
 function updateProjectField(id, field, value) {
   const p = getProj(id); if (!p) return;
+  // A job's Field Type and Scope of Work: level 2 and up (their boxes are
+  // read-only below that, and the server keeps them as stored).
+  if ((field === 'field-type' || field === 'scope-of-work') && !perm.canEdit) return;
   p[field] = value;
   saveProject(id);
   // The contract a split by year divides: its last year takes the change.
@@ -23272,11 +23311,11 @@ function projectCardHTML(p) {
           <input type="number" value="${esc(p['sqft']||'')}" placeholder="e.g. 75000" step="1" min="0"
             oninput="updateProjectField('${p.id}','sqft',this.value)"></div>
         <div class="info-field"><label>Field Type</label>
-          <select data-field-type-job="${esc(p.id)}" onchange="updateProjectField('${p.id}','field-type',this.value)">
+          <select data-field-type-job="${esc(p.id)}" onchange="updateProjectField('${p.id}','field-type',this.value)"${perm.canEdit ? '' : ' disabled style="color:#888;cursor:default"'}>
             ${_fieldTypeOptions(p['field-type'])}
           </select></div>
         <div class="info-field"><label>Scope of Work</label>
-          <select data-scope-of-work-job="${esc(p.id)}" onchange="updateProjectField('${p.id}','scope-of-work',this.value)">
+          <select data-scope-of-work-job="${esc(p.id)}" onchange="updateProjectField('${p.id}','scope-of-work',this.value)"${perm.canEdit ? '' : ' disabled style="color:#888;cursor:default"'}>
             ${_scopeOfWorkOptions(p['scope-of-work'])}
           </select></div>
         <div class="info-field"><label>Job Number</label>

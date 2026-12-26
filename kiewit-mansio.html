@@ -8823,6 +8823,10 @@ async function _jobCycle(id, req) {
 // re-applies), the base copy then what it wrote.
 function _jobLanded(id, base, kind, sent, ans, lineId) {
   const q = _jobQueue(id);
+  // What the server kept of the Field Type and Scope of Work, put back
+  // before the copy sent becomes the base, on a page that draws those boxes
+  // (its own _jobPicksBack, after this block).
+  if (kind === 'whole' && typeof _jobPicksBack === 'function') _jobPicksBack(id, sent, ans.body);
   let carried = null;
   if (!base || _jobBase[id] === base) {
     carried = new Set(_jobDiff(_jobPrep(base ? base.copy : {}), _jobPrep(sent), _JOB_SHAPE, [], []).map(_jobOpKey));
@@ -8845,7 +8849,8 @@ function _jobLanded(id, base, kind, sent, ans, lineId) {
     if (_jobCostFree() && (j.weights || (kind === 'line' && typeof j.priced === 'boolean'))) _bidTakeMarks(id, j, kind === 'line' ? lineId : undefined);
   } catch { /* saved either way */ }
   // A save whose contract or invoices the server kept as stored (the login
-  // moved down to sales since this page loaded) says which: told, not failed.
+  // moved down to sales since this page loaded), or its Field Type or Scope
+  // of Work (below level 2), says which: told, not failed.
   if (Array.isArray(j.kept) && j.kept.length && j.detail) _jobNotice(id + ':kept', `${_jobNameOf(id)}: ${String(j.detail).slice(0, 300)}`, { info: true });
 }
 function _jobPark(id, kind) {

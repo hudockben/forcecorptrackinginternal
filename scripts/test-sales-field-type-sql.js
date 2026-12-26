@@ -42,6 +42,44 @@
  *   Mathis's jobs dataset                      (guard) neither column to the
  *                                              sales level; level 1 both.
  *
+ * Below level 2 (the owner's answer of 2026-12-25, Q38), in Turf and Paving:
+ *
+ *   PUT a stored job by level 1                both boxes kept as stored,
+ *                                              whatever the copy sends (a
+ *                                              change, a blank, neither); the
+ *                                              rest of the save lands; a box
+ *                                              sent other than as stored is
+ *                                              named kept, with the level 1
+ *                                              line for the boxes named (no
+ *                                              "reload", nothing said of other
+ *                                              changes made), and its stored
+ *                                              value handed back (`picks`);
+ *                                              never one sent as stored, nor a
+ *                                              blank, null or missing one where
+ *                                              the job has none; a copy read
+ *                                              as sales keeps the sales rule.
+ *   PUT over a stored record that is not one   neither box taken, the one sent
+ *   (the old merge fault's list) by level 1    named.
+ *   PUT a job with no record by level 1        made as sent (a page gives a
+ *                                              job it loads its record).
+ *   PATCH by level 1 naming either             refused (403, the level 1
+ *                                              sentence, no "reload"), nothing
+ *                                              stored; the pin's and a combined
+ *                                              invoice's share answer as before.
+ *   Kiewit Pinetree and Kiewit Mansio          the same keep below level 2 (a
+ *                                              hand-made record with a box);
+ *                                              level 2 stores it.
+ *   PUT and PATCH by level 2, 3, admin and     stored, as before; Mathis's
+ *   a platform admin                           job tools from level 2 alone,
+ *                                              for either box.
+ *
+ * Fails on the code before 6f771136's follow-up: a level 1 save stored the
+ * boxes as sent (or dropped them with a copy that left them out), named
+ * neither, and a level 1 PATCH of either was stored. Fails on that
+ * follow-up's first build: the answer handed back no stored values, its line
+ * said "they" for one box and "Your other changes were saved." whatever else
+ * the save held, and a level 1 save over a stored list took both as sent.
+ *
  * Fails on the code before (e62aa17b): every sales read carried both boxes,
  * a sales save stored whatever it sent for them, a sales PATCH of either was
  * stored, and the kept answer never named them. The guards pass before and
@@ -157,6 +195,8 @@ const PEOPLE = {
   TL2_PS: { roles: { turf: 'level2', paving: 'sales' } },
   T_L1: { roles: { turf: 'level1' } }, T_L2: { roles: { turf: 'level2' } }, T_L3: { roles: { turf: 'level3' } }, T_ADMIN: { roles: { turf: 'admin' } },
   P_L1: { roles: { paving: 'level1' } }, P_L2: { roles: { paving: 'level2' } }, P_L3: { roles: { paving: 'level3' } },
+  K_L1: { roles: { kiewit: 'level1' } }, K_L2: { roles: { kiewit: 'level2' } },
+  M_L1: { roles: { mansio: 'level1' } }, M_L2: { roles: { mansio: 'level2' } },
   PLAT: { roles: null },
 };
 const U = {};
@@ -391,8 +431,200 @@ async function testReportsAndMathis() {
   }
 }
 
+// ── Below level 2 (owner's answer of 2026-12-25, Q38) ────────────────────
+// The lines a level 1 save is told with, word for word (not read from the
+// server's own constants, so a change to them is caught here).
+const LINE_FT = "Your level in this division cannot change a job's Field Type, so it was kept as it was. Anything else you changed was saved.";
+const LINE_SW = "Your level in this division cannot change a job's Scope of Work, so it was kept as it was. Anything else you changed was saved.";
+const LINE_BOTH = "Your level in this division cannot change a job's Field Type or Scope of Work, so they were kept as they were. Anything else you changed was saved.";
+const LINE_OF = { 'field-type': LINE_FT, 'scope-of-work': LINE_SW };
+const MERGE_REFUSAL = "Your level in this division cannot change a job's Field Type or Scope of Work.";
+async function testBelowLevel2() {
+  console.log('\n[below level 2: a level 1 save keeps the stored Field Type and Scope of Work and lands the rest; a level 1 merge of either is refused]');
+  await setup();
+  const keptOf = r => (r.body && Array.isArray(r.body.kept) ? r.body.kept : []);
+  const picksOf = r => (r.body && r.body.picks !== undefined ? JSON.stringify(r.body.picks) : 'none');
+  // Nothing said of either box: not named, no line, no stored values handed back.
+  const quietOf = r => !keptOf(r).length && !r.body.detail && r.body.picks === undefined;
+  for (const { d, p, sales, edit, l1 } of DIVS) {
+    const key = p + 'project_' + JOB_ID;
+    // A change to both and to the end date, from the copy level 1 reads.
+    await put(key, JOB());
+    const read = (await call(H.data, 'GET', { key }, undefined, U[l1])).body.value;
+    let r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read, { 'field-type': 'Gopher Polo', 'scope-of-work': 'Comet Resurface', 'end-date': '2027-06-15' }), costFree: true }, U[l1]);
+    let after = await stored(key);
+    assert(`${d}: ${l1} changes both boxes and the end date: 200, the end date stored, both boxes as stored (before: stored as sent)`,
+      r.statusCode === 200 && after['end-date'] === '2027-06-15' && bothAsStored(after), `${show(r)} ${JSON.stringify(after)}`);
+    assert(`${d}:   both named kept, with the line for both, and their stored values handed back (before: neither named, nothing handed back)`,
+      JSON.stringify(keptOf(r)) === JSON.stringify(['field-type', 'scope-of-work']) && r.body.detail === LINE_BOTH
+      && picksOf(r) === JSON.stringify({ 'field-type': TYPE, 'scope-of-work': SOW }), show(r));
+    // Each box alone: a change and a blank are kept and named; the stored value sent is not named.
+    for (const [box, mine, guess] of BOXES) {
+      for (const sent of [guess, '', null, mine]) {
+        await put(key, JOB());
+        r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read, { [box]: sent, notes: 'level 1 note' }), costFree: true }, U[l1]);
+        after = await stored(key);
+        const named = keptOf(r).includes(box);
+        assert(`${sent === mine ? '(guard) ' : ''}${d}: ${l1} sends ${box} ${sent === mine ? 'as stored' : sent ? `as "${sent}"` : sent === null ? 'as null' : 'blank'}: 200, the note taken, both as stored, ${sent === mine ? 'nothing named' : `${box} alone named, with its own line and its stored value`}`,
+          r.statusCode === 200 && after.notes === 'level 1 note' && bothAsStored(after)
+          && (sent === mine ? quietOf(r) : named && keptOf(r).length === 1 && r.body.detail === LINE_OF[box] && picksOf(r) === JSON.stringify({ [box]: mine })),
+          `${show(r)} ${JSON.stringify(after)}`);
+      }
+    }
+    // The copy sent back unchanged: nothing named.
+    await put(key, JOB());
+    r = await call(H.data, 'PUT', { key }, { value: read, costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`(guard) ${d}: ${l1} saves its copy unchanged: 200, both as stored, nothing named`, r.statusCode === 200 && bothAsStored(after) && quietOf(r),
+      `${show(r)} ${JSON.stringify(after)}`);
+    // A copy that leaves both out (a hand-made request): both stored values stand, nothing named.
+    const bare = Object.assign({}, read); delete bare['field-type']; delete bare['scope-of-work'];
+    await put(key, JOB());
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign(bare, { notes: 'bare' }), costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`${d}: ${l1} sends a copy without either box: 200, the note taken, both stored values stand, nothing named (before: both dropped)`,
+      r.statusCode === 200 && after.notes === 'bare' && bothAsStored(after) && quietOf(r), `${show(r)} ${JSON.stringify(after)}`);
+    // The same without costFree (a hand-made request, not a page's).
+    await put(key, JOB());
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read, { 'field-type': 'Gopher Polo', notes: 'no costFree' }) }, U[l1]);
+    after = await stored(key);
+    assert(`${d}: ${l1}'s save without costFree: the same (200, note taken, both as stored, field-type named)`,
+      r.statusCode === 200 && after.notes === 'no costFree' && bothAsStored(after) && JSON.stringify(keptOf(r)) === '["field-type"]'
+      && r.body.detail === LINE_FT, `${show(r)} ${JSON.stringify(after)}`);
+    // A copy read at level 2 (a tab opened then, its login moved down to level 1 since).
+    await put(key, JOB());
+    const l2copy = (await call(H.data, 'GET', { key }, undefined, U[edit])).body.value;
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2copy, { 'scope-of-work': 'Comet Resurface' }), costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`${d}: a copy read at level 2 saved by ${l1} with a new scope of work: kept, named, its stored value handed back`, r.statusCode === 200 && bothAsStored(after)
+      && JSON.stringify(keptOf(r)) === '["scope-of-work"]' && r.body.detail === LINE_SW && picksOf(r) === JSON.stringify({ 'scope-of-work': SOW }),
+      `${show(r)} ${JSON.stringify(after)}`);
+    // (guard) A copy read as sales, saved by level 1 (a login moved up from sales): the sales rule, neither named.
+    await put(key, JOB());
+    const salesCopy = (await call(H.data, 'GET', { key }, undefined, U[sales[0]])).body.value;
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, salesCopy, { 'field-type': 'Gopher Polo' }), costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`(guard) ${d}: a copy read by ${sales[0]} saved by ${l1}: both as stored, neither named`, r.statusCode === 200 && bothAsStored(after)
+      && !keptOf(r).includes('field-type') && !keptOf(r).includes('scope-of-work') && r.body.picks === undefined, `${show(r)} ${JSON.stringify(after)}`);
+    // A job with neither box: a level 1 save does not give it one.
+    const none = JOB(); delete none['field-type']; delete none['scope-of-work'];
+    await put(key, none);
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, none, { 'field-type': 'Gopher Polo', 'scope-of-work': 'Comet Resurface' }), costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`${d}: ${l1} sends both for a job with neither: not taken, both named, no stored value to hand back`, r.statusCode === 200 && !hasFT(after)
+      && JSON.stringify(keptOf(r)) === JSON.stringify(['field-type', 'scope-of-work']) && r.body.detail === LINE_BOTH && picksOf(r) === '{}',
+      `${show(r)} ${JSON.stringify(after)}`);
+    // Blank, null and missing are one value: a save that sends a box as blank
+    // or null where the job has none, or as null where it is blank, or blank
+    // where it is null, changes nothing and is told nothing.
+    for (const [had, sentAs, label] of [[undefined, '', 'blank where the job has neither'], [undefined, null, 'null where the job has neither'],
+      ['', null, 'null where both are blank'], [null, '', 'blank where both are null']]) {
+      const rec = JOB();
+      for (const k of ['field-type', 'scope-of-work']) { if (had === undefined) delete rec[k]; else rec[k] = had; }
+      await put(key, rec);
+      r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, rec, { 'field-type': sentAs, 'scope-of-work': sentAs, notes: 'same boxes' }), costFree: true }, U[l1]);
+      after = await stored(key);
+      const asWas = ['field-type', 'scope-of-work'].every(k => (had === undefined ? !own(after, k) : own(after, k) && after[k] === had));
+      assert(`${d}: ${l1} sends both ${label}: 200, the note taken, the boxes as they were, nothing named`, r.statusCode === 200 && after.notes === 'same boxes'
+        && asWas && quietOf(r), `${show(r)} ${JSON.stringify(after)}`);
+    }
+    // A stored record that is not one (the old merge fault left a list where
+    // a job's record was): the pages read it as no job, but a save on its
+    // version is written over it. Below level 2 neither box is taken (the
+    // record holds neither), and the one sent is named.
+    await put(key, [JOB(), { x: 1 }]);
+    const g = await call(H.data, 'GET', { key, versions: '1' }, undefined, U[l1]);
+    r = await call(H.data, 'PUT', { key, versions: '1' }, { value: Object.assign(JOB(), { 'field-type': 'Gopher Polo', notes: 'over a list' }), costFree: true,
+      baseVersion: g.body && g.body.version }, U[l1]);
+    after = await stored(key);
+    assert(`${d}: ${l1} saves on the version of a record stored as a list: 200, the note taken, neither box taken, both named (before: Gopher Polo stored, neither named)`,
+      g.statusCode === 200 && g.body.value === null && r.statusCode === 200 && isObj(after) && after.notes === 'over a list' && !hasFT(after)
+      && JSON.stringify(keptOf(r)) === JSON.stringify(['field-type', 'scope-of-work']) && r.body.detail === LINE_BOTH && picksOf(r) === '{}',
+      `${show(g)} ${show(r)} ${JSON.stringify(after)}`);
+    // (guard) No record: made as sent, as a level 1 page gives a job it loads its record.
+    await q(`DELETE FROM app_data WHERE key = $1`, [CO + ':' + key]);
+    r = await call(H.data, 'PUT', { key }, { value: JOB(), costFree: true }, U[l1]);
+    after = await stored(key);
+    assert(`(guard) ${d}: ${l1} makes the record of a job that has none: both kept as sent`, r.statusCode === 200 && bothAsStored(after) && quietOf(r),
+      `${show(r)} ${JSON.stringify(after)}`);
+    // A partial update naming either, then both: refused, nothing stored.
+    for (const fields of [{ 'field-type': 'Gopher Polo' }, { 'scope-of-work': 'Comet Resurface' }, { 'field-type': 'Gopher Polo', 'scope-of-work': 'Comet Resurface', notes: 'merged' }]) {
+      await put(key, JOB());
+      const was = JSON.stringify(await stored(key));
+      r = await call(H.data, 'PATCH', { key, versions: '1' }, { fields }, U[l1]);
+      const said = (r.body && r.body.error) || '';
+      assert(`${d}: ${l1} merges ${Object.keys(fields).join(' + ')} on the stored version: refused (403, the level 1 sentence, no reload asked for), nothing stored (before: 200, stored)`,
+        r.statusCode === 403 && said === MERGE_REFUSAL && !/reload/i.test(said) && JSON.stringify(await stored(key)) === was, show(r));
+    }
+    // (guard) The pages' own merges at level 1 and 2 (the pin, a combined invoice's share) answer as before.
+    for (const who of [l1, edit]) {
+      await put(key, JOB());
+      r = await call(H.data, 'PATCH', { key, versions: '1' }, { fields: { pinned: true } }, U[who]);
+      assert(`(guard) ${d}: ${who} merges the pin: 200, stored`, r.statusCode === 200 && (await stored(key)).pinned === true, show(r));
+      await put(key, JOB());
+      const share = { invoices: [{ id: 'iv-1', date: '2026-10-01', amount: '1000', note: 'share' }], invoiced: '1000' };
+      r = await call(H.data, 'PATCH', { key, versions: '1' }, { fields: share }, U[who]);
+      after = await stored(key);
+      assert(`(guard) ${d}: ${who} merges a combined invoice's share: 200, stored, both boxes as stored`, r.statusCode === 200
+        && Array.isArray(after.invoices) && after.invoices.length === 1 && bothAsStored(after), show(r));
+    }
+  }
+  // Kiewit Pinetree and Kiewit Mansio: their pages have no such boxes, but
+  // the keep holds there too below level 2 (a record given one by hand).
+  await q(`UPDATE companies SET allowed_divisions = $2 WHERE code = $1`, [CO, ['turf', 'paving', 'kiewit', 'mansio']]);
+  for (const [d, p, l1, l2] of [['kiewit', 'fct_kiewit_', 'K_L1', 'K_L2'], ['mansio', 'fct_mansio_', 'M_L1', 'M_L2']]) {
+    const key = p + 'project_' + JOB_ID;
+    await put(key, JOB());
+    const read = (await call(H.data, 'GET', { key }, undefined, U[l1])).body.value;
+    let r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read, { 'field-type': 'Gopher Polo', notes: `${d} level 1 note` }), costFree: true }, U[l1]);
+    let after = await stored(key);
+    assert(`${d}: ${l1} changes a record's field type and notes: 200, the note taken, both as stored, field-type named`, r.statusCode === 200
+      && after.notes === `${d} level 1 note` && bothAsStored(after) && JSON.stringify(keptOf(r)) === '["field-type"]' && r.body.detail === LINE_FT,
+      `${show(r)} ${JSON.stringify(after)}`);
+    r = await call(H.data, 'PATCH', { key, versions: '1' }, { fields: { 'scope-of-work': 'Comet Resurface' } }, U[l1]);
+    assert(`${d}: ${l1} merges the scope of work: refused (403), nothing stored`, r.statusCode === 403 && (r.body && r.body.error) === MERGE_REFUSAL
+      && bothAsStored(await stored(key)), show(r));
+    await put(key, JOB());
+    const read2 = (await call(H.data, 'GET', { key }, undefined, U[l2])).body.value;
+    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read2, { 'field-type': 'Gopher Polo' }), costFree: true }, U[l2]);
+    after = await stored(key);
+    assert(`(guard) ${d}: ${l2} changes it: stored, nothing named`, r.statusCode === 200 && after['field-type'] === 'Gopher Polo' && quietOf(r),
+      `${show(r)} ${JSON.stringify(after)}`);
+  }
+  // (guard) Level 2 and up change both, by a whole save and by a merge.
+  for (const [who, d, p] of [['T_L2', 'turf', 'fct_'], ['T_L3', 'turf', 'fct_'], ['T_ADMIN', 'turf', 'fct_'], ['PLAT', 'turf', 'fct_'],
+    ['P_L2', 'paving', 'fct_paving_'], ['P_L3', 'paving', 'fct_paving_'], ['PLAT', 'paving', 'fct_paving_'], ['TS_PL2', 'paving', 'fct_paving_'], ['TL2_PS', 'turf', 'fct_']]) {
+    const key = p + 'project_' + JOB_ID;
+    await put(key, JOB());
+    const read = (await call(H.data, 'GET', { key }, undefined, U[who])).body.value;
+    let r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, read, { 'field-type': 'Gopher Polo', 'scope-of-work': 'Comet Resurface' }), costFree: true }, U[who]);
+    let after = await stored(key);
+    assert(`(guard) ${d}: ${who} changes both by a whole save: stored, nothing named`, r.statusCode === 200 && after['field-type'] === 'Gopher Polo'
+      && after['scope-of-work'] === 'Comet Resurface' && quietOf(r), `${show(r)} ${JSON.stringify(after)}`);
+    r = await call(H.data, 'PATCH', { key, versions: '1' }, { fields: { 'field-type': 'Mole Croquet', 'scope-of-work': 'Star Dust Infill' } }, U[who]);
+    after = await stored(key);
+    assert(`(guard) ${d}: ${who} merges both: stored`, r.statusCode === 200 && after['field-type'] === 'Mole Croquet' && after['scope-of-work'] === 'Star Dust Infill', show(r));
+  }
+  // (guard) Mathis offers the job's fields from level 2 alone, and the server holds a Mathis merge of either to it.
+  const { fieldsPolicy } = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/jobs.js'));
+  const { authzFrom } = require(path.join(ROOT, 'api/lib/mathis-context.js'));
+  const MK = require(path.join(ROOT, 'api/lib/mathis-knobs.js'));
+  const payloadOf = who => quiet(() => requireAuth({ headers: { authorization: 'Bearer ' + U[who].token }, query: {} }, fakeRes()));
+  for (const [who, d, may] of [['T_L1', 'turf', false], ['P_L1', 'paving', false], ['T_SALES', 'turf', false], ['T_L2', 'turf', true], ['P_L2', 'paving', true], ['T_L3', 'turf', true]]) {
+    const payload = await payloadOf(who);
+    const pol = fieldsPolicy(authzFrom(payload), d);
+    const key = (d === 'turf' ? 'fct_' : 'fct_paving_') + 'project_' + JOB_ID;
+    const req = { [MK.MATHIS_CALL]: true };
+    for (const [box, v] of [['field-type', 'Gopher Polo'], ['scope-of-work', 'Comet Resurface']]) {
+      const refusal = MK.patchRefusal(req, key, { [box]: v }, payload);
+      assert(`(guard) Mathis, ${who} in ${d}: ${may ? `offered the job's fields, a merge of ${box} let through` : `not offered the job's fields, a merge of ${box} refused`}`,
+        Boolean(pol && pol.ok) === may && (refusal == null) === may, JSON.stringify({ pol, refusal }));
+    }
+  }
+}
+
 (async () => {
-  for (const part of [testReads, testSaves, testMerges, testPages, testReportsAndMathis]) {
+  for (const part of [testReads, testSaves, testMerges, testPages, testReportsAndMathis, testBelowLevel2]) {
     try { await part(); }
     catch (err) { failed++; console.error(`  ✗ ${part.name} threw:`, err && err.stack || err); }
   }
