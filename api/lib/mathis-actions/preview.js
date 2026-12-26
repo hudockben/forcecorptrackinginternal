@@ -62,6 +62,9 @@ class Build {
     this.username = ctx.authz.username;
     this.today = ctx.today;
     this.typed = [ctx.message].concat(Array.isArray(ctx.chain) ? ctx.chain : []).filter(Boolean).map(String);
+    // The message and the chain's words of this same tool's questions only
+    // (propose.js ownChain): never another kind's question's words.
+    this.ownTyped = [ctx.message].concat(Array.isArray(ctx.ownChain) ? ctx.ownChain : []).filter(Boolean).map(String);
     this.docs = (ctx.attachments || []).filter(a => a && typeof a.text === 'string' && a.text);
     // Lane G (./composite.js): a picture's stored read and a document from an
     // earlier message, read only for a card that attaches that document.

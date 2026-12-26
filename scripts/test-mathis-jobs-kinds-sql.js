@@ -1561,7 +1561,246 @@ async function guard() {
   }
 }
 
-const STEPS = [wiring, handler, whoMay, fields, homeYear, planner, staleAndUndo, chain, tiers, chat, boxAsked, boxSomeJobs, findings, siteRowHalfDay, readers, guard];
+// ── A change to the job record beside a crew booking; the card for a later day ──
+
+const AT_CONFIRM = 'This change takes effect as soon as you confirm. Mathis cannot set it for a later day.';
+async function jobAndBooking() {
+  section('A change to the job itself beside a crew booking: the job family with the Scheduler\'s; a person or a booking put on hold or restored stays the Scheduler\'s');
+  const fam = t => intent.readIntent(t).families;
+  // Before: the Scheduler's booking alone (the day read it as one, and a
+  // booking named closed the job's tools).
+  for (const t of [
+    'put job MR-101 on hold tomorrow', 'take job MR-101 off hold on Monday', 'put MR-101 on hold tomorrow', 'put the Maple Run Fields job on hold tomorrow',
+    'restore job MR-101 and put Pat Example on it Monday', 'create a new job called Elm Park and book Pat Example on it tomorrow',
+    'archive job MR-101 and take Pat Example off it tomorrow', 'bring job MR-101 back and book Pat Example on it Monday',
+    'mark job MR-101 complete and put Pat Example on it Monday', 'set job MR-101 to In Progress and book Pat Example on it tomorrow',
+    'put Pat Example on job MR-101 tomorrow and put it on hold',
+  ]) ok(`"${t}": the Scheduler's booking and the job family`, same(fam(t), ['scheduler-booking', 'job']), fam(t));
+  // As before: the Scheduler's alone, the job only, nothing.
+  for (const [t, want] of [
+    ['assign Pat Example to job MR-101 tomorrow', ['scheduler-booking']],
+    ['restore the booking for Pat Example on job MR-101 tomorrow', ['scheduler-booking']],
+    ['put Pat Example on job MR-101 on hold tomorrow', ['scheduler-booking']],
+    ['put the crew on hold tomorrow', ['scheduler-booking']],
+    ['put it on hold tomorrow', ['scheduler-booking']],
+    ['put every job on hold tomorrow', ['scheduler-booking']],
+    ['put job MR-101 on hold tomorrow in a table', ['scheduler-booking']],
+    ['restore Pat Example on job MR-101 tomorrow', ['job']],
+    ['bring Pat Example back on job MR-101 Monday', ['job']],
+    ['put job MR-101 on hold and add a delivery row in daily tracking tomorrow', []],
+    ['put job MR-101 on hold tomorrow and add a timesheet for Pat', ['timesheet']],
+    ['put job MR-101 on hold', ['job']], ['set job MR-101 status to On Hold tomorrow', ['job']],
+    ['archive job MR-101 tomorrow', ['job']], ['create a new job called Elm Park tomorrow', ['job']],
+  ]) ok(`(control) "${t}": ${want.length ? want.join(' and ') : 'no family'}, as before`, same(fam(t), want), fam(t));
+  const po = 'put job MR-101 on hold tomorrow and order 10 tons of sod on PO-0043';
+  ok(`(control) "${po}": no job family, as before`, !fam(po).includes('job'), intent.readIntent(po));
+  // The booking's own cost or sub code is the booking's (bookingNamed reads it
+  // so), never the pick list's codes or a bid line: the job family stays open.
+  for (const t of ['put job MR-101 on hold tomorrow and book Pat Example on job MR-102 cost code 100 on Monday',
+    'mark job MR-101 complete and put Pat Example on job MR-102 sub code 05 Monday', 'put job MR-101 on hold tomorrow and book Pat Example on cost code 100',
+    'archive job MR-101 and take Pat Example off it tomorrow on cost code 100']) {
+    ok(`"${t}" (the booking names its code): the Scheduler's booking and the job family`, same(fam(t), ['scheduler-booking', 'job']), fam(t));
+  }
+  // A new job's file (a memo, a letter, a spreadsheet, a checklist, a PDF) is no new job beside a booking.
+  for (const t of ['create a new job memo and book Pat Example on job MR-101 tomorrow', 'make a new job letter and put Pat Example on job MR-101 Monday',
+    'create a new job spreadsheet and assign Pat Example to job MR-101 tomorrow', 'create a new job checklist and put Pat Example on job MR-101 Monday',
+    'create a new job PDF and book Pat Example on job MR-101 tomorrow', 'make a new job word doc and book Pat Example on job MR-101 tomorrow']) {
+    ok(`(guard) "${t}" (a new job's file): the Scheduler's booking alone, no job family`, same(fam(t), ['scheduler-booking']), fam(t));
+  }
+  // As before: a code beside the job change with no booking is the pick list's,
+  // a bid line or a change order named beside the booking still closes the job's.
+  for (const [t, want] of [
+    ['put job MR-101 on hold and add cost code 100 to the pick list', ['pick-list']],
+    ['put job MR-101 on hold tomorrow and change the sub code 05 quantity to 40', ['scheduler-booking']],
+    ['put job MR-101 on hold tomorrow and add a change order on sub code 05', ['scheduler-booking']],
+    ['put job MR-101 on hold tomorrow and book Pat Example on cost code 100 in the planner', ['scheduler-booking', 'planner']],
+    ['add cost code 100 to the pick list', ['pick-list']], ['change the sub code 05 quantity to 40', ['bid-line']],
+  ]) ok(`(control) "${t}": ${want.join(' and ')}, as before`, same(fam(t), want), fam(t));
+  const named = 'create a new job called Letter Park and book Pat Example on it tomorrow';
+  ok(`"${named}" (a new job whose name holds a file's word): the Scheduler's booking and the job family`, same(fam(named), ['scheduler-booking', 'job']), fam(named));
+  // At Turf level 2 (no Scheduler role here): the job's tool is now offered
+  // beside, where before nothing of the job's was.
+  await seedAll();
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  await ask('turf.level2', { message: 'put job MR-101 on hold tomorrow', renders: CONSOLE, turnId: turnId() });
+  ok('turf.level2 "put job MR-101 on hold tomorrow": propose_job_fields offered', offered().includes('propose_job_fields'), offered());
+  for (const [message, user] of [['assign Pat Example to job MR-101 tomorrow', 'turf.level2'], ['put job MR-101 on hold tomorrow', 'turf.level1'],
+    ['put job MR-101 on hold tomorrow', 'turf.sales']]) {
+    await ask(user, { message, renders: CONSOLE, turnId: turnId() });
+    ok(`(guard) ${user} "${message}": no job tool`, !offered().some(n => G2_TOOL.test(n)), offered());
+  }
+  script = null;
+
+  section('A status change asked for a later day: the card says it takes effect as soon as it is confirmed');
+  const onHold = { job: 'MR-101', fields: { status: 'On Hold' } };
+  for (const [message, input, want] of [
+    ['put job MR-101 on hold tomorrow', onHold, true],
+    ['set job MR-101 to On Hold on Friday', onHold, true],
+    ['put job MR-101 on hold next week', onHold, true],
+    ['put job MR-101 on hold', onHold, false],
+    ['put job MR-101 on hold today', onHold, false],
+    ['set the end date for job MR-101 to 2026-11-20', { job: 'MR-101', fields: { end_date: '2026-11-20' } }, false],
+  ]) {
+    await seedAll();
+    const p = await propose('turf.level2', 'propose_job_fields', input, { message });
+    const seen = isCard(p) ? pv0.filterCard(p.card, await authzOf('turf.level2')) : null;
+    const text = seen ? sectionText(seen, 'afterwards') : '';
+    ok(`${want ? '' : '(guard) '}turf.level2 "${message}": ${want ? 'Afterwards says it takes effect as soon as it is confirmed' : 'no such line'}`,
+      isCard(p) && text.includes(AT_CONFIRM) === want && /Every open job page shows it within a minute/.test(text), p.error || p.refused || text);
+    if (isCard(p)) await cancel('turf.level2', p.card);
+  }
+
+  section('Beside a booking, only the job itself changed opens the job family: a booking or crew of a job, a new job\'s booking, a change order or a Daily Tracking entry named keep it closed');
+  // As before: the Scheduler's booking alone.
+  for (const t of [
+    // A booking or crew of a job named by its bare number ("job 7's").
+    'restore job 7\'s booking for Pat Example', 'restore project 12\'s crew', 'restore job 2024\'s crew', 'archive project 12\'s booking for Pat Example on Monday',
+    // A new job's booking or crew, or a new job put on the crew's board.
+    'make a new job booking for Pat Example', 'create a new job booking for Pat Example tomorrow', 'create a new job booking', 'create a new job crew',
+    'add a new job crew', 'create a new job for the crew tomorrow', 'add a new job to the crew board tomorrow',
+    // The Scheduler named keeps a new job and a restore closed.
+    'add a new job to the scheduler and assign Pat Example to it Monday', 'restore job MR-101 to the scheduler and assign Pat Example to it tomorrow',
+    // A change order or a Daily Tracking entry named beside the job change.
+    'put job MR-101 on hold tomorrow and add a change order', 'put job MR-101 on hold tomorrow and delete change order 3',
+    'put job MR-101 on hold tomorrow and add a daily entry', 'put job MR-101 on hold tomorrow and update daily tracking',
+    'restore job MR-101 and the daily entries and put Pat Example on it Monday',
+    // The job put on hold or marked with someone or the crew, or "it" with no job before it.
+    'put job MR-101 for Pat Example on hold tomorrow', 'put job MR-101 and the crew on hold tomorrow', 'take job MR-101 for Pat Example off hold Monday',
+    'mark job MR-101 for the crew complete and put Pat Example on job MR-102 Monday', 'mark it complete and put Pat Example on job MR-101 tomorrow',
+  ]) ok(`(control) "${t}": the Scheduler's booking alone, as before`, same(fam(t), ['scheduler-booking']), fam(t));
+  // The job put back on hold, or "that one" / "this one" back to the job named.
+  for (const t of ['put job MR-101 back on hold tomorrow', 'put the Elm Park job back on hold on Monday',
+    'put Pat Example on job MR-101 tomorrow and put that one on hold', 'put Pat Example on job MR-101 tomorrow and then put this one on hold']) {
+    ok(`"${t}": the Scheduler's booking and the job family`, same(fam(t), ['scheduler-booking', 'job']), fam(t));
+  }
+
+  section('The later-day line: a date, a month and day or a few weeks on, any status; never a size, a lot, a name or an Undo; a day in the answer to Mathis\'s question counts');
+  const lineOf = async (user, input, message, o = {}) => {
+    const p = await propose(user, 'propose_job_fields', input, Object.assign({ message }, o));
+    const seen = isCard(p) ? pv0.filterCard(p.card, await authzOf(user)) : null;
+    return { p, text: seen ? sectionText(seen, 'afterwards') : '' };
+  };
+  for (const [message, input, want] of [
+    ['put job MR-101 on hold on 2026-12-28', onHold, true],
+    ['put job MR-101 on hold on December 28', onHold, true],
+    ['mark job MR-101 complete next week', { job: 'MR-101', fields: { status: 'Complete' } }, true],
+    ['put job MR-101 on hold tmrw', onHold, true],
+    ['put job MR-101 on hold from the 15th', onHold, true],
+    ['put job MR-101 on hold in two weeks', onHold, true],
+    ['put job MR-101 on hold until the 1/2 inch stone comes in', onHold, false],
+    ['put job MR-101 on hold, waiting on the 3/4 stone', onHold, false],
+    ['put job MR-101 on hold, we may 2 weeks out', onHold, false],
+    ['put job MR-101 (Lot 1/2) on hold', onHold, false],
+    ['put the Sunday League job MR-101 on hold', onHold, false],
+  ]) {
+    await seedAll();
+    const { p, text } = await lineOf('turf.level2', input, message);
+    ok(`${want ? '' : '(guard) '}turf.level2 "${message}": ${want ? 'Afterwards says it takes effect as soon as it is confirmed' : 'no such line'}`,
+      isCard(p) && text.includes(AT_CONFIRM) === want, p.error || p.refused || text);
+    if (isCard(p)) await cancel('turf.level2', p.card);
+  }
+  // A job whose name holds a weekday and a date-like number, on the job list.
+  const SUNDAY = { id: 'g2jS', 'project-name': 'Sunday Park 3/4 Fields', 'job-number': 'SP-505', status: 'In Progress', bidItems: [] };
+  const seedSunday = async () => {
+    await seedAll();
+    await seedKey(idxKey('turf'), { ids: ['g2j1', 'g2j2', 'g2j3', 'g2jS'], archived: ['g2jA'], _ts: 1000 });
+    await seedKey(jobKey('turf', 'g2jS'), SUNDAY);
+  };
+  const sunOnHold = { job: 'Sunday Park 3/4 Fields', fields: { status: 'On Hold' } };
+  for (const [message, want, undoAfter] of [
+    ['put the Sunday Park 3/4 Fields job on hold', false, 'as named'],
+    ['put the Sunday Park 3/4 Fields job on hold', false, 'renamed'],
+    ['put the sunday park 3/4 fields job on hold', false, null],
+    ['put the Sunday Park 3/4 Fields job on hold on Sunday', true, null],
+  ]) {
+    await seedSunday();
+    const { p, text } = await lineOf('turf.level2', sunOnHold, message);
+    if (!undoAfter) {
+      ok(`${want ? '' : '(guard) '}turf.level2 "${message}" (the job's own name holds Sunday and 3/4): ${want ? 'the line' : 'no line'}`,
+        isCard(p) && text.includes(AT_CONFIRM) === want, p.error || p.refused || text);
+      if (isCard(p)) await cancel('turf.level2', p.card);
+      continue;
+    }
+    if (undoAfter === 'as named') ok(`(guard) turf.level2 "${message}" (the job's own name holds Sunday and 3/4): no line`, isCard(p) && !text.includes(AT_CONFIRM), p.error || p.refused || text);
+    if (!isCard(p)) { ok(`(setup) a card for "${message}"`, false, p.error || p.refused); continue; }
+    const c = await confirm('turf.level2', p.card);
+    // Renamed since (its Undo still reads the card's old title, Mathis's own words).
+    if (undoAfter === 'renamed') await seedKey(jobKey('turf', 'g2jS'), Object.assign(await blob(jobKey('turf', 'g2jS')), { 'project-name': 'Elm Park Fields' }));
+    const u = done(c) ? await undo('turf.level2', p.card) : null;
+    const ut = isNewCard(u, p.card) ? sectionText(u.body.card, 'afterwards') : '';
+    ok(`(guard) …confirmed, ${undoAfter === 'renamed' ? 'the job renamed Elm Park Fields since, ' : ''}its Undo card: no line`, isNewCard(u, p.card)
+      && (undoAfter === 'renamed' ? /Elm Park Fields/ : /Sunday Park 3\/4 Fields/).test(u.body.card.title || '') && Boolean(ut) && !ut.includes(AT_CONFIRM), [statusOfC(c), u && u.body]);
+    if (isNewCard(u, p.card)) await cancel('turf.level2', Object.assign(u.body.card, { thread: p.card.thread }));
+  }
+  // A question first (an admin of all four is asked the division): the day
+  // typed in the answer, or in the request before it, both count.
+  for (const [first, answer] of [['put the Maple Run Fields job on hold', 'Turf Management, from tomorrow'],
+    ['put the Maple Run Fields job on hold tomorrow', 'Turf Management']]) {
+    await seedAll();
+    const q1 = await propose('all.admin', 'propose_job_fields', { job: 'Maple Run Fields', fields: { status: 'On Hold' } }, { message: first });
+    const asked = Boolean(q1.card) && q1.card.status === 'needs';
+    const { p, text } = asked ? await lineOf('all.admin', { division: 'Turf Management', job: 'Maple Run Fields', fields: { status: 'On Hold' } }, answer, { thread: q1.thread })
+      : { p: q1, text: '' };
+    ok(`all.admin "${first}", asked the division, answers "${answer}": the card carries the line`, asked && isCard(p) && text.includes(AT_CONFIRM),
+      [q1.card && q1.card.status, p.error || p.refused || text]);
+    if (isCard(p)) await cancel('all.admin', p.card);
+  }
+
+  section('The later-day line reads this change\'s own words: never those another kind\'s open question was asked of');
+  // Another kind's question open in the thread (a crew booking's, a save's),
+  // asked of words that name a later day.
+  const otherAsked = async (user, kind, tool, sourceText) => {
+    const thread = await newThread(user);
+    await actions.store.saveForTurn(pool_sql, { id: actions.store.newActionId(), companyCode: CO, userId: IDS[user], username: user, threadId: thread,
+      turnId: turnId(), sourceText, kind, verb: 'create', division: '', status: 'needs',
+      card: { kind, status: 'needs', needs: { field: 'job', question: 'Which one?', choices: [{ value: 'Test Job 100', label: 'Test Job 100' }] }, _chain: [], _tool: tool } }, []);
+    return thread;
+  };
+  const BOOKING_Q = ['sched.booking.create-edit', 'propose_sched_booking', 'book Pat Example on the Elm Park job on Monday'];
+  const SAVE_Q = ['library.save', 'propose_save_document', 'save it as the crew plan for Monday'];
+  for (const [label, asked, message, want] of [
+    ['a crew booking\'s question open (asked of "…on Monday")', BOOKING_Q, 'actually just put job MR-101 on hold', false],
+    ['a save\'s question open (asked of "…for Monday")', SAVE_Q, 'put job MR-101 on hold', false],
+    ['a crew booking\'s question open, the job change asked for tomorrow', BOOKING_Q, 'put job MR-101 on hold tomorrow', true],
+  ]) {
+    await seedAll();
+    const thread = await otherAsked('turf.level2', ...asked);
+    const { p, text } = await lineOf('turf.level2', onHold, message, { thread });
+    ok(`turf.level2, ${label}, then "${message}": ${want ? 'the line (its own words)' : 'no later-day line'}`,
+      isCard(p) && text.includes(AT_CONFIRM) === want, p.error || p.refused || text);
+    // Made stale and built again on its confirm: the same reading (the request keeps its own words).
+    if (isCard(p)) await pagePatch('turf.level3', jobKey('turf', 'g2j1'), { status: 'Complete' });
+    const c = isCard(p) ? await confirm('turf.level2', p.card) : null;
+    const next = c && c.body && c.body.next;
+    ok(`  …made stale before its confirm: the card built again ${want ? 'carries the line' : 'carries no later-day line'}`,
+      statusOfC(c) === 'stale' && Boolean(next) && sectionText(next, 'afterwards').includes(AT_CONFIRM) === want, [statusOfC(c), next && sectionText(next, 'afterwards')]);
+    if (next) await cancel('turf.level2', Object.assign({}, next, { thread }));
+  }
+  // The job's own question asked while a booking's is open: its chain carries
+  // the booking's words, which still never count; the job's own words do.
+  for (const [first, want] of [['put the Maple Run Fields job on hold', false], ['put the Maple Run Fields job on hold tomorrow', true]]) {
+    await seedAll();
+    const thread = await otherAsked('all.admin', ...BOOKING_Q);
+    const q1 = await propose('all.admin', 'propose_job_fields', { job: 'Maple Run Fields', fields: { status: 'On Hold' } }, { message: first, thread });
+    const asked = Boolean(q1.card) && q1.card.status === 'needs';
+    const { p, text } = asked ? await lineOf('all.admin', { division: 'Turf Management', job: 'Maple Run Fields', fields: { status: 'On Hold' } }, 'Turf Management', { thread })
+      : { p: q1, text: '' };
+    ok(`all.admin, a crew booking's question open (asked of "…on Monday"), then "${first}", asked the division, answers "Turf Management": ${want ? 'the line' : 'no later-day line'}`,
+      asked && isCard(p) && text.includes(AT_CONFIRM) === want, [q1.card && q1.card.status, p.error || p.refused || text]);
+    if (isCard(p) && want) {
+      // Its own question's words are kept for a card built again after a stale confirm.
+      await pagePatch('turf.level3', jobKey('turf', 'g2j1'), { status: 'Complete' });
+      const c = await confirm('all.admin', p.card);
+      const next = c && c.body && c.body.next;
+      ok('  …made stale before its confirm: the card built again still carries the line', statusOfC(c) === 'stale' && Boolean(next) && sectionText(next, 'afterwards').includes(AT_CONFIRM),
+        [statusOfC(c), next && sectionText(next, 'afterwards')]);
+      if (next) await cancel('all.admin', Object.assign({}, next, { thread }));
+    } else if (isCard(p)) await cancel('all.admin', p.card);
+  }
+}
+const pv0 = require(path.join(ROOT, 'api/lib/mathis-actions/preview.js'));
+
+const STEPS = [wiring, handler, whoMay, fields, homeYear, planner, staleAndUndo, chain, tiers, chat, boxAsked, boxSomeJobs, findings, siteRowHalfDay, readers, guard, jobAndBooking];
 (async () => {
   try {
     await setUp();

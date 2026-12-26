@@ -1029,6 +1029,28 @@ const JOB_STRONG = /\bcontract\s+(?:amount|days)\b|\brevised\s+contract\b|\brete
 // covers it: "the field type on the daily row for the … job" is the row's.
 const DAILY_ROW_NAMED = /\bdaily\s+(?:tracking\s+)?(?:rows?|entr(?:y|ies))\b|\bdaily\s+tracking\b/i;
 const otherNamed = t => NOUN_RE.test(t) || DAILY_ROW_NAMED.test(t) || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && familyNamed(f, t));
+// A change to the job's own record beside a crew booking: "put job MR-101
+// on hold tomorrow" (the day reads it as a booking too), "restore job MR-101
+// and put Pat Example on it Monday". Where the job itself is what is changed
+// (jobRecordChange, with G5's words below) and the booking is the only other
+// record named, the job's tools are offered beside the Scheduler's. An
+// order, a Daily Tracking row or any other family's record named still
+// closes the job's. The Scheduler's own reading is untouched (SB_BEFORE
+// holds no job), so the two never read each other in a loop.
+const namedBesides = t => NOUN_RE.test(t) || DAILY_ROW_NAMED.test(t)
+  || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && f !== 'scheduler-booking' && familyNamed(f, t));
+// Read again with the days taken out: a family that gives way to a booking
+// still closes the job's ("put job MR-101 on hold tomorrow and add a change
+// order": the day reads a booking, and a bid line yields to one). Where a
+// booking is read, its cost or sub code is its own, as bookingNamed reads
+// it, never the pick list's codes or a bid line ("… and book Pat Example on
+// job MR-102 cost code 100 on Monday").
+const SB_DAYS = new RegExp(SB_DAY.source, 'gi');
+const namedBesidesBooking = t0 => {
+  const t = bookingNamed(t0) ? t0.replace(SB_CODE, ' ') : t0;
+  return namedBesides(t) || namedBesides(t.replace(SB_DAYS, ' '));
+};
+const jobBesideBooking = t => jobRecordChange(t) && !namedBesidesBooking(t);
 // A job named: the word job or project, a job number ("job 24-118", "MR-101";
 // never an order's, "PO-0043"), or a record phrase. A word only a job has
 // (its estimator, retention, home year...) names no job by itself: an
@@ -1105,7 +1127,7 @@ function jobNamed(t) {
   // field no row has is the job's ("in daily tracking change the field type
   // on job MR-101" is the rows').
   const attached = JOB_ATTACHED.test(tj.replace(JOB_SITE_PLACE, 'jobsite')) && !DAILY_ROW_NAMED.test(t);
-  return attached || JOB_STRONG.test(t) || jobBoxSet(t) || !otherNamed(t);
+  return attached || JOB_STRONG.test(t) || jobBoxSet(t) || !otherNamed(t) || jobBesideBooking(t);
 }
 FAMILY_NOUNS.job = { test: t => jobNamed(t) };
 // A name put on or taken off a job's assigned list; a job put on hold or
@@ -1256,10 +1278,72 @@ function jobBroughtBack(t) {
   }
   return false;
 }
+// The job itself changed (read beside a crew booking: jobBesideBooking): a
+// new job made (JOB_NEW), or the job put on or taken off hold, given a status
+// by name ("mark job MR-101 complete", "set job MR-101 to In Progress"),
+// archived, unarchived, restored or brought back. The job is the object: the
+// word job or project, with its number or a name before it ("job MR-101",
+// "the Elm Park job"), its number ("MR-101"), or "it" or "that one" back to
+// a job named before. Never a person or a crew put on hold ("put Pat Example
+// on job MR-101 on hold tomorrow", "put the crew on hold"), a booking
+// restored ("restore the booking for Pat Example on job MR-101"), a part of
+// the job ("restore the job notes"), nor some or every job. A number after
+// the job word is the job's, kept whole: "job 7's booking" is the booking's,
+// never "job" with " 7's booking" after it.
+const JR_NUM = '(?:\\s*#\\s*|\\s+)(?=[A-Z0-9-]*\\d)[A-Z0-9][\\w-]*';
+const JR_JOB = new RegExp('^(?!(?:a|an|any|each|every|all|some|no|other|another|new)\\b)(?:(?:the|this|that|our)\\s+)?'
+  + `(?:${JOB_NAME_WORD}\\s+){0,6}?(?:job|project)(?:(?=(?<jrNum>${JR_NUM}))\\k<jrNum>|(?!${JR_NUM}))\\b${JOB_PART_AFTER}(?!['\u2019]s\\b)`, 'i');
+const JR_NUMBER = /^(?:the\s+)?(?!PO-)[A-Z]{1,5}-\d{2,}\b(?!['\u2019]s\b)/;
+const JR_BACK = /^(?:it|that\s+one|this\s+one)\b/i;
+// Where the job's words stop and the request goes on ("restore job MR-101
+// and …", "archive job MR-101 tomorrow"), never more words of a noun ("the
+// project manager").
+const JR_ENDS = /^(?:$|[,.;:!?)]|\s+(?:and|then|so|also|too|please|now|again|first|today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|next|this|on|for|to|in|at|from|by|with|back|as|before|after|but|once|\d))/i;
+/** Is `s` (the words after a change verb) the job? With `whole`, the job and nothing more; else the job, then the rest of the request. */
+function jobObject(s, before, whole) {
+  const x = String(s || '').trim();
+  const m = JR_JOB.exec(x) || JR_NUMBER.exec(x) || (jobPointed(before) ? JR_BACK.exec(x) : null);
+  return Boolean(m) && (whole ? m[0].length === x.length : JR_ENDS.test(x.slice(m[0].length)));
+}
+// Each verb is read on its own (a look-ahead, so a second verb in the same
+// request is read too): "put Pat Example on job MR-101 tomorrow and put it on hold".
+const JR_SPAN = '((?:[^.?!]|\\.(?=\\S)){1,60}?)';
+const JR_HOLD = new RegExp(`\\b(?:put(?:s|ting)?|plac(?:e|es|ing))\\s+(?=${JR_SPAN}\\s+(?:back\\s+)?on\\s+hold\\b)`
+  + `|\\btak(?:e|es|ing)\\s+(?=${JR_SPAN}\\s+off\\s+(?:of\\s+)?hold\\b)`, 'gi');
+const JR_STATUS = new RegExp('\\b(?:mark(?:s|ing)?|set(?:s|ting)?|mak(?:e|es|ing)|chang(?:e|es|ing)|switch(?:es|ing)?|mov(?:e|es|ing)|updat(?:e|es|ing))\\s+'
+  + `(?=${JR_SPAN}\\s+(?:(?:its\\s+|the\\s+)?status\\s+)?(?:(?:as|to|into|back\\s+to)\\s+(?:be\\s+)?)?`
+  + '(?:bidding|awarded|in[\\s-]+progress|(?:substantially\\s+)?completed?|(?:on|off)\\s+hold)\\b)', 'gi');
+const JR_LIFE = /\b(?:un-?)?archiv(?:e|es|ing)\s+|\brestor(?:e|es|ing)\s+/gi;
+// A new job's booking or crew, or a new job put on the crew's board, is the
+// Scheduler's, never a job made ("create a new job booking for Pat Example",
+// "add a new job crew", "create a new job for the crew tomorrow", "add a new
+// job to the crew board tomorrow"). Nor is a new job's file ("create a new
+// job memo", "a new job spreadsheet"): beside a booking it opens no job.
+const JR_NEW = new RegExp(JOB_NEW.source, 'gi');
+const JR_NEW_NOT = new RegExp('^(?:[\\s-]+(?:re-?)?book(?:ings?|ed)?\\b|[\\s-]+crews?\\b|[\\s-]+assignments?\\b'
+  + '|[\\s-]+(?:pdfs?|spreadsheets?|workbooks?|excel|xlsx?|csv|docs?|docx|word|memos?|memorand(?:um|a)|letters?|rfqs?|rfis?|checklists?|forms?|drawings?|specs?|specifications?)\\b'
+  + '|\\s+(?:to|on|onto|in|into|for)\\s+(?:(?:the|a|my|our|this|that|today\'?s|tomorrow\'?s|[a-z]+day\'?s|next\\s+week\'?s)\\s+)?'
+  + '(?:crews?|(?:crew\\s+)?(?:board|schedule|scheduler)s?)\\b)', 'i');
 // The Scheduler's board and crew are its own ("add a new job to the scheduler").
 const JOB_LIFE_NOT = /\bscheduler\b/i;
+function jobRecordChange(t) {
+  // The Scheduler named keeps a new job, an archive and a restore closed
+  // beside a booking too ("add a new job to the scheduler and assign Pat
+  // Example to it Monday"), as it does alone (jobLifeNamed).
+  const life = !JOB_LIFE_NOT.test(t);
+  if (life) for (const m of t.matchAll(JR_NEW)) if (!JR_NEW_NOT.test(t.slice(m.index + m[0].length))) return true;
+  for (const m of t.matchAll(JR_HOLD)) if (jobObject(m[1] || m[2], t.slice(0, m.index), true)) return true;
+  for (const m of t.matchAll(JR_STATUS)) if (jobObject(m[1], t.slice(0, m.index), true)) return true;
+  if (!life) return false;
+  for (const m of t.matchAll(JR_LIFE)) if (jobObject(t.slice(m.index + m[0].length), t.slice(0, m.index), false)) return true;
+  for (const m of t.matchAll(BRING_BACK)) {
+    const between = (m[1] || '').trim();
+    if (jobObject(between || (m[2] || '').replace(BRING_STOP, ''), t.slice(0, m.index), true)) return true;
+  }
+  return false;
+}
 function jobLifeNamed(t) {
-  if (JOB_READ_ASK.test(t) || otherNamed(t) || JOB_LIFE_NOT.test(t)) return false;
+  if (JOB_READ_ASK.test(t) || (otherNamed(t) && !jobBesideBooking(t)) || JOB_LIFE_NOT.test(t)) return false;
   return JOB_NEW.test(t) || ((JOB_ARCHIVING.test(t) || jobBroughtBack(t)) && jobPointed(t));
 }
 const JOB_NOUNS_BEFORE_G5 = FAMILY_NOUNS.job;

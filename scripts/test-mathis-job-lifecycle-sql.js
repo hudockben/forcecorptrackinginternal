@@ -864,7 +864,69 @@ async function phrases() {
   }
 }
 
-const STEPS = [wiring, parity, handler, createCards, archiveCards, renamed, bonusCards, chat, askedAndEdges, phrases];
+// ── A new job, an archive or a restore beside a crew booking; an archive asked for a later day ──
+
+const AT_CONFIRM = 'This change takes effect as soon as you confirm. Mathis cannot set it for a later day.';
+async function besideBooking() {
+  section('A new job, an archive or a restore asked with a crew booking: the job family beside the Scheduler\'s; the Scheduler\'s own words still none');
+  const fam = t => intent.readIntent(t).families;
+  // Before: the Scheduler's booking alone.
+  for (const t of ['create a new job called Elm Park and book Pat Example on it tomorrow', 'restore job WB-404 and put Pat Example on it Monday',
+    'archive the Willow Bend Fields job and take Pat Example off it tomorrow', 'unarchive job AG-909 and book Pat Example on it Monday',
+    'bring the Aspen Gate Yard job back and book Pat Example on it Monday', 'restore the Aspen Gate Yard project and book Pat Example on it Monday']) {
+    ok(`"${t}": the Scheduler's booking and a job's create, archive or restore`, same(fam(t), ['scheduler-booking', 'job']), fam(t));
+  }
+  // As before.
+  for (const [t, want] of [
+    ['add a new job to the scheduler for Monday', []], ['add a new project to the crew scheduler next week', ['scheduler-booking']],
+    ['restore the booking for Pat Example on job WB-404 tomorrow', ['scheduler-booking']], ['schedule a new job for Monday', ['scheduler-booking']],
+    ['restore the deleted invoice on the Elm Park job', ['invoice']], ['create a new job PO for the Elm Park job', []],
+    ['archive the Fall Protection document on the Elm Park job and book Pat Example on it tomorrow', []],
+  ]) ok(`(control) "${t}": ${want.length ? want.join(' and ') : 'no family'}, no job card read from it`, same(fam(t), want), fam(t));
+
+  section('An archive or a restore asked for a later day: the card says it takes effect as soon as it is confirmed');
+  for (const [user, tool, input, message, want] of [
+    ['turf.level3', 'propose_job_archive', { job: 'WB-404' }, 'archive job WB-404 tomorrow', true],
+    ['turf.level3', 'propose_job_archive', { job: 'Willow Bend Fields' }, 'archive the Willow Bend Fields job on 1/15', true],
+    ['turf.admin', 'propose_job_restore', { job: 'Aspen Gate Yard' }, 'restore the Aspen Gate Yard job on Monday', true],
+    ['turf.level3', 'propose_job_archive', { job: 'Willow Bend Fields' }, 'archive the Willow Bend Fields job', false],
+    ['turf.level3', 'propose_job_archive', { job: 'Willow Bend Fields' }, 'archive the Willow Bend Fields job tonight', false],
+    ['turf.admin', 'propose_job_restore', { job: 'Aspen Gate Yard' }, 'restore the Aspen Gate Yard job', false],
+  ]) {
+    await seedAll();
+    const p = await propose(user, tool, input, { message });
+    const seen = isCard(p) ? preview.filterCard(p.card, await authzOf(user)) : null;
+    const text = seen ? sectionText(seen, 'afterwards') : '';
+    ok(`${want ? '' : '(guard) '}${user} "${message}": ${want ? 'Afterwards says it takes effect as soon as it is confirmed' : 'no such line'}`,
+      isCard(p) && text.includes(AT_CONFIRM) === want && /Undo for 24 hours/.test(text), p.error || p.refused || text);
+    if (isCard(p)) await cancel(user, p.card);
+  }
+
+  section('A booking of a job named by its number, a new job\'s booking or crew, or the Scheduler named: no job card read from it; the line never from a job\'s name or an Undo');
+  for (const t of ['restore job 7\'s booking for Pat Example', 'archive project 12\'s booking for Pat Example on Monday', 'create a new job booking for Pat Example tomorrow',
+    'add a new job crew', 'add a new job to the scheduler and assign Pat Example to it Monday', 'restore job WB-404 to the scheduler and assign Pat Example to it tomorrow']) {
+    ok(`(control) "${t}": the Scheduler's booking alone, as before`, same(fam(t), ['scheduler-booking']), fam(t));
+  }
+  // Willow Bend Fields renamed Sunday Park Fields 5/8 (a weekday and a date-like number in its name).
+  const sunday = async () => { await seedAll(); await seedKey(jobKey('turf', 'g5j1'), Object.assign(WILLOW(), { 'project-name': 'Sunday Park Fields 5/8' })); };
+  for (const [message, want] of [['archive the Sunday Park Fields 5/8 job', false], ['archive the Sunday Park Fields 5/8 job on Sunday', true]]) {
+    await sunday();
+    const p = await propose('turf.level3', 'propose_job_archive', { job: 'Sunday Park Fields 5/8' }, { message });
+    const text = isCard(p) ? sectionText(preview.filterCard(p.card, await authzOf('turf.level3')), 'afterwards') : '';
+    ok(`${want ? '' : '(guard) '}turf.level3 "${message}" (the job's own name holds Sunday and 5/8): ${want ? 'the line' : 'no line'}`,
+      isCard(p) && text.includes(AT_CONFIRM) === want, p.error || p.refused || text);
+    if (!want && isCard(p)) {
+      const c = await confirm('turf.level3', p.card);
+      const u = done(c) ? await undo('turf.level3', p.card) : null;
+      const ut = isNewCard(u, p.card) ? sectionText(u.body.card, 'afterwards') : '';
+      ok('(guard) …archived, its Undo card (a restore of "Sunday Park Fields 5/8"): no line', isNewCard(u, p.card) && /Sunday Park Fields 5\/8/.test(u.body.card.title || '')
+        && Boolean(ut) && !ut.includes(AT_CONFIRM), [statusOfC(c), u && u.body]);
+      if (isNewCard(u, p.card)) await cancel('turf.level3', Object.assign(u.body.card, { thread: p.card.thread }));
+    } else if (isCard(p)) await cancel('turf.level3', p.card);
+  }
+}
+
+const STEPS = [wiring, parity, handler, createCards, archiveCards, renamed, bonusCards, chat, askedAndEdges, phrases, besideBooking];
 (async () => {
   try {
     await setUp();

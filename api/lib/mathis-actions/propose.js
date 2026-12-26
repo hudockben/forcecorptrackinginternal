@@ -70,9 +70,13 @@ async function propose(ctx, toolName, input) {
   // The answers of an open question count as typed words of this request.
   const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
   const chain = open ? chainOf(open) : [];
+  // The words of this same tool's questions in a row (the request the first
+  // was asked of and the answers since): a card tells its own question's
+  // words from another kind's (kinds/jobs.js atConfirm).
+  const ownChain = open && open.card._tool === toolName ? chainOf({ card: { _chain: open.card._ownChain }, source_text: open.source_text }) : [];
   const b = new preview.Build({
     sql, authz, authorization: ctx.authorization, threadId: ctx.threadId, turnId: ctx.turnId, actionId,
-    message: ctx.message, chain, today: ctx.today, attachments: ctx.attachments || [],
+    message: ctx.message, chain, ownChain, today: ctx.today, attachments: ctx.attachments || [],
     // A filing question's answer turn files what the question was asked about
     // (the files on that turn, and the files it offered as choices).
     seenLibraryIds: Array.isArray(ctx.seenLibraryIds) ? ctx.seenLibraryIds : [],
@@ -122,6 +126,7 @@ async function propose(ctx, toolName, input) {
     card.expiresAt = new Date(Date.now() + store.NEEDS_TTL_MS).toISOString();
     card.needs = Object.assign({}, out.needs, { expiresAt: card.expiresAt });
     card._chain = chain;
+    card._ownChain = ownChain;
     card._tool = toolName;
     // Server-only keys a builder keeps for the answer's turn (files.js: _attached, _seen).
     for (const [k, v] of Object.entries(out.stash || {})) if (k.startsWith('_')) card[k] = v;
@@ -157,6 +162,7 @@ async function propose(ctx, toolName, input) {
   // Kept with the item so a stale confirm can build the card again.
   out.items.forEach(it => {
     it.request.input = inp; it.request.tool = toolName; it.request.chain = chain; it.request.today = ctx.today;
+    if (ownChain.length) it.request.ownChain = ownChain;
     if (ctx.multi) it.request.multiOk = true;
   });
   const saved = await store.saveForTurn(sql, {

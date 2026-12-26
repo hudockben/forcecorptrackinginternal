@@ -310,7 +310,7 @@ async function rebuild(sql, authz, authorization, row, item) {
   const actionId = store.newActionId();
   const b = new preview.Build({
     sql, authz, authorization, threadId: Number(row.thread_id), turnId: null, actionId,
-    message: row.source_text, chain: req.chain || [], today: req.today || new Date().toISOString().slice(0, 10), attachments: [],
+    message: row.source_text, chain: req.chain || [], ownChain: req.ownChain || [], today: req.today || new Date().toISOString().slice(0, 10), attachments: [],
     multi: Boolean(req.multiOk),
   });
   let out;
@@ -320,6 +320,7 @@ async function rebuild(sql, authz, authorization, row, item) {
   if ((out.items || []).length > 1 && rowKinds.multiProblem(out.kind, out.items, authz, out.division)) return null;
   out.items.forEach(it => {
     it.request.input = req.input; it.request.tool = req.tool; it.request.chain = req.chain; it.request.today = req.today;
+    if (req.ownChain) it.request.ownChain = req.ownChain;
     if (req.multiOk) it.request.multiOk = true;
   });
   // The card it replaces: a conversation opened again draws this one right

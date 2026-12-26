@@ -539,6 +539,63 @@ async function changesFromInput(b, d, value, input) {
 const L3_LINE = 'Cost Tracking rows for its bid lines are not marked Complete by this: mark them in Cost Tracking.';
 const L2_LINE = 'Cost Tracking rows for its bid lines are not marked Complete by this; a level 3 can mark them.';
 const FIELDS_AFTER = 'Every open job page shows it within a minute; Undo for 24 hours while no one changes these fields.';
+// A status change, an archive or a restore asked for a later day still
+// takes effect on confirm: the card says so, without naming the day (a day
+// typed can be a field's value). A later day, in the person's own words
+// (never an Undo's, whose words are Mathis's): tomorrow, a weekday, next
+// week, month or year, a few days, weeks or months on, a date (m/d,
+// yyyy-mm-dd, a month and day, "from the 15th"); never today or tonight.
+// Not a day: a job's name as the job list has it ("Sunday Park Fields"), a
+// weekday that begins a name ("the Sunday League job"), a size or a lot
+// ("1/2 inch stone", "the 3/4 stone", "Lot 1/2"), "may 2 weeks".
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const LATER_DAY = new RegExp('\\b(?:(?<soon>tomm?orr?ow|tmrw|tmr|next\\s+(?:week|month|year)'
+  + '|in\\s+(?:a\\s+few|a\\s+couple(?:\\s+of)?|a|an|one|two|three|four|five|six|\\d{1,2})\\s+(?:days?|weeks?|months?))'
+  + '|(?<wd>(?:mon|tues|wednes|thurs|fri|satur|sun)days?)'
+  + '|(?<md>\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)|\\d{4}-\\d{2}-\\d{2}'
+  + `|(?<mn>${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?)`
+  + '|(?:on|from|by|until|till|til|starting|after|before|through|thru)\\s+(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th))\\b', 'gi');
+const HAS_DAY_WORD = new RegExp(LATER_DAY.source, 'i');
+// After a date-like number: a size, a weight, a stone or a length of time.
+const NOT_DAY_AFTER = /^[\s-]*(?:["\u201d\u2033]|''|inch(?:es)?\b|in\.|ft\b|f(?:oo|ee)t\b|yards?\b|yds?\b|miles?\b|tons?\b|lbs?\b|pounds?\b|stone\b|gravel\b|rock\b|minus\b|percent\b|%|(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?)\b)/i;
+// Before an m/d: a lot, a phase, a number of a place.
+const NOT_DAY_BEFORE = /\b(?:lots?|phases?|units?|sections?|areas?|zones?|fields?|buildings?|bldgs?|nos?|numbers?)\.?\s*#?\s*$|#\s*$/i;
+// After a weekday, in a message typed in upper and lower case: a capital
+// that goes on a name ("Sunday League"), not a word of the sentence.
+const NAME_AFTER = /^\s+(?!(?:And|Or|The|At|On|In|For|To|By|From|Through|Thru|Till|Until|Morning|Afternoon|Evening|Night|Please|Then|So|If|Is|It|We)\b)[A-Z][a-z]/;
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Does `s` (the person's words, job names taken out) name a later day? */
+function laterDayIn(s) {
+  const mixed = /[a-z]/.test(s) && /[A-Z]/.test(s);
+  for (const m of s.matchAll(LATER_DAY)) {
+    const after = s.slice(m.index + m[0].length);
+    const g = m.groups || {};
+    if (g.wd && mixed && NAME_AFTER.test(after)) continue;
+    if ((g.md || g.mn) && NOT_DAY_AFTER.test(after)) continue;
+    if (g.md && NOT_DAY_BEFORE.test(s.slice(0, m.index))) continue;
+    return true;
+  }
+  return false;
+}
+const AT_CONFIRM = 'This change takes effect as soon as you confirm. Mathis cannot set it for a later day.';
+/**
+ * The line, where the person's own words name a later day (b.ownTyped: the
+ * message, and the words of this card's own tool's questions before it;
+ * never another kind's question's, "book Pat Example on the Elm job on
+ * Monday"). `job`: the job read; `d` its division. An Undo's card (preset)
+ * never carries it. The names of the division's jobs that hold a day's word
+ * are taken out of the words first.
+ */
+async function atConfirm(b, d, job, preset) {
+  if (preset) return null;
+  let listed = [];
+  try { listed = await b.projects(d); } catch (err) { listed = []; }
+  const names = [job && job['project-name'], job && job['job-number']].concat((listed || []).flatMap(p => [p && p.name, p && p.jobNumber]))
+    .map(n => txt(n).replace(/\s+/g, ' ').trim()).filter(n => n && HAS_DAY_WORD.test(n))
+    .sort((x, y) => y.length - x.length);
+  const out = names.map(n => new RegExp(`(?<![\\w/-])${reEsc(n).replace(/ /g, '\\s+')}(?![\\w/-])`, 'gi'));
+  return (b.ownTyped || []).some(t => laterDayIn(out.reduce((s, re) => s.replace(re, ' '), txt(t)))) ? AT_CONFIRM : null;
+}
 
 /**
  * One job's card. `preset` (an Undo, a stale card made again): { division,
@@ -593,6 +650,7 @@ async function buildFieldsOne(b, input, preset) {
   // D6: a status set to Complete marks no Cost Tracking row (the page's own
   // box does, as the person changes it there): said by the reader's level.
   if (fields.status === 'Complete' && v.status !== 'Complete') after.push({ text: L3_LINE, need: 'level3', alt: L2_LINE });
+  if (has(fields, 'status')) after.push(await atConfirm(b, d, v, preset));
   P.section(card, 'afterwards', 'Afterwards', after);
   const beforeFields = {};
   const absent = [];
@@ -1320,7 +1378,7 @@ async function buildArchive(b, input, preset, restoring) {
   card.blocks.push({ heading: job.label, rows: [P.row('job', 'Job', job.label), P.row('division', 'Division', label(d)),
     P.row('state', 'State', stateText(!restoring), { before: stateText(restoring) })] });
   P.section(card, 'afterwards', 'Afterwards', [restoring ? RESTORE_AFTER : ARCHIVE_AFTER,
-    'Undo for 24 hours, while no one archives or restores it again.']);
+    'Undo for 24 hours, while no one archives or restores it again.', await atConfirm(b, d, v, preset)]);
   const key = W.jobKeyOf(d, job.id);
   return {
     kind, verb: restoring ? 'restore' : 'archive', division: d, record: job.label, card,

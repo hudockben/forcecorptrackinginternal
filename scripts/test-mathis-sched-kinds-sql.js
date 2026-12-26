@@ -1335,7 +1335,88 @@ async function edges() {
     && !(await onDay(D(7), 'Pat Example')).length, [statusOfC(c), resultOf(c).message]);
 }
 
-const STEPS = [wiring, whoMay, cards, rules, stale, idempotent, undos, crewDelete, retag, paired, multiDays, withNote, moves, putBack, edges, chat, readers, guard];
+// ── A change to the job itself asked with a booking: both families' tools, each at its own level ──
+
+async function jobBeside() {
+  section('A change to the job itself asked with a booking: the job tools beside the Scheduler\'s, each at its own level and division');
+  await seedAll();
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  const F = 'propose_job_fields', N = 'propose_job_create', R = 'propose_job_restore', A = 'propose_job_archive';
+  const JOB = /^propose_job_/;
+  const user = 's.other';
+  try {
+    // A Scheduler level 2 who is Turf level 3.
+    await setRoles(user, { scheduler: 'level2', turf: 'level3' });
+    for (const [message, want] of [
+      ['put job MR-101 on hold tomorrow', [F, BOOK]],
+      ['take job MR-101 off hold on Monday', [F, BOOK]],
+      ['restore job MR-101 and put Pat Example on it Monday', [R, BOOK]],
+      ['archive job MR-101 and take Pat Example off it tomorrow', [A, BOOK]],
+      ['create a new job called Elm Park and book Pat Example on it tomorrow', [N, BOOK]],
+      ['mark job MR-101 complete and put Pat Example on it Monday', [F, BOOK]],
+    ]) {
+      await ask(user, { message, renders: CONSOLE, turnId: turnId() });
+      ok(`Scheduler level 2 and Turf level 3 "${message}": ${want.join(' and ')}`, want.every(n => offered().includes(n)), offered());
+    }
+    for (const message of ['assign Pat Example to job MR-101 tomorrow', 'put Pat Example on job MR-101 on hold tomorrow', 'restore the booking for Pat Example on job MR-101 tomorrow',
+      // A booking or crew of a job named by its number, a new job's booking or
+      // crew, the Scheduler named, a change order beside the job change.
+      'restore job 7\'s booking for Pat Example', 'restore project 12\'s crew tomorrow', 'create a new job booking for Pat Example tomorrow', 'create a new job crew',
+      'create a new job for the crew tomorrow', 'add a new job to the scheduler and assign Pat Example to it Monday',
+      'put job MR-101 on hold tomorrow and add a change order']) {
+      await ask(user, { message, renders: CONSOLE, turnId: turnId() });
+      ok(`(guard) Scheduler level 2 and Turf level 3 "${message}": the booking tool, no job tool`, offered().includes(BOOK) && !offered().some(n => JOB.test(n)), offered());
+    }
+    // Each tool keeps its own level: Turf level 1 is offered no job tool; no Scheduler role, no Scheduler tool.
+    await setRoles(user, { scheduler: 'level2', turf: 'level1' });
+    await ask(user, { message: 'put job MR-101 on hold tomorrow', renders: CONSOLE, turnId: turnId() });
+    ok('(guard) Scheduler level 2 and Turf level 1 "put job MR-101 on hold tomorrow": the booking tool, no job tool', offered().includes(BOOK) && !offered().some(n => JOB.test(n)), offered());
+    await setRoles(user, { turf: 'level3' });
+    await ask(user, { message: 'put job MR-101 on hold tomorrow', renders: CONSOLE, turnId: turnId() });
+    ok('Turf level 3 with no Scheduler role "put job MR-101 on hold tomorrow": propose_job_fields, no Scheduler tool', offered().includes(F) && !offered().some(n => G3_TOOL.test(n)), offered());
+    // The booking's own cost or sub code is the booking's: the job tools stay
+    // beside it. A new job's file (a memo, a spreadsheet) is no new job.
+    await setRoles(user, { scheduler: 'level2', turf: 'level3' });
+    for (const [message, renders, want] of [
+      ['put job TJ-100 on hold tomorrow and book Pat Example on job TJ-200 cost code 300 tomorrow', CONSOLE, true],
+      ['mark job TJ-100 complete and put Pat Example on job TJ-200 sub code 01 tomorrow', CONSOLE, true],
+      ['create a new job memo and book Pat Example on job TJ-100 tomorrow', CONSOLE.concat(['files', 'make']), false],
+      ['create a new job spreadsheet and assign Pat Example to job TJ-100 tomorrow', CONSOLE.concat(['files', 'make']), false],
+    ]) {
+      await ask(user, { message, renders, turnId: turnId() });
+      ok(want ? `Scheduler level 2 and Turf level 3 "${message}" (the booking names its code): ${F} and ${BOOK}`
+        : `(guard) Scheduler level 2 and Turf level 3 "${message}" (a new job's file): the booking tool, no ${N}`,
+      want ? offered().includes(F) && offered().includes(BOOK) : offered().includes(BOOK) && !offered().includes(N), offered());
+    }
+    // A crew booking's question open, asked of "…on Monday"; the next message
+    // asks a job change with no day: its card carries no later-day line.
+    const LINE = 'This change takes effect as soon as you confirm. Mathis cannot set it for a later day.';
+    const hold = { name: F, input: { job: 'TJ-100', fields: { status: 'On Hold' } } };
+    const afterOf = async thread => {
+      const row = (await q('SELECT status, card FROM mathis_actions WHERE thread_id = $1 AND kind = $2 ORDER BY created_at DESC LIMIT 1', [thread, 'job.fields']))[0];
+      return row ? { status: row.status, text: flat(((row.card.sections || []).find(x => x.key === 'afterwards') || {}).items || []) } : { status: null, text: '' };
+    };
+    const monday = (() => { let d = addDays(TODAY, 1); while (new Date(d + 'T12:00:00Z').getUTCDay() !== 1) d = addDays(d, 1); return d; })();
+    for (const [message, want] of [['actually just put job TJ-100 on hold', false], ['put job TJ-100 on hold tomorrow', true]]) {
+      const thread = await newThread(user);
+      script = (body, i) => i === 0 ? { tools: [{ name: BOOK, input: { resource: 'Pat Example', job: 'Test Job', date: monday } }], stop: 'tool_use' } : { text: 'Which one?', stop: 'end_turn' };
+      await ask(user, { message: 'book Pat Example on the test job on Monday', renders: CONSOLE, turnId: turnId(), threadId: thread });
+      const open = (await q('SELECT kind FROM mathis_actions WHERE thread_id = $1 AND status = $2', [thread, 'needs']))[0];
+      ok('(setup) "book Pat Example on the test job on Monday": the Scheduler asks which job', Boolean(open) && open.kind === 'sched.booking.create-edit', open);
+      script = (body, i) => i === 0 ? { tools: [hold], stop: 'tool_use' } : { text: 'Noted.', stop: 'end_turn' };
+      await ask(user, { message, renders: CONSOLE, turnId: turnId(), threadId: thread });
+      const a = await afterOf(thread);
+      ok(`…then "${message}": the job card ${want ? 'carries the later-day line (its own words)' : 'carries no later-day line'}`,
+        a.status === 'proposed' && a.text.includes(LINE) === want, a);
+    }
+    script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  } finally {
+    await setRoles(user, PEOPLE[user].roles);
+    script = null;
+  }
+}
+
+const STEPS = [wiring, whoMay, cards, rules, stale, idempotent, undos, crewDelete, retag, paired, multiDays, withNote, moves, putBack, edges, chat, readers, guard, jobBeside];
 (async () => {
   try {
     await setUp();
