@@ -2536,6 +2536,12 @@
       line-height: 1.3;
     }
     .dest-window { display: flex; gap: 0.25rem; }
+    /* Where the quarry rate box would be, below Payroll level 3. */
+    .split-table .dest-rate-hidden {
+      display: inline-block; font-size: 0.75rem; padding: 0.35rem 0.4rem;
+      border: 1px solid var(--border); border-radius: 6px;
+      background: var(--surface2); color: var(--muted); white-space: nowrap;
+    }
     .split-table input.dest-time { font-size: 0.75rem; padding: 0.35rem 0.3rem; }
     /* Dust bills across this window, so an empty one is not a blank field —
        it is the row's price missing. Marked until it is filled. The quarry rate
@@ -3372,8 +3378,13 @@
     // platform admin only (api/lib/dust-haul-pay.js). Below that every price
     // box reads "Not shown at your level" and the window sends no price: the
     // server prices each haul as level 3 would. Also set when an answer from
-    // the server says so (moneyHidden, ratesHidden): a login moved below
-    // level 3 while this page was open.
+    // the server says so (moneyHidden, ratesHidden, quarryRatesHidden): a
+    // login moved below level 3 while this page was open. The same rule hides
+    // the quarry pay rate (api/lib/quarry-pay.js) on a row the split window
+    // sends to the quarry, in a quarry day's own window and on the bulk card's
+    // quarry cards: no $/hr box, and the save sends no rate (and says
+    // moneyHidden), so the server prices the row as level 3's window would
+    // pre-fill it: the stored split's rate, the posted rate, or the list's.
     let haulMoneyHidden = !(isPlatformAdmin || payrollLevel === 'level3' || payrollLevel === 'admin');
 
     // The first load's promise, for Auto Reports (see SCHEDULED REPORTS at the
@@ -11811,6 +11822,10 @@
                 // split", it drops the form to its defaults, which save cleanly
                 // over the breakdown the supervisor built.
                 if (!r.ok) throw new Error((j && j.error) || `lookup failed (${r.status})`);
+                // Sent without the quarry pay rate (below Payroll level 3: a
+                // login moved down while this page was open): from here on
+                // the window shows no rate box and sends no rate.
+                if (j && j.quarryRatesHidden === true) haulMoneyHidden = true;
                 return Array.isArray(j.split) ? j.split : [];
               })
               .then(rows => { if (seq === splitFetchSeq) splitRowLoad = 'loaded'; return rows; })
@@ -12403,15 +12418,19 @@
         // rate differently. The activity is encoded in the job id by
         // api/timesheet-jobs.js ("<activity>:<locationId>"), which is the same
         // place the server reads it from.
+        //
+        // Below Payroll level 3 the window shows no rate and sends none: the
+        // server prices the row from the quarry list, or keeps the rate it was
+        // posted at (api/lib/quarry-pay.js priceApprovalFromList).
         const rate = Number(r.dest_rate) || 0;
         if (String(r.dest_job || '').startsWith('crushing:')) {
           const productName = String(r.dest_product || '');
           out.dest.quarry = {
-            hourlyRate: rate,
+            ...(haulMoneyHidden ? null : { hourlyRate: rate }),
             productName, productId: quarryProductIdFor(productName),
           };
         } else {
-          out.dest.quarry = { rate };
+          out.dest.quarry = haulMoneyHidden ? {} : { rate };
         }
       }
       return out;
@@ -12492,7 +12511,13 @@
       // asked for here and refused without.
       if (div === 'quarry') {
         const val = r.dest_rate == null || r.dest_rate === '' ? '' : r.dest_rate;
-        const rateBox = `<input type="number" min="0" step="0.01" class="num dest-time${val === '' ? ' needed' : ''}"
+        // Quarry pay rates are Payroll level 3 and admin only: below that the
+        // rate is not shown and not asked for. The server prices the row from
+        // the quarry list, or keeps the rate it was posted at.
+        const rateBox = haulMoneyHidden
+          ? `<span class="dest-rate-hidden" data-money-hidden="1"
+              title="Quarry pay rates are shown at Payroll level 3 and admin only. This row is priced from the quarry list, or keeps the rate it was posted at.">${HAUL_NOT_SHOWN}</span>`
+          : `<input type="number" min="0" step="0.01" class="num dest-time${val === '' ? ' needed' : ''}"
           placeholder="$/hr" value="${escapeHtml(String(val))}"
           onchange="splitOnChange(${i},'dest_rate',this.value)"
           title="The hourly rate this row costs the quarry at. The quarry tab shows payroll's rows read-only, so this cannot be filled in over there afterwards.">`;
@@ -13652,7 +13677,9 @@
         }
         // The quarry cannot price a row after the fact — its tab shows payroll's
         // rows read-only — so a rate of nothing here is a $0 cost row for good.
-        if (splitRowDivision(r) === 'quarry' && !(Number(r.dest_rate) > 0)) {
+        // Not asked below Payroll level 3, where the window shows no rate: the
+        // server prices the row.
+        if (splitRowDivision(r) === 'quarry' && !haulMoneyHidden && !(Number(r.dest_rate) > 0)) {
           fail('the quarry shows payroll rows read-only, so it cannot be priced later — give this row an hourly rate.');
           return;
         }
@@ -13705,10 +13732,13 @@
             // allocation and the classification. Sent on every save, including
             // the empty answer, because the picker always shows a real choice —
             // the approver looked at it either way.
-            body: JSON.stringify({
+            // moneyHidden: this window showed no quarry rate (below Payroll
+            // level 3), so the server prices its quarry rows even if the login
+            // was promoted since.
+            body: JSON.stringify(Object.assign({
               split: splitRows.map(splitRowPayload),
               haul_type: splitHaulAnswer || '',
-            }),
+            }, haulMoneyHidden ? { moneyHidden: true } : null)),
           }
         );
         const j = await res.json();
@@ -13926,6 +13956,18 @@
         : num2((Number(gal) || 0) * (Number(perGal) || 0));
     }
 
+    // Where the rate box would be, below Payroll level 3 (haulMoneyHidden, the
+    // rule the split window's quarry rows and the haul prices follow): quarry
+    // pay rates are Payroll level 3 and admin only (api/lib/quarry-pay.js), so
+    // the window shows none, asks for none and sends none. The server keeps
+    // the rate the row was posted at, else takes the employee's rate on the
+    // quarry list (priceApprovalFromList).
+    function _qRateHidden(label) {
+      return `<label style="${Q_LABEL_STYLE}"><span>${label}</span>` +
+        `<span data-money-hidden="1" title="Quarry pay rates are shown at Payroll level 3 and admin only. This row keeps the rate it was posted at, or takes the employee's rate on the quarry list." ` +
+        `style="padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#94a3b8;font-size:13px;font-weight:400;letter-spacing:0;text-transform:none">${HAUL_NOT_SHOWN}</span></label>`;
+    }
+
     function quarryFieldsHtml(activity, row) {
       const r = row || {};
       if (activity === 'crushing') {
@@ -13953,6 +13995,7 @@
           // about, and full width leaves the seven boxes below it laid out
           // exactly as they were.
           _qProductField('q_productName', 'Product Crushed', r.productName),
+          haulMoneyHidden ? _qRateHidden('Hourly Rate ($/h)') :
           `<label style="${Q_LABEL_STYLE}"><span>Hourly Rate ($/h)</span>` +
             `<input type="number" step="0.01" min="0" id="q_hourlyRate" value="${escapeHtml(String(cRateVal))}" placeholder="0" title="${escapeHtml(cRateTitle)}" style="${Q_INPUT_STYLE}"></label>`,
           _qNumField('q_hoursCrushing',  'Hours Crushing',    r.hoursCrushing),
@@ -13990,6 +14033,7 @@
       return [
         _qListField('q_equipmentName', 'Equipment', r.equipmentName, quarryEquipOptions),
         _qListField('q_taskName',      'Task',      r.taskName,      quarryTaskOptions),
+        haulMoneyHidden ? _qRateHidden('Rate ($/h)') :
         `<label style="${Q_LABEL_STYLE}"><span>Rate ($/h)</span>` +
           `<input type="number" step="0.01" min="0" id="q_rate" value="${escapeHtml(String(rateVal))}" placeholder="0" title="${escapeHtml(rateTitle)}" style="${Q_INPUT_STYLE}"></label>`,
         `<label style="${Q_LABEL_STYLE}"><span>Fuel Gallons</span>` +
@@ -14058,8 +14102,13 @@
           if (seq !== quarryFetchSeq) return;
           const row = j && j.quarry && j.quarry.row ? j.quarry.row : null;
           const act = (j && j.quarry && j.quarry.activity) || activity;
+          // Sent without the quarry pay rate (below Payroll level 3: a login
+          // moved down while this page was open): from here on the window
+          // shows no rate box and sends no rate, redrawn even with no row.
+          const hidNow = !haulMoneyHidden && j && j.quarryRatesHidden === true;
+          if (hidNow) haulMoneyHidden = true;
           quarryRowLoad = 'loaded';
-          if (row) document.getElementById('quarryFields').innerHTML = quarryFieldsHtml(act, row);
+          if (row || hidNow) document.getElementById('quarryFields').innerHTML = quarryFieldsHtml(act, row);
         } catch (_) {
           // The boxes are still blank. That is fine for an approve — blank means
           // blank there — but on a re-edit it would save as a wipe of the posted
@@ -14078,13 +14127,15 @@
     bindBackdropClose(document.getElementById('quarryBackdrop'), closeQuarry);
 
     function _qval(id) { const el = document.getElementById(id); return el ? el.value : ''; }
+    // Below Payroll level 3 (haulMoneyHidden) no rate is sent: the window
+    // showed none, and the server prices the row (api/lib/quarry-pay.js).
     function collectQuarryFields(activity) {
       if (activity === 'crushing') {
         const productName = _qval('q_productName');
         return {
           productName,
           productId:      quarryProductIdFor(productName),
-          hourlyRate:     _qval('q_hourlyRate'),
+          ...(haulMoneyHidden ? null : { hourlyRate: _qval('q_hourlyRate') }),
           hoursCrushing:  _qval('q_hoursCrushing'),
           loadsToCrusher: _qval('q_loadsToCrusher'),
           tonsPerLoad:    _qval('q_tonsPerLoad'),
@@ -14100,7 +14151,7 @@
       return {
         equipmentName: _qval('q_equipmentName'),
         taskName:      _qval('q_taskName'),
-        rate:          _qval('q_rate'),
+        ...(haulMoneyHidden ? null : { rate: _qval('q_rate') }),
         fuelGallons:   _qval('q_fuelGallons'),
         // The injected quarry row stores ppg and the tracker recomputes fuel
         // cost = gallons × ppg, which is the total the read-only box showed.
@@ -14154,9 +14205,13 @@
       const action = quarryMode === 'approve' ? 'approve' : 'resplit';
       btn.disabled = true;
       try {
+        // moneyHidden: this window showed no quarry rate (below Payroll level
+        // 3), so the server prices the row even if the login was promoted
+        // since it opened.
         const res = await fetch(
           '/api/timesheet-entries?action=' + action + '&id=' + encodeURIComponent(quarryEntry.id),
-          { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ quarry }) }
+          { method: 'POST', headers: authHeaders(true),
+            body: JSON.stringify(Object.assign({ quarry }, haulMoneyHidden ? { moneyHidden: true } : null)) }
         );
         const j = await res.json();
         if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
@@ -16541,7 +16596,8 @@
       // When rates differ across employees, leave the field blank — buildBulkBody
       // then resolves each day's own rate. A value typed here overrides all.
       for (const g of groups) {
-        if (g.type !== 'quarry') continue;
+        // Below Payroll level 3 the card shows no rate and sends none.
+        if (g.type !== 'quarry' || haulMoneyHidden) continue;
         const rates = new Set(g.entries.map(e => bulkQuarryRate(e)));
         const field = g.activity === 'crushing' ? 'hourlyRate' : 'rate';
         if (rates.size === 1 && !String(g.template[field]).trim()) {
@@ -16594,6 +16650,14 @@
       const title = (o && o.title)     ? ` title="${escapeHtml(o.title)}"`     : '';
       return `<input type="number" min="0" step="0.01"${cls}${title} value="${escapeHtml(v)}" ` +
              `placeholder="${escapeHtml(ph || '0')}" oninput="bulkSet(${idx},'${field}',this.value)">`;
+    }
+    // A quarry card's rate below Payroll level 3 (haulMoneyHidden): quarry pay
+    // rates are Payroll level 3 and admin only, so no box and no rate sent;
+    // the server prices each day from the employee's rate on the quarry list
+    // (api/lib/quarry-pay.js).
+    function _bulkRateHidden() {
+      return `<span data-money-hidden="1" title="Quarry pay rates are shown at Payroll level 3 and admin only. Each day takes the employee's rate on the quarry list." ` +
+        `style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--muted);font-size:13px;font-weight:400;letter-spacing:0;text-transform:none">${HAUL_NOT_SHOWN}</span>`;
     }
     // Same reasoning as the single modal's _qProductField — a reporting
     // dimension gets the list, not a free-text box, it is required, and it is
@@ -17067,12 +17131,13 @@
         fields = `
           <div class="bulk-fields">
             <div class="bulk-field"><span>Product Crushed</span>${_bulkProduct(idx, 'productName', g.template.productName)}</div>
-            <div class="bulk-field"><span>Hourly Rate ($/h)</span>${_bulkNum(idx, 'hourlyRate', g.template.hourlyRate, 'auto · per employee')}</div>
+            <div class="bulk-field"><span>Hourly Rate ($/h)</span>${haulMoneyHidden ? _bulkRateHidden() : _bulkNum(idx, 'hourlyRate', g.template.hourlyRate, 'auto · per employee')}</div>
           </div>
           <div class="bulk-note">The product is required and tags every day on this card, so the tons report per
             material. If these days were not all crushing the same thing, approve them one at a time instead —
-            one card can only name one material. Blank rate uses each employee's own quarry rate; type a value
-            to apply one rate to every day. Hours crushing, loads, tons &amp; fuel are left blank — open a
+            one card can only name one material. ${haulMoneyHidden
+              ? 'Each day is priced at its employee\'s own quarry rate.'
+              : 'Blank rate uses each employee\'s own quarry rate; type a value to apply one rate to every day.'} Hours crushing, loads, tons &amp; fuel are left blank — open a
             single day to add them.</div>`;
       } else if (g.type === 'quarry') {
         badgeClass = 'quarry'; badgeText = 'Quarry Daily';
@@ -17081,10 +17146,11 @@
           <div class="bulk-fields">
             <div class="bulk-field"><span>Equipment</span>${_bulkList(idx, 'equipmentName', g.template.equipmentName, quarryEquipOptions, 'Select or type…')}</div>
             <div class="bulk-field"><span>Task</span>${_bulkList(idx, 'taskName', g.template.taskName, quarryTaskOptions, 'Select or type…')}</div>
-            <div class="bulk-field"><span>Rate ($/h)</span>${_bulkNum(idx, 'rate', g.template.rate, 'auto · per employee')}</div>
+            <div class="bulk-field"><span>Rate ($/h)</span>${haulMoneyHidden ? _bulkRateHidden() : _bulkNum(idx, 'rate', g.template.rate, 'auto · per employee')}</div>
           </div>
-          <div class="bulk-note">Blank uses each employee's own quarry rate; type a value to apply one rate to
-            every day. Fuel gallons &amp; PPG are left blank — open a single day to add them.</div>`;
+          <div class="bulk-note">${haulMoneyHidden
+            ? 'Each day is priced at its employee\'s own quarry rate.'
+            : 'Blank uses each employee\'s own quarry rate; type a value to apply one rate to every day.'} Fuel gallons &amp; PPG are left blank — open a single day to add them.</div>`;
       } else if (g.type === 'trucking') {
         badgeClass = 'trucking'; badgeText = prettyDiv(g.division);
         title = g.division === 'dust' ? 'Dust Control Tracking — dust hauls' : 'Truck Tracking';
@@ -17309,13 +17375,13 @@
 
     function renderBulkGroups() {
       // Below Payroll level 3 no card asks for a haul fee — each day bills its
-      // own customer's rate when it is approved — so the intro does not ask
-      // for one either. The quarry cards' rate box is still set here. Redone
-      // on every paint: haulMoneyHidden can turn on while the card is open,
-      // when the rates' answer says this login no longer sees them.
+      // own customer's rate when it is approved — or for a quarry rate (each
+      // day takes its employee's), so the intro asks for neither. Redone on
+      // every paint: haulMoneyHidden can turn on while the card is open, when
+      // the rates' answer says this login no longer sees them.
       const introSet = document.getElementById('bulkIntroSet');
       if (introSet) introSet.textContent = haulMoneyHidden
-        ? 'Set the cost code / sub code (or quarry rate)'
+        ? 'Set the cost code / sub code'
         : 'Set the cost code / sub code (or haul fee, rate)';
       const wrap = document.getElementById('bulkGroupsWrap');
       const focus = _bulkFocusSnapshot();
@@ -17604,23 +17670,31 @@
         return { split: rows };
       }
       if (g.type === 'quarry') {
+        // Below Payroll level 3 the card showed no rate: none is sent, and
+        // moneyHidden has the server price each day even if the login was
+        // promoted since (api/lib/quarry-pay.js).
+        const hidden = haulMoneyHidden;
         if (g.activity === 'crushing') {
           const hourlyRate = String(g.template.hourlyRate).trim() !== ''
             ? g.template.hourlyRate : bulkQuarryRate(e);
           const productName = String(g.template.productName || '');
-          return { quarry: {
+          const quarry = {
             productName, productId: quarryProductIdFor(productName),
             hourlyRate, hoursCrushing: 0, fuelGallons: 0,
             fuelCost: 0, loadsToCrusher: 0, tonsPerLoad: 0, comments: '',
-          } };
+          };
+          if (hidden) delete quarry.hourlyRate;
+          return hidden ? { quarry, moneyHidden: true } : { quarry };
         }
         const rate = String(g.template.rate).trim() !== ''
           ? g.template.rate : bulkQuarryRate(e);
-        return { quarry: {
+        const quarry = {
           equipmentName: String(g.template.equipmentName || ''),
           taskName:      String(g.template.taskName || ''),
           rate, fuelGallons: 0, ppg: 0,
-        } };
+        };
+        if (hidden) delete quarry.rate;
+        return hidden ? { quarry, moneyHidden: true } : { quarry };
       }
       if (g.type === 'trucking') {
         // ONE box prices every day on this card, so it is only sent when it

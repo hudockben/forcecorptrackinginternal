@@ -5412,12 +5412,14 @@ const handlePayroll = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
   // Below Payroll level 3, an entry in any answer here carries no price on a
-  // split row it sent to Trucking or Dust Control (api/lib/dust-haul-pay.js).
+  // split row it sent to Trucking or Dust Control (api/lib/dust-haul-pay.js),
+  // and no pay rate on one it sent to the quarry (api/lib/quarry-pay.js).
   {
     const DH = require('./lib/dust-haul-pay');
-    if (!DH.seesHaulPrices(payload)) {
+    const QP = require('./lib/quarry-pay');
+    if (!DH.seesHaulPrices(payload) || !QP.seesPayrollPay(payload)) {
       const json = res.json.bind(res);
-      res.json = body => json(DH.entryAnswerForCaller(body, payload));
+      res.json = body => json(QP.entryAnswerForCaller(DH.entryAnswerForCaller(body, payload), payload));
     }
   }
 
@@ -5456,9 +5458,12 @@ const handlePayroll = async (req, res) => {
   // approver below Payroll level 3 is not sent the quarry list's rates, so
   // the quarry rows its approval or re-split writes are priced from that list
   // here, whatever its modal sent. Nothing is approved when it cannot be read.
+  // The same for a window that was opened there (its body says moneyHidden: a
+  // login promoted since), which showed no rate box for a row it split to the
+  // quarry and sent no rate for it.
   if (req.method === 'POST' && (req.query.action === 'approve' || req.query.action === 'resplit') && canAdmin) {
     const QP = require('./lib/quarry-pay');
-    if (!QP.seesPayrollPay(payload)) {
+    if (!QP.seesPayrollPay(payload) || (req.body && req.body.moneyHidden === true)) {
       try { await QP.priceApprovalFromList(sql, companyCode, safeInt(req.query.id), req.body); }
       catch (err) {
         console.error('[timesheet-entries] quarry list rate unread:', err.message);
@@ -7781,10 +7786,14 @@ const handlePayroll = async (req, res) => {
       `;
       if (entryRow && entryRow.division === 'quarry') {
         const { activity, row } = await quarrySplitForEntry(sql, companyCode, entryRow);
-        // Below Payroll level 3 without its pay rate (api/lib/quarry-pay.js):
-        // that approver's re-split is priced from the quarry list.
+        // Below Payroll level 3 without its pay rate (api/lib/quarry-pay.js),
+        // and the answer says so (quarryRatesHidden), so a payroll page opened
+        // at level 3 whose login was lowered since greys its rate box too:
+        // that approver's re-split is priced from the posted rate or the list.
+        const QP = require('./lib/quarry-pay');
         res.setHeader('Cache-Control', 'private, no-store');
-        return res.json({ quarry: { activity, row: require('./lib/quarry-pay').splitRowForCaller(row, payload) } });
+        const quarry = { activity, row: QP.splitRowForCaller(row, payload) };
+        return res.json(QP.seesPayrollPay(payload) ? { quarry } : { quarry, quarryRatesHidden: true });
       }
       // The same gate the injection uses, not `division === 'trucking'`: a dust
       // customer haul writes a Truck Tracking row too, and pre-filling only half
@@ -7883,7 +7892,17 @@ const handlePayroll = async (req, res) => {
       // See timesheet_entries.split_destinations.
       const storedRaw = entryRow ? entryRow.split_destinations : null;
       const stored = Array.isArray(storedRaw) ? storedRaw : [];
-      return res.json({ split: daily.concat(require('./lib/dust-haul-pay').splitDestsForCaller(stored, payload)) });
+      // Below Payroll level 3, a row sent to Trucking or Dust Control without
+      // its price (api/lib/dust-haul-pay.js), and one sent to the quarry
+      // without its pay rate (api/lib/quarry-pay.js), and the answer says so
+      // (quarryRatesHidden), so the window shows no rate box for it and sends
+      // none: that approver's save is priced from the list or the posted rate.
+      const QP = require('./lib/quarry-pay');
+      const shown = QP.splitDestsForCaller(require('./lib/dust-haul-pay').splitDestsForCaller(stored, payload), payload);
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(QP.seesPayrollPay(payload)
+        ? { split: daily.concat(shown) }
+        : { split: daily.concat(shown), quarryRatesHidden: true });
     }
 
     // ── PUT — update fields ───────────────────────────────────────────────

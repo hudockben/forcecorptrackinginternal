@@ -39,6 +39,19 @@
  * rate it was not sent as blank: every stored rate it sends blank is kept
  * (a rate it types is taken). Such a page cannot clear a rate until it is
  * reloaded.
+ *
+ * Payroll's approvals write quarry rows too: a quarry day's own row, and a
+ * row another day's split sends to the quarry (a turf day's hours spent at
+ * the pit). Their rate is Payroll level 3 and admin only (seesPayrollPay):
+ * below that, GET ?action=split (whose answer says quarryRatesHidden), the
+ * entry answers' proposed_split and the audit log's copies of an entry carry
+ * no quarry rate (splitRowForCaller, splitDestsForCaller); payroll's quarry
+ * window, split window and bulk card show none and send none; and the
+ * approval or re-split is priced on the server as level 3's window would
+ * pre-fill it: the rate the entry's own stored split gives the row, else the
+ * rate it was posted at, else the quarry list's (priceApprovalFromList). So
+ * is one from any of those windows opened below level 3 whose login was
+ * promoted since (its body says moneyHidden).
  */
 
 const { hasDivisionAccess, levelFor } = require('./auth');
@@ -301,24 +314,66 @@ function postedRate(rows, entryId, activity, employee) {
   return rates[0];
 }
 
+/** Whether entry `entryId` has quarry rows posted in `rows` that name another employee than `employee` (the roster changed since). */
+function postedForAnother(rows, entryId, employee) {
+  const prefix = `tsq-${entryId}-`;
+  return (Array.isArray(rows) ? rows : [])
+    .some(r => isObj(r) && String(r.id || '').startsWith(prefix) && !sameEmployee(r, employee));
+}
+
+/**
+ * The rates an entry's own stored split gave the rows it sent to the quarry,
+ * per activity in the split's order ({ daily: [77.77, 50], crushing: [..] };
+ * null for a row with no rate above $0): the rows its approval or re-split
+ * sent to a tab like the quarry's (split_destinations, which GET
+ * ?action=split hands level 3's window), else, once it was un-approved, the
+ * split the day was approved with (proposed_split, where coded_source says
+ * the approver wrote it, which level 3's window opens on). These are what
+ * Payroll level 3's window pre-fills, row by row.
+ */
+function storedSplitRates(entry) {
+  const toQuarry = rows => (Array.isArray(rows) ? rows : [])
+    .filter(r => isObj(r) && isObj(r.dest) && norm(r.dest.division) === 'quarry');
+  let rows = toQuarry(entry && entry.split_destinations);
+  if (!rows.length && entry && entry.coded_source === 'approve') rows = toQuarry(entry.proposed_split);
+  const out = { daily: [], crushing: [] };
+  rows.forEach(r => {
+    const a = activityOf(r.dest.job_id);
+    if (!a) return;
+    const x = isObj(r.dest.extras) ? r.dest.extras : {};
+    const v = a === 'crushing' ? x.hourlyRate : x.rate;
+    const n = blank(v) ? NaN : Number(v);
+    out[a].push(Number.isFinite(n) && n > 0 ? n : null);
+  });
+  return out;
+}
+
 /**
  * An approval (or a re-split) of entry `entryId` from an approver below
  * Payroll level 3, who is not sent the quarry rates: every quarry rate in its
  * body (the quarry fields, and each split row sent to the quarry) is set on
- * the server, whatever was sent. Where the entry already has its quarry rows
- * posted in that activity for the same employee, at one rate (a re-split, or
- * an approval posted again), that rate stays: a rate Payroll level 3 typed
- * is never replaced by a login that cannot see it. Otherwise it is the
- * employee's rate on the list as stored. A quarry day's own row is priced
- * so whether or not the body carries its fields (quarry fields sent as
- * anything but an object are read as none), and so is a split row sent to
- * the quarry: none of them is ever written at $0 for want of a rate. Throws
- * when the entry, the list or the posted rows cannot be read (the caller
- * refuses the approval).
+ * the server, whatever was sent, as Payroll level 3's window would pre-fill
+ * it, so a rate level 3 typed is not replaced by a login that cannot see it:
+ *   - a split row sent to the quarry takes the rate the entry's own stored
+ *     split gives the row at its place in that activity (storedSplitRates:
+ *     on a re-split, and on an approval after an un-approve, whose posted
+ *     rows are gone), row by row, so rows level 3 priced differently keep
+ *     their own rates;
+ *   - else, where the entry already has its quarry rows posted in that
+ *     activity at one rate (a re-split of a quarry day, or an approval
+ *     posted again), that rate;
+ *   - else the employee's rate on the list as stored.
+ * Neither stored nor posted rate is kept once the rows would name another
+ * employee than the posted ones (the quarry roster changed): that one's list
+ * rate. A quarry day's own row is priced so whether or not the body carries
+ * its fields (quarry fields sent as anything but an object are read as none),
+ * and so is a split row sent to the quarry: none of them is ever written at
+ * $0 for want of a rate. Throws when the entry, the list or the posted rows
+ * cannot be read (the caller refuses the approval).
  */
 async function priceApprovalFromList(sql, companyCode, entryId, body) {
   if (!isObj(body) || !entryId) return 0;
-  const entry = await sql`SELECT username, division, entry_type, job_id FROM timesheet_entries WHERE id = ${entryId} AND company_code = ${companyCode}`;
+  const entry = await sql`SELECT username, division, entry_type, job_id, split_destinations, proposed_split, coded_source FROM timesheet_entries WHERE id = ${entryId} AND company_code = ${companyCode}`;
   if (!entry.length) return 0;
   const targets = [];
   // The entry's own quarry row (timesheet-entries.js needsQuarry, and the
@@ -330,7 +385,7 @@ async function priceApprovalFromList(sql, companyCode, entryId, body) {
     body.split.forEach(r => {
       if (!isObj(r) || !isObj(r.dest) || norm(r.dest.division) !== 'quarry') return;
       if (!isObj(r.dest.quarry)) r.dest.quarry = {};
-      targets.push({ q: r.dest.quarry, activity: activityOf(r.dest.job_id) });
+      targets.push({ q: r.dest.quarry, activity: activityOf(r.dest.job_id), split: true });
     });
   }
   if (!targets.length) return 0;
@@ -351,12 +406,20 @@ async function priceApprovalFromList(sql, companyCode, entryId, body) {
     const hit = exact || (suffix.length === 1 ? suffix[0] : null);
     employee = hit ? { employeeId: hit.id || '', employeeName: hit.name || login } : { employeeId: '', employeeName: login };
   }
+  const another = {};
   for (const a of activities) {
     const rows = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:${ACTIVITY_KEY[a]}`}`;
     posted[a] = postedRate(rows.length ? rows[0].value : null, entryId, a, employee);
+    another[a] = postedForAnother(rows.length ? rows[0].value : null, entryId, employee);
   }
-  targets.forEach(({ q, activity }) => {
-    const keep = activity && posted[activity] != null ? posted[activity] : null;
+  const stored = storedSplitRates(entry[0]);
+  const place = { daily: 0, crushing: 0 };
+  targets.forEach(({ q, activity, split }) => {
+    // The split row's place among the rows sent to its activity, matched to
+    // the same place in the stored split.
+    const fromSplit = split && activity ? stored[activity][place[activity]++] : null;
+    const keep = activity && !another[activity] && fromSplit != null ? fromSplit
+      : (activity && posted[activity] != null ? posted[activity] : null);
     q.rate = keep != null ? keep : rate;
     q.hourlyRate = keep != null ? keep : rate;
   });
@@ -366,11 +429,51 @@ async function priceApprovalFromList(sql, companyCode, entryId, body) {
 /**
  * The quarry row GET ?action=split hands the payroll modal, for an approver
  * below Payroll level 3: without its pay rate (its approval or re-split is
- * priced from the list on the server, above).
+ * priced from the list on the server, above). The same for a row another
+ * day's split sent to the quarry: splitDestsForCaller, below.
  */
 function splitRowForCaller(row, payload) {
   if (!isObj(row) || seesPayrollPay(payload)) return row;
   return without(without(row, 'rate'), 'hourlyRate');
+}
+
+/**
+ * The rows a turf (or any other) day's split sent to the quarry, as `payload`
+ * may read them: below Payroll level 3, without their pay rate (the stored
+ * split rows, GET ?action=split, and the split a day was approved with,
+ * proposed_split, in the entry answers and the audit log's copies). Rows
+ * sent anywhere else come as they are (api/lib/dust-haul-pay.js handles
+ * Trucking and Dust Control). That approver's approval or re-split is
+ * priced from the list or the posted rate (priceApprovalFromList).
+ */
+function splitDestsForCaller(rows, payload) {
+  if (!Array.isArray(rows) || seesPayrollPay(payload)) return rows;
+  return rows.map(r => {
+    if (!isObj(r) || !isObj(r.dest) || !isObj(r.dest.extras)) return r;
+    if (norm(r.dest.division) !== 'quarry') return r;
+    return Object.assign({}, r, { dest: Object.assign({}, r.dest, { extras: without(without(r.dest.extras, 'rate'), 'hourlyRate') }) });
+  });
+}
+
+/** A timesheet entry as an answer hands it to `payload`: its proposed_split on the terms of splitDestsForCaller. */
+function entryForCaller(entry, payload) {
+  if (!isObj(entry) || !Array.isArray(entry.proposed_split) || seesPayrollPay(payload)) return entry;
+  return Object.assign({}, entry, { proposed_split: splitDestsForCaller(entry.proposed_split, payload) });
+}
+
+/** An answer of /api/timesheet-entries ({ entry } or { entries }), as `payload` may read it. */
+function entryAnswerForCaller(body, payload) {
+  if (!isObj(body) || seesPayrollPay(payload)) return body;
+  let out = body;
+  if (isObj(body.entry)) out = Object.assign({}, out, { entry: entryForCaller(body.entry, payload) });
+  if (Array.isArray(body.entries)) out = Object.assign({}, out, { entries: body.entries.map(e => entryForCaller(e, payload)) });
+  return out;
+}
+
+/** The events /api/timesheet-audit-log answers: each copy of an entry (snapshot) on the terms of entryForCaller. */
+function auditEventsForCaller(events, payload) {
+  if (!Array.isArray(events) || seesPayrollPay(payload)) return events;
+  return events.map(ev => (isObj(ev) && isObj(ev.snapshot) ? Object.assign({}, ev, { snapshot: entryForCaller(ev.snapshot, payload) }) : ev));
 }
 
 /** A partial update (PATCH) of a record with pay in it, below Quarry level 3: refused. */
@@ -380,4 +483,5 @@ module.exports = {
   PAY_KEYS, ROW_RATE_FIELD, isPayKey, seesQuarryPay, seesPayrollPay, seesPayIn,
   forCaller, keepOnSave, refusesPatch, listRateFor, sameEmployee,
   QUARRY_DEFAULT_RATE, approvalListRate, priceApprovalFromList, splitRowForCaller, postedRate,
+  splitDestsForCaller, entryAnswerForCaller, auditEventsForCaller,
 };

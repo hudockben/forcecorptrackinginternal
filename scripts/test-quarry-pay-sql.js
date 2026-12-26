@@ -35,12 +35,24 @@
  *                pay is answered payKept
  *   PATCH        of those records below Quarry level 3: refused
  *   Payroll      level 3 is sent the list's rates (still moneyHidden); an
- *                approver below it is not, nor a re-split's row rate, and its
- *                quarry approval or re-split stores the employee's list rate
- *                whatever its modal sent, or when it sends no quarry fields;
- *                an ambiguous surname takes the default; a re-split keeps
- *                the rate the day was posted at while its employee is the
- *                same
+ *                approver below it is not, nor a re-split's row rate (the
+ *                answer says quarryRatesHidden), and its quarry approval or
+ *                re-split stores the employee's list rate whatever its modal
+ *                sent, or when it sends no quarry fields; an ambiguous
+ *                surname takes the default; a re-split keeps the rate the day
+ *                was posted at while its employee is the same
+ *   turf rows    a turf day's split rows sent to the quarry: below Payroll
+ *                level 3 none of GET ?action=split (which says
+ *                quarryRatesHidden), the entry list's proposed_split and the
+ *                audit log's copies carries their rate; that approver's
+ *                approval or re-split sending no rate (or a typed one) is
+ *                priced from the list, or keeps the posted rate; so is one
+ *                from a window opened there whose login was promoted since
+ *                (moneyHidden); the rates level 3 typed are kept row by row
+ *                from the entry's own stored split, after an un-approve and
+ *                for rows at different rates, until the rows would name
+ *                another employee; Payroll level 3 reads and types the rate
+ *                as before
  *   stamped rows a quarry day payroll approved, its row stamped by the
  *                injection's write: read below level 3 without its rate or
  *                the stamps; a level 2 save of that copy, unchanged or with an
@@ -97,8 +109,9 @@ const jwt = require('jsonwebtoken');
 const { MIN_PAGE_REV } = require(path.join(ROOT, 'api/lib/page-rev.js'));
 const { accessFromRow } = require(path.join(ROOT, 'api/lib/auth.js'));
 const H = {
-  data: require(path.join(ROOT, 'api/data/[key].js')),
-  ts:   require(path.join(ROOT, 'api/timesheet-entries.js')),
+  data:  require(path.join(ROOT, 'api/data/[key].js')),
+  ts:    require(path.join(ROOT, 'api/timesheet-entries.js')),
+  audit: require(path.join(ROOT, 'api/timesheet-audit-log.js')),
 };
 const digests = require(path.join(ROOT, 'api/lib/mathis-digests.js'));
 
@@ -145,6 +158,7 @@ const PEOPLE = {
   Q_ADMIN: { quarry: 'admin' }, Q_L3: { quarry: 'level3' }, Q_L2: { quarry: 'level2' }, Q_L1: { quarry: 'level1' },
   IC_ONLY: { intercompany: 'level3' }, IC_Q3: { intercompany: 'level2', quarry: 'level3' }, IC_Q2: { intercompany: 'admin', quarry: 'level2' },
   PR3_Q1: { payroll: 'level3', quarry: 'level1' }, PR1_Q1: { payroll: 'level1', quarry: 'level1' },
+  PR_UP: { payroll: 'level1', quarry: 'level1' },
   T_ADMIN_Q2: { turf: 'admin', quarry: 'level2' },
   PROMOTED: { quarry: 'level2' },
   WORKER: { timesheet: 'level1' },
@@ -655,8 +669,11 @@ async function main() {
     const row1 = g1.body && g1.body.quarry && g1.body.quarry.row;
     assert('GET ?action=split by an approver below Payroll level 3: the row without its rate',
       g1.statusCode === 200 && row1 && !('rate' in row1) && !('hourlyRate' in row1) && row1.hours === 8 && noStoreOf(g1), show(g1));
+    assert('  and says quarryRatesHidden (a payroll page opened at level 3 whose login was lowered since greys its rate box)',
+      g1.statusCode === 200 && g1.body.quarryRatesHidden === true, show(g1));
     const g3 = await call(H.ts, 'GET', { action: 'split', id: String(id1) }, undefined, U.PR3_Q1);
     assert('  Payroll level 3: the rate', g3.statusCode === 200 && g3.body.quarry && g3.body.quarry.row && g3.body.quarry.row.rate === 30, show(g3));
+    assert('  …and no quarryRatesHidden', g3.statusCode === 200 && !('quarryRatesHidden' in g3.body), show(g3));
   }
   {
     // Payroll level 3 approves a quarry day at a typed rate that is not the
@@ -702,6 +719,167 @@ async function main() {
     assert('  once the row names another employee (the roster changed), that employee\'s list rate (30), never the typed 99',
       rs3.statusCode === 200 && moved && moved.employeeId === 'emp-2' && moved.rate === 30, `${show(rs3)} ${J(moved)}`);
     await q(`DELETE FROM quarry_employees WHERE company_code = $1`, [CO]);
+    for (const r of roster) {
+      await q(`INSERT INTO quarry_employees (id, company_code, name, rate, sort_order) VALUES ($1, $2, $3, $4, $5)`, [r.id, CO, r.name, r.rate, r.sort_order]);
+    }
+    await seed('fct_quarry_daily', DAILY());
+    await seed('fct_quarry_crushing', CRUSH());
+  }
+
+  console.log('\nA turf day\'s rows sent to the quarry: their pay rate only at Payroll level 3');
+  {
+    await seed('fct_quarry_lists', LISTS());
+    await seed('fct_quarry_daily', DAILY());
+    await seed('fct_quarry_crushing', CRUSH());
+    // The library on its own.
+    let QP = null;
+    try { QP = require(path.join(ROOT, 'api/lib/quarry-pay.js')); } catch { QP = null; }
+    const hasFn = !!QP && typeof QP.splitDestsForCaller === 'function';
+    assert('api/lib/quarry-pay.js has splitDestsForCaller', hasFn);
+    if (hasFn) {
+      const below = { companyCode: CO, divisionRoles: { payroll: 'level1' }, allowedDivisions: ['payroll'] };
+      const l3 = { companyCode: CO, divisionRoles: { payroll: 'level3' }, allowedDivisions: ['payroll'] };
+      const rows = [
+        { labor_hours: 3, dest: { division: 'quarry', job_id: 'crushing:loc-1', extras: { hourlyRate: 77.77, productName: 'Product 7A' } } },
+        { labor_hours: 5, dest: { division: 'quarry', job_id: 'daily:loc-1', extras: { rate: 77.77, fuelGallons: 0 } } },
+        { labor_hours: 1, dest: { division: 'trucking', job_id: 'Hauler', extras: { start_time: '06:00', rate: 'kept' } } },
+        { labor_hours: 1, cost_code: 'Earthwork' },
+      ];
+      const out = QP.splitDestsForCaller(rows, below);
+      assert('below Payroll level 3: a row sent to the quarry without its rate (rate, hourlyRate), the rest of it as stored; other rows as they are',
+        !J(out).includes('77.77') && out[0].dest.extras.productName === 'Product 7A' && out[1].dest.extras.fuelGallons === 0
+        && out[2] === rows[2] && out[3] === rows[3] && J(rows).includes('77.77'), J(out));
+      assert('  and as stored at level 3', QP.splitDestsForCaller(rows, l3) === rows);
+    }
+
+    // Payroll level 3 approves a turf day, 3 hours to Crushing and 5 to Daily,
+    // each at a typed 77.77 (the list has 30 for this employee).
+    const mk = async date => (await q(`INSERT INTO timesheet_entries (company_code, user_id, username, entry_type, work_date, status, division, job_id, job_label, computed_hours, start_time, end_time, submitted_at)
+      VALUES ($1, $2, 'two', 'daily', $3, 'submitted', 'turf', 'p-turf-1', 'Example Field', 8, '07:00', '15:00', NOW()) RETURNING id`, [CO, U.WORKER.id, date]))[0].id;
+    const splitBody = (rate, extra) => Object.assign({ haul_type: '', split: [
+      { cost_code: '', sub_code: '', labor_hours: 3, equip_hours: 0, quantity: 0, is_travel: false, is_haul: false,
+        dest: { division: 'quarry', job_id: 'crushing:loc-1', job_label: 'Crushing — Pit 10',
+          quarry: Object.assign({ productId: 'prod-1', productName: 'Product 7A' }, rate == null ? {} : { hourlyRate: rate }) } },
+      { cost_code: '', sub_code: '', labor_hours: 5, equip_hours: 0, quantity: 0, is_travel: false, is_haul: false,
+        dest: { division: 'quarry', job_id: 'daily:loc-1', job_label: 'Daily — Pit 10', quarry: rate == null ? {} : { rate } } },
+    ] }, extra || {});
+    const posted = async id => {
+      const c = ((await blob('fct_quarry_crushing')) || []).filter(x => String(x.id).startsWith(`tsq-${id}-`));
+      const d = ((await blob('fct_quarry_daily')) || []).filter(x => String(x.id).startsWith(`tsq-${id}-`));
+      return J([c.map(x => x.hourlyRate), d.map(x => x.rate)]);
+    };
+    const tId = await mk('2026-06-15');
+    const a = await call(H.ts, 'POST', { action: 'approve', id: String(tId) }, splitBody(77.77), U.PR3_Q1);
+    assert('(guard) Payroll level 3 approves it: both quarry rows posted at 77.77',
+      a.statusCode === 200 && (await posted(tId)) === J([[77.77], [77.77]]), `${show(a)} ${await posted(tId)}`);
+
+    // The three answers that carry the split.
+    const g1 = await call(H.ts, 'GET', { action: 'split', id: String(tId) }, undefined, U.PR1_Q1);
+    const sp1 = (g1.body && g1.body.split) || [];
+    assert('GET ?action=split below Payroll level 3: the two rows sent to the quarry, without their rate (77.77), says quarryRatesHidden, no-store',
+      g1.statusCode === 200 && sp1.length === 2 && !J(g1.body).includes('77.77') && g1.body.quarryRatesHidden === true && noStoreOf(g1)
+      && sp1.every(r => r.dest && r.dest.division === 'quarry' && r.dest.extras && !('rate' in r.dest.extras) && !('hourlyRate' in r.dest.extras))
+      && (sp1.find(r => /^crushing/.test(r.dest.job_id)) || { dest: { extras: {} } }).dest.extras.productName === 'Product 7A', show(g1));
+    const g3 = await call(H.ts, 'GET', { action: 'split', id: String(tId) }, undefined, U.PR3_Q1);
+    assert('  Payroll level 3: the rate on each, no quarryRatesHidden',
+      g3.statusCode === 200 && (J(g3.body).match(/77\.77/g) || []).length === 2 && !g3.body.quarryRatesHidden, show(g3));
+    const list = who => call(H.ts, 'GET', { scope: 'all', status: 'submitted_approved', from: '2026-06-01', to: '2026-06-30' }, undefined, U[who]);
+    const mine = r => ((r.body && r.body.entries) || []).find(x => String(x.id) === String(tId));
+    const l1 = await list('PR1_Q1'), l3 = await list('PR3_Q1');
+    const ps1 = (mine(l1) || {}).proposed_split || [];
+    assert('the entry list below Payroll level 3: the split the day was approved with (proposed_split), without the rate',
+      l1.statusCode === 200 && ps1.length === 2 && !J(mine(l1)).includes('77.77')
+      && ps1.every(r => r.dest && r.dest.extras && !('rate' in r.dest.extras) && !('hourlyRate' in r.dest.extras)), `${l1.statusCode} ${J(mine(l1))}`);
+    assert('  Payroll level 3: with it', l3.statusCode === 200 && J(mine(l3)).includes('77.77'), J(mine(l3)));
+    const audit = who => call(H.audit, 'GET', { entry_id: String(tId) }, undefined, U[who]);
+    const a1 = await audit('PR1_Q1'), a3 = await audit('PR3_Q1');
+    const snaps1 = ((a1.body && a1.body.events) || []).filter(ev => ev.snapshot && Array.isArray(ev.snapshot.proposed_split));
+    assert('the audit log below Payroll level 3: its copies of the entry carry the split, without the rate',
+      a1.statusCode === 200 && snaps1.length >= 1 && !J(a1.body).includes('77.77'), show(a1));
+    assert('  Payroll level 3: with it', a3.statusCode === 200 && J(a3.body).includes('77.77'), show(a3).slice(0, 400));
+
+    // Its re-split below Payroll level 3, as this page sends it (no rate,
+    // moneyHidden) and as the page from before sends it (a typed rate): the
+    // posted rate stays.
+    const r1 = await call(H.ts, 'POST', { action: 'resplit', id: String(tId) }, splitBody(null, { moneyHidden: true }), U.PR1_Q1);
+    assert('a re-split below Payroll level 3 sending no rate: 200, both rows keep 77.77',
+      r1.statusCode === 200 && (await posted(tId)) === J([[77.77], [77.77]]), `${show(r1)} ${await posted(tId)}`);
+    const r2 = await call(H.ts, 'POST', { action: 'resplit', id: String(tId) }, splitBody(999), U.PR1_Q1);
+    assert('  one sending a typed 999 (the page from before): still 77.77',
+      r2.statusCode === 200 && (await posted(tId)) === J([[77.77], [77.77]]), `${show(r2)} ${await posted(tId)}`);
+    const re1 = (r1.body && r1.body.entry) || null;
+    assert('  its answer\'s entry carries no rate either', !!re1 && !J(r1.body).includes('77.77'), J(r1.body).slice(0, 300));
+
+    // A fresh turf day approved below Payroll level 3 with no rate: the list's (30).
+    const fId = await mk('2026-06-16');
+    const f1 = await call(H.ts, 'POST', { action: 'approve', id: String(fId) }, splitBody(null, { moneyHidden: true }), U.PR1_Q1);
+    assert('a fresh turf day approved below Payroll level 3 sending no rate: each quarry row at the employee\'s list rate (30), never $0',
+      f1.statusCode === 200 && (await posted(fId)) === J([[30], [30]]), `${show(f1)} ${await posted(fId)}`);
+
+    // A window opened below Payroll level 3, the login promoted to level 3
+    // since: it showed no rate box and sends none, but says moneyHidden.
+    await setRoles(U.PR_UP, { payroll: 'level3', quarry: 'level1' });
+    const uId = await mk('2026-06-17');
+    const u1 = await call(H.ts, 'POST', { action: 'approve', id: String(uId) }, splitBody(null, { moneyHidden: true }), U.PR_UP);
+    assert('a window opened below Payroll level 3 whose login was promoted since (moneyHidden, no rate): approved, each row at the list rate (30)',
+      u1.statusCode === 200 && (await posted(uId)) === J([[30], [30]]), `${show(u1)} ${await posted(uId)}`);
+    const u2 = await call(H.ts, 'POST', { action: 'resplit', id: String(tId) }, splitBody(null, { moneyHidden: true }), U.PR_UP);
+    assert('  its re-split of the day level 3 posted at 77.77 keeps 77.77',
+      u2.statusCode === 200 && (await posted(tId)) === J([[77.77], [77.77]]), `${show(u2)} ${await posted(tId)}`);
+
+    // Payroll level 3 as before: a typed rate is stored; one sent blank is refused.
+    const t3 = await call(H.ts, 'POST', { action: 'resplit', id: String(tId) }, splitBody(81.5), U.PR3_Q1);
+    assert('Payroll level 3 re-splits at a typed 81.5: stored as typed',
+      t3.statusCode === 200 && (await posted(tId)) === J([[81.5], [81.5]]), `${show(t3)} ${await posted(tId)}`);
+    const zId = await mk('2026-06-18');
+    const z3 = await call(H.ts, 'POST', { action: 'approve', id: String(zId) }, splitBody(null), U.PR3_Q1);
+    assert('  and one sending no rate (and not moneyHidden) is still asked for one, nothing posted',
+      z3.statusCode === 400 && /hourly rate/.test(J(z3.body)) && (await posted(zId)) === J([[], []]), `${show(z3)} ${await posted(zId)}`);
+    await setRoles(U.PR_UP, PEOPLE.PR_UP);
+
+    // The rates level 3 typed, kept row by row from the entry's own stored
+    // split, as level 3's window pre-fills them: after an un-approve (the
+    // posted rows are gone; the split the day was approved with keeps them)
+    // and on a re-split of rows at different rates (no one posted rate).
+    // The roster names the login's employee (Test Employee Two) here.
+    const roster = await q(`SELECT id, name, rate, sort_order FROM quarry_employees WHERE company_code = $1`, [CO]);
+    await q(`DELETE FROM quarry_employees WHERE company_code = $1`, [CO]);
+    await q(`INSERT INTO quarry_employees (id, company_code, name, rate) VALUES ('emp-2', $1, 'Test Employee Two', 30)`, [CO]);
+    const aId = await mk('2026-06-19');
+    const ap3 = await call(H.ts, 'POST', { action: 'approve', id: String(aId) }, splitBody(77.77), U.PR3_Q1);
+    const un3 = await call(H.ts, 'POST', { action: 'unapprove', id: String(aId) }, {}, U.PR3_Q1);
+    assert('(guard) Payroll level 3 approves a turf day at 77.77 and un-approves it: its quarry rows are taken out',
+      ap3.statusCode === 200 && un3.statusCode === 200 && (await posted(aId)) === J([[], []]), `${show(ap3)} ${show(un3)} ${await posted(aId)}`);
+    const ra1 = await call(H.ts, 'POST', { action: 'approve', id: String(aId) }, splitBody(null, { moneyHidden: true }), U.PR1_Q1);
+    assert('re-approved below Payroll level 3 with no rate: each row at the rate level 3 typed (77.77, from the split the day was approved with), not the list\'s 30',
+      ra1.statusCode === 200 && (await posted(aId)) === J([[77.77], [77.77]]), `${show(ra1)} ${await posted(aId)}`);
+    const un1 = await call(H.ts, 'POST', { action: 'unapprove', id: String(aId) }, {}, U.PR1_Q1);
+    await setRoles(U.PR_UP, { payroll: 'level3', quarry: 'level1' });
+    const ru = await call(H.ts, 'POST', { action: 'approve', id: String(aId) }, splitBody(null, { moneyHidden: true }), U.PR_UP);
+    assert('  the same from a window opened below level 3 whose login was promoted since (moneyHidden): 77.77',
+      un1.statusCode === 200 && ru.statusCode === 200 && (await posted(aId)) === J([[77.77], [77.77]]), `${show(un1)} ${show(ru)} ${await posted(aId)}`);
+    await setRoles(U.PR_UP, PEOPLE.PR_UP);
+
+    const twoDaily = (r1, r2, extra) => Object.assign({ haul_type: '', split: [r1, r2].map((rate, i) => ({
+      cost_code: '', sub_code: '', labor_hours: i ? 5 : 3, equip_hours: 0, quantity: 0, is_travel: false, is_haul: false,
+      dest: { division: 'quarry', job_id: 'daily:loc-1', job_label: 'Daily — Pit 10', quarry: rate == null ? {} : { rate } } })) }, extra || {});
+    const bId = await mk('2026-06-20');
+    const b3 = await call(H.ts, 'POST', { action: 'approve', id: String(bId) }, twoDaily(77.77, 50), U.PR3_Q1);
+    assert('(guard) Payroll level 3 approves a turf day with two Daily rows, at 77.77 and 50',
+      b3.statusCode === 200 && (await posted(bId)) === J([[], [77.77, 50]]), `${show(b3)} ${await posted(bId)}`);
+    const b1 = await call(H.ts, 'POST', { action: 'resplit', id: String(bId) }, twoDaily(null, null, { moneyHidden: true }), U.PR1_Q1);
+    assert('a re-split of it below Payroll level 3, the rows unchanged and no rate: each keeps its own rate (77.77, 50), not the list\'s 30',
+      b1.statusCode === 200 && (await posted(bId)) === J([[], [77.77, 50]]), `${show(b1)} ${await posted(bId)}`);
+    const b2 = await call(H.ts, 'POST', { action: 'resplit', id: String(bId) }, twoDaily(999, 999), U.PR1_Q1);
+    assert('  one sending a typed 999 (the page from before): still 77.77 and 50',
+      b2.statusCode === 200 && (await posted(bId)) === J([[], [77.77, 50]]), `${show(b2)} ${await posted(bId)}`);
+    // The roster no longer names the login's employee: the rows would name
+    // another one than the posted rows, so that one's list rate, as for a
+    // quarry day's own row.
+    await q(`DELETE FROM quarry_employees WHERE company_code = $1`, [CO]);
+    const b4 = await call(H.ts, 'POST', { action: 'resplit', id: String(bId) }, twoDaily(null, null, { moneyHidden: true }), U.PR1_Q1);
+    assert('  once the rows would name another employee (the roster changed), the list rate (30), not the rates stored for the posted one',
+      b4.statusCode === 200 && (await posted(bId)) === J([[], [30, 30]]), `${show(b4)} ${await posted(bId)}`);
     for (const r of roster) {
       await q(`INSERT INTO quarry_employees (id, company_code, name, rate, sort_order) VALUES ($1, $2, $3, $4, $5)`, [r.id, CO, r.name, r.rate, r.sort_order]);
     }

@@ -13,7 +13,7 @@
  *             rate anywhere in the window — and the save sends no price and
  *             says moneyHidden; the server prices the hauls (the customer's
  *             haul rate on a fresh day, the posted figures on a re-edit).
- *             The bulk card's intro no longer asks for a haul fee.
+ *             The bulk card's intro no longer asks for a haul fee (or a quarry rate).
  *   level 3   every figure in its box, as before, and the bulk card's intro
  *             as before.
  *   old page  the page as it was before this change (git 956b1778's
@@ -325,8 +325,8 @@ async function main() {
     assert('the bulk approve card: the haul fee reads "Not shown at your level", no rate in it; its body sends no fee and says moneyHidden',
       /Not shown at your level/.test(bulk.text) && SECRET.every(s => !bulk.html.includes(s)) && bulk.body && bulk.body.moneyHidden === true && !sendsPrice(bulk.body),
       `${J(bulk.body)} ${bulk.text.slice(0, 300)}`);
-    assert('  its intro asks for the cost code / sub code (or quarry rate) once per project, not for a haul fee',
-      /Set the cost code \/ sub code \(or quarry rate\) once per project/.test(bulk.intro) && !/haul fee/i.test(bulk.intro), bulk.intro);
+    assert('  its intro asks for the cost code / sub code once per project, not for a haul fee or a quarry rate',
+      /Set the cost code \/ sub code once per project/.test(bulk.intro) && !/haul fee|quarry rate/i.test(bulk.intro), bulk.intro);
     assert('  no page errors', errors.length === 0, J(errors));
     await ctx.close();
   }
@@ -392,8 +392,8 @@ async function main() {
     assert('the bulk approve card opened after: no customer rate in it, "Not shown at your level", its body sends no fee and says moneyHidden',
       SECRET.every(x => !bulk.html.includes(x)) && /Not shown at your level/.test(bulk.text) && bulk.body && bulk.body.moneyHidden === true && !sendsPrice(bulk.body),
       `${SECRET.filter(x => bulk.html.includes(x))} ${J(bulk.body)} ${bulk.text.slice(0, 300)}`);
-    assert('  its intro, redrawn when the answer came, no longer asks for a haul fee',
-      /Set the cost code \/ sub code \(or quarry rate\) once per project/.test(bulk.intro) && !/haul fee/i.test(bulk.intro), bulk.intro);
+    assert('  its intro, redrawn when the answer came, no longer asks for a haul fee or a quarry rate',
+      /Set the cost code \/ sub code once per project/.test(bulk.intro) && !/haul fee|quarry rate/i.test(bulk.intro), bulk.intro);
     await page.evaluate(() => { try { closeBulkApprove(); } catch (_) { /* no such */ } });
     const t2 = await entry('trucking', HA);
     await openModal(page, t2, 'approve');

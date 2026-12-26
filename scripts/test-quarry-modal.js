@@ -123,6 +123,8 @@ function runSave(rowLoad, mode, over) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, entry: null }) });
     },
     document: { getElementById: id => boxes[id] || null },
+    // Payroll level 3 unless a case says otherwise (declared outside the slice).
+    haulMoneyHidden: false,
     console,
   };
   Object.assign(ctx, over || {});
@@ -214,6 +216,8 @@ function fuelCtx(boxes, products) {
     quarryProductList: products === undefined ? PRODUCTS : products,
     _qval: id => (boxes[id] ? boxes[id].value : ''),
     document: { getElementById: id => boxes[id] || null },
+    // Declared outside the lifted region: Payroll level 3 unless a case sets it.
+    haulMoneyHidden: false, HAUL_NOT_SHOWN: 'Not shown at your level',
     console,
   };
   vm.createContext(ctx);
@@ -318,7 +322,7 @@ console.log('\n[and what Save sends]');
     q_rate:         { value: '26' },
     q_productName:  { value: '2A Modified' },
   };
-  const ctx = { _qval: id => (boxes[id] ? boxes[id].value : ''), quarryProductList: PRODUCTS, console };
+  const ctx = { _qval: id => (boxes[id] ? boxes[id].value : ''), quarryProductList: PRODUCTS, haulMoneyHidden: false, console };
   vm.createContext(ctx);
   // The real lookup, not a stub — resolving the picked name to the product's
   // id is the half of this that Inventory matches on first.
@@ -369,6 +373,49 @@ console.log('\n[and what Save sends]');
   assert('…and so does Daily',
     Number(daily.fuelGallons) * Number(daily.ppg) === 855,
     String(Number(daily.fuelGallons) * Number(daily.ppg)));
+}
+
+console.log('\n[below Payroll level 3 the quarry window shows no rate and sends none]');
+{
+  // Quarry pay rates are Payroll level 3 and admin only (api/lib/quarry-pay.js):
+  // below that (haulMoneyHidden) the box is a grey "Not shown at your level",
+  // never the $26 default, and the save sends no rate and says moneyHidden, so
+  // the server prices the row even once the login is promoted.
+  for (const activity of ['daily', 'crushing']) {
+    const ctx = fuelCtx({});
+    ctx.haulMoneyHidden = true;
+    const html = ctx.quarryFieldsHtml(activity, activity === 'crushing'
+      ? { hourlyRate: 41.37, productName: 'AASHTO #1' } : { rate: 41.37, equipmentName: 'Loader' });
+    assert(`${activity}: no rate box and no rate, "Not shown at your level" in its place`,
+      !/id="q_(rate|hourlyRate)"/.test(html) && !html.includes('41.37') && !/Default quarry rate/.test(html)
+      && /data-money-hidden="1"[^>]*>Not shown at your level</.test(html), html.slice(0, 400));
+    assert(`${activity}: the rest of the row as before`,
+      activity === 'crushing' ? /value="AASHTO #1" selected/.test(html) : /id="q_equipmentName"[^>]*value="Loader"/.test(html));
+    const shown = fuelCtx({}).quarryFieldsHtml(activity, activity === 'crushing' ? { hourlyRate: 41.37 } : { rate: 41.37 });
+    assert(`${activity}: at Payroll level 3 the box holds the rate (a guard)`,
+      new RegExp('id="q_' + (activity === 'crushing' ? 'hourlyRate' : 'rate') + '" value="41.37"').test(shown), shown.slice(0, 400));
+  }
+  const boxes = { q_rate: { value: '26' }, q_hourlyRate: { value: '26' }, q_productName: { value: '2A Modified' },
+    q_equipmentName: { value: 'Loader' }, q_taskName: { value: 'Stripping' }, q_fuelGallons: { value: '0' }, q_fuelPerGal: { value: '0' } };
+  const ctx = { _qval: id => (boxes[id] ? boxes[id].value : ''), quarryProductList: PRODUCTS, haulMoneyHidden: true, console };
+  vm.createContext(ctx);
+  evalSlice(requireFn(SRC, 'quarryProductIdFor', 'payroll.html'), ctx, 'quarryProductIdFor');
+  evalSlice(
+    slice('function collectQuarryFields(activity)', '\n    async function quarrySave()', 'collectQuarryFields',
+          'function collectQuarryFields('),
+    ctx, 'collectQuarryFields');
+  const d = ctx.collectQuarryFields('daily'), c = ctx.collectQuarryFields('crushing');
+  assert('what it collects carries no rate (rate, hourlyRate), the rest as before',
+    !('rate' in d) && !('hourlyRate' in c) && d.equipmentName === 'Loader' && c.productName === '2A Modified' && c.productId === 'p-2a',
+    JSON.stringify([d, c]));
+  const hid = runSave('loaded', 'resplit', { haulMoneyHidden: true, collectQuarryFields: () => ({ equipmentName: 'Loader', taskName: 'Stripping' }) });
+  const hidBody = hid.posts[0] ? JSON.parse(hid.posts[0].init.body) : null;
+  assert('its save says moneyHidden and sends no rate',
+    !!hidBody && hidBody.moneyHidden === true && hidBody.quarry && !('rate' in hidBody.quarry), JSON.stringify(hidBody));
+  const l3 = runSave('loaded', 'resplit');
+  const l3Body = l3.posts[0] ? JSON.parse(l3.posts[0].init.body) : null;
+  assert('  at Payroll level 3 the body is as before: the rate, no moneyHidden',
+    !!l3Body && l3Body.quarry.rate === '42' && !('moneyHidden' in l3Body), JSON.stringify(l3Body));
 }
 
 console.log('\n[the turf/paving split modal has the same guard]');

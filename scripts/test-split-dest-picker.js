@@ -132,6 +132,10 @@ function sandbox({ jobs = {}, costCodes = {}, fail = new Set() } = {}) {
     // is — and it records the call, because loading it is what makes the
     // picker able to offer anything. The two pure helpers that READ the list
     // are lifted for real below: the picker and the payload are built on them.
+    // Payroll level 3 unless a case says otherwise: the quarry rate is shown
+    // and asked for. Below it (true) the window shows none and sends none.
+    haulMoneyHidden: false,
+    HAUL_NOT_SHOWN: 'Not shown at your level',
     quarryProductList: [],
     loadQuarryListsOnce: () => {
       fetched.push('quarry-lists');
@@ -314,6 +318,24 @@ const row = (o = {}) => Object.assign({
     assert('and marked while it has none', /needed/.test(qHtml));
     assert('the mark goes once it is priced',
       !/needed/.test(s.call('splitDestWindowHtml', row({ dest_division: 'quarry', dest_rate: 95 }), 0)));
+    // Below Payroll level 3 the quarry pay rate is not shown and not asked
+    // for: the server prices the row from the quarry list, or keeps the rate
+    // it was posted at.
+    s.ctx.haulMoneyHidden = true;
+    const qHid = s.call('splitDestWindowHtml', row({ dest_division: 'quarry', dest_rate: 95 }), 0);
+    assert('below Payroll level 3: no rate box, no rate, "Not shown at your level", nothing marked',
+      !/<input/.test(qHid) && !/95/.test(qHid) && /Not shown at your level/.test(qHid) && !/needed/.test(qHid), qHid);
+    const cHid = s.call('splitDestWindowHtml', row({ dest_division: 'quarry', dest_job: 'crushing:hc', dest_rate: 95 }), 0);
+    assert('  a crushing row still asks for its product, beside the grey cell',
+      /dest_product/.test(cHid) && /Not shown at your level/.test(cHid) && !/\$\/hr/.test(cHid) && !/95/.test(cHid), cHid);
+    const pDaily = s.call('splitRowPayload', row({ dest_division: 'quarry', dest_job: 'daily:hc', dest_rate: 95, labor_hours: 2 }));
+    const pCrush = s.call('splitRowPayload', row({ dest_division: 'quarry', dest_job: 'crushing:hc', dest_rate: 95, dest_product: '2A Modified', labor_hours: 2 }));
+    assert('  and the row is sent without a rate, Daily and Crushing alike (the product still goes)',
+      JSON.stringify(pDaily.dest.quarry) === '{}' && !('hourlyRate' in pCrush.dest.quarry) && !('rate' in pCrush.dest.quarry)
+      && pCrush.dest.quarry.productName === '2A Modified', JSON.stringify([pDaily.dest, pCrush.dest]));
+    s.ctx.haulMoneyHidden = false;
+    const p3 = s.call('splitRowPayload', row({ dest_division: 'quarry', dest_job: 'daily:hc', dest_rate: 95, labor_hours: 2 }));
+    assert('  (level 3: the rate goes as typed)', p3.dest.quarry.rate === 95, JSON.stringify(p3.dest));
   }
 
   console.log('\n[a job lookup that fails is not the same as an office with no jobs]');
