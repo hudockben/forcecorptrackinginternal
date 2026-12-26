@@ -480,7 +480,8 @@ function wordsProblem(texts, anchors, typed) {
  * A plan turn's text cell (a description, a note): every amount in a
  * currency, or written where the words say it is a price, left out —
  * planReview.dropMoney, then the currencies and amounts in words it does not
- * read.
+ * read, a number left before a sign it took out ("1,200$"), and a number with
+ * a size word or letter ("45k", "1.2 million").
  */
 const SCRUB_RES = [
   new RegExp(`\\p{Sc}\\s*\\d[\\d,.]*(?:\\s?${MULT}\\b)?`, 'giu'),
@@ -489,10 +490,21 @@ const SCRUB_RES = [
   new RegExp(`(?:\\d[\\d,.]*\\s*${MULT}?|\\b${NUM_WORD}(?:(?:\\s+|-)${NUM_WORD})*)\\s+(?:dollars?|euros?|cents?|grand|bucks?)\\b`, 'gi'),
   /\p{Sc}/gu,
 ];
+// What dropMoney leaves of "1,200$" (it takes the sign out first): the number
+// before the mark it put there; and of "Budget 45k": the size after it.
+const LEFT_BEFORE_RE = new RegExp(`\\d[\\d,]*(?:\\.\\d+)?\\s*${MULT}?\\s*\\[price left out\\]`, 'gi');
+const LEFT_AFTER_RE = /\[price left out\](?:\s?(?:thousand|million|billion)s?|k|mm?|bn)\b/gi;
+// A number with a size word or letter ("45k", "3.5M", "1.2 million"), unless
+// a unit of measure follows ("50k sq ft", "45k tons"). Stricter than a figure
+// needs, never looser.
+const SIZE_UNIT = '(?:sq|sf|lf|cy|cf|sy|ft|feet|foot|yds?|yards?|in|inch(?:es)?|mi|miles?|tons?|lbs?|pounds?|gal|gallons?|acres?|psi|ksi|kips?|loads?|units?|hrs?|hours?|days?|square|cubic|linear)';
+const SIZE_RE = new RegExp(`(?<![\\w.,])\\d[\\d,]*(?:\\.\\d+)?\\s?(?:[kK]|M{1,2}|(?:million|billion|thousand)s?)\\b(?!\\s*${SIZE_UNIT}\\b)`, 'gi');
 function scrubMoney(v) {
   let t = planReviewOf().dropMoney(String(v == null ? '' : v));
+  t = t.replace(LEFT_BEFORE_RE, PRICE_OUT).replace(LEFT_AFTER_RE, PRICE_OUT);
   for (const re of SCRUB_RES) t = t.replace(re, PRICE_OUT);
-  return t;
+  // "2.5 mm" or "100 m" (lower case) is a length, not a size.
+  return t.replace(SIZE_RE, m => (/^\d[\d,]*(?:\.\d+)?\s?m{1,2}$/.test(m) ? m : PRICE_OUT));
 }
 
 // "for Acme Stone Co.", "a letter to the supplier": an outside recipient.

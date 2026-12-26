@@ -493,6 +493,18 @@ const TICKETS_MADE = () => ({ held: [], heldAll: [], heldSome: [], totalsHeldAll
       planCsv && !/\$|18\.50|twelve dollars|2,250\.00|\u20ac/.test(planCsv) && planCsv.includes('Stone base @ [price left out]/ton, 400 tons')
         && /,400,\[price left out\]/.test(planCsv), planCsv);
     assert('…an ordinary turn prints the description as the page does', oPlain.doc && dm.csv(oPlain.printed[0]).toString('utf8').includes('Stone base @ $18.50/ton'));
+    // A sign after the number, and a number with a size word or letter; a quantity or a length stays.
+    const sized = Object.assign({}, orders, { rows: [
+      { po: 'PO-0102', description: 'Quote 1,200$ for the load', qty: 1, total: 100 },
+      { po: 'PO-0103', description: 'Budget 45k, contingency 1.2 million, add 3.5M', qty: 1, total: 100 },
+      { po: 'PO-0104', description: 'Covers 50k sq ft at 2.5 mm, 45k tons', qty: 1, total: 100 }], matchedRows: 3 });
+    const sMake = dm.compose(turnOf([{ handle: 'q1', dataset: 'purchase_orders', digest: sized, made: Object.assign(TICKETS_MADE(), { money: ['total'] }) }],
+      'make a spreadsheet of the orders'), { format: 'csv', title: 'Orders', blocks: [{ type: 'table', handle: 'q1' }] }, { plan: true }, LETTERHEAD, '2026-12-23');
+    const sCsv = sMake.doc ? dm.csv(sMake.printed[0]).toString('utf8') : '';
+    assert('a plan turn: "1,200$" leaves no number before the mark', sCsv.includes('Quote [price left out] for the load') && !/1,200/.test(sCsv), sCsv || sMake.error);
+    assert('…"45k", "1.2 million" and "3.5M" are left out', sCsv.includes('Budget [price left out], contingency [price left out], add [price left out]')
+      && !/45k,|1\.2 million|3\.5M/.test(sCsv), sCsv || sMake.error);
+    assert('…"50k sq ft", "2.5 mm" and "45k tons" stay', sCsv.includes('Covers 50k sq ft at 2.5 mm, 45k tons'), sCsv || sMake.error);
   }
 
   // ── 6. For outside ────────────────────────────────────────────────────────
