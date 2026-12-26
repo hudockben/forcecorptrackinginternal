@@ -125,7 +125,8 @@ async function folderPath(sql, s, id) {
 function whoWords(f, s) {
   const L = lib();
   if (f.visibility === 'private') return 'Only me';
-  const lvl = L.LEVEL_WORDS[f.minLevel] || '';
+  // "Everyone in Paving, sales included", never "Everyone in Paving, everyone there, ...".
+  const lvl = f.minLevel === 'sales' ? 'sales included' : (L.LEVEL_WORDS[f.minLevel] || '');
   if (f.visibility === 'division') return `Everyone in ${L.DIVISION_NAMES[f.division] || f.division}, ${lvl}`;
   if (f.visibility === 'company') return `Everyone in the company, ${lvl}`;
   return L._test.accessWords(f, s);
@@ -354,6 +355,27 @@ function narrowerOrSame(after, before) {
 }
 
 /**
+ * The sharing words of this request (Q19): this message's; or, on the
+ * answer to a question this request raised ("level 1 and up", a pressed
+ * button), the chain's newest first, then the request that began it, as
+ * levelSaid reads levels. An answer that says who itself ("only me", the
+ * whole company) is never filled from older words.
+ */
+function shareSaid(b) {
+  const I = require('../intent');
+  const now = I.shareWordsOf(b.ctx.message);
+  if (now) return now;
+  const m = txt(b.ctx.message);
+  if (PRIVATE_RE.test(m) || COMPANY_RE.test(m)) return null;
+  const chain = Array.isArray(b.ctx.chain) ? b.ctx.chain.map(String) : [];
+  for (const t of chain.slice(1).reverse().concat(chain.slice(0, 1))) {
+    const w = I.shareWordsOf(t);
+    if (w) return w;
+  }
+  return null;
+}
+
+/**
  * The card. `preset` (Undo): { docId, filing, folderId } put back exactly,
  * with the same checks as a typed request.
  */
@@ -361,7 +383,16 @@ async function buildFiling(b, input, preset) {
   const P = C.preview();
   const F = files();
   const L = lib();
-  const inp = input || {};
+  // Q19: "share this with Paving, level 1 and up", with who or the division
+  // left out: the typed sharing words fill them (one division as typed, or
+  // the whole company), as the gate read them; never over what the model
+  // gave. So a division the login does not hold is refused, not asked about
+  // among its own. The level is read from the typed words as always, and
+  // every check below still holds.
+  const inp = Object.assign({}, input || {});
+  const said = !preset ? shareSaid(b) : null;
+  if (said && !inp.who && !txt(inp.division).trim()) inp.who = said.who;
+  if (said && said.division && inp.who === 'division' && !txt(inp.division).trim()) inp.division = said.division;
   const kind = KIND;
   const division = DIVISION;
   const s0 = L.libraryScope(b.authz);
@@ -420,6 +451,10 @@ async function buildFiling(b, input, preset) {
   const moving = to !== from;
   if (!refiled && !moving) {
     const here = from == null ? '' : ` (${await folderPath(b.sql, s, from)})`;
+    // Q19: asked to share it as it is already shared: say so, not "say who".
+    if (said && cur.visibility !== 'private' && said.who === cur.visibility) {
+      return { refused: `"${txt(row.title)}" is already shared that way in your library${here}: ${whoWords(cur, s)}. There is nothing to change.`, kind, division };
+    }
     return { refused: `"${txt(row.title)}" is already in your library${here}: ${whoWords(cur, s)}. Say who to share it with, or which folder, if you want that.`, kind, division };
   }
   // Rule A: a file Mathis made from records some levels are not shown is
@@ -475,6 +510,13 @@ async function buildFiling(b, input, preset) {
     'Nothing is copied: the one library file is filed again',
     'Undo (for 24 hours, while no one changes it) puts it back as it was',
   ]);
+  // Several files attached ("share these with Paving"): the card is for one;
+  // it says so, and that the others are not changed (the Documents route's
+  // own note, inp.many, says it already).
+  const sent = (b.ctx.attachments || []).length || (Array.isArray(b.ctx.carriedAttached) ? b.ctx.carriedAttached.length : 0);
+  if (!preset && !inp.many && sent > 1) {
+    notes.push(`Mathis files one file per card in the library: this card is for "${title}" only. ${sent === 2 ? 'The other file attached is' : `The other ${sent - 1} files attached are`} not changed: confirm this one, then ask for the next.`);
+  }
   card.notes = notes;
   if (widens) {
     card.ack = { key: 'audience', label: filing.visibility === 'private' ? 'Only you will be able to read this file.'

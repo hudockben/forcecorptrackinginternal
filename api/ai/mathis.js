@@ -1028,9 +1028,10 @@ module.exports = async (req, res) => {
   // docs8 A: where this login can put a file, when the words ask about files
   // or making one, in the console or the panel, in the user's own thread.
   // docs8 F1: also make words from a console that claims 'make' whose login has no library.
+  // Q19: a share turn for a file attached earlier gets the same lines as a filing turn.
   const filesTold = claimsAction && Boolean(threadOwned && threadId) && !sharedThread
     && Boolean(actionGate.filesHelp || actionGate.makeHelp || actionGate.placesOld
-      || (!attachments.length && (actionGate.filesAsked || actionGate.files))
+      || (!attachments.length && (actionGate.filesAsked || actionGate.files || actionGate.share))
       || (actionGate.make && !library_.hasLibrary(authz)));
   const filesLines = filesTold
     ? filesLine(authz, { panel: panelTurn, files: renders.includes('files'), hadFiles, attached: attachments.length, makeHelp: actionGate.makeHelp,
@@ -1171,6 +1172,11 @@ module.exports = async (req, res) => {
       : '',
     taggedUnseen > 0
       ? `${taggedUnseen === 1 ? '1 file was' : `${taggedUnseen} files were`} shared with you since you last looked: open the Library to see ${taggedUnseen === 1 ? 'it' : 'them'}.`
+      : '',
+    // Q19: a file shared with a division at a level, or with the whole company: the library filing card.
+    actionGate.share && actionToolNames.has('propose_library_filing')
+      ? `The user asked to share a file: propose_library_filing files it in their Mathis library for who may read it. Who, the division and the level come only from their typed words. The tool refuses a division they do not hold, a level above their own there, or the whole company for anyone but a company admin, in its own words.${
+        actionGate.shareMore && [...actionToolNames].some(n => n !== 'propose_library_filing') ? ' Their message asks for something else too: one card is made per message, so make the card for the first thing they asked and tell them to ask for the other after they confirm it.' : ''}`
       : '',
   ].filter(Boolean).join('\n');
 

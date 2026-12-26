@@ -1853,7 +1853,8 @@ function isPOKind(kind) {
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs, fileCount, records, hadFiles, drafts, saveDraft }) {
+function gate(args) {
+  const { message, renders, threadOwned, shared, needs, fileCount, records, hadFiles, drafts, saveDraft } = args;
   // A document asked for (C), read only for a console that claims 'make',
   // in the user's own unshared conversation: its words do not also open the
   // purchase-order tools ("make a spreadsheet of last week's truck tickets").
@@ -1862,13 +1863,21 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   // the make words never close those tools. Every other console reads
   // exactly as before.
   const claimsMake = Array.isArray(renders) && renders.includes('make');
-  const make = claimsMake && Boolean(threadOwned) && !shared && readMake(message).make;
   // docs8 A: files help and make help offer no tool, for any widget; the chat
   // handler adds what to say. A choice button's text sent back is neither.
   // Make help ("cannot make a file yet") only for a console without the
   // 'make' claim: one that claims it reads the make words as C does.
   const choice = Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
-  const makeHelp = !choice && !claimsMake && makeHelpOf(message, records);
+  // Q19: a file shared with a division at a level ("share this with Paving,
+  // level 1 and up"): the library filing card, for a console that claims
+  // 'places'. "make the pdf available to Paving" is a file shared, never one
+  // asked to be made. A choice button's text sent back is never this, nor
+  // the rest of a message read again without its sharing words (args.restPass).
+  const shareSaid = !choice && !args.restPass ? shareAskOf({ message, fileCount, hadFiles, drafts }) : null;
+  const shareAsk = Boolean(shareSaid);
+  const share = shareAsk && Array.isArray(renders) && ['action', 'files', 'places'].every(c => renders.includes(c)) && Boolean(threadOwned) && !shared;
+  const make = claimsMake && Boolean(threadOwned) && !shared && !shareAsk && readMake(message).make;
+  const makeHelp = !choice && !claimsMake && !shareAsk && makeHelpOf(message, records);
   const filesHelp = !choice && filesHelpOf(message, fileCount, hadFiles);
   // A PO change typed beside it keeps the PO gate; the line still says the
   // file cannot be made.
@@ -1879,6 +1888,29 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   out.filesHelp = filesHelp;
   if (readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft })) return out;
   if (readTags(out, { message, renders, threadOwned, shared, needs })) return out;
+  if (share) {
+    // The other requests in the message ("Attach this to PO-0118. Share it
+    // with Paving too.") are read on their own, as if typed alone, and keep
+    // their tools; the library card is offered beside them. A save or tag
+    // turn there stays one (they are read first).
+    const rest = gate(Object.assign({}, args, { message: shareSaid.rest, restPass: true }));
+    if (rest.save || rest.tags) return rest;
+    if (rest.offer || rest.files || rest.places || rest.make) {
+      const kinds = rest.places && rest.placeKinds == null ? null
+        : [...new Set((rest.places && Array.isArray(rest.placeKinds) ? rest.placeKinds : []).concat(['library.file']))];
+      // shareMore: the message's own words ask for something else too, not
+      // only an open question's tools (the chat handler says one card a message).
+      const said = shareSaid.rest ? gate(Object.assign({}, args, { message: shareSaid.rest, restPass: true, needs: null })) : {};
+      const shareMore = Boolean(said.offer || said.files || said.places || said.make);
+      Object.assign(rest, { share: true, shareMore, places: true, placeKinds: kinds, placesOld: false });
+      rest.intent = Object.assign({}, rest.intent, { filing: true });
+      return rest;
+    }
+    Object.assign(out, { share: true, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {}, po: false,
+      files: false, fileKinds: null, places: true, placeKinds: ['library.file'], placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+    out.intent = Object.assign({}, out.intent, { filing: true });
+    return out;
+  }
   // Filing words with no file on this turn ("save this file", "how do I
   // upload a file to documents?"): the handler says where files can go.
   out.filesAsked = !choice && filesAskedOf(message, fileCount);
@@ -1912,8 +1944,8 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   if (!claimsPlaces && !answer) {
     const fp = readFiling(message, fileCount, hadFiles, { places: true });
     const t = textOf(message);
-    out.placesOld = (LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t))
-      && Boolean((fp.filing && fp.places.length) || filesHelp || out.filesAsked);
+    out.placesOld = ((LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t))
+      && Boolean((fp.filing && fp.places.length) || filesHelp || out.filesAsked)) || shareAsk;
   }
   // Files help overrides a filing reading: there is nothing to file yet. So
   // does a file asked to be made with no file on this turn or earlier ("create
@@ -2204,6 +2236,145 @@ function readTags(out, { message, renders, threadOwned, shared, needs }) {
   return true;
 }
 
+// ── A file shared with a division at a level (the owner's Q19) ──────────────
+// For a console that claims 'places' (and 'action' and 'files'), in the
+// user's own unshared conversation: "share this with Paving, level 1 and up",
+// "let Turf level 2 and up see this", "make this visible to everyone in Dust
+// Control", "make it available to the whole company" offer the library
+// filing card alone (gate.share: places, placeKinds ['library.file']), never
+// a purchase-order, family, Documents, save or tag tool. The file is one
+// attached to this message; with none here, one attached earlier in this
+// conversation and pointed at ("share it with Paving"), while no file Mathis
+// made is waiting to be saved (that file keeps its own save card). Who may
+// read it is exactly one division (one the library files to) or the whole
+// company, with level words or none: any other word ("Turf managers", a
+// person, "everyone" alone, the Safety Center as a place) is not read, so the
+// card is never wider than what was typed ("Paving sales", "level 1 only" and
+// "admins only" are not read either: the library has no such level). The
+// card itself checks the division is the login's, the level is one it holds
+// there, and the whole company is a company admin's (the library's own
+// rules). Tag words and a made file's save words are read first; a pressed
+// button answering another open question is never read as this. Another
+// request in another sentence of the message ("Attach this to PO-0118. Share
+// it with Paving too.") keeps its own tools, and the library card is offered
+// beside them. Make words in another sentence ("Make a PDF of the open jobs.
+// Share it with Paving.") or the file Mathis made named ("the file you made")
+// are never this: "it" there is the file asked to be made, never one
+// attached.
+const SHARE_LEAD = '(?:(?:ok(?:ay)?|yes|yeah|yep|sure|great|good|perfect|thanks|thank\\s+you|now|then|also|just|so|and|hey|hi|mathis|please|pls|'
+  + 'go\\s+ahead\\s+and|(?:can|could|would|will)\\s+(?:you|u)|i\\s+(?:want|need)\\s+you\\s+to|i(?:\'d|\\s+would)\\s+like\\s+you\\s+to)[\\s,]+)*';
+// Never "report" or "list": "share the report with the division" is a custom report's own sharing, and lists are the pick lists'.
+const SHARE_NOUN = '(?:file|document|doc|pdf|photo|picture|pic|image|scan|spreadsheet|workbook|drawing|spec|plan|letter|memo|receipt|quote|invoice|attachment|upload)s?';
+// The file: pointed at, named by what it is ("the curb spec", "my grade
+// sheet pdf"), by its place among the files ("the second one"), by its file
+// name ("curb-spec.pdf") or a quoted title. Which file that is stays the
+// card's to resolve, never guessed.
+const SHARE_ORD = '(?:first|second|third|last|latest|newest|other|earlier|previous|attached)';
+const SHARE_EXT = '(?:pdf|docx?|xlsx?|xlsm|csv|pptx?|png|jpe?g|gif|heic|webp|tiff?|txt|dwg)';
+const SHARE_OBJ = `(?:it|this|that|these|those|them|both(?:\\s+of\\s+them)?|all\\s+of\\s+them|`
+  + `(?:the|this|that|these|those|my|our|both)\\s+(?:[a-z0-9][a-z0-9'-]*\\s+){0,3}?${SHARE_NOUN}|`
+  + `the\\s+${SHARE_ORD}(?:\\s+one)?|"[^"]{1,120}"|[a-z0-9][a-z0-9._-]{0,80}\\.${SHARE_EXT})`;
+const SHARE_POLITE = '(?:\\s+(?:please|too|now|thanks|thank\\s+you))*';
+// Each form: [pattern, group of who, group of the file named or null].
+const SHARE_FORMS = [
+  [new RegExp(`^${SHARE_LEAD}share\\s+(?:(${SHARE_OBJ})\\s+)?(?:with|to)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}let\\s+(.+?)\\s+(?:see|read|open|view|have|access)\\s+(${SHARE_OBJ})${SHARE_POLITE}$`), 1, 2],
+  [new RegExp(`^${SHARE_LEAD}make\\s+(${SHARE_OBJ})\\s+(?:visible|available|readable|viewable|accessible|open)\\s+(?:to|for)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}open\\s+(${SHARE_OBJ})\\s+(?:up\\s+)?(?:to|for)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}give\\s+(.+?)\\s+access(?:\\s+to\\s+(${SHARE_OBJ}))?${SHARE_POLITE}$`), 1, 2],
+  [new RegExp(`^${SHARE_LEAD}put\\s+(${SHARE_OBJ})\\s+(?:out|up)\\s+(?:for|to)\\s+(.+)$`), 2, 1],
+];
+// The words who may read it is said in: one division's words, the company's, levels, and small words.
+const SHARE_WHO_WORDS = new Set(['turf', 'management', 'paving', 'kiewit', 'pinetree', 'mansio', 'quarry', 'dust', 'control', 'trucking',
+  'intercompany', 'executive', 'executives', 'scheduler', 'payroll', 'fuel', 'administration', 'purchasing', 'purchase', 'orders', 'central',
+  'general', 'safety', 'company', "company's", 'companywide', 'wide', 'whole', 'entire', 'everyone', 'everybody', 'all', 'level', 'levels', 'lvl', 'one',
+  'two', 'three', 'up', 'above', 'higher', 'over', 'plus', 'admins', 'admin', 'administrators', 'administrator', 'only', 'sales', 'included',
+  'including', 'there', 'every', 'the', 'in', 'at', 'of', 'across', 'and', 'or', 'to', 'for', 'from', 'on', 'people', 'folks', 'members',
+  'division', 'team', 'please', 'thanks', 'thank', 'you', 'too', 'now', 'as', 'well', 'our', 'my']);
+// One division the library files to, by the words its people call it ("dust control", "pinetree").
+const SHARE_DIVISIONS = [
+  ['mansio', /\b(?:kiewit\s+)?mansio\b/],
+  ['kiewit', /\b(?:kiewit\s+)?pinetree\b|\bkiewit\b(?!\s+mansio)/],
+  ['turf', /\bturf(?:\s+management)?\b/],
+  ['paving', /\bpaving\b/],
+  ['quarry', /\bquarry\b/],
+  ['dust', /\bdust(?:\s+control)?\b/],
+  ['trucking', /\btrucking\b/],
+  ['intercompany', /\bintercompany\b/],
+  ['executive', /\bexecutives?\b/],
+  ['scheduler', /\bscheduler\b/],
+  ['payroll', /\bpayroll\b/],
+  ['fuel_admin', /\bfuel\s+admin(?:istration)?\b/],
+  ['purchase_orders', /\bpurchase\s+orders\b|\b(?:central\s+|general\s+)?purchasing\b/],
+  ['safety', /\bsafety\b/],
+];
+// The whole company, as the library card reads it (kinds/library.js COMPANY_RE).
+const SHARE_COMPANY_RE = /\b(?:whole|entire)\s+company\b|\bcompany-?\s?wide\b|\bthe\s+company\b/;
+// Quarry Sales is a field division (no library), never Quarry at "everyone".
+const SHARE_NOT_RE = /\bquarry\s+sales\b|\bsafety\s+cent(?:er|re)\b/;
+// The library has no "sales only" or "level 1 only" level: "Paving sales" is
+// not everyone in Paving, nor "admins only" level 3 and admins. Only the
+// library's own words with these are read ("everyone in Paving, sales
+// included", "level 3 and admins only").
+const SHARE_SALES_OK_RE = /\bsales\s+included\b|\bincluding\s+sales\b/;
+const SHARE_ONLY_OK_RE = /\b(?:level|lvl|l)\s*-?\s*(?:3|three)\s+and\s+admins\s+only\b/;
+
+/**
+ * Sharing words: { who: 'division' | 'company', division (the words typed,
+ * or null), pointed (a file named or pointed at) }, or null. Read only from
+ * one clause, the request's verb first (after "ok", "please", "can you"...).
+ */
+function shareWordsOf(message) {
+  const r = shareRead(message);
+  return r ? { who: r.who, division: r.division, pointed: r.pointed } : null;
+}
+
+/** shareWordsOf, with `rest`: the message without the sharing clause (the other requests in it). */
+function shareRead(message) {
+  const t = textOf(message);
+  if (!t || HELP_RE.test(t)) return null;
+  // Each clause with the break after it, so the rest keeps its own sentences.
+  const parts = t.split(/([;:!?]+|\.(?=\s|$))/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const c = String(parts[i] || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, ' ').trim();
+    if (!c) continue;
+    for (const [re, whoAt, objAt] of SHARE_FORMS) {
+      const m = re.exec(c);
+      if (!m) continue;
+      const who = String(m[whoAt] || '').trim();
+      if (!who || SHARE_NOT_RE.test(who)) continue;
+      if (/\bsales\b/.test(who) && !SHARE_SALES_OK_RE.test(who)) continue;
+      if (/\bonly\b/.test(who) && !SHARE_ONLY_OK_RE.test(who)) continue;
+      const toks = who.split(/[^a-z0-9']+/).filter(Boolean);
+      if (!toks.length || !toks.every(w => SHARE_WHO_WORDS.has(w) || /^\d$/.test(w) || /^l[1-3]$/.test(w))) continue;
+      const divs = SHARE_DIVISIONS.filter(([, r]) => r.test(who));
+      const company = SHARE_COMPANY_RE.test(who);
+      if (company ? divs.length : divs.length !== 1) continue;
+      const pointed = Boolean(m[objAt]);
+      const rest = parts.filter((p, k) => k !== i && k !== i + 1).join('').replace(/\s+/g, ' ').trim();
+      if (company) return { who: 'company', division: null, pointed, rest };
+      return { who: 'division', division: divs[0][1].exec(who)[0], pointed, rest };
+    }
+  }
+  return null;
+}
+
+/**
+ * Is this a share turn (before the console's claims)? → the sharing words
+ * with `rest`, or null. A file attached to this message; or, with none here,
+ * one attached earlier and pointed at, while no file Mathis made waits to be
+ * saved here. Never with make words in another clause, nor with the file
+ * Mathis made named: "it" is then that file, never one attached.
+ */
+function shareAskOf({ message, fileCount, hadFiles, drafts }) {
+  const s = shareRead(message);
+  if (!s) return null;
+  if (s.rest && (makeWordsOf(s.rest) || readMake(s.rest).make)) return null;
+  if (SAVE_MADE_RE.test(textOf(message))) return null;
+  if (Number(fileCount) > 0) return s;
+  return hadFiles && s.pointed && !(Number(drafts) > 0) ? s : null;
+}
+
 // ── A document given with a named order (lane G) ─────────────────────────────
 // "enter this invoice on PO-0120" books a delivery from it, with the file on
 // it; "attach this to PO-0120" only attaches; "add this invoice to PO-0120"
@@ -2224,7 +2395,9 @@ module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLAC
   // docs8 D
   SAVE_ROW_KINDS, saveWordsOf,
   // docs8 E
-  TAG_ROW_KINDS, tagWordsOf };
+  TAG_ROW_KINDS, tagWordsOf,
+  // Q19
+  shareWordsOf };
 
 // ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
 // The Field Type on Turf's and Paving's job cards offers Manage Lists' Field

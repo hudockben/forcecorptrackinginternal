@@ -30,7 +30,15 @@
  * words kept on its way to a library folder; the change logs naming no
  * private file; the old tab's refusal sent without the card; the logo run's
  * and Undo's re-checks; the Safety Center's announce and Undo; and the files
- * lines for the new places. Every name here is made up.
+ * lines for the new places. Q19: "share this with Paving, level 1 and up"
+ * with a file attached offers the library filing card alone, prefilled from
+ * the typed words, refused at a login without Paving, and its Confirm files
+ * it so. Its review: another request in the same message keeps its tools,
+ * make words and the made file are never read as sharing, an old console
+ * keeps its answer, the file named in the words, the words the library has
+ * no level for, the level question's answer, a level lowered before Confirm,
+ * two files, the card's words, a file already shared, and two earlier files.
+ * Every name here is made up.
  */
 
 const path   = require('path');
@@ -1054,6 +1062,362 @@ async function reviewTurns() {
   script = null;
 }
 
+async function shareTurns() {
+  section('Q19: "share this with Paving, level 1 and up" with a file attached offers the library filing card');
+  const FULL = ['query', 'library', 'open', 'action', 'files', 'multi', 'places', 'po-file', 'make', 'tags'];
+  const CONSOLE = ['query', 'library', 'open', 'action', 'files', 'multi'];
+  const g = (message, o = {}) => actions.intent.gate(Object.assign({ message, renders: FULL, threadOwned: true, shared: false, needs: null,
+    fileCount: 1, records: [], hadFiles: false, drafts: 0 }, o));
+  const alone = x => x.share === true && x.places === true && flat(x.placeKinds) === flat(['library.file']) && !x.files && !x.offer && !x.po
+    && !x.tags && !x.save && !x.make && !x.makeHelp && !x.filesAsked;
+  const M = 'share this with Paving, level 1 and up';
+  ok(`"${M}" with a file attached: the library filing card alone`, alone(g(M)), g(M));
+  for (const m of ['let Turf level 2 and up see this', 'make this visible to everyone in Dust Control', 'make the pdf available to Paving level 1 and up',
+    'share it with the whole company', 'can you share this with Paving level 1+?', 'Mathis, please share the attached file with Kiewit Pinetree, level 3 and admins only',
+    'open this up to Quarry level 3', 'give Paving level 1 and up access to this', 'share with Paving']) {
+    ok(`  "${m}": the same`, alone(g(m)), g(m));
+  }
+  const none = g(M, { fileCount: 0 });
+  ok('without a file on this turn or earlier: no tool (as before)', !none.share && !none.places && !none.files && !none.offer && !none.save && !none.tags, none);
+  for (const m of ['share this with Turf managers', 'share this with Paving and Turf', 'share this with everyone', 'share this conversation with Paving',
+    'share this with quarry sales', 'how do I share this with Paving?', 'don\'t share this with Paving', 'share this with the Safety Center',
+    'share this with Paving and pave.two', 'I shared this with Paving yesterday']) {
+    const x = g(m);
+    ok(`  "${m}" with a file: not read as sharing with a division`, !x.share && !(x.places && flat(x.placeKinds) === flat(['library.file']) && !x.files), x);
+  }
+  // Tags and the order's paperclip keep their own tools.
+  for (const m of ['share this with pave.two', 'share this file with pave.two and turf.three', 'tag pave.two on it']) {
+    const x = g(m);
+    ok(`"${m}": the tag tools, as before`, x.tags === true && !x.share && !x.places, x);
+  }
+  for (const m of ['put it on PO-0118', 'attach this to PO-0118']) {
+    const x = g(m);
+    ok(`"${m}": the filing tools for an order, as before`, x.files === true && !x.share && !x.places, x);
+  }
+  // A file attached earlier in this conversation, pointed at; a file Mathis made keeps its own save card.
+  const e1 = g('share it with Paving, level 1 and up', { fileCount: 0, hadFiles: true });
+  ok('with a file attached earlier in the conversation, "share it with Paving, level 1 and up": the card', alone(e1), e1);
+  const e2 = g('share it with Paving, level 1 and up', { fileCount: 0, hadFiles: true, drafts: 1 });
+  ok('  but not while a file Mathis made waits to be saved here (that file keeps its own save card)', !e2.share && !e2.places, e2);
+  const e3 = g('share with Paving level 1 and up', { fileCount: 0, hadFiles: true });
+  ok('  nor with no file pointed at', !e3.share && !e3.places, e3);
+  const e4 = g(M, { drafts: 1 });
+  ok('  a file attached to this very message with a draft waiting: the card (D-9)', alone(e4), e4);
+  // A pressed button answering another open question is never read as this.
+  const needs = { kind: 'docs.file', card: { needs: { field: 'place', choices: [{ label: 'Share it', value: M }, { label: 'Keep it', value: 'Keep it' }] } } };
+  const b1 = g(M, { needs });
+  ok('a button of another open question that reads the same: answers that question, never the share card', !b1.share && b1.files === true
+    && flat(b1.fileKinds) === flat(['docs.file']), b1);
+  const old = g(M, { renders: CONSOLE });
+  ok('a console without \'places\': no card, and told this page is from before it (a reload brings it)', !old.share && !old.places && old.placesOld === true, old);
+  ok('a shared conversation: nothing', !g(M, { shared: true }).share && !g(M, { shared: true }).places);
+  ok('the floating panel (it claims no files): nothing', !g(M, { renders: ['query', 'library', 'open', 'preview', 'action', 'multi'] }).places);
+
+  section('Q19 through the chat turn: the card prefilled from the words, refused at a login without Paving, and its Confirm');
+  const ask = async (body, user) => { sent.length = 0; callIndex = 0; return call(askHandler, 'POST', '/api/ai/mathis', Object.assign({ division: 'all', turnId: turnId(), today: TODAY }, body), user); };
+  const offered = () => (sent[0] && sent[0].tools || []).map(t => t.name).filter(n => /^propose_/.test(n));
+  const cardOf = r => (r.body && r.body.proposals && r.body.proposals[0]) || null;
+  const lastResult = () => {
+    const msgs = (sent[sent.length - 1] && sent[sent.length - 1].messages) || [];
+    const blocks = msgs.flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b && b.type === 'tool_result');
+    return blocks.length ? flat(blocks[blocks.length - 1].content) : '';
+  };
+  const callTool = input => (body, i) => (i === 0
+    ? { tools: [{ name: 'propose_library_filing', input }], stop: 'tool_use' }
+    : { text: 'Here is the card.', stop: 'end_turn' });
+  const d1 = await libDoc('pave.three', { filename: 'share-spec.pdf', bytes: PDF('share spec') });
+  script = callTool({ file: { attached: 1 }, who: 'division', division: 'Paving', level: 'level 1 and up' });
+  const r1 = await ask({ message: M, renders: FULL, attachments: [d1.id] }, 'pave.three');
+  const offered1 = (sent[0] && sent[0].tools || []).map(t => t.name).filter(n => /^propose_/.test(n));
+  ok(`"${M}" with a file: propose_library_filing alone is offered, with the server's line`, flat(offered1) === flat(['propose_library_filing'])
+    && /The user asked to share a file: propose_library_filing/.test(questionOf()), offered1);
+  const c1 = cardOf(r1);
+  ok('  the card: File share-spec.pdf in your library, Everyone in Paving, level 1 and up, with the tick box', c1 && c1.kind === 'library.file' && c1.status === 'proposed'
+    && /"Who can read it","after":"Everyone in Paving, level 1 and up","before":"Only me"/.test(flat(c1.blocks))
+    && c1.ack && c1.ack.key === 'audience', [r1.statusCode, r1.body && (r1.body.proposals || r1.body.error)]);
+  const read0 = await call(libHandler, 'GET', `/api/ai/mathis-library?id=${d1.id}`, null, 'pave.two');
+  ok('  nothing is shared before Confirm (a Paving level 2 cannot open it yet)', (await docRow(d1.id)).visibility === 'private' && read0.statusCode === 404, read0.statusCode);
+  const no = c1 ? await act({ op: 'confirm', id: c1.id, thread: r1.body.threadId }, 'pave.three') : NONE;
+  ok('  Confirm without the tick: refused, nothing written', no.statusCode === 400 && (await docRow(d1.id)).visibility === 'private', [no.statusCode, no.body]);
+  const yes = c1 ? await act({ op: 'confirm', id: c1.id, thread: r1.body.threadId, acks: ['audience'] }, 'pave.three') : NONE;
+  const after1 = await docRow(d1.id);
+  ok('  Confirm with the tick: done, and the library file is Paving, level 1 and up (the real handler, read back from the table)', yes.statusCode === 200
+    && yes.body.card && yes.body.card.status === 'done' && after1.visibility === 'division' && after1.division === 'paving' && after1.min_level === 'basic',
+  [yes.statusCode, yes.body && (yes.body.card && yes.body.card.status || yes.body.error), after1 && [after1.visibility, after1.division, after1.min_level]]);
+  const read1 = await call(libHandler, 'GET', `/api/ai/mathis-library?id=${d1.id}`, null, 'pave.two');
+  ok('  a Paving level 2 can now open it in the library', read1.statusCode === 200, [read1.statusCode, read1.body && read1.body.error]);
+
+  // The model leaves who out: the typed sharing words fill it, never a guess.
+  const d2 = await libDoc('pave.three', { filename: 'share-plan.pdf', bytes: PDF('share plan') });
+  script = callTool({ file: { attached: 1 } });
+  const r2 = await ask({ message: M, renders: FULL, attachments: [d2.id] }, 'pave.three');
+  const c2 = cardOf(r2);
+  ok('the model leaves who out: the card is still Paving, level 1 and up, from the typed words', c2 && c2.kind === 'library.file'
+    && /"after":"Everyone in Paving, level 1 and up"/.test(flat(c2.blocks)), [r2.body && (r2.body.proposals || r2.body.error), lastResult().slice(0, 400)]);
+  if (c2) await act({ op: 'cancel', id: c2.id, thread: r2.body.threadId }, 'pave.three');
+
+  // "let Paving level 2 and up see this": level 2 is not one of the library's levels, so it is asked, never mapped.
+  const d3 = await libDoc('pave.three', { filename: 'share-grade.pdf', bytes: PDF('share grade') });
+  script = callTool({ file: { attached: 1 } });
+  const r3 = await ask({ message: 'let Paving level 2 and up see this', renders: FULL, attachments: [d3.id] }, 'pave.three');
+  const c3 = cardOf(r3);
+  ok('"let Paving level 2 and up see this": Paving, and the level question with the library\'s own buttons', c3 && c3.status === 'needs' && c3.needs.field === 'level'
+    && flat(c3.needs.choices.map(c => c.label)) === flat(['level 1 and up', 'level 3 and admins only']) && /in Paving\?/.test(c3.needs.question), c3);
+
+  // A login without Paving: refused in the library's words, nothing prepared.
+  const d4 = await libDoc('turf.three', { filename: 'turf-share.pdf', bytes: PDF('turf share') });
+  script = callTool({ file: { attached: 1 }, who: 'division', division: 'Paving', level: 'level 1 and up' });
+  const r4 = await ask({ message: M, renders: FULL, attachments: [d4.id] }, 'turf.three');
+  ok('a Turf level 3 (no Paving): offered the card\'s tool, which refuses in plain words; no card', !cardOf(r4)
+    && /A document can only be filed to a division you hold\. Nothing was prepared\./.test(lastResult()), [cardOf(r4), lastResult().slice(0, 400)]);
+  script = callTool({ file: { attached: 1 } });
+  const r5 = await ask({ message: M, renders: FULL, attachments: [d4.id] }, 'turf.three');
+  ok('  the same when the model leaves who out (never another division in its place)', !cardOf(r5)
+    && /A document can only be filed to a division you hold\./.test(lastResult()), [cardOf(r5), lastResult().slice(0, 400)]);
+  script = callTool({ file: { attached: 1 }, who: 'division' });
+  const r5b = await ask({ message: M, renders: FULL, attachments: [d4.id] }, 'turf.three');
+  ok('  and when the model gives who but leaves the division out: refused, never asked which of its own divisions', !cardOf(r5b)
+    && /A document can only be filed to a division you hold\./.test(lastResult()), [cardOf(r5b), lastResult().slice(0, 400)]);
+  ok('  and the file stays private', (await docRow(d4.id)).visibility === 'private');
+  // A level above the asker's own there: the library's words.
+  const d5 = await libDoc('pave.two', { filename: 'two-share.pdf', bytes: PDF('two share') });
+  script = callTool({ file: { attached: 1 } });
+  const r6 = await ask({ message: 'share this with Paving, level 3 and admins only', renders: FULL, attachments: [d5.id] }, 'pave.two');
+  ok('a Paving level 2 asking for "level 3 and admins only": refused in the library\'s words', !cardOf(r6)
+    && /You can only file a document in Paving for levels you hold there yourself\./.test(lastResult()), [cardOf(r6), lastResult().slice(0, 400)]);
+  // The whole company: a company admin's only.
+  const d6 = await libDoc('pave.three', { filename: 'company-share.pdf', bytes: PDF('company share') });
+  script = callTool({ file: { attached: 1 } });
+  const r7 = await ask({ message: 'share it with the whole company', renders: FULL, attachments: [d6.id] }, 'pave.three');
+  ok('"share it with the whole company" from a login that is not a company admin: refused in the library\'s words', !cardOf(r7)
+    && /Only a company admin can file a document for the whole company\./.test(lastResult()), [cardOf(r7), lastResult().slice(0, 400)]);
+  const d7 = await libDoc('boss.a', { filename: 'boss-share.pdf', bytes: PDF('boss share') });
+  const r8 = await ask({ message: 'share it with the whole company', renders: FULL, attachments: [d7.id] }, 'boss.a');
+  const c8 = cardOf(r8);
+  ok('  from a company admin: the card, Everyone in the company, level 1 and up', c8 && c8.kind === 'library.file'
+    && /"after":"Everyone in the company, level 1 and up"/.test(flat(c8.blocks)), [r8.body && (r8.body.proposals || r8.body.error), lastResult().slice(0, 400)]);
+  if (c8) await act({ op: 'cancel', id: c8.id, thread: r8.body.threadId }, 'boss.a');
+
+  // A file attached earlier in the conversation, pointed at.
+  const d9 = await libDoc('pave.three', { filename: 'earlier-share.pdf', bytes: PDF('earlier share') });
+  script = () => ({ text: 'Got it.', stop: 'end_turn' });
+  const r9a = await ask({ message: 'here is the curb spec', renders: FULL, attachments: [d9.id] }, 'pave.three');
+  script = callTool({ file: { earlier: 'it' } });
+  const r9 = await ask({ message: 'share it with Paving, level 1 and up', renders: FULL, threadId: r9a.body && r9a.body.threadId }, 'pave.three');
+  const offered9 = (sent[0] && sent[0].tools || []).map(t => t.name).filter(n => /^propose_/.test(n));
+  const c9 = cardOf(r9);
+  ok('"share it with Paving, level 1 and up" with the file two messages back: the library card alone, with the earlier-files line',
+    flat(offered9) === flat(['propose_library_filing']) && /Files attached earlier in this conversation can still be filed/.test(questionOf()), offered9);
+  ok('  the card is for that file: Everyone in Paving, level 1 and up', c9 && c9.kind === 'library.file' && /earlier-share\.pdf/.test(flat(c9.blocks))
+    && /"after":"Everyone in Paving, level 1 and up"/.test(flat(c9.blocks)), [r9.body && (r9.body.proposals || r9.body.error), lastResult().slice(0, 400)]);
+  if (c9) await act({ op: 'cancel', id: c9.id, thread: r9.body.threadId }, 'pave.three');
+
+  // Without a file: not offered.
+  script = () => ({ text: 'Noted.', stop: 'end_turn' });
+  await ask({ message: M, renders: FULL }, 'pave.three');
+  ok(`"${M}" with no file: propose_library_filing is not offered (and no server line)`, !offered().includes('propose_library_filing')
+    && !/The user asked to share a file/.test(questionOf()), offered());
+  // Tags and the order's paperclip, through the turn.
+  const d8 = await libDoc('pave.three', { filename: 'tag-share.pdf', bytes: PDF('tag share') });
+  await ask({ message: 'share this with pave.two', renders: FULL, attachments: [d8.id] }, 'pave.three');
+  ok('"share this with pave.two" with a file: the tag tools, not the library card', offered().includes('propose_tag_people') && !offered().includes('propose_library_filing'), offered());
+  await ask({ message: 'put it on PO-0118', renders: FULL, attachments: [d8.id] }, 'pave.three');
+  ok('"put it on PO-0118" with a file: the order\'s filing tool, not the library card', offered().includes('propose_attach_to_purchase_order')
+    && !offered().includes('propose_library_filing'), offered());
+  script = null;
+}
+
+// The review of Q19: another request in the same message keeps its tools,
+// make words and the made file are never this, an old console keeps its
+// answer, the words read and not read, the level question's answer, a level
+// lowered before Confirm, several files, the card's words, and a file
+// already shared.
+async function shareReview() {
+  section('Q19 review: another request beside the sharing words keeps its own tools; make words, the made file and an old console as before');
+  const FULL = ['query', 'library', 'open', 'action', 'files', 'multi', 'places', 'po-file', 'make', 'tags'];
+  const CONSOLE = ['query', 'library', 'open', 'action', 'files', 'multi'];
+  const PANEL = ['query', 'library', 'open', 'preview', 'action', 'multi'];
+  const g = (message, o = {}) => actions.intent.gate(Object.assign({ message, renders: FULL, threadOwned: true, shared: false, needs: null,
+    fileCount: 1, records: [], hadFiles: false, drafts: 0 }, o));
+  const alone = x => x.share === true && x.places === true && flat(x.placeKinds) === flat(['library.file']) && !x.files && !x.offer && !x.po
+    && !x.tags && !x.save && !x.make && !x.makeHelp && !x.filesAsked;
+  const beside = x => x.share === true && x.shareMore === true && x.places === true && (x.placeKinds || []).includes('library.file');
+  for (const [m, want, what] of [
+    ['Attach this to PO-0118. Share it with Paving too.', x => x.files === true && !x.offer, 'the order\'s filing tools'],
+    ['Put this on PO-0118, please. Then share it with Paving, level 1 and up.', x => x.files === true && !x.offer, 'the order\'s filing tools'],
+    ['Share this with Paving, level 1 and up. Also attach it to PO-0118.', x => x.files === true && !x.offer, 'the order\'s filing tools'],
+    ['Share this with Paving. Then change the quantity on PO-0118 to 5.', x => x.offer === true && x.po === true && !x.del, 'the order\'s change tools'],
+    ['Share this with Paving. Delete PO-0118.', x => x.offer === true && x.po === true && x.del === true, 'the order\'s change and delete tools'],
+  ]) {
+    const x = g(m);
+    ok(`"${m}": ${what}, as before, and the library card beside them`, beside(x) && want(x), x);
+  }
+  const poOpen = { kind: 'po.create', card: { needs: { field: 'job', choices: [{ label: 'Hillcrest Lot', value: 'Hillcrest Lot' }] } } };
+  const oq = g('Share this with Paving. Thanks!', { needs: poOpen });
+  ok('an order\'s question still open: its tools stay, as before, with the library card beside them (and no "something else" line)', oq.share === true
+    && oq.offer === true && flat(oq.kinds) === flat(['po.create']) && (oq.placeKinds || []).includes('library.file') && !oq.shareMore, oq);
+  const mk = g('Make a PDF of the open Paving jobs. Share it with Paving, level 1 and up.', { fileCount: 0, hadFiles: true });
+  ok('make words in another sentence with a file attached earlier: "it" is the file asked to be made (make, no library card)', mk.make === true && !mk.share && !mk.places, mk);
+  const mk1 = g('Make a PDF of the open Paving jobs. Share it with Paving, level 1 and up.');
+  ok('  the same with a file on this message', mk1.make === true && !mk1.share && !mk1.places, mk1);
+  for (const o of [{ drafts: 1 }, {}]) {
+    const x = g('Save the file you made. Share it with Paving.', o);
+    ok(`"Save the file you made. Share it with Paving." with a file attached${o.drafts ? ' and a made file waiting' : ''}: never the share card for the attached file`, !x.share && !x.places, x);
+  }
+  const oldMake = g('Share this with Paving. Make a PDF of the open purchase orders.', { renders: CONSOLE });
+  ok('an old console (no places, no make), sharing words beside make words: still "cannot make a file", and no order tool', oldMake.makeHelp === true
+    && !oldMake.offer && !oldMake.po && !oldMake.share, oldMake);
+  const panelMake = g('Share this with Paving. Make a PDF of the open purchase orders.', { renders: PANEL, fileCount: 0, hadFiles: true });
+  ok('  the floating panel the same', panelMake.makeHelp === true && !panelMake.offer && !panelMake.po, panelMake);
+  const tg = g('Share this with Paving. Also tag pave.two on it.');
+  ok('tag words beside the sharing words: the tag card (tag words are read first)', tg.tags === true && !tg.share && !tg.places, tg);
+  const sv = g('share it with Paving, level 1 and up', { fileCount: 0, hadFiles: true, drafts: 0, saveDraft: 7 });
+  ok('a pressed Save button whose text reads as sharing words: the save card (a made file\'s save is read first)', sv.save === true && !sv.share && !sv.places, sv);
+
+  section('Q19 review: the file named in the sharing words, and words the library has no level for');
+  for (const m of ['share the curb spec with Paving, level 1 and up', 'share my curb spec with Paving', 'share sample-named-x.pdf with Paving, level 1 and up',
+    'share "Curb Spec" with Paving', 'share the second one with Paving, level 1 and up', 'let Paving see the attached spec',
+    'share this with everyone in Paving, sales included', 'share this with Paving, level 3 and admins only']) {
+    ok(`"${m}": the library card`, alone(g(m)), g(m));
+  }
+  for (const m of ['share this with Paving sales', 'share this with the Paving sales team', 'share this with Paving level 1 only', 'share this with Paving admins only',
+    'share the report with Paving', 'share the weekly report with Paving', 'share the list with Paving']) {
+    const x = g(m);
+    ok(`"${m}": not read as sharing a file (the card is never wider than the words)`, !x.share && !(x.places && flat(x.placeKinds) === flat(['library.file'])), x);
+  }
+
+  section('Q19 review through the chat turn');
+  const ask = async (body, user) => { sent.length = 0; callIndex = 0; return call(askHandler, 'POST', '/api/ai/mathis', Object.assign({ division: 'all', turnId: turnId(), today: TODAY }, body), user); };
+  const offered = () => (sent[0] && sent[0].tools || []).map(t => t.name).filter(n => /^propose_/.test(n));
+  const cardOf = r => (r.body && r.body.proposals && r.body.proposals[0]) || null;
+  const whoOf = c => { const m = /"Who can read it","after":"([^"]*)"/.exec(flat(c && c.blocks)); return m ? m[1] : null; };
+  const lastResult = () => {
+    const msgs = (sent[sent.length - 1] && sent[sent.length - 1].messages) || [];
+    const blocks = msgs.flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b && b.type === 'tool_result');
+    return blocks.length ? flat(blocks[blocks.length - 1].content) : '';
+  };
+  const callTool = input => (body, i) => (i === 0
+    ? { tools: [{ name: 'propose_library_filing', input }], stop: 'tool_use' }
+    : { text: 'Here is the card.', stop: 'end_turn' });
+
+  // A PO request in another sentence keeps its tool, with the library card beside it.
+  const dA = await libDoc('pave.three', { filename: 'combo-spec.pdf', bytes: PDF('combo spec') });
+  script = () => ({ text: 'ok', stop: 'end_turn' });
+  await ask({ message: 'Attach this to PO-0118. Share it with Paving too.', renders: FULL, attachments: [dA.id] }, 'pave.three');
+  ok('"Attach this to PO-0118. Share it with Paving too.": the order\'s attach tool and the library card, and told one card a message',
+    offered().includes('propose_attach_to_purchase_order') && offered().includes('propose_library_filing')
+    && /Their message asks for something else too: one card is made per message/.test(questionOf()), offered());
+  await ask({ message: 'Share this with Paving. Then change the quantity on PO-0118 to 5.', renders: FULL, attachments: [dA.id] }, 'pave.three');
+  ok('"Share this with Paving. Then change the quantity on PO-0118 to 5.": the order\'s change tool and the library card',
+    offered().includes('propose_purchase_order_change') && offered().includes('propose_library_filing'), offered());
+  await ask({ message: 'share this with Paving, level 1 and up', renders: FULL, attachments: [dA.id] }, 'pave.three');
+  ok('  the sharing words alone: no "something else" line', !/Their message asks for something else too/.test(questionOf())
+    && /The user asked to share a file/.test(questionOf()), questionOf().slice(-600));
+
+  // Make words, then "share it", with a private file attached earlier: never that file.
+  const dE = await libDoc('pave.three', { filename: 'private-bid-notes.pdf', bytes: PDF('private bid notes') });
+  script = () => ({ text: 'Got it.', stop: 'end_turn' });
+  const rE0 = await ask({ message: 'here are my bid notes', renders: FULL, attachments: [dE.id] }, 'pave.three');
+  script = callTool({ file: { earlier: 'it' } });
+  const rE = await ask({ message: 'Make a PDF of the open Paving jobs. Share it with Paving, level 1 and up.', renders: FULL,
+    threadId: rE0.body && rE0.body.threadId }, 'pave.three');
+  ok('"Make a PDF of the open Paving jobs. Share it with Paving, level 1 and up." after an earlier private file: no library card offered, no sharing line',
+    !offered().includes('propose_library_filing') && !/The user asked to share a file/.test(questionOf()) && !cardOf(rE), [offered(), cardOf(rE)]);
+  ok('  a model that calls it anyway gets no such tool, and the earlier file stays private',
+    /There is no tool called propose_library_filing here/.test(lastResult()) && (await docRow(dE.id)).visibility === 'private', lastResult().slice(0, 300));
+
+  // An old console (no places, no make): make words beside the sharing words keep its answer.
+  script = () => ({ text: 'ok', stop: 'end_turn' });
+  await ask({ message: 'Share this with Paving. Make a PDF of the open purchase orders.', renders: CONSOLE, attachments: [dA.id] }, 'pave.three');
+  ok('an old console: "Share this with Paving. Make a PDF of the open purchase orders." offers no order tool and says the page cannot make files',
+    !offered().some(n => /purchase_order|delivery/.test(n)) && /from before Mathis could make files here/.test(questionOf()), offered());
+
+  // The level question's answer: the request's sharing words still say who, when the model leaves who out both times.
+  const dL = await libDoc('pave.three', { filename: 'grade-sheet.pdf', bytes: PDF('grade sheet') });
+  script = callTool({ file: { attached: 1 } });
+  const rL = await ask({ message: 'let Paving level 2 and up see this', renders: FULL, attachments: [dL.id] }, 'pave.three');
+  const cL = cardOf(rL);
+  ok('"let Paving level 2 and up see this": the level question', cL && cL.status === 'needs' && cL.needs.field === 'level', cL || lastResult().slice(0, 300));
+  script = callTool({ file: { attached: 1 } });
+  const rL2 = await ask({ message: 'level 1 and up', renders: FULL, threadId: rL.body && rL.body.threadId }, 'pave.three');
+  const cL2 = cardOf(rL2);
+  ok('  the answer "level 1 and up" with who left out again: the card, Everyone in Paving, level 1 and up (never "already in your library")',
+    cL2 && cL2.status === 'proposed' && whoOf(cL2) === 'Everyone in Paving, level 1 and up', [cL2 && cL2.status, whoOf(cL2), lastResult().slice(0, 300)]);
+  const yL = cL2 ? await act({ op: 'confirm', id: cL2.id, thread: rL2.body.threadId, acks: ['audience'] }, 'pave.three') : NONE;
+  const aL = await docRow(dL.id);
+  ok('  Confirm with the tick files it so', yL.statusCode === 200 && aL.visibility === 'division' && aL.division === 'paving' && aL.min_level === 'basic',
+    [yL.statusCode, yL.body && yL.body.error, aL && [aL.visibility, aL.division, aL.min_level]]);
+  script = callTool({ file: { attached: 1 }, who: 'division', division: 'Paving' });
+  const rM = await ask({ message: 'let Paving level 2 and up see this', renders: FULL, attachments: [(await libDoc('pave.three', { filename: 'grade-two.pdf', bytes: PDF('grade two') })).id] }, 'pave.three');
+  script = callTool({ file: { attached: 1 } });
+  const rM2 = await ask({ message: 'level 3 and admins only', renders: FULL, threadId: rM.body && rM.body.threadId }, 'pave.three');
+  ok('  the same when the model named Paving only on the first turn', cardOf(rM2) && whoOf(cardOf(rM2)) === 'Everyone in Paving, level 3 and admins only',
+    [cardOf(rM2) && cardOf(rM2).status, whoOf(cardOf(rM2)), lastResult().slice(0, 300)]);
+  if (cardOf(rM2)) await act({ op: 'cancel', id: cardOf(rM2).id, thread: rM2.body.threadId }, 'pave.three');
+
+  // A level lowered between the card and its Confirm: refused, the file stays private.
+  const lowId = Number((await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles, is_platform_admin)
+    VALUES ('share.low', $1, 'x', 'level1', $2, false) RETURNING id`, [CO, JSON.stringify({ paving: 'level3' })]))[0].id);
+  IDS['share.low'] = lowId;
+  TOKENS['share.low'] = token('share.low', { roles: { paving: 'level3' } });
+  const dW = await libDoc('share.low', { filename: 'lowered.pdf', bytes: PDF('lowered') });
+  script = callTool({ file: { attached: 1 } });
+  const rW = await ask({ message: 'share this with Paving, level 3 and admins only', renders: FULL, attachments: [dW.id] }, 'share.low');
+  const cW = cardOf(rW);
+  ok('a Paving level 3: the card, Everyone in Paving, level 3 and admins only', cW && whoOf(cW) === 'Everyone in Paving, level 3 and admins only', cW || lastResult().slice(0, 300));
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify({ paving: 'level1' }), lowId]);
+  const yW = cW ? await act({ op: 'confirm', id: cW.id, thread: rW.body.threadId, acks: ['audience'] }, 'share.low') : NONE;
+  ok('  lowered to Paving level 1 before Confirm: refused in the library\'s words, and the file stays private', yW.statusCode === 403
+    && /levels you hold there yourself/.test(flat(yW.body)) && (await docRow(dW.id)).visibility === 'private', [yW.statusCode, yW.body]);
+
+  // Two files attached, "share these": one card, which says so.
+  const d2a = await libDoc('pave.three', { filename: 'two-a.pdf', bytes: PDF('two a') });
+  const d2b = await libDoc('pave.three', { filename: 'two-b.pdf', bytes: PDF('two b') });
+  script = callTool({ file: { attached: 1 }, who: 'division', division: 'Paving', level: 'level 1 and up' });
+  const r2 = await ask({ message: 'share these with Paving, level 1 and up', renders: FULL, attachments: [d2a.id, d2b.id] }, 'pave.three');
+  const c2 = cardOf(r2);
+  ok('two files attached, "share these with Paving, level 1 and up": one card, which says it is for the first only and the other is not changed',
+    c2 && (c2.notes || []).some(n => /this card is for "two-a\.pdf" only\. The other file attached is not changed: confirm this one, then ask for the next\./.test(typeof n === 'string' ? n : String(n && n.text || ''))), c2 && c2.notes);
+  ok('  and the model is told the same', /this card is for \\"two-a\.pdf\\" only\. The other file attached is not changed/.test(lastResult()), lastResult().slice(0, 500));
+  if (c2) await act({ op: 'cancel', id: c2.id, thread: r2.body.threadId }, 'pave.three');
+
+  // The card's words for everyone in a division.
+  const dV = await libDoc('pave.three', { filename: 'visible-memo.pdf', bytes: PDF('visible memo') });
+  script = callTool({ file: { attached: 1 } });
+  const rV = await ask({ message: 'make this visible to everyone in Paving', renders: FULL, attachments: [dV.id] }, 'pave.three');
+  const cV = cardOf(rV);
+  ok('"make this visible to everyone in Paving": "Everyone in Paving, sales included" (never "everyone" twice)', cV && whoOf(cV) === 'Everyone in Paving, sales included'
+    && cV.ack && /^Everyone in Paving, sales included, and Mathis/.test(cV.ack.label), [whoOf(cV), cV && cV.ack]);
+  if (cV) await act({ op: 'cancel', id: cV.id, thread: rV.body.threadId }, 'pave.three');
+
+  // A file already shared that way.
+  const dS = await libDoc('pave.three', { filename: 'shared-already.pdf', bytes: PDF('shared already'), visibility: 'division', division: 'paving', minLevel: 'basic' });
+  script = callTool({ file: { attached: 1 } });
+  const rS = await ask({ message: 'share this with Paving, level 1 and up', renders: FULL, attachments: [dS.id] }, 'pave.three');
+  ok('a file already shared with Paving, level 1 and up: "already shared that way", never "Say who to share it with"', !cardOf(rS)
+    && /is already shared that way in your library: Everyone in Paving, level 1 and up\. There is nothing to change\./.test(lastResult())
+    && !/Say who to share it with/.test(lastResult()), lastResult().slice(0, 300));
+
+  // Two files sent earlier: one named by its file name is shared; "it" is never guessed.
+  script = () => ({ text: 'Got it.', stop: 'end_turn' });
+  const dF = await libDoc('pave.three', { filename: 'sample-first-earlier.pdf', bytes: PDF('first earlier') });
+  const dG = await libDoc('pave.three', { filename: 'sample-second-earlier.pdf', bytes: PDF('second earlier') });
+  const rF = await ask({ message: 'here is the first one', renders: FULL, attachments: [dF.id] }, 'pave.three');
+  const th = rF.body && rF.body.threadId;
+  await ask({ message: 'and here is the second one', renders: FULL, attachments: [dG.id], threadId: th }, 'pave.three');
+  script = callTool({ file: { earlier: 'sample-second-earlier.pdf' } });
+  const rG = await ask({ message: 'share sample-second-earlier.pdf with Paving, level 1 and up', renders: FULL, threadId: th }, 'pave.three');
+  ok('two files sent earlier, "share sample-second-earlier.pdf with Paving, level 1 and up": the card for that file', cardOf(rG)
+    && /sample-second-earlier/.test(flat(cardOf(rG).blocks)) && whoOf(cardOf(rG)) === 'Everyone in Paving, level 1 and up', [offered(), lastResult().slice(0, 300)]);
+  if (cardOf(rG)) await act({ op: 'cancel', id: cardOf(rG).id, thread: rG.body.threadId }, 'pave.three');
+  script = callTool({ file: { earlier: 'it' } });
+  const rH = await ask({ message: 'share it with Paving, level 1 and up', renders: FULL, threadId: th }, 'pave.three');
+  ok('  "share it with Paving, level 1 and up" there: no file guessed, nothing prepared, both stay private', !cardOf(rH)
+    && /No file sent earlier in this conversation matches that\./.test(lastResult()) && (await docRow(dF.id)).visibility === 'private'
+    && (await docRow(dG.id)).visibility === 'private', lastResult().slice(0, 300));
+  script = null;
+}
+
 (async () => {
   // Each part runs on its own: one that throws is one failure, and the rest still run.
   const part = async (f, arg) => {
@@ -1081,6 +1445,8 @@ async function reviewTurns() {
     await part(reviewLogs);
     await part(reviewConfirm);
     await part(reviewTurns);
+    await part(shareTurns);
+    await part(shareReview);
   } catch (err) {
     failed++;
     console.log('  ✗ the suite threw: ' + (err && err.stack || err));

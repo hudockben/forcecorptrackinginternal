@@ -941,7 +941,11 @@ async function intentProbes() {
   const ans0 = g('Specs', { drafts: 0, needs });
   ok('  even with no draft counted (the button answers the question)', ans0.save === true, ans0);
   const share1 = g('share this with Paving, level 1 and up', { fileCount: 1, drafts: 1 });
-  ok('"share this with Paving, level 1 and up" with a file attached offers no tool (D-13)', !share1.save && !share1.files && !share1.places && !share1.offer, share1);
+  ok('"share this with Paving, level 1 and up" with a file attached offers the library filing card alone (Q19; was D-13: no tool)', share1.share === true
+    && share1.places === true && flat(share1.placeKinds) === flat(['library.file']) && !share1.save && !share1.files && !share1.offer && !share1.make, share1);
+  const share0 = g('share it with Paving, level 1 and up', { drafts: 1 });
+  ok('  with no file attached and a live draft: no card and no save (the made file keeps its own save card)', !share0.share && !share0.places
+    && !share0.save && !share0.files && !share0.offer, share0);
   const old = intent.gate({ message: 'save it', renders: CONSOLE, threadOwned: true, shared: false, needs: null, fileCount: 0, records: [], hadFiles: false, drafts: 1 });
   ok('a console without \'make\': "save it" is not a save', !old.save, old);
   const shared = g('save it', { drafts: 1, shared: true });
