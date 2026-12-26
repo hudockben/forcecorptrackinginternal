@@ -101,6 +101,7 @@ function newPage(state) {
     schedIsActive: () => false, schedSave() {}, calcHours: () => null,
     // Payroll owns the rows it injected; a rename must leave them alone.
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     driverLoginMap: {}, saveDriverLogins() {},
     // Both boards name the truck, so both are walked.
     SCHED_BOARDS: [{ id: 'trucking' }, { id: 'labor' }],
@@ -161,6 +162,7 @@ function renderPanel(state, drive) {
     schedSave() {}, calcHours: () => null, tdDivPut() {}, saveTruckLists() {},
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body
         : id === 'lists-tabs' ? tabs

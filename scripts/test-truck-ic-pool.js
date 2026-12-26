@@ -82,6 +82,7 @@ const harness = new Function(`
   const user = { username: 'tester' };
   function icIsSuppressed(sourceId) { return _icSuppressed.has('trucking|' + sourceId); }
   function isPayrollRowId(id) { return String(id || '').startsWith('tst-'); }
+  function haulLogEditable() { return true; }   // a level that changes the haul log
   function tdDivPut() { saves++; }
   ${extractConst('IC_POOL_NAME')}
   ${extractConst('IC_KEEP_DEFAULT')}
@@ -668,6 +669,8 @@ function newPage(entries) {
     _isSaved: true, saves: 0,
     schedSave() { sandbox.saves++; },
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
+    _divEntriesLoaded: true, _divReadStatus: 200,   // the division read (a 403 draws the no-access line)
     customerRate: () => '', calcHours: () => null,
     fmtTime12: v => String(v || ''), fmtSentAt: v => String(v || ''),
     setYearFilter() {}, toggleInvoiceRow() {}, addRow() {}, openManageLists() {},

@@ -126,6 +126,7 @@ function newPage(state) {
     // A merge reaches past the lists: payroll owns some rows, a sign-in points
     // at a driver by name, and the board names the same people and companies.
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     driverLoginMap: state.logins || {}, loginSaves: 0,
     saveDriverLogins() { sandbox.loginSaves++; },
     schedAssignments: state.sched || {},
@@ -176,6 +177,7 @@ function renderPanel(state, drive) {
     schedCanChange: d => (state.reach || 'any') === 'any' || ((state.reach === 'from') && d >= (state.officeDay || '2026-08-20')),
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body
         : id === 'lists-tabs' ? tabs

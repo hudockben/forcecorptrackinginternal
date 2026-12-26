@@ -1582,6 +1582,51 @@
     // the poll that reads it (pollTruckDivision).
     const _DIV_NOT_LOADED = 'The truck rows have not loaded, so a change made now cannot be saved. The page tries again every minute; reload it to start over.';
 
+    /* ── Whether this login changes the haul log ──
+       The Truck Tracking tab's rows by the login's Truck Tracking level, read
+       as the dispatch boards read it (schedReach): level 1 views the haul log
+       and changes none of its rows; level 2 and up change any row, on any
+       date (the log records hauls already done). Manage Lists stays at every
+       level, its merges and unit renames of the rows included. The server
+       keeps the rows as stored for a level 1 save whatever a page sends
+       (api/lib/haul-log-level.js); this keeps the page from offering it.
+       `_haulLogSaid`: a save answered that this login views the log (its
+       level lowered since the page opened). */
+    let _haulLogSaid = null;
+    // The stored rows to be taken up at the next read, whatever this page
+    // holds (pollTruckDivision): the server kept them over this page's.
+    let _divTakeStoredDue = false;
+    const HAUL_LOG_LINE = 'Your level views the haul log.';
+    const HAUL_LOG_NO_ACCESS = 'Your login has no access to the Trucking division.';
+    const HAUL_LOG_NOT_SAVED = 'Not saved: your level views the haul log, so changes to its rows are not stored. Everything else was saved.';
+    function haulLogEditable() {
+      return _haulLogSaid !== 'view' && schedReach() !== 'none';
+    }
+    /** A division save answered that this login views the haul log, with row
+     *  changes the server kept as stored (`j`, a 409 with saved: true): the
+     *  rest was stored. Said where the page had offered the change; the
+     *  stored rows are read at once, over what this page holds. True when
+     *  it was said. */
+    function _haulLogKept(j) {
+      const offered = haulLogEditable();
+      _haulLogSaid = 'view';
+      if (schedReach() !== 'none') _schedReachSaid = 'none';
+      if (offered || (j && j.leftOut)) _showSaveError(false, offered ? HAUL_LOG_NOT_SAVED : j.detail, true);
+      _divTakeStoredDue = true;
+      setTimeout(() => { if (typeof window._divReadStored === 'function') window._divReadStored(); }, 0);
+      if (offered) {
+        // A rate's fill into the rows was one of the changes not stored: the
+        // Manage Lists bar no longer says it filled them, or offers its Undo.
+        if (_listsUndo && _listsUndo.kind === 'ratefill') { _listsUndo = null; _listsNote = ''; }
+        const btn = document.querySelector('.tab-btn.active');
+        if (btn && btn.dataset.tab === 'truck-tracking') renderTrackingTab();
+        if (schedIsActive()) renderScheduler();
+        const lb = document.getElementById('lists-backdrop');
+        if (lb && lb.classList.contains('open')) renderListsPanel();
+      }
+      return offered;
+    }
+
     // Resolves true once the server has taken the save — and says "Saved"
     // then, when no edit has come since it went (_markDivSaved), whichever
     // of the division's saves carried it: the debounce, the hide's, a list's.
@@ -1616,6 +1661,17 @@
         .then(async r => {
           if (_putLost(r.status)) _divLostSeq = Math.max(_divLostSeq, seq);
           else _divAnsweredSeq = Math.max(_divAnsweredSeq, seq);
+          // Saved, with the haul log's rows kept as stored (_haulLogKept):
+          // a 409 that says the rest was saved, or an OK one that took a
+          // Manage Lists rename (api/lib/haul-log-level.js).
+          if (r.status === 409 || r.ok) {
+            let j = null;
+            try { j = await r.clone().json(); } catch { j = null; }
+            if (j && j.haulLog === 'view' && (j.saved === true || r.ok)) {
+              if (!_haulLogKept(j)) _markDivSaved(true, edit);
+              return true;
+            }
+          }
           await _handleSaveResponse(r, 'tdDivPut');
           _markDivSaved(r.ok, edit);
           return r.ok;
@@ -1903,9 +1959,21 @@
           // Two different 409s: a stale base (retry onto the newer value, and
           // say nothing — it resolves itself) and the bulk-wipe guard, which no
           // retry can clear and which the user needs to see.
-          let stale = false, detail = null;
-          try { const b = await r.json(); stale = !!b && b.error === 'Conflict'; detail = b && b.detail; } catch { /* fatal */ }
+          let stale = false, detail = null, kept = false;
+          try {
+            const b = await r.json();
+            stale = !!b && b.error === 'Conflict'; detail = b && b.detail;
+            kept = !!b && b.haulLog === 'view' && b.saved === true;
+          } catch { /* fatal */ }
           if (stale) return { ok: false, conflict: true };
+          // Saved, but an entry left out that the haul log does not hold as
+          // this page has it (api/lib/haul-log-level.js): its copy of the
+          // rows is behind. Read the stored rows; the next sync is made on them.
+          if (kept) {
+            _divTakeStoredDue = true;
+            if (typeof window._divReadStored === 'function') window._divReadStored();
+            return { ok: false, conflict: false };
+          }
           _showSaveError(false, detail || 'A save was refused to prevent accidental data loss.');
           return { ok: false, conflict: false };
         }
@@ -2315,9 +2383,19 @@
       return out;
     }
     const UNDO_MERGE_NEEDS = 'Undo needs a level 3 login: some of these hauls are outside what your level changes.';
-    /** Whether every haul a merge renamed is one this login's level changes. */
+    // A merge that renamed haul log rows, undone where the login views the
+    // log: the old name back on those rows while the new one stays listed is
+    // no list rename, and the server keeps them (api/lib/haul-log-level.js).
+    const UNDO_MERGE_ROWS = 'Undo needs a level 2 or 3 login: your level views the haul log.';
+    /** Whether every haul a merge renamed is one this login's level changes,
+     *  on the boards and in the haul log. */
     function _undoMergeInReach(u) {
-      return (u.sched || []).every(x => schedCanChange(x.d));
+      return (u.sched || []).every(x => schedCanChange(x.d))
+        && (!(u.ids || []).length || haulLogEditable());
+    }
+    /** Why a merge's Undo is not offered. */
+    function _undoMergeWhy(u) {
+      return (u.sched || []).every(x => schedCanChange(x.d)) ? UNDO_MERGE_ROWS : UNDO_MERGE_NEEDS;
     }
 
     /* ── Customer rates ──
@@ -2550,6 +2628,25 @@
 
     /* Fix entries that were saved before the CSV normalisation was in place.
        Safe to call on every load — no-op when data is already clean. */
+    /** The load-time tidy of one row, in place: a date MM/DD/YYYY →
+     *  YYYY-MM-DD, times 12-hour → 24-hour HH:MM, the fee and the hours
+     *  without currency symbols or commas. True when it changed any. */
+    function _tidyRow(e) {
+      if (!e || typeof e !== 'object') return false;
+      let changed = false;
+      const d = _csvDate(String(e.actual_date || ''));
+      if (d !== (e.actual_date || '')) { e.actual_date = d; changed = true; }
+      const ts = _csvTime(String(e.actual_start || ''));
+      if (ts !== (e.actual_start || '')) { e.actual_start = ts; changed = true; }
+      const te = _csvTime(String(e.actual_end || ''));
+      if (te !== (e.actual_end || '')) { e.actual_end = te; changed = true; }
+      const hf = _csvNum(e.haul_fee || '');
+      if (hf !== (e.haul_fee || '')) { e.haul_fee = hf; changed = true; }
+      const th = _csvNum(e.total_hours || '');
+      if (th !== (e.total_hours || '')) { e.total_hours = th; changed = true; }
+      return changed;
+    }
+
     function _migrateExistingEntries() {
       const _migrateEntryCount = divEntries.length;
       let dataChanged  = false;
@@ -2563,22 +2660,15 @@
         return arr.concat(val);
       };
 
+      // The rows are tidied at every level, so the tab reads their dates,
+      // times and sums; the tidy is saved only where this login changes the
+      // rows. Where it views the haul log the stored rows stay as they are
+      // (the server weighs a tidy as no change) and the poll tidies what it
+      // reads the same way. The lists take their names at every level
+      // (Manage Lists is at every level).
+      const saveTidy = haulLogEditable();
       divEntries.forEach(e => {
-        // Date: MM/DD/YYYY → YYYY-MM-DD
-        const d = _csvDate(e.actual_date || '');
-        if (d !== (e.actual_date || '')) { e.actual_date = d; dataChanged = true; }
-
-        // Times: 12-hr AM/PM → 24-hr HH:MM
-        const ts = _csvTime(e.actual_start || '');
-        if (ts !== (e.actual_start || '')) { e.actual_start = ts; dataChanged = true; }
-        const te = _csvTime(e.actual_end || '');
-        if (te !== (e.actual_end || '')) { e.actual_end = te; dataChanged = true; }
-
-        // Haul fee / hours: strip currency symbols
-        const hf = _csvNum(e.haul_fee || '');
-        if (hf !== (e.haul_fee || '')) { e.haul_fee = hf; dataChanged = true; }
-        const th = _csvNum(e.total_hours || '');
-        if (th !== (e.total_hours || '')) { e.total_hours = th; dataChanged = true; }
+        if (_tidyRow(e) && saveTidy) dataChanged = true;
 
         // Auto-populate managed lists from stored entries
         divTruckLists.drivers   = addStr('drivers',   divTruckLists.drivers,   e.driver);
@@ -2683,6 +2773,8 @@
     // entry rebuilds it — re-injection reuses the row's id now, so that restores
     // the row rather than adding a second one.
     function _recoverEntriesFromIcBilling() {
+      // A rebuilt row is a row added: not at a level that views the log.
+      if (!haulLogEditable()) return;
       const existingIds = new Set(divEntries.map(e => e.id));
       const recovered = [];
       icBillingArr.forEach(ic => {
@@ -3109,7 +3201,7 @@
         const canUndo = u.kind !== 'merge' || _undoMergeInReach(u);
         return `
           <div class="lists-undo">
-            <span class="u-txt">${txt}${canUndo ? '' : ` <span class="u-why">${esc(UNDO_MERGE_NEEDS)}</span>`}</span>
+            <span class="u-txt">${txt}${canUndo ? '' : ` <span class="u-why">${esc(_undoMergeWhy(u))}</span>`}</span>
             ${canUndo ? '<button onclick="undoListChange()">Undo</button>' : ''}
           </div>`;
       };
@@ -3386,12 +3478,15 @@
         // on every blank rate, and a filter is only how you are looking.
         const fillable = all.filter(c => !customerRate(c) && _historicRate(c));
         // Rows a rate already saved would fill — the same rules as a save.
-        const waiting  = _customersAwaitingRate();
+        // None where this login views the haul log: a rate is saved to the
+        // list at every level, the rows take it only where they are changed.
+        const rowsToo  = haulLogEditable();
+        const waiting  = rowsToo ? _customersAwaitingRate() : [];
         const waitRows = waiting.reduce((t, c) => t + c.rows, 0);
         const links = [];
         if (fillable.length) links.push(`
               <button class="lists-link" onclick="fillRatesFromHistory()"
-                title="Saves each blank rate as the fee that customer's own rows are billed at most often, and fills it into their rows that have no fee and aren't invoiced yet">
+                title="Saves each blank rate as the fee that customer's own rows are billed at most often${rowsToo ? ", and fills it into their rows that have no fee and aren't invoiced yet" : ''}">
                 Fill ${fillable.length} blank rate${fillable.length === 1 ? '' : 's'} from past rows
               </button>`);
         if (waitRows) links.push(`
@@ -3402,9 +3497,11 @@
         return `
         <div class="lists-section">
           <div class="lists-hint">
-            The rate fills in a row's Haul Fee once you name the customer. Saving one
+            ${rowsToo ? `The rate fills in a row's Haul Fee once you name the customer. Saving one
             also fills it into that customer's rows that have no fee and aren't
-            invoiced yet. A row that already has a fee is left alone. A
+            invoiced yet. A row that already has a fee is left alone.`
+            : `The rate is what a customer's new rows bill at. ${esc(HAUL_LOG_LINE)} Saving
+            a rate here changes no row.`} A
             <em>usually</em> figure is only what past rows billed — it isn't a rate
             until you click it or type one. Two spellings of one company?
             <strong>&#8676;</strong> folds one into the other and renames its rows.
@@ -3871,6 +3968,9 @@
      *  `skipped` counts the blank rows left alone because they are invoiced. */
     function _fillRateIntoRows(name) {
       const out  = { rows: [], skipped: 0 };
+      // A rate is saved to the list at every level; the rows take it only
+      // where this login changes them.
+      if (!haulLogEditable()) return out;
       const k    = _rateKey(name);
       const rate = customerRate(name);
       // Through the fee gate the server applies. The list keeps anything
@@ -3900,6 +4000,7 @@
     function _revertRateFill(rows) {
       const want = new Map((rows || []).map(r => [r.id, r]));
       let n = 0;
+      if (!haulLogEditable()) return n;
       divEntries.forEach(e => {
         const r = e && want.get(e.id);
         if (!r || _rowInvoiced(e)) return;
@@ -3996,6 +4097,7 @@
 
     /** Fill every saved rate into the rows still waiting on one. */
     function fillFeesFromRates() {
+      if (!haulLogEditable()) return;
       const names = _customersAwaitingRate().map(c => c.name);
       if (!names.length) return;
       const moved = _rateFillAfterSave(names);
@@ -4398,6 +4500,7 @@
     }
 
     function addRow() {
+      if (!haulLogEditable()) return;   // level 1 views the haul log
       const countEl = document.getElementById('bulk-add-count');
       const count = Math.min(Math.max(parseInt(countEl?.value) || 1, 1), 100);
       const today = new Date().toISOString().slice(0, 10);
@@ -4423,6 +4526,7 @@
       // Payroll-injected rows (tst- prefix) are locked — remove them by
       // un-approving the timesheet entry in Payroll, not from here.
       if (String(id).startsWith('tst-')) return;
+      if (!haulLogEditable()) return;
       divEntries = divEntries.filter(e => e.id !== id);
       schedSave();
       renderTrackingTab();
@@ -4487,6 +4591,7 @@
     // Updates time field in memory and refreshes hours/total display without triggering a save.
     // Called by oninput so the display stays live while the user is still typing.
     function _liveHours(id, field, value) {
+      if (!haulLogEditable()) return;
       const e = divEntries.find(e => e.id === id);
       if (!e) return;
       if (!_divTyped.has(id + '|' + field)) _divTyped.set(id + '|' + field, e[field]);
@@ -4705,6 +4810,7 @@
     }
 
     function updateField(id, field, value) {
+      if (!haulLogEditable()) return;
       const e = divEntries.find(e => e.id === id);
       if (!e) return;
       e[field] = value;
@@ -4834,7 +4940,7 @@
      * is labelled rather than shown bare — an unlabelled number under a fee box
      * reads as the fee.
      */
-    function _backupFeeNote(e) {
+    function _backupFeeNote(e, readOnly) {
       if (!_hasBackupFee(e)) return '';
       const pay  = _feeVal(_payrollFee(e));
       const has  = pay !== '' && pay !== null;
@@ -4842,6 +4948,10 @@
         ? '$' + Number(pay).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
         : '';
       const label = has ? `&#8635; set here &middot; payroll ${said}` : '&#8635; set here';
+      // Shown, not offered, where this login views the haul log.
+      if (readOnly) {
+        return `<span title="${has ? `Set in this tab, not in Payroll. Payroll has ${said} on this haul.` : 'Set in this tab, not in Payroll. Payroll has no fee on this haul.'}" style="font-size:0.6rem;color:#fbbf24;white-space:nowrap">${label}</span>`;
+      }
       const title = has
         ? `Set in this tab, not in Payroll. Payroll has ${said} on this haul — click to bill payroll's figure instead.`
         : 'Set in this tab, not in Payroll. Payroll has no fee on this haul — click to clear this one and leave the haul unpriced.';
@@ -4853,7 +4963,7 @@
       const box = document.getElementById('th-fee-' + e.id);
       if (box) box.value = e.haul_fee == null ? '' : e.haul_fee;
       const note = document.getElementById('fee-ovr-' + e.id);
-      if (note) note.innerHTML = _backupFeeNote(e);
+      if (note) note.innerHTML = _backupFeeNote(e, !haulLogEditable());
       _syncRowTotal(e);
     }
 
@@ -4864,7 +4974,7 @@
      */
     function setBackupFee(id, value) {
       const e = divEntries.find(x => x.id === id);
-      if (!e || !isPayrollRowId(id)) return;
+      if (!e || !isPayrollRowId(id) || !haulLogEditable()) return;
       const v = _feeVal(value);
       if (v === null) { _paintBackupFee(e); return; }
       e.haul_fee_override = v;
@@ -5149,8 +5259,17 @@
           style="background:var(--surface);border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:0.8rem;padding:0.2rem 0.4rem;width:100%">${opts}</select>`;
       };
 
+      // A read refused for want of Trucking access (a login that reached the
+      // page on sign-in data from before its access changed): said so, not
+      // drawn as a log with no rows.
+      const noAccess = !_divEntriesLoaded && _divReadStatus === 403;
+      // Level 1 views the haul log (haulLogEditable): every row reads as a
+      // locked row does, with nothing to type into, no delete and no add.
+      const canEdit = haulLogEditable() && !noAccess;
+      const invRo = v => `<span style="color:var(--text);font-size:0.8rem">${esc(v == null ? '' : String(v))}</span>`;
+
       const rowsHTML = divEntries.length === 0
-        ? `<tr><td colspan="15" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No entries yet — click + Add Row to begin.</td></tr>`
+        ? `<tr><td colspan="15" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">${noAccess ? esc(HAUL_LOG_NO_ACCESS) : canEdit ? 'No entries yet — click + Add Row to begin.' : 'No entries yet.'}</td></tr>`
         : filteredEntries.length === 0
         ? `<tr><td colspan="15" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No entries match the current filters.</td></tr>`
         : filteredEntries.map(e => {
@@ -5175,7 +5294,10 @@
             // and used to be fixable only by un-approving the timesheet entry.
             // Dashed underline so it reads as the one open box on a locked row
             // rather than as a cell that was left unlocked by accident.
-            const feeBox = !isInjected ? '' : `
+            const feeBox = !isInjected ? '' : !canEdit
+              ? `<span id="th-fee-${e.id}" style="color:var(--text);font-size:0.8rem">${esc(e.haul_fee == null ? '' : String(e.haul_fee))}</span>
+              <div id="fee-ovr-${e.id}" style="text-align:right;line-height:1.2;margin-top:0.1rem">${_backupFeeNote(e, true)}</div>`
+              : `
               <input type="number" id="th-fee-${e.id}" min="0" step="0.01"
                 value="${esc(e.haul_fee == null ? '' : String(e.haul_fee))}" placeholder="0.00"
                 title="Backup edit — payroll owns this fee, but you can price the haul here if it came over without one. Clear the box to go back to payroll's figure."
@@ -5195,7 +5317,7 @@
               ? `${ro(IC_POOL_NAME)}<div id="cust-real-${e.id}" title="${esc(_icPoolTitle(e.customer, e.id))}" style="font-size:0.68rem;color:var(--muted);margin-top:0.1rem;padding-left:0.15rem">${esc(e.customer)}</div>`
               : ro(e.customer);
             const caretCell = `<td style="width:28px;text-align:center;padding:0 0.25rem;cursor:pointer" onclick="toggleInvoiceRow('${e.id}')"><span id="caret-${e.id}" style="${caretStyle}">&#8250;</span></td>`;
-            const tsBadge = `<span title="Injected from an approved timesheet entry — edit it in Payroll, not here. The haul fee is the exception: it can be set here as a backup." style="display:inline-block;font-size:0.56rem;letter-spacing:0.06em;text-transform:uppercase;font-weight:700;color:#2dd4bf;background:rgba(45,212,191,0.12);border:1px solid rgba(45,212,191,0.35);border-radius:3px;padding:0.05rem 0.32rem;white-space:nowrap">&#8592; Timesheet</span>`;
+            const tsBadge = `<span title="${canEdit ? 'Injected from an approved timesheet entry — edit it in Payroll, not here. The haul fee is the exception: it can be set here as a backup.' : 'Injected from an approved timesheet entry — edit it in Payroll, not here.'}" style="display:inline-block;font-size:0.56rem;letter-spacing:0.06em;text-transform:uppercase;font-weight:700;color:#2dd4bf;background:rgba(45,212,191,0.12);border:1px solid rgba(45,212,191,0.35);border-radius:3px;padding:0.05rem 0.32rem;white-space:nowrap">&#8592; Timesheet</span>`;
             // Payroll numbers its rows out of the same TR-#### series this tab
             // uses (api/lib/truck-injected.js), so an injected haul is named in
             // the Task Number column like any other — the badge keeps its place
@@ -5206,8 +5328,11 @@
             // Payroll-injected rows are locked here — the core data is read-only
             // (edited in Payroll), but the invoice sub-row below stays editable so
             // the trucking office can still manage billing.
+            const lockedTitle = canEdit
+              ? 'Injected from an approved timesheet entry — edit it in Payroll, not here. The haul fee is the exception: it can be set here as a backup.'
+              : 'Injected from an approved timesheet entry — edit it in Payroll, not here.';
             const mainRow = isInjected
-              ? `<tr id="tr-main-${e.id}" style="${rowBg}" title="Injected from an approved timesheet entry — edit it in Payroll, not here. The haul fee is the exception: it can be set here as a backup.">
+              ? `<tr id="tr-main-${e.id}" style="${rowBg}" title="${lockedTitle}">
                   ${caretCell}
                   <td class="td-task-num">${tsTaskCell}</td>
                   <td style="min-width:110px">${ro(e.actual_date)}</td>
@@ -5222,7 +5347,25 @@
                   <td style="min-width:160px">${ro(e.description)}</td>
                   <td style="min-width:100px">${ro(e.division)}</td>
                   <td style="min-width:130px">${ro(e.notes)}${icBadge}</td>
-                  <td style="text-align:center;width:36px"><span title="Locked — edit this row in Payroll. The haul fee can be set here as a backup." style="color:var(--muted);font-size:0.9rem">&#128274;</span></td>
+                  <td style="text-align:center;width:36px"><span title="${canEdit ? 'Locked — edit this row in Payroll. The haul fee can be set here as a backup.' : 'Locked — edit this row in Payroll.'}" style="color:var(--muted);font-size:0.9rem">&#128274;</span></td>
+                </tr>`
+              : !canEdit
+              ? `<tr id="tr-main-${e.id}" style="${rowBg}">
+                  ${caretCell}
+                  <td class="td-task-num">${esc(e.task_number)}</td>
+                  <td style="min-width:110px">${ro(e.actual_date)}</td>
+                  <td style="min-width:140px">${ro(e.driver)}</td>
+                  <td style="min-width:140px">${ro(e.unit)}${unitNum}</td>
+                  <td style="min-width:90px">${ro(fmtTime12(e.actual_start))}</td>
+                  <td style="min-width:90px">${ro(fmtTime12(e.actual_end))}</td>
+                  <td style="min-width:80px;text-align:right;background:rgba(251,191,36,0.06)"><span style="color:#fbbf24;font-size:0.8rem;font-weight:600">${esc(e.total_hours||'')}</span></td>
+                  <td style="min-width:90px;text-align:right">${ro(e.haul_fee)}</td>
+                  <td class="td-total" id="td-tot-${e.id}">${fmtMoney(tot)}</td>
+                  <td style="min-width:130px">${custLocked}</td>
+                  <td style="min-width:160px">${ro(e.description)}</td>
+                  <td style="min-width:100px">${ro(e.division)}</td>
+                  <td style="min-width:130px">${ro(e.notes)}${icBadge}</td>
+                  <td style="text-align:center;width:36px"></td>
                 </tr>`
               : `<tr id="tr-main-${e.id}" style="${rowBg}">
                   ${caretCell}
@@ -5247,23 +5390,23 @@
                 <div style="display:flex;gap:2rem;flex-wrap:wrap;align-items:flex-start">
                   <div style="min-width:120px">
                     <div style="${subLabel}">QB Invoice #</div>
-                    ${invInp(e.id,'qb_invoice','text','Invoice #',e.qb_invoice)}
+                    ${canEdit ? invInp(e.id,'qb_invoice','text','Invoice #',e.qb_invoice) : invRo(e.qb_invoice)}
                   </div>
                   <div style="min-width:140px">
                     <div style="${subLabel}">Invoiced Date</div>
-                    ${invInp(e.id,'invoiced_date','date','',e.invoiced_date)}
+                    ${canEdit ? invInp(e.id,'invoiced_date','date','',e.invoiced_date) : invRo(e.invoiced_date)}
                   </div>
                   <div style="min-width:160px">
                     <div style="${subLabel}">Date Sent to Customer</div>
-                    ${invInp(e.id,'invoice_sent_date','date','',e.invoice_sent_date)}
+                    ${canEdit ? invInp(e.id,'invoice_sent_date','date','',e.invoice_sent_date) : invRo(e.invoice_sent_date)}
                   </div>
                   <div style="min-width:120px">
                     <div style="${subLabel}">Paid?</div>
-                    ${invSel(e.id,'invoice_status',e.invoice_status||'Unpaid')}
+                    ${canEdit ? invSel(e.id,'invoice_status',e.invoice_status||'Unpaid') : invRo(e.invoice_status||'Unpaid')}
                   </div>
                   <div style="min-width:140px">
                     <div style="${subLabel}">Date Paid</div>
-                    ${invInp(e.id,'date_paid','date','',e.date_paid)}
+                    ${canEdit ? invInp(e.id,'date_paid','date','',e.date_paid) : invRo(e.date_paid)}
                   </div>
                   <div style="display:flex;flex-direction:column;gap:0.25rem;padding-bottom:0.1rem;min-width:180px">
                     <div style="${subLabel}">Intercompany Billing</div>
@@ -5280,14 +5423,15 @@
       root.innerHTML = `
         <div style="padding:1.25rem 1.25rem 0">
           <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:0.85rem;flex-wrap:wrap">
-            <button class="btn-add-row" onclick="addRow()">+ Add Row</button>
+            ${canEdit ? `<button class="btn-add-row" onclick="addRow()">+ Add Row</button>
             <input type="number" id="bulk-add-count" min="1" max="100" value="1"
               title="Number of rows to add"
               style="width:52px;padding:0.28rem 0.4rem;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:0.72rem;text-align:center;outline:none">
             <button class="btn-ghost" onclick="triggerCSVUpload()" style="font-size:0.65rem;padding:0.28rem 0.65rem">&#8679; Upload CSV</button>
-            <button class="btn-ghost" onclick="downloadCSVTemplate()" style="font-size:0.65rem;padding:0.28rem 0.65rem">&#8681; CSV Template</button>
-            <span style="font-size:0.72rem;color:var(--muted)">${divEntries.length} ${divEntries.length === 1 ? 'entry' : 'entries'}</span>
-            <button class="btn-manage-lists" onclick="openManageLists()" style="margin-left:auto">⚙ Manage Lists</button>
+            <button class="btn-ghost" onclick="downloadCSVTemplate()" style="font-size:0.65rem;padding:0.28rem 0.65rem">&#8681; CSV Template</button>`
+              : `<span id="haul-log-ro" style="font-size:0.7rem;color:var(--muted)">${esc(noAccess ? HAUL_LOG_NO_ACCESS : HAUL_LOG_LINE)}</span>`}
+            ${noAccess ? '' : `<span style="font-size:0.72rem;color:var(--muted)">${divEntries.length} ${divEntries.length === 1 ? 'entry' : 'entries'}</span>
+            <button class="btn-manage-lists" onclick="openManageLists()" style="margin-left:auto">⚙ Manage Lists</button>`}
             <span id="save-status" style="font-size:0.72rem;font-weight:600;color:#22c55e;letter-spacing:0.06em;text-transform:uppercase;${savedStyle}">SAVED</span>
           </div>
           ${yearTabsHTML}
@@ -9809,6 +9953,7 @@
     }
 
     function triggerCSVUpload() {
+      if (!haulLogEditable()) return;
       document.getElementById('csv-upload-input').click();
     }
 
@@ -9821,6 +9966,7 @@
     }
 
     function importCSV(text) {
+      if (!haulLogEditable()) return;
       const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
         .split('\n').filter(l => l.trim());
       if (lines.length < 2) return;
@@ -9955,6 +10101,9 @@
           // Nor one that was out while a save went, answered since or not.
           if (_divSavePending() || _divSaveSeq !== seq) return;
           const inEntries = Array.isArray(divData.entries) ? divData.entries : [];
+          // Tidied as the load tidies them where this login views the haul
+          // log (_migrateExistingEntries), never saved for it.
+          if (!haulLogEditable()) inEntries.forEach(_tidyRow);
           const tl        = divData.lists || {};
           const inDrivers   = Array.isArray(tl.drivers)   ? tl.drivers   : divTruckLists.drivers;
           const inCustomers = Array.isArray(tl.customers)  ? tl.customers : divTruckLists.customers;
@@ -9967,8 +10116,10 @@
           // don't overwrite good in-memory data and trigger a save with the smaller set.
           // Not before the division has been read once: what the tab holds
           // then is no copy of the server's, and rows added to the empty page
-          // kept the poll from ever loading it.
-          if (_divEntriesLoaded && divEntries.length > 5 && inEntries.length < divEntries.length * 0.9) {
+          // kept the poll from ever loading it. Nor once a save was answered
+          // that the stored rows stand over this page's (_haulLogKept).
+          const takeStored = _divTakeStoredDue;
+          if (!takeStored && _divEntriesLoaded && divEntries.length > 5 && inEntries.length < divEntries.length * 0.9) {
             console.warn('[poll] server returned fewer entries (' + inEntries.length + ' vs ' + divEntries.length + ') — skipping update');
             return;
           }
@@ -9987,6 +10138,7 @@
               _divNotLoadedBannerDown();
               _divEntriesLoaded = true;
             }
+            if (takeStored) _divTakeStoredDue = false;
             return;
           }
           // Skip the cycle entirely while the user is typing — otherwise
@@ -9999,6 +10151,7 @@
           // to send (_divUnsent).
           _divTyped.clear();
           _divLostSeq = 0;
+          if (takeStored) _divTakeStoredDue = false;
           // Set alongside the assignment, never before it: the cycle can bail
           // out above while the user is typing, and a flag set without the rows
           // behind it would tell the IC reconciler every payroll row is gone.
@@ -10081,6 +10234,11 @@
       }
 
       setInterval(pollAll, POLL_MS);
+      // A save answered that the stored haul log rows stand over this page's
+      // (_haulLogKept): read now rather than at the next minute. Skipped
+      // while a save is waiting or a box has the cursor; the minute's poll
+      // then takes them (_divTakeStoredDue).
+      window._divReadStored = () => { if (!_pollsSuspended()) pollTruckDivision(); };
       // Coming back to a tab that stood down should not wait out a full interval.
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') pollAll();

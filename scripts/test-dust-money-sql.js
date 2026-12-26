@@ -1004,11 +1004,14 @@ async function main() {
     const slow = putData(U.D_L2, 'dust_other_billing_rows', ob, { moneyHidden: true });
     await Promise.race([holding, new Promise(r => setTimeout(r, 3000))]);   // never held: a build without the read
     const cur = await read('fct_intercompany_billing_entries');
-    const fast = await putData(U.IC_L2, 'fct_intercompany_billing_entries', cur.map(e => e.id === 'ice-trk' ? Object.assign({}, e, { total: 777 }) : e));
+    // The Intercompany screen's own field on an entry (setIcInvDate): its
+    // row-owned fields stand as the haul log has them below Truck Tracking
+    // level 2 (api/lib/haul-log-level.js).
+    const fast = await putData(U.IC_L2, 'fct_intercompany_billing_entries', cur.map(e => e.id === 'ice-trk' ? Object.assign({}, e, { invoice_sent_date: '2026-12-20' }) : e));
     const r = await slow;
     holdAfter = null;
     const l = await read('fct_intercompany_billing_entries');
-    assert('the reprice lands without undoing the Intercompany save', held && fast.statusCode === 200 && r.statusCode === 200 && by(l, 'ice-trk').total === 777 && by(l, 'ice-ob-a').total === 500,
+    assert('the reprice lands without undoing the Intercompany save', held && fast.statusCode === 200 && r.statusCode === 200 && by(l, 'ice-trk').invoice_sent_date === '2026-12-20' && by(l, 'ice-ob-a').total === 500,
       `${held} ${show(fast)} ${show(r)} ${JSON.stringify([by(l, 'ice-trk'), by(l, 'ice-ob-a')])}`);
   }
 

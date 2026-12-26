@@ -89,6 +89,7 @@ function newPage(state) {
     _paintCustPool() {},
     schedIsActive: () => false, schedSave() {}, calcHours: () => null,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     driverLoginMap: {}, saveDriverLogins() {},
     SCHED_BOARDS: [], schedS: () => ({ loaded: false, assignments: {} }),
     schedEnsureLoaded: () => Promise.resolve(), schedMarkDirty() {},
@@ -118,6 +119,7 @@ function renderPanel(state, drive) {
     schedSave() {}, calcHours: () => null, tdDivPut() {}, saveTruckLists() {},
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body : id === 'lists-tabs' ? tabs : null),
       addEventListener() {},

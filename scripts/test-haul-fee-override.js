@@ -147,6 +147,8 @@ function newPage(entries) {
     saves: 0,
     schedSave() { sandbox.saves++; },
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
+    _divEntriesLoaded: true, _divReadStatus: 200,   // the division read (a 403 draws the no-access line)
     customerRate: () => '',
     calcHours: () => null,
     cbHtml: (id, field, cur) => `<input data-cb="${field}" value="${cur}">`,

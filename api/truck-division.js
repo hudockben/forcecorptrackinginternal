@@ -3,6 +3,11 @@
  * GET  /api/truck-division  — all entries + lists for the company
  * PUT  /api/truck-division  — full sync: { entries: [...], lists: { drivers, customers, units } }
  *
+ * The haul log's rows by level (lib/haul-log-level.js): a Truck Tracking
+ * level 1 save stores its lists and keeps every row as stored (a Manage
+ * Lists merge or unit rename excepted), answered 409 'Partly saved' with
+ * `haulLog: 'view'` where it carried a row change. Level 2 and up as before.
+ *
  * `lists` is stored as-is in the blob, so what the page keeps alongside those
  * three rosters — the record of deleted names, the per-customer rates — rides
  * with them. The normalized tables mirror the three the rest of the app reads.
@@ -31,6 +36,9 @@ const { guardInjectedBlobWrite } = require('./lib/injected-blob-guard');
 // (lib/injected-stores.js withoutStamps).
 const { withoutStamps } = require('./lib/injected-stores');
 const { readOwn, dropOldTruckItems, heldByOthers, ownerSaveRefusal, TRUCK_PREVIEW_REFUSAL, OLD_HAULS_LEFT_OUT } = require('./lib/own-records');
+// Level 1 views the haul log: its saves keep the rows as stored (lib/haul-log-level.js).
+const { viewsHaulLog, fenceHaulLog, HAUL_LOG_KEPT, HAUL_LOG_ROWS_KEPT } = require('./lib/haul-log-level');
+const { reachOf } = require('./lib/dispatch-entries');
 
 // Who reads the dropdown rosters alone (GET ?lists=1): the trucking office,
 // and the two pages that ask for them besides trucking.html — payroll.html's
@@ -335,6 +343,16 @@ module.exports = async (req, res) => {
           detail: 'This save carried no drivers, customers or units, so it was not stored. Pass ?force=1 to override.',
         });
       }
+      // And ?force=1 only from a login whose level changes any haul (level 3,
+      // admin, a platform admin): no page sends one, and Manage Lists, which
+      // every level keeps, changes the lists a name at a time, never all of
+      // them at once to nothing.
+      if (!hasLists && reachOf(payload, 'whole') !== 'any') {
+        return res.status(409).json({
+          error: 'Refusing to wipe truck division lists',
+          detail: 'This save carried no drivers, customers or units, so it was not stored. Only a level 3 or admin login may empty the lists.',
+        });
+      }
       let safeLists = listsObject
         ? lists
         : { drivers: [], customers: [], units: [] };
@@ -380,10 +398,24 @@ module.exports = async (req, res) => {
       // When that leaves what is stored as it is, or would make a record of
       // nothing for a company with none, that part is not written at all.
       const own = await dropOldTruckItems(sql, companyCode, entries, safeLists);
-      const keepEntries = Boolean(own.keepEntries) || (entries.length > 0 && own.entries.length === 0);
+      let keepEntries = Boolean(own.keepEntries) || (entries.length > 0 && own.entries.length === 0);
       const keepLists   = Boolean(own.keepLists);
       entries   = own.entries;
       safeLists = own.lists;
+
+      // Level 1 (sales and no access with it, as Truck Tracking reads a
+      // level) views the haul log: every row stays as stored, whatever the
+      // page sent, save the rows a Manage Lists merge or unit rename in
+      // these lists renames. The lists are stored as before.
+      // lib/haul-log-level.js.
+      let rowsKept = null;
+      if (viewsHaulLog(payload)) {
+        const storedLog = await sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division'}`;
+        const fenced = fenceHaulLog(storedLog[0] ? storedLog[0].value : [], entries, safeLists);
+        keepEntries = !fenced.changed;
+        if (fenced.changed) entries = fenced.entries;
+        if (fenced.notSaved.length || fenced.unnamed) rowsKept = fenced;
+      }
 
       // Payroll owns the rows it injected, on write as well as on read. This
       // page saves the whole list, and the copy it saves was read before any
@@ -424,6 +456,27 @@ module.exports = async (req, res) => {
         _syncToTables(sql, companyCode, stored, safeLists).catch(err =>
           console.error('[truck-division] normalize failed:', err.message)
         );
+      }
+
+      // Rows a level 1 save changed, kept as stored: the rest is stored and
+      // the page is told so in words, as below. This build's page reads the
+      // stored rows at once (`haulLog`); one opened before shows the detail.
+      // Where the save took a Manage Lists rename, OK: a page opened before
+      // this change renames the boards' hauls and the sign-ins only on an OK
+      // answer, and else puts them back on the old name, which the lists no
+      // longer hold (its rows already carry the new name, and it reads the
+      // rest at its next poll).
+      if (rowsKept) {
+        const ids = rowsKept.notSaved;
+        console.warn(`[truck-division] ${payload.username || 'a login'} (${companyCode}) views the haul log: ${ids.length + rowsKept.unnamed} row change(s) kept as stored${ids.length ? ': ' + ids.slice(0, 20).join(', ') : ''}${rowsKept.changed ? ' (a Manage Lists rename taken)' : ''}`);
+        const body = {
+          error: 'Partly saved', saved: true, haulLog: 'view', notSaved: ids.slice(0, 200),
+          detail: own.droppedIds.length ? HAUL_LOG_ROWS_KEPT + ' ' + OLD_HAULS_LEFT_OUT : HAUL_LOG_KEPT,
+        };
+        if (rowsKept.changed && !own.droppedIds.length) {
+          return res.json({ ok: true, haulLog: 'view', notSaved: body.notSaved, detail: body.detail });
+        }
+        return res.status(409).json(body);
       }
 
       // Old hauls left out (a tab that still shows them): the rest is

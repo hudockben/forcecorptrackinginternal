@@ -110,6 +110,7 @@ function newPage(state) {
     renderListsPanel() {}, renderTrackingTab() {}, renderScheduler() {},
     schedIsActive: () => false, schedSave() {}, calcHours: () => null,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     schedAssignments: {}, _schedLoaded: false, schedMarkDirty() {},
     schedEnsureLoaded: () => Promise.resolve(),
     _listsUndo: null, _listsShowRemoved: new Set(), _listsMerge: null,
@@ -151,6 +152,7 @@ function renderPanel(state) {
     saveDriverLogins() {},
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body : id === 'lists-tabs' ? tabs : null),
       addEventListener() {},

@@ -318,8 +318,14 @@ const entriesBlob = async () => ((await q(`SELECT value FROM app_data WHERE key 
 
 async function testTruckDivision() {
   console.log('\n/api/truck-division — the trucking office; the rosters alone to payroll and timesheet');
+  // Level 1 views the haul log (api/lib/haul-log-level.js): its lists are
+  // stored, its rows are not, and it is told so.
+  const logBefore = JSON.stringify(await entriesBlob());
   let r = await call(H.truck, 'PUT', {}, { entries: ENTRIES, lists: LISTS }, U.TRUCK1);
-  assert('a trucking level 1 saves the haul log with its lists (200)', r.statusCode === 200 && r.body.ok, show(r));
+  assert('a trucking level 1 save: the lists stored, the haul log\'s rows kept as stored (409 Partly saved, haulLog view)',
+    r.statusCode === 409 && r.body.saved === true && r.body.haulLog === 'view', show(r));
+  assert('…no row of it stored', JSON.stringify(await entriesBlob()) === logBefore, JSON.stringify(await entriesBlob()));
+  assert('…its lists stored', JSON.stringify((await listsBlob()) || {}).includes('Unit 7'));
   r = await call(H.truck, 'PUT', {}, { entries: ENTRIES, lists: LISTS }, U.TRUCK_A);
   assert('a trucking admin saves too (200)', r.statusCode === 200, show(r));
   r = await call(H.truck, 'PUT', {}, { entries: ENTRIES, lists: LISTS }, U.PLAT);

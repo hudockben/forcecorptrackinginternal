@@ -287,6 +287,10 @@ async function main() {
 
     const entry = { id: 'n-' + name, source: 'trucking', source_id: 'new-' + name, company_id: 'c1', company_name: 'EES',
       actual_date: '2026-12-18', total_hours: 4, haul_fee: 121, total: 484, sent_at: '2026-12-18T15:00:00.000Z' };
+    // The haul it bills is in the haul log as the entry has it, as a page's
+    // send is: below level 2 no entry stands that the log's row does not
+    // build (api/lib/haul-log-level.js; below).
+    await put('fct_truck_division', [{ id: 'new-' + name, actual_date: '2026-12-18', total_hours: 4, haul_fee: 121 }]);
     const s = await send(u, entry);
     assert(`${name}: a send reads the removed entries`, s.removed.statusCode === 200 && same(s.removed.body.value, REMOVED_LIST()), show(s.removed));
     assert(`${name}: and its save is taken`, s.write && s.write.statusCode === 200, s.write ? show(s.write) : show(s.read));
@@ -299,6 +303,22 @@ async function main() {
     const stale = await call('PUT', { key: BILL }, { value: BILLING(), baseUpdatedAt: s.read.body.updated_at }, u);
     assert(`${name}: a send on an old copy is answered Conflict, nothing lost`,
       stale.statusCode === 409 && stale.body.error === 'Conflict' && (await read(BILL)).length === BILLING().length + 1, show(stale));
+  }
+
+  console.log('\n[below level 2 in Truck Tracking (Dust Control and Intercompany logins included): no entry for a haul the log does not hold]');
+  // A Truck Tracking login is answered 409 Partly saved (its page reads the
+  // rows again); one from another division's page a plain OK.
+  for (const [name, kept, said] of [['TRK_L1', false, 409], ['PS_TRK_L1', false, 409], ['LEGACY_TRK', false, 409], ['TRK_L2', true, 200],
+                                    ['DUST_L1', false, 200], ['IC_L1', false, 200], ['DUST_L3', false, 200], ['TRK_L3', true, 200]]) {
+    await seed();
+    const entry = { id: 'u-' + name, source: 'trucking', source_id: 'unheld-' + name, company_id: 'c1', company_name: 'EES',
+      actual_date: '2026-12-18', total_hours: 4, haul_fee: 121, total: 484, sent_at: '2026-12-18T15:00:00.000Z' };
+    const s = await send(U[name], entry);
+    const after = await read(BILL);
+    assert(`${name}: a send for a haul the log does not hold is ${kept ? 'stored' : 'left out (the rest as stored)'}, answered ${said}`,
+      s.write && s.write.statusCode === said && (said === 200 || (s.write.body.saved === true && s.write.body.leftOut === 1)) && (kept
+        ? after.length === BILLING().length + 1 && same(after[0], entry)
+        : same(after, BILLING())), JSON.stringify([s.write && s.write.statusCode, s.write && s.write.body, after]));
   }
 
   console.log('\n[Intercompany removes an entry: the senders still read that it was removed]');

@@ -1211,6 +1211,7 @@ module.exports = async (req, res) => {
     // (api/lib/own-records.js): one for an old haul this company does not
     // hold is left out, and from a preview the main workspace's trucking
     // entries are not changed while its haul list is still to be copied.
+    let icLeftOut = null;
     if (key === 'fct_intercompany_billing_entries') {
       const icKept = await require('../lib/own-records').keepIcTruckEntries(sql, payload.companyCode, value);
       if (icKept && icKept.status) return res.status(icKept.status).json(icKept.body);
@@ -1219,13 +1220,30 @@ module.exports = async (req, res) => {
         value = icKept.value;
         if (await refuseEmptyList()) return;
       }
+      // From a login below Truck Tracking level 2 (level 1, sales, no
+      // access: Dust Control and Intercompany logins too), a trucking entry
+      // stands as the haul log's row has it, and none is added for a haul
+      // the log does not hold: such a login changes no row of the log, and a
+      // page loading the log rebuilds rows from these entries
+      // (api/lib/haul-log-level.js). An entry left out from a login with
+      // Trucking access (a Truck Tracking page opened before that change) is
+      // answered 409 Partly saved, the rest stored: a plain 200 had it mark
+      // the row "IC Sent".
+      const HLL = require('../lib/haul-log-level');
+      const icLog = await HLL.keepIcHaulsInLog(sql, payload, value);
+      if (icLog && icLog.leftOut && hasDivisionAccess(payload, 'trucking')) icLeftOut = HLL.icLeftOutBody(icLog.leftOut);
+      if (icLog && icLog.same) return icLeftOut ? res.status(409).json(icLeftOut) : res.json({ ok: true, updated_at: icLog.updatedAt });
+      if (icLog) {
+        value = icLog.value;
+        if (await refuseEmptyList()) return;
+      }
     }
 
     const DUST_MONEY = require('../lib/dust-money');
     const sentBeforeDustKeep = value;
     const dustKept = await DUST_MONEY.keepOnSave(sql, payload, key, value, req.body);
     if (dustKept && dustKept.status) return res.status(dustKept.status).json(dustKept.body);
-    if (dustKept && dustKept.same) return res.json({ ok: true, updated_at: dustKept.updatedAt });
+    if (dustKept && dustKept.same) return icLeftOut ? res.status(409).json(icLeftOut) : res.json({ ok: true, updated_at: dustKept.updatedAt });
     if (dustKept) value = dustKept.value;
     let dustReprice = dustKept && dustKept.reprice ? dustKept.reprice : null;
 
@@ -1878,6 +1896,8 @@ module.exports = async (req, res) => {
     if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
       return res.json(Object.assign({ ok: true, weights: bidWeightsById(stored.bidItems) }, keptSaid, versionWritten));
     }
+    // Intercompany billing entries left out (above): the rest is stored.
+    if (icLeftOut) return res.status(409).json(icLeftOut);
     return res.json(Object.assign({ ok: true }, keptSaid, versionWritten));
   }
 
