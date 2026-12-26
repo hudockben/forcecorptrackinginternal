@@ -21,10 +21,26 @@
  *     this file"; a field-only login gets "no Mathis library";
  *   - T(A)-4: "upload this to documents" with a file attached two messages
  *     back offers the filing tools, and the card resolves that file as
- *     earlier; with two earlier files no file is guessed; a file asked to be
- *     made and filed ("make a PDF of the open POs and attach it to
- *     PO-0118") offers no filing tool and makes no card for the earlier
- *     file, unless the filing words name it (docs9 F1);
+ *     earlier; with two or more earlier files (the owner's call, 26
+ *     December) Mathis asks "Which of the files you sent earlier?" with one
+ *     button a file, newest first, by title (and file name where titles
+ *     repeat), never guessing one: the button's "file #<id>" counts only once
+ *     the user's own words carry it, a model naming another file is refused,
+ *     a file deleted or made private between the question and the answer is
+ *     refused unnamed, a file that can no longer be read is no button, more
+ *     files than buttons says how many and that a name can be typed, a file
+ *     on the message is filed as before, an older console asks the same, and
+ *     the library filing and share cards ask and keep the request's words,
+ *     also when the model sends only the file with the button (the folder
+ *     "Specs", "Share it with Turf, level 1 and up. Put it in my Drawings
+ *     folder.", the Documents job and folder; a question saved before this
+ *     is answered as before); only the user's newest pick counts (a model
+ *     sending the pick they moved away from is refused), and words since the
+ *     pick that name the other file ("sorry, I meant the west gate one") ask
+ *     again, while a level answer's number ("level 1 and up") names no file; a
+ *     file asked to be made and filed ("make a PDF of the open POs and attach
+ *     it to PO-0118") offers no filing tool and makes no card for the
+ *     earlier file, unless the filing words name it (docs9 F1);
  *   - T(A)-5 through the turn: Quarry, level 1, sales, the panel;
  *   - T(A)-7: "how do I upload a file to documents?" stays help and carries
  *     the line;
@@ -154,6 +170,8 @@ async function cleanUp() {
   await q('DELETE FROM mathis_gaps WHERE company_code = $1', [CO]).catch(() => {});
   await q('DELETE FROM project_folders WHERE company_code = $1', [CO]).catch(() => {});
   await q('DELETE FROM mathis_library_docs WHERE company_code = $1', [CO]);
+  await q('UPDATE mathis_library_folders SET parent_id = NULL WHERE company_code = $1', [CO]);
+  await q('DELETE FROM mathis_library_folders WHERE company_code = $1', [CO]);
   await q('DELETE FROM users WHERE company_code = $1', [CO]);
   await q('DELETE FROM companies WHERE code = $1', [CO]);
 }
@@ -374,24 +392,6 @@ async function earlierFiles() {
   ok('  then the card files the earlier file, by its id, into General / Non-Job > Office', p5 && p5.status === 'proposed'
     && p5.files && p5.files.length === 1 && Number(p5.files[0].libraryId) === d, p5 || r5.body);
 
-  section('T(A)-4: two earlier files, none guessed');
-  const a = await libDoc('turf.two', 'north-fence.png', 'North fence.');
-  const b = await libDoc('turf.two', 'south-fence.png', 'South fence.');
-  script = () => ({ text: 'Got it.', stop: 'end_turn' });
-  const s1 = await ask('turf.two', { message: 'what is in this photo?', attachments: [a] });
-  const t2 = s1.body.threadId;
-  await ask('turf.two', { message: 'and this one?', attachments: [b], threadId: t2 });
-  script = (body, i) => i === 0
-    ? { tools: [{ name: 'propose_file_to_documents', input: { job: 'General / Non-Job', folder: 'Office', files: [{ earlier: 'this' }] } }], stop: 'tool_use' }
-    : { text: 'Which file?', stop: 'end_turn' };
-  const s3 = await ask('turf.two', { message: 'upload this to the Office folder in General / Non-Job documents', threadId: t2 });
-  const results = toolResults();
-  const said = JSON.stringify(results);
-  ok('"this" with two earlier files: the tool says "No file sent earlier in this conversation matches that." and nothing is prepared',
-    results.length === 1 && results[0].is_error === true && /No file sent earlier in this conversation matches that\. Nothing was prepared\./.test(said), results);
-  ok('  …no card, and no file named to the model or the user', s3.statusCode === 200 && !(s3.body.proposals || []).length
-    && !/north-fence|south-fence/.test(said) && !/north-fence|south-fence/.test(JSON.stringify(s3.body)), s3.body);
-
   // docs9 F1: "it" beside a file asked to be made is that file, never the
   // one file attached earlier: no filing tool, and a model that calls one
   // anyway gets no card. Filing words that name the earlier file still file it.
@@ -428,6 +428,329 @@ async function earlierFiles() {
   const pn = named.body && named.body.proposals && named.body.proposals[0];
   ok('"... and file gate-photo-2.png in ..." names the earlier file: the filing tools, and the card files it', seen.includes('propose_file_to_documents')
     && pn && pn.status === 'proposed' && pn.files && pn.files.length === 1 && Number(pn.files[0].libraryId) === gp, pn || named.body);
+}
+
+// T(A)-4 as the owner set it (26 December, "Use recommendations"): with two
+// or more files sent earlier in the conversation and the words pointing at
+// one ("upload this", "file it", "the file"), Mathis asks "Which of the files
+// you sent earlier?" with one button a file, newest first, never guessing
+// one and never refusing. A button sends "file #<id>", which counts only once
+// the user's own words carry it, and the file is read again then.
+async function earlierWhich() {
+  section('T(A)-4 (the owner\'s call, 26 December): two earlier files, Mathis asks which');
+  const FULL = CONSOLE.concat(['places', 'po-file', 'make', 'tags']);
+  const UPLOAD = 'upload this to the Office folder in General / Non-Job documents';
+  const OFFICE = { job: 'General / Non-Job', folder: 'Office' };
+  const docsCall = ref => (body, i) => (i === 0
+    ? { tools: [{ name: 'propose_file_to_documents', input: Object.assign({}, OFFICE, { files: [ref] }) }], stop: 'tool_use' }
+    : { text: 'Noted.', stop: 'end_turn' });
+  const needsOf = r => ((r.body && r.body.proposals) || []).find(p => p && p.status === 'needs') || null;
+  const cardOf = r => ((r.body && r.body.proposals) || []).find(p => p && p.status === 'proposed') || null;
+  const said = () => JSON.stringify(toolResults());
+  const choicesOf = n => (n && n.needs && n.needs.choices ? n.needs.choices : []).map(c => ({ label: c.label, value: c.value }));
+  // Each file sent on its own message, oldest first.
+  async function threadWith(user, ids, renders) {
+    script = () => ({ text: 'Got it.', stop: 'end_turn' });
+    let thread = null;
+    for (const id of ids) {
+      const r = await ask(user, Object.assign({ message: 'here is a file', attachments: [id], renders: renders || FULL }, thread ? { threadId: thread } : {}));
+      thread = thread || (r.body && r.body.threadId);
+    }
+    return thread;
+  }
+  const filedId = c => (c && c.files && c.files.length === 1 ? Number(c.files[0].libraryId) : null);
+
+  const a = await libDoc('turf.two', 'north-fence.png', 'North fence.');
+  const b = await libDoc('turf.two', 'south-fence.png', 'South fence.');
+  const t = await threadWith('turf.two', [a, b]);
+  script = docsCall({ earlier: 'this' });
+  const r1 = await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  const n1 = needsOf(r1);
+  ok('"this" with two earlier files: the question "Which of the files you sent earlier?", never a refusal', r1.statusCode === 200 && n1
+    && n1.kind === 'docs.file' && n1.needs.question === 'Which of the files you sent earlier?' && !toolResults().some(x => x.is_error), [r1.body, said()]);
+  ok('  one button a file, newest first, each by its title, each sending "file #<id>"',
+    JSON.stringify(choicesOf(n1)) === JSON.stringify([{ label: 'south-fence.png', value: `file #${b}` }, { label: 'north-fence.png', value: `file #${a}` }]), choicesOf(n1));
+  ok('  no card, and nothing prepared while it asks', !cardOf(r1) && (await q('SELECT 1 FROM project_documents WHERE company_code = $1', [CO])).length === 0, r1.body);
+  ok('  the model is told the question and the buttons in their words (never an id)', /QUESTION FOR THE USER \(no card was made\): Which of the files you sent earlier\?/.test(said())
+    && /Choices: south-fence\.png \| north-fence\.png/.test(said()) && !new RegExp(`file #${a}|file #${b}`).test(said()), said());
+
+  // The button: its value sent as typed; the model sends it back as the earlier file.
+  script = docsCall({ earlier: `file #${a}` });
+  const r2 = await ask('turf.two', { message: `file #${a}`, threadId: t, renders: FULL });
+  const c2 = cardOf(r2);
+  ok('the button for north-fence.png pressed: the card files that file into General / Non-Job \u203a Office, nothing asked again', c2 && c2.kind === 'docs.file'
+    && filedId(c2) === a && /Office/.test(JSON.stringify(c2)) && !needsOf(r2), r2.body.proposals || r2.body);
+
+  // The model sending its first words ("this") again with the answer: the file the button named.
+  script = docsCall({ earlier: 'this' });
+  const r3 = await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  ok('asked again for a new request (an earlier answer is never carried to a new request)', needsOf(r3) && !cardOf(r3), r3.body.proposals || r3.body);
+  script = docsCall({ earlier: 'this' });
+  const r4 = await ask('turf.two', { message: `file #${b}`, threadId: t, renders: FULL });
+  ok('  the model sends "this" again with the answer "file #<south>": the card is for south-fence.png', filedId(cardOf(r4)) === b, r4.body.proposals || r4.body);
+  // ...or the id itself, as a library id.
+  script = docsCall({ earlier: 'this' });
+  await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  script = docsCall({ library_id: a });
+  const r4b = await ask('turf.two', { message: `file #${a}`, threadId: t, renders: FULL });
+  ok('  or sends the id as a library id: the card is for the file the button named', filedId(cardOf(r4b)) === a, [r4b.body.proposals, said()]);
+
+  // A file the user did not pick is never taken: the model naming the other one.
+  script = docsCall({ earlier: 'this' });
+  await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  script = docsCall({ earlier: `file #${a}` });
+  const r5 = await ask('turf.two', { message: `file #${b}`, threadId: t, renders: FULL });
+  ok('the model naming north-fence.png while the user pressed south-fence.png: "not a file the user picked", no card', !cardOf(r5)
+    && /is not a file the user picked\. Ask them which file\./.test(said()), [r5.body.proposals, said()]);
+  script = docsCall({ library_id: a });
+  const r5b = await ask('turf.two', { message: `file #${b}`, threadId: t, renders: FULL });
+  ok('  nor as a library id: refused as a file that cannot be opened, no card', !cardOf(r5b) && /not one you can open/.test(said()), [r5b.body.proposals, said()]);
+  // A typed request that carries no pick names no file either.
+  script = docsCall({ earlier: `file #${a}` });
+  const r5c = await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  ok('  a model that makes up "file #<id>" on a request: refused, no card', !cardOf(r5c) && /is not a file the user picked/.test(said()), [r5c.body.proposals, said()]);
+
+  section('T(A)-4: a file deleted or made unreadable between the question and the answer');
+  script = docsCall({ earlier: 'this' });
+  const r6 = await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL });
+  ok('the question, two buttons', choicesOf(needsOf(r6)).length === 2, r6.body.proposals);
+  await q('UPDATE mathis_library_docs SET deleted_at = NOW() WHERE id = $1', [a]);
+  script = docsCall({ earlier: `file #${a}` });
+  const r7 = await ask('turf.two', { message: `file #${a}`, threadId: t, renders: FULL });
+  ok('north-fence.png moved to the trash, then its button pressed: "That file is no longer one you can open.", no card', !cardOf(r7)
+    && /That file is no longer one you can open\. Nothing was prepared\./.test(said()), [r7.body.proposals, said()]);
+  ok('  the file is never named to the model or the user, and the other file is never put in its place', !/north-fence/.test(said())
+    && !/north-fence|south-fence/.test(JSON.stringify(r7.body.proposals || [])) && (await q('SELECT 1 FROM project_documents WHERE company_code = $1', [CO])).length === 0, said());
+  script = docsCall({ earlier: 'this' });
+  const r7b = await ask('turf.two', { message: `file #${a}`, threadId: t, renders: FULL });
+  ok('  the same with the model sending "this" again', !cardOf(r7b) && /That file is no longer one you can open\./.test(said()), [r7b.body.proposals, said()]);
+
+  // A colleague's file shared with Turf, sent here, then made private by its owner.
+  const sh = await libDoc('turf.one', 'gate-plan.png', 'Gate plan.');
+  await q("UPDATE mathis_library_docs SET visibility = 'division', division = 'turf', min_level = 'basic' WHERE id = $1", [sh]);
+  const own = await libDoc('turf.two', 'post-plan.png', 'Post plan.');
+  const t2 = await threadWith('turf.two', [own, sh]);
+  script = docsCall({ earlier: 'this' });
+  const r8 = await ask('turf.two', { message: UPLOAD, threadId: t2, renders: FULL });
+  ok('a colleague\'s file shared with Turf and sent here is one of the buttons', choicesOf(needsOf(r8)).some(c => c.value === `file #${sh}`), choicesOf(needsOf(r8)));
+  await q("UPDATE mathis_library_docs SET visibility = 'private', division = NULL WHERE id = $1", [sh]);
+  script = docsCall({ earlier: `file #${sh}` });
+  const r9 = await ask('turf.two', { message: `file #${sh}`, threadId: t2, renders: FULL });
+  ok('  made private by its owner before the button was pressed: "That file is no longer one you can open.", no card, never named', !cardOf(r9)
+    && /That file is no longer one you can open\./.test(said()) && !/gate-plan/.test(said()), [r9.body.proposals, said()]);
+
+  section('T(A)-4: which files are buttons');
+  // A file this login can no longer read is left off the buttons.
+  const f1 = await libDoc('turf.two', 'plot-one.png', 'Plot one.');
+  const f2 = await libDoc('turf.two', 'plot-two.png', 'Plot two.');
+  const f3 = await libDoc('turf.two', 'plot-three.png', 'Plot three.');
+  const t3 = await threadWith('turf.two', [f1, f2, f3]);
+  await q('UPDATE mathis_library_docs SET deleted_at = NOW() WHERE id = $1', [f2]);
+  script = docsCall({ earlier: 'this' });
+  const r10 = await ask('turf.two', { message: UPLOAD, threadId: t3, renders: FULL });
+  ok('three files sent earlier, one since moved to the trash: two buttons, never the one in the trash',
+    JSON.stringify(choicesOf(needsOf(r10)).map(c => c.label)) === JSON.stringify(['plot-three.png', 'plot-one.png']) && !/plot-two/.test(said()), choicesOf(needsOf(r10)));
+
+  // Titles that repeat: the file name tells them apart.
+  const s1 = await libDocTitled('turf.two', 'site-a.png', 'Site photo', 'Site A.');
+  const s2 = await libDocTitled('turf.two', 'site-b.png', 'Site photo', 'Site B.');
+  const t4 = await threadWith('turf.two', [s1, s2]);
+  script = docsCall({ earlier: 'this' });
+  const r11 = await ask('turf.two', { message: UPLOAD, threadId: t4, renders: FULL });
+  ok('two files titled "Site photo": each button is the title and its file name',
+    JSON.stringify(choicesOf(needsOf(r11)).map(c => c.label)) === JSON.stringify(['Site photo \u00b7 site-b.png', 'Site photo \u00b7 site-a.png']), choicesOf(needsOf(r11)));
+
+  // More files than buttons: how many, and that they can name it.
+  const many = [];
+  for (let i = 1; i <= 7; i++) many.push(await libDoc('turf.two', `yard-${i}.png`, `Yard ${i}.`));
+  const t5 = await threadWith('turf.two', many.slice(0, 1));
+  for (const id of many.slice(1)) {
+    await q("INSERT INTO mathis_messages (thread_id, role, content, attachment_ids) VALUES ($1, 'user', 'here is a file', $2::jsonb)", [t5, JSON.stringify([id])]);
+  }
+  script = docsCall({ earlier: 'this' });
+  const r12 = await ask('turf.two', { message: UPLOAD, threadId: t5, renders: FULL });
+  const n12 = needsOf(r12);
+  ok('seven files sent earlier: five buttons, the newest first, and the question says how many and that they can name one',
+    n12 && n12.needs.question === 'Which of the files you sent earlier? You sent 7 files earlier; the 5 newest are shown. For another, type its name.'
+      && JSON.stringify(choicesOf(n12).map(c => c.label)) === JSON.stringify(['yard-7.png', 'yard-6.png', 'yard-5.png', 'yard-4.png', 'yard-3.png']), n12 && n12.needs);
+  script = docsCall({ earlier: 'yard-1.png' });
+  const r13 = await ask('turf.two', { message: 'yard-1.png', threadId: t5, renders: FULL });
+  ok('  the answer typed as a name the buttons did not show ("yard-1.png"): the card for that file', filedId(cardOf(r13)) === many[0], [r13.body.proposals, said()]);
+
+  section('T(A)-4: files on this message, and an old console');
+  const nw = await libDoc('turf.two', 'new-gate.png', 'New gate.');
+  script = docsCall({ attached: 1 });
+  const r14 = await ask('turf.two', { message: UPLOAD, threadId: t, renders: FULL, attachments: [nw] });
+  ok('a file on this message with two files earlier: the card for the file on the message, nothing asked (as before)', filedId(cardOf(r14)) === nw && !needsOf(r14), r14.body.proposals || r14.body);
+  // A console from before the places (it claims 'action' and 'files', not 'places'): the same question and answer.
+  const o1 = await libDoc('turf.two', 'old-one.png', 'Old one.');
+  const o2 = await libDoc('turf.two', 'old-two.png', 'Old two.');
+  const t6 = await threadWith('turf.two', [o1, o2], CONSOLE);
+  script = docsCall({ earlier: 'this' });
+  const r15 = await ask('turf.two', { message: UPLOAD, threadId: t6, renders: CONSOLE });
+  ok('an older console (no \'places\'): the same question, two buttons', choicesOf(needsOf(r15)).length === 2
+    && needsOf(r15).needs.question === 'Which of the files you sent earlier?', r15.body.proposals || r15.body);
+  script = docsCall({ earlier: `file #${o1}` });
+  const r16 = await ask('turf.two', { message: `file #${o1}`, threadId: t6, renders: CONSOLE });
+  ok('  its button answers it: the card for old-one.png', filedId(cardOf(r16)) === o1, [r16.body.proposals, said()]);
+
+  section('T(A)-4: the library filing card and the share card, through the turn');
+  await q(`INSERT INTO mathis_library_folders (company_code, owner_id, owner_name, name, visibility)
+           VALUES ($1, $2, 'turf.two', 'Specs', 'private')`, [CO, IDS['turf.two']]);
+  const l1 = await libDoc('turf.two', 'curb-one.png', 'Curb one.');
+  const l2 = await libDoc('turf.two', 'curb-two.png', 'Curb two.');
+  const t7 = await threadWith('turf.two', [l1, l2]);
+  const libCall = input => (body, i) => (i === 0 ? { tools: [{ name: 'propose_library_filing', input }], stop: 'tool_use' } : { text: 'Noted.', stop: 'end_turn' });
+  script = libCall({ file: { earlier: 'it' }, folder: 'Specs' });
+  const r17 = await ask('turf.two', { message: 'file it in my library folder Specs', threadId: t7, renders: FULL });
+  ok('"file it in my library folder Specs" with two earlier files: the question, two buttons', needsOf(r17) && needsOf(r17).kind === 'library.file'
+    && JSON.stringify(choicesOf(needsOf(r17)).map(c => c.label)) === JSON.stringify(['curb-two.png', 'curb-one.png']), [r17.body.proposals, said()]);
+  script = libCall({ file: { earlier: `file #${l1}` }, folder: 'Specs' });
+  const r18 = await ask('turf.two', { message: `file #${l1}`, threadId: t7, renders: FULL });
+  const c18 = cardOf(r18);
+  ok('  the button: the library card for curb-one.png, into Specs', c18 && c18.kind === 'library.file' && /curb-one\.png/.test(JSON.stringify(c18.blocks))
+    && /Specs/.test(JSON.stringify(c18.blocks)) && !/curb-two/.test(JSON.stringify(c18)), [r18.body.proposals, said()]);
+  script = libCall({ file: { earlier: 'it' } });
+  const r19 = await ask('turf.two', { message: 'share it with Turf, level 1 and up', threadId: t7, renders: FULL });
+  ok('"share it with Turf, level 1 and up" with two earlier files: the question, never a refusal', needsOf(r19) && needsOf(r19).kind === 'library.file'
+    && choicesOf(needsOf(r19)).length === 2 && !toolResults().some(x => x.is_error), [r19.body.proposals, said()]);
+  script = libCall({ file: { earlier: `file #${l2}` } });
+  const r20 = await ask('turf.two', { message: `file #${l2}`, threadId: t7, renders: FULL });
+  const c20 = cardOf(r20);
+  ok('  the button, the model leaving who out: the card for curb-two.png, Everyone in Turf Management, level 1 and up (the request\'s words kept)',
+    c20 && c20.kind === 'library.file' && /curb-two\.png/.test(JSON.stringify(c20.blocks))
+      && /"after":"Everyone in Turf Management, level 1 and up"/.test(JSON.stringify(c20.blocks)), [r20.body.proposals, said()]);
+  ok('  nothing is shared until Confirm', (await q('SELECT visibility FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [[l1, l2]])).every(x => x.visibility === 'private'));
+
+  // Review F-P3: a button says only which file; the request's place and
+  // who stand when the model sends the file alone on the answer.
+  section('T(A)-4: the answer keeps the request\'s words when the model sends only the file');
+  const rowAfter = (c, key) => {
+    const m = c ? JSON.stringify(c.blocks || []).match(new RegExp(`"key":"${key}","label":"[^"]*","after":"([^"]*)"`)) : null;
+    return m ? m[1] : null;
+  };
+  await q('UPDATE mathis_actions SET status = \'answered\' WHERE company_code = $1 AND status IN (\'proposed\', \'needs\')', [CO]);
+  const l3 = await libDoc('turf.two', 'kerb-three.png', 'Kerb three.');
+  const l4 = await libDoc('turf.two', 'kerb-four.png', 'Kerb four.');
+  const t8 = await threadWith('turf.two', [l3, l4]);
+  script = libCall({ file: { earlier: 'it' }, folder: 'Specs' });
+  const r21 = await ask('turf.two', { message: 'file it in my library folder Specs', threadId: t8, renders: FULL });
+  ok('"file it in my library folder Specs": the question', choicesOf(needsOf(r21)).length === 2, [r21.body.proposals, said()]);
+  script = libCall({ file: { earlier: `file #${l3}` } });
+  const r22 = await ask('turf.two', { message: `file #${l3}`, threadId: t8, renders: FULL });
+  const c22 = cardOf(r22);
+  ok('  the button, the model sending only the file: the card for kerb-three.png, into Specs (never the top of the library, never "Say who ... or which folder")',
+    c22 && /kerb-three\.png/.test(JSON.stringify(c22.blocks)) && rowAfter(c22, 'folder') === 'Specs' && !/Say who/.test(said()), [r22.body.proposals, said()]);
+  // Share and place in two sentences, into a folder Turf can read.
+  await q(`INSERT INTO mathis_library_folders (company_code, owner_id, owner_name, name, visibility, division, min_level)
+           VALUES ($1, $2, 'turf.two', 'Drawings', 'division', 'turf', 'basic')`, [CO, IDS['turf.two']]);
+  const l5 = await libDoc('turf.two', 'walk-five.png', 'Walk five.');
+  const l6 = await libDoc('turf.two', 'walk-six.png', 'Walk six.');
+  const t9 = await threadWith('turf.two', [l5, l6]);
+  const SHARE_PUT = 'Share it with Turf, level 1 and up. Put it in my Drawings folder.';
+  script = libCall({ file: { earlier: 'it' }, folder: 'Drawings', who: 'division', division: 'Turf' });
+  const r23 = await ask('turf.two', { message: SHARE_PUT, threadId: t9, renders: FULL });
+  ok('"Share it with Turf, level 1 and up. Put it in my Drawings folder.": the question', choicesOf(needsOf(r23)).length === 2, [r23.body.proposals, said()]);
+  script = libCall({ file: { earlier: `file #${l5}` } });
+  const r24 = await ask('turf.two', { message: `file #${l5}`, threadId: t9, renders: FULL });
+  const c24 = cardOf(r24);
+  ok('  the button, the model sending only the file: walk-five.png into Drawings, Everyone in Turf Management, level 1 and up',
+    c24 && /walk-five\.png/.test(JSON.stringify(c24.blocks)) && rowAfter(c24, 'folder') === 'Drawings'
+      && rowAfter(c24, 'who') === 'Everyone in Turf Management, level 1 and up', [r24.body.proposals, said()]);
+  // Division Documents: the job and folder stand.
+  const d7 = await libDoc('turf.two', 'gate-seven.png', 'Gate seven.');
+  const d8 = await libDoc('turf.two', 'gate-eight.png', 'Gate eight.');
+  const t10 = await threadWith('turf.two', [d7, d8]);
+  script = docsCall({ earlier: 'this' });
+  const r25 = await ask('turf.two', { message: UPLOAD, threadId: t10, renders: FULL });
+  ok('"upload this to the Office folder in General / Non-Job documents": the question', choicesOf(needsOf(r25)).length === 2, [r25.body.proposals, said()]);
+  script = (body, i) => (i === 0 ? { tools: [{ name: 'propose_file_to_documents', input: { files: [{ earlier: `file #${d7}` }] } }], stop: 'tool_use' } : { text: 'Noted.', stop: 'end_turn' });
+  const r26 = await ask('turf.two', { message: `file #${d7}`, threadId: t10, renders: FULL });
+  const c26 = cardOf(r26);
+  ok('  the button, the model sending only the file: the card files gate-seven.png into General / Non-Job \u203a Office', c26 && c26.kind === 'docs.file'
+    && filedId(c26) === d7 && /Office/.test(JSON.stringify(c26)) && !needsOf(r26), [r26.body.proposals, said()]);
+  // A question saved before this change (no request input on it) is answered as before.
+  await q('UPDATE mathis_actions SET status = \'answered\' WHERE company_code = $1 AND status IN (\'proposed\', \'needs\')', [CO]);
+  script = docsCall({ earlier: 'this' });
+  const r27 = await ask('turf.two', { message: UPLOAD, threadId: t10, renders: FULL });
+  const n27 = needsOf(r27);
+  if (n27) await q("UPDATE mathis_actions SET card = card - '_input' WHERE id = $1", [n27.id]);
+  script = docsCall({ earlier: `file #${d8}` });
+  const r28 = await ask('turf.two', { message: `file #${d8}`, threadId: t10, renders: FULL });
+  ok('  a question asked before this change: its button, the model sending the request again, still makes the card (no new refusal)', n27
+    && filedId(cardOf(r28)) === d8, [r28.body.proposals, said()]);
+  // Words typed with the button are the user's own: the model's input then is never filled from the request.
+  script = libCall({ file: { earlier: 'it' }, folder: 'Specs' });
+  await ask('turf.two', { message: 'file it in my library folder Specs', threadId: t8, renders: FULL });
+  script = libCall({ file: { earlier: `file #${l4}` } });
+  const r29 = await ask('turf.two', { message: `file #${l4}, at the top of my library`, threadId: t8, renders: FULL });
+  ok('  an answer that says more than the button ("file #<id>, at the top of my library"): the model\'s input as sent, no folder filled in', !(cardOf(r29) && rowAfter(cardOf(r29), 'folder') === 'Specs'),
+    [r29.body.proposals, said()]);
+
+  // Review F-P2: only the user's newest pick counts.
+  section('T(A)-4: the user picks one file, then the other');
+  await q('UPDATE mathis_actions SET status = \'answered\' WHERE company_code = $1 AND status IN (\'proposed\', \'needs\')', [CO]);
+  const SHARE2 = 'share it with Turf, level 2 and up';
+  const TURF = { who: 'division', division: 'Turf' };
+  const p1 = await libDoc('turf.two', 'north-post.png', 'North post.');
+  const p2 = await libDoc('turf.two', 'south-post.png', 'South post.');
+  const t11 = await threadWith('turf.two', [p1, p2]);
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  await ask('turf.two', { message: SHARE2, threadId: t11, renders: FULL });
+  script = libCall(Object.assign({ file: { earlier: `file #${p1}` } }, TURF));
+  const r30 = await ask('turf.two', { message: `file #${p1}`, threadId: t11, renders: FULL });
+  ok('"share it with Turf, level 2 and up", north-post.png pressed: the level question', needsOf(r30) && needsOf(r30).needs.field === 'level', [r30.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { earlier: `file #${p2}` } }, TURF));
+  const r31 = await ask('turf.two', { message: `file #${p2}`, threadId: t11, renders: FULL });
+  ok('  then south-post.png pressed (the first question\'s button): the level question again', needsOf(r31) && needsOf(r31).needs.field === 'level', [r31.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { earlier: `file #${p1}` } }, TURF));
+  const r32 = await ask('turf.two', { message: 'level 1 and up', threadId: t11, renders: FULL });
+  ok('  the level answered, the model sending the first pick ("file #<north>"): "not the file the user picked last", no card', !cardOf(r32)
+    && /is not the file the user picked last\. Ask them which file\./.test(said()), [r32.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { library_id: p1 } }, TURF));
+  const r33 = await ask('turf.two', { message: 'level 1 and up', threadId: t11, renders: FULL });
+  ok('  nor as a library id: no card for north-post.png', !(cardOf(r33) && /north-post/.test(JSON.stringify(cardOf(r33).blocks))), [r33.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  const r34 = await ask('turf.two', { message: 'level 1 and up', threadId: t11, renders: FULL });
+  ok('  "it": the card for south-post.png, the newest pick, Everyone in Turf Management, level 1 and up', cardOf(r34) && /south-post\.png/.test(JSON.stringify(cardOf(r34).blocks))
+    && rowAfter(cardOf(r34), 'who') === 'Everyone in Turf Management, level 1 and up', [r34.body.proposals, said()]);
+
+  // Review F-P1: words since the pick that name the other file ask again.
+  section('T(A)-4: the user picks one file, then names the other in words');
+  const e1 = await libDoc('turf.two', 'east-gate.png', 'East gate.');
+  const e2 = await libDoc('turf.two', 'west-gate.png', 'West gate.');
+  const t12 = await threadWith('turf.two', [e1, e2]);
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  await ask('turf.two', { message: SHARE2, threadId: t12, renders: FULL });
+  script = libCall(Object.assign({ file: { earlier: `file #${e1}` } }, TURF));
+  await ask('turf.two', { message: `file #${e1}`, threadId: t12, renders: FULL });
+  const MEANT = 'sorry, I meant the west gate one, level 1 and up';
+  script = libCall(Object.assign({ file: { earlier: `file #${e1}` } }, TURF));
+  const r35 = await ask('turf.two', { message: MEANT, threadId: t12, renders: FULL });
+  ok('east-gate.png pressed, then "sorry, I meant the west gate one, level 1 and up", the model sending "file #<east>": asked again, no card for east-gate.png',
+    !cardOf(r35) && needsOf(r35) && needsOf(r35).needs.question === 'Which of the files you sent earlier?', [r35.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  const r36 = await ask('turf.two', { message: MEANT, threadId: t12, renders: FULL });
+  ok('  the model sending "it": asked again, never the older pick', !cardOf(r36) && needsOf(r36)
+    && JSON.stringify(choicesOf(needsOf(r36)).map(c => c.label)) === JSON.stringify(['west-gate.png', 'east-gate.png']), [r36.body.proposals, said()]);
+  script = libCall(Object.assign({ file: { earlier: `file #${e2}` } }, TURF));
+  const r37 = await ask('turf.two', { message: `file #${e2}`, threadId: t12, renders: FULL });
+  ok('  west-gate.png pressed: its card, Everyone in Turf Management, level 1 and up (the level answered in words kept)', cardOf(r37)
+    && /west-gate\.png/.test(JSON.stringify(cardOf(r37).blocks)) && !/east-gate/.test(JSON.stringify(cardOf(r37).blocks))
+    && rowAfter(cardOf(r37), 'who') === 'Everyone in Turf Management, level 1 and up', [r37.body.proposals, said()]);
+  // A level answer's number is not a file's name: lot-2 picked, "level 1 and up" never asks about lot-1.
+  const g1 = await libDoc('turf.two', 'lot-1.png', 'Lot one.');
+  const g2 = await libDoc('turf.two', 'lot-2.png', 'Lot two.');
+  const t13 = await threadWith('turf.two', [g1, g2]);
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  await ask('turf.two', { message: SHARE2, threadId: t13, renders: FULL });
+  script = libCall(Object.assign({ file: { earlier: `file #${g2}` } }, TURF));
+  await ask('turf.two', { message: `file #${g2}`, threadId: t13, renders: FULL });
+  script = libCall(Object.assign({ file: { earlier: 'it' } }, TURF));
+  const r38 = await ask('turf.two', { message: 'level 1 and up', threadId: t13, renders: FULL });
+  ok('lot-2.png pressed, then the level button "level 1 and up": the card for lot-2.png, not asked again', cardOf(r38)
+    && /lot-2\.png/.test(JSON.stringify(cardOf(r38).blocks)) && !needsOf(r38), [r38.body.proposals, said()]);
+  script = null;
 }
 
 async function reviewTurns() {
@@ -488,6 +811,7 @@ async function ledgerAndBounds() {
     await helpAndMake();
     await makeLines();
     await earlierFiles();
+    await earlierWhich();
     await reviewTurns();
     await ledgerAndBounds();
   } catch (err) {

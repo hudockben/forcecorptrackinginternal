@@ -40,7 +40,7 @@ const FILE_ONE_REF = {
     attached:   N('A file attached to THIS message, by its position: 1, 2 or 3.'),
     library_id: N('A library document id, only one shown to you on this turn: an attached file, a library search or read result, or a choice the user picked.'),
     title:      S(200, 'A library document by its title or file name, exactly as the user typed it.'),
-    earlier:    S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it.'),
+    earlier:    S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it, or "file #<id>" exactly as the user sent it back from a question.'),
   },
 };
 
@@ -506,9 +506,9 @@ async function buildFiling(b, input, preset) {
   ] });
   const limits = chainAfter.length && filing.visibility !== 'private' ? ` As far as its folder (${L._test.accessWords(chainAfter[0], s)}) lets them.` : '';
   P.section(card, 'afterwards', 'Afterwards', [
-    filing.visibility === 'private' ? 'Only you can read it, and Mathis when you ask' : `${whoAfter} can read it, and Mathis when any of them asks.${limits}`,
-    'Nothing is copied: the one library file is filed again',
-    'Undo (for 24 hours, while no one changes it) puts it back as it was',
+    filing.visibility === 'private' ? 'Only you can read it, and Mathis when you ask.' : `${whoAfter} can read it, and Mathis when any of them asks.${limits}`,
+    'Nothing is copied: the one library file is filed again.',
+    'Undo (for 24 hours, while no one changes it) puts it back as it was.',
   ]);
   // Several files attached ("share these with Paving"): the card is for one;
   // it says so, and that the others are not changed (the Documents route's

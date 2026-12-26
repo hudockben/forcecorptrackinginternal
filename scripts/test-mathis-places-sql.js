@@ -37,7 +37,11 @@
  * make words and the made file are never read as sharing, an old console
  * keeps its answer, the file named in the words, the words the library has
  * no level for, the level question's answer, a level lowered before Confirm,
- * two files, the card's words, a file already shared, and two earlier files.
+ * two files, the card's words, a file already shared, and two earlier files:
+ * "share it" there asks "Which of the files you sent earlier?" with a button
+ * a file (the owner's call, 26 December), and the button's answer makes the
+ * card with the request's words; every line under Afterwards on the library
+ * card ends with a full stop.
  * Every name here is made up.
  */
 
@@ -1410,11 +1414,41 @@ async function shareReview() {
   ok('two files sent earlier, "share sample-second-earlier.pdf with Paving, level 1 and up": the card for that file', cardOf(rG)
     && /sample-second-earlier/.test(flat(cardOf(rG).blocks)) && whoOf(cardOf(rG)) === 'Everyone in Paving, level 1 and up', [offered(), lastResult().slice(0, 300)]);
   if (cardOf(rG)) await act({ op: 'cancel', id: cardOf(rG).id, thread: rG.body.threadId }, 'pave.three');
+  // The owner's call (26 December): "share it" there asks which, one button a file.
   script = callTool({ file: { earlier: 'it' } });
   const rH = await ask({ message: 'share it with Paving, level 1 and up', renders: FULL, threadId: th }, 'pave.three');
-  ok('  "share it with Paving, level 1 and up" there: no file guessed, nothing prepared, both stay private', !cardOf(rH)
-    && /No file sent earlier in this conversation matches that\./.test(lastResult()) && (await docRow(dF.id)).visibility === 'private'
-    && (await docRow(dG.id)).visibility === 'private', lastResult().slice(0, 300));
+  const nH = cardOf(rH);
+  ok('  "share it with Paving, level 1 and up" there: "Which of the files you sent earlier?", a button a file, newest first, never a guess',
+    nH && nH.status === 'needs' && nH.kind === 'library.file' && nH.needs.question === 'Which of the files you sent earlier?'
+      && flat(nH.needs.choices.map(c => [c.label, c.value])) === flat([['sample-second-earlier.pdf', `file #${dG.id}`], ['sample-first-earlier.pdf', `file #${dF.id}`]]),
+    [nH, lastResult().slice(0, 300)]);
+  ok('  …and both stay private while it asks', (await docRow(dF.id)).visibility === 'private' && (await docRow(dG.id)).visibility === 'private');
+  // The button for the first file; the model sends it back and leaves who out.
+  script = callTool({ file: { earlier: `file #${dF.id}` } });
+  const rI = await ask({ message: `file #${dF.id}`, renders: FULL, threadId: th }, 'pave.three');
+  const cI = cardOf(rI);
+  ok('  its button pressed: the card for sample-first-earlier.pdf, Everyone in Paving, level 1 and up (the request\'s words kept)', cI && cI.status === 'proposed'
+    && cI.kind === 'library.file' && /sample-first-earlier/.test(flat(cI.blocks)) && !/sample-second-earlier/.test(flat(cI))
+    && whoOf(cI) === 'Everyone in Paving, level 1 and up', [rI.body && (rI.body.proposals || rI.body.error), lastResult().slice(0, 300)]);
+  const bullets = c => ((c && c.sections) || []).filter(x => x.key === 'afterwards').flatMap(x => x.items || []).map(x => (typeof x === 'string' ? x : x && x.text) || '');
+  ok('  every Afterwards line on the card ends with a full stop', bullets(cI).length === 3 && bullets(cI).every(t => /\.$/.test(t)), bullets(cI));
+  const yI = cI ? await act({ op: 'confirm', id: cI.id, thread: rI.body.threadId, acks: ['audience'] }, 'pave.three') : NONE;
+  const fI = await docRow(dF.id);
+  ok('  Confirm with the tick: that file is Paving, level 1 and up; the other stays private', yI.statusCode === 200 && yI.body.card.status === 'done'
+    && fI.visibility === 'division' && fI.division === 'paving' && fI.min_level === 'basic' && (await docRow(dG.id)).visibility === 'private', [yI.statusCode, yI.body, fI]);
+  // An older console (no 'places') keeps its answer: no card, no question, nothing shared.
+  script = callTool({ file: { earlier: 'it' } });
+  const rJ = await ask({ message: 'share it with Paving, level 1 and up', renders: CONSOLE, threadId: th }, 'pave.three');
+  ok('  an older console asking the same: no library tool and no question, as before (it is told a reload brings it)', !offered().includes('propose_library_filing')
+    && !cardOf(rJ) && (await docRow(dG.id)).visibility === 'private', [offered(), rJ.body && rJ.body.proposals]);
+  // The card's lines when it makes a file private again.
+  const dK = await libDoc('pave.three', { filename: 'shared-notes.pdf', bytes: PDF('shared notes'), visibility: 'division', division: 'paving', minLevel: 'basic' });
+  const pK = await propose('pave.three', 'propose_library_filing', { file: { attached: 1 }, who: 'only_me' },
+    { message: 'make this only me again', attachments: [att(dK)] });
+  const cK = pK.card;
+  ok('the card that makes a file private again: "Only me", and every Afterwards line ends with a full stop', cK && cK.status === 'proposed' && whoOf(cK) === 'Only me'
+    && bullets(cK).length === 3 && bullets(cK).every(t => /\.$/.test(t)) && bullets(cK)[0] === 'Only you can read it, and Mathis when you ask.', [bullets(cK), pK.error]);
+  await cancel('pave.three', pK);
   script = null;
 }
 

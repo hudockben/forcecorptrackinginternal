@@ -159,6 +159,65 @@ function folderIdTyped(b, id) {
   return b.typed.some(t => re.test(txt(t)));
 }
 
+// "file #12", as a file question's button sends it.
+const FILE_PICK = /^\s*file\s*#\s*(\d{1,15})\s*$/i;
+
+/** Did the user's own words carry "file #<id>" (typed, or a file question's button)? */
+function fileIdTyped(b, id) {
+  const re = new RegExp(`(^|[^a-z0-9])file\\s*#\\s*0*${Number(id)}(?![0-9])`, 'i');
+  return b.typed.some(t => re.test(txt(t)));
+}
+
+/**
+ * The file "Which of the files you sent earlier?" was answered with: the
+ * newest of the user's own words that carries "file #<id>" of one of `ids`
+ * (this message, the question chain's answers newest first, then the request
+ * that began it). Words that carry two of them pick neither. `at`, when
+ * given, gets `newer`: the user's words newer than the pick.
+ */
+function pickedEarlier(b, ids, at) {
+  const chain = Array.isArray(b.ctx.chain) ? b.ctx.chain.map(String) : b.typed.slice(1);
+  const order = [txt(b.ctx.message)].concat(chain.slice(1).reverse(), chain.slice(0, 1));
+  for (let k = 0; k < order.length; k++) {
+    const found = new Set();
+    const re = /(?:^|[^a-z0-9])file\s*#\s*(\d{1,15})(?![0-9])/gi;
+    let m;
+    while ((m = re.exec(order[k]))) if (ids.includes(Number(m[1]))) found.add(Number(m[1]));
+    if (found.size === 1) {
+      if (at) at.newer = order.slice(0, k);
+      return [...found][0];
+    }
+    if (found.size > 1) return null;
+  }
+  return null;
+}
+
+// Words that tell no file apart: the endings of file names, and small words.
+const EXT_WORDS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'tif', 'tiff', 'bmp', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'txt', 'md']);
+const SMALL_WORDS = new Set(['and', 'or', 'to', 'for', 'at', 'in', 'on', 'with', 'up', 'by', 'me', 'we', 'is', 'be', 'so', 'as', 'no', 'yes', 'ok', 'please']);
+// What an answer says that names no file: a level ("level 1 and up"), a button's id ("folder #7").
+const ANSWER_NOISE = /\b(?:level\s*\d+(?:\s*and\s*up)?|sales\s*and\s*up|(?:file|folder)\s*#\s*\d+)/gi;
+
+/** The words of a file's title and file name that can tell it apart. */
+function nameWords(src) {
+  const names = `${txt(src.meta.title)} ${txt(src.meta.filename)}`;
+  return new Set(R.tokens(names.replace(/[._-]+/g, ' ')).filter(w => !GENERIC_WORDS.has(w) && !EXT_WORDS.has(w) && !SMALL_WORDS.has(w)));
+}
+
+/**
+ * Do the user's words newer than their pick name another file sent earlier
+ * here ("sorry, I meant the west gate one")? Only by a word of its title or
+ * file name that the picked file's own do not have. A stray word can only
+ * make Mathis ask again, never take a file.
+ */
+function namesOther(newer, pool, id) {
+  if (!Array.isArray(newer) || !newer.length) return false;
+  const mine = pool.find(s => Number(s.meta.id) === Number(id));
+  const own = mine ? nameWords(mine) : new Set();
+  const said = new Set(newer.flatMap(t => R.tokens(txt(t).replace(ANSWER_NOISE, ' ').replace(/[._-]+/g, ' '))));
+  return pool.some(s => Number(s.meta.id) !== Number(id) && [...nameWords(s)].some(w => !own.has(w) && said.has(w)));
+}
+
 function seenIds(b) {
   return new Set([
     ...attachedIds(b),
@@ -241,6 +300,8 @@ function needsMany(field, question, choices, max) {
 
 const GENERIC_WORDS = new Set(['the', 'a', 'an', 'my', 'that', 'this', 'one', 'file', 'files', 'i', 'sent', 'earlier', 'before',
   'attached', 'it', 'from', 'of', 'which', 'last', 'time', 'again', 'you', 'gave', 'upload', 'uploaded']);
+// The most files sent earlier that are read for one card.
+const EARLIER_MAX = 20;
 
 async function earlierIds(b) {
   if (!b.ctx.threadId) return [];
@@ -261,7 +322,7 @@ async function earlierIds(b) {
       if (Number.isSafeInteger(n) && n > 0 && !out.includes(n)) out.push(n);
     }
   }
-  return out.slice(0, 20);
+  return out.slice(0, EARLIER_MAX);
 }
 
 /**
@@ -364,8 +425,69 @@ function whichFile(question, found, total) {
 }
 
 /**
+ * One button per file sent earlier, newest first: its title; where titles
+ * repeat, its file name, then when it was added, then its id. A button
+ * sends "file #<id>" as typed.
+ */
+function earlierChoices(pool) {
+  return breakTies(pool.map(s => ({ label: txt(s.meta.title || s.meta.filename || 'file').slice(0, 120), value: `file #${s.meta.id}` })), [
+    i => txt(pool[i].meta.filename).slice(0, 120),
+    i => uploadedText(pool[i].meta.createdAt),
+    i => `#${pool[i].meta.id}`,
+  ]);
+}
+
+/**
+ * Owner's call (26 December, rule T(A)-4 as it now reads): "share it",
+ * "file it", "attach it" with two or more files sent earlier in this
+ * conversation that this login can still read asks which, with a button per
+ * file, never guessing one. The choices are not carried as seen: the answer
+ * counts only once the user's own words carry "file #<id>" (pickedEarlier,
+ * fileIdTyped), as a folder question's does, and that file is read again
+ * then. More files than buttons: how many, and that they can name it.
+ */
+function whichEarlier(pool, capped) {
+  const shown = pool.slice(0, R.MAX_CHOICES);
+  const more = pool.length > shown.length
+    ? ` You sent ${capped ? `at least ${pool.length}` : pool.length} files earlier; the ${shown.length} newest are shown. For another, type its name.`
+    : '';
+  return preview.needs('file', `Which of the files you sent earlier?${more}`, earlierChoices(shown));
+}
+
+/** The files sent earlier here (`ids`) that this login can still read, newest first. */
+async function earlierPool(b, ids) {
+  const pool = [];
+  for (const id of ids) {
+    const src = await library.fileSource(b.sql, b.authz, id);
+    if (src) pool.push(src);
+  }
+  return pool;
+}
+
+/**
+ * Does "file #<id>", one of the files sent earlier here (`ids`), stand as
+ * the user's pick now? { ok: true } when it is their newest pick and none of
+ * their words since names another of those files; { ask } (the question
+ * again) when such words do and there is more than one file to pick from;
+ * else { ok: false }.
+ */
+async function earlierPick(b, ids, id) {
+  const at = {};
+  if (pickedEarlier(b, ids, at) !== id) return { ok: false };
+  if (!(at.newer || []).length) return { ok: true };
+  const pool = await earlierPool(b, ids);
+  if (!namesOther(at.newer, pool, id)) return { ok: true };
+  return pool.length > 1 ? { ask: whichEarlier(pool, ids.length >= EARLIER_MAX) } : { ok: false };
+}
+
+/**
  * The files a card is about, as { sources: [{ src, origin }], notIncluded,
  * notes } | needs | { error }. `origin` is 'message' for a file on this turn.
+ * A file sent earlier in this conversation (`earlier`): by the words the
+ * user named it with; or, pointed at ("it", "this", "the file") with no file
+ * on this message, the one file sent earlier, or, with several, the
+ * question "Which of the files you sent earlier?" (whichEarlier) and then
+ * the one the user's own words picked ("file #<id>").
  */
 async function resolveFiles(b, refs) {
   const sources = [];
@@ -408,9 +530,23 @@ async function resolveFiles(b, refs) {
     }
     if (k === 'library_id' || (k === 'title' && /^\s*file\s*#\s*\d{1,15}\s*$/i.test(txt(r.title)))) {
       const id = Number(k === 'library_id' ? r.library_id : /\d+/.exec(r.title)[0]);
-      // An id the model did not see on this turn is refused like one that does not exist.
-      const src = seen.has(id) ? await library.fileSource(b.sql, b.authz, id) : null;
-      if (!src) notIncluded.push({ name: '', reason: SAYS.unreadable });
+      // An id the model did not see on this turn is refused like one that
+      // does not exist, unless the user's own words carry it as one of the
+      // files they sent earlier here ("file #<id>", the earlier question's
+      // button): read again now, under the library's read rule.
+      // Only the user's newest pick counts, and not once their newer words
+      // name another of those files (then they are asked again).
+      let picked = false;
+      if (!seen.has(id) && Number.isSafeInteger(id) && fileIdTyped(b, id)) {
+        const eids = await earlierIds(b);
+        if (eids.includes(id)) {
+          const pick = await earlierPick(b, eids, id);
+          if (pick.ask) return pick.ask;
+          picked = pick.ok;
+        }
+      }
+      const src = seen.has(id) || picked ? await library.fileSource(b.sql, b.authz, id) : null;
+      if (!src) notIncluded.push({ name: '', reason: picked ? SAYS.gone : SAYS.unreadable });
       else add(src, id);
       continue;
     }
@@ -453,14 +589,45 @@ async function resolveFiles(b, refs) {
       continue;
     }
     if (k === 'earlier') {
-      if (!b.inTyped(r.earlier)) return { error: `"${txt(r.earlier).slice(0, 60)}" is not how the user named the file. Use their words, or ask them.` };
+      const said = txt(r.earlier);
+      const pick = FILE_PICK.exec(said);
+      if (!pick && !b.inTyped(said)) return { error: `"${said.slice(0, 60)}" is not how the user named the file. Use their words, or ask them.` };
       const ids = await earlierIds(b);
-      const pool = [];
-      for (const id of ids) {
+      // One file sent earlier, read again now as this login: one it can no
+      // longer read (deleted, or no longer shared with it) is never named.
+      const takeEarlier = async id => {
         const src = await library.fileSource(b.sql, b.authz, id);
-        if (src) pool.push(src);
+        if (!src) notIncluded.push({ name: '', reason: SAYS.gone });
+        else add(src, id);
+      };
+      if (pick) {
+        // "file #<id>", as the earlier question's button sends it: only an id
+        // the user's own words carry, of a file they sent earlier here, and
+        // only their newest pick (a model sending one they moved away from
+        // is refused; words of theirs since that name another file ask again).
+        const id = Number(pick[1]);
+        if (!fileIdTyped(b, id)) return { error: `"${said.slice(0, 60)}" is not a file the user picked. Ask them which file.` };
+        if (!ids.includes(id)) { notIncluded.push({ name: '', reason: 'No file sent earlier in this conversation matches that.' }); continue; }
+        const now = await earlierPick(b, ids, id);
+        if (now.ask) return now.ask;
+        if (!now.ok) return { error: `"${said.slice(0, 60)}" is not the file the user picked last. Ask them which file.` };
+        await takeEarlier(id);
+        continue;
       }
-      const want = R.tokens(r.earlier).filter(w => !GENERIC_WORDS.has(w));
+      const want = R.tokens(said).filter(w => !GENERIC_WORDS.has(w));
+      // Pointer words ("it", "this", "the file"), with no file on this
+      // message: the answer to "Which of the files you sent earlier?" when
+      // the user's words carry one ("file #<id>"), unless their words since
+      // name another of those files (then they are asked again). Files on
+      // this message are read as before.
+      const onMessage = attachedIds(b).length > 0;
+      const pool = await earlierPool(b, ids);
+      if (!want.length && !onMessage) {
+        const at = {};
+        const picked = pickedEarlier(b, ids, at);
+        if (picked && !namesOther(at.newer, pool, picked)) { await takeEarlier(picked); continue; }
+      }
+      if (!want.length && !onMessage && pool.length > 1) return whichEarlier(pool, ids.length >= EARLIER_MAX);
       const hits = want.length
         ? pool.filter(s => {
           const names = `${s.meta.title} ${s.meta.filename}`;
@@ -2517,6 +2684,8 @@ module.exports = {
   readDoc, afterPrintOf, filedSoFar,
   __clientCard,
   earlierIdsFor,
+  // T(A)-4 as the owner set it on 26 December: which of the files sent earlier
+  whichEarlier, earlierChoices, pickedEarlier, fileIdTyped, namesOther, nameWords,
   // docs8 B: more places for a chat file
   buildSafety, placeSource, placeAudience, placeRoute, libraryOffer, weekFrom, readBytes, withKind, needsMany, fileOf, reqOf,
   NO_SUCH_FILE, LIB_ANSWER, DOCS_ANSWER,

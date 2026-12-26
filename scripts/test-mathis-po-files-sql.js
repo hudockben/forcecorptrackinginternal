@@ -27,6 +27,9 @@
  * runs those of them alone (LATER's keys; 'main' for the first part).
  * docs9: "Attach the file again" quotes each name (F3), and is not offered
  * when the file was moved to the trash after the order was saved (TF-1).
+ * T(A)-4 as the owner set it (26 December): "make a PO for it" with two
+ * invoices sent earlier asks which, a button each, and the button's answer
+ * makes the card with that invoice (earlierWhich).
  */
 
 const path = require('path');
@@ -1013,6 +1016,38 @@ const LATER = {
       && (await actionRow(pe.card.id)).status === 'interrupted', [ke.statusCode, ke.body.error]);
     const kn = await cancel('demo.l2', own(pe));
     ok('  a current tab cancels it', kn.statusCode === 200 && (await actionRow(pe.card.id)).status === 'cancelled', [kn.statusCode, kn.body.error]);
+  },
+
+  async earlierWhich() {
+    section('T(A)-4 (the owner\'s call, 26 December): "make a PO for it" with two invoices sent earlier asks which');
+    await quietHour();
+    const e1 = await pdfDoc('demo.l2', { filename: 'invoice-first.pdf' });
+    const e2 = await pdfDoc('demo.l2', { filename: 'invoice-second.pdf' });
+    const th = await newThread('demo.l2');
+    for (const d of [e1, e2]) {
+      await q("INSERT INTO mathis_messages (thread_id, role, content, attachment_ids) VALUES ($1, 'user', 'here is an invoice', $2::jsonb)", [th, JSON.stringify([d.id])]);
+    }
+    const msg = 'make a PO for it on Turf Job 1001, code 200';
+    const p1 = await propose('demo.l2', 'propose_purchase_order', createInput(e1, { document: { earlier: 'it' } }), { message: msg, thread: th });
+    ok('"make a PO for it ..." with two invoices sent earlier: "Which of the files you sent earlier?", a button each, newest first, no card',
+      p1.card && p1.card.status === 'needs' && p1.card.needs.question === 'Which of the files you sent earlier?'
+        && JSON.stringify(p1.card.needs.choices.map(c => [c.label, c.value])) === JSON.stringify([['invoice-second.pdf', `file #${e2.id}`], ['invoice-first.pdf', `file #${e1.id}`]]),
+      p1.error || p1.card);
+    const p2 = await propose('demo.l2', 'propose_purchase_order', createInput(e1, { document: { earlier: `file #${e1.id}` } }), { message: `file #${e1.id}`, thread: th });
+    ok('  the button for invoice-first.pdf: the order card with that file, its figures read from it (earlier message)', p2.card && p2.card.kind === 'po.create.files'
+      && rowsOfCard(own(p2)).some(r => /read from invoice-first\.pdf \(earlier message\)/.test(r.source || '')) && !/invoice-second/.test(JSON.stringify(p2.card)),
+    p2.error || (p2.card && rowsOfCard(own(p2))));
+    // The button says only which file: the order the request gave stands when the model sends the document alone.
+    const th2 = await newThread('demo.l2');
+    for (const d of [e1, e2]) {
+      await q("INSERT INTO mathis_messages (thread_id, role, content, attachment_ids) VALUES ($1, 'user', 'here is an invoice', $2::jsonb)", [th2, JSON.stringify([d.id])]);
+    }
+    const p3 = await propose('demo.l2', 'propose_purchase_order', createInput(e1, { document: { earlier: 'it' } }), { message: msg, thread: th2 });
+    ok('  asked again in another conversation: the question', p3.card && p3.card.status === 'needs', p3.error || p3.card);
+    const p4 = await propose('demo.l2', 'propose_purchase_order', { document: { earlier: `file #${e1.id}` } }, { message: `file #${e1.id}`, thread: th2 });
+    ok('  the button, the model sending only the document: the order card for Turf Job 1001, code 200, with invoice-first.pdf', p4.card && p4.card.kind === 'po.create.files'
+      && /1001/.test(JSON.stringify(rowsOfCard(own(p4)))) && rowsOfCard(own(p4)).some(r => /read from invoice-first\.pdf \(earlier message\)/.test(r.source || ''))
+      && !/invoice-second/.test(JSON.stringify(p4.card)), p4.error || (p4.card && rowsOfCard(own(p4))));
   },
 };
 

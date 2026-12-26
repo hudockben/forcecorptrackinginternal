@@ -23,6 +23,10 @@ const rowKinds = require('./kinds');
 const MAX_CHAIN = 26;
 const CHAIN_CHARS = 12000;
 
+// The answer a file question's button sends ("file #12"), and the inputs that name files.
+const FILE_ANSWER = /^\s*file\s*#\s*\d{1,15}\s*$/i;
+const FILE_KEYS = new Set(['file', 'files', 'document', 'attach']);
+
 /** The typed words an open question carries into its answer's turn. */
 function chainOf(open) {
   const all = [].concat(Array.isArray(open.card._chain) ? open.card._chain : [], [String(open.source_text || '')]).filter(Boolean).map(String);
@@ -39,6 +43,28 @@ function chainOf(open) {
 }
 
 /**
+ * The model's input for this call, with what the request asked for besides
+ * the file filled in where the model left it out, when this message is a
+ * file question's button ("file #<id>", as "Which of the files you sent
+ * earlier?" sends it) answering a question this tool asked: the button says
+ * only which file, so who, division, folder and the order's details stand as
+ * the request gave them. Never over what the model sent, never a file, and
+ * the model's own input object is not changed; every value is still checked
+ * against the user's typed words by the builder, as on the request's turn.
+ * A question saved before this (no `_input`) is answered as before.
+ */
+function withRequestInput(open, toolName, raw, message) {
+  const kept = open && open.card && open.card._tool === toolName ? open.card._input : null;
+  if (!kept || typeof kept !== 'object' || Array.isArray(kept) || !FILE_ANSWER.test(String(message || ''))) return raw;
+  const filled = Object.assign({}, raw);
+  for (const [k, v] of Object.entries(kept)) {
+    if (FILE_KEYS.has(k)) continue;
+    if (filled[k] == null || filled[k] === '') filled[k] = v;
+  }
+  return filled;
+}
+
+/**
  * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds, seenLibraryIds, multi }
  *   seenLibraryIds  library document ids a library tool showed on this turn
  *                   (a filing card may name only those, PR 1F)
@@ -49,7 +75,10 @@ async function propose(ctx, toolName, input) {
   const tool = registry.BY_NAME.get(toolName);
   if (!tool) return { error: 'There is no such tool.' };
   if (!ctx.threadId || !ctx.turnId) return { error: 'Changes can only be prepared in your own conversation in the Mathis console.' };
-  const inp = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  // The answers of an open question count as typed words of this request.
+  const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
+  const inp = withRequestInput(open, toolName, raw, ctx.message);
   const bad = registry.checkInput(toolName, inp, ctx.authz, ctx.caps);
   if (bad) return { error: `The request was not in the right shape: ${bad}` };
   const { sql, authz } = ctx;
@@ -67,8 +96,6 @@ async function propose(ctx, toolName, input) {
   if (limit) return { error: limit };
 
   const actionId = store.newActionId();
-  // The answers of an open question count as typed words of this request.
-  const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
   const chain = open ? chainOf(open) : [];
   // The words of this same tool's questions in a row (the request the first
   // was asked of and the answers since): a card tells its own question's
@@ -128,6 +155,8 @@ async function propose(ctx, toolName, input) {
     card._chain = chain;
     card._ownChain = ownChain;
     card._tool = toolName;
+    // The request's input, for the answer to a file question (above).
+    card._input = inp;
     // Server-only keys a builder keeps for the answer's turn (files.js: _attached, _seen).
     for (const [k, v] of Object.entries(out.stash || {})) if (k.startsWith('_')) card[k] = v;
     const saved = await store.saveForTurn(sql, {
@@ -201,4 +230,4 @@ async function afterNewCard(sql, authz, row, out) {
       source_text: row.source_text, undo_of: row.undo_of || null } });
 }
 
-module.exports = { propose, afterNewCard, chainOf, MAX_CHAIN };
+module.exports = { propose, afterNewCard, chainOf, withRequestInput, MAX_CHAIN };
