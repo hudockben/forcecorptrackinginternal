@@ -3,18 +3,31 @@
 const { neon } = require('@neondatabase/serverless');
 const { authenticate } = require('./lib/auth');
 
-/** The trucking blobs and their normalized counts: what this endpoint was built
- *  to show, and only ever shown to a verified account. */
-async function blobListing(sql) {
-  // Show app_data blob state for trucking keys
+/**
+ * The trucking blobs and their normalized counts: what this endpoint was built
+ * to show, and only ever shown to a verified account — and only its own
+ * company's. A signed-in login sees the records stored under its company
+ * (`<companyCode>:…`) and its company's normalized counts; nothing of another
+ * company's, nor the old records stored with no company on them. A platform
+ * admin still sees every company's.
+ */
+async function blobListing(sql, payload) {
+  const all = Boolean(payload && payload.isPlatformAdmin);
+  const companyCode = String((payload && payload.companyCode) || '');
+  const prefix = companyCode + ':';
+  // A company with no code has nothing of its own to list.
+  if (!all && !companyCode) return [];
+  // Show app_data blob state for trucking keys. The company's own keys by
+  // their prefix compared as text (left(), not LIKE: a code may hold _ or %).
   const rows = await sql`
     SELECT key,
            CASE WHEN jsonb_typeof(value) = 'array' THEN jsonb_array_length(value) ELSE NULL END AS arr_len,
            jsonb_typeof(value) AS val_type,
            updated_at
     FROM app_data
-    WHERE key LIKE '%truck_division%' OR key LIKE '%fct_lists%'
-       OR key LIKE '%dust_settings%' OR key LIKE '%dust_lists%'
+    WHERE (key LIKE '%truck_division%' OR key LIKE '%fct_lists%'
+       OR key LIKE '%dust_settings%' OR key LIKE '%dust_lists%')
+      AND (${all} OR left(key, ${prefix.length}) = ${prefix})
     ORDER BY key
   `;
   const appDataKeys = rows.map(r => ({
@@ -27,10 +40,10 @@ async function blobListing(sql) {
   // Show normalized table row counts for trucking
   try {
     const [normEntries, normUnits, normDrivers, normCustomers] = await Promise.all([
-      sql`SELECT COUNT(*) AS n FROM truck_division_entries`,
-      sql`SELECT COUNT(*) AS n FROM truck_division_units`,
-      sql`SELECT COUNT(*) AS n FROM dropdown_lists WHERE list_name = 'truck_drivers'`,
-      sql`SELECT COUNT(*) AS n FROM dropdown_lists WHERE list_name = 'truck_customers'`,
+      sql`SELECT COUNT(*) AS n FROM truck_division_entries WHERE (${all} OR company_code = ${companyCode})`,
+      sql`SELECT COUNT(*) AS n FROM truck_division_units WHERE (${all} OR company_code = ${companyCode})`,
+      sql`SELECT COUNT(*) AS n FROM dropdown_lists WHERE list_name = 'truck_drivers' AND (${all} OR company_code = ${companyCode})`,
+      sql`SELECT COUNT(*) AS n FROM dropdown_lists WHERE list_name = 'truck_customers' AND (${all} OR company_code = ${companyCode})`,
     ]);
     appDataKeys.push({
       _normalizedCounts: {
@@ -49,7 +62,9 @@ async function blobListing(sql) {
 /**
  * GET /api/debug
  * Health check — confirms env vars are set and DB is reachable.
- * Requires a valid JWT (any role). Never returns company or user data.
+ * Requires a valid JWT (any role). Never returns user data, nor another
+ * company's: the blob listing is the caller's own company's (every company's
+ * for a platform admin).
  *
  * The account behind the token is read first, as everywhere else, and a
  * missing or deleted one is refused. When that read FAILS, though, the token
@@ -87,7 +102,7 @@ module.exports = async (req, res) => {
       const sql = neon(process.env.DATABASE_URL);
       await sql`SELECT 1`;
       dbCheck = 'ok';
-      if (accountVerified) appDataKeys = await blobListing(sql);
+      if (accountVerified) appDataKeys = await blobListing(sql, auth.payload);
     } catch (err) {
       dbCheck = err.message;
     }
