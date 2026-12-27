@@ -90,12 +90,29 @@ const PEOPLE = {
   m_l2:    [CO, 'test.ml2',    'level2', { mansio: 'level2' }],
   p_l3:    [CO, 'test.pl3',    'level3', { paving: 'level3' }],
   b_admin: [CO2, 'test.badmin', 'admin', { turf: 'admin' }],
+  // Each level in each job division (the ?force=1 checks), and a platform
+  // admin, who holds no division role of its own.
+  p_l1:    [CO, 'test.pl1',    'level1', { paving: 'level1' }],
+  p_l2:    [CO, 'test.pl2',    'level2', { paving: 'level2' }],
+  k_l1:    [CO, 'test.kl1',    'level1', { kiewit: 'level1' }],
+  k_l3:    [CO, 'test.kl3',    'level3', { kiewit: 'level3' }],
+  m_l1:    [CO, 'test.ml1',    'level1', { mansio: 'level1' }],
+  m_l3:    [CO, 'test.ml3',    'level3', { mansio: 'level3' }],
+  m_sales: [CO, 'test.msales', 'level1', { mansio: 'sales' }],
+  plat:    [CO, 'test.plat',   'admin',  null, { platform: true }],
+  // Each level in Dust, a division outside the four job divisions, where no
+  // login prices; a sales setting there reads as no access.
+  d_l1:    [CO, 'test.dl1',    'level1', { dust: 'level1' }],
+  d_l2:    [CO, 'test.dl2',    'level2', { dust: 'level2' }],
+  d_l3:    [CO, 'test.dl3',    'level3', { dust: 'level3' }],
+  d_sales: [CO, 'test.dsales', 'level1', { dust: 'sales' }],
 };
 const TOKENS = {};
 const USER_IDS = {};
 const NAMES = {};
 const TIER = { admin: 'full', t_l3: 'full', t_l3b: 'full', p_l3: 'full', b_admin: 'full', t_l1: 'keeper', t_l1b: 'keeper',
-  t_l2: 'keeper', t_l2b: 'keeper', k_l2: 'keeper', m_l2: 'keeper', t_sales: 'sales', p_sales: 'sales', k_sales: 'sales' };
+  t_l2: 'keeper', t_l2b: 'keeper', k_l2: 'keeper', m_l2: 'keeper', t_sales: 'sales', p_sales: 'sales', k_sales: 'sales',
+  p_l1: 'keeper', p_l2: 'keeper', k_l1: 'keeper', k_l3: 'full', m_l1: 'keeper', m_l3: 'full', m_sales: 'sales', plat: 'full' };
 
 async function wipe() {
   for (const co of [CO, CO2]) {
@@ -134,10 +151,10 @@ async function setUp() {
   await wipe();
   await q(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Company A', $2), ($3, 'Company B', '{turf}')`,
     [CO, '{turf,paving,kiewit,mansio,trucking,purchase_orders,dust}', CO2]);
-  for (const [key, [co, username, role, roles]] of Object.entries(PEOPLE)) {
-    const id = (await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles)
-                         VALUES ($1, $2, 'x', $3, $4) RETURNING id`,
-      [username, co, role, roles ? JSON.stringify(roles) : null]))[0].id;
+  for (const [key, [co, username, role, roles, more]] of Object.entries(PEOPLE)) {
+    const id = (await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles, is_platform_admin)
+                         VALUES ($1, $2, 'x', $3, $4, $5) RETURNING id`,
+      [username, co, role, roles ? JSON.stringify(roles) : null, Boolean(more && more.platform)]))[0].id;
     USER_IDS[key] = id;
     NAMES[key] = 'Name of ' + username;
     TOKENS[key] = jwt.sign({ userId: id, username, name: NAMES[key], companyCode: co, role, divisionRoles: roles || undefined },

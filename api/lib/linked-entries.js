@@ -47,6 +47,9 @@
  * seconds under the lease: 409 Busy. A ticket the save removes with a
  * tombstone takes its cost row, at level 2 and up, as an op's remove does
  * (takeRemovedRows, after the write; the inventory's whole save the same).
+ * Below level 2 (level 1, sales) the save removes no ticket: one it leaves
+ * out is kept. An empty list over more than one ticket needs ?force=1, and
+ * that is taken only from level 3 and admin (forceTaken).
  */
 
 const crypto = require('crypto');
@@ -54,7 +57,7 @@ const E = require('./blob-entries');
 const { readVersioned } = require('./job-version');
 const poSync = require('./po-sync');
 const { MATHIS_RID_RE } = require('./list-entries');
-const { mayPriceBid, isSalesIn, capabilities, normalizeDivision, SALES_DIVISIONS } = require('./auth');
+const { mayPriceBid, isSalesIn, capabilities, hasDivisionAccess, normalizeDivision, SALES_DIVISIONS } = require('./auth');
 const dailyMoney = require('./daily-money');
 const { rateTier, keepTruckingRates, listNeeded, movedFrom, isTruckRow } = require('./trucking-keep');
 const { readDivisionLists } = require('./division-lists');
@@ -93,6 +96,14 @@ const TOO_LARGE = Object.freeze({ error: 'Invalid', detail: 'A number in this ch
 const UNCHECKED = Object.freeze({
   error: 'Unavailable',
   detail: 'The server could not check this save against what is stored, so nothing was saved. Try again in a moment.',
+});
+// A whole save sent with ?force=1 from below level 3, where the flag would
+// have let it through: refused in these words (api/trucking.js answers the
+// same). The owner's rule for the Truck Tracking lists (api/truck-division.js)
+// holds for the job pages' ticket lists too.
+const FORCE_REFUSED = Object.freeze({
+  error: 'Refusing to wipe trucking entries',
+  detail: 'Only a level 3 or admin login may empty the list.',
 });
 const WORDS = {
   division: 'division query param is required',
@@ -133,6 +144,27 @@ const nameOf = payload => (payload ? String(payload.name || payload.username || 
 
 /** The tier rates and answers follow: 'full' (admin, level 3), 'keeper' (level 1 and 2) or 'sales'. */
 const tierOf = (payload, division) => rateTier({ mayPrice: mayPriceBid(payload, division), isSales: isSalesIn(payload, division) });
+
+/** Was ?force=1 sent? */
+const forceSent = req => Boolean(req && req.query && req.query.force === '1');
+/**
+ * May this login empty a list with ?force=1? Level 3, admin and a platform
+ * admin. In the four job divisions that is the test the rates use for saving
+ * them as sent (tierOf 'full'), which follows each division's levels and
+ * sales settings. Outside them no login prices (auth.js mayPriceBid), so the
+ * division's own level is read there, as the Truck Tracking lists read it
+ * (api/truck-division.js).
+ */
+function mayForce(payload, division) {
+  if (DIVISIONS.includes(division)) return tierOf(payload, division) === 'full';
+  return hasDivisionAccess(payload, division) && capabilities(payload, division).canManage;
+}
+/**
+ * Is ?force=1 taken? Only from a login that may empty a list (mayForce). No
+ * page sends it with a ticket list, and the pages remove a ticket one at a
+ * time; below level 3 a save with it is checked as one without it.
+ */
+const forceTaken = (req, payload, division) => forceSent(req) && mayForce(payload, division);
 
 /** A ticket as `tier` is sent it: never `_r`, `_a`, `_ab`; to the sales level without `rate` and `rate_was`. */
 function ticketShown(entry, tier) {
@@ -226,12 +258,12 @@ async function listOf(sql, co, division, value) {
 /**
  * The PUT's empty-list check, again on the list a whole save's merge reads:
  * an empty copy removes what is stored (blob-entries.js pr6Merge), so it
- * never removes more than one entry without ?force=1, a list another login
- * added to after the PUT's own check read it included. The count stored, or
- * 0 where the copy may go on.
+ * never removes more than one entry unless ?force=1 is taken (`force`,
+ * forceTaken), a list another login added to after the PUT's own check read
+ * it included. The count stored, or 0 where the copy may go on.
  */
-function emptiesMany(store, req, sent, stored) {
-  if (sent.length || (req && req.query && req.query.force === '1')) return 0;
+function emptiesMany(store, sent, stored, force) {
+  if (sent.length || force) return 0;
   const n = (Array.isArray(stored) ? stored : []).filter(e => !E.isInjected(store, idOf(e))).length;
   return n > 1 ? n : 0;
 }
@@ -1286,10 +1318,10 @@ async function saveWholeList(ctx) {
       console.error('[linked-entries] list unread before a whole save:', err.message);
       return { status: 503, body: UNCHECKED };
     }
-    const many = emptiesMany(STORE, req, sent, stored);
+    const many = emptiesMany(STORE, sent, stored, forceTaken(req, payload, division));
     if (many) {
       console.warn(`[trucking] refused empty PUT: would have wiped ${many} entries for ${scopedKey}`);
-      return { status: 409, body: {
+      return { status: 409, body: forceSent(req) ? FORCE_REFUSED : {
         error: 'Refusing to wipe trucking entries',
         detail: `Cannot replace ${many} entries with an empty list. Pass ?force=1 to override.`,
       } };
@@ -1306,9 +1338,13 @@ async function saveWholeList(ctx) {
       tombs.set(id, Object.assign({}, t, { snapshot: isObj(snap) ? omit(snap, drop) : snap }));
     }
     // A copy holding a ticket its own login's save added dates its read no
-    // later for it: it made the ticket (ownAddsUnread).
+    // later for it: it made the ticket (ownAddsUnread). Below level 2 (level
+    // 1, sales) a save removes no ticket: one it leaves out is kept
+    // (keepAll), as that level's remove is refused (WORDS.addLevel) and its
+    // page offers no delete; so it cannot empty the list a save at a time.
     const m = E.mergeEntries(STORE, stored, copy, {
       who, tier, tombs, notes: mctx.notes, horizon: mctx.horizon, base: undefined, readVersion: mctx.version, ownAddsUnread: true,
+      keepAll: !capabilities(payload, division).canUpload,
     });
     const storedById = new Map(stored.filter(isObj).map(e => [idOf(e), e]));
     let list = withCopyTies(m.value, copy, storedById);
@@ -2136,8 +2172,10 @@ async function saveWholeInventory({ req, sql, payload, key, sent, linksKept = []
     let stored = Array.isArray(value) ? value : [];
     stored = await renameRecords(sql, co, division, stored, 'equipment', null);
     // The PUT's empty-list check (api/data/[key].js refuseEmptyList), again
-    // on the list read here (emptiesMany).
-    const many = emptiesMany(INV_STORE, req, sent, stored);
+    // on the list read here (emptiesMany). ?force=1 is taken as for a ticket
+    // list (forceTaken); only level 3 and admin reach this save at all, as
+    // below that [key].js keeps the inventory as stored.
+    const many = emptiesMany(INV_STORE, sent, stored, forceTaken(req, payload, division));
     if (many) {
       console.warn(`[data] refused empty-array PUT for ${scopedKey}: ${many} items would have been wiped`);
       return { status: 409, body: {
@@ -2266,7 +2304,7 @@ async function sweepLinkedEntries(sql) {
 
 module.exports = {
   STORE, KIND, DIVISIONS, PAGE_FIELDS, OWN_FIELDS, HIDDEN_STAMPS, LIMITS, TOO_LARGE, WORDS, VIA_REMOVE, VIA_JOB,
-  ticketShown, tierOf, queryDivisionProblem, checkFields, nextTRNumber, handlePost, saveWholeList,
+  ticketShown, tierOf, forceSent, forceTaken, FORCE_REFUSED, queryDivisionProblem, checkFields, nextTRNumber, handlePost, saveWholeList,
   relinkTicket, sweepLinkedEntries, hooks,
   INV_STORE, INV_KIND, INVENTORY_RE, INV_PAGE_FIELDS, INV_OWN_FIELDS, INV_TOO_LARGE, INV_WORDS, VIA_INV_REMOVE, VIA_INV_JOB,
   nextINVNumber, checkInvFields, handleInventoryPost, saveWholeInventory, relinkInventory,

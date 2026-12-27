@@ -6,7 +6,9 @@
  *                                    below level 3 the rates are kept on the
  *                                    server (api/lib/trucking-keep.js); in
  *                                    the four job divisions merged onto the
- *                                    list as stored (api/lib/linked-entries.js)
+ *                                    list as stored (api/lib/linked-entries.js);
+ *                                    ?force=1 (a wipe) taken only from level 3
+ *                                    and admin
  * POST /api/trucking?division=turf — one ticket, its cost row and its mirror
  *                                    row in one write: { rid, op, ... }
  *                                    (api/lib/linked-entries.js handlePost)
@@ -152,11 +154,17 @@ module.exports = async (req, res) => {
       // Bulk-wipe protection: an empty incoming list against an existing
       // non-trivial blob is almost always a client bug and would silently
       // destroy this division's trucking data. Single-row deletes still
-      // work. Override with ?force=1 for genuine wipes.
-      if (req.query.force !== '1') {
+      // work. Override with ?force=1 for genuine wipes, taken only from
+      // level 3, admin and a platform admin (linked-entries.js forceTaken;
+      // no page sends it): below that the save is checked as one without
+      // it, and a refusal the flag would have let through says so. The
+      // owner's rule for the Truck Tracking lists (api/truck-division.js),
+      // on the job pages' ticket lists.
+      const forced = linked.forceSent(req);
+      if (!linked.forceTaken(req, payload, division)) {
         if (truckingEntries.length === 0 && existingArr && existingArr.length > 1) {
           console.warn(`[trucking] refused empty PUT: would have wiped ${existingArr.length} entries for ${blobKey}`);
-          return res.status(409).json({
+          return res.status(409).json(forced ? linked.FORCE_REFUSED : {
             error: 'Refusing to wipe trucking entries',
             detail: `Cannot replace ${existingArr.length} entries with an empty list. Pass ?force=1 to override.`,
           });
@@ -165,7 +173,9 @@ module.exports = async (req, res) => {
         // while bringing new ones: what a page whose read of the list failed
         // sends — its one new entry over the division's list.
         const refusal = checkWipe(`fct_trucking:${division}`, stored, truckingEntries, false);
-        if (refusal) return refuseWipe(res, req, payload, `fct_trucking:${division}`, refusal);
+        if (refusal) {
+          return refuseWipe(res, req, payload, `fct_trucking:${division}`, forced ? Object.assign({}, refusal, { body: linked.FORCE_REFUSED }) : refusal);
+        }
       }
 
       // The four job divisions: the list sent is merged onto the list as

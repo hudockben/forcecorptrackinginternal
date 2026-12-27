@@ -34,7 +34,7 @@
  *  13  fallbacks: a server without the call, a feed answer with no time
  *  14  X-A: Cost Tracking's sub code delete by a login lowered below level 3
  *  15  X-B: the write-ahead log replayed over a row deleted meanwhile
- *  16  the block is one, word for word, on every page; build 9 on all four
+ *  16  the block is one, word for word, on every page; build 10 on all four
  *  17  a job's Reload merges: a row with an edit owed keeps its value, one
  *      deleted elsewhere leaves, one deleted here is not put back
  *  18  the write-ahead log replayed: a logged POST the server skipped as
@@ -693,7 +693,7 @@ const sentLike = (P, re, method) => P.sent.filter(s => (!method || s.method === 
       [await rowById('lab4'), B.rows()]);
   });
 
-  await section('[16] the block is one, word for word, on every page; build 9 on all four', async () => {
+  await section('[16] the block is one, word for word, on every page; build 10 on all four', async () => {
     const T = feedOf(fs.readFileSync(path.join(ROOT, 'tracker.html'), 'utf8'));
     ok('tracker.html has it', Boolean(T));
     const pages = ['paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];

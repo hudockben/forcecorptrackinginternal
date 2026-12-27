@@ -1095,11 +1095,12 @@ const endpointNote = n => n.via !== VIA.whole;
 /**
  * A whole save of an entry store merged onto the stored value. ctx: { who,
  * tier, tombs, notes, horizon, base, readVersion, read?, ownAddsUnread?,
- * marker? } (read and ownAddsUnread as markerOf's `read` and `own`;
+ * marker?, keepAll? } (read and ownAddsUnread as markerOf's `read` and `own`;
  * `marker`, a markerOf answer the store worked out itself, one that knows
  * which of the copy's entries it never read back, in place of markerOf's on
- * the whole copy). Returns { value, tombs, lifts, notes, rejects, deleted,
- * changed, marker }.
+ * the whole copy; `keepAll`, a copy from a login that may not remove an
+ * entry: every stored entry it leaves out is kept). Returns { value, tombs,
+ * lifts, notes, rejects, deleted, changed, marker }.
  */
 function mergeEntries(store, stored, copy, ctx) {
   const S = listEntries(store, stored);
@@ -1208,6 +1209,8 @@ function mergeEntries(store, stored, copy, ctx) {
   // of the last entry; and an entry no write of the engine has changed (no
   // `_t`) stands as every copy saw it, so a copy that dates its read nowhere
   // ('none') still leaves its tombstone.
+  // keepAll: the login may not remove an entry, so whatever the copy leaves
+  // out is kept, an empty copy's too.
   const emptied = store.pr6Merge && !C.all.length;
   const kept = [];
   S.all.forEach((s, idx) => {
@@ -1215,7 +1218,7 @@ function mergeEntries(store, stored, copy, ctx) {
     const e = s.entry;
     const keep = isInjected(store, s.id) || later(e._c, marker.at) || later(e._r, marker.at)
       || (later(e._a, marker.at) && e._ab !== who);
-    if (keep && !(emptied && !isInjected(store, s.id))) { kept.push({ idx, item: { id: s.id, entry: e, group: s.group } }); return; }
+    if (ctx.keepAll || (keep && !(emptied && !isInjected(store, s.id)))) { kept.push({ idx, item: { id: s.id, entry: e, group: s.group } }); return; }
     out.changed = true;
     if (emptied || ((marker.kind !== 'none' || store.pr6Merge) && !later(e._t, marker.at))) {
       const snapshot = store.shape === 'map-of-arrays' ? { entry: e, group: s.group } : e;

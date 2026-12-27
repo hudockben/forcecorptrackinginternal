@@ -42,10 +42,13 @@
  *       wrote: a later save putting the ticket back keeps its row
  *   T40 a ticket a whole save removes with its tombstone takes its cost row
  *       at level 2 and up, as an op's remove does: an old tab's [] over a
- *       ticket it never saw (delete wins), the last ticket, ?force=1 (never a
- *       payroll row); the answer's rowsDeleted
- *   T41 below level 2 (level 1, sales) the rows stay, as before; Kiewit and
- *       Mansio level 2 take them
+ *       ticket it never saw (delete wins), the last ticket, ?force=1 at level
+ *       3 (never a payroll row; level 2's refused); the answer's rowsDeleted
+ *   T41 below level 2 (level 1, sales) a whole save removes no ticket: one
+ *       it leaves out is kept with its row (the last one, two of three, one
+ *       left out beside an edit, the list emptied a save at a time); their
+ *       ?force=1 over two is refused; level 2 removes, and Kiewit and Mansio
+ *       level 2 take the rows
  *   T42 a ticket removed with no tombstone keeps its row, and a later copy
  *       brings it back linked to it
  *   T43 an op moving the ticket to a new row while the save runs: the save
@@ -70,11 +73,19 @@
  *       job, the job's feed names it gone, a later save of it is told so
  *   T52 who and what the take is checked by: a line raised on the order is
  *       detached; the job's own feed; a login of level 2 in Turf and level 1
- *       in Kiewit; a save that goes round with other removals; who deleted it
+ *       in Kiewit (which removes nothing there); a save that goes round with
+ *       other removals; who deleted it
  *   T53 the take's order step failed (logged), and then a tab still holding
  *       the row deletes it with its ✕ (POST ?action=remove): the delivery
  *       leaves the order then, as the row's DELETE ?id takes it off, and the
  *       answer carries the order; one tombstone, no 409, level 1 refused
+ *   T54 ?force=1 is taken only from level 3, admin and a platform admin, in
+ *       each job division: below that [] over two, and a save the wipe guard
+ *       refuses, are refused in plain words with nothing written; a normal
+ *       edit or the last ticket saves as without the flag; the merge's own
+ *       empty-list check the same; outside the four (Dust) the division's
+ *       own level: level 3, admin and a platform admin empty the list, below
+ *       that refused, a sales setting there no access
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-trucking-ticket-merge-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -91,6 +102,8 @@ const { q, ok, CO, op, put, get, rows, newRid, ticket, same, noStamps, ticketsOf
   rejectsOf, seedTickets, seedRow, seedMirror, ago, HOUR, DAY, NAMES, LH } = H;
 
 const has = (o, k) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
+/** A whole save's ?force=1 from below level 3, where the flag would have let it through. */
+const FORCE_REFUSED = { error: 'Refusing to wipe trucking entries', detail: 'Only a level 3 or admin login may empty the list.' };
 /** A tab open on the Trucking tab, its list as GET gave it now. */
 async function oldTab(as = 'admin', { rev = '8', projects = {} } = {}) {
   const g = await get('turf', { as, rev });
@@ -818,15 +831,27 @@ async function t40() {
   ok('a row the page made (its id a number) goes with its ticket', sn.statusCode === 200 && await tookRow(n1Row, 'N1')
     && same(sn.body.rowsDeleted, [n1Row]), [sn.body, n1Row]);
   // ?force=1 over four tickets: two rows payroll's (one by its id, one by its entry), one plain, one ticket with no job.
-  await H.clean();
+  // Level 2's flag is not taken (only level 3 and admin may empty the list); level 3's is.
   const pay = await payrollEntry();
-  try {
+  const seedFour = async () => {
+    await H.clean();
     for (const id of ['r-f1', 'ts9001-f2', 'r-f3']) await seedRow({ row_id: id, project_id: 'job-100' });
     await pay.take(['ts9001-f2', 'r-f3']);
     await seedTickets('turf', [ticket('f1', { tr_row_id: 'r-f1' }), ticket('f2', { tr_number: 'TR-0002', tr_row_id: 'ts9001-f2' }),
       ticket('f3', { tr_number: 'TR-0003', tr_row_id: 'r-f3' }), ticket('f4', { tr_number: 'TR-0004', project_id: '' })]);
-    const f = await put('turf', [], { as: 't_l2', force: true });
-    ok('?force=1 over four tickets: all removed, each with its tombstone; the plain row goes', f.statusCode === 200
+    return JSON.stringify(await ticketsOf('turf'));
+  };
+  try {
+    const four = await seedFour();
+    const l2 = await put('turf', [], { as: 't_l2', force: true });
+    ok('level 2, ?force=1 over four tickets: 409 "Only a level 3 or admin login may empty the list."', l2.statusCode === 409
+      && same(l2.body, FORCE_REFUSED), [l2.statusCode, l2.body]);
+    ok('…all four kept as stored, no tombstone, every row stands', JSON.stringify(await ticketsOf('turf')) === four
+      && (await Promise.all(['f1', 'f2', 'f3', 'f4'].map(id => tombOf('trucking_ticket', T_KEY, id)))).every(t => !t)
+      && await rowStands('r-f1') && await rowStands('ts9001-f2') && await rowStands('r-f3'));
+    await seedFour();
+    const f = await put('turf', [], { as: 't_l3', force: true });
+    ok('level 3, ?force=1 over four tickets: all removed, each with its tombstone; the plain row goes', f.statusCode === 200
       && (await ticketsOf('turf')).length === 0
       && (await Promise.all(['f1', 'f2', 'f3', 'f4'].map(id => tombOf('trucking_ticket', T_KEY, id)))).every(Boolean)
       && await tookRow('r-f1', 'f1') && same(f.body.rowsDeleted, ['r-f1']), [f.statusCode, f.body]);
@@ -835,22 +860,69 @@ async function t40() {
 }
 
 async function t41() {
-  console.log('\nT41 below level 2 a whole save\'s removes leave their rows (guard); Kiewit and Mansio level 2 take them');
+  console.log('\nT41 below level 2 a whole save removes no ticket: one it leaves out is kept, with its row (guard); Kiewit and Mansio level 2 take the row');
+  const tombsNone = async ids => (await Promise.all(ids.map(id => tombOf('trucking_ticket', T_KEY, id)))).every(t => !t);
   for (const as of ['t_l1', 't_sales']) {
     await H.clean();
     await seedRow({ row_id: 'r-a', project_id: 'job-100' });
     await put('turf', [ticket('A', { tr_row_id: 'r-a' })], { as: 'admin' });
+    const onlyA = JSON.stringify(await ticketsOf('turf'));
     const one = await put('turf', [], { as });
-    ok(`${as}: [] over one ticket removes it; its row stays, no row tombstone, no rowsDeleted`, one.statusCode === 200
-      && !(await ticketOf('turf', 'A')) && await rowStands('r-a') && !has(one.body, 'rowsDeleted'), [one.statusCode, one.body]);
+    ok(`${as}: [] over one ticket: 200, the ticket kept as stored, its row stays, no tombstone, no rowsDeleted`, one.statusCode === 200
+      && JSON.stringify(await ticketsOf('turf')) === onlyA && await rowStands('r-a') && await tombsNone(['A'])
+      && !has(one.body, 'rowsDeleted'), [one.statusCode, one.body, await ticketsOf('turf')]);
     await H.clean();
     await seedRow({ row_id: 'r-b1', project_id: 'job-100' });
     await seedRow({ row_id: 'r-b2', project_id: 'job-100' });
     await put('turf', [ticket('B1', { tr_row_id: 'r-b1' }), ticket('B2', { tr_number: 'TR-0002', tr_row_id: 'r-b2' })], { as: 'admin' });
+    const two = JSON.stringify(await ticketsOf('turf'));
     const all = await put('turf', [], { as, force: true });
-    ok(`${as}: [] with ?force=1 over two: both removed, both rows stay`, all.statusCode === 200 && (await ticketsOf('turf')).length === 0
-      && await rowStands('r-b1') && await rowStands('r-b2') && !has(all.body, 'rowsDeleted'), [all.statusCode, all.body]);
+    ok(`${as}: [] with ?force=1 over two: 409 "Only a level 3 or admin login may empty the list.", both kept, no tombstone, both rows stay`,
+      all.statusCode === 409 && same(all.body, FORCE_REFUSED) && JSON.stringify(await ticketsOf('turf')) === two
+      && await tombsNone(['B1', 'B2']) && await rowStands('r-b1') && await rowStands('r-b2'), [all.statusCode, all.body]);
+    // Two left out at once (the list it read, less them): both kept, with their rows.
+    await H.clean();
+    for (const id of ['r-b1', 'r-b2', 'r-b3']) await seedRow({ row_id: id, project_id: 'job-100' });
+    await put('turf', [ticket('B1', { tr_row_id: 'r-b1' }), ticket('B2', { tr_number: 'TR-0002', tr_row_id: 'r-b2' }),
+      ticket('B3', { tr_number: 'TR-0003', tr_row_id: 'r-b3' })], { as: 'admin' });
+    const three = JSON.stringify(await ticketsOf('turf'));
+    const read = (await get('turf', { as })).body.truckingEntries;
+    const less = await put('turf', read.filter(t => t.id === 'B3'), { as });
+    ok(`${as}: a save that leaves out two of three: 200, all three kept as stored, no tombstone, every row stays, no rowsDeleted`,
+      less.statusCode === 200 && JSON.stringify(await ticketsOf('turf')) === three && await tombsNone(['B1', 'B2'])
+      && await rowStands('r-b1') && await rowStands('r-b2') && await rowStands('r-b3') && !has(less.body, 'rowsDeleted'),
+      [less.statusCode, less.body, (await ticketsOf('turf')).map(t => t.id)]);
+    // An edit sent with a ticket left out: the edit is taken, the ticket kept.
+    const read2 = (await get('turf', { as })).body.truckingEntries;
+    const edit = await put('turf', read2.filter(t => t.id !== 'B1').map(t => (t.id === 'B2' ? Object.assign({}, t, { notes: 'Edited' }) : t)), { as });
+    ok(`${as}: an edit of B2 sent without B1: 200, the edit taken, B1 kept with its row`, edit.statusCode === 200
+      && (await ticketOf('turf', 'B2') || {}).notes === 'Edited' && Boolean(await ticketOf('turf', 'B1')) && await tombsNone(['B1'])
+      && await rowStands('r-b1') && same((await ticketsOf('turf')).map(t => t.id), ['B1', 'B2', 'B3']), [edit.statusCode, edit.body]);
+    // The list emptied a save at a time, without the flag: one of six kept
+    // (the list it read, less five), then []. The first removes none, so the
+    // second is over six and refused.
+    await H.clean();
+    await put('turf', [1, 2, 3, 4, 5, 6].map(i => ticket('K' + i, { tr_number: 'TR-000' + i, project_id: '' })), { as: 'admin' });
+    const six = JSON.stringify(await ticketsOf('turf'));
+    const read6 = (await get('turf', { as })).body.truckingEntries;
+    const keepOne = await put('turf', read6.filter(t => t.id === 'K1'), { as });
+    const then = await put('turf', [], { as });
+    ok(`${as}: one of six sent, then []: the first saves (200) and removes none, the second is refused (409); all six stored, no tombstone`,
+      keepOne.statusCode === 200 && then.statusCode === 409 && /Cannot replace 6 entries/.test(then.body.detail)
+      && JSON.stringify(await ticketsOf('turf')) === six && await tombsNone(['K2', 'K3', 'K4', 'K5', 'K6']),
+      [keepOne.statusCode, then.statusCode, then.body, (await ticketsOf('turf')).map(t => t.id)]);
   }
+  // Level 2 removes a ticket its save leaves out (its page's delete), and two
+  // at once, each with its tombstone and its row.
+  await H.clean();
+  for (const id of ['r-c1', 'r-c2', 'r-c3']) await seedRow({ row_id: id, project_id: 'job-100' });
+  await put('turf', [ticket('C1', { tr_row_id: 'r-c1' }), ticket('C2', { tr_number: 'TR-0002', tr_row_id: 'r-c2' }),
+    ticket('C3', { tr_number: 'TR-0003', tr_row_id: 'r-c3' })], { as: 'admin' });
+  const readL2 = (await get('turf', { as: 't_l2' })).body.truckingEntries;
+  const l2 = await put('turf', readL2.filter(t => t.id === 'C3'), { as: 't_l2' });
+  ok('t_l2: a save that leaves out two of three removes both, each with its tombstone and its row', l2.statusCode === 200
+    && same((await ticketsOf('turf')).map(t => t.id), ['C3']) && !(await tombsNone(['C1'])) && !(await tombsNone(['C2']))
+    && await tookRow('r-c1', 'C1') && await tookRow('r-c2', 'C2') && await rowStands('r-c3'), [l2.statusCode, l2.body]);
   for (const [division, as, job] of [['kiewit', 'k_l2', 'job-700'], ['mansio', 'm_l2', 'job-800']]) {
     await H.clean();
     await seedRow({ row_id: `r-${division}`, project_id: job, division });
@@ -1214,7 +1286,7 @@ async function t52() {
   ok('the job\'s feed names r-f as gone', sf.statusCode === 200 && feed.statusCode === 200 && (feed.body.gone || []).includes('r-f'), feed.body);
   ok('…its tombstone keeps the row as it was (job, cost code, sub code)', Boolean(tf) && tf.snapshot.project_id === 'job-100'
     && tf.snapshot.cost_code === 'Trucking' && tf.snapshot.sub_code === 'Haul', tf && tf.snapshot);
-  // A login at level 2 in Turf and level 1 in Kiewit: its Kiewit save leaves the row, its Turf save takes it.
+  // A login at level 2 in Turf and level 1 in Kiewit: its Kiewit save removes nothing, its Turf save takes the row.
   await H.clean();
   const jwt = require('jsonwebtoken');
   const roles = { turf: 'level2', kiewit: 'level1' };
@@ -1228,7 +1300,8 @@ async function t52() {
   await seedTickets('kiewit', [ticket('K', { project_id: 'job-700', tr_row_id: 'r-k' })]);
   await seedTickets('turf', [ticket('T', { tr_row_id: 'r-t' })]);
   const sk = await put('kiewit', [], { as: 't_mixed' });
-  ok('level 1 in Kiewit: [] removes K; its row stays, with no tombstone, no rowsDeleted', sk.statusCode === 200 && !(await ticketOf('kiewit', 'K'))
+  ok('level 1 in Kiewit: [] keeps K (no remove below level 2); its row stays, with no tombstone, no rowsDeleted', sk.statusCode === 200
+    && Boolean(await ticketOf('kiewit', 'K')) && !(await tombOf('trucking_ticket', 'fct_trucking:kiewit', 'K'))
     && Boolean(await rowOf('r-k')) && !(await rowTomb('r-k', 'kiewit')) && !has(sk.body, 'rowsDeleted'), [sk.statusCode, sk.body]);
   const st = await put('turf', [], { as: 't_mixed' });
   ok('level 2 in Turf: [] takes T\'s row', st.statusCode === 200 && await tookRow('r-t', 'T') && same(st.body.rowsDeleted, ['r-t']), [st.statusCode, st.body]);
@@ -1329,11 +1402,187 @@ async function t53() {
     && !has(rd.body, 'po') && (await tombsOf('r-fd')).length === 1 && (await tombsOf('r-fd'))[0].via === 'daily-delete', rd.body);
 }
 
+async function t54() {
+  console.log('\nT54 ?force=1 is taken only from level 3 and admin: below that a whole save is checked as one without it');
+  const JOB = { turf: 'job-100', paving: 'job-500', kiewit: 'job-700', mansio: 'job-800' };
+  // Each job division's logins: below level 3, no access (a sales setting
+  // outside Turf and Paving), and level 3 and up.
+  const WHO = {
+    turf:   { below: ['t_l1', 't_l2', 't_sales'], none: [], full: ['t_l3', 'admin', 'plat'] },
+    paving: { below: ['p_l1', 'p_l2', 'p_sales'], none: [], full: ['p_l3', 'admin', 'plat'] },
+    kiewit: { below: ['k_l1', 'k_l2'], none: ['k_sales'], full: ['k_l3', 'admin', 'plat'] },
+    mansio: { below: ['m_l1', 'm_l2'], none: ['m_sales'], full: ['m_l3', 'admin', 'plat'] },
+  };
+  const tombIn = (d, id) => tombOf('trucking_ticket', `fct_trucking:${d}`, id);
+  const standsIn = async (rowId, d) => Boolean(await rowOf(rowId)) && !(await rowTomb(rowId, d));
+  // Two tickets on the division's job, each with its cost row, saved by admin.
+  async function twoIn(d) {
+    await H.clean();
+    await seedRow({ row_id: `r-${d}-1`, project_id: JOB[d], division: d });
+    await seedRow({ row_id: `r-${d}-2`, project_id: JOB[d], division: d });
+    await put(d, [ticket('F1', { project_id: JOB[d], tr_row_id: `r-${d}-1` }),
+      ticket('F2', { tr_number: 'TR-0002', project_id: JOB[d], tr_row_id: `r-${d}-2` })], { as: 'admin' });
+    return H.blobOf(d);
+  }
+  const unchanged = async (d, was) => {
+    const now = await H.blobOf(d);
+    return Boolean(was) && Boolean(now) && JSON.stringify(now.value) === JSON.stringify(was.value) && now.v === was.v
+      && !(await tombIn(d, 'F1')) && !(await tombIn(d, 'F2')) && await standsIn(`r-${d}-1`, d) && await standsIn(`r-${d}-2`, d)
+      && Boolean(await mirrorOf('F1')) && Boolean(await mirrorOf('F2'));
+  };
+  for (const d of ['turf', 'paving', 'kiewit', 'mansio']) {
+    for (const as of WHO[d].below) {
+      const was = await twoIn(d);
+      const r = await put(d, [], { as, force: true });
+      ok(`${d} ${as}: [] with ?force=1 over two: 409 "Only a level 3 or admin login may empty the list."`, r.statusCode === 409
+        && same(r.body, FORCE_REFUSED), [r.statusCode, r.body]);
+      ok(`${d} ${as}: …nothing written: the list and its version as they were, no tombstone, both rows and mirror rows stand`,
+        await unchanged(d, was), [await ticketsOf(d)]);
+      const again = await twoIn(d);
+      const plain = await put(d, [], { as });
+      ok(`${d} ${as}: the same without the flag: refused in its own words, as before`, plain.statusCode === 409
+        && plain.body.error === 'Refusing to wipe trucking entries' && /Cannot replace 2 entries/.test(plain.body.detail)
+        && await unchanged(d, again), [plain.statusCode, plain.body]);
+    }
+    for (const as of WHO[d].none) {
+      const was = await twoIn(d);
+      const r = await put(d, [], { as, force: true });
+      ok(`${d} ${as} (sales there reads as no access): [] with ?force=1 refused 403, nothing written`, r.statusCode === 403
+        && await unchanged(d, was), [r.statusCode, r.body]);
+    }
+    for (const as of WHO[d].full) {
+      await twoIn(d);
+      const r = await put(d, [], { as, force: true });
+      ok(`${d} ${as}: [] with ?force=1 over two: emptied, each ticket with its tombstone and its cost row taken`, r.statusCode === 200
+        && (await ticketsOf(d)).length === 0 && Boolean(await tombIn(d, 'F1')) && Boolean(await tombIn(d, 'F2'))
+        && await tookRow(`r-${d}-1`, 'F1', d) && await tookRow(`r-${d}-2`, 'F2', d), [r.statusCode, r.body]);
+    }
+  }
+
+  // The last ticket: [] with ?force=1 over one removes it below level 3, as without the flag.
+  await H.clean();
+  await put('turf', [ticket('L', { project_id: '' })], { as: 'admin' });
+  const last = await put('turf', [], { as: 't_l2', force: true });
+  ok('t_l2: [] with ?force=1 over one ticket removes it (200), as without the flag', last.statusCode === 200
+    && (await ticketsOf('turf')).length === 0 && Boolean(await tombIn('turf', 'L')), [last.statusCode, last.body]);
+
+  // Six stored; a save keeping two of them and bringing a new one (what a
+  // tab whose read failed sends): the wipe guard refuses it without the flag.
+  const SIX = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'];
+  const halfSave = async (d, as, opts) => {
+    await H.clean();
+    await put(d, SIX.map((id, i) => ticket(id, { tr_number: `TR-000${i + 1}`, project_id: '' })), { as: 'admin' });
+    const was = await H.blobOf(d);
+    const read = (await H.get(d, { as })).body.truckingEntries;
+    const r = await put(d, [...read.filter(t => t.id === 'S1' || t.id === 'S2'), ticket('S7', { tr_number: '', project_id: '' })],
+      Object.assign({ as }, opts));
+    const now = await H.blobOf(d);
+    return { r, same: JSON.stringify(now.value) === JSON.stringify(was.value) && now.v === was.v };
+  };
+  for (const [d, as] of [['turf', 't_l1'], ['turf', 't_l2'], ['turf', 't_sales'], ['paving', 'p_l2'], ['paving', 'p_sales'],
+    ['kiewit', 'k_l2'], ['mansio', 'm_l1']]) {
+    const plain = await halfSave(d, as, {});
+    ok(`${d} ${as}: two of six kept and one new, without the flag: refused by the wipe guard (Reload), nothing written`,
+      plain.r.statusCode === 409 && plain.r.body.error === 'Reload' && plain.same, [plain.r.statusCode, plain.r.body]);
+    const forced = await halfSave(d, as, { force: true });
+    ok(`${d} ${as}: …with ?force=1: refused all the same (409 "Only a level 3 or admin login may empty the list."), nothing written`,
+      forced.r.statusCode === 409 && same(forced.r.body, FORCE_REFUSED) && forced.same, [forced.r.statusCode, forced.r.body]);
+  }
+  const l3 = await halfSave('turf', 't_l3', { force: true });
+  ok('turf t_l3: the same with ?force=1 goes through: S1, S2 and the new one stored, the other four tombstoned', l3.r.statusCode === 200
+    && same((await ticketsOf('turf')).map(t => t.id).sort(), ['S1', 'S2', 'S7'])
+    && (await Promise.all(['S3', 'S4', 'S5', 'S6'].map(id => tombIn('turf', id)))).every(Boolean), [l3.r.statusCode, l3.r.body]);
+
+  // A normal edit below level 3 with ?force=1: saved as the same edit without it.
+  const editSave = async (d, as, opts) => {
+    await H.clean();
+    await put(d, [ticket('E1', { project_id: '' }), ticket('E2', { tr_number: 'TR-0002', project_id: '' })], { as: 'admin' });
+    const read = (await H.get(d, { as })).body.truckingEntries;
+    const r = await put(d, read.map(t => (t.id === 'E1' ? Object.assign({}, t, { notes: 'Edited', loads: '12' }) : t)), Object.assign({ as }, opts));
+    return { r, list: (await ticketsOf(d)).map(H.noStamps) };
+  };
+  for (const [d, as] of [['turf', 't_l1'], ['turf', 't_l2'], ['turf', 't_sales'], ['paving', 'p_l1'], ['kiewit', 'k_l2'], ['mansio', 'm_l2']]) {
+    const plain = await editSave(d, as, {});
+    const forced = await editSave(d, as, { force: true });
+    ok(`${d} ${as}: an edit of one ticket with ?force=1: saved as without the flag (same answer, same list stored)`,
+      plain.r.statusCode === 200 && forced.r.statusCode === 200 && same(forced.r.body, plain.r.body) && same(forced.list, plain.list)
+      && forced.list.length === 2, [plain.r.body, forced.r.body, plain.list, forced.list]);
+    if (as === 't_l2') {
+      ok('t_l2: …the edit is in the list', (forced.list.find(t => t.id === 'E1') || {}).notes === 'Edited', forced.list);
+    }
+  }
+
+  // The empty-list check again on the list the merge reads: one ticket when
+  // the PUT checked, two by the write (another login added one meanwhile).
+  for (const as of ['t_l2', 't_l3']) {
+    await H.clean();
+    await op('turf', { op: 'add', ticket: { id: 'X', driver: 'Driver A', truck_type: 'Tri-Axle 1', project_id: '' } }, { as: 'admin' });
+    let yAdd = null;
+    LH._beforeWrite = async info => {
+      if (info.mode !== 'whole' || info.attempt !== 0 || yAdd) return;
+      yAdd = await op('turf', { op: 'add', ticket: { id: 'Y', driver: 'Driver B', truck_type: 'Lowboy 2', project_id: '' } }, { as: 't_l2b' });
+    };
+    let r;
+    try { r = await put('turf', [], { as, force: true }); } finally { LH._beforeWrite = null; }
+    const ids = (await ticketsOf('turf')).map(t => t.id);
+    if (as === 't_l2') {
+      ok('t_l2: [] with ?force=1 over one, a second added before the write: 409 in plain words, both kept, no tombstone',
+        Boolean(yAdd) && yAdd.statusCode === 200 && r.statusCode === 409 && same(r.body, FORCE_REFUSED) && same(ids, ['X', 'Y'])
+        && !(await tombIn('turf', 'X')) && !(await tombIn('turf', 'Y')), [r.statusCode, r.body, ids]);
+    } else {
+      ok('t_l3: the same: emptied, both tombstoned', Boolean(yAdd) && r.statusCode === 200 && ids.length === 0
+        && Boolean(await tombIn('turf', 'X')) && Boolean(await tombIn('turf', 'Y')), [r.statusCode, r.body, ids]);
+    }
+  }
+
+  // Outside the four job divisions no login prices, so the division's own
+  // level is read: level 3, admin and a platform admin empty the list with
+  // the flag, below that it is refused as in the four, and a sales setting
+  // there reads as no access. No page saves those lists.
+  const twoDust = async () => {
+    await H.clean();
+    await seedTickets('dust', [ticket('D1', { project_id: '' }), ticket('D2', { tr_number: 'TR-0002', project_id: '' })]);
+    return H.blobOf('dust');
+  };
+  const dustAsWas = async was => {
+    const now = await H.blobOf('dust');
+    return Boolean(now) && JSON.stringify(now.value) === JSON.stringify(was.value) && now.v === was.v;
+  };
+  for (const as of ['d_l1', 'd_l2']) {
+    const was = await twoDust();
+    const r = await put('dust', [], { as, force: true });
+    ok(`dust ${as}: [] with ?force=1 over two: 409 "Only a level 3 or admin login may empty the list.", nothing written`,
+      r.statusCode === 409 && same(r.body, FORCE_REFUSED) && await dustAsWas(was), [r.statusCode, r.body]);
+    const again = await twoDust();
+    const plain = await put('dust', [], { as });
+    ok(`dust ${as}: the same without the flag: refused in its own words, as before`, plain.statusCode === 409
+      && /Cannot replace 2 entries/.test(plain.body.detail) && await dustAsWas(again), [plain.statusCode, plain.body]);
+  }
+  {
+    const was = await twoDust();
+    const r = await put('dust', [], { as: 'd_sales', force: true });
+    ok('dust d_sales (sales there reads as no access): [] with ?force=1 refused 403, nothing written', r.statusCode === 403
+      && await dustAsWas(was), [r.statusCode, r.body]);
+  }
+  for (const as of ['d_l3', 'admin', 'plat']) {
+    await twoDust();
+    const r = await put('dust', [], { as, force: true });
+    ok(`dust ${as}: [] with ?force=1 over two: emptied (200), as before`, r.statusCode === 200 && (await ticketsOf('dust')).length === 0,
+      [r.statusCode, r.body, await ticketsOf('dust')]);
+  }
+  const dustHalf = await halfSave('dust', 'd_l2', { force: true });
+  ok('dust d_l2: two of six kept and one new, with ?force=1: refused (409 in plain words), nothing written', dustHalf.r.statusCode === 409
+    && same(dustHalf.r.body, FORCE_REFUSED) && dustHalf.same, [dustHalf.r.statusCode, dustHalf.r.body]);
+  const dustHalf3 = await halfSave('dust', 'd_l3', { force: true });
+  ok('dust d_l3: the same goes through: S1, S2 and the new one stored', dustHalf3.r.statusCode === 200
+    && same((await ticketsOf('dust')).map(t => t.id).sort(), ['S1', 'S2', 'S7']), [dustHalf3.r.statusCode, dustHalf3.r.body]);
+}
+
 (async () => {
   try {
     await H.setUp();
     for (const t of [t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t23, t25, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39,
-      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53]) {
+      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53, t54]) {
       try { await t(); }
       catch (err) { ok(`${t.name} ran to the end`, false, err.stack); }
     }

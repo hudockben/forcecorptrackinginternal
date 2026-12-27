@@ -1012,6 +1012,12 @@ async function t18() {
     await q('UPDATE daily_tracking SET timesheet_entry_id = $2 WHERE row_id = $1 AND company_code = $3', ['r-f2', ts.id, CO]);
     await seedList([entry('f1', { inv_row_id: 'r-f1' }), entry('f2', { inv_number: 'INV-0002', inv_row_id: 'r-f2' }),
       entry('f3', { inv_number: 'INV-0003', project_id: '' })]);
+    // Below level 3 the flag changes nothing: the inventory is kept as stored (T6).
+    const three = JSON.stringify(await entriesOf());
+    const l2 = await putForce([], 't_l2');
+    ok('level 2, ?force=1 over three entries: answered inventoryKept, all three kept as stored, every row stands', l2.statusCode === 200
+      && same(l2.body, { ok: true, inventoryKept: true }) && JSON.stringify(await entriesOf()) === three
+      && await rowStands('r-f1') && await rowStands('r-f2'), [l2.statusCode, l2.body]);
     const f = await putForce([], 'admin');
     ok('?force=1 over three entries: all removed, each with its tombstone; the plain row goes', f.statusCode === 200
       && (await entriesOf()).length === 0 && (await Promise.all(['f1', 'f2', 'f3'].map(id => H.tombOf('inventory_entry', INV, id)))).every(Boolean)
