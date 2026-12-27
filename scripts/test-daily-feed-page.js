@@ -701,7 +701,7 @@ const sentLike = (P, re, method) => P.sent.filter(s => (!method || s.method === 
     ok('  one _drApplyFeed, inside it', (PAGE_SRC.match(/function _drApplyFeed\(/g) || []).length === 1 && Boolean(T) && T.includes('function _drApplyFeed('));
     for (const f of ['tracker.html'].concat(pages)) {
       const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
-      ok(`${f}: FCT_PAGE_REV is '9'`, /\nconst FCT_PAGE_REV = '9';\n/.test(src));
+      ok(`${f}: FCT_PAGE_REV is '10'`, /\nconst FCT_PAGE_REV = '10';\n/.test(src));
       ok(`  its ✕ on a Daily Tracking row is the one call (_drRemoveRow), not DELETE ?id and whole saves`,
         /\n        _drRemoveRow\(deletedRow, projId, at\);\n/.test(src) && !/_poRowDelete\(deletedRow\.id\)/.test(src));
       ok('  no _mergeReloadedRows, and no job\'s rows replaced by a Reload\'s read',

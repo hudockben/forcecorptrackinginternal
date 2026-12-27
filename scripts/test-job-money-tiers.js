@@ -659,12 +659,13 @@ function fixture() {
           : banner && banner.style.display !== 'none' ? (doc.getElementById('save-error-msg') || {}).textContent || '' : '');
         const idxKey = { T: 'fct_projects_index', P: 'fct_paving_projects_index', K: 'fct_kiewit_projects_index', M: 'fct_mansio_projects_index' }[page.key];
         const rev = Number(w.eval('FCT_PAGE_REV'));
-        // Build 9 on every page: its job saves carry versions (PR 4 G1b),
+        // Build 10 on every page: its job saves carry versions (PR 4 G1b),
         // its lists are changed one entry at a time (PR 5 G2), the CRM's
         // records too (PR 5 G3), the templates, Scale of Economy entries
-        // and unit settings (PR 5 G4), and it reads other people's daily
-        // entries and deletes one in one call (PR 6 G3).
-        assert('the page build is 9', rev === 9, rev);
+        // and unit settings (PR 5 G4), it reads other people's daily
+        // entries and deletes one in one call (PR 6 G3), and it saves a
+        // trucking ticket at a time (PR 6 G5).
+        assert('the page build is 10', rev === 10, rev);
         const answer = min => (url, init) => Promise.resolve({ ok: true, status: 200,
           headers: { get: h => (/^x-fct-min-page-rev$/i.test(h) && min !== null ? String(min) : null) },
           json: async () => ({ value: { ids: ['jm1'], _ts: 1 } }) });

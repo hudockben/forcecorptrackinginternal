@@ -198,6 +198,8 @@ const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadli
   'conschedule',
   // 'daily' (PR 6 G3): a daily entry changed elsewhere reads the job's daily rows again.
   'daily',
+  // 'trucking' (PR 6 G5): a trucking ticket changed elsewhere reads the Trucking tab's list again.
+  'trucking',
   // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed are read again by the Financials tab.
   'fin-settings'];
 

@@ -282,6 +282,11 @@ async function t5() {
   const pick = await op('turf', { op: 'set', id: 'k2', fields: { truck_type: 'Lowboy 2' } }, { as: 't_l1' });
   ok('level 1, a truck type with no rate: the list\'s rate for the truck; the row\'s machine price follows',
     pick.statusCode === 200 && (await ticketOf('turf', 'k2')).rate === '120' && Number((await rowOf('r-k2')).equip_unit_cost) === 120, [pick.body, await ticketOf('turf', 'k2')]);
+  ok('  priced as the page\'s blank rate asks: no replaced rate kept, the rate answered', !has(await ticketOf('turf', 'k2'), 'rate_was')
+    && pick.body.rates && pick.body.rates.k2 === '120', [pick.body, await ticketOf('turf', 'k2')]);
+  const back = await op('turf', { op: 'set', id: 'k2', fields: { rate: '100' } }, { as: 't_l1' });
+  ok('  the old rate typed back after it (100): kept, on the ticket and its row\'s machine price', back.statusCode === 200
+    && (await ticketOf('turf', 'k2')).rate === '100' && Number((await rowOf('r-k2')).equip_unit_cost) === 100, [back.body, await ticketOf('turf', 'k2')]);
   const sr = await op('turf', { op: 'set', id: 's1', fields: { rate: '500' } }, { as: 't_sales' });
   ok('sales sending a rate: 403, nothing changed', sr.statusCode === 403 && (await ticketOf('turf', 's1')).rate === '100', sr.body);
   const st = await op('turf', { op: 'set', id: 's1', fields: { truck_type: 'Lowboy 2' } }, { as: 't_sales' });

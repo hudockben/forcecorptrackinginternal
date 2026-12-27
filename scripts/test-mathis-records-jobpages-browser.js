@@ -214,6 +214,9 @@ async function pageChecks(browser, file, division) {
       // 'daily' (PR 6 G3, build 9): another person's Daily Tracking rows, read
       // by the change feed — on a page that carries the feed's block.
       fs.readFileSync(path.join(ROOT, file), 'utf8').includes('/* ══ DAILY ROWS FEED: begin') ? ['daily'] : [],
+      // 'trucking' (PR 6 G5, build 10): the Trucking tab's tickets, read
+      // again — on a page that carries the ticket ops' block.
+      fs.readFileSync(path.join(ROOT, file), 'utf8').includes('/* ══ TICKET OPS: begin') ? ['trucking'] : [],
       // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed, read again by the Financials tab.
       ['fin-settings']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);

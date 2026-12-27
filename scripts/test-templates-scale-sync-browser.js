@@ -896,7 +896,7 @@ async function levels() {
   assert('Kiewit level 2: a template saved is taken', ok(a = await tryOps(K2, KEY.tpl('K'), addTpl)), J(a));
   assert('Kiewit level 2: an entry and a unit refused in words', refused(await tryOps(K2, KEY.scale('K'), addEntry), W.scale)
     && refused(await tryOps(K2, KEY.units('K'), setUnitOp), W.units));
-  assert('  the Kiewit page is build 9', await K2.page.evaluate(() => FCT_PAGE_REV) === '9');
+  assert('  the Kiewit page is build 10', await K2.page.evaluate(() => FCT_PAGE_REV) === '10');
   await K2.ctx.close();
 }
 

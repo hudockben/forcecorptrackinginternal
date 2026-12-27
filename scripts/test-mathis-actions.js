@@ -2400,7 +2400,11 @@ const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', '
                 'sched-booking': ['scheduler.html'], crew: ['scheduler.html'], dispatch: ['scheduler.html'],
                 // The job pages read other people's daily entries (the change feed) from build 9 (PR 6 G3) on 'daily',
                 // announced by Mathis's daily-entry changes from PR 6 G8: inert until then.
-                daily: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
+                daily: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                // The Trucking tab reads its tickets again from build 10 (PR 6 G5) on 'trucking', announced by
+                // Mathis's ticket changes from PR 6 G9: inert until then. On the pages that carry the ticket ops.
+                trucking: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
+                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ TICKET OPS: begin')) };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));
