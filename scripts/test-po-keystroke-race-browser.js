@@ -92,10 +92,10 @@ async function run(browser, cfg, rowAnswerDelay) {
   const rowPosts = [], listPuts = [];
   const dbRows = () => [...rows.values()].map(asDbRow);
   // syncRowsToOrders, against the list as stored right now.
-  const syncRows = (ids, deleted) => {
+  const syncRows = (ids, deleted, removeDeliveries) => {
     const byId = new Map(dbRows().map(r => [r.row_id, r]));
     const next = JSON.parse(JSON.stringify(blob));
-    const changed = poSync.applyRowsToOrders(next, byId, ids, { deleted: new Set(deleted || []) });
+    const changed = poSync.applyRowsToOrders(next, byId, ids, { deleted: new Set(deleted || []), removeDeliveries: Boolean(removeDeliveries) });
     if (!changed.size) return null;
     blob = next; updatedAt = stamp();
     return { orders: JSON.parse(JSON.stringify(blob.filter(p => changed.has(p.id)))), updatedAt };
@@ -170,6 +170,14 @@ async function run(browser, cfg, rowAnswerDelay) {
     const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
     if (p === '/api/daily-rows') {
       if (m === 'GET') return json({ rows: [...rows.values()].map(r => ({ ...r })), hasMore: false });
+      // Build 9's ✕ (PR 6 G3): the row, its links and its delivery in one call.
+      if (m === 'POST' && u.searchParams.get('action') === 'remove') {
+        const id = String(body.id);
+        rows.delete(id);
+        // As removeRowDeliveries: the delivery goes with its row.
+        const po = syncRows([id], [id], true);
+        return json({ ok: true, status: 'ok', id, parts: { delivery: po ? 'done' : 'none' }, ...(po ? { po } : {}) });
+      }
       if (m === 'POST') {
         const list = body.rows || (body.row ? [body.row] : []);
         list.forEach(r => {

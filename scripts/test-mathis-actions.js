@@ -2397,7 +2397,10 @@ const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', '
                 scale: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
                 // The Scheduler reads its board again from build 1 (PR 7E G2) on 'sched-booking' and 'crew', announced by
                 // Mathis's booking and crew changes from 7E G3, and on 'dispatch', announced by the dispatch kinds of 7D G6.
-                'sched-booking': ['scheduler.html'], crew: ['scheduler.html'], dispatch: ['scheduler.html'] };
+                'sched-booking': ['scheduler.html'], crew: ['scheduler.html'], dispatch: ['scheduler.html'],
+                // The job pages read other people's daily entries (the change feed) from build 9 (PR 6 G3) on 'daily',
+                // announced by Mathis's daily-entry changes from PR 6 G8: inert until then.
+                daily: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));

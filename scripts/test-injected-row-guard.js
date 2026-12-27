@@ -290,7 +290,7 @@ function structuralChecks(file) {
   assert('drPost refuses injected rows',        /function drPost\(projectId, row\) \{\s*\n\s*if \(_drIsInjectedRow\(row\)\)/.test(src));
   assert('drPostBulk filters injected rows',    /async function drPostBulk\(projectId, allRows\)[\s\S]{0,220}filter\(r => !_drIsInjectedRow\(r\)\)/.test(src));
   assert('PUT 409 drops the row locally',       /if \(r\.status === 409\) \{\s*\n\s*_drDropRowLocally\(rowId\);/.test(src));
-  assert('WAL replay 409 drops the row',        /if \(r\.status === 409\) _drDropRowLocally\(entry\.rowId\);/.test(src));
+  assert('WAL replay 409 drops the row',        /if \(r\.status === 409\) \{? ?_drDropRowLocally\(entry\.rowId\);/.test(src));
   assert('migration skips injected rows',       /\.map\(p => \(\{ p, rows: \(p\.dailyRows \|\| \[\]\)\.filter\(r => !_drIsInjectedRow\(r\)\) \}\)\)/.test(src));
   assert('reload no longer gates on rows.length > 0',
     !/const \{ rows \} = await r\.json\(\);\s*\n\s*if \(Array\.isArray\(rows\) && rows\.length > 0\)/.test(src));
@@ -330,15 +330,19 @@ async function behaviouralChecks(file) {
   console.log(`\n[behavioural — ${file}]`);
   const src = readApp(file);
 
+  // The page's merge of a read of the rows (_drApplyFeed, build 9: the
+  // DAILY ROWS FEED block, which holds _drRowHasPendingWrite), where it has it.
+  const feedAt = src.indexOf('/* ══ DAILY ROWS FEED: begin');
+  const feedEnd = src.indexOf('/* ══ DAILY ROWS FEED: end');
+  const feed = feedAt >= 0 && feedEnd > feedAt ? src.slice(feedAt, feedEnd) : null;
   const parts = [
     extractFn(src, 'function _drIsInjectedRow(row) {'),
-    extractFn(src, 'function _drRowHasPendingWrite(id) {'),     // tracker.html only
-    extractFn(src, 'function _mergeReloadedRows(prev, incoming) {'), // tracker.html only
+    feed,
     extractFn(src, 'async function reloadDailyRows(projId) {'),
   ].filter(Boolean);
   assert('extracted reloadDailyRows + helpers', parts.length >= 2, `got ${parts.length} block(s)`);
 
-  const hasMerge = /function _mergeReloadedRows/.test(parts.join('\n'));
+  const hasMerge = /function _drApplyFeed\(/.test(parts.join('\n'));
 
   // One sandbox per scenario so state never leaks between them.
   function run(scenario) {
@@ -351,6 +355,12 @@ async function behaviouralChecks(file) {
       fctToken: 't',
       dailyViewProjId: 'p1',
       projectsList: [proj],
+      // The merge's own names (_drApplyFeed): the jobs whose rows are held,
+      // the rows deleted here, the writes out, the level.
+      _drJobs: () => [proj],
+      _deletedRowIds: new Set(),
+      _drRowWrites: {},
+      perm: { canSeeJobCost: true },
       // The page's history marks, which a Reload that reads the job's rows
       // whole lands it in (tracker.html and paving.html; the Home tab).
       _drHistoryWaiting: new WeakSet(),

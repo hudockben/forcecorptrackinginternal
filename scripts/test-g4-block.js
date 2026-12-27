@@ -304,10 +304,10 @@ const JOBS = () => [
 
 (async () => {
   // ── Source checks ──
-  section('Build 8 on every page; Mansio built from Kiewit; the list block the same on all four; no whole save of these keys left');
+  section('Build 9 on every page; Mansio built from Kiewit; the list block the same on all four; no whole save of these keys left');
   {
     const pages = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
-    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '8'`, /\nconst FCT_PAGE_REV = '8';\n/.test(read(f)));
+    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '9'`, /\nconst FCT_PAGE_REV = '9';\n/.test(read(f)));
     let check = null;
     try { check = execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-kiewit-mansio.js'), '--check'], { cwd: ROOT, encoding: 'utf8' }); } catch (e) { check = null; }
     ok('kiewit-mansio.html is built from kiewit-pinetree.html (build-kiewit-mansio --check)', check !== null && /up to date/.test(check), check);

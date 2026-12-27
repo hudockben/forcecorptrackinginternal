@@ -46,7 +46,8 @@
  *   seed    a view-only login (level 1), refused the folder seed on entering
  *           the tab, is not sent it again by the minute check's refresh;
  *   guards  the four job pages are not changed by this (the PO block's
- *           fingerprint, FCT_PAGE_REV '8', the Mansio build, documents.js
+ *           fingerprint, FCT_PAGE_REV '9' (build 9 since the live daily
+ *           rows), the Mansio build, documents.js
  *           loaded as before), and documents.js keeps the API they call.
  * All names are invented.
  */
@@ -92,7 +93,7 @@ function staticGuards() {
     ok(`${f}: the purchase-order block is byte for byte as before (e4d15558)`, poBlock(f) === 'e4d15558', poBlock(f));
   }
   for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']) {
-    ok(`${f}: FCT_PAGE_REV is still '8'`, /FCT_PAGE_REV\s*=\s*'8'/.test(read(f)));
+    ok(`${f}: FCT_PAGE_REV is '9'`, /FCT_PAGE_REV\s*=\s*'9'/.test(read(f)));
     ok(`${f}: loads documents.js unversioned, as before`, /<script src="documents\.js" defer><\/script>/.test(read(f)));
   }
   let mansio = '';

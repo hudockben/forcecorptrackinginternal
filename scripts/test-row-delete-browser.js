@@ -101,6 +101,13 @@ async function run(browser, cfg) {
     const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
     if (p === '/api/daily-rows') {
       if (m === 'DELETE') { deleted.push(u.searchParams.get('id')); return json({ ok: true }); }
+      // Build 9's ✕ deletes a row in one call (PR 6 G3): POST action=remove { rid, id }.
+      if (m === 'POST' && u.searchParams.get('action') === 'remove') {
+        let b = {};
+        try { b = JSON.parse(req.postData() || '{}'); } catch { b = {}; }
+        deleted.push(b.id);
+        return json({ ok: true, status: 'ok', id: b.id, parts: {} });
+      }
       if (m === 'GET') return json({ rows: serverRows.map(r => ({ ...r })), hasMore: false });
       return json({ ok: true });
     }

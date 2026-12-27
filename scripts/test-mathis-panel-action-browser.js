@@ -196,6 +196,8 @@ const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadli
   'job',
   // 'conschedule' (PR 4 G6): a Construction Schedule Mathis changed reads the open one again.
   'conschedule',
+  // 'daily' (PR 6 G3): a daily entry changed elsewhere reads the job's daily rows again.
+  'daily',
   // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed are read again by the Financials tab.
   'fin-settings'];
 

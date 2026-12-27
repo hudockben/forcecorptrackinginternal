@@ -680,7 +680,7 @@ async function levels() {
   const K = await openTab('K', 'admin');
   const kans = await tryOp(K, 'fct_kiewit_crm_people');
   assert('Kiewit admin: "This division has no CRM."', kans.status === 403 && kans.detail === 'This division has no CRM.', J(kans));
-  assert('  the Kiewit page is build 8 too (G4 raised it), with no CRM tab', await K.page.evaluate(() => FCT_PAGE_REV) === '8'
+  assert('  the Kiewit page is build 9 too (G4 raised it to 8, PR 6 G3 to 9), with no CRM tab', await K.page.evaluate(() => FCT_PAGE_REV) === '9'
     && await K.page.evaluate(() => { const b = document.querySelector('.tab-btn[data-tab="crm"]'); return !b || getComputedStyle(b).display === 'none'; }));
   await K.ctx.close();
 }
