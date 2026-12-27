@@ -3531,7 +3531,7 @@ const DIVISION    = 'kiewit';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '9';
+const FCT_PAGE_REV = '10';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -5899,6 +5899,12 @@ function apiPut(key, value, opts = {}) {
           if (costFree && j && j.weights) _bidTakeMarks(String(key).slice(19), j);
           if (j && Array.isArray(j.kept) && j.kept.length && j.detail) _showSaveError(false, String(j.detail).slice(0, 200), false);
         } catch { /* saved either way */ }
+      } else if (typeof opts.onAnswer === 'function') {
+        // A caller that reads what the save answers (saveInventoryEntries:
+        // the entries it carried that were deleted on another screen).
+        let j = null;
+        try { j = await r.json(); } catch { /* saved either way */ }
+        try { opts.onAnswer(j); } catch (err) { console.warn(`[DB] the answer to ${key} not taken:`, err.message); }
       }
       return;
     }
@@ -11169,6 +11175,8 @@ async function loadTruckingEntries() {
   } catch {
     truckingEntries = [];
   }
+  // Build 10: each ticket as loaded, what a change the server refuses goes back to (TICKET OPS).
+  if (typeof _trOpLoaded === 'function') _trOpLoaded(truckingEntries);
   try { localStorage.setItem('fct_kiewit_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_kiewit_trucking', JSON.stringify(truckingEntries)); }
 }
 
@@ -11178,19 +11186,32 @@ function saveTruckingEntries() {
   // sent before, the list was stored without the link that ✕ let go of, and
   // a delete refused could not put it back.
   if (typeof _drRemoveHolds === 'function' && _drRemoveHolds(saveTruckingEntries)) return;
+  // Build 10 saves a ticket at a time (TICKET OPS); this whole save is left
+  // for a sub code's bulk delete, and for a server without the ops. Sent once
+  // no ticket's op is waiting or out (_trOpHolds), without the tickets added
+  // here that no read of the list has carried yet (_trOpWholeList): the
+  // server keeps those, and their add stamps would make this copy look newer
+  // than the reads it holds.
+  if (typeof _trOpHolds === 'function' && _trOpHolds(saveTruckingEntries)) return;
+  const sent = typeof _trOpWholeList === 'function' ? _trOpWholeList(truckingEntries) : truckingEntries;
+  if (!sent.length && truckingEntries.length) return;
   if (typeof _drListSaved === 'function') _drListSaved('tr');
   // Level 1 and 2 are answered with each rate the server stored that is not
   // the one this save sent (rates, by entry id: api/lib/trucking-keep.js).
-  const sentRates = new Map(truckingEntries.map(tr => [String(tr && tr.id), tr && tr.rate]));
+  const sentRates = new Map(sent.map(tr => [String(tr && tr.id), tr && tr.rate]));
   fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ truckingEntries })
+    body: JSON.stringify({ truckingEntries: sent })
   }).then(async r => {
     if (r.ok) {
-      if (perm.canSeeJobCost === false && !perm.isSales) {
-        try { const j = await r.json(); if (j && j.rates) _trTakeRates(j.rates, sentRates); } catch { /* saved either way */ }
-      }
+      let j = null;
+      try { j = await r.json(); } catch { /* saved either way */ }
+      if (j && j.rates && perm.canSeeJobCost === false && !perm.isSales) _trTakeRates(j.rates, sentRates);
+      // A ticket it carried that was deleted on another screen stays deleted
+      // (deleted): taken off here, with a line that says so; the cost rows
+      // the save deleted (rowsDeleted) leave Daily Tracking (_trListAnswer).
+      if (j && typeof _trListAnswer === 'function') _trListAnswer(j);
       return;
     }
     if (r.status === 409) {
@@ -11234,6 +11255,882 @@ function nextTRNumber() {
   const next = nums.length ? Math.max(...nums) + 1 : 1;
   return 'TR-' + String(next).padStart(4, '0');
 }
+
+/* This tab's copy of the trucking list, kept in this browser (as each save
+   keeps it): the ticket ops below change it without a whole save. */
+function _trKeepCopy() {
+  try { localStorage.setItem('fct_kiewit_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_kiewit_trucking', JSON.stringify(truckingEntries)); }
+}
+
+/* ══ TICKET OPS: begin ══════════════════════════════════════════════════════
+   The Trucking tab saves one ticket at a time (build 10).
+   Until now every edit of a ticket saved the division's whole list (PUT
+   /api/trucking), and wrote the ticket's cost row in Daily Tracking from
+   here: a PUT of the row, or on a job change a DELETE of the old row and a
+   POST of the new one. Two people changing two tickets at once each saved
+   the list as they had it, and the later save undid the earlier one.
+
+   Now a change goes to the server as one op on one ticket (POST
+   /api/trucking: add, set or remove), and the server changes the ticket, its
+   cost row and its mirror row together:
+   - a typed box is sent 800 ms after its last keystroke (as a Daily
+     Tracking box is), or at once when the cursor leaves the tab's boxes,
+     the tab is hidden or the page is left; a pick (job, sub code, driver,
+     truck type, status) is sent at once;
+   - one op of a ticket is out at a time: what is changed meanwhile goes in
+     the next `set`, which names only the fields changed;
+   - a job change sends the job alone: the server deletes the old cost row,
+     clears the cost and sub code and makes the new row; a status change
+     sends the status: the server stamps who and when; a truck type picked
+     below level 3 sends the type alone: the server prices it (the keeper
+     rules) and answers the rate; the sales level never sends a rate;
+   - each op carries a request id (rid). An answer lost (none came, a server
+     error, the list busy) is asked for again under the same id while the
+     page is open, and the server makes the change once;
+   - the answer's ticket, cost row and rates are taken on: the ticket's
+     fields, but not those changed here since, and not its read marker (_l):
+     only a read of the whole list gives that, and taken from an op it made
+     this page's next whole save look newer than the reads it holds, which
+     undid other people's changes made since; the row through the daily rows
+     feed's own entry points (_drLanded, _drApplyFeed), so a feed read sent
+     before it does not undo it and an edit of the row still owed is not
+     written over;
+   - a field changed here goes on this page's copy of the ticket's cost row
+     too, and on a Daily Tracking save of the row kept to send again, with
+     no write of its own (_trOpMirror); a set waits while a save of that row
+     is out. A save of the row owed when the op lands (the feed leaves the
+     answer's row then), or landing after it, carried the old values and put
+     them back;
+   - a ticket deleted on another screen is taken off the list here with a
+     line that says so (never dropped without a word); a change refused is
+     said in the server's words, the ticket put back as the server last gave
+     it here (a read, an answer; a job refused takes with it the codes picked
+     for that job), and the list read again;
+   - the minute's read of the list (_pollTrucking) takes each ticket as read,
+     with this page's values only where it still owes an op, or an answer
+     taken since the read was sent gave what the read does not carry; and
+     does not bring back one deleted here. A ticket kept whole from an older
+     read beside the others from this one made the next whole save undo
+     other people's changes of it. An answer of a write a read taken here
+     already carries (the ticket's _l) is not taken over that read;
+   - the page asks before it is left while an op is waiting or out; left
+     with fields changed behind an op that is out, those go too, as
+     keepalive, in a set of their own;
+   - the whole save left (saveTruckingEntries: a sub code's bulk delete)
+     waits for the ops, and leaves out the tickets added here that no read of
+     the list has carried yet: their add stamps would make the copy look
+     newer than what it read.
+   A server without the ops (the POST answered 405, or 404 from an older
+   server) gets today's saves instead, from then on, for what was waiting
+   too: the whole list and the cost-row writes.
+   This block is the same, word for word, on tracker.html, paving.html and
+   kiewit-pinetree.html (kiewit-mansio.html is built from Kiewit's). */
+
+const _TR_OP_WAIT_MS = 800;
+// The fields a page sends (the server keeps the rest: id, number, link, stamps).
+const _TR_OP_FIELDS = ['driver', 'truck_type', 'project_id', 'date', 'material_hauled', 'loads', 'rate',
+  'hours', 'status', 'notes', 'cost_code', 'sub_code'];
+// Shown in a box of their own on the tab: set there in place when changed.
+const _TR_OP_BOXES = ['material_hauled', 'loads', 'rate', 'hours', 'date', 'notes'];
+const _trOpTab = 'tab.' + Date.now().toString(36) + '.' + Math.random().toString(36).slice(2, 10);
+let _trOpN = 0;
+// The server takes no ticket ops: today's saves from then on.
+let _trOpOff = false;
+// Ticket id → its queue (_trOpQueue).
+const _trOps = new Map();
+// One counter for this tab's reads of the list and the op answers taken.
+let _trOpSeq = 0;
+// Ticket id → the counter when an op answer of it was taken here, and when
+// its delete was (answered, or said by the server).
+const _trOpLanded = Object.create(null);
+const _trOpGone = Object.create(null);
+// Tickets added here that no read of the list taken on has carried yet.
+const _trOpUnread = new Set();
+// Ticket id → the ticket as the server last gave it here (a read, an op's
+// answer): what a change the server refused goes back to.
+const _trOpSaved = new Map();
+// Ticket id → the op answers taken here, newest last: { seq: the counter,
+// at: the write's version (_trOpVer), keys: the fields it gave } (_trOpMerge).
+const _trOpAns = new Map();
+// A ticket's field → its cost row's (api/lib/linked-entries.js ROW_MAP, as
+// _syncTRRowField writes it).
+const _TR_OP_ROW = { driver: 'employee', truck_type: 'equipment', date: 'date', material_hauled: 'material',
+  loads: 'quantity', rate: 'equip_unit_cost', hours: 'equip_hours', cost_code: 'cost_code', sub_code: 'sub_code' };
+// Whole saves waiting for the ops to settle (_trOpHolds).
+const _trOpAfter = [];
+// The answer the server gives an add of a ticket it holds already.
+const _TR_OP_THERE = 'That entry is already in the list, so nothing was added.';
+const _TR_OP_REMOVED = 'That entry was removed, so it was not added again.';
+
+function _trOpOn() { return !_trOpOff; }
+function _trOpSales() { return typeof perm !== 'undefined' && Boolean(perm) && Boolean(perm.isSales); }
+function _trOpTicket(id) {
+  return (Array.isArray(truckingEntries) ? truckingEntries : []).find(t => t && t.id != null && String(t.id) === String(id)) || null;
+}
+function _trOpValue(v) { return v == null ? '' : String(v); }
+/**
+ * A ticket's queue: fields typed and waiting out their pause (wait: field →
+ * timer), fields due (ready), the op out, an add or a remove still to send,
+ * the ticket as removed here (put back if the server refuses), and the job
+ * it was on before a job change not answered yet (for the fallback).
+ */
+function _trOpQueue(id) {
+  let q = _trOps.get(id);
+  if (!q) {
+    q = { wait: new Map(), ready: new Set(), out: null, add: false, remove: false, removed: null, jobFrom: undefined, rowWait: false };
+    _trOps.set(id, q);
+  }
+  return q;
+}
+function _trOpBusy(q) { return Boolean(q && (q.wait.size || q.ready.size || q.out || q.add || q.remove)); }
+/** How many tickets have an op waiting or out. */
+function _trOpsOwed() {
+  let n = 0;
+  _trOps.forEach(q => { if (_trOpBusy(q)) n++; });
+  return n;
+}
+/** The counter when a read of the list is sent (_trOpMerge). */
+function _trOpReadSeq() { return ++_trOpSeq; }
+/** This page's copy of the ticket wins over a read sent at `seq`. */
+function _trOpHeld(id, seq) {
+  return _trOpBusy(_trOps.get(id)) || (_trOpLanded[id] !== undefined && _trOpLanded[id] > seq);
+}
+/** A server version (_l) as text that sorts in time: its microseconds always six digits; '' for none. */
+function _trOpVer(v) {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(typeof v === 'string' ? v : '');
+  return m ? m[1] + '.' + (m[2] || '').padEnd(6, '0') + 'Z' : '';
+}
+/** The server's ticket, as last given here (_trOpSaved). */
+function _trOpKeep(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t) || t.id == null) return;
+  _trOpSaved.set(String(t.id), Object.assign({}, t));
+}
+/** The list as loaded (loadTruckingEntries): what each ticket goes back to. */
+function _trOpLoaded(list) {
+  _trOpSaved.clear();
+  (Array.isArray(list) ? list : []).forEach(_trOpKeep);
+}
+/**
+ * These fields of `tr`, as the server writes them on its cost row, put on
+ * this page's copy of the row and on a write of the row kept to send again
+ * (the write-ahead log), with no write of their own: a Daily Tracking save
+ * of the row then carries them. Only where the row is on the ticket's job
+ * here (no job change owed), only keys the row holds, and never money below
+ * level 3 (_drOut).
+ */
+function _trOpMirror(tr, names, q) {
+  if (!tr || tr.tr_row_id == null || tr.tr_row_id === '' || !tr.project_id) return;
+  if (q && (q.wait.has('project_id') || q.ready.has('project_id') || (q.out && (q.out.fields || []).includes('project_id')))) return;
+  const rid = String(tr.tr_row_id);
+  if (typeof _deletedRowIds !== 'undefined' && _deletedRowIds.has(rid)) return;
+  const proj = typeof getProj === 'function' ? getProj(tr.project_id) : null;
+  const row = proj && Array.isArray(proj.dailyRows) ? proj.dailyRows.find(r => r && String(r.id) === rid) : null;
+  if (!row) return;
+  const noMoney = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false;
+  const vals = {};
+  (Array.isArray(names) ? names : []).forEach(f => {
+    if (!_TR_OP_ROW[f]) return;
+    if (f === 'rate' || f === 'hours') {
+      if (!noMoney) vals.equip_unit_cost = String(parseFloat(tr.rate) || 0);
+      vals.equip_hours = String(parseFloat(tr.hours) || 0);
+    } else vals[_TR_OP_ROW[f]] = _trOpValue(tr[f]);
+  });
+  const put = r => {
+    let n = 0;
+    Object.keys(vals).forEach(k => { if (k in r && r[k] !== vals[k]) { r[k] = vals[k]; n++; } });
+    return n;
+  };
+  if (put(row) && typeof _aggCacheRowCount !== 'undefined') { _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1; }
+  if (typeof _walRead !== 'function' || typeof _walWrite !== 'function') return;
+  const wal = _walRead();
+  let n = 0;
+  ['put_', 'post_'].forEach(p => { const e = wal[p + rid]; if (e && e.row && typeof e.row === 'object') n += put(e.row); });
+  if (n) _walWrite(wal);
+}
+
+/**
+ * These fields of `tr` were changed here: sent in a `set` (typed ones after
+ * their pause; opts.now at once). opts.jobFrom: the job before a job change.
+ * False where the server takes no ops: the caller saves as before.
+ */
+function _trOpSet(tr, fields, opts) {
+  if (_trOpOff || !tr || tr.id == null || tr.id === '') return false;
+  opts = opts || {};
+  const id = String(tr.id);
+  const q = _trOpQueue(id);
+  if (q.remove || q.removed) return true;
+  const names = (Array.isArray(fields) ? fields : [fields]).filter(f => _TR_OP_FIELDS.includes(f) && !(f === 'rate' && _trOpSales()));
+  if (names.includes('project_id') && q.jobFrom === undefined) q.jobFrom = _trOpValue(opts.jobFrom);
+  names.forEach(f => {
+    clearTimeout(q.wait.get(f));
+    q.wait.delete(f);
+    if (opts.now) { q.ready.add(f); return; }
+    q.wait.set(f, setTimeout(() => {
+      if (_trOps.get(id) !== q || !q.wait.has(f)) return;
+      q.wait.delete(f);
+      q.ready.add(f);
+      _trOpPump(id);
+    }, _TR_OP_WAIT_MS));
+  });
+  _trOpMirror(tr, names, q);
+  if (typeof _trKeepCopy === 'function') _trKeepCopy();
+  _trOpPump(id);
+  return true;
+}
+/** A new ticket, sent as an `add` (the server numbers it). False as _trOpSet. */
+function _trOpAdd(tr) {
+  if (_trOpOff || !tr || tr.id == null || tr.id === '') return false;
+  const id = String(tr.id);
+  _trOpQueue(id).add = true;
+  _trOpUnread.add(id);
+  if (typeof _trKeepCopy === 'function') _trKeepCopy();
+  _trOpPump(id);
+  return true;
+}
+/** The ✕ on a ticket: a `remove` (its cost row goes with it). False as _trOpSet. */
+function _trOpRemove(tr) {
+  if (_trOpOff || !tr || tr.id == null || tr.id === '') return false;
+  const id = String(tr.id);
+  const q = _trOpQueue(id);
+  q.wait.forEach(t => clearTimeout(t));
+  q.wait.clear();
+  q.ready.clear();
+  const at = Array.isArray(truckingEntries) ? truckingEntries.indexOf(tr) : -1;
+  q.removed = { tr, at: at < 0 ? 0 : at };
+  if (q.add && !q.out) {
+    // Never sent: there is nothing of it on the server.
+    _trOps.delete(id);
+    _trOpUnread.delete(id);
+    _trOpSettled();
+    return true;
+  }
+  q.remove = true;
+  _trOpPump(id);
+  return true;
+}
+
+/** Send what is due of this ticket, unless an op of it is out. */
+function _trOpPump(id, keepalive) {
+  if (_trOpOff) return;
+  const q = _trOps.get(id);
+  if (!q || q.out) return;
+  let body = null;
+  let fields = [];
+  if (q.add) {
+    q.add = false;
+    const tr = _trOpTicket(id);
+    if (tr) {
+      const ticket = { id };
+      _TR_OP_FIELDS.forEach(f => { if (!(f === 'rate' && _trOpSales()) && tr[f] !== undefined) ticket[f] = _trOpValue(tr[f]); });
+      // What was changed before it went is in it.
+      q.wait.forEach(t => clearTimeout(t));
+      q.wait.clear();
+      q.ready.clear();
+      body = { op: 'add', id, ticket };
+    }
+  } else if (q.remove) {
+    body = { op: 'remove', id };
+  } else if (q.ready.size) {
+    const tr = _trOpTicket(id);
+    if (!tr) {
+      q.ready.clear();
+    } else {
+      // A Daily Tracking save of its cost row out: this goes once it lands,
+      // so the row ends with this change, not the save's older values.
+      if (!keepalive && _trOpRowOut(id, q, tr)) return;
+      fields = [...q.ready];
+      // A job change goes without the codes: the server clears them with it,
+      // and a code picked after it goes in the next set.
+      if (fields.includes('project_id')) fields = fields.filter(f => f !== 'cost_code' && f !== 'sub_code');
+      fields.forEach(f => q.ready.delete(f));
+      fields = fields.filter(f => !(f === 'rate' && _trOpSales()));
+      if (fields.length) {
+        const sent = {};
+        fields.forEach(f => { sent[f] = _trOpValue(tr[f]); });
+        body = { op: 'set', id, fields: sent };
+      }
+    }
+  }
+  if (!body) {
+    if (!_trOpBusy(q)) {
+      _trOps.delete(id);
+      _trOpSettled();
+    }
+    return;
+  }
+  const out = { body: Object.assign({ rid: _trOpTab + '.' + (++_trOpN) }, body), fields, tries: 0, timer: null };
+  q.out = out;
+  _trOpSend(id, q, out, keepalive);
+}
+
+/**
+ * A Daily Tracking write of the ticket's cost row in flight: the set waits
+ * for it (true), once, as long as a DELETE of the row would
+ * (_drWaitForWrites); then it goes.
+ */
+function _trOpRowOut(id, q, tr) {
+  if (q.rowWait === 'done') { q.rowWait = false; return false; }
+  if (q.rowWait) return true;
+  const rid = tr.tr_row_id != null && tr.tr_row_id !== '' ? String(tr.tr_row_id) : '';
+  if (!rid || typeof _drRowWrites === 'undefined' || !_drRowWrites[rid] || typeof _drWaitForWrites !== 'function') return false;
+  q.rowWait = true;
+  _drWaitForWrites([rid]).then(() => {
+    q.rowWait = 'done';
+    if (_trOps.get(id) === q) _trOpPump(id);
+  });
+  return true;
+}
+
+async function _trOpSend(id, q, out, keepalive) {
+  const init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+    body: JSON.stringify(out.body),
+  };
+  // As keepalive only while it fits beside what is out (_keepaliveTake).
+  const release = keepalive && typeof _keepaliveTake === 'function' ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
+  out.sending = true;
+  if (typeof _drSaveStart === 'function') _drSaveStart();
+  let r = null, j = null;
+  try {
+    r = await fetch(`${API_BASE}/trucking?division=${DIVISION}`, init);
+    try { j = await r.clone().json(); } catch (_) { j = null; }
+  } catch (_) {
+    r = null;
+  } finally {
+    if (release) release();
+    out.sending = false;
+  }
+  // Let go of meanwhile (the fallback): nothing more to do with it here.
+  if (_trOps.get(id) !== q || q.out !== out) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    return;
+  }
+  _trOpAnswer(id, q, out, r, j);
+}
+
+/** What the server said to an op, and what follows. */
+function _trOpAnswer(id, q, out, r, j) {
+  const status = r ? r.status : 0;
+  const err = j && typeof j.error === 'string' ? j.error : '';
+  const detail = j && typeof j.detail === 'string' ? j.detail : '';
+  const op = out.body.op;
+  // A server without the ops: today's saves, for this and all that waits.
+  if (r && (status === 405 || (status === 404 && !(err === 'Not found' && detail)))) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    _trOpFallback();
+    return;
+  }
+  // No answer, a server error, the list busy, the login run out: asked for
+  // again under the same request id (the server makes it once).
+  if (!r || status >= 500 || status === 408 || status === 429 || status === 401 || (status === 409 && err === 'Busy')) {
+    if (typeof _drSaveFail === 'function') _drSaveFail('Not saved yet, trying again');
+    if (status === 401 && typeof _showSaveError === 'function') _showSaveError(true);
+    _trOpLost(id, q, out);
+    return;
+  }
+  q.out = null;
+  if (r.ok) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    _trOpTake(id, q, out, j && typeof j === 'object' ? j : {}, r);
+  } else {
+    if (typeof _drSaveFail === 'function') _drSaveFail('Not saved');
+    if (op === 'remove' && ((status === 409 && err === 'Gone') || status === 404)) {
+      // Deleted already, on another screen: as asked.
+      _trOpGone[id] = ++_trOpSeq;
+      _trOps.delete(id);
+      _trOpUnread.delete(id);
+    } else if (op === 'set' && status === 409 && err === 'Gone') {
+      _trOpDropGone([id], 'change');
+    } else if (op === 'set' && status === 404) {
+      // Not in the list, with no record of a delete: an older tab's whole
+      // save left it out, as before the ops. Put back as those tabs do, by
+      // the whole list saved with it (merged by the server).
+      q.wait.forEach(t => clearTimeout(t));
+      _trOps.delete(id);
+      if (typeof saveTruckingEntries === 'function') saveTruckingEntries();
+    } else if (op === 'add' && detail === _TR_OP_THERE) {
+      // On the server already: its copy is read.
+      if (typeof _trReread === 'function') _trReread();
+    } else if (op === 'add' && detail === _TR_OP_REMOVED) {
+      _trOpDropGone([id], 'change');
+    } else {
+      _trOpRefused(id, q, out, detail || err);
+    }
+  }
+  _trOpPump(id);
+  _trOpSettled();
+}
+
+/** An answer lost: asked for again, later and later, while the page is open. */
+function _trOpLost(id, q, out) {
+  out.tries++;
+  clearTimeout(out.timer);
+  out.timer = setTimeout(() => _trOpResend(id, q, out), Math.min(30000, 1000 * Math.pow(2, Math.min(out.tries, 5))));
+}
+function _trOpResend(id, q, out, keepalive) {
+  if (_trOpOff || _trOps.get(id) !== q || q.out !== out || out.sending) return;
+  clearTimeout(out.timer);
+  out.timer = null;
+  _trOpSend(id, q, out, keepalive);
+}
+
+/** An op answered: its ticket, cost row and rates taken on. */
+function _trOpTake(id, q, out, j, r) {
+  if (typeof _drAdoptPO === 'function') _drAdoptPO(r);
+  const op = out.body.op;
+  _trOpLanded[id] = ++_trOpSeq;
+  if (op !== 'remove') _trOpNoted(id, _trOpLanded[id], j.ticket);
+  _trOpRows(j.row && typeof j.row === 'object' ? [j.row] : [], j.deleted);
+  if (op === 'remove') {
+    _trOpGone[id] = _trOpLanded[id];
+    _trOps.delete(id);
+    _trOpUnread.delete(id);
+    return;
+  }
+  if (op === 'set' && out.fields.includes('project_id')) {
+    // The job it is on now, for a job change made since and not answered.
+    q.jobFrom = q.wait.has('project_id') || q.ready.has('project_id') ? _trOpValue(out.body.fields.project_id) : undefined;
+  }
+  const tr = q.removed ? null : _trOpTicket(id);
+  if (tr) _trOpAdopt(tr, q, j.ticket, j.rates);
+}
+
+/** An op's answer, as the server gave its ticket: noted for the reads (_trOpMerge), and as last saved. */
+function _trOpNoted(id, seq, t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return;
+  const at = _trOpVer(t._l);
+  const list = _trOpAns.get(id) || [];
+  list.push({ seq, at, keys: Object.keys(t).filter(k => k !== '_l' && k !== 'id' && k !== '__proto__') });
+  _trOpAns.set(id, list.slice(-8));
+  const was = _trOpSaved.get(id);
+  const wasAt = was ? _trOpVer(was._l) : '';
+  if (!wasAt || !at || wasAt < at) _trOpKeep(Object.assign({}, t, { id }));
+}
+
+/** The server's ticket on this page's: every field but those changed here since. */
+function _trOpAdopt(tr, q, t, rates) {
+  const dirty = f => q.wait.has(f) || q.ready.has(f);
+  const sales = _trOpSales();
+  // A read taken here since carries this write already (its _l): what it
+  // read stands, other people's changes made after this write with it.
+  const at = t && typeof t === 'object' ? _trOpVer(t._l) : '';
+  const mine = _trOpVer(tr._l);
+  if (at && mine && mine >= at) return;
+  let draw = false, money = false, stamp = false;
+  const took = [];
+  const take = (k, v) => {
+    if (_trOpValue(tr[k]) === _trOpValue(v) && (tr[k] == null) === (v == null)) return;
+    took.push(k);
+    if (v === undefined) delete tr[k]; else tr[k] = v;
+    if (k === 'rate' || k === 'hours') money = true;
+    if (k === 'status_changed_at' || k === 'status_changed_by') { stamp = true; return; }
+    // Not shown on the tab: nothing to draw.
+    if (k.charAt(0) === '_' || k === 'tr_row_id' || k === 'rate_was') return;
+    if (!_trOpShow(tr, k)) draw = true;
+  };
+  if (t && typeof t === 'object' && !Array.isArray(t)) {
+    Object.keys(t).forEach(k => {
+      if (k === '_l' || k === 'id' || k === '__proto__' || k === 'constructor' || k === 'prototype' || dirty(k)) return;
+      // The sales level is never sent the rate, and never holds one.
+      if (sales && (k === 'rate' || k === 'rate_was')) return;
+      // A link to a row deleted here stays let go of (the ✕ on the row).
+      if (k === 'tr_row_id' && t[k] != null && t[k] !== '' && typeof _deletedRowIds !== 'undefined' && _deletedRowIds.has(String(t[k]))) return;
+      take(k, t[k]);
+    });
+    // The replaced rate the server no longer keeps goes here too (a read
+    // without it would draw the tab again).
+    if (!sales && !dirty('rate') && !Object.prototype.hasOwnProperty.call(t, 'rate_was')) take('rate_was', undefined);
+  }
+  if (!sales && rates && typeof rates === 'object' && Object.prototype.hasOwnProperty.call(rates, String(tr.id)) && !dirty('rate')) {
+    take('rate', rates[String(tr.id)] == null ? '' : String(rates[String(tr.id)]));
+  }
+  // Its cost row's save owed or out (the feed leaves the answer's row): what
+  // this took goes on this page's copy of the row, which that save sends.
+  if (took.length && tr.tr_row_id != null && tr.tr_row_id !== '' && typeof _drRowHasPendingWrite === 'function'
+      && _drRowHasPendingWrite(String(tr.tr_row_id))) _trOpMirror(tr, took, q);
+  if (money && typeof document !== 'undefined') {
+    const totEl = document.getElementById('tr-tot-' + tr.id);
+    if (totEl) totEl.textContent = '$' + fmt((parseFloat(tr.rate) || 0) * (parseFloat(tr.hours) || 0));
+  }
+  if (stamp && typeof document !== 'undefined') {
+    const metaEl = document.getElementById('tr-status-meta-' + tr.id);
+    if (metaEl) {
+      if (!tr.status_changed_at) metaEl.textContent = '';
+      else {
+        const d = new Date(tr.status_changed_at);
+        const ds = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        const ts = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+        metaEl.textContent = (tr.status_changed_by ? tr.status_changed_by + ' · ' : '') + ds + ' ' + ts;
+      }
+    }
+  }
+  if (typeof _trKeepCopy === 'function') _trKeepCopy();
+  if (draw) _trOpDraw();
+}
+/** A field's box set in place (true), or the tab to be drawn again (false). */
+function _trOpShow(tr, k) {
+  if (typeof document === 'undefined' || !document) return true;
+  const root = document.getElementById('trucking-root');
+  if (!root || typeof activeTab === 'undefined' || activeTab !== 'trucking') return true;
+  if (!_TR_OP_BOXES.includes(k)) return false;
+  const el = [...root.querySelectorAll('[data-tr-field="' + k + '"]')].find(x => x.dataset.trId === String(tr.id));
+  if (!el) return true;
+  if (el === document.activeElement) return false;
+  el.value = _trOpValue(tr[k]);
+  return true;
+}
+/** The tab drawn again: now, or once the cursor leaves its boxes (_trDrawHeldBack). */
+function _trOpDraw() {
+  if (typeof activeTab === 'undefined' || activeTab !== 'trucking') return;
+  if (typeof _trIsEditingEntry === 'function' && _trIsEditingEntry()) { _trPayrollUndrawn = true; return; }
+  if (typeof _trDrawKept === 'function') _trDrawKept(); else renderTruckingTab();
+}
+
+/** Cost rows an answer carries (changed or made), and those it deleted, through the feed's entry points. */
+function _trOpRows(rows, deleted) {
+  if (typeof _drApplyFeed !== 'function' || typeof _drLanded !== 'function' || typeof _drNextSeq !== 'function') return;
+  const gone = (Array.isArray(deleted) ? deleted : []).filter(x => x != null && x !== '').map(String);
+  // A row deleted here (its ✕ out or answered) is not taken back from an answer.
+  const del = typeof _deletedRowIds !== 'undefined' ? _deletedRowIds : new Set();
+  const took = (Array.isArray(rows) ? rows : []).filter(x => x && typeof x === 'object' && x.id != null && x.id !== ''
+    && !del.has(String(x.id)) && !gone.includes(String(x.id)));
+  if (!gone.length && !took.length) return;
+  if (gone.length) {
+    if (typeof _drMarkDeleted === 'function') _drMarkDeleted(gone);
+    _drLanded(gone, true);
+  }
+  // Answered now: a feed read sent before leaves these rows as this merges them.
+  if (took.length) _drLanded(took.map(x => x.id));
+  _drApplyFeed(took, gone, _drNextSeq(), { now: true });
+}
+
+/** "Ticket TR-0004 was deleted on another screen, …" (and the like for several). */
+function _trOpGoneWords(noun, nouns, numbers, how) {
+  const named = numbers.filter(n => n != null && String(n).trim() !== '').map(n => String(n).trim());
+  const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+  if (numbers.length <= 1) {
+    const who = named.length ? `${cap(noun)} ${named[0]}` : `${/^[aeiou]/i.test(noun) ? 'An' : 'A'} ${noun}`;
+    return `${who} was deleted on another screen, so ${how === 'change' ? 'your change to it was not kept' : 'any change to it here was not kept'}.`;
+  }
+  const who = named.length === numbers.length
+    ? `${cap(nouns)} ${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`
+    : `${numbers.length} ${nouns}`;
+  return `${who} were deleted on another screen, so any change to them here was not kept.`;
+}
+/** Tickets the server says were deleted: taken off here, with a line that says so. */
+function _trOpDropGone(ids, how) {
+  const numbers = [];
+  const goneIds = new Set(ids.map(String));
+  goneIds.forEach(id => {
+    const q = _trOps.get(id);
+    if (q) { q.wait.forEach(t => clearTimeout(t)); if (q.out) clearTimeout(q.out.timer); _trOps.delete(id); }
+    _trOpUnread.delete(id);
+    _trOpGone[id] = ++_trOpSeq;
+    const tr = _trOpTicket(id) || (q && q.removed ? q.removed.tr : null);
+    if (tr) numbers.push(tr.tr_number || '');
+  });
+  if (!numbers.length) return;
+  truckingEntries = truckingEntries.filter(t => !(t && t.id != null && goneIds.has(String(t.id))));
+  if (typeof _trKeepCopy === 'function') _trKeepCopy();
+  if (typeof _jobNotice === 'function') {
+    _jobNotice('tr-gone:' + [...goneIds].join(','), _trOpGoneWords('ticket', 'tickets', numbers, how));
+  }
+  _trOpDraw();
+  _trOpSettled();
+}
+/** A change the server refused: said in its words; the list read again (a delete refused: the ticket back). */
+function _trOpRefused(id, q, out, words) {
+  const op = out.body.op;
+  let w = String(words || 'The server refused it.').trim().slice(0, 300);
+  if (!/[.!?]$/.test(w)) w += '.';
+  const tr = _trOpTicket(id) || (q.removed ? q.removed.tr : null);
+  const num = tr && tr.tr_number ? String(tr.tr_number) : '';
+  if (op === 'remove') {
+    q.remove = false;
+    const back = q.removed;
+    q.removed = null;
+    if (back && back.tr && !truckingEntries.includes(back.tr)) truckingEntries.splice(Math.min(back.at, truckingEntries.length), 0, back.tr);
+    if (typeof _trKeepCopy === 'function') _trKeepCopy();
+    if (typeof _jobNotice === 'function') _jobNotice('tr-op:' + id, `${num ? 'Ticket ' + num : 'A ticket'} was not deleted: ${w} It is back in the list.`);
+    _trOpDraw();
+    return;
+  }
+  if (op === 'add') {
+    // Not made on the server: not on the list here either.
+    q.wait.forEach(t => clearTimeout(t));
+    _trOps.delete(id);
+    _trOpUnread.delete(id);
+    truckingEntries = truckingEntries.filter(t => !(t && t.id != null && String(t.id) === id));
+    if (typeof _trKeepCopy === 'function') _trKeepCopy();
+    // Deleted here meanwhile: as asked, and nothing to say.
+    if (!q.removed && typeof _jobNotice === 'function') _jobNotice('tr-op:' + id, `The new ticket${num ? ' ' + num : ''} was not added: ${w}`);
+    _trOpDraw();
+    return;
+  }
+  const back = tr && !q.removed ? _trOpPutBack(tr, q, out) : false;
+  if (typeof _jobNotice === 'function') _jobNotice('tr-op:' + id, `Your change to ${num ? 'ticket ' + num : 'a ticket'} was not saved: ${w}${back ? ' It is back to what was last saved.' : ''}`);
+  if (typeof _trReread === 'function') _trReread();
+}
+/**
+ * A set the server refused: the fields it carried, but those changed here
+ * since, back as the server last gave them here (_trOpSaved), on the ticket,
+ * its boxes and its cost row's copy. A job refused takes with it the codes
+ * picked for that job (waiting, or due in the next set). False with nothing
+ * to go back to.
+ */
+function _trOpPutBack(tr, q, out) {
+  const saved = _trOpSaved.get(String(tr.id));
+  if (!saved) return false;
+  const dirty = f => q.wait.has(f) || q.ready.has(f);
+  const sales = _trOpSales();
+  let names = (out.fields || []).filter(f => !dirty(f));
+  if (names.includes('project_id')) {
+    ['cost_code', 'sub_code'].forEach(f => { clearTimeout(q.wait.get(f)); q.wait.delete(f); q.ready.delete(f); });
+    q.jobFrom = undefined;
+    names = names.concat(['cost_code', 'sub_code', 'tr_row_id']);
+  }
+  if (names.includes('rate') || names.includes('truck_type')) names = names.concat(['rate', 'rate_was']);
+  if (names.includes('status')) names = names.concat(['status_changed_at', 'status_changed_by']);
+  let draw = false, money = false;
+  [...new Set(names)].forEach(k => {
+    if (dirty(k) || (sales && (k === 'rate' || k === 'rate_was'))) return;
+    const has = Object.prototype.hasOwnProperty.call(saved, k);
+    const v = has ? saved[k] : undefined;
+    if (_trOpValue(tr[k]) === _trOpValue(v) && (tr[k] == null) === (v == null)) return;
+    if (has) tr[k] = v; else delete tr[k];
+    if (k === 'rate' || k === 'hours') money = true;
+    if (k === 'tr_row_id' || k === 'rate_was') return;
+    if (!_trOpShow(tr, k)) draw = true;
+  });
+  if (money && typeof document !== 'undefined' && document) {
+    const totEl = document.getElementById('tr-tot-' + tr.id);
+    if (totEl) totEl.textContent = '$' + fmt((parseFloat(tr.rate) || 0) * (parseFloat(tr.hours) || 0));
+  }
+  _trOpMirror(tr, names, q);
+  if (typeof _trKeepCopy === 'function') _trKeepCopy();
+  if (draw) _trOpDraw();
+  return true;
+}
+
+/**
+ * The server takes no ticket ops (405, or an older server's 404): today's
+ * saves from now on. What waited, and the op out, go as today's code sends
+ * them: the cost-row writes of each field (_syncTRRowField), a job change's
+ * DELETE of the old row and POST of the new one, a ticket's ✕'s DELETE of its
+ * row, then the whole list.
+ */
+function _trOpFallback() {
+  if (_trOpOff) return;
+  _trOpOff = true;
+  const queues = [..._trOps.entries()];
+  _trOps.clear();
+  _trOpUnread.clear();
+  queues.forEach(([id, q]) => {
+    q.wait.forEach(t => clearTimeout(t));
+    if (q.out) clearTimeout(q.out.timer);
+    if (q.removed) {
+      const tr = q.removed.tr;
+      if (tr && tr.tr_row_id && tr.project_id) {
+        const proj = getProj(tr.project_id);
+        if (proj) {
+          proj.dailyRows = proj.dailyRows.filter(r => String(r.id) !== String(tr.tr_row_id));
+          drDelete(tr.tr_row_id);
+          renderDailyTable(tr.project_id);
+        }
+      }
+      return;
+    }
+    const tr = _trOpTicket(id);
+    if (!tr) return;
+    const fields = new Set([...q.wait.keys(), ...q.ready, ...((q.out && q.out.fields) || [])]);
+    const moved = fields.has('project_id');
+    if (moved) _trOpMoveRow(tr, q.jobFrom);
+    _TR_OP_FIELDS.forEach(f => {
+      if (f === 'project_id' || !fields.has(f)) return;
+      // On the new row already.
+      if (moved && (f === 'cost_code' || f === 'sub_code')) return;
+      _syncTRRowField(tr, f);
+    });
+  });
+  const held = _trOpAfter.splice(0);
+  if (!held.includes(saveTruckingEntries)) held.push(saveTruckingEntries);
+  held.forEach(fn => fn());
+}
+/** Today's job change of a ticket's cost row: the old one deleted, a new one posted on its job. */
+function _trOpMoveRow(tr, from) {
+  if (from && tr.tr_row_id) {
+    const oldP = getProj(from);
+    if (oldP) {
+      oldP.dailyRows = oldP.dailyRows.filter(r => String(r.id) !== String(tr.tr_row_id));
+      drDelete(tr.tr_row_id);
+      renderDailyTable(from);
+    }
+  }
+  tr.tr_row_id = null;
+  if (!tr.project_id) return;
+  const newP = getProj(tr.project_id);
+  if (!newP) return;
+  const rate  = parseFloat(tr.rate)  || 0;
+  const hours = parseFloat(tr.hours) || 0;
+  const row = {
+    ...defaultDailyRow(),
+    id:              Date.now() + Math.random(),
+    _projectId:      tr.project_id,
+    date:            tr.date            || '',
+    employee:        tr.driver          || '',
+    job_class:       'Trucking',
+    equipment:       tr.truck_type      || '',
+    equip_unit_cost: String(rate),
+    equip_hours:     String(hours),
+    material:        tr.material_hauled || '',
+    quantity:        tr.loads           || '',
+    cost_code:       tr.cost_code       || '',
+    sub_code:        tr.sub_code        || '',
+  };
+  newP.dailyRows.push(row);
+  tr.tr_row_id = row.id;
+  drPost(tr.project_id, row);
+  renderDailyTable(tr.project_id);
+}
+
+/** Every typed field sent now (the cursor left, the tab hidden, the page left: `leaving`). */
+function _trOpFlushAll(keepalive, leaving) {
+  if (_trOpOff) return;
+  [..._trOps.entries()].forEach(([id, q]) => {
+    if (q.wait.size) {
+      q.wait.forEach((t, f) => { clearTimeout(t); q.ready.add(f); });
+      q.wait.clear();
+    }
+    if (keepalive && q.out && q.out.timer) _trOpResend(id, q, q.out, true);
+    else _trOpPump(id, keepalive);
+    if (leaving) _trOpLeaveSet(id, q);
+  });
+}
+/**
+ * The page left with fields due behind an op that is out: they go now, as
+ * keepalive, in a set of their own (its own request id), with the fields of
+ * the op out but a job (its own resend, or its answer, carries that). Its
+ * answer is not waited for; they stay due, for a page shown again.
+ */
+function _trOpLeaveSet(id, q) {
+  if (!q.out || !q.ready.size || q.remove || q.removed) return;
+  const tr = _trOpTicket(id);
+  if (!tr) return;
+  let names = [...new Set([...q.ready, ...(q.out.fields || []).filter(f => f !== 'project_id')])];
+  if (names.includes('project_id')) names = names.filter(f => f !== 'cost_code' && f !== 'sub_code');
+  names = names.filter(f => _TR_OP_FIELDS.includes(f) && !(f === 'rate' && _trOpSales()));
+  if (!names.length) return;
+  const fields = {};
+  names.forEach(f => { fields[f] = _trOpValue(tr[f]); });
+  _trOpSend(id, q, { body: { rid: _trOpTab + '.' + (++_trOpN), op: 'set', id, fields }, fields: names, tries: 0, timer: null }, true);
+}
+/** A whole save of the list waits while an op is waiting or out: run once none is. */
+function _trOpHolds(fn) {
+  if (_trOpOff || !_trOpsOwed()) return false;
+  if (!_trOpAfter.includes(fn)) _trOpAfter.push(fn);
+  return true;
+}
+function _trOpSettled() {
+  if (!_trOpAfter.length || _trOpsOwed()) return;
+  _trOpAfter.splice(0).forEach(fn => { try { fn(); } catch (e) { console.warn('[trucking] a save held for the ticket ops:', e && e.message); } });
+}
+/** The list a whole save sends: without the tickets added here that no read has carried yet. */
+function _trOpWholeList(list) {
+  if (_trOpOff || !_trOpUnread.size || !Array.isArray(list)) return list;
+  return list.filter(t => !(t && t.id != null && _trOpUnread.has(String(t.id))));
+}
+/** A whole save's answer: the tickets it carried that were deleted on another screen, and the cost rows it deleted. */
+function _trListAnswer(j) {
+  if (!j || typeof j !== 'object') return;
+  if (Array.isArray(j.rowsDeleted) && j.rowsDeleted.length) _trOpRows([], j.rowsDeleted);
+  const gone = (Array.isArray(j.deleted) ? j.deleted : []).filter(x => x != null).map(String).filter(id => _trOpTicket(id));
+  if (gone.length) _trOpDropGone(gone, 'list');
+}
+/**
+ * A read of the list (sent at `seq`), as this page takes it: each ticket as
+ * read, but for one with an op waiting or out, or answered since the read
+ * was sent (_trOpBlend); one added here and not in it yet as this page holds
+ * it; none deleted here while its remove is out, or answered since it was
+ * sent.
+ */
+function _trOpMerge(incoming, seq) {
+  if (_trOpOff || !Array.isArray(incoming)) return incoming;
+  const mine = new Map();
+  (Array.isArray(truckingEntries) ? truckingEntries : []).forEach(t => { if (t && t.id != null) mine.set(String(t.id), t); });
+  const seen = new Set();
+  const out = [];
+  incoming.forEach(t => {
+    const id = t && t.id != null ? String(t.id) : null;
+    if (id === null) { out.push(t); return; }
+    seen.add(id);
+    const since = _trOpSince(id, seq, t);
+    // As the server holds it, unless an answer taken since is newer.
+    if (!since.size) _trOpKeep(t);
+    const q = _trOps.get(id);
+    if ((q && (q.remove || q.removed)) || (_trOpGone[id] !== undefined && _trOpGone[id] > seq)) return;
+    out.push(mine.has(id) && _trOpHeld(id, seq) ? _trOpBlend(t, mine.get(id), q, since) : t);
+  });
+  mine.forEach((t, id) => { if (!seen.has(id) && _trOpHeld(id, seq)) out.push(t); });
+  return out;
+}
+/** The fields the answers taken since a read was sent (at `seq`) gave, of writes the read `t` does not carry (its _l). */
+function _trOpSince(id, seq, t) {
+  const keys = new Set();
+  const v = _trOpVer(t && t._l);
+  (_trOpAns.get(id) || []).forEach(a => {
+    if (a.seq > seq && !(v && a.at && v >= a.at)) a.keys.forEach(k => keys.add(k));
+  });
+  return keys;
+}
+/**
+ * A ticket held here, as a read gives it: the read's (its fields, stamps and
+ * _l), with this page's values for the fields it owes an op (waiting, due or
+ * out, with what the server works out from them) and those `since` gave.
+ */
+function _trOpBlend(read, mine, q, since) {
+  const keys = new Set(since);
+  const owed = q ? [...q.wait.keys(), ...q.ready, ...((q.out && q.out.fields) || [])] : [];
+  const sales = _trOpSales();
+  owed.forEach(f => {
+    keys.add(f);
+    if (f === 'project_id') ['cost_code', 'sub_code', 'tr_row_id'].forEach(k => keys.add(k));
+    if (f === 'status') ['status_changed_at', 'status_changed_by'].forEach(k => keys.add(k));
+    if ((f === 'rate' || f === 'truck_type') && !sales) ['rate', 'rate_was'].forEach(k => keys.add(k));
+  });
+  const t = Object.assign({}, read);
+  keys.forEach(k => {
+    if (k === 'id' || k === '_l' || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+    if (Object.prototype.hasOwnProperty.call(mine, k)) t[k] = mine[k]; else delete t[k];
+  });
+  return t;
+}
+/** A read of the list taken on: the tickets it carries are read. */
+function _trOpTook(incoming) {
+  (Array.isArray(incoming) ? incoming : []).forEach(t => { if (t && t.id != null) _trOpUnread.delete(String(t.id)); });
+}
+
+if (typeof document !== 'undefined' && document) {
+  const root = document.getElementById('trucking-root');
+  if (root) root.addEventListener('focusout', () => _trOpFlushAll());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _trOpFlushAll(); });
+}
+if (typeof window !== 'undefined' && window) {
+  window.addEventListener('online', () => {
+    [..._trOps.entries()].forEach(([id, q]) => { if (q.out && q.out.timer) _trOpResend(id, q, q.out); });
+  });
+  window.addEventListener('pagehide', () => _trOpFlushAll(true, true));
+  // The page asks before it is left while a ticket's op is waiting or out.
+  window.addEventListener('beforeunload', e => {
+    _trOpFlushAll(true);
+    if (_trOpsOwed() > 0) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+}
+/* ══ TICKET OPS: end ═══════════════════════════════════════════════════════ */
 
 /* ── Inventory store ── */
 let inventoryEntries = [];
@@ -12253,7 +13150,32 @@ function saveInventoryEntries() {
   // Sent once a Daily Tracking row's ✕ still out is answered (see saveTruckingEntries).
   if (typeof _drRemoveHolds === 'function' && _drRemoveHolds(saveInventoryEntries)) return;
   if (typeof _drListSaved === 'function') _drListSaved('inv');
-  apiPut('fct_kiewit_inventory', inventoryEntries);
+  apiPut('fct_kiewit_inventory', inventoryEntries, typeof _invListAnswer === 'function' ? { onAnswer: _invListAnswer } : {});
+}
+
+// A whole save of the inventory answered: an entry it carried that was
+// deleted on another screen stays deleted on the server (deleted), and is
+// taken off here, with a line that says so, never dropped without a word;
+// the cost rows the save deleted (rowsDeleted) leave Daily Tracking, through
+// the daily rows feed (_trOpRows).
+function _invListAnswer(j) {
+  if (!j || typeof j !== 'object') return;
+  if (Array.isArray(j.rowsDeleted) && j.rowsDeleted.length && typeof _trOpRows === 'function') _trOpRows([], j.rowsDeleted);
+  const gone = new Set((Array.isArray(j.deleted) ? j.deleted : []).filter(x => x != null).map(String));
+  if (!gone.size) return;
+  const numbers = [];
+  inventoryEntries = inventoryEntries.filter(e => {
+    if (!(e && e.id != null && gone.has(String(e.id)))) return true;
+    numbers.push(e.inv_number || '');
+    return false;
+  });
+  if (!numbers.length) return;
+  const copy = JSON.stringify(inventoryEntries);
+  try { localStorage.setItem('fct_kiewit_inventory' + _FCT_CACHE_SCOPE, copy); } catch { _fctSetMakingRoom('fct_kiewit_inventory' + _FCT_CACHE_SCOPE, copy); }
+  if (typeof _trOpGoneWords === 'function') {
+    _jobNotice('inv-gone:' + [...gone].join(','), _trOpGoneWords('inventory entry', 'inventory entries', numbers, 'list'));
+  }
+  if (activeTab === 'inventory') renderInventoryTab();
 }
 
 function nextINVNumber() {
@@ -21118,13 +22040,22 @@ function addTR() {
     cost_code:       '',
     sub_code:        '',
   });
-  saveTruckingEntries();
+  // Build 10: sent as one `add` (_trOpAdd); the server numbers it.
+  if (!(typeof _trOpAdd === 'function' && _trOpAdd(truckingEntries[truckingEntries.length - 1]))) saveTruckingEntries();
   _trPage = 0;
   renderTruckingTab();
 }
 
 function deleteTR(id) {
   const tr = truckingEntries.find(t => t.id === id);
+  // Build 10: one `remove` (_trOpRemove), which deletes the ticket's cost row
+  // with it on the server; its answer takes the row off Daily Tracking here.
+  if (tr && typeof _trOpRemove === 'function' && _trOpRemove(tr)) {
+    truckingEntries = truckingEntries.filter(t => t.id !== id);
+    if (typeof _trKeepCopy === 'function') _trKeepCopy();
+    renderTruckingTab();
+    return;
+  }
   const oldProj = tr ? tr.project_id : '';
   if (tr && tr.tr_row_id && oldProj) {
     const proj = getProj(oldProj);
@@ -21298,6 +22229,20 @@ function _trOpenTab() {
   _trPayrollAt = 0;
   renderTruckingTab();
 }
+
+// A tab drawn again where it was scrolled to: the page, and each table box
+// scrolled sideways (a read of the list that changed it drew the table back
+// at its left edge).
+function _drawKeepingScroll(rootId, draw) {
+  const root = document.getElementById(rootId);
+  const boxes = () => (root ? [...root.querySelectorAll('div[style*="overflow-x:auto"]')] : []);
+  const lefts = boxes().map(d => d.scrollLeft);
+  const x = window.scrollX, y = window.scrollY;
+  draw();
+  boxes().forEach((d, i) => { if (lefts[i]) d.scrollLeft = lefts[i]; });
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+}
+function _trDrawKept() { _drawKeepingScroll('trucking-root', renderTruckingTab); }
 
 // When the user stops typing in one of this tab's own entries, draw what a
 // refresh held back meanwhile. Waits past the combobox's own 120ms blur commit
@@ -22207,13 +23152,17 @@ document.getElementById('trucking-root').addEventListener('input', e => {
   const tr = truckingEntries.find(t => t.id === id);
   if (!tr) return;
   tr[field] = el.value;
-  saveTruckingEntries();
+  // Build 10: this field of this ticket, sent once typing pauses (_trOpSet);
+  // the server writes its cost row with it. Else as before.
+  const viaOp = typeof _trOpSet === 'function' && _trOpSet(tr, [field]);
+  if (!viaOp) saveTruckingEntries();
   if (['loads', 'rate', 'hours'].includes(field)) {
     const rate  = parseFloat(tr.rate)  || 0;
     const hours = parseFloat(tr.hours) || 0;
     const totEl = document.getElementById('tr-tot-' + id);
     if (totEl) totEl.textContent = '$' + fmt(rate * hours);
   }
+  if (viaOp) return;
   _syncTRRowField(tr, field);
 });
 
@@ -22258,6 +23207,7 @@ document.getElementById('trucking-root').addEventListener('change', e => {
     if ((cc || '') === (tr.cost_code || '') && (sc || '') === (tr.sub_code || '')) return;
     tr.cost_code = cc || '';
     tr.sub_code  = sc || '';
+    if (typeof _trOpSet === 'function' && _trOpSet(tr, ['cost_code', 'sub_code'], { now: true })) return;
     saveTruckingEntries();
     _syncTRRowField(tr, 'cost_code');
     _syncTRRowField(tr, 'sub_code');
@@ -22292,6 +23242,40 @@ document.getElementById('trucking-root').addEventListener('change', e => {
       const ts = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
       metaEl.textContent = (tr.status_changed_by ? tr.status_changed_by + ' · ' : '') + ds + ' ' + ts;
     }
+  }
+
+  // Build 10: the change goes to the server as this ticket's own (_trOpSet),
+  // which writes, moves or prices its cost row there; the code after this is
+  // for a server without it. The status alone (the server stamps who and
+  // when, shown here meanwhile); a job alone (the server deletes the old row,
+  // clears the codes and makes the new row); a truck type alone below level
+  // 3 (the server prices it and answers the rate), with the list's rate at
+  // level 3 and admin; the sales level never sends a rate.
+  if (typeof _trOpOn === 'function' && _trOpOn()) {
+    const sent = [field];
+    if (field === 'truck_type') {
+      const eq = (lists.equipment || []).find(e => e.name === el.value);
+      const rateInput = el.closest('tr') ? el.closest('tr').querySelector('[data-tr-field="rate"]') : null;
+      const totEl = document.getElementById('tr-tot-' + tr.id);
+      if (!perm.canSeeJobCost && !perm.isSales) {
+        tr.rate = '';
+        if (rateInput) rateInput.value = '';
+        if (totEl) totEl.textContent = '$' + fmt(0);
+      } else if (!perm.isSales && eq && eq.unit_cost) {
+        tr.rate = String(eq.unit_cost);
+        if (rateInput) rateInput.value = eq.unit_cost;
+        if (totEl) totEl.textContent = '$' + fmt((parseFloat(tr.rate) || 0) * (parseFloat(tr.hours) || 0));
+        sent.push('rate');
+      }
+    }
+    if (field === 'project_id') {
+      tr.cost_code = '';
+      tr.sub_code  = '';
+      const subCell = document.getElementById('tr-subcode-cell-' + tr.id);
+      const subInput = subCell ? subCell.querySelector('.cb-input') : null;
+      if (subInput) { subInput.value = ''; delete subInput.dataset.cbValue; }
+    }
+    if (_trOpSet(tr, sent, { now: true, jobFrom: oldProj })) return;
   }
 
   if (field === 'truck_type') {
@@ -33777,23 +34761,65 @@ const _bootReady = (async () => {
     _bidMatListChanged(_poBefore, incoming);   // an open bid's material tags
   }
 
-  async function _pollTrucking() {
+  // Two lists alike but for the server's stamps on their entries (_l, _t,
+  // _c, _e, _a, _ab, _r: every key starting with _), and those stamps taken
+  // onto this page's entries by id. A read that differs only so is taken on
+  // without drawing anything: drawn, the tab jumped back to its top, and a
+  // box being typed in lost what was typed.
+  const _plainEntry = e => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return JSON.stringify(e);
+    const out = {};
+    Object.keys(e).filter(k => k.charAt(0) !== '_').sort().forEach(k => { out[k] = e[k]; });
+    return JSON.stringify(out);
+  };
+  function _sameButStamps(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((e, i) => _plainEntry(e) === _plainEntry(b[i]));
+  }
+  function _takeStamps(incoming, local) {
+    const byId = new Map();
+    incoming.forEach(e => { if (e && typeof e === 'object' && e.id != null) byId.set(String(e.id), e); });
+    local.forEach(e => {
+      const from = e && typeof e === 'object' && e.id != null ? byId.get(String(e.id)) : null;
+      if (!from || from === e) return;
+      // The stamps as read: one the read no longer carries goes too.
+      Object.keys(e).forEach(k => { if (k.charAt(0) === '_' && !Object.prototype.hasOwnProperty.call(from, k)) delete e[k]; });
+      Object.keys(from).forEach(k => { if (k.charAt(0) === '_' && k !== '__proto__') e[k] = from[k]; });
+    });
+  }
+
+  // `force`: a change refused, read again at once (_trReread): taken while a
+  // box has the cursor too, and drawn once it leaves the tab's boxes.
+  async function _pollTrucking(force) {
     // Not while a Daily Tracking row's ✕ is out, or across one sent or
     // answered: the stored list still carries the link it let go of here.
     if (typeof _drRemovesPending === 'function' && _drRemovesPending()) return;
     const rmEpoch = typeof _drRemoveEpoch === 'number' ? _drRemoveEpoch : 0;
+    // The ticket ops' counter as this read goes (TICKET OPS: _trOpMerge).
+    const opSeq = typeof _trOpReadSeq === 'function' ? _trOpReadSeq() : 0;
     const r = await fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
     if (!r.ok) return;
     const data = await r.json();
-    const incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
-    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) return;
-    if (_isEditing()) return; // don't overwrite pending edits
+    const read = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
     if (typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch) return;
+    // A ticket with an op waiting or out, or answered since this read went,
+    // as this page holds it; none deleted here brought back.
+    const incoming = typeof _trOpMerge === 'function' ? _trOpMerge(read, opSeq) : read;
+    const took = () => { if (typeof _trOpTook === 'function') _trOpTook(read); };
+    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) { took(); return; }
+    if (typeof _sameButStamps === 'function' && _sameButStamps(incoming, truckingEntries)) { _takeStamps(incoming, truckingEntries); took(); return; }
+    if (!force && _isEditing()) return; // don't overwrite pending edits
     truckingEntries = incoming;
-    if (activeTab === 'trucking') renderTruckingTab();
+    took();
+    if (activeTab !== 'trucking') return;
+    if (force && typeof _trOpDraw === 'function') _trOpDraw();
+    else if (typeof _trDrawKept === 'function') _trDrawKept();
+    else renderTruckingTab();
   }
+  // The list read again at once (TICKET OPS: a change the server refused).
+  window._trReread = () => _pollTrucking(true).catch(() => {});
 
   // Payroll's trucking rows live in Daily Tracking, which this poll does not
   // reload — so the Trucking tab fetches its own while it is open.
@@ -33811,12 +34837,16 @@ const _bootReady = (async () => {
     if (!got.ok) return;
     const incoming = Array.isArray(got.value) ? got.value : [];
     if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; return; }
-    if (_isEditing()) return; // don't overwrite pending edits
     if (typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch) return;
+    // Only the server's stamps differ: taken on, nothing drawn (see _sameButStamps).
+    if (typeof _sameButStamps === 'function' && _sameButStamps(incoming, inventoryEntries)) { _takeStamps(incoming, inventoryEntries); _inventoryLoaded = true; return; }
+    if (_isEditing()) return; // don't overwrite pending edits
     const _invBefore = inventoryEntries;
     inventoryEntries = incoming;
     _inventoryLoaded = true;
-    if (activeTab === 'inventory') renderInventoryTab();
+    if (activeTab === 'inventory') {
+      if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
+    }
     _bidMatListChanged(_invBefore, incoming);   // an open bid's material tags
   }
 
@@ -33985,7 +35015,7 @@ const _bootReady = (async () => {
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule', 'daily', 'fin-settings']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule', 'daily', 'trucking', 'fin-settings']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -34006,6 +35036,11 @@ const _bootReady = (async () => {
       // A daily entry changed (a Mathis card from PR 6 G8; until then no
       // one announces it): the change feed's read now, not at the next poll.
       _pollDailyRows().catch(() => {});
+    } else if (kind === 'trucking') {
+      // A trucking ticket changed (a Mathis card from PR 6 G9; until then
+      // no one announces it): the list read now, keeping this page's copy of
+      // a ticket it still has a change of out (TICKET OPS).
+      _pollTrucking().catch(() => {});
     } else if (kind === 'conschedule') {
       if (typeof _csRecordsRead === 'function') _csRecordsRead().catch(() => {});
     } else if (kind === 'lists') {

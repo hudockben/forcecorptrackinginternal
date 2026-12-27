@@ -776,7 +776,12 @@ async function planOp(ctx, { list, tomb, lists }) {
     // truck: otherwise the rate and what the server kept of it stand.
     let kept = { pushIds: [] };
     if (has(fields, 'rate') || has(fields, 'truck_type')) {
-      kept = keepTruckingRates({ tier, sent: [next], stored: list, lists: listNeeded(tier, [next], list) ? await lists() : null });
+      // Below level 3 a truck type sent alone is the page's pick, which
+      // blanks the rate there (spec 2.9): priced as the PUT prices that blank
+      // rate. Taken with the stored rate, the stored rate was kept as the
+      // replaced one, and that rate typed back later was dropped.
+      const asSent = tier === 'keeper' && has(fields, 'truck_type') && !has(fields, 'rate') ? Object.assign({}, next, { rate: '' }) : next;
+      kept = keepTruckingRates({ tier, sent: [asSent], stored: list, lists: listNeeded(tier, [asSent], list) ? await lists() : null });
       next = kept.list[0];
       if (tier === 'keeper' && Object.keys(kept.rates).length) answer.rates = kept.rates;
     }
