@@ -38,7 +38,7 @@
  *           reads the list (_pollTrucking)
  *   [9]  R  the leave prompt asks while an op is waiting or out
  *   [10] R  the page's kept copy (_trKeepCopy) is its own list's key
- *   [11] R  FCT_PAGE_REV '10' on all four (T7); Kiewit Mansio up to date with
+ *   [11] R  FCT_PAGE_REV '11' on all four (T7; PR 6 G7 raised it from 10); Kiewit Mansio up to date with
  *           Kiewit (T7, a guard); the feed block and the purchase-order block
  *           still the same on the pages that carry them (guards)
  *
@@ -255,10 +255,10 @@ PAGES.forEach(p => {
     short(keep || null));
 });
 
-console.log('\n[11] FCT_PAGE_REV \'10\'; Kiewit Mansio up to date; the shared blocks unchanged');
+console.log('\n[11] FCT_PAGE_REV \'11\'; Kiewit Mansio up to date; the shared blocks unchanged');
 PAGES.forEach(p => {
   const m = src[p.name].match(/const FCT_PAGE_REV = '(\d+)'/);
-  ok(`${p.name}: FCT_PAGE_REV is '10'`, Boolean(m) && m[1] === '10', m ? m[1] : 'missing');
+  ok(`${p.name}: FCT_PAGE_REV is '11'`, Boolean(m) && m[1] === '11', m ? m[1] : 'missing');
 });
 {
   const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-kiewit-mansio.js'), '--check'], { cwd: ROOT, encoding: 'utf8' });

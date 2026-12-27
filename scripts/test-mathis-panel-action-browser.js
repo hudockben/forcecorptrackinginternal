@@ -200,6 +200,8 @@ const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadli
   'daily',
   // 'trucking' (PR 6 G5): a trucking ticket changed elsewhere reads the Trucking tab's list again.
   'trucking',
+  // 'inventory' (PR 6 G7): an inventory entry changed elsewhere reads the Infill Inventory tab's list again.
+  'inventory',
   // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed are read again by the Financials tab.
   'fin-settings'];
 

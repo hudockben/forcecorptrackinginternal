@@ -489,9 +489,9 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       // lists are changed one entry at a time (build 6), the CRM's records
       // too (build 7), the templates, Scale of Economy entries and unit
       // settings (build 8), other people's daily entries are read and one
-      // is deleted in one call (build 9), and a trucking ticket is saved at
-      // a time (build 10).
-      assert('the page is build 10', await tab.page.evaluate(() => FCT_PAGE_REV) === '10');
+      // is deleted in one call (build 9), a trucking ticket is saved at a
+      // time (build 10), and an inventory entry (build 11).
+      assert('the page is build 11', await tab.page.evaluate(() => FCT_PAGE_REV) === '11');
       assert('no read of the inventory, the Scale of Economy entries or the financial settings',
         read(/inventory$|scale_manual$|fin_settings$/).length === 0, JSON.stringify(read(/inventory$|scale_manual$|fin_settings$/).map(e => e.key)));
       const copy = await tab.page.evaluate(() => JSON.parse(localStorage.getItem(PROJECTS_KEY) || '[]'));

@@ -63,6 +63,11 @@
  *   T29 the take's order step failed (logged), and then a tab still holding
  *       the row deletes it with its ✕ (POST ?action=remove): the delivery
  *       leaves the order then, and the answer carries the order
+ *   T30 a set's rowFields (PR 6 G7 fix, money F3): a pick sends what it
+ *       fills in for the entry, the row takes only the fields named (the
+ *       page's _syncINVRowField of the name picked); absent, every field;
+ *       not an array of entry fields, or on another op: 400, nothing
+ *       written; part of the request's print (a rid's replay)
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-inventory-entry-ops-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -1300,10 +1305,58 @@ async function t29() {
   rm.body);
 }
 
+async function t30() {
+  console.log('\nT30 a set\'s rowFields: the row takes only the fields named (a pick: the name picked)');
+  await cleanInv();
+  await seedInvRow('r-S');
+  await seedList([entry('S', { inv_row_id: 'r-S' })]);
+  const before = cols(await rowOf('r-S'));
+  const pick = await op({ op: 'set', id: 'S', fields: { employee: 'Driver B', job_class: 'Laborer', rate: '25' }, rowFields: ['employee'] }, { as: 'admin' });
+  let e = await entryOf('S'), r = cols(await rowOf('r-S'));
+  ok('an employee pick (rowFields [employee]): the entry takes the name, job class and rate; the row the name alone',
+    pick.statusCode === 200 && e.employee === 'Driver B' && e.job_class === 'Laborer' && e.rate === '25'
+    && r.employee === 'Driver B' && r.job_class === before.job_class && r.rate === before.rate, [pick.body, e, r, before]);
+  const mach = await op({ op: 'set', id: 'S', fields: { equipment: 'Tri-Axle 1', equip_unit_cost: '100' }, rowFields: ['equipment'] }, { as: 'admin' });
+  e = await entryOf('S'); r = cols(await rowOf('r-S'));
+  ok('a machine pick (rowFields [equipment]): the entry takes its unit cost, the row keeps its own', mach.statusCode === 200
+    && e.equipment === 'Tri-Axle 1' && e.equip_unit_cost === '100' && r.equipment === 'Tri-Axle 1' && r.equip_unit_cost === before.equip_unit_cost, [mach.body, e, r]);
+  // Twins: T by the endpoint's pick, P by the page's own _syncINVRowField of the name (and the real daily-row PUT).
+  await seedInvRow('r-T');
+  await seedInvRow('r-P');
+  await seedList([entry('S', { inv_row_id: 'r-S' }), entry('T', { inv_number: 'INV-0002', inv_row_id: 'r-T' }),
+    entry('P', { inv_number: 'INV-0003', inv_row_id: 'r-P' })]);
+  const twin = await op({ op: 'set', id: 'T', fields: { employee: 'Driver C', job_class: 'Laborer', rate: '25' }, rowFields: ['employee'] }, { as: 'admin' });
+  const kit = invKit({ entries: await entriesOf(), projects: { 'job-100': { dailyRows: [await frontRow('r-P')] } } });
+  kit.edit('P', 'employee', 'Driver C');
+  await kit.flush();
+  ok('…the row as the page\'s own _syncINVRowField of the employee leaves it', twin.statusCode === 200 && same(cols(await rowOf('r-T')), cols(await rowOf('r-P'))),
+    [cols(await rowOf('r-T')), cols(await rowOf('r-P'))]);
+  const all = await op({ op: 'set', id: 'S', fields: { job_class: 'Driver', rate: '40' } }, { as: 'admin' });
+  r = cols(await rowOf('r-S'));
+  ok('no rowFields: the row takes every field sent (as before)', all.statusCode === 200 && r.job_class === 'Driver' && r.rate === '40.0000', [all.body, r]);
+  const v0 = (await blobOf()).v, n0 = await sideCount();
+  const bad = [
+    ['not an array', { op: 'set', id: 'S', fields: { hours: '1' }, rowFields: 'hours' }],
+    ['a name not an entry field', { op: 'set', id: 'S', fields: { hours: '1' }, rowFields: ['labor_hours'] }],
+    ['on an add', { op: 'add', entry: sendable(entry('A2', { inv_number: 'INV-0002' })), rowFields: ['hours'] }],
+  ];
+  for (const [label, body] of bad) {
+    const b = await op(body, { as: 'admin' });
+    ok(`rowFields ${label}: 400 in words, nothing written`, b.statusCode === 400 && /rowFields/.test(String(b.body && b.body.detail))
+      && (await blobOf()).v === v0 && (await sideCount()) === n0, b.body);
+  }
+  const rid = newRid();
+  const one = await op({ rid, op: 'set', id: 'S', fields: { hours: '7' }, rowFields: ['hours'] }, { as: 'admin' });
+  const again = await op({ rid, op: 'set', id: 'S', fields: { hours: '7' }, rowFields: ['hours'] }, { as: 'admin' });
+  const other = await op({ rid, op: 'set', id: 'S', fields: { hours: '7' } }, { as: 'admin' });
+  ok('the same rid: the same rowFields replayed, other rowFields 409 (the request\'s print)', one.statusCode === 200 && again.statusCode === 200
+    && again.body.replayed === true && other.statusCode === 409, [one.body, again.body, other.statusCode, other.body]);
+}
+
 (async () => {
   try {
     await H.setUp();
-    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29]) {
+    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30]) {
       try { await t(); } catch (err) { ok(`${t.name} ran to its end`, false, err && err.stack); }
     }
   } catch (err) {

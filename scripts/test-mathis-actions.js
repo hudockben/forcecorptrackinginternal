@@ -2404,7 +2404,11 @@ const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', '
                 // The Trucking tab reads its tickets again from build 10 (PR 6 G5) on 'trucking', announced by
                 // Mathis's ticket changes from PR 6 G9: inert until then. On the pages that carry the ticket ops.
                 trucking: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
-                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ TICKET OPS: begin')) };
+                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ TICKET OPS: begin')),
+                // The Infill Inventory tab reads its entries again from build 11 (PR 6 G7) on 'inventory', announced by
+                // Mathis's inventory changes from PR 6 G10: inert until then. On the page that carries the inventory ops (Turf).
+                inventory: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
+                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ INVENTORY OPS: begin')) };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));

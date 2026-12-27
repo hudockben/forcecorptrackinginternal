@@ -217,6 +217,9 @@ async function pageChecks(browser, file, division) {
       // 'trucking' (PR 6 G5, build 10): the Trucking tab's tickets, read
       // again — on a page that carries the ticket ops' block.
       fs.readFileSync(path.join(ROOT, file), 'utf8').includes('/* ══ TICKET OPS: begin') ? ['trucking'] : [],
+      // 'inventory' (PR 6 G7, build 11): the Infill Inventory tab's entries,
+      // read again — on the page that carries the inventory ops' block (Turf).
+      fs.readFileSync(path.join(ROOT, file), 'utf8').includes('/* ══ INVENTORY OPS: begin') ? ['inventory'] : [],
       // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed, read again by the Financials tab.
       ['fin-settings']);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);

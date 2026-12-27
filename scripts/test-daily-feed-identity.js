@@ -14,8 +14,8 @@
  *   [1] _drApplyFeed: the same source on all four pages
  *   [2] the whole feed block (DAILY ROWS FEED: begin … end): the same on all four
  *   [3] Kiewit Mansio is up to date with Kiewit (build-kiewit-mansio.js --check)
- *   [4] FCT_PAGE_REV '10' on all four (build 9 brought the feed; G5's
- *       ticket ops raised it to 10)
+ *   [4] FCT_PAGE_REV '11' on all four (build 9 brought the feed; G5's
+ *       ticket ops raised it to 10, G7's inventory ops to 11)
  *   [5] the minute poll reads the feed (_pollDailyRows in _pollAll)
  *   [6] 'daily' is a records kind, after 'job' and 'conschedule', and its
  *       message reads the feed
@@ -81,10 +81,10 @@ console.log('\n[3] Kiewit Mansio is up to date with Kiewit');
   ok('node scripts/build-kiewit-mansio.js --check passes', r.status === 0, (r.stdout + r.stderr).trim().split('\n').slice(-3).join(' | '));
 }
 
-console.log('\n[4] FCT_PAGE_REV \'10\' on all four');
+console.log('\n[4] FCT_PAGE_REV \'11\' on all four');
 PAGES.forEach(p => {
   const m = src[p.name].match(/const FCT_PAGE_REV = '(\d+)'/);
-  ok(`${p.name}: FCT_PAGE_REV is '10'`, m && m[1] === '10', m ? m[1] : 'missing');
+  ok(`${p.name}: FCT_PAGE_REV is '11'`, m && m[1] === '11', m ? m[1] : 'missing');
 });
 
 console.log('\n[5] the minute poll reads the feed');
