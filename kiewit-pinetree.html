@@ -3531,7 +3531,7 @@ const DIVISION    = 'kiewit';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '8';
+const FCT_PAGE_REV = '9';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -3886,7 +3886,9 @@ async function _walReplay() {
     const ids = Object.keys(_walRead());
     if (!ids.length) return;
     const now = Date.now();
-    let replayed = 0, expired = 0, refused = 0;
+    // gone: rows deleted elsewhere since the change was kept (409): not
+    // saved, and not counted as recovered.
+    let replayed = 0, expired = 0, refused = 0, gone = 0;
     for (const id of ids) {
       const entry = _walRead()[id];
       // A write of a row deleted since is not replayed: it would put the row back.
@@ -3910,16 +3912,26 @@ async function _walReplay() {
         const body = entry.method === 'POST'
           ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row) })
           : JSON.stringify({ row: _drOut(entry.row), projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
-        const r = await _fetchRetry(url, {
-          method: entry.method,
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-          body
-        });
+        let r;
+        try {
+          r = await _fetchRetry(url, {
+            method: entry.method,
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+            body
+          });
+        } finally {
+          // Answered or not: a read sent before now may predate it (_drApplyFeed).
+          if (typeof _drLanded === 'function') _drLanded([entry.rowId]);
+        }
         if (r.status === 401) { _drSaveFail('Session expired'); break; }
-        // A queued write for a row payroll un-approved comes back 409; the
-        // row is gone for good, so retire the entry and drop the local copy.
-        if (r.status === 409) _drDropRowLocally(entry.rowId);
-        if (r.ok || r.status === 409) { _walRemove(id); _drSaveOk(); replayed++; }
+        // A queued write for a row deleted since (by someone else, or by
+        // payroll un-approving it) comes back 409; the row is gone for good,
+        // so retire the entry and drop the local copy. Its change was not
+        // saved, and the line at the end says so.
+        // Not counted: a row this page's own sub-code delete took, its answer
+        // lost (_drOwnDeleteLost) — not deleted by someone else.
+        if (r.status === 409) { _drDropRowLocally(entry.rowId); _walRemove(id); _drSaveOk(); if (!(typeof _drOwnLostRow === 'function' && _drOwnLostRow(entry.rowId))) gone++; }
+        else if (r.ok) { _walRemove(id); _drSaveOk(); replayed++; }
         else if (r.status >= 400 && r.status < 500) {
           _walRemove(id); _drSaveFail('Rejected by server'); refused++;
           await _drSayRefused(r, entry.rowId, entry.projectId, entry.method === 'POST');
@@ -3933,11 +3945,24 @@ async function _walReplay() {
     if (replayed) console.log(`[WAL] replayed ${replayed} pending write(s)`);
     if (expired) console.log(`[WAL] discarded ${expired} expired entry/ies`);
     const remaining = Object.keys(_walRead()).length;
+    // Rows deleted by someone else meanwhile: said plainly, never counted as
+    // recovered ("Recovered 2 row(s)" counted them, and the change made on
+    // them was lost without a word), and in a line that stays until closed.
+    const goneSaid = gone === 1 ? '1 row had been deleted, so its change was not saved'
+      : `${gone} rows had been deleted, so their changes were not saved`;
+    if (gone && typeof _jobNotice === 'function') {
+      _jobNotice('dr-wal-gone', gone === 1
+        ? 'A change kept on this device was not saved: its daily entry had been deleted by someone else.'
+        : `${gone} changes kept on this device were not saved: their daily entries had been deleted by someone else.`, { info: true });
+    }
     if (remaining > 0) {
       _drShowSave('error', `${remaining} unsaved row(s) — will retry`);
     } else if (refused) {
       // Not "Recovered": a row of it was refused, and is not saved.
-      _drShowSave('error', `${refused} row(s) not saved`);
+      _drShowSave('error', `${refused} row(s) not saved` + (gone ? `; ${goneSaid}` : ''));
+    } else if (gone) {
+      _drShowSave('saved', replayed ? `Recovered ${replayed} row${replayed === 1 ? '' : 's'}; ${goneSaid}`
+        : goneSaid.charAt(0).toUpperCase() + goneSaid.slice(1));
     } else if (replayed) {
       _drShowSave('saved', `Recovered ${replayed} row(s)`);
     }
@@ -3974,10 +3999,675 @@ window.addEventListener('beforeunload', (e) => {
    request, retried with exponential backoff, and shown in the indicator.
 ═══════════════════════════════════════════ */
 
+/* ══ DAILY ROWS FEED: begin ═══════════════════════════════════════════════
+   Open job pages learn of other people's Daily Tracking rows (build 9).
+   Until now a row someone else added, changed or deleted reached this page
+   only on a reload, or when Daily Tracking was opened again; a row deleted
+   elsewhere stayed on screen, and its next edit was refused.
+
+   The feed. The load's first read of the rows (drGetAll, asOf=1) says when
+   it read them; from then on the page asks the server every minute, and when
+   a Mathis card announces a daily entry ('daily'), for the rows changed and
+   deleted since (GET /api/daily-rows?changedSince=), and merges the answer
+   (_drApplyFeed). Only a merged feed answer moves that time on: a reload of
+   the jobs, or of one job, never does, so nothing changed between is
+   skipped.
+
+   The merge never takes what this page still owes. Each read takes a number
+   from one counter when it is sent, and every write or delete of a row that
+   is answered here takes the next one (_drLanded). So:
+   - a row with a write of this page still to land (an edit not sent yet, a
+     write in the write-ahead log, one out) keeps this page's copy: that
+     write lands later and wins, as the later save does;
+   - a row whose write or delete was answered here after the read was sent
+     is left as it is: the read may have been made before that write;
+   - a row this page deleted is not taken back while its delete is still
+     out; one still there in a read sent after its delete was answered was
+     put back since (an Undo, payroll), and is shown again;
+   - a row deleted elsewhere leaves the page, unless an edit of it is still
+     to land here: that edit's answer ("This cost row was removed") takes it
+     off, as every build does;
+   - below level 3 the page is sent no money (and the sales level no one who
+     worked): what a row read so leaves out is kept as this page holds it;
+   - a job whose older rows are still being read takes the feed's rows once
+     they have landed, so the rows that read brings never put back a row the
+     feed said was deleted;
+   - a row whose figures this page set from an order (a delivery's quantity
+     or price) keeps them until that order's save is answered.
+   The merge waits while a box has the cursor (the rows under it would move)
+   and while the tab is hidden, and then draws the Daily Tracking view if it
+   shows a job that changed. A read asked for while one is out, or while an
+   answer waits, is made once that is done. A server too old for the feed
+   (an answer with no time) stops it until the page is loaded again; Reload
+   and coming back to the tab still read the job whole.
+
+   The ✕ on a Daily Tracking row deletes it in one call (POST ?action=remove):
+   the row, its delivery on its order and the links of its ticket and
+   inventory entry go together on the server, so this page only lets go of
+   its own copies (it saves none of those lists whole). Sent once any order
+   save of this page has landed (_poAfterSave), with a request id that a lost
+   answer is sent again under while the page is open (the server does it
+   once). Whole saves of the order, ticket and inventory lists asked for
+   while it is out wait for its answer, and so does the minute's read of the
+   orders. Refused, the row comes back on screen with the server's words. A
+   server without it (400, 405) gets today's calls instead: DELETE ?id and
+   the whole saves.
+   This block is the same, word for word, on tracker.html, paving.html and
+   kiewit-pinetree.html (kiewit-mansio.html is built from Kiewit's). */
+
+// One counter for this tab's reads and answered writes (see above).
+let _drReqSeq = 0;
+// Row id → the counter when a write or delete of it was last answered here,
+// or when a read's copy of it was last taken.
+const _drLandedSeq = Object.create(null);
+// Row id → the counter when a delete of it was answered here.
+const _drDelLanded = Object.create(null);
+// Rows whose delete is owed or out (sent from here, not yet answered).
+const _drDelOut = new Set();
+// The time of the last read merged (the feed's cursor), null until the load
+// has read the rows with it; and whether the server is too old for the feed.
+let _drFeedCursor = null;
+let _drFeedOff = false;
+let _drFeedReading = false;
+// Merges waiting for the cursor to leave a box, or the tab to be shown.
+const _drFeedQueue = [];
+let _drFeedWaiting = false;
+// Feed rows and deletions held for jobs whose older rows are still being read.
+const _drFeedAside = [];
+// What a read below level 3 leaves out of a row, kept as this page holds it.
+const _DR_MONEY_KEYS = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
+const _DR_PEOPLE_KEYS = ['employee', 'job_class', 'labor_hours', 'equipment', 'equip_hours', 'num_laborers'];
+
+function _drNextSeq() { return ++_drReqSeq; }
+
+/** A write (or, `deleted`, a delete) of these rows was answered here. */
+function _drLanded(ids, deleted) {
+  const at = _drNextSeq();
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => {
+    if (id == null || id === '') return;
+    const sid = String(id);
+    _drLandedSeq[sid] = at;
+    if (deleted) { _drDelLanded[sid] = at; _drDelOut.delete(sid); }
+  });
+}
+/** A delete of these rows is owed from now until it is answered. */
+function _drDeleting(ids) {
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id != null && id !== '') _drDelOut.add(String(id)); });
+}
+/** A delete of these rows that will not be answered (it failed): none owed. */
+function _drDeleteDropped(ids) {
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id != null) _drDelOut.delete(String(id)); });
+}
+
+// Rows whose figures this page set from a delivery on an order (the order's
+// syncs: _syncPOLineToRow, _syncPOHeaderToLines, _ensurePOLineRow), on screen
+// only: the order's save writes them on the server. Until it is answered they
+// are owed as an edit is. A read made before it put the old figures back on
+// screen, and the row's next edit in Daily Tracking stored them and set the
+// order's line back to them too.
+const _drPoOwed = new Set();
+/** These rows' figures were set from an order still to be saved. */
+function _drPoOwe(ids) {
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id != null && id !== '') _drPoOwed.add(String(id)); });
+}
+/** An order save was answered, or refused for good (`rowIds`: the rows of
+ *  the deliveries it carried): a read sent before now may predate it. With
+ *  nothing more of the orders owed (`settled`), none of the rows set from
+ *  them is owed any more. */
+function _drPoSaved(rowIds, settled) {
+  const ids = (Array.isArray(rowIds) ? rowIds : []).filter(x => x != null && x !== '').map(String);
+  if (settled) { _drPoOwed.forEach(id => ids.push(id)); _drPoOwed.clear(); }
+  if (ids.length) _drLanded(ids);
+}
+
+// True when this row id still has an unsynced local write — a debounced PUT
+// that hasn't fired yet, a POST/PUT sitting in the WAL waiting to land, a
+// write out, or figures set from an order whose save is still to land.
+function _drRowHasPendingWrite(id) {
+  const sid = String(id);
+  const wal = _walRead();
+  return _drSavePending[sid] !== undefined
+      || wal['put_'  + sid] !== undefined
+      || wal['post_' + sid] !== undefined
+      || (typeof _drRowWrites !== 'undefined' && _drRowWrites[sid] !== undefined)
+      || _drPoOwed.has(sid);
+}
+
+/** Why a merge must wait now: 'hidden', 'focus' (a box has the cursor), or ''. */
+function _drFeedHolds() {
+  if (typeof document === 'undefined' || !document) return '';
+  if (document.visibilityState === 'hidden') return 'hidden';
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+      && !(typeof _homePickerFocused === 'function' && _homePickerFocused(el))
+      && !(el.closest && el.closest('#mathis-panel'))) return 'focus';
+  return '';
+}
+function _drFeedWait() {
+  if (_drFeedWaiting) return;
+  const why = _drFeedHolds();
+  if (!why) { setTimeout(_drFeedFlush, 0); return; }
+  _drFeedWaiting = true;
+  const go = () => { _drFeedWaiting = false; setTimeout(_drFeedFlush, 0); };
+  document.addEventListener(why === 'hidden' ? 'visibilitychange' : 'focusout', go, { once: true });
+}
+function _drFeedFlush() {
+  if (!_drFeedQueue.length) return;
+  if (_drFeedHolds()) { _drFeedWait(); return; }
+  _drFeedQueue.splice(0).forEach(a => _drApplyFeed(a[0], a[1], a[2], Object.assign({}, a[3], { now: true })));
+  _drFeedReadAgain();
+}
+// A read asked for while one was out, or while an answer waited to be merged
+// (a 'daily' message, a poll): it is made once that is done, not dropped.
+let _drFeedAgain = false;
+function _drFeedReadAgain() {
+  if (!_drFeedAgain || _drFeedReading || _drFeedQueue.length) return;
+  _drFeedAgain = false;
+  setTimeout(() => { _pollDailyRows().catch(() => {}); }, 0);
+}
+
+/**
+ * Merge a read of daily rows into the jobs in hand.
+ *   rows      rows as the server sends them (with _projectId)
+ *   gone      ids the server says were deleted
+ *   startSeq  the counter when the read was sent (_drNextSeq)
+ *   opts.asOf   a feed answer's time: the cursor moves to it once merged
+ *   opts.whole  ids of jobs the read carries whole: a row of one of them it
+ *               does not carry was deleted (a job's Reload, the load's reads)
+ *   opts.within with whole, the rows it reads (the 90-day read: those dated
+ *               in them); a row it does not is no sign of a delete
+ *   opts.load   the load's own reads, or a job's Reload: jobs waiting for
+ *               their older rows take it now (it is what they wait on)
+ *   opts.now    merge at once, a box focused or not; opts.quiet draws nothing
+ * Returns true when merged, false when it waits (focus, hidden).
+ */
+function _drApplyFeed(rows, gone, startSeq, opts) {
+  opts = opts || {};
+  if (!opts.now && _drFeedHolds()) {
+    // Drawn when it is merged, whoever asked for it quietly: the view was
+    // drawn before it, without it.
+    _drFeedQueue.push([rows, gone, startSeq, Object.assign({}, opts, { quiet: false })]);
+    _drFeedWait();
+    return false;
+  }
+  // What a read below level 3 leaves out (the page's level, the answer's
+  // moneyHidden, or the row's own noPrice), kept as this page holds it: a
+  // read never blanks a field this page has, nor gives it one it was not sent.
+  const limited = typeof perm !== 'undefined' && perm && perm.canSeeJobCost === false;
+  const sales = limited && Boolean(perm.isSales);
+  const keepOf = raw => ((limited || opts.moneyHidden || (raw && 'noPrice' in raw))
+    ? _DR_MONEY_KEYS.concat(sales ? _DR_PEOPLE_KEYS : []) : []);
+  const jobs = _drJobs();
+  const jobById = new Map(jobs.map(p => [String(p.id), p]));
+  const whole = new Set((opts.whole || []).map(String));
+  const waits = p => !opts.load && !whole.has(String(p.id)) && _drHistoryWaiting.has(p);
+  const anyWaits = !opts.load && jobs.some(p => _drHistoryWaiting.has(p));
+  // Which job holds each row now, built once (a read can carry thousands).
+  const held = new Map();
+  jobs.forEach(p => (Array.isArray(p.dailyRows) ? p.dailyRows : []).forEach(r => {
+    if (r && r.id != null && !held.has(String(r.id))) held.set(String(r.id), p);
+  }));
+  const rowOf = (p, id) => (p.dailyRows || []).find(r => r && String(r.id) === id) || null;
+  const drop = (p, r) => { p.dailyRows = p.dailyRows.filter(x => x !== r); held.delete(String(r.id)); changed.add(String(p.id)); };
+  const later = id => _drLandedSeq[id] !== undefined && _drLandedSeq[id] > startSeq;
+  const took = id => { if (!(_drLandedSeq[id] > startSeq)) _drLandedSeq[id] = startSeq; };
+  // This page's own marks on a row (an AI suggestion loading, …) are not the
+  // server's to change; nor is the feed's version of it.
+  const own = k => (k.charAt(0) === '_' && k !== '_projectId') || k === 'version';
+  // A number as the server stores it ('77.0000') is the one typed ('77').
+  const shown = v => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v)
+    : /^\s*-?\d+(?:\.\d+)?\s*$/.test(String(v)) ? String(Number(v)) : String(v));
+  const differs = (a, b) => [...new Set(Object.keys(a).concat(Object.keys(b)))].some(k => !own(k) && shown(a[k]) !== shown(b[k]));
+  const changed = new Set();
+  const aside = { rows: [], gone: [] };
+  const read = new Set();
+  (Array.isArray(rows) ? rows : []).forEach(raw => {
+    if (!raw || raw.id == null || raw.id === '') return;
+    const id = String(raw.id);
+    read.add(id);
+    const dest = jobById.get(String(raw._projectId == null ? '' : raw._projectId)) || null;
+    if (dest && waits(dest)) { aside.rows.push(raw); return; }
+    if (_drRowHasPendingWrite(id) || later(id)) return;
+    if (_deletedRowIds.has(id)) {
+      // Deleted here: not while its delete is out, nor from a read sent
+      // before it was answered. Still there after: put back since.
+      const at = _drDelLanded[id];
+      if (_drDelOut.has(id) || at === undefined || at >= startSeq) return;
+      _deletedRowIds.delete(id);
+    }
+    const from = held.get(id) || null;
+    const was = from ? rowOf(from, id) : null;
+    took(id);
+    if (!dest) {
+      // On a job this page does not hold now: it leaves the one it was on.
+      if (was) drop(from, was);
+      return;
+    }
+    const row = Object.assign({}, raw);
+    delete row.version;
+    if (was) keepOf(raw).forEach(k => { if (!(k in row) && (k in was)) row[k] = was[k]; });
+    if (was && from === dest) {
+      if (!differs(was, row)) return;
+      // Changed where it stands, the same object: whatever holds it (an open
+      // cell's handler) edits the row as it now is.
+      Object.keys(was).forEach(k => { if (!own(k) && !(k in row)) delete was[k]; });
+      Object.assign(was, row);
+    } else {
+      if (was) drop(from, was);
+      // Added after the rows held, in the read's order (by date), as the
+      // load adds them: the rows on screen keep their places.
+      if (!Array.isArray(dest.dailyRows)) dest.dailyRows = [];
+      dest.dailyRows.push(row);
+      held.set(id, dest);
+    }
+    changed.add(String(dest.id));
+  });
+  const goneIds = new Set((Array.isArray(gone) ? gone : []).filter(x => x != null && x !== '').map(String));
+  whole.forEach(pid => {
+    const p = jobById.get(pid);
+    if (!p || _drHistoryWaiting.has(p) && !opts.load) return;
+    (p.dailyRows || []).forEach(r => {
+      if (!r || r.id == null || read.has(String(r.id))) return;
+      if (typeof opts.within === 'function' && !opts.within(r)) return;
+      goneIds.add(String(r.id));
+    });
+  });
+  goneIds.forEach(id => {
+    if (read.has(id)) return;   // a row the read carries wins over its deletion
+    const p = held.get(id) || null;
+    if (!p) { if (anyWaits) aside.gone.push(id); return; }
+    const r = rowOf(p, id);
+    if (!r) return;
+    // Payroll's rows leave whatever is owed: payroll alone makes and removes
+    // them, and a write of one still owed is refused by the server anyway.
+    if (!_drIsInjectedRow(r) && _drRowHasPendingWrite(id)) return;
+    if (later(id)) return;
+    took(id);
+    drop(p, r);
+  });
+  // A job read whole (its Reload) holds its rows in the read's order (by
+  // date), as the read replacing them did; rows it did not carry that this
+  // page keeps (a write owed) after them.
+  if (!opts.within) whole.forEach(pid => {
+    const p = jobById.get(pid);
+    if (!p || !Array.isArray(p.dailyRows) || p.dailyRows.length < 2) return;
+    const at = new Map();
+    (Array.isArray(rows) ? rows : []).forEach((raw, i) => { if (raw && raw.id != null && !at.has(String(raw.id))) at.set(String(raw.id), i); });
+    const order = r => (r && r.id != null && at.has(String(r.id)) ? at.get(String(r.id)) : Infinity);
+    const sorted = p.dailyRows.map((r, i) => [r, i]).sort((x, y) => (order(x[0]) - order(y[0])) || (x[1] - y[1])).map(x => x[0]);
+    if (sorted.some((r, i) => r !== p.dailyRows[i])) { p.dailyRows = sorted; changed.add(String(p.id)); }
+  });
+  if (aside.rows.length || aside.gone.length) {
+    _drFeedAside.push({ rows: aside.rows, gone: aside.gone, startSeq });
+    // Older ones than a history read sent since are passed over anyway.
+    if (_drFeedAside.length > 500) _drFeedAside.splice(0, _drFeedAside.length - 500);
+  }
+  if (opts.asOf && !(typeof _drFeedCursor === 'string' && opts.asOf < _drFeedCursor)) _drFeedCursor = opts.asOf;
+  if (changed.size) {
+    _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
+    if (!opts.quiet && dailyViewProjId != null && changed.has(String(dailyViewProjId))) _drFeedDraw(dailyViewProjId);
+  }
+  return true;
+}
+
+/** The open Daily Tracking view of a job a merge changed, drawn again: never
+ *  under the cursor (a merge made at once, the load's, draws on focusout).
+ *  Meanwhile each row drawn is told where its row stands now
+ *  (_dailyReindex), so what is typed goes to the row typed in. */
+let _drFeedDrawOwed = false;
+function _drFeedDraw(projId) {
+  if (_drFeedHolds() !== 'focus') { renderDailyTable(projId); return; }
+  if (typeof _dailyReindex === 'function') _dailyReindex(projId);
+  if (_drFeedDrawOwed) return;
+  _drFeedDrawOwed = true;
+  document.addEventListener('focusout', () => setTimeout(() => {
+    _drFeedDrawOwed = false;
+    if (dailyViewProjId != null) renderDailyTable(dailyViewProjId);
+  }, 0), { once: true });
+}
+
+/** Jobs' older rows have landed: the feed's rows held for them are merged now. */
+function _drFeedHistoryIn() {
+  if (!_drFeedAside.length) return;
+  _drFeedAside.splice(0).forEach(b => _drApplyFeed(b.rows, b.gone, b.startSeq));
+}
+
+/** The feed's read (every minute with the polls, and on a 'daily' records message). */
+async function _pollDailyRows() {
+  if (_drFeedOff || _drFeedCursor === null) return;
+  if (typeof _AUTO_REPORT !== 'undefined' && _AUTO_REPORT) return;
+  // One read at a time, and none while an answer waits to be merged: asked
+  // for then, it is made once that is done (_drFeedReadAgain).
+  if (_drFeedReading || _drFeedQueue.length) { _drFeedAgain = true; return; }
+  _drFeedReading = true;
+  try {
+    const cursor = _drFeedCursor;
+    const startSeq = _drNextSeq();
+    const r = await fetch(`${API_BASE}/daily-rows?division=${DIVISION}&changedSince=${encodeURIComponent(cursor)}`, {
+      headers: { 'Authorization': `Bearer ${fctToken}` }
+    });
+    // A server that does not take the cursor: no feed, as from an old one.
+    if (r.status === 400) { _drFeedOff = true; return; }
+    if (!r.ok) return;
+    const j = await r.json();
+    // No time in the answer: a server without the feed (it read every row).
+    if (!j || typeof j !== 'object' || typeof j.asOf !== 'string' || !j.asOf) { _drFeedOff = true; return; }
+    if (_drFeedCursor !== cursor) return;
+    if (j.tooMany) { await _drFeedReadAll(); return; }
+    if (!Array.isArray(j.rows) || !Array.isArray(j.gone)) { _drFeedOff = true; return; }
+    _drApplyFeed(j.rows, j.gone, startSeq, { asOf: j.asOf, moneyHidden: Boolean(j.moneyHidden) });
+  } catch (err) {
+    console.warn('[daily-rows] feed read failed:', err && err.message);
+  } finally {
+    _drFeedReading = false;
+    _drFeedReadAgain();
+  }
+}
+
+/** Too many changes for one answer: every row of the jobs read again, whole. */
+async function _drFeedReadAll() {
+  const startSeq = _drNextSeq();
+  const rows = [];
+  let asOf = null, hidden = false, pages = 0;
+  for (let page = 0; ; page++) {
+    if (page >= 500) return;
+    const qs = new URLSearchParams();
+    if (rows.length) qs.set('offset', String(rows.length));
+    qs.set('division', DIVISION);
+    qs.set('asOf', '1');
+    const r = await fetch(`${API_BASE}/daily-rows?${qs}`, { headers: { 'Authorization': `Bearer ${fctToken}` } });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || !Array.isArray(d.rows)) return;
+    if (typeof d.asOf !== 'string' || !d.asOf) { _drFeedOff = true; return; }
+    if (asOf === null || d.asOf < asOf) asOf = d.asOf;
+    if (d.moneyHidden) hidden = true;
+    pages++;
+    d.rows.forEach(x => rows.push(x));
+    if (!d.hasMore || !d.rows.length) break;
+  }
+  // Read in one answer, it is every row: a row held that it does not carry
+  // was deleted. Over pages it is not (a row deleted meanwhile moves another
+  // onto a page already read), so each job holding a row no page carried is
+  // read again on its own, in one answer, and that read says which of them
+  // were deleted. Left to the job's Reload, they stayed on screen: the
+  // cursor had moved past their deletion.
+  const jobs = _drJobs().filter(p => !_drHistoryWaiting.has(p));
+  _drApplyFeed(rows, [], startSeq, { asOf, whole: pages === 1 ? jobs.map(p => p.id) : [], moneyHidden: hidden });
+  if (pages === 1) return;
+  const carried = new Set(rows.map(x => String(x && x.id)));
+  const check = jobs.filter(p => (p.dailyRows || []).some(x => x && x.id != null && !carried.has(String(x.id))));
+  for (const p of check) {
+    const seq = _drNextSeq();
+    const qs = new URLSearchParams();
+    qs.set('projectId', p.id);
+    qs.set('division', DIVISION);
+    qs.set('asOf', '1');
+    const r = await fetch(`${API_BASE}/daily-rows?${qs}`, { headers: { 'Authorization': `Bearer ${fctToken}` } });
+    if (!r.ok) continue;
+    const d = await r.json();
+    if (!d || !Array.isArray(d.rows) || d.hasMore) continue;
+    d.rows.forEach(x => { if (x && (x._projectId == null || x._projectId === '')) x._projectId = p.id; });
+    _drApplyFeed(d.rows, [], seq, { whole: [p.id], moneyHidden: Boolean(d.moneyHidden) });
+  }
+}
+
+// ── The ✕ on a Daily Tracking row: one call ─────────────────────────────
+// Request ids: this tab's own and a count, never kept in the browser.
+const _drRidTab = 'tab.' + Date.now().toString(36) + '.' + Math.random().toString(36).slice(2, 10);
+let _drRidN = 0;
+// Deletes whose answer was lost, sent again under the same id while the page is open.
+const _drRemovesOwed = new Map();
+let _drRemoveTimer = null;
+// The server answered as one from before the call (400, 405): today's calls from then on.
+let _drRemoveOff = false;
+// Removes from their ✕ until answered (done, refused, today's calls instead,
+// or the answer lost), by row id. Whole saves of the order, ticket and
+// inventory lists asked for meanwhile wait for them (_drRemoveHolds): sent
+// then, a list was stored without what the ✕ had let go of here, and a
+// remove refused after it could not put it back (the order dropped the
+// delivery for good, and its next save took the row with it). The reads of
+// those lists wait for them too (_drRemovesPending, and _drRemoveEpoch across
+// a read): one brought the delivery back on screen, and the remove's answer
+// did not take it off again.
+const _drRemovesOut = new Set();
+const _drRemoveHeld = [];
+let _drRemoveEpoch = 0;
+// Each whole save of those lists sent (_drListSaved): a remove refused after
+// an answer lost knows whether one went out since its ✕.
+const _drListSaves = { po: 0, tr: 0, inv: 0 };
+/** A remove of this page is out. */
+function _drRemovesPending() { return _drRemovesOut.size > 0; }
+/** A whole save of a list, asked for while a remove is out: true when it is
+ *  held, and `fn` runs once none is. */
+function _drRemoveHolds(fn) {
+  if (!_drRemovesOut.size) return false;
+  if (!_drRemoveHeld.includes(fn)) _drRemoveHeld.push(fn);
+  return true;
+}
+/** A whole save of a list was sent ('po', 'tr', 'inv'). */
+function _drListSaved(kind) { if (kind in _drListSaves) _drListSaves[kind]++; }
+/** A remove answered (or its answer lost): the saves held for it go once none is out. */
+function _drRemoveSettled(id) {
+  _drRemovesOut.delete(String(id));
+  _drRemoveEpoch++;
+  if (_drRemovesOut.size) return;
+  _drRemoveHeld.splice(0).forEach(fn => {
+    try { fn(); } catch (err) { console.warn('[daily-rows] a save held for a delete failed:', err && err.message); }
+  });
+}
+
+/** The ✕: `row` (already off its job's list, at index `at`) deleted with what goes with it. */
+function _drRemoveRow(row, projId, at) {
+  if (!row || row.id == null || row.id === '') return;
+  const id = String(row.id);
+  if (_drRemoveOff) {
+    // After any purchase-order save still out, as deletePOLine does: that
+    // save writes the rows of the deliveries it carries, and one landing
+    // after the DELETE put the row back.
+    _poRowDelete(id);
+    // A trucking entry or inventory entry let go of it, and a delivery on a
+    // purchase order goes with its row; their lists saved whole.
+    _detachLinkedRows(x => x === id, { withDeliveries: true });
+    return;
+  }
+  _drMarkDeleted(id);
+  _drDeleting(id);
+  _drDeletesOwed.add(id);
+  _drRemovesOut.add(id);
+  _drRemoveEpoch++;
+  _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
+  // This page's copies of its ticket, inventory entry and order let go of it
+  // now, unsaved: the server does the same in the delete's own call.
+  const undo = [];
+  _detachLinkedRows(x => x === id, { withDeliveries: true, noSave: true, undo });
+  const job = { id, row, projId, at, undo, rid: _drRidTab + '.' + (++_drRidN), tries: 0,
+    saves: Object.assign({}, _drListSaves) };
+  const go = () => _drWaitForWrites([id]).then(() => _drSendRemove(job));
+  // After any purchase-order save of this page still out: that save carries
+  // the delivery, and landing after the delete it would put it back.
+  if (_poSaving) _poAfterSave.push(go); else go();
+  saveProjectIndex();
+}
+
+/** What the server said when it refused, in its words (or plain ones). */
+function _drRemoveWords(status, j) {
+  const d = j && typeof j.detail === 'string' ? j.detail.trim() : '';
+  const e = j && typeof j.error === 'string' ? j.error.trim() : '';
+  if (d) return d.slice(0, 300);
+  if (e && !/^(Conflict|Refused|Forbidden|Unauthorized)$/i.test(e)) return e.slice(0, 300);
+  if (status === 401) return 'Your sign-in has run out. Sign in again, then delete it again.';
+  if (status === 403) return 'Deleting a daily entry takes level 2 or above in this division.';
+  return 'The server did not delete it.';
+}
+
+function _drSendRemove(job) {
+  const id = job.id;
+  _drRemovesOut.add(id);
+  _drSaveStart();
+  return _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&action=remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+    body: JSON.stringify({ rid: job.rid, id }),
+  }).then(async r => {
+    let j = null;
+    try { j = await (typeof r.clone === 'function' ? r.clone() : r).json(); } catch (_) { j = null; }
+    if (r.ok) {
+      _drRemovesOwed.delete(id);
+      _drDeletesOwed.delete(id);
+      _drLanded([id], true);
+      _drSaveOk();
+      // The orders as the delete left them.
+      _drAdoptPO(r);
+      const parts = j && j.parts && typeof j.parts === 'object' ? j.parts : {};
+      const left = Object.keys(parts).filter(k => parts[k] === 'left');
+      if (left.length) _drRemoveLeft(job, left);
+      else if (typeof _jobNoticeClear === 'function') _jobNoticeClear('dr-remove:' + id);
+      _drRemoveSettled(id);
+      return;
+    }
+    if (r.status === 400 || r.status === 405) { _drSaveOk(); _drRemoveFallback(job); return; }
+    _drRemoveRefused(job, _drRemoveWords(r.status, j));
+  }).catch(err => {
+    // No answer: sent again, under the same id, while the page is open. The
+    // saves held for it, and the minute's reads of those lists, go meanwhile
+    // (a remove refused after one knows it: job.saves, _drRemoveRefused).
+    console.warn('[daily-rows] delete not answered:', err && err.message);
+    _drSaveFail('Delete not confirmed — will retry');
+    _drRemovesOwed.set(id, job);
+    if (!_drRemoveTimer) _drRemoveTimer = setTimeout(_drRemoveResend, 30000);
+    _drRemoveSettled(id);
+  });
+}
+function _drRemoveResend() {
+  _drRemoveTimer = null;
+  const owed = [..._drRemovesOwed.values()];
+  _drRemovesOwed.clear();
+  owed.forEach(job => _drSendRemove(job));
+}
+if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => { if (_drRemovesOwed.size) { clearTimeout(_drRemoveTimer); _drRemoveResend(); } });
+}
+
+/** Deleted, but a part could not finish (its order busy): sent again, under a new id. */
+function _drRemoveLeft(job, left) {
+  if (job.tries >= 3) {
+    _drDeletesOwed.delete(job.id);
+    const what = left.includes('delivery') ? 'its delivery is still on its purchase order. Remove it on the order.'
+      : 'its ticket or inventory entry still names it.';
+    _jobNotice('dr-remove:' + job.id, `A daily entry was deleted, but ${what}`);
+    return;
+  }
+  job.tries++;
+  job.rid = _drRidTab + '.' + (++_drRidN);
+  _drDeletesOwed.add(job.id);
+  setTimeout(() => _drSendRemove(job), 2000 * job.tries);
+}
+
+/** Refused: the row back on screen, its links back, and the server's words. */
+function _drRemoveRefused(job, words) {
+  const id = job.id;
+  _drRemovesOwed.delete(id);
+  _drDeletesOwed.delete(id);
+  _drDeleteDropped(id);
+  _deletedRowIds.delete(id);
+  _drLanded([id]);
+  const p = getProj(job.projId) || (typeof getArchivedProj === 'function' ? getArchivedProj(job.projId) : null);
+  if (p) {
+    if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
+    if (!p.dailyRows.some(r => r && String(r.id) === id)) {
+      p.dailyRows.splice(Math.max(0, Math.min(Number(job.at) || 0, p.dailyRows.length)), 0, job.row);
+    }
+  }
+  // A whole save of a list sent since the ✕ (only while its answer was lost:
+  // otherwise they waited for it) stored the list without what it let go of.
+  // The order's delivery is then not put back here: the server dropped it,
+  // and it is read again instead; a ticket's or entry's link is put back and
+  // its list saved again.
+  const since = k => Boolean(job.saves) && _drListSaves[k] !== job.saves[k];
+  _drUndoDetach(job.undo, { lines: !since('po') });
+  _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
+  _drSaveFail('Delete refused');
+  const on = job.projId && typeof _jobNameOf === 'function' ? ` on ${_jobNameOf(job.projId)}` : '';
+  const said = `A daily entry${on} was not deleted: ${words} It is back in Daily Tracking.`;
+  const typed = ' A change typed on it just before or after the delete was not saved; type it again.';
+  _jobNotice('dr-remove:' + id, said + typed);
+  if (dailyViewProjId != null && String(dailyViewProjId) === String(job.projId)) _drFeedDraw(job.projId);
+  // The saves held for it go now, with what was put back.
+  _drRemoveSettled(id);
+  const undone = t => (job.undo || []).some(u => u.t === t);
+  if (since('tr') && undone('tr') && typeof saveTruckingEntries === 'function') saveTruckingEntries();
+  if (since('inv') && undone('inv') && typeof saveInventoryEntries === 'function') saveInventoryEntries();
+  if (since('po') && typeof _poReread === 'function') {
+    // Its delivery not on its order as read again: that save took it off
+    // (the server then records the entry's material as a delivery of its
+    // own, without the invoice #, where the entry names the order). Not put
+    // back by this page (a save of its own could undo someone else's change
+    // to the order); the person is told.
+    const lines = (job.undo || []).filter(u => u.t === 'line');
+    Promise.resolve(_poReread()).then(read => {
+      if (!read || !lines.length) return;
+      const gone = new Set(), again = new Set();
+      lines.forEach(u => {
+        const po = (Array.isArray(purchaseOrders) ? purchaseOrders : []).find(x => x && String(x.id) === String(u.po));
+        if (!po || (po.lines || []).some(l => l && String(l.id) === String(u.line.id))) return;
+        const num = String(po.po_number || 'its order');
+        if ((po.lines || []).some(l => l && String(l.po_row_id) === id)) again.add(num); else gone.add(num);
+      });
+      let more = '';
+      if (gone.size) more += ` Its delivery on ${[...gone].join(', ')} is no longer on the order: a save of the orders made`
+        + ' while the delete was unanswered took it off. Add it again on the order if it belongs there.';
+      if (again.size) more += ` Its delivery on ${[...again].join(', ')} was taken off by a save of the orders made while the`
+        + ' delete was unanswered, and recorded again from the entry without its invoice #: check it on the order.';
+      if (more) _jobNotice('dr-remove:' + id, said + more + typed);
+    }).catch(() => {});
+  }
+}
+
+/** A server from before the call: today's delete and whole saves instead. */
+function _drRemoveFallback(job) {
+  _drRemoveOff = true;
+  _drRemovesOwed.delete(job.id);
+  _drDeletesOwed.delete(job.id);
+  _drDeleteDropped(job.id);
+  _drUndoDetach(job.undo);
+  _poRowDelete(job.id);
+  _detachLinkedRows(x => x === job.id, { withDeliveries: true });
+  // The saves held for it go after those, with what they let go of.
+  _drRemoveSettled(job.id);
+}
+
+/** What _detachLinkedRows let go of without saving, put back: links that
+ *  nothing has set since, and deliveries not on their order again (none
+ *  with `opts.lines` false). */
+function _drUndoDetach(undo, opts) {
+  const lines = !(opts && opts.lines === false);
+  const jobs = new Set();
+  (Array.isArray(undo) ? undo : []).forEach(u => {
+    if (u.t === 'tr' || u.t === 'inv' || u.t === 'link') {
+      if (u.e[u.k] == null || u.e[u.k] === '') u.e[u.k] = u.v;
+    } else if (u.t === 'line' && lines) {
+      const po = (Array.isArray(purchaseOrders) ? purchaseOrders : []).find(x => x && String(x.id) === String(u.po));
+      if (!po) return;
+      if (!Array.isArray(po.lines)) po.lines = [];
+      if (po.lines.some(l => l && String(l.id) === String(u.line.id))) return;
+      po.lines.splice(Math.min(u.i, po.lines.length), 0, u.line);
+      _poProjectIds(po).forEach(pid => jobs.add(pid));
+    }
+  });
+  if (jobs.size) {
+    if (activeTab === 'po') renderPOTab();
+    if (typeof renderProjectPOs === 'function') jobs.forEach(pid => renderProjectPOs(pid));
+  }
+}
+/* ══ DAILY ROWS FEED: end ═════════════════════════════════════════════════ */
+
 /** Fetch daily rows for this company.
- *  @param {Object} opts — optional { since: 'YYYY-MM-DD', projectId, limit, offset }
+ *  @param {Object} opts — optional { since: 'YYYY-MM-DD', projectId, limit, offset, asOf }
  *  @returns {{ rows: Array, hasMore: boolean, failed?: true }} — `failed` where
- *  the read failed, so a caller can tell it from one that found no rows
+ *  the read failed, so a caller can tell it from one that found no rows. With
+ *  `asOf: true` the answer also says when it was read (`asOf`), which the
+ *  change feed starts from (a server without the feed leaves it out).
  */
 async function drGetAll(opts) {
   try {
@@ -3988,6 +4678,7 @@ async function drGetAll(opts) {
       if (opts.projectId) params.set('projectId', opts.projectId);
       if (opts.limit)     params.set('limit',     opts.limit);
       if (opts.offset)    params.set('offset',    opts.offset);
+      if (opts.asOf)      params.set('asOf',      '1');
     }
     const qs = params.toString();
     const r = await fetch(`${API_BASE}/daily-rows?${qs}`, {
@@ -3996,6 +4687,8 @@ async function drGetAll(opts) {
     if (r.status === 401) { logout(); return opts ? { rows: [], hasMore: false, failed: true } : []; }
     if (!r.ok) { console.warn('[daily-rows] GET failed:', r.status); return opts ? { rows: [], hasMore: false, failed: true } : []; }
     const data = await r.json();
+    // Each row's version is the feed's, not the row's: never kept on it, nor sent back.
+    if (data && Array.isArray(data.rows)) data.rows.forEach(row => { if (row && typeof row === 'object') delete row.version; });
     if (opts) return data; // return { rows, hasMore } for paginated callers
     return Array.isArray(data.rows) ? data.rows : [];
   } catch (err) {
@@ -4065,6 +4758,8 @@ function _drDropRowLocally(rowId) {
   if (touched) {
     _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
     if (dailyViewProjId === touched) renderDailyTable(touched);
+    // Not drawn again (a box has the cursor): the rows after it moved up.
+    if (typeof _dailyReindex === 'function') _dailyReindex(touched);
   }
   return touched;
 }
@@ -4108,6 +4803,8 @@ function drPost(projectId, row) {
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ projectId, row: sent })
   }).then(r => {
+    // Answered: a read sent before now may predate it (_drApplyFeed).
+    if (typeof _drLanded === 'function') _drLanded([row.id]);
     if (r.ok || r.status === 409) {
       _walRemove(walId);
       _drAdoptPO(r);   // the orders this row is a delivery on
@@ -4128,6 +4825,7 @@ function drPost(projectId, row) {
       return _drSayRefused(r, row.id, projectId, true);
     }
   }).catch(err => {
+    if (typeof _drLanded === 'function') _drLanded([row.id]);
     console.warn('[daily-rows] POST error:', err.message);
     _drSaveFail('Row not saved — offline?');
   }));
@@ -4159,7 +4857,7 @@ async function drPostBulk(projectId, allRows) {
     });
     // A DELETE of any of these rows goes after this POST (drDelete).
     toSend.forEach(row => _drTrackWrite(row.id, req.then(() => {}, () => {})));
-    const r = await req;
+    const r = await req.finally(() => { if (typeof _drLanded === 'function') _drLanded(toSend.map(row => row.id)); });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     walIds.forEach(id => _walRemove(id));
     _drAdoptPO(r);
@@ -4226,6 +4924,8 @@ function _drMarkDeleted(ids) {
  */
 function _drForgetRow(rowId) {
   _drMarkDeleted(rowId);
+  // Deleted on the server already (_drApplyFeed: a read sent before now may still carry it).
+  if (typeof _drLanded === 'function') _drLanded([rowId], true);
   _drDropRowLocally(String(rowId));
 }
 
@@ -4313,6 +5013,8 @@ function _drPutNow(rowId, row) {
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) })
   }).then(r => {
+    // Answered: a read sent before now may predate it (_drApplyFeed).
+    if (typeof _drLanded === 'function') _drLanded([rowId]);
     if (!r.ok) {
       console.warn('[daily-rows] PUT failed:', r.status);
       if (r.status === 401) _showSaveError(true);
@@ -4341,6 +5043,7 @@ function _drPutNow(rowId, row) {
       _drTakeKeptCodes(r, rowId, row._projectId || null);
     }
   }).catch(err => {
+    if (typeof _drLanded === 'function') _drLanded([rowId]);
     console.warn('[daily-rows] PUT error:', err.message);
     _drSaveFail('Update failed — offline?');
   }));
@@ -4368,6 +5071,8 @@ function _drFlushPending() {
         keepalive: Boolean(release),
       });
       if (release) sent.then(release, release);
+      // Answered: a read sent before now may predate it (_drApplyFeed).
+      if (typeof _drLanded === 'function') sent.then(() => _drLanded([rowId]), () => _drLanded([rowId]));
       // Refused as sent (400): said, for when the tab is back (_drSayRefused).
       sent.then(r => _drSayRefused(r, rowId, row._projectId || null, false)).catch(() => {});
     } catch (_) {}
@@ -4426,6 +5131,8 @@ window.addEventListener('online', () => {
 function drDelete(rowId) {
   const id = String(rowId);
   _drMarkDeleted(id);
+  // Owed until answered: no read sent meanwhile puts the row back (_drApplyFeed).
+  if (typeof _drDeleting === 'function') _drDeleting(id);
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   _drSaveStart();
   _drDeletesOwed.add(id);
@@ -4436,9 +5143,13 @@ function drDelete(rowId) {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
   }).then(r => {
+    if (typeof _drLanded === 'function') _drLanded([id], true);
     if (!r.ok) { console.warn('[daily-rows] DELETE failed:', r.status); _drSaveFail('Delete failed'); }
     else { _drSaveOk(); _drAdoptPO(r); }
-  }).catch(err => { console.warn('[daily-rows] DELETE error:', err.message); _drSaveFail('Delete failed'); });
+  }).catch(err => {
+    if (typeof _drDeleteDropped === 'function') _drDeleteDropped(id);
+    console.warn('[daily-rows] DELETE error:', err.message); _drSaveFail('Delete failed');
+  });
   saveProjectIndex();
 }
 
@@ -4447,15 +5158,20 @@ function drDelete(rowId) {
 // waited for, as drDelete does one.
 function drDeleteByProject(projectId, rowIds) {
   if (rowIds) _drMarkDeleted(rowIds);
+  if (rowIds && typeof _drDeleting === 'function') _drDeleting(rowIds);
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   _drSaveStart();
   _drWaitForWrites(rowIds).then(() => _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&projectId=${encodeURIComponent(projectId)}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${fctToken}` }
   })).then(r => {
+    if (rowIds && typeof _drLanded === 'function') _drLanded(rowIds, true);
     if (!r.ok) { console.warn('[daily-rows] DELETE by project failed:', r.status); _drSaveFail(); }
     else { _drSaveOk(); _drAdoptPO(r); }
-  }).catch(err => { console.warn('[daily-rows] DELETE by project error:', err.message); _drSaveFail(); });
+  }).catch(err => {
+    if (rowIds && typeof _drDeleteDropped === 'function') _drDeleteDropped(rowIds);
+    console.warn('[daily-rows] DELETE by project error:', err.message); _drSaveFail();
+  });
 }
 
 /** Delete all rows matching a cost code + sub code across all projects. */
@@ -4471,19 +5187,101 @@ function drDeleteByCode(costCode, subCode) {
   }).catch(err => { console.warn('[daily-rows] DELETE by code error:', err.message); _drSaveFail(); });
 }
 
+// Rows of a sub code's delete whose answer was lost: a write of one kept on
+// this device and sent again is then refused as deleted by this page's own
+// delete, not by someone else (_walReplay).
+const _drOwnDeleteLost = new Set();
+function _drOwnLostRow(id) { return _drOwnDeleteLost.has(String(id)); }
+/** What is still owed of these rows (the write-ahead log's entries, an edit
+ *  waiting out its debounce), kept aside by a delete until it is answered. */
+function _drOwedOf(ids) {
+  const wal = _walRead();
+  const out = [];
+  (Array.isArray(ids) ? ids : [ids]).forEach(rowId => {
+    if (rowId == null || rowId === '') return;
+    const id = String(rowId);
+    ['put_' + id, 'post_' + id].forEach(k => { if (wal[k] !== undefined) out.push({ k, entry: wal[k] }); });
+    if (_drSavePending[id] !== undefined) out.push({ id, row: _drSavePending[id] });
+  });
+  return out;
+}
+/** A delete refused, or not answered: its rows are not marked deleted here,
+ *  and what was owed of them (_drOwedOf) is owed again, and sent. */
+function _drOwedBack(ids, kept) {
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id != null) _deletedRowIds.delete(String(id)); });
+  const wal = _walRead();
+  let back = false;
+  (kept || []).forEach(x => {
+    if (x.k) { if (wal[x.k] === undefined) { wal[x.k] = x.entry; back = true; } return; }
+    if (_drSavePending[x.id] === undefined && wal['put_' + x.id] === undefined) drPutNow(x.id, x.row);
+  });
+  if (back) {
+    _walWrite(wal);
+    setTimeout(() => { Promise.resolve(_walReplay()).catch(() => {}); }, 0);
+  }
+}
+/**
+ * A sub code's delete whose answer was lost: the server may have made it,
+ * its tickets, inventory entries and orders letting go of the rows there.
+ * Once this page holds none of them any more (the change feed took them off,
+ * or a write of one was refused as deleted), its own copies of those lists
+ * let go of them too, unsaved, as the server's did: left, they named rows
+ * that were gone until each list's next read. Looked for a few minutes.
+ */
+function _drDetachWhenGone(ids) {
+  const want = new Set((Array.isArray(ids) ? ids : []).filter(x => x != null && x !== '').map(String));
+  if (!want.size) return;
+  const until = Date.now() + 5 * 60 * 1000;
+  const look = () => {
+    const held = _drJobs().some(p => (p.dailyRows || []).some(r => r && want.has(String(r.id))));
+    if (!held) { _detachLinkedRows(x => want.has(String(x)), { noSave: true }); return; }
+    if (Date.now() < until) setTimeout(look, 2000);
+  };
+  if (typeof _pollDailyRows === 'function') Promise.resolve(_pollDailyRows()).catch(() => {});
+  setTimeout(look, 1000);
+}
+/** A sub code's delete not answered (the server may have made it). */
+function _drSubCodeDeleteLost(rowIds, kept) {
+  rowIds.forEach(id => { if (id != null) _drOwnDeleteLost.add(String(id)); });
+  _drOwedBack(rowIds, kept);
+  _drDetachWhenGone(rowIds);
+}
+
 /** Delete all rows matching a sub code across ALL cost codes. */
-// rowIds: as drDeleteByProject.
+// rowIds: as drDeleteByProject. Resolves to what the server answered:
+// { ok: true }, { ok: false, status, error } (refused: nothing deleted), or
+// { ok: false, lost: true } (no answer), so the caller changes nothing else
+// before the delete is known to have been allowed (deleteDailyRowsBySubCode).
+// What is owed of the rows (an edit kept in the write-ahead log) is kept
+// aside until then: a delete refused, or not answered, sends it again. It
+// was dropped at once, and a refused delete said "Nothing was changed" over
+// an edit that was never saved.
 function drDeleteBySubCode(subCode, rowIds) {
+  const kept = rowIds && typeof _drOwedOf === 'function' ? _drOwedOf(rowIds) : [];
   if (rowIds) _drMarkDeleted(rowIds);
+  if (rowIds && typeof _drDeleting === 'function') _drDeleting(rowIds);
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   _drSaveStart();
-  _drWaitForWrites(rowIds).then(() => _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&subCode=${encodeURIComponent(subCode)}`, {
+  return _drWaitForWrites(rowIds).then(() => _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&subCode=${encodeURIComponent(subCode)}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${fctToken}` }
-  })).then(r => {
-    if (!r.ok) { console.warn('[daily-rows] DELETE by subCode failed:', r.status); _drSaveFail(); }
-    else { _drSaveOk(); _drAdoptPO(r); }
-  }).catch(err => { console.warn('[daily-rows] DELETE by subCode error:', err.message); _drSaveFail(); });
+  })).then(async r => {
+    if (rowIds && typeof _drLanded === 'function') _drLanded(rowIds, true);
+    if (!r.ok) {
+      console.warn('[daily-rows] DELETE by subCode failed:', r.status); _drSaveFail();
+      let j = null;
+      try { j = typeof r.json === 'function' ? await (typeof r.clone === 'function' ? r.clone() : r).json() : null; } catch (_) { j = null; }
+      if (rowIds && typeof _drOwedBack === 'function') _drOwedBack(rowIds, kept);
+      return { ok: false, status: r.status, error: j && (j.detail || j.error) ? String(j.detail || j.error) : '' };
+    }
+    _drSaveOk(); _drAdoptPO(r);
+    return { ok: true };
+  }).catch(err => {
+    if (rowIds && typeof _drDeleteDropped === 'function') _drDeleteDropped(rowIds);
+    console.warn('[daily-rows] DELETE by subCode error:', err.message); _drSaveFail();
+    if (rowIds && typeof _drSubCodeDeleteLost === 'function') _drSubCodeDeleteLost(rowIds, kept);
+    return { ok: false, lost: true };
+  });
 }
 
 /* ═══════════════════════════════════════════
@@ -7469,11 +8267,14 @@ async function loadProjects() {
     // The Projection Planner's job's days as the page held them (_ppAfterRead;
     // none where the planner's code is not there, as in a copy run on its own).
     const _ppWas = typeof _ppDaysNow === 'function' ? _ppDaysNow() : null;
+    // The jobs whose rows the new ones take (_drCarryRows).
+    const _rowsHeld = typeof _drCarryRows === 'function' ? new Map(_drJobs().map(p => [String(p.id), p])) : null;
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+    if (_rowsHeld) _drCarryRows(_rowsHeld);
     // Re-save recovered blobs only when the batch fetch clearly succeeded (at
     // least one blob came back). If none came back, the request itself likely
     // failed transiently — keep the local copies on screen but don't risk
@@ -7789,6 +8590,26 @@ const _drEmbeddedSeen = new WeakSet();
 function _drNothingEmbedded(p) {
   if (!(p.dailyRows || []).some(r => !_drIsInjectedRow(r))) _drEmbeddedSeen.add(p);
 }
+// A job read again is a new object, with none of its rows: it takes the rows
+// the one it replaces holds (`held`: by id), the same list, and the read of
+// the rows that follows (_loadAndMigrateDailyRows) is merged into them, as
+// the change feed's answers are. Read with none, the job's rows were not on
+// it until that read answered: the next keys typed in a box went to the row
+// that took its row's place, an edit made meanwhile was not kept, and a late
+// answer of the feed put back a row deleted elsewhere. Not a job whose own
+// record still carries rows (step 1 there moves them, once), and only while
+// the change feed keeps the rows held current (a server too old for it: each
+// read of the jobs reads their rows whole, as before).
+function _drCarryRows(held) {
+  if (_drFeedOff || _drFeedCursor === null) return;
+  _drJobs().forEach(p => {
+    const was = held.get(String(p.id));
+    if (!was || was === p || !Array.isArray(was.dailyRows) || !was.dailyRows.length) return;
+    if ((p.dailyRows || []).some(r => !_drIsInjectedRow(r))) return;
+    p.dailyRows = was.dailyRows;
+    _drEmbeddedSeen.add(p);
+  });
+}
 
 /**
  * Loads all daily rows for this company from the DB and distributes them
@@ -7857,7 +8678,10 @@ async function _loadAndMigrateDailyRows(opts) {
   // Step 2 — load recent rows first (last 90 days) for fast startup,
   // then backfill older data in the background.
   const since90 = _localDateStr(new Date(Date.now() - 90 * 24 * 60 * 60 * 1000));
-  const dbRows = await drGetAll({ since: since90 });
+  // Where this read stands among this tab's own writes (_drApplyFeed); it
+  // says when it was read (asOf), which the change feed starts from.
+  const recentSeq = _drNextSeq();
+  const dbRows = await drGetAll({ since: since90, asOf: true });
   if (cached && _projectsLoaded) return;
   const recentRows = Array.isArray(dbRows.rows) ? dbRows.rows : (Array.isArray(dbRows) ? dbRows : []);
   // A read that failed is not one that found no rows: taken as one, a reload
@@ -7865,30 +8689,31 @@ async function _loadAndMigrateDailyRows(opts) {
   // carried no try again was made, so the tab read "No daily entries yet."
   // until the next reload.
   const recentFailed = Boolean(dbRows && dbRows.failed);
+  // The page's first read of the rows starts the change feed (_pollDailyRows)
+  // from when it was read. A reload's read never moves it: a row changed
+  // since the feed's last answer is still in its next one.
+  if (!recentFailed && _drFeedCursor === null && typeof dbRows.asOf === 'string' && dbRows.asOf) _drFeedCursor = dbRows.asOf;
 
+  // Each read of the rows here is merged as the change feed's answers are
+  // (_drApplyFeed). It used to replace a job's rows with the read's on every
+  // run (each reload of the jobs runs this again): an edit of a row still to
+  // be saved was gone from the screen — the next edit of another field of it
+  // sent the read's copy back over it — and a row deleted here whose DELETE
+  // was still waiting (an order save out) came back. Now a row with a write
+  // of this tab's still to land keeps this tab's copy, a row deleted here is
+  // not put back while its delete is out, a row whose write landed after the
+  // read was sent is left as it is, and a row a job holds that a read of
+  // every row (or of the whole 90 days) does not carry was deleted.
+  // `options.seq`: where the read stands among this tab's writes.
   function _distributeRows(rows, options) {
     if (!rows.length) return;
     const merge = options && options.merge;
-    const projectsInDb = new Set(rows.map(r => r._projectId));
     // Every job whose rows are held (_drJobs).
-    const jobs = _drJobs();
-    const projMap = Object.fromEntries(jobs.map(p => [p.id, p]));
-    // Reset on initial load only. On backfill we MUST merge — wiping
-    // p.dailyRows would silently discard in-memory rows whose POST/PUT is
-    // still in flight, and the next edit to an unrelated field on that
-    // row would write the stale DB snapshot back, overwriting the user's
-    // pending change.
-    if (!merge) {
-      jobs.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
-    }
-    rows.forEach(row => {
-      const proj = projMap[row._projectId];
-      if (proj) {
-        // IDs come back from the DB as strings, but rows created locally
-        // since the last full load still carry the original Number id —
-        // String() both sides so the dedup actually matches.
-        if (!proj.dailyRows.some(r => String(r.id) === String(row.id))) proj.dailyRows.push(row);
-      }
+    const jobs = _drJobs().map(p => p.id);
+    _drApplyFeed(rows, [], merge ? options.seq : recentSeq, {
+      load: true, now: true,
+      whole: merge || dbRows.hasMore ? [] : jobs,
+      within: merge ? null : inWindow,
     });
   }
 
@@ -7925,17 +8750,22 @@ async function _loadAndMigrateDailyRows(opts) {
     if (cached && _projectsLoaded) return;
     // Every page of it, or nothing: a read that failed, or stopped at a
     // page, is not the history, and the jobs keep waiting for it.
+    const olderSeq = _drNextSeq();
     const olderRows = await drGetEvery();
     if (cached && _projectsLoaded) return;
-    // Merged whatever its length (the merge adds only rows not in hand): a
-    // try again minutes on, after rows were removed meanwhile, could read
-    // fewer than the 90-day read had, older ones among them, and those were
-    // left out while every job was marked as having its history.
-    _distributeRows(olderRows, { merge: true });
+    // Merged whatever its length: a try again minutes on, after rows were
+    // removed meanwhile, could read fewer than the 90-day read had, older
+    // ones among them, and those were left out while every job was marked
+    // as having its history. A row held that it does not carry is not taken
+    // off for that: read page by page, a row deleted meanwhile moves another
+    // onto a page already read. The change feed says which were deleted.
+    _distributeRows(olderRows, { merge: true, seq: olderSeq });
     _drJobs().forEach(p => p._drFullLoaded = true);
     // Every job's history is in hand now, older rows or none: the Home tab
     // may count a job's entries in the year it is filed under (_homeLateYear).
     waiting.forEach(p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); });
+    // The change feed's rows held for them while it was out, merged now.
+    _drFeedHistoryIn();
     if (gen === _drBackfillGen) { _drBackfillFailed = false; _drRecentFailed = false; }
     // The job figures on screen take the older rows in. This used to call
     // a renderCurrentTab() the page never had, so nothing was redrawn: the
@@ -9610,6 +10440,8 @@ function _poRowDelete(rowId) {
   // Marked deleted now, even while its DELETE waits: no write of it goes out
   // or is replayed meanwhile, and no answer shows its delivery again.
   if (typeof _drMarkDeleted === 'function') _drMarkDeleted(rowId);
+  // Owed from now: no read of the rows meanwhile puts it back (_drApplyFeed).
+  if (typeof _drDeleting === 'function') _drDeleting(rowId);
   if (_poSaving) _poAfterSave.push(rowId); else drDelete(rowId);
 }
 // What a save answered with, held while a field has focus. Taking it on there
@@ -9809,6 +10641,9 @@ function _poGiveUp() {
   _poLinkChanges.clear();
   _poSaveFailed = false;
   _poSaveRetries = 0;
+  // The rows set from those changes on screen are owed nothing more: a read
+  // of the rows may put the stored figures back.
+  if (typeof _drPoSaved === 'function') _drPoSaved([], true);
   _showSaveError(false, 'Some purchase-order changes could not be saved after several tries. The orders as stored are shown again.');
 }
 
@@ -9847,7 +10682,40 @@ let _poLoadOk = false;
 function _poHoldsUnsaved() {
   return Boolean(_poSaving || _poSaveFailed || _poDeferredAdopt.length
     || Object.keys(_poEditedFields).length || Object.keys(_poEditedLines).length
-    || Object.keys(_poDeletedLines).length || _poDeletedOrders.size);
+    || Object.keys(_poDeletedLines).length || _poDeletedOrders.size
+    // A Daily Tracking row's ✕ still out: the stored list still carries the
+    // delivery it let go of here (_drRemovesPending).
+    || (typeof _drRemovesPending === 'function' && _drRemovesPending()));
+}
+/** The order list's save asked for while a Daily Tracking row's ✕ was out:
+ *  made once it is answered (one function, so asked twice it is made once). */
+function _poSaveHeldForRemove() { savePurchaseOrders(); }
+/**
+ * Rows whose figures the order syncs set on screen (_syncPOLineToRow,
+ * _syncPOHeaderToLines) are owed, as an edit is, while the order's save that
+ * writes them is (_drPoOwe): a read of the rows made before it landed put the
+ * old figures back, and the row's next edit in Daily Tracking stored them —
+ * and the order's line followed. Only while a save of the orders is owed;
+ * none is, and the server holds what the screen does.
+ */
+function _poOweRows(ids) {
+  if (typeof _drPoOwe !== 'function') return;
+  if (!(_poSaving || _poHeldSave || _poSaveAgain || _poSaveFailed
+        || Object.keys(_poEditedFields).length || Object.keys(_poEditedLines).length)) return;
+  _drPoOwe(ids);
+}
+/** An order save answered, or refused for good: the rows of the orders it
+ *  changed may have changed with it, and with nothing more of the orders
+ *  owed, the rows set from them are owed nothing (_drPoSaved). */
+function _poRowsSaved(sent) {
+  if (typeof _drPoSaved !== 'function' || !sent) return;
+  const changed = new Set(Object.keys(sent.fields || {}).concat(Object.keys(sent.lines || {})));
+  const ids = [];
+  (sent.links || new Map()).forEach((lines, orderId) => {
+    if (changed.has(String(orderId))) lines.forEach(rowId => { if (rowId) ids.push(rowId); });
+  });
+  _drPoSaved(ids, !_poSaveAgain && !_poHeldSave
+    && !Object.keys(_poEditedFields).length && !Object.keys(_poEditedLines).length);
 }
 /**
  * Read the stored order list again and take it on now, rather than at the
@@ -9858,9 +10726,12 @@ function _poHoldsUnsaved() {
 let _poRereading = null;
 function _poReread() {
   if (_poRereading) return _poRereading;
+  // Held back: answered now. Checked inside the read, it ended (its finally
+  // run) before the read was stored as the one out, and stayed stored: every
+  // later read answered "held back" without reading, for good.
+  if (_poHoldsUnsaved()) return Promise.resolve(false);
   _poRereading = (async () => {
     try {
-      if (_poHoldsUnsaved()) return false;
       const epoch = _poSaveEpoch;
       const r = await fetch(`${API_BASE}/purchase-orders?division=kiewit`, { headers: { 'Authorization': `Bearer ${fctToken}` } });
       if (!r.ok) return false;
@@ -10000,6 +10871,11 @@ function _migratePOs(list = purchaseOrders) {
 const _PO_ROW_WRITE_WAIT_MS = 5000;
 function savePurchaseOrders(held) {
   if (_poSaving) { _poSaveAgain = true; return; }
+  // Sent once a Daily Tracking row's ✕ still out is answered (_drRemoveHolds):
+  // sent before, the order was stored without the delivery that ✕ let go of,
+  // and a delete refused could not put it back. Not one built already (held):
+  // that ✕ waits for it (_poAfterSave).
+  if (!held && typeof _drRemoveHolds === 'function' && _drRemoveHolds(_poSaveHeldForRemove)) return;
   _poSaving = true;
   let sent = held || null;
   if (!sent) {
@@ -10041,6 +10917,7 @@ function savePurchaseOrders(held) {
     }
   }
   const wasFailing = _poSaveFailed;
+  if (typeof _drListSaved === 'function') _drListSaved('po');
   const failed = (show) => {
     _poSaveFailed = true;
     if (!wasFailing) show();
@@ -10051,6 +10928,7 @@ function savePurchaseOrders(held) {
   // reading the list at all.
   const refused = (show) => {
     _poForgetSave(sent);
+    if (typeof _poRowsSaved === 'function') _poRowsSaved(sent);
     _poSaveFailed = false;
     _poSaveRetries = 0;
     show();
@@ -10082,6 +10960,7 @@ function savePurchaseOrders(held) {
         (Array.isArray(j.orders) ? j.orders : []).forEach(o => { if (o) _poSeenOrder(o.id, j.updatedAt); });
       }
       _poForgetSave(sent);
+      if (typeof _poRowsSaved === 'function') _poRowsSaved(sent);
       // An answer that could not be read says nothing more: the save landed,
       // and the poll brings the list in.
       if (!j) return;
@@ -10130,8 +11009,12 @@ function savePurchaseOrders(held) {
       if (timer) clearTimeout(timer);
       _poSaving = false;
       _poSaveEpoch++;
-      // This save's row writes have landed; deletes held back for them can go.
-      while (_poAfterSave.length) drDelete(_poAfterSave.shift());
+      // This save's row writes have landed; deletes held back for them can go
+      // (a row id: today's DELETE; a function: the ✕'s one call, _drRemoveRow).
+      while (_poAfterSave.length) {
+        const next = _poAfterSave.shift();
+        if (typeof next === 'function') next(); else drDelete(next);
+      }
       if (_poSaveAgain) { _poSaveAgain = false; savePurchaseOrders(); }
     });
 }
@@ -10195,6 +11078,11 @@ async function loadTruckingEntries() {
 
 function saveTruckingEntries() {
   try { localStorage.setItem('fct_kiewit_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_kiewit_trucking', JSON.stringify(truckingEntries)); }
+  // Sent once a Daily Tracking row's ✕ still out is answered (_drRemoveHolds):
+  // sent before, the list was stored without the link that ✕ let go of, and
+  // a delete refused could not put it back.
+  if (typeof _drRemoveHolds === 'function' && _drRemoveHolds(saveTruckingEntries)) return;
+  if (typeof _drListSaved === 'function') _drListSaved('tr');
   // Level 1 and 2 are answered with each rate the server stored that is not
   // the one this save sent (rates, by entry id: api/lib/trucking-keep.js).
   const sentRates = new Map(truckingEntries.map(tr => [String(tr && tr.id), tr && tr.rate]));
@@ -11266,6 +12154,9 @@ function saveInventoryEntries() {
   // Never in the way of the save: with storage full it threw, before the PUT.
   const copy = JSON.stringify(inventoryEntries);
   try { localStorage.setItem('fct_kiewit_inventory' + _FCT_CACHE_SCOPE, copy); } catch { _fctSetMakingRoom('fct_kiewit_inventory' + _FCT_CACHE_SCOPE, copy); }
+  // Sent once a Daily Tracking row's ✕ still out is answered (see saveTruckingEntries).
+  if (typeof _drRemoveHolds === 'function' && _drRemoveHolds(saveInventoryEntries)) return;
+  if (typeof _drListSaved === 'function') _drListSaved('inv');
   apiPut('fct_kiewit_inventory', inventoryEntries);
 }
 
@@ -11662,35 +12553,56 @@ function deleteDailyRowsBySubCode(costCode, subCode) {
   overlay.querySelector('#dsc-cancel').addEventListener('click', close);
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
 
-  confirm.addEventListener('click', () => {
+  confirm.addEventListener('click', async () => {
     if (confirm.disabled) return;
     close();
-    if (dailyCount) {
-      const _removedRowIds = new Set();
-      projectsList.forEach(p => {
-        if (!Array.isArray(p.dailyRows)) return;
-        // Preserve auto-injected rows: a sub_code removed from the bid items
-        // should NOT wipe payroll-approved labor history. Those rows stay
-        // locked + badged in the daily tab; payroll can resplit if needed.
-        p.dailyRows = p.dailyRows.filter(r => {
-          const keep = r.sub_code !== subCode ||
-            (r.timesheet_entry_id != null && r.timesheet_entry_id !== '');
-          if (!keep) _removedRowIds.add(String(r.id));
-          return keep;
-        });
-      });
-      // Detach any trucking entries whose linked daily row was just removed.
-      _detachLinkedRows(id => _removedRowIds.has(id));
-      // API also skips injected rows (timesheet_entry_id IS NULL clause).
-      drDeleteBySubCode(subCode, [..._removedRowIds]);
-      projectsList.forEach(p => renderDailyTable(p.id));
-    }
-    if (bidCount) {
+    // The bid lines go once the server has deleted the rows (or there are
+    // none): a delete it refuses leaves every job as it was.
+    const dropBids = () => {
+      if (!bidCount) return;
       bidProjects.forEach(p => {
         p.bidItems = (p.bidItems || []).filter(b => (b.sub_code || '') !== subCode);
         saveProject(p.id);
       });
+    };
+    if (!dailyCount) { dropBids(); renderCostTable(); return; }
+    // Preserve auto-injected rows: a sub_code removed from the bid items
+    // should NOT wipe payroll-approved labor history. Those rows stay
+    // locked + badged in the daily tab; payroll can resplit if needed.
+    const _removedRowIds = new Set();
+    projectsList.forEach(p => (p.dailyRows || []).forEach(r => {
+      if (r && r.sub_code === subCode && (r.timesheet_entry_id == null || r.timesheet_entry_id === '')) _removedRowIds.add(String(r.id));
+    }));
+    // An edit of one of them still waiting out its debounce goes now: the
+    // delete's mark drops what is still owed (_drMarkDeleted), and a delete
+    // refused would have lost it.
+    _removedRowIds.forEach(id => { if (_drSavePending[id] !== undefined) drPutNow(id, _drSavePending[id]); });
+    // The server's delete first, and nothing else until it has answered.
+    // The tickets, inventory entries and orders were let go of, and saved,
+    // before it: a login lowered below level 3 since the page was opened had
+    // the order saved without its delivery links, the delete refused (403),
+    // and the order counted its deliveries twice over (a delivery and the
+    // row it raised again).
+    // API also skips injected rows (timesheet_entry_id IS NULL clause).
+    const answer = await drDeleteBySubCode(subCode, [..._removedRowIds]);
+    if (!answer || !answer.ok) {
+      // Refused, or no answer: nothing changed here. The rows stay (the
+      // change feed shows them gone if a delete with no answer did land).
+      _removedRowIds.forEach(id => _deletedRowIds.delete(id));
+      const words = answer && answer.error ? answer.error.replace(/\s*$/, '') : '';
+      _jobNotice('dr-subcode:' + subCode, answer && answer.lost
+        ? `The daily entries under ${label} may not have been deleted: the server did not answer. Nothing else was changed. Daily Tracking shows them gone once the server says so; if they are still there, delete them again.`
+        : `The daily entries under ${label} were not deleted${words ? ': ' + words + (/[.!?]$/.test(words) ? '' : '.') : '.'} Nothing was changed.`);
+      return;
     }
+    projectsList.forEach(p => {
+      if (!Array.isArray(p.dailyRows)) return;
+      p.dailyRows = p.dailyRows.filter(r => !(r && _removedRowIds.has(String(r.id))));
+    });
+    // Detach any trucking entries whose linked daily row was just removed.
+    _detachLinkedRows(id => _removedRowIds.has(id));
+    projectsList.forEach(p => renderDailyTable(p.id));
+    dropBids();
     renderCostTable();
   });
 
@@ -17985,6 +18897,8 @@ async function _syncPOHeaderToLines(po, syncCodes) {
       // sent it WHOLE from this page's copy of the job — which nothing refreshes
       // when purchasing or the job's own tab changes it — so approving or
       // retitling an order put back every delivery's old quantity and cost.
+      // Owed until that save lands (_poOweRows).
+      if (typeof _poOweRows === 'function') _poOweRows(r.id);
     });
     _aggCacheRowCount = -1;
     _projSubAggCacheRowCount = -1;
@@ -18084,7 +18998,9 @@ async function _syncPOLineToRow(po, line, key) {
   // On screen only: the order's save writes the row on the server, from the
   // delivery as stored — the keys changed here and the stored rest. Writing it
   // from here sent the row whole, so typing an invoice # on a delivery this
-  // page held stale put its old quantity and cost back on the job.
+  // page held stale put its old quantity and cost back on the job. Owed
+  // until that save lands (_poOweRows).
+  if (typeof _poOweRows === 'function') _poOweRows(r.id);
   _aggCacheRowCount = -1;
   _projSubAggCacheRowCount = -1;
   renderDailyTable(job.project_id);
@@ -20130,15 +21046,22 @@ function deleteTR(id) {
 // reports. `pred` receives the id as a STRING — daily-row ids come back from the
 // DB as strings after a reload while the owner blobs still carry the original
 // numeric id, so both sides must be compared as strings.
+// `opts.noSave` (the ✕ on a Daily Tracking row, _drRemoveRow): the server
+// lets go of them in the delete's own call, so this page's copies change and
+// nothing is saved whole; what changed goes on `opts.undo`, for a delete
+// refused (_drUndoDetach). The sub code's bulk delete saves them, as before.
 function _detachLinkedRows(pred, opts) {
   const hit = id => id != null && pred(String(id));
+  const noSave = Boolean(opts && opts.noSave);
+  const undo = opts && Array.isArray(opts.undo) ? opts.undo : null;
+  const was = (t, e, k) => { if (undo) undo.push({ t, e, k, v: e[k] }); };
   let nTr = 0, nInv = 0, nPo = 0;
   const poJobs = new Set();
   if (Array.isArray(truckingEntries)) {
-    truckingEntries.forEach(tr => { if (hit(tr.tr_row_id)) { tr.tr_row_id = null; nTr++; } });
+    truckingEntries.forEach(tr => { if (hit(tr.tr_row_id)) { was('tr', tr, 'tr_row_id'); tr.tr_row_id = null; nTr++; } });
   }
   if (Array.isArray(inventoryEntries)) {
-    inventoryEntries.forEach(en => { if (hit(en.inv_row_id)) { en.inv_row_id = null; nInv++; } });
+    inventoryEntries.forEach(en => { if (hit(en.inv_row_id)) { was('inv', en, 'inv_row_id'); en.inv_row_id = null; nInv++; } });
   }
   if (Array.isArray(purchaseOrders)) {
     purchaseOrders.forEach(po => {
@@ -20154,21 +21077,30 @@ function _detachLinkedRows(pred, opts) {
       const keep = po.lines.filter(ln => !drop(ln));
       const before = nPo;
       if (keep.length !== po.lines.length) {
-        po.lines.forEach(ln => {
-          if (!drop(ln) || _poLineFromDaily(ln) || ln.id == null) return;
+        po.lines.forEach((ln, i) => {
+          if (!drop(ln)) return;
+          if (undo) undo.push({ t: 'line', po: po.id, line: ln, i });
+          // Not sent in a whole save where the server drops it itself.
+          if (noSave || _poLineFromDaily(ln) || ln.id == null) return;
           (_poDeletedLines[po.id] || (_poDeletedLines[po.id] = new Set())).add(String(ln.id));
         });
         nPo += po.lines.length - keep.length; po.lines = keep;
       }
-      po.lines.forEach(ln => { if (hit(ln.po_row_id)) { ln.po_row_id = null; _poNoteLinkChange(ln.id, null); nPo++; } });
+      po.lines.forEach(ln => {
+        if (!hit(ln.po_row_id)) return;
+        was('link', ln, 'po_row_id');
+        ln.po_row_id = null;
+        if (!noSave) _poNoteLinkChange(ln.id, null);
+        nPo++;
+      });
       // Every job the order books to: a split order's rows are on several.
       if (nPo !== before) _poProjectIds(po).forEach(pid => poJobs.add(pid));
     });
   }
-  if (nTr) saveTruckingEntries();
-  if (nInv) saveInventoryEntries();
+  if (nTr && !noSave) saveTruckingEntries();
+  if (nInv && !noSave) saveInventoryEntries();
   if (nPo) {
-    savePurchaseOrders();
+    if (!noSave) savePurchaseOrders();
     if (activeTab === 'po') renderPOTab();
     // The job's own purchase-order panel too, or it kept the old total.
     if (typeof renderProjectPOs === 'function') poJobs.forEach(pid => renderProjectPOs(pid));
@@ -26345,6 +27277,8 @@ function renderDailyTable(projId) {
     const isInjected = row.timesheet_entry_id != null && row.timesheet_entry_id !== '';
     const tr = document.createElement('tr');
     if (isInjected) tr.classList.add('injected-row');
+    // The row it was drawn for: its cells' data-i follow that row (_dailyReindex).
+    if (row.id != null && row.id !== '') tr.dataset.rowId = String(row.id);
     tr.innerHTML = `
       <td class="del-cell">
         ${isInjected
@@ -26405,6 +27339,45 @@ function renderDailyTable(projId) {
       });
     }
   });
+}
+
+// The rows under a box with the cursor can move in the job's list while the
+// view waits to be drawn again (a read merged, a delete refused and put back,
+// a row deleted elsewhere taken off): each row drawn (data-row-id) has its
+// cells told where its row stands now, and a row no longer held is given -1,
+// so nothing typed in it lands on the row that took its place.
+function _dailyReindex(projId) {
+  const p = getProj(projId);
+  const tbody = document.getElementById('daily-tbody-' + projId);
+  if (!tbody) return;
+  const at = new Map();
+  ((p && p.dailyRows) || []).forEach((r, k) => { if (r && r.id != null && !at.has(String(r.id))) at.set(String(r.id), k); });
+  [...tbody.children].forEach(tr => {
+    const rid = tr.dataset ? tr.dataset.rowId : undefined;
+    if (rid == null) return;
+    const i = at.has(rid) ? at.get(rid) : -1;
+    tr.querySelectorAll('[data-i]').forEach(el => { if (el.dataset.i !== String(i)) el.dataset.i = String(i); });
+    const sub = tr.querySelector('.cb[data-list^="daily_subcodes:"]');
+    if (sub) sub.dataset.list = 'daily_subcodes:' + i + '|' + projId;
+    const mat = tr.querySelector('td.calc[id^="daily-mat-"]');
+    if (mat) mat.id = 'daily-mat-' + projId + '-' + i;
+    const copy = tr.querySelector('.copy-row-btn');
+    if (copy) copy.setAttribute('onclick', i < 0 ? '' : `copyDailyRow('${projId}',${i})`);
+  });
+}
+
+/** Where the row a Daily Tracking cell was drawn for stands now in `p`'s
+ *  rows (_dailyReindex when it moved), or -1: it is no longer held. */
+function _dailyCellIndex(el, p) {
+  const i = parseInt(el.dataset.i);
+  const tr = el.closest ? el.closest('tr') : null;
+  const rid = tr && tr.dataset ? tr.dataset.rowId : undefined;
+  if (rid == null) return i;
+  const r = Array.isArray(p.dailyRows) ? p.dailyRows[i] : null;
+  if (r && String(r.id) === rid) return i;
+  _dailyReindex(el.dataset.proj);
+  const k = parseInt(el.dataset.i);
+  return isNaN(k) ? -1 : k;
 }
 
 function renderDailyCalcCells(projId, i) {
@@ -30410,6 +31383,8 @@ async function reloadDailyRows(projId) {
   const btn = document.getElementById('daily-fs-reload');
   if (btn) { btn.textContent = '↻ Loading…'; btn.disabled = true; }
   try {
+    // Where this read stands among this tab's own writes (_drApplyFeed).
+    const startSeq = _drNextSeq();
     // 1. Try DB first (project-scoped fetch)
     // division MUST be sent: api/lib/auth.js defaults a missing one to 'turf',
     // so paving and kiewit were asking for turf's rows and getting none back.
@@ -30443,9 +31418,20 @@ async function reloadDailyRows(projId) {
       // deleted since — on screen, and posted again with their cost.
       if (rows) {
         if (rows.length > 0 || (Array.isArray(p.dailyRows) && p.dailyRows.length > 0)) {
-          p.dailyRows = rows;
+          // Merged (not replaced), as the change feed's answers are
+          // (_drApplyFeed): a row with a write of this tab's still to land
+          // keeps this tab's copy, so a Reload clicked while a save is still
+          // in flight can't swap in a stale row and let a follow-up edit
+          // revert the pending change; a row this tab deleted is not put
+          // back while its delete is out; and a row whose write landed after
+          // this read was sent is left as it is. Read whole (no hasMore), a
+          // row the job holds that the read does not carry was deleted.
+          rows.forEach(row => { if (row && (row._projectId == null || row._projectId === '')) row._projectId = projId; });
+          _drApplyFeed(rows, [], startSeq, { whole: body.hasMore ? [] : [projId], load: true, now: true, quiet: true });
           _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
         }
+        // The feed's rows held for this job's older rows, merged now they are in.
+        if (!body.hasMore) _drFeedHistoryIn();
         if (dailyViewProjId === projId) renderDailyTable(projId);
         return;
       }
@@ -31953,7 +32939,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const el  = e.target;
   const tab = el.dataset.tab;
-  const i   = parseInt(el.dataset.i);
+  let   i   = parseInt(el.dataset.i);
   const f   = el.dataset.f;
   if (!tab || isNaN(i) || !f) return;
 
@@ -31964,6 +32950,9 @@ document.addEventListener('input', e => {
   } else if (tab === 'daily') {
     const projId = el.dataset.proj;
     const p = getProj(projId); if (!p) return;
+    // The row this cell was drawn for, wherever it stands now: never the one
+    // that took its place (_dailyCellIndex); gone, nothing is typed into it.
+    if (typeof _dailyCellIndex === 'function') i = _dailyCellIndex(el, p);
     if (!Array.isArray(p.dailyRows) || !p.dailyRows[i]) return;
     // Defense-in-depth for auto-injected rows: only the whitelisted
     // categorization fields are mutable here. Server-side enforces the
@@ -32110,9 +33099,10 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.tab !== 'daily' || !el.dataset.f) return;
-  const i = parseInt(el.dataset.i);
-  if (isNaN(i)) return;
+  if (isNaN(parseInt(el.dataset.i))) return;
   const p = getProj(el.dataset.proj); if (!p) return;
+  // The row this cell was drawn for (see the input handler).
+  const i = typeof _dailyCellIndex === 'function' ? _dailyCellIndex(el, p) : parseInt(el.dataset.i);
   if (!Array.isArray(p.dailyRows) || !p.dailyRows[i]) return;
   // Defense-in-depth: only whitelisted fields are mutable on auto-injected
   // rows. Hours/employee/date/equipment changes go through payroll.html.
@@ -32185,8 +33175,10 @@ document.addEventListener('click', e => {
 
   const i      = parseInt(btn.dataset.i);
   const projId = btn.dataset.proj;
-  // The daily row itself, not only where it sat; see _delRowIndex.
-  const row    = tab === 'daily' ? ((getProj(projId) || {}).dailyRows || [])[i] : null;
+  // The daily row itself, not only where it sat; see _delRowIndex. The one
+  // the ✕ was drawn for, wherever it stands now (_dailyCellIndex).
+  const _dp    = tab === 'daily' ? getProj(projId) : null;
+  const row    = _dp ? (_dp.dailyRows || [])[typeof _dailyCellIndex === 'function' ? _dailyCellIndex(btn, _dp) : i] : null;
 
   const yesLabel = 'Yes';
   const popover = document.createElement('div');
@@ -32239,14 +33231,13 @@ document.addEventListener('click', e => {
       const deletedRow = at >= 0 ? p.dailyRows[at] : null;
       if (deletedRow) {
         p.dailyRows.splice(at, 1);
-        // After any purchase-order save still out, as deletePOLine does: that
+        // One call deletes the row with its delivery on its order and the
+        // links of its ticket and inventory entry (_drRemoveRow): sent after
+        // any purchase-order save still out, as deletePOLine does — that
         // save writes the rows of the deliveries it carries, and one landing
-        // after the DELETE put the row back.
-        _poRowDelete(deletedRow.id);
-        // If a trucking entry owned this daily row, detach it so later field
-        // syncs don't silently no-op and the entry re-counts in reports. A
-        // delivery on a purchase order goes with its row.
-        _detachLinkedRows(id => id === String(deletedRow.id), { withDeliveries: true });
+        // after the delete put the row back. Refused, the row comes back
+        // here with the server's words.
+        _drRemoveRow(deletedRow, projId, at);
       }
       renderDailyTable(projId);
     } else if (tab === 'po') {
@@ -32643,6 +33634,13 @@ const _bootReady = (async () => {
     if (_poSaving || _poSaveFailed || _poDeferredAdopt.length) return;
     if (Object.keys(_poEditedFields).length || Object.keys(_poEditedLines).length
         || Object.keys(_poDeletedLines).length || _poDeletedOrders.size) return;
+    // Nor while a Daily Tracking row's ✕ is out: the stored list still
+    // carries the delivery it let go of, and taken now it came back on screen
+    // (and went with the next save, which the server dropped and blamed on
+    // this person). A ✕ sent or answered while the read is out: older too.
+    if (typeof _drRemovesPending === 'function' && _drRemovesPending()) return;
+    const rmEpoch = typeof _drRemoveEpoch === 'number' ? _drRemoveEpoch : 0;
+    const rmMoved = () => typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch;
     // ...and a read answered before a save that has since landed is older
     // than what that save stored.
     const epoch = _poSaveEpoch;
@@ -32650,7 +33648,7 @@ const _bootReady = (async () => {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
     if (!r.ok) return;
-    if (_poSaving || _poSaveEpoch !== epoch) return;
+    if (_poSaving || _poSaveEpoch !== epoch || rmMoved()) return;
     const data = await r.json();
     const incoming = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
     _poLoadOk = true;
@@ -32660,7 +33658,7 @@ const _bootReady = (async () => {
     _migratePOs(incoming);
     if (JSON.stringify(incoming) === JSON.stringify(purchaseOrders)) return;
     if (_isEditing()) return; // don't overwrite pending edits
-    if (_poSaving || _poSaveEpoch !== epoch) return;
+    if (_poSaving || _poSaveEpoch !== epoch || rmMoved()) return;
     // The version is adopted HERE, with the list it belongs to. Taking it
     // before the bail above left this tab believing it held the newest list
     // while still showing the old one, so its next save skipped the merge that
@@ -32679,6 +33677,10 @@ const _bootReady = (async () => {
   }
 
   async function _pollTrucking() {
+    // Not while a Daily Tracking row's ✕ is out, or across one sent or
+    // answered: the stored list still carries the link it let go of here.
+    if (typeof _drRemovesPending === 'function' && _drRemovesPending()) return;
+    const rmEpoch = typeof _drRemoveEpoch === 'number' ? _drRemoveEpoch : 0;
     const r = await fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
@@ -32687,6 +33689,7 @@ const _bootReady = (async () => {
     const incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
     if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) return;
     if (_isEditing()) return; // don't overwrite pending edits
+    if (typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch) return;
     truckingEntries = incoming;
     if (activeTab === 'trucking') renderTruckingTab();
   }
@@ -32699,12 +33702,16 @@ const _bootReady = (async () => {
 
   async function _pollInventory() {
     if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;   // not read below level 3 (loadInventoryEntries)
+    // Not across a Daily Tracking row's ✕ (see _pollTrucking).
+    if (typeof _drRemovesPending === 'function' && _drRemovesPending()) return;
+    const rmEpoch = typeof _drRemoveEpoch === 'number' ? _drRemoveEpoch : 0;
     const got = await apiGetChecked('fct_kiewit_inventory');
     // A failed read is not an empty list — see _pollCostRows.
     if (!got.ok) return;
     const incoming = Array.isArray(got.value) ? got.value : [];
     if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; return; }
     if (_isEditing()) return; // don't overwrite pending edits
+    if (typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch) return;
     const _invBefore = inventoryEntries;
     inventoryEntries = incoming;
     _inventoryLoaded = true;
@@ -32788,6 +33795,8 @@ const _bootReady = (async () => {
         _pollCrm(),
         _pollSoe(),
         _pollProjects(),
+        // Other people's Daily Tracking rows: the change feed (_pollDailyRows).
+        _pollDailyRows(),
       ]);
     } finally {
       _pollCycleBusy = false;
@@ -32875,7 +33884,7 @@ const _bootReady = (async () => {
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule', 'fin-settings']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'cs-template', 'scale', 'job', 'conschedule', 'daily', 'fin-settings']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -32892,6 +33901,10 @@ const _bootReady = (async () => {
       if (typeof _finLoadBonus === 'function' && typeof _finBonusFromServer !== 'undefined' && _finBonusFromServer) {
         Promise.resolve(_finLoadBonus()).catch(() => {});
       }
+    } else if (kind === 'daily') {
+      // A daily entry changed (a Mathis card from PR 6 G8; until then no
+      // one announces it): the change feed's read now, not at the next poll.
+      _pollDailyRows().catch(() => {});
     } else if (kind === 'conschedule') {
       if (typeof _csRecordsRead === 'function') _csRecordsRead().catch(() => {});
     } else if (kind === 'lists') {
