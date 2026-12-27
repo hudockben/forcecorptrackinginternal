@@ -4313,7 +4313,7 @@ const DIVISION    = 'turf';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '10';
+const FCT_PAGE_REV = '11';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -15313,6 +15313,1201 @@ if (typeof window !== 'undefined' && window) {
 }
 /* ══ TICKET OPS: end ═══════════════════════════════════════════════════════ */
 
+/* ══ INVENTORY OPS: begin ═══════════════════════════════════════════════════
+   The Infill Inventory tab saves one entry at a time (build 11).
+   Until now every edit of an entry saved the whole inventory list (PUT
+   /api/data/fct_inventory), and wrote the entry's cost row in Daily Tracking
+   from here: a PUT of the row (_syncINVRowField), or on a job change a DELETE
+   of the old row and a POST of the new one. Two people changing two entries
+   at once each saved the list as they had it, and the later save undid the
+   earlier one.
+
+   Now a change goes to the server as one op on one entry (POST
+   /api/data/fct_inventory: add, set or remove), and the server changes the
+   entry, its cost row, the order its row names and the Turf mirror together:
+   - a typed box is sent 800 ms after its last keystroke (as a Daily
+     Tracking box is), or at once when the cursor leaves the tab's boxes,
+     the tab is hidden or the page is left; a pick (job, employee, job class,
+     rubber type, machine, supplier) is sent at once, with what it fills in
+     (an employee's job class and rate, a machine's unit cost); bags go with
+     the poundage worked out from them;
+   - one op of an entry is out at a time: what is changed meanwhile goes in
+     the next `set`, which names only the fields changed, in the order they
+     were last changed (one changed again goes after the others): the server
+     writes the cost row field by field, and bags and units purchased both
+     write its units, so the row ends with the last change, as today's
+     writes left it;
+   - a pick's fill-ins (an employee's job class and rate, a machine's unit
+     cost) go on the entry; its cost row takes the name picked alone
+     (rowFields), as today's code writes it;
+   - a job change sends the job alone: the server deletes the old cost row
+     and makes the new one, and answers its id; what was changed beside it
+     goes in the next set;
+   - + New Entry and the copy button each send one `add` (the server numbers
+     the entry, and puts it at the end of the list: so does this page); the
+     ✕ sends a `remove` (its cost row goes with it: marked deleted here at
+     once, so no Daily Tracking save of it goes after, and the remove waits
+     once for one that is out, as a row's own delete does);
+   - each op carries a request id (rid). An answer lost (none came, a server
+     error, the list busy, the login run out) is asked for again under the
+     same id while the page is open, and the server makes the change once;
+   - the answer's entry and cost row are taken on: the entry's fields, but
+     not those changed here since, and not its read marker (_l): only a read
+     of the whole list gives that, and taken from an op it made this page's
+     next whole save look newer than the reads it holds; the row through the
+     daily rows feed's own entry points (_trOpRows: _drLanded, _drApplyFeed),
+     so a feed read sent before it does not undo it, and an edit of the row
+     still owed is not written over; but not a row the feed has taken off
+     since the op was sent (deleted on another screen); the order it moved
+     (_drAdoptPO);
+   - a field changed here goes on this page's copy of the entry's cost row
+     too, and on a Daily Tracking save of the row kept to send again, with no
+     write of its own (_invOpMirror); a set waits once while a save of that
+     row is out. A save of the row owed when the op lands, or landing after
+     it, carried the old values and put them back;
+   - an entry deleted on another screen is taken off the list here with a
+     line that says so (never dropped without a word); a change refused is
+     said in the server's words, the entry put back as the server last gave
+     it here (a read, an answer), and the list read again;
+   - the minute's read of the list (_pollInventory) takes each entry as read,
+     with this page's values only where it still owes an op, or an answer
+     taken since the read was sent gave what the read does not carry; and
+     does not bring back one deleted here. An entry kept whole from an older
+     read beside the others from this one made the next whole save undo
+     other people's changes of it;
+   - a read that carries a job change still out takes the new row link it
+     gives (the old row is deleted);
+   - the page asks before it is left while an op is waiting or out; left
+     with fields changed behind an op that is out, those go too, as
+     keepalive, in a set of their own (behind an add out, the entry whole
+     too, in an add of its own: the set alone could reach the server before
+     the entry); a ✕ owed behind an op out goes too, under the request id it
+     goes with later;
+   - a whole save left (saveInventoryEntries: a Daily Tracking delete that
+     lets go of an entry's row, a list put back) waits for the ops, and
+     leaves out the entries added here that no read of the list has carried
+     yet: their add stamps would make the copy look newer than what it read.
+     Where the copy dates its read (_l) before an answer taken here, the list
+     is read first and the save is that read with this page's own changes on
+     it: the copy's fields taken from its own ops' answers looked like changes
+     made after its read, and wrote over other people's later changes.
+   A server without the ops (the POST answered 405, or 404 "Not a list" from
+   an older server) gets today's saves instead, from then on, for what was
+   waiting too: the whole list and the cost-row writes.
+   Level 3 and admin only, as the tab is: below that nothing is loaded and
+   no op is sent. On tracker.html only (the other job pages have no tab). */
+
+const _INV_OP_WAIT_MS = 800;
+// The fields a page sends (api/lib/linked-entries.js INV_PAGE_FIELDS); the
+// server keeps the rest: id, number, link, stamps.
+const _INV_OP_FIELDS = ['date', 'project_id', 'employee', 'job_class', 'rate', 'hours', 'rubber_type',
+  'bags_produced', 'total_poundage', 'equipment', 'equip_unit_cost', 'equip_hours', 'material', 'supplier', 'po_num',
+  'units_purchased', 'unit_cost'];
+// What else an entry holds that the server keeps (an add's own).
+const _INV_OP_OWN = ['id', 'inv_number', 'project_id', 'inv_row_id'];
+// The running summary at the top of the tab is worked out from these: one
+// changed draws the tab again.
+const _INV_OP_SUMMARY = ['project_id', 'rubber_type', 'bags_produced', 'total_poundage'];
+// The money cells of a row on the tab follow these.
+const _INV_OP_MONEY = ['rate', 'hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'bags_produced'];
+// An entry's field → its cost row's (api/lib/linked-entries.js INV_ROW_MAP,
+// as _syncINVRowField writes it).
+const _INV_OP_ROW = { employee: 'employee', job_class: 'job_class', rate: 'rate', hours: 'labor_hours', equipment: 'equipment',
+  equip_unit_cost: 'equip_unit_cost', equip_hours: 'equip_hours', material: 'material', supplier: 'supplier',
+  po_num: 'po_num', units_purchased: 'units_purchased', unit_cost: 'unit_cost', date: 'date' };
+const _invOpTab = 'tab.' + Date.now().toString(36) + '.' + Math.random().toString(36).slice(2, 10);
+let _invOpN = 0;
+// The server takes no inventory ops: today's saves from then on.
+let _invOpOff = false;
+// Entry id → its queue (_invOpQueue).
+const _invOps = new Map();
+// One counter for this tab's reads of the list and the op answers taken.
+let _invOpSeq = 0;
+// Entry id → the counter when an op answer of it was taken here, and when
+// its delete was (answered, or said by the server).
+const _invOpLanded = Object.create(null);
+const _invOpGone = Object.create(null);
+// Entries added here that no read of the list taken on has carried yet.
+const _invOpUnread = new Set();
+// Entry id → the entry as the server last gave it here (a read, an op's
+// answer): what a change the server refused goes back to.
+const _invOpSaved = new Map();
+// Entry id → the op answers taken here, newest last: { seq: the counter,
+// at: the write's version (_trOpVer), keys: the fields it gave } (_invOpMerge).
+const _invOpAns = new Map();
+// Whole saves waiting for the ops to settle (_invOpHolds).
+const _invOpAfter = [];
+// One counter for the changes made here (_invOpSet): the order they go in.
+let _invOpEditN = 0;
+// The counter (_invOpSeq) when an op's answer was last taken here.
+let _invOpTakeSeq = 0;
+// The read of the list a held whole save waits on (_invOpRead), and its
+// answer once in: { seq: the counter when it was sent, list }.
+let _invOpReading = false;
+let _invOpReadList = null;
+// A draw held back while a box of the tab has the cursor (_invOpDraw).
+let _invOpUndrawn = false;
+// The answers the server gives an add of an entry it holds already, or removed.
+const _INV_OP_THERE = 'That entry is already in the list, so nothing was added.';
+const _INV_OP_REMOVED = 'That entry was removed, so it was not added again.';
+
+/** The ops are on: the server takes them, and this login is level 3 or admin (the tab's own). */
+function _invOpOn() {
+  return !_invOpOff && !(typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false);
+}
+function _invOpEntry(id) {
+  return (Array.isArray(inventoryEntries) ? inventoryEntries : []).find(e => e && e.id != null && String(e.id) === String(id)) || null;
+}
+function _invOpValue(v) { return v == null ? '' : String(v); }
+/** This browser's copy of the list (as saveInventoryEntries keeps it). */
+function _invKeepCopy() {
+  if (typeof _inventoryLoaded !== 'undefined' && !_inventoryLoaded) return;
+  const copy = JSON.stringify(inventoryEntries);
+  try { localStorage.setItem('fct_inventory' + _FCT_CACHE_SCOPE, copy); } catch { _fctSetMakingRoom('fct_inventory' + _FCT_CACHE_SCOPE, copy); }
+}
+/**
+ * An entry's queue: fields typed and waiting out their pause (wait: field →
+ * timer), fields due (ready), the op out, an add or a remove still to send,
+ * the entry as removed here (put back if the server refuses), the job it was
+ * on before a job change not answered yet, the fields whose cost-row
+ * write today's saves would make (sync: for the fallback, and a set's
+ * rowFields), when each field was last changed (at: _invOpEditN), a ✕'s
+ * request id (removeRid) and the cost row it marked deleted (rowGone).
+ */
+function _invOpQueue(id) {
+  let q = _invOps.get(id);
+  if (!q) {
+    q = { wait: new Map(), ready: new Set(), out: null, add: false, remove: false, removed: null, jobFrom: undefined,
+      rowWait: false, sync: new Set(), at: new Map(), removeRid: null, rowGone: null };
+    _invOps.set(id, q);
+  }
+  return q;
+}
+function _invOpBusy(q) { return Boolean(q && (q.wait.size || q.ready.size || q.out || q.add || q.remove)); }
+/** How many entries have an op waiting or out. */
+function _invOpsOwed() {
+  let n = 0;
+  _invOps.forEach(q => { if (_invOpBusy(q)) n++; });
+  return n;
+}
+/** The counter when a read of the list is sent (_invOpMerge). */
+function _invOpReadSeq() { return ++_invOpSeq; }
+/** This page's copy of the entry wins over a read sent at `seq`. */
+function _invOpHeld(id, seq) {
+  return _invOpBusy(_invOps.get(id)) || (_invOpLanded[id] !== undefined && _invOpLanded[id] > seq);
+}
+/** The server's entry, as last given here (_invOpSaved). */
+function _invOpKeep(e) {
+  if (!e || typeof e !== 'object' || Array.isArray(e) || e.id == null) return;
+  _invOpSaved.set(String(e.id), Object.assign({}, e));
+}
+/** The list as loaded (loadInventoryEntries): what each entry goes back to. */
+function _invOpLoaded(list) {
+  _invOpSaved.clear();
+  (Array.isArray(list) ? list : []).forEach(_invOpKeep);
+}
+/** An entry as an add leaves it on the server: its own keys and the fields a page sends, no stamps (a copy's are its source's). */
+function _invOpFresh(en) {
+  if (!en || typeof en !== 'object') return en;
+  Object.keys(en).forEach(k => { if (!_INV_OP_OWN.includes(k) && !_INV_OP_FIELDS.includes(k)) delete en[k]; });
+  return en;
+}
+/**
+ * These fields of `en`, as the server writes them on its cost row
+ * (_syncINVRowField's mapping), put on this page's copy of the row and on a
+ * write of the row kept to send again (the write-ahead log), with no write of
+ * their own: a Daily Tracking save of the row then carries them. Only where
+ * the row is on the entry's job here (no job change owed), and only keys the
+ * row holds.
+ */
+function _invOpMirror(en, names, q) {
+  if (!en || en.inv_row_id == null || en.inv_row_id === '' || !en.project_id) return;
+  if (q && (q.wait.has('project_id') || q.ready.has('project_id') || (q.out && (q.out.fields || []).includes('project_id')))) return;
+  const rid = String(en.inv_row_id);
+  if (typeof _deletedRowIds !== 'undefined' && _deletedRowIds.has(rid)) return;
+  const proj = typeof getProj === 'function' ? getProj(en.project_id) : null;
+  const row = proj && Array.isArray(proj.dailyRows) ? proj.dailyRows.find(r => r && String(r.id) === rid) : null;
+  if (!row) return;
+  const vals = {};
+  const n = v => parseFloat(v) || 0;
+  (Array.isArray(names) ? names : []).forEach(f => {
+    if (_INV_OP_ROW[f]) vals[_INV_OP_ROW[f]] = _invOpValue(en[f] || '');
+    if (f === 'rubber_type') vals.material = en.rubber_type ? `${en.rubber_type} Rubber Infill` : _invOpValue(en.material || '');
+    if (f === 'units_purchased' || f === 'unit_cost') vals.material_cost = String(n(en.units_purchased) * n(en.unit_cost));
+    if (f === 'bags_produced') {
+      vals.units_purchased = _invOpValue(en.bags_produced || '');
+      vals.quantity = _invOpValue(en.bags_produced || '');
+      vals.material_cost = String(n(en.bags_produced) * n(en.unit_cost));
+    }
+  });
+  const put = r => {
+    let k = 0;
+    Object.keys(vals).forEach(c => { if (c in r && r[c] !== vals[c]) { r[c] = vals[c]; k++; } });
+    return k;
+  };
+  if (put(row) && typeof _aggCacheRowCount !== 'undefined') { _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1; }
+  if (typeof _walRead !== 'function' || typeof _walWrite !== 'function') return;
+  const wal = _walRead();
+  let k = 0;
+  ['put_', 'post_'].forEach(p => { const w = wal[p + rid]; if (w && w.row && typeof w.row === 'object') k += put(w.row); });
+  if (k) _walWrite(wal);
+}
+
+/**
+ * These fields of `en` were changed here: sent in a `set` (typed ones after
+ * their pause; opts.now at once). opts.jobFrom: the job before a job change;
+ * opts.sync: the fields today's save writes the cost row of (the fallback's).
+ * False where the ops are off: the caller saves as before.
+ */
+function _invOpSet(en, fields, opts) {
+  if (!_invOpOn() || !en || en.id == null || en.id === '') return false;
+  opts = opts || {};
+  const id = String(en.id);
+  const q = _invOpQueue(id);
+  if (q.remove || q.removed) return true;
+  let names = (Array.isArray(fields) ? fields : [fields]).filter(f => _INV_OP_FIELDS.includes(f));
+  // A box left after its typed value went (its change event), or a pick of
+  // what is stored: nothing new to send.
+  if (opts.now) names = names.filter(f => !_invOpHas(id, q, f, en));
+  if (!names.length) {
+    if (!_invOpBusy(q)) _invOps.delete(id);
+    return true;
+  }
+  if (names.includes('project_id') && q.jobFrom === undefined) q.jobFrom = _invOpValue(opts.jobFrom);
+  (Array.isArray(opts.sync) ? opts.sync.filter(f => names.includes(f)) : names).forEach(f => { if (_INV_OP_FIELDS.includes(f)) q.sync.add(f); });
+  // One pause for the fields of one change (bags and their poundage): due
+  // together, so they go in one set.
+  const timer = opts.now || !names.length ? null : setTimeout(() => {
+    if (_invOps.get(id) !== q) return;
+    let due = false;
+    names.forEach(f => { if (q.wait.get(f) === timer) { q.wait.delete(f); q.ready.add(f); due = true; } });
+    if (due) _invOpPump(id);
+  }, _INV_OP_WAIT_MS);
+  names.forEach(f => {
+    const was = q.wait.get(f);
+    q.wait.delete(f);
+    // A pause another field still waits on runs on for it.
+    if (was !== undefined && ![...q.wait.values()].includes(was)) clearTimeout(was);
+    if (timer) q.wait.set(f, timer); else q.ready.add(f);
+    q.at.set(f, ++_invOpEditN);
+  });
+  // On this page's copy of the cost row: the fields today's code writes it
+  // with (a pick's fill-ins are the entry's alone).
+  _invOpMirror(en, names.filter(f => q.sync.has(f)), q);
+  _invKeepCopy();
+  _invOpPump(id);
+  return true;
+}
+/**
+ * The server has this field of the entry as it is here already: not waiting
+ * or due, and the op out carries this value, or (none out with it) the server
+ * last gave it here (_invOpSaved).
+ */
+function _invOpHas(id, q, f, en) {
+  if (q.wait.has(f) || q.ready.has(f)) return false;
+  const v = _invOpValue(en[f]);
+  const out = q.out && q.out.body;
+  if (out && out.op === 'add') return Boolean(out.entry) && Object.prototype.hasOwnProperty.call(out.entry, f) && out.entry[f] === v;
+  if (out && out.fields && Object.prototype.hasOwnProperty.call(out.fields, f)) return out.fields[f] === v;
+  if (q.add) return false;
+  const saved = _invOpSaved.get(id);
+  return Boolean(saved) && Object.prototype.hasOwnProperty.call(saved, f) && _invOpValue(saved[f]) === v;
+}
+/** These fields in the order they were last changed here (q.at), each once. */
+function _invOpByEdit(q, names) {
+  return [...new Set(names)].sort((a, b) => (q.at.get(a) || 0) - (q.at.get(b) || 0));
+}
+/**
+ * A set's rowFields: of the fields it carries that write the cost row, those
+ * today's code writes it with (q.sync); null when that is all of them. A
+ * pick's fill-ins (an employee's job class and rate, a machine's unit cost)
+ * are the entry's alone, as before.
+ */
+function _invOpRowFields(q, names) {
+  const mapped = names.filter(f => _INV_OP_ROW[f] || f === 'rubber_type' || f === 'bags_produced');
+  const onRow = mapped.filter(f => q.sync.has(f));
+  return onRow.length === mapped.length ? null : onRow;
+}
+/** The entry whole, as an add sends it: its id and the fields a page sends. */
+function _invOpAddBody(id, en) {
+  const entry = { id };
+  _INV_OP_FIELDS.forEach(f => { if (en[f] !== undefined) entry[f] = _invOpValue(en[f]); });
+  return { op: 'add', id, entry };
+}
+/**
+ * A new entry (+ New Entry, a copy), sent as an `add` (the server numbers it).
+ * `after`: a copy's source, where today's code puts the copy (the fallback's).
+ * False as _invOpSet.
+ */
+function _invOpAdd(en, after) {
+  if (!_invOpOn() || !en || en.id == null || en.id === '') return false;
+  const id = String(en.id);
+  const q = _invOpQueue(id);
+  q.add = true;
+  if (after != null) q.after = String(after);
+  _invOpUnread.add(id);
+  _invKeepCopy();
+  _invOpPump(id);
+  return true;
+}
+/** The ✕ on an entry: a `remove` (its cost row goes with it). False as _invOpSet. */
+function _invOpRemove(en) {
+  if (!_invOpOn() || !en || en.id == null || en.id === '') return false;
+  const id = String(en.id);
+  const q = _invOpQueue(id);
+  q.wait.forEach(t => clearTimeout(t));
+  q.wait.clear();
+  q.ready.clear();
+  const at = Array.isArray(inventoryEntries) ? inventoryEntries.indexOf(en) : -1;
+  q.removed = { en, at: at < 0 ? 0 : at };
+  if (q.add && !q.out) {
+    // Never sent: there is nothing of it on the server.
+    _invOps.delete(id);
+    _invOpUnread.delete(id);
+    _invOpSettled();
+    return true;
+  }
+  q.remove = true;
+  // Its request id now: a page left before it goes sends it under this one
+  // (_invOpLeaveSet), and the server makes it once.
+  q.removeRid = _invOpTab + '.' + (++_invOpN);
+  // Its cost row goes with it on the server: marked deleted here now.
+  _invOpRowGoing(q, en);
+  _invOpPump(id);
+  return true;
+}
+/**
+ * The cost row an op deletes on the server (a ✕'s, a job change's old row):
+ * marked deleted here as it goes, as a row's own delete does (drDelete), so
+ * no Daily Tracking save of it goes after it (refused, the row removed).
+ */
+function _invOpRowGoing(q, en) {
+  const row = en && en.inv_row_id != null && en.inv_row_id !== '' ? String(en.inv_row_id) : '';
+  if (!row || q.rowGone || typeof _drMarkDeleted !== 'function' || typeof _deletedRowIds === 'undefined' || _deletedRowIds.has(row)) return;
+  _drMarkDeleted(row);
+  if (typeof _drDeleting === 'function') _drDeleting(row);
+  q.rowGone = row;
+}
+/** That row, the op not made: not deleted (put back), or deleted (said by the server). */
+function _invOpRowBack(q, deleted) {
+  const row = q && q.rowGone;
+  if (!row) return;
+  q.rowGone = null;
+  if (deleted) { if (typeof _drLanded === 'function') _drLanded([row], true); return; }
+  if (typeof _drDeleteDropped === 'function') _drDeleteDropped(row);
+  if (typeof _deletedRowIds !== 'undefined') _deletedRowIds.delete(row);
+}
+
+/** Send what is due of this entry, unless an op of it is out. */
+function _invOpPump(id, keepalive) {
+  if (_invOpOff) return;
+  const q = _invOps.get(id);
+  if (!q || q.out) return;
+  let body = null;
+  let fields = [];
+  let rid = null;
+  if (q.add) {
+    q.add = false;
+    const en = _invOpEntry(id);
+    if (en) {
+      // What was changed before it went is in it.
+      q.wait.forEach(t => clearTimeout(t));
+      q.wait.clear();
+      q.ready.clear();
+      body = _invOpAddBody(id, en);
+    }
+  } else if (q.remove) {
+    // A Daily Tracking save of its cost row out: the remove goes once it
+    // lands (the row deleted after it, not before: no 409 for it).
+    if (!keepalive && q.removed && q.removed.en && _invOpRowOut(id, q, q.removed.en)) return;
+    body = { op: 'remove', id };
+    rid = q.removeRid;
+  } else if (q.ready.size) {
+    const en = _invOpEntry(id);
+    if (!en) {
+      q.ready.clear();
+    } else {
+      // A Daily Tracking save of its cost row out: this goes once it lands,
+      // so the row ends with this change, not the save's older values.
+      if (!keepalive && _invOpRowOut(id, q, en)) return;
+      // In the order they were last changed: the server writes the row in it.
+      fields = _invOpByEdit(q, [...q.ready]);
+      // A job change goes alone: refused, only the job and its row link go
+      // back; what was changed beside it goes in the next set, to the row
+      // the entry then has.
+      if (fields.includes('project_id')) fields = ['project_id'];
+      fields.forEach(f => q.ready.delete(f));
+      const sent = {};
+      fields.forEach(f => { sent[f] = _invOpValue(en[f]); });
+      body = { op: 'set', id, fields: sent };
+      // A job change deletes the old row on the server: marked deleted here now.
+      if (fields.includes('project_id')) _invOpRowGoing(q, en);
+      const onRow = fields.includes('project_id') ? null : _invOpRowFields(q, fields);
+      if (onRow) body.rowFields = onRow;
+    }
+  }
+  if (!body) {
+    if (!_invOpBusy(q)) {
+      _invOps.delete(id);
+      _invOpSettled();
+    }
+    return;
+  }
+  const out = { body: Object.assign({ rid: rid || _invOpTab + '.' + (++_invOpN) }, body), fields, tries: 0, timer: null };
+  q.out = out;
+  _invOpSend(id, q, out, keepalive);
+}
+
+/**
+ * A Daily Tracking write of the entry's cost row in flight: the set waits
+ * for it (true), once, as long as a DELETE of the row would
+ * (_drWaitForWrites); then it goes.
+ */
+function _invOpRowOut(id, q, en) {
+  if (q.rowWait === 'done') { q.rowWait = false; return false; }
+  if (q.rowWait) return true;
+  const rid = en.inv_row_id != null && en.inv_row_id !== '' ? String(en.inv_row_id) : '';
+  if (!rid || typeof _drRowWrites === 'undefined' || !_drRowWrites[rid] || typeof _drWaitForWrites !== 'function') return false;
+  q.rowWait = true;
+  _drWaitForWrites([rid]).then(() => {
+    q.rowWait = 'done';
+    if (_invOps.get(id) === q) _invOpPump(id);
+  });
+  return true;
+}
+
+async function _invOpSend(id, q, out, keepalive) {
+  const init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+    body: JSON.stringify(out.body),
+  };
+  // As keepalive only while it fits beside what is out (_keepaliveTake).
+  const release = keepalive && typeof _keepaliveTake === 'function' ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
+  out.sending = true;
+  // The daily rows feed's counter when it first went (_invOpRows).
+  if (out.drSeq === undefined && typeof _drNextSeq === 'function') out.drSeq = _drNextSeq();
+  if (typeof _drSaveStart === 'function') _drSaveStart();
+  let r = null, j = null;
+  try {
+    r = await fetch(`${API_BASE}/data/fct_inventory`, init);
+    try { j = await r.clone().json(); } catch (_) { j = null; }
+  } catch (_) {
+    r = null;
+  } finally {
+    if (release) release();
+    out.sending = false;
+  }
+  // Let go of meanwhile (the fallback, a delete said by a list save): nothing more to do with it here.
+  if (_invOps.get(id) !== q || q.out !== out) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    return;
+  }
+  _invOpAnswer(id, q, out, r, j);
+}
+
+/** What the server said to an op, and what follows. */
+function _invOpAnswer(id, q, out, r, j) {
+  const status = r ? r.status : 0;
+  const err = j && typeof j.error === 'string' ? j.error : '';
+  const detail = j && typeof j.detail === 'string' ? j.detail : '';
+  const op = out.body.op;
+  // A server without the ops (405, or an older server's 404 "Not a list"):
+  // today's saves, for this and all that waits.
+  if (r && (status === 405 || (status === 404 && !(err === 'Not found' && detail)))) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    _invOpFallback();
+    return;
+  }
+  // No answer, a server error, the list busy, the login run out: asked for
+  // again under the same request id (the server makes it once).
+  if (!r || status >= 500 || status === 408 || status === 429 || status === 401 || (status === 409 && err === 'Busy')) {
+    if (typeof _drSaveFail === 'function') _drSaveFail('Not saved yet, trying again');
+    if (status === 401 && typeof _showSaveError === 'function') _showSaveError(true);
+    _invOpLost(id, q, out);
+    return;
+  }
+  q.out = null;
+  if (r.ok) {
+    if (typeof _drSaveOk === 'function') _drSaveOk();
+    _invOpTake(id, q, out, j && typeof j === 'object' ? j : {}, r);
+  } else {
+    if (typeof _drSaveFail === 'function') _drSaveFail('Not saved');
+    if (op === 'remove' && ((status === 409 && err === 'Gone') || status === 404)) {
+      // Deleted already, on another screen: as asked.
+      _invOpRowBack(q, true);
+      _invOpGone[id] = ++_invOpSeq;
+      _invOps.delete(id);
+      _invOpUnread.delete(id);
+    } else if (op === 'set' && status === 409 && err === 'Gone' && q.remove) {
+      // Deleted, its ✕ here owed (sent as the page was left, or deleted on
+      // another screen too): its remove goes next, as asked; nothing to say.
+    } else if (op === 'set' && status === 409 && err === 'Gone') {
+      _invOpDropGone([id], 'change');
+    } else if (op === 'set' && status === 404) {
+      // Not in the list, with no record of a delete: an older tab's whole
+      // save left it out, as before the ops. Put back as those tabs do, by
+      // the whole list saved with it (merged by the server).
+      q.wait.forEach(t => clearTimeout(t));
+      _invOps.delete(id);
+      _invOpRowBack(q, false);
+      if (typeof saveInventoryEntries === 'function') saveInventoryEntries();
+    } else if (op === 'add' && detail === _INV_OP_THERE) {
+      // On the server already: its copy is read.
+      if (typeof _invReread === 'function') _invReread();
+    } else if (op === 'add' && detail === _INV_OP_REMOVED) {
+      _invOpDropGone([id], 'change');
+    } else {
+      _invOpRefused(id, q, out, detail || err);
+    }
+  }
+  _invOpPump(id);
+  _invOpSettled();
+}
+
+/** An answer lost: asked for again, later and later, while the page is open. */
+function _invOpLost(id, q, out) {
+  out.tries++;
+  clearTimeout(out.timer);
+  out.timer = setTimeout(() => _invOpResend(id, q, out), Math.min(30000, 1000 * Math.pow(2, Math.min(out.tries, 5))));
+}
+function _invOpResend(id, q, out, keepalive) {
+  if (_invOpOff || _invOps.get(id) !== q || q.out !== out || out.sending) return;
+  clearTimeout(out.timer);
+  out.timer = null;
+  _invOpSend(id, q, out, keepalive);
+}
+
+/** An op answered: its entry, cost row and order taken on. */
+function _invOpTake(id, q, out, j, r) {
+  if (typeof _drAdoptPO === 'function') _drAdoptPO(r);
+  const op = out.body.op;
+  _invOpLanded[id] = ++_invOpSeq;
+  _invOpTakeSeq = _invOpLanded[id];
+  if (op !== 'remove') _invOpNoted(id, _invOpLanded[id], j.entry);
+  const dropped = _invOpRows(j.row && typeof j.row === 'object' ? [j.row] : [], j.deleted, out.drSeq);
+  if (op === 'remove') {
+    // Its cost row: deleted with it, or (not linked as the server held it) not.
+    const deleted = (Array.isArray(j.deleted) ? j.deleted : []).map(String);
+    _invOpRowBack(q, Boolean(q.rowGone) && deleted.includes(q.rowGone));
+    _invOpGone[id] = _invOpLanded[id];
+    _invOps.delete(id);
+    _invOpUnread.delete(id);
+    return;
+  }
+  // Saved: the fallback no longer owes their row writes (unless changed again since).
+  (op === 'add' ? [...q.sync] : out.fields).forEach(f => { if (!q.wait.has(f) && !q.ready.has(f)) q.sync.delete(f); });
+  // An add answered: the entry where the server put it (_invOpFallback's copy placing not owed).
+  if (op === 'add') q.after = undefined;
+  if (op === 'set' && out.fields.includes('project_id')) {
+    // The old row: deleted with the job change, or (not linked as the server held it) not.
+    const deleted = (Array.isArray(j.deleted) ? j.deleted : []).map(String);
+    _invOpRowBack(q, Boolean(q.rowGone) && deleted.includes(q.rowGone));
+    // The job it is on now, for a job change made since and not answered.
+    q.jobFrom = q.wait.has('project_id') || q.ready.has('project_id') ? _invOpValue(out.body.fields.project_id) : undefined;
+  }
+  const en = q.removed ? null : _invOpEntry(id);
+  if (en) _invOpAdopt(en, q, j.entry, dropped);
+}
+/**
+ * An answer's cost rows through the feed (_trOpRows), but not one the feed
+ * has taken off this page since the op was first sent (`sentSeq`, the feed's
+ * counter then): a read sent after the op said it was deleted (on another
+ * screen), which the answer, made before, does not know. The ids left out.
+ */
+function _invOpRows(rows, deleted, sentSeq) {
+  const dropped = new Set();
+  const held = id => typeof _drJobs === 'function'
+    && _drJobs().some(p => Array.isArray(p.dailyRows) && p.dailyRows.some(r => r && String(r.id) === id));
+  const took = (Array.isArray(rows) ? rows : []).filter(r => {
+    if (!r || typeof r !== 'object' || r.id == null || r.id === '') return true;
+    const id = String(r.id);
+    const later = sentSeq !== undefined && typeof _drLandedSeq !== 'undefined' && _drLandedSeq[id] !== undefined && _drLandedSeq[id] > sentSeq;
+    if (later && !held(id)) { dropped.add(id); return false; }
+    return true;
+  });
+  _trOpRows(took, deleted);
+  return dropped;
+}
+
+/** An op's answer, as the server gave its entry: noted for the reads (_invOpMerge), and as last saved. */
+function _invOpNoted(id, seq, e) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return;
+  const at = _trOpVer(e._l);
+  const list = _invOpAns.get(id) || [];
+  list.push({ seq, at, keys: Object.keys(e).filter(k => k !== '_l' && k !== 'id' && k !== '__proto__') });
+  _invOpAns.set(id, list.slice(-8));
+  const was = _invOpSaved.get(id);
+  const wasAt = was ? _trOpVer(was._l) : '';
+  if (!wasAt || !at || wasAt < at) _invOpKeep(Object.assign({}, e, { id }));
+}
+
+/** The server's entry on this page's: every field but those changed here since. */
+function _invOpAdopt(en, q, e, dropped) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return;
+  const dirty = f => q.wait.has(f) || q.ready.has(f);
+  const gone = dropped instanceof Set ? dropped : new Set();
+  const del = typeof _deletedRowIds !== 'undefined' ? _deletedRowIds : new Set();
+  // A read taken here since carries this write already (its _l): what it
+  // read stands, other people's changes made after this write with it. But
+  // a row link it left as this page's (a job change out as it was read) to
+  // a row this answer deleted: the answer's.
+  const at = _trOpVer(e._l);
+  const mine = _trOpVer(en._l);
+  if (at && mine && mine >= at) {
+    const link = e.inv_row_id != null && e.inv_row_id !== '' ? String(e.inv_row_id) : '';
+    const held = en.inv_row_id != null && en.inv_row_id !== '' ? String(en.inv_row_id) : '';
+    if (link && held && link !== held && !dirty('project_id') && del.has(held) && !del.has(link) && !gone.has(link)) {
+      en.inv_row_id = e.inv_row_id;
+      _invKeepCopy();
+    }
+    return;
+  }
+  let draw = false, money = false;
+  const took = [];
+  Object.keys(e).forEach(k => {
+    if (k === '_l' || k === 'id' || k === '__proto__' || k === 'constructor' || k === 'prototype' || dirty(k)) return;
+    // A link to a row deleted here stays let go of (the ✕ on the row), and
+    // to one the feed took off since the op was sent (_invOpRows).
+    if (k === 'inv_row_id' && e[k] != null && e[k] !== '' && (del.has(String(e[k])) || gone.has(String(e[k])))) return;
+    const v = e[k];
+    if (_invOpValue(en[k]) === _invOpValue(v) && (en[k] == null) === (v == null)) return;
+    took.push(k);
+    if (v === undefined) delete en[k]; else en[k] = v;
+    // Not shown on the tab: nothing to draw.
+    if (k.charAt(0) === '_' || k === 'inv_row_id') return;
+    if (_INV_OP_MONEY.includes(k)) money = true;
+    if (!_invOpShow(en, k)) draw = true;
+  });
+  // Its cost row's save owed or out (the feed leaves the answer's row): what
+  // this took goes on this page's copy of the row, which that save sends.
+  if (took.length && en.inv_row_id != null && en.inv_row_id !== '' && typeof _drRowHasPendingWrite === 'function'
+      && _drRowHasPendingWrite(String(en.inv_row_id))) _invOpMirror(en, took, q);
+  if (money) _invOpCells(en);
+  _invKeepCopy();
+  if (draw) _invOpDraw();
+}
+/**
+ * A field's box set in place (true), or the tab to be drawn again (false).
+ * `force`: in the box with the cursor too (a refused change put back: left
+ * showing, its change event sent it again, refused again).
+ */
+function _invOpShow(en, k, force) {
+  if (typeof document === 'undefined' || !document) return true;
+  const root = document.getElementById('inventory-root');
+  if (!root || typeof activeTab === 'undefined' || activeTab !== 'inventory') return true;
+  // The number, and what the running summary is worked out from.
+  if (!_INV_OP_FIELDS.includes(k) || _INV_OP_SUMMARY.includes(k)) return false;
+  const el = [...root.querySelectorAll('[data-inv-field="' + k + '"]')].find(x => x.dataset.invId === String(en.id));
+  // Not drawn (filtered out of view): drawn as it is when it is.
+  if (!el) return true;
+  if (el === document.activeElement && !force) return false;
+  const v = _invOpValue(en[k]);
+  if (el.tagName === 'SELECT' && !Array.from(el.options || []).some(o => o.value === v)) return false;
+  el.value = v;
+  return true;
+}
+/** The row's money cells worked out again (as the tab's input listener does). */
+function _invOpCells(en) {
+  if (typeof document === 'undefined' || !document) return;
+  const n = v => parseFloat(v) || 0;
+  const ee = n(en.rate) * n(en.hours), eq = n(en.equip_unit_cost) * n(en.equip_hours), mat = n(en.units_purchased) * n(en.unit_cost);
+  const set = (pre, text) => { const c = document.getElementById(pre + en.id); if (c) c.textContent = text; };
+  set('inv-ee-', '$' + fmt(ee));
+  set('inv-eq-', '$' + fmt(eq));
+  set('inv-mat-', '$' + fmt(mat));
+  set('inv-job-', '$' + fmt(ee + eq + mat));
+  const lbs = n(en.bags_produced) * 2000;
+  set('inv-lbs-', lbs ? fmt(lbs, 0) : '—');
+}
+/** Someone is typing in one of the tab's boxes: a draw would take the box out from under them. */
+function _invOpEditing() {
+  const el = typeof document !== 'undefined' && document ? document.activeElement : null;
+  return Boolean(el && el.dataset && el.dataset.invField && el.closest && el.closest('#inventory-root'));
+}
+/** The tab drawn again (keeping its scroll): now, or once the cursor leaves its boxes. */
+function _invOpDraw() {
+  if (typeof activeTab === 'undefined' || activeTab !== 'inventory') return;
+  if (_invOpEditing()) { _invOpUndrawn = true; return; }
+  _invOpUndrawn = false;
+  if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
+}
+
+/** Entries the server says were deleted: taken off here, with a line that says so. */
+function _invOpDropGone(ids, how) {
+  const numbers = [];
+  const goneIds = new Set(ids.map(String));
+  goneIds.forEach(id => {
+    const q = _invOps.get(id);
+    if (q) { q.wait.forEach(t => clearTimeout(t)); if (q.out) clearTimeout(q.out.timer); _invOps.delete(id); _invOpRowBack(q, true); }
+    _invOpUnread.delete(id);
+    _invOpGone[id] = ++_invOpSeq;
+    const en = _invOpEntry(id) || (q && q.removed ? q.removed.en : null);
+    if (en) numbers.push(en.inv_number || '');
+  });
+  if (!numbers.length) return;
+  inventoryEntries = inventoryEntries.filter(e => !(e && e.id != null && goneIds.has(String(e.id))));
+  _invKeepCopy();
+  if (typeof _jobNotice === 'function') {
+    _jobNotice('inv-gone:' + [...goneIds].join(','), _trOpGoneWords('inventory entry', 'inventory entries', numbers, how));
+  }
+  _invOpDraw();
+  _invOpSettled();
+}
+/** Entries a whole save's answer says were deleted (_invListAnswer): their ops let go of. */
+function _invOpForget(ids) {
+  (Array.isArray(ids) ? ids : []).map(String).forEach(id => {
+    const q = _invOps.get(id);
+    if (q) { q.wait.forEach(t => clearTimeout(t)); if (q.out) clearTimeout(q.out.timer); _invOps.delete(id); _invOpRowBack(q, true); }
+    _invOpUnread.delete(id);
+    _invOpGone[id] = ++_invOpSeq;
+  });
+  _invOpSettled();
+}
+/** A change the server refused: said in its words; the list read again (a delete refused: the entry back). */
+function _invOpRefused(id, q, out, words) {
+  const op = out.body.op;
+  let w = String(words || 'The server refused it.').trim().slice(0, 300);
+  if (!/[.!?]$/.test(w)) w += '.';
+  const en = _invOpEntry(id) || (q.removed ? q.removed.en : null);
+  const num = en && en.inv_number ? String(en.inv_number) : '';
+  if (op === 'remove') {
+    q.remove = false;
+    q.removeRid = null;
+    _invOpRowBack(q, false);
+    const back = q.removed;
+    q.removed = null;
+    if (back && back.en && !inventoryEntries.includes(back.en)) inventoryEntries.splice(Math.min(back.at, inventoryEntries.length), 0, back.en);
+    _invKeepCopy();
+    if (typeof _jobNotice === 'function') _jobNotice('inv-op:' + id, `${num ? 'Inventory entry ' + num : 'An inventory entry'} was not deleted: ${w} It is back in the list.`);
+    _invOpDraw();
+    return;
+  }
+  if (op === 'add') {
+    // Not made on the server: not on the list here either.
+    q.wait.forEach(t => clearTimeout(t));
+    _invOps.delete(id);
+    _invOpUnread.delete(id);
+    inventoryEntries = inventoryEntries.filter(e => !(e && e.id != null && String(e.id) === id));
+    _invKeepCopy();
+    // Deleted here meanwhile: as asked, and nothing to say.
+    if (!q.removed && typeof _jobNotice === 'function') _jobNotice('inv-op:' + id, `The new inventory entry${num ? ' ' + num : ''} was not added: ${w}`);
+    _invOpDraw();
+    return;
+  }
+  if ((out.fields || []).includes('project_id')) _invOpRowBack(q, false);
+  const back = en && !q.removed ? _invOpPutBack(en, q, out) : false;
+  if (typeof _jobNotice === 'function') _jobNotice('inv-op:' + id, `Your change to ${num ? 'inventory entry ' + num : 'an inventory entry'} was not saved: ${w}${back ? ' It is back to what was last saved.' : ''}`);
+  if (typeof _invReread === 'function') _invReread();
+}
+/**
+ * A set the server refused: the fields it carried, but those changed here
+ * since, back as the server last gave them here (_invOpSaved), on the entry,
+ * its boxes and its cost row's copy. A job refused takes its row link back
+ * with it. False with nothing to go back to.
+ */
+function _invOpPutBack(en, q, out) {
+  const saved = _invOpSaved.get(String(en.id));
+  if (!saved) return false;
+  const dirty = f => q.wait.has(f) || q.ready.has(f);
+  let names = (out.fields || []).filter(f => !dirty(f));
+  if (names.includes('project_id')) {
+    q.jobFrom = undefined;
+    names = names.concat(['inv_row_id']);
+  }
+  // The cost row's copy: the fields this page wrote it with (q.sync).
+  const onRow = names.filter(f => q.sync.has(f));
+  let draw = false, money = false;
+  [...new Set(names)].forEach(k => {
+    if (dirty(k)) return;
+    const has = Object.prototype.hasOwnProperty.call(saved, k);
+    const v = has ? saved[k] : undefined;
+    if (_invOpValue(en[k]) === _invOpValue(v) && (en[k] == null) === (v == null)) return;
+    if (has) en[k] = v; else delete en[k];
+    // Not owed to the fallback any more: as the server holds it.
+    q.sync.delete(k);
+    if (_INV_OP_MONEY.includes(k)) money = true;
+    if (k === 'inv_row_id') return;
+    // In its box even with the cursor in it: left showing the refused
+    // value, the box's change event sent it again, and it was refused again.
+    if (!_invOpShow(en, k, true)) draw = true;
+  });
+  if (money) _invOpCells(en);
+  _invOpMirror(en, onRow, q);
+  _invKeepCopy();
+  if (draw) _invOpDraw();
+  return true;
+}
+
+/**
+ * The server takes no inventory ops (405, or an older server's 404 "Not a
+ * list"): today's saves from now on. What waited, and the op out, go as
+ * today's code sends them: the cost-row write of each field it writes
+ * (_syncINVRowField), a job change's DELETE of the old row and POST of the
+ * new one, an entry's ✕'s DELETE of its row, then the whole list.
+ */
+function _invOpFallback() {
+  if (_invOpOff) return;
+  _invOpOff = true;
+  const queues = [..._invOps.entries()];
+  _invOps.clear();
+  _invOpUnread.clear();
+  let moved = false;
+  queues.forEach(([id, q]) => {
+    q.wait.forEach(t => clearTimeout(t));
+    if (q.out) clearTimeout(q.out.timer);
+    if (q.removed) {
+      // deleteINV's row delete.
+      const en = q.removed.en;
+      if (en && en.inv_row_id && en.project_id) {
+        const proj = getProj(en.project_id);
+        if (proj) {
+          proj.dailyRows = proj.dailyRows.filter(r => String(r.id) !== String(en.inv_row_id));
+          drDelete(en.inv_row_id);
+          renderDailyTable(en.project_id);
+        }
+      }
+      return;
+    }
+    const en = _invOpEntry(id);
+    if (!en) return;
+    const fields = new Set([...q.wait.keys(), ...q.ready, ...((q.out && q.out.fields) || [])]);
+    // In the order they were changed, as today's code wrote the row: the
+    // last change of the row's units (bags, units purchased) stands.
+    const byEdit = _invOpByEdit(q, [...fields]).filter(f => _INV_OP_FIELDS.includes(f) && f !== 'project_id' && q.sync.has(f));
+    if (fields.has('project_id')) {
+      // The new row carries every field as the entry has it now; what was
+      // changed after the job change is written to it as today's code did,
+      // once the new row's post has landed.
+      _invOpMoveRow(en, q.jobFrom);
+      moved = true;
+      const jobAt = q.at.get('project_id') || 0;
+      const after = byEdit.filter(f => (q.at.get(f) || 0) > jobAt);
+      const rowId = en.inv_row_id != null && en.inv_row_id !== '' ? String(en.inv_row_id) : '';
+      if (after.length && rowId) _drWaitForWrites([rowId]).then(() => _invOpRowSync(en, after));
+      return;
+    }
+    _invOpRowSync(en, byEdit);
+  });
+  // A copy the server never took: after its source, where today's code puts it.
+  queues.forEach(([id, q]) => {
+    if (q.after === undefined || q.removed || !Array.isArray(inventoryEntries)) return;
+    const en = _invOpEntry(id);
+    const src = _invOpEntry(q.after);
+    if (!en || !src) return;
+    inventoryEntries.splice(inventoryEntries.indexOf(en), 1);
+    inventoryEntries.splice(inventoryEntries.indexOf(src) + 1, 0, en);
+    moved = true;
+  });
+  const held = _invOpAfter.splice(0);
+  if (!held.includes(saveInventoryEntries)) held.push(saveInventoryEntries);
+  held.forEach(fn => fn());
+  if (moved && typeof activeTab !== 'undefined' && activeTab === 'inventory') renderInventoryTab();
+}
+/**
+ * Today's cost-row writes of these fields (_syncINVRowField), in this order:
+ * the row's copy given each in turn, then one write of it, carrying them all
+ * (one write each, sent at once, could land in any order, the row left with
+ * an older one's values).
+ */
+function _invOpRowSync(en, names) {
+  if (!en || !names.length) return;
+  _invOpMirror(en, names, null);
+  _syncINVRowField(en, names[names.length - 1]);
+}
+/** Today's job change of an entry's cost row (the tab's change listener): the old one deleted, a new one posted on its job. */
+function _invOpMoveRow(entry, oldProj) {
+  if (oldProj && entry.inv_row_id) {
+    const oldP = getProj(oldProj);
+    if (oldP) {
+      oldP.dailyRows = oldP.dailyRows.filter(r => String(r.id) !== String(entry.inv_row_id));
+      drDelete(entry.inv_row_id);
+      renderDailyTable(oldProj);
+    }
+  }
+  entry.inv_row_id = null;
+  if (!entry.project_id) return;
+  const newP = getProj(entry.project_id);
+  if (!newP) return;
+  const matCost = (parseFloat(entry.units_purchased) || 0) * (parseFloat(entry.unit_cost) || 0);
+  const row = {
+    ...defaultDailyRow(),
+    id:              Date.now() + Math.random(),
+    _projectId:      entry.project_id,
+    date:            entry.date             || '',
+    employee:        entry.employee         || '',
+    job_class:       entry.job_class        || '',
+    rate:            entry.rate             || '',
+    labor_hours:     entry.hours            || '',
+    equipment:       entry.equipment        || '',
+    equip_unit_cost: entry.equip_unit_cost  || '',
+    equip_hours:     entry.equip_hours      || '',
+    material:        entry.rubber_type ? `${entry.rubber_type} Rubber Infill` : (entry.material || ''),
+    supplier:        entry.supplier         || '',
+    po_num:          entry.po_num           || '',
+    units_purchased: entry.bags_produced    || '',
+    unit_cost:       entry.unit_cost        || '',
+    material_cost:   String(matCost),
+    quantity:        entry.bags_produced    || '',
+  };
+  newP.dailyRows.push(row);
+  entry.inv_row_id = row.id;
+  drPost(entry.project_id, row);
+  renderDailyTable(entry.project_id);
+}
+
+/** Every typed field sent now (the cursor left, the tab hidden, the page left: `leaving`). */
+function _invOpFlushAll(keepalive, leaving) {
+  if (_invOpOff) return;
+  [..._invOps.entries()].forEach(([id, q]) => {
+    if (q.wait.size) {
+      q.wait.forEach((t, f) => { clearTimeout(t); q.ready.add(f); });
+      q.wait.clear();
+    }
+    if (keepalive && q.out && q.out.timer) _invOpResend(id, q, q.out, true);
+    else _invOpPump(id, keepalive);
+    if (leaving) _invOpLeaveSet(id, q);
+  });
+}
+/**
+ * The page left with fields due behind an op that is out: they go now, as
+ * keepalive, in a set of their own (its own request id), with the fields of
+ * the op out but a job (its own resend, or its answer, carries that), in the
+ * order they were last changed. Behind an add out, the entry whole goes too,
+ * in an add of its own: the set alone, reaching the server before the add,
+ * found no entry and was lost. A ✕ owed behind the op out goes now too,
+ * under the request id it goes with later (_invOpRemove). Their answers are
+ * not waited for; what they carry stays owed, for a page shown again.
+ */
+function _invOpLeaveSet(id, q) {
+  if (!q.out) return;
+  if (q.remove) {
+    if (q.out.body.op !== 'remove' && q.removeRid) {
+      _invOpSend(id, q, { body: { rid: q.removeRid, op: 'remove', id }, fields: [], tries: 0, timer: null }, true);
+    }
+    return;
+  }
+  if (!q.ready.size || q.removed) return;
+  const en = _invOpEntry(id);
+  if (!en) return;
+  const names = _invOpByEdit(q, [...q.ready, ...(q.out.fields || []).filter(f => f !== 'project_id')])
+    .filter(f => _INV_OP_FIELDS.includes(f));
+  if (!names.length) return;
+  if (q.out.body.op === 'add') {
+    _invOpSend(id, q, { body: Object.assign({ rid: _invOpTab + '.' + (++_invOpN) }, _invOpAddBody(id, en)), fields: [], tries: 0, timer: null }, true);
+  }
+  const fields = {};
+  names.forEach(f => { fields[f] = _invOpValue(en[f]); });
+  const body = { rid: _invOpTab + '.' + (++_invOpN), op: 'set', id, fields };
+  const onRow = _invOpRowFields(q, names);
+  if (onRow) body.rowFields = onRow;
+  _invOpSend(id, q, { body, fields: names, tries: 0, timer: null }, true);
+}
+/**
+ * A whole save of the list waits while an op is waiting or out: run once none
+ * is. And while the copy dates its read (_l) before an answer taken here
+ * (_invOpStale): run once the list is read again (_invOpRead), on that read.
+ */
+function _invOpHolds(fn) {
+  if (_invOpOff) return false;
+  const owed = _invOpsOwed() > 0;
+  if (!owed && !_invOpStale()) return false;
+  if (!_invOpAfter.includes(fn)) _invOpAfter.push(fn);
+  if (!owed) _invOpRead(0);
+  return true;
+}
+function _invOpSettled() {
+  if (!_invOpAfter.length || _invOpsOwed()) return;
+  // A read of the list first, where the copy would date its read before an
+  // answer taken here.
+  if (_invOpStale()) { _invOpRead(0); return; }
+  _invOpAfter.splice(0).forEach(fn => { try { fn(); } catch (e) { console.warn('[inventory] a save held for the inventory ops:', e && e.message); } });
+}
+/** The newest read marker (_l) among these entries: the version a whole save of them dates its read at. */
+function _invOpMarker(list) {
+  let at = '';
+  (Array.isArray(list) ? list : []).forEach(e => {
+    if (!e || e.id == null || _invOpUnread.has(String(e.id))) return;
+    const v = _trOpVer(e._l);
+    if (v && v > at) at = v;
+  });
+  return at;
+}
+/**
+ * A whole save would date its read (the newest _l it carries) before an op
+ * answer taken here of an entry it carries: the server took the fields that
+ * answer gave as changed after the read, and wrote them over other people's
+ * changes made since. No read of the list taken since that answer
+ * (_invOpReadList) to build it on. A copy that carries no _l is dated by the
+ * stored stamps instead, which hold every value a field has had: not stale.
+ */
+function _invOpStale() {
+  if (_invOpOff) return false;
+  if (_invOpReadList && _invOpReadList.seq > _invOpTakeSeq) return false;
+  const list = Array.isArray(inventoryEntries) ? inventoryEntries : [];
+  const marker = _invOpMarker(list);
+  if (!marker) return false;
+  return list.some(e => e && e.id != null && (_invOpAns.get(String(e.id)) || []).some(a => a.at && a.at > marker));
+}
+/** The list read for the whole saves held (_invOpHolds); asked for again, later and later, while one is held. */
+function _invOpRead(tries) {
+  if (_invOpReading || !_invOpAfter.length || typeof apiGetChecked !== 'function') return;
+  _invOpReading = true;
+  const seq = _invOpReadSeq();
+  const done = list => {
+    _invOpReading = false;
+    if (Array.isArray(list)) {
+      _invOpReadList = { seq, list };
+      _invOpSettled();
+      return;
+    }
+    if (_invOpAfter.length) setTimeout(() => _invOpRead(tries + 1), Math.min(30000, 1000 * Math.pow(2, Math.min(tries, 5))));
+  };
+  apiGetChecked('fct_inventory').then(got => done(got && got.ok ? (Array.isArray(got.value) ? got.value : []) : null), () => done(null));
+}
+/**
+ * The list a whole save sends: without the entries added here that no read
+ * has carried yet. Built on a read of the list taken since the last op
+ * answer (_invOpRead), where one is in: that read, in its order, each entry
+ * with this page's own changes on it (the fields that differ from what the
+ * server last gave here, _invOpSaved: a row link let go of, one put back),
+ * and the page's entries it does not carry as the page holds them (a list
+ * put back); an entry it carries that this page does not hold, as read.
+ */
+function _invOpWholeList(list) {
+  if (_invOpOff || !Array.isArray(list)) return list;
+  const read = _invOpReadList;
+  _invOpReadList = null;
+  if (read && read.seq > _invOpTakeSeq) return _invOpOnRead(list, read.list);
+  if (!_invOpUnread.size) return list;
+  return list.filter(e => !(e && e.id != null && _invOpUnread.has(String(e.id))));
+}
+function _invOpOnRead(list, read) {
+  const same = (a, b) => _invOpValue(a) === _invOpValue(b) && (a == null) === (b == null);
+  const mine = new Map();
+  list.forEach(e => { if (e && e.id != null) mine.set(String(e.id), e); });
+  const seen = new Set();
+  const out = [];
+  read.forEach(r => {
+    const id = r && r.id != null ? String(r.id) : null;
+    if (id === null || !mine.has(id)) { out.push(r); return; }
+    seen.add(id);
+    const p = mine.get(id);
+    const saved = _invOpSaved.get(id);
+    const e = Object.assign({}, r);
+    Object.keys(p).forEach(k => {
+      if (k === 'id' || k.charAt(0) === '_' || k === 'constructor' || k === 'prototype') return;
+      if (saved && Object.prototype.hasOwnProperty.call(saved, k) && same(p[k], saved[k])) return;
+      e[k] = p[k];
+    });
+    out.push(e);
+  });
+  list.forEach((p, i) => {
+    const id = p && p.id != null ? String(p.id) : null;
+    if (id === null || seen.has(id) || _invOpUnread.has(id)) return;
+    let at = -1;
+    for (let j = i - 1; j >= 0 && at < 0; j--) {
+      const before = list[j] && list[j].id != null ? String(list[j].id) : null;
+      if (before !== null) at = out.findIndex(x => x && x.id != null && String(x.id) === before);
+    }
+    out.splice(at + 1, 0, p);
+  });
+  return out;
+}
+/**
+ * A read of the list (sent at `seq`), as this page takes it: each entry as
+ * read, but for one with an op waiting or out, or answered since the read
+ * was sent (_invOpBlend); one added here and not in it yet as this page holds
+ * it; none deleted here while its remove is out, or answered since it was
+ * sent.
+ */
+function _invOpMerge(incoming, seq) {
+  if (_invOpOff || !Array.isArray(incoming)) return incoming;
+  const mine = new Map();
+  (Array.isArray(inventoryEntries) ? inventoryEntries : []).forEach(e => { if (e && e.id != null) mine.set(String(e.id), e); });
+  const seen = new Set();
+  const out = [];
+  incoming.forEach(e => {
+    const id = e && e.id != null ? String(e.id) : null;
+    if (id === null) { out.push(e); return; }
+    seen.add(id);
+    const since = _invOpSince(id, seq, e);
+    // As the server holds it, unless an answer taken since is newer.
+    if (!since.size) _invOpKeep(e);
+    const q = _invOps.get(id);
+    if ((q && (q.remove || q.removed)) || (_invOpGone[id] !== undefined && _invOpGone[id] > seq)) return;
+    out.push(mine.has(id) && _invOpHeld(id, seq) ? _invOpBlend(e, mine.get(id), q, since) : e);
+  });
+  mine.forEach((e, id) => { if (!seen.has(id) && _invOpHeld(id, seq)) out.push(e); });
+  return out;
+}
+/** The fields the answers taken since a read was sent (at `seq`) gave, of writes the read `e` does not carry (its _l). */
+function _invOpSince(id, seq, e) {
+  const keys = new Set();
+  const v = _trOpVer(e && e._l);
+  (_invOpAns.get(id) || []).forEach(a => {
+    if (a.seq > seq && !(v && a.at && v >= a.at)) a.keys.forEach(k => keys.add(k));
+  });
+  return keys;
+}
+/**
+ * An entry held here, as a read gives it: the read's (its fields, stamps and
+ * _l), with this page's values for the fields it owes an op (waiting, due or
+ * out, with the row link a job change moves) and those `since` gave.
+ */
+function _invOpBlend(read, mine, q, since) {
+  const keys = new Set(since);
+  const owed = q ? [...q.wait.keys(), ...q.ready, ...((q.out && q.out.fields) || [])] : [];
+  // A job change out that the read carries made (the job it sent, none
+  // since): the row link it gives is the server's new row, the old one
+  // deleted.
+  const made = Boolean(q && q.out && q.out.body && q.out.body.fields && (q.out.fields || []).includes('project_id')
+    && !q.wait.has('project_id') && !q.ready.has('project_id')
+    && _invOpValue(read.project_id) === _invOpValue(q.out.body.fields.project_id));
+  owed.forEach(f => {
+    keys.add(f);
+    if (f === 'project_id' && !made) keys.add('inv_row_id');
+  });
+  const e = Object.assign({}, read);
+  keys.forEach(k => {
+    if (k === 'id' || k === '_l' || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+    if (Object.prototype.hasOwnProperty.call(mine, k)) e[k] = mine[k]; else delete e[k];
+  });
+  return e;
+}
+/** A read of the list taken on: the entries it carries are read. */
+function _invOpTook(incoming) {
+  (Array.isArray(incoming) ? incoming : []).forEach(e => { if (e && e.id != null) _invOpUnread.delete(String(e.id)); });
+}
+
+if (typeof document !== 'undefined' && document) {
+  const root = document.getElementById('inventory-root');
+  if (root) {
+    root.addEventListener('focusout', () => {
+      _invOpFlushAll();
+      // A draw held back while a box had the cursor, once it has left the tab's boxes.
+      if (_invOpUndrawn) setTimeout(() => { if (_invOpUndrawn) _invOpDraw(); }, 300);
+    });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _invOpFlushAll(); });
+}
+if (typeof window !== 'undefined' && window) {
+  window.addEventListener('online', () => {
+    [..._invOps.entries()].forEach(([id, q]) => { if (q.out && q.out.timer) _invOpResend(id, q, q.out); });
+  });
+  window.addEventListener('pagehide', () => _invOpFlushAll(true, true));
+  // The page asks before it is left while an entry's op is waiting or out.
+  window.addEventListener('beforeunload', e => {
+    _invOpFlushAll(true);
+    if (_invOpsOwed() > 0) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+}
+/* ══ INVENTORY OPS: end ═════════════════════════════════════════════════════ */
+
 /* ── Inventory store ── */
 let inventoryEntries = [];
 // True once inventory has been read from the server. Until then the empty
@@ -20714,6 +21909,8 @@ async function loadInventoryEntries() {
   }
   inventoryEntries = Array.isArray(saved) ? saved : [];
   _inventoryLoaded = true;
+  // The entries as the server gave them: what a change it refuses goes back to (INVENTORY OPS).
+  if (typeof _invOpLoaded === 'function') _invOpLoaded(inventoryEntries);
 }
 
 function saveInventoryEntries() {
@@ -20723,8 +21920,12 @@ function saveInventoryEntries() {
   try { localStorage.setItem('fct_inventory' + _FCT_CACHE_SCOPE, copy); } catch { _fctSetMakingRoom('fct_inventory' + _FCT_CACHE_SCOPE, copy); }
   // Sent once a Daily Tracking row's ✕ still out is answered (see saveTruckingEntries).
   if (typeof _drRemoveHolds === 'function' && _drRemoveHolds(saveInventoryEntries)) return;
+  // Build 11: sent once no entry's op is waiting or out, without the entries
+  // added here that no read has carried yet (INVENTORY OPS).
+  if (typeof _invOpHolds === 'function' && _invOpHolds(saveInventoryEntries)) return;
   if (typeof _drListSaved === 'function') _drListSaved('inv');
-  apiPut('fct_inventory', inventoryEntries, typeof _invListAnswer === 'function' ? { onAnswer: _invListAnswer } : {});
+  const list = typeof _invOpWholeList === 'function' ? _invOpWholeList(inventoryEntries) : inventoryEntries;
+  apiPut('fct_inventory', list, typeof _invListAnswer === 'function' ? { onAnswer: _invListAnswer } : {});
 }
 
 // A whole save of the inventory answered: an entry it carried that was
@@ -20737,6 +21938,8 @@ function _invListAnswer(j) {
   if (Array.isArray(j.rowsDeleted) && j.rowsDeleted.length && typeof _trOpRows === 'function') _trOpRows([], j.rowsDeleted);
   const gone = new Set((Array.isArray(j.deleted) ? j.deleted : []).filter(x => x != null).map(String));
   if (!gone.size) return;
+  // Their ops waiting or out let go of (INVENTORY OPS).
+  if (typeof _invOpForget === 'function') _invOpForget([...gone]);
   const numbers = [];
   inventoryEntries = inventoryEntries.filter(e => {
     if (!(e && e.id != null && gone.has(String(e.id)))) return true;
@@ -20789,12 +21992,22 @@ function addINV() {
     units_purchased: '',
     unit_cost:       '',
   });
-  saveInventoryEntries();
-  renderInventoryTab();
+  // Build 11: sent as one `add` (_invOpAdd); the server numbers it.
+  if (!(typeof _invOpAdd === 'function' && _invOpAdd(inventoryEntries[inventoryEntries.length - 1]))) saveInventoryEntries();
+  // Drawn keeping the table's sideways scroll (a redraw put it back to the start).
+  if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
 }
 
 function deleteINV(id) {
   const entry = inventoryEntries.find(e => e.id === id);
+  // Build 11: one `remove` (_invOpRemove), which deletes the entry's cost row
+  // with it on the server; its answer takes the row off Daily Tracking here.
+  if (entry && typeof _invOpRemove === 'function' && _invOpRemove(entry)) {
+    inventoryEntries = inventoryEntries.filter(e => e.id !== id);
+    if (typeof _invKeepCopy === 'function') _invKeepCopy();
+    if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
+    return;
+  }
   if (entry && entry.inv_row_id && entry.project_id) {
     const proj = getProj(entry.project_id);
     if (proj) {
@@ -20805,7 +22018,7 @@ function deleteINV(id) {
   }
   inventoryEntries = inventoryEntries.filter(e => e.id !== id);
   saveInventoryEntries();
-  renderInventoryTab();
+  if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
 }
 
 function copyINV(id) {
@@ -20818,9 +22031,16 @@ function copyINV(id) {
     project_id: '',
   });
   const idx = inventoryEntries.findIndex(e => e.id === id);
-  inventoryEntries.splice(idx + 1, 0, copy);
-  saveInventoryEntries();
-  renderInventoryTab();
+  // Build 11: the copy is sent as one `add` (_invOpAdd), the server numbering
+  // it; it holds what an add stores, not its source's server stamps. It goes
+  // at the end of the list (shown first, as + New Entry's), where the server
+  // puts it: after its source, the next read moved it there, the tab drawn
+  // again.
+  const viaOp = typeof _invOpOn === 'function' && _invOpOn();
+  if (viaOp) _invOpFresh(copy);
+  if (viaOp) inventoryEntries.push(copy); else inventoryEntries.splice(idx + 1, 0, copy);
+  if (!(viaOp && _invOpAdd(copy, id))) saveInventoryEntries();
+  if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
 }
 
 function downloadInvPDF(year, selectedMonths) {
@@ -34529,6 +35749,9 @@ document.getElementById('inventory-root').addEventListener('input', e => {
   const el = e.target;
   const id = el.dataset.invId, field = el.dataset.invField;
   if (!id || !field) return;
+  // Build 11: a pick (a select fires input just before change) is sent by the
+  // change listener alone, which sees the job the entry was on (INVENTORY OPS).
+  if (el.tagName === 'SELECT' && typeof _invOpOn === 'function' && _invOpOn()) return;
   const entry = inventoryEntries.find(x => x.id === id);
   if (!entry) return;
   entry[field] = el.value;
@@ -34562,6 +35785,11 @@ document.getElementById('inventory-root').addEventListener('input', e => {
   if (matEl) matEl.textContent = '$' + fmt(matCost);
   if (jobEl) jobEl.textContent = '$' + fmt(jobCost);
 
+  // Build 11: this field of this entry (bags with the poundage worked out
+  // from them), sent once typing pauses (_invOpSet); the server writes its
+  // cost row with it. Else as before.
+  if (typeof _invOpSet === 'function'
+      && _invOpSet(entry, field === 'bags_produced' ? ['bags_produced', 'total_poundage'] : [field], { sync: [field] })) return;
   _syncINVRowField(entry, field);
   saveInventoryEntries();
 });
@@ -34628,6 +35856,23 @@ document.getElementById('inventory-root').addEventListener('change', e => {
       const equipCost = parseFloat(eq.unit_cost) * equipH;
       if (eqEl)  eqEl.textContent  = '$' + fmt(equipCost);
       if (jobEl) jobEl.textContent = '$' + fmt(eeCost + equipCost + matCost);
+    }
+  }
+
+  // Build 11: the pick sent at once as a `set` of this entry (_invOpSet),
+  // with what it filled in: an employee's job class and rate, a machine's
+  // unit cost. A job goes alone (the server deletes the old cost row, makes
+  // the new one and answers its id). Else as before.
+  if (typeof _invOpOn === 'function' && _invOpOn()) {
+    const sent = field === 'bags_produced' ? ['bags_produced', 'total_poundage'] : [field];
+    const emp = field === 'employee' ? (lists.employees || []).find(x => x.name === el.value) : null;
+    if (emp) sent.push(...(emp.job_class ? ['job_class', 'rate'] : ['rate']));
+    const eqp = field === 'equipment' ? (lists.equipment || []).find(x => x.name === el.value) : null;
+    if (eqp && eqp.unit_cost) sent.push('equip_unit_cost');
+    if (_invOpSet(entry, sent, { now: true, jobFrom: oldProj, sync: [field] })) {
+      // The running summary, the table keeping its sideways scroll.
+      if (field === 'project_id') { if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab(); }
+      return;
     }
   }
 
@@ -47997,28 +49242,40 @@ const _bootReady = (async () => {
     if (activeTab === 'trucking') await _trRefreshPayroll();
   }
 
-  async function _pollInventory() {
+  // `force`: a change refused, read again at once (_invReread): taken while
+  // a box has the cursor too, and drawn once it leaves the tab's boxes.
+  async function _pollInventory(force) {
     if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;   // not read below level 3 (loadInventoryEntries)
     // Not across a Daily Tracking row's ✕ (see _pollTrucking).
     if (typeof _drRemovesPending === 'function' && _drRemovesPending()) return;
     const rmEpoch = typeof _drRemoveEpoch === 'number' ? _drRemoveEpoch : 0;
+    // The inventory ops' counter as this read goes (INVENTORY OPS: _invOpMerge).
+    const opSeq = typeof _invOpReadSeq === 'function' ? _invOpReadSeq() : 0;
     const got = await apiGetChecked('fct_inventory');
     // A failed read is not an empty list — see _pollCostRows.
     if (!got.ok) return;
-    const incoming = Array.isArray(got.value) ? got.value : [];
-    if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; return; }
+    const read = Array.isArray(got.value) ? got.value : [];
+    // An entry with an op waiting or out, or answered since this read went,
+    // as this page holds it; none deleted here brought back.
+    const incoming = typeof _invOpMerge === 'function' ? _invOpMerge(read, opSeq) : read;
+    const took = () => { if (typeof _invOpTook === 'function') _invOpTook(read); };
+    if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; took(); return; }
     if (typeof _drRemoveEpoch === 'number' && _drRemoveEpoch !== rmEpoch) return;
     // Only the server's stamps differ: taken on, nothing drawn (see _sameButStamps).
-    if (typeof _sameButStamps === 'function' && _sameButStamps(incoming, inventoryEntries)) { _takeStamps(incoming, inventoryEntries); _inventoryLoaded = true; return; }
-    if (_isEditing()) return; // don't overwrite pending edits
+    if (typeof _sameButStamps === 'function' && _sameButStamps(incoming, inventoryEntries)) { _takeStamps(incoming, inventoryEntries); _inventoryLoaded = true; took(); return; }
+    if (!force && _isEditing()) return; // don't overwrite pending edits
     const _invBefore = inventoryEntries;
     inventoryEntries = incoming;
     _inventoryLoaded = true;
+    took();
     if (activeTab === 'inventory') {
-      if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
+      if (force && typeof _invOpDraw === 'function') _invOpDraw();
+      else if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
     }
     _bidMatListChanged(_invBefore, incoming);   // an open bid's material tags
   }
+  // The list read again at once (INVENTORY OPS: a change the server refused).
+  window._invReread = () => _pollInventory(true).catch(() => {});
 
   async function _pollCrm() {
     // The CRM's records through the list block (_crmRegister): each read
@@ -48198,7 +49455,7 @@ const _bootReady = (async () => {
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale', 'job', 'conschedule', 'daily', 'trucking', 'fin-settings']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale', 'job', 'conschedule', 'daily', 'trucking', 'inventory', 'fin-settings']);
   // The company's records, whichever division's page shows them.
   const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
@@ -48226,6 +49483,11 @@ const _bootReady = (async () => {
       // no one announces it): the list read now, keeping this page's copy of
       // a ticket it still has a change of out (TICKET OPS).
       _pollTrucking().catch(() => {});
+    } else if (kind === 'inventory') {
+      // An inventory entry changed (a Mathis card from PR 6 G10; until then
+      // no one announces it): the list read now, keeping this page's copy of
+      // an entry it still has a change of out (INVENTORY OPS).
+      _pollInventory().catch(() => {});
     } else if (kind === 'lists') {
       _listReadSoon(LISTS_KEY).catch(() => {});
     } else if (kind === 'cs-template') {

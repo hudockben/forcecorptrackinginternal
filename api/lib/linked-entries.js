@@ -1890,7 +1890,17 @@ async function handleInventoryPost(sql, req, res, payload, key) {
     if (!mathis) return res.status(400).json({ error: 'Invalid', detail: 'expect is sent by Mathis only; a page names the fields it changes.' });
     if (!isObj(body.expect)) return res.status(400).json({ error: 'Invalid', detail: 'expect is the entry as it was read.' });
   }
-  const print = printOf({ op, id: body.id == null ? null : txt(body.id), entry: body.entry, fields: body.fields, expect: body.expect, of: body.of });
+  // rowFields (a `set` only): the fields sent whose cost-row write the page's
+  // own code makes (_syncINVRowField), the rest the entry's alone: a pick
+  // sends what it fills in (an employee's job class and rate, a machine's
+  // unit cost) with it, and the page writes only the name picked to the row.
+  // Absent: every field sent (the mapping of 2.11).
+  if (body.rowFields !== undefined && body.rowFields !== null
+      && (op !== 'set' || !Array.isArray(body.rowFields) || body.rowFields.some(f => typeof f !== 'string' || !INV_PAGE_FIELDS.includes(f)))) {
+    return res.status(400).json({ error: 'Invalid', detail: 'rowFields names fields of a change (a set) whose cost row follows them.' });
+  }
+  const print = printOf(Object.assign({ op, id: body.id == null ? null : txt(body.id), entry: body.entry, fields: body.fields, expect: body.expect, of: body.of },
+    Array.isArray(body.rowFields) ? { rowFields: body.rowFields } : {}));
   const ctx = { req, res, sql, payload, division, key, companyCode: payload.companyCode, rid, mathis, print, body };
 
   const earlier = await readInvReceipt(sql, ctx.companyCode, key, rid);
@@ -2064,7 +2074,10 @@ async function planInvOp(ctx, { list, tomb }) {
           // A link to a deleted row: let go of on the entry; no row comes back.
           next.inv_row_id = null;
         } else if (row && txt(row.project_id) === txt(next.project_id) && row.timesheet_entry_id == null) {
-          const set = invRowSet(next, fields);
+          // The fields the row follows, in the order sent (rowFields: those named).
+          const onRow = Array.isArray(body.rowFields)
+            ? Object.fromEntries(Object.keys(fields).filter(f => body.rowFields.includes(f)).map(f => [f, fields[f]])) : fields;
+          const set = invRowSet(next, onRow);
           if (has(set, 'equipment')) set.equipment = await rowMachine(ctx, set.equipment, txt(row.project_id));
           if (tooLargeRow(set)) return { status: 400, body: INV_TOO_LARGE };
           p.rowCheckId = link;
