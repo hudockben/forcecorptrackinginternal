@@ -60,6 +60,9 @@
  *   T27 a removed entry's row posted after the save: it never lands
  *   T28 the take checked: a line raised on the order is detached; a row an
  *       entry still on the list links stays
+ *   T29 the take's order step failed (logged), and then a tab still holding
+ *       the row deletes it with its ✕ (POST ?action=remove): the delivery
+ *       leaves the order then, and the answer carries the order
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-inventory-entry-ops-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -1264,10 +1267,37 @@ async function t28() {
     && same(sb.body.rowsDeleted, ['r-mine']), [sb.body, (await entriesOf()).map(e => e.id)]);
 }
 
+async function t29() {
+  console.log('\nT29 the take\'s order step failed; a tab\'s one-call delete of the taken row takes the delivery off, and answers with the order');
+  await cleanInv();
+  const made = await seedOrder();
+  const a = await addOp('O', { po_num: 'PO-0001', units_purchased: '10' });
+  const b = await addOp('O2', { inv_number: 'INV-0002', po_num: 'PO-0001', units_purchased: '10' });
+  const r1 = (await entryOf('O')).inv_row_id, r2 = (await entryOf('O2')).inv_row_id;
+  const tab = await oldTab('admin');
+  tab.entries.splice(tab.entries.findIndex(e => e.id === 'O'), 1);
+  // The take's order step fails (a database error, stood in for): the row goes, its delivery stays on PO-0001.
+  const orig = H.poSync.syncRowsToOrders;
+  H.poSync.syncRowsToOrders = async () => { throw new Error('test: the order step fails'); };
+  let so;
+  try { so = await errorsDuring(() => save(tab)); } finally { H.poSync.syncRowsToOrders = orig; }
+  ok('(a whole save removing O took its row; its order step failed, logged: PO-0001 still counts its delivery)', made && made.ok
+    && a.statusCode === 200 && b.statusCode === 200 && so.out.status === 200 && await tookRow(r1, 'O') && Boolean(await lineOf(r1))
+    && Boolean(await lineOf(r2)) && so.lines.some(l => /purchase orders|to its order/.test(l)), [so.out, so.lines, (await orderOf()).lines]);
+  const rm = await rows('POST', '/api/daily-rows?division=turf&action=remove', { rid: newRid(), id: r1 }, { as: 'admin' });
+  const told = rm.body && rm.body.po && Array.isArray(rm.body.po.orders) ? rm.body.po.orders.find(o => o && o.id === 'po-1') : null;
+  ok('the ✕ on O\'s row (one call): 200 alreadyGone; its delivery leaves PO-0001, O2\'s stays', rm.statusCode === 200
+    && rm.body.status === 'alreadyGone' && !(await lineOf(r1)) && Boolean(await lineOf(r2)), [rm.body, (await orderOf()).lines]);
+  ok('…the answer carries PO-0001 as it now stands, for the page to take on; one tombstone, the take\'s', Boolean(told)
+    && !told.lines.some(l => String(l.po_row_id) === String(r1)) && told.lines.some(l => String(l.po_row_id) === String(r2))
+    && (await q(`SELECT via FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = $2`, [CO, r1])).map(t => t.via).join() === 'inventory-remove',
+  rm.body);
+}
+
 (async () => {
   try {
     await H.setUp();
-    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28]) {
+    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29]) {
       try { await t(); } catch (err) { ok(`${t.name} ran to its end`, false, err && err.stack); }
     }
   } catch (err) {

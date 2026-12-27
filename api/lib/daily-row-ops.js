@@ -1078,11 +1078,21 @@ async function removeRow(ctx) {
  * something the caller's level may see. The tombstone of this very request
  * (the same rid sent twice at once, the other first): its receipt's answer.
  * Any other path's tombstone: nothing touched, since that path chose what
- * went with the row.
+ * went with the row; save a ticket's or inventory entry's delete that took it
+ * (api/lib/linked-entries.js), whose order step runs after its delete and
+ * only logs a failure: the delivery goes from its order here, as the row's
+ * DELETE ?id takes it off (syncOrders, under the order's compare-and-set),
+ * and the answer carries the order as that left it (ordersOfTakenRow), for
+ * the page to take on. Before, the ✕ on such a row let go of the delivery on
+ * the page alone, and the order kept it on the server.
  */
 async function finishGone(ctx, { id, rid, print, answerOf, resume }) {
-  const { res, sql, payload, division, companyCode } = ctx;
+  const { res, sql, payload, division, companyCode, kit } = ctx;
   const t = await readTomb(sql, companyCode, division, id);
+  if (t && (t.via === 'trucking-remove' || t.via === 'inventory-remove')) {
+    const po = (await kit.syncOrders(sql, companyCode, division, [], [id])) || await kit.ordersOfTakenRow(sql, companyCode, division, id);
+    return res.json({ ok: true, status: 'alreadyGone', id, ...(po ? { po } : {}) });
+  }
   if (!t || t.via !== 'daily-remove') return res.json({ ok: true, status: 'alreadyGone', id });
   const links = isObj(t.snapshot) && isObj(t.snapshot._links) ? t.snapshot._links : {};
   if (links.rid === rid) {

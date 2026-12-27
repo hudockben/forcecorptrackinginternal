@@ -71,6 +71,10 @@
  *   T52 who and what the take is checked by: a line raised on the order is
  *       detached; the job's own feed; a login of level 2 in Turf and level 1
  *       in Kiewit; a save that goes round with other removals; who deleted it
+ *   T53 the take's order step failed (logged), and then a tab still holding
+ *       the row deletes it with its ✕ (POST ?action=remove): the delivery
+ *       leaves the order then, as the row's DELETE ?id takes it off, and the
+ *       answer carries the order; one tombstone, no 409, level 1 refused
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-trucking-ticket-merge-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -1250,11 +1254,86 @@ async function t52() {
   ok('X\'s row stays on Job 100, with no tombstone; no rowsDeleted', await rowStands(xRow) && !has(sx.body, 'rowsDeleted'), [sx.body, await rowTomb(xRow)]);
 }
 
+async function t53() {
+  console.log('\nT53 the take\'s order step failed; a tab\'s one-call delete of the taken row takes the delivery off, and answers with the order');
+  const remove = (id, as = 't_l2') => rows('POST', '/api/daily-rows?division=turf&action=remove', { rid: newRid(), id }, { as });
+  const tombsOf = async id => q(`SELECT via FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = $2`, [CO, id]);
+  const told = (body, rowId) => {
+    const o = body && body.po && Array.isArray(body.po.orders) ? body.po.orders.find(x => x && x.id === 'po-1') : null;
+    return o ? (o.lines || []).filter(l => String(l.po_row_id) === rowId).length : -1;
+  };
+  // The take's order step fails (a database error, stood in for): the row goes, its delivery stays on PO-0001.
+  const failedTake = async (rowId, ticketId) => {
+    await H.clean();
+    const made = await orderWith([rowId, rowId + '-2']);
+    await seedTickets('turf', [ticket(ticketId, { tr_row_id: rowId })]);
+    const orig = H.poSync.syncRowsToOrders;
+    H.poSync.syncRowsToOrders = async () => { throw new Error('test: the order step fails'); };
+    let s;
+    try { s = await errorsDuring(() => put('turf', [], { as: 't_l2' })); } finally { H.poSync.syncRowsToOrders = orig; }
+    return { made, s };
+  };
+  const { made, s } = await failedTake('r-fx', 'FX');
+  ok('(the whole save took r-fx, its order step failed and was logged: PO-0001 still counts r-fx\'s delivery)', made.ok
+    && s.out.statusCode === 200 && await tookRow('r-fx', 'FX') && same(s.out.body.rowsDeleted, ['r-fx'])
+    && s.lines.some(l => /could not carry a removed ticket's row to its order/.test(l)) && Boolean(await lineFor('r-fx')) && Boolean(await lineFor('r-fx-2')),
+  [s.out.statusCode, s.out.body, s.lines, await orderLines()]);
+  const rm = await remove('r-fx');
+  ok('the ✕ on r-fx (one call): 200 alreadyGone, as before', rm.statusCode === 200 && rm.body.ok === true && rm.body.status === 'alreadyGone'
+    && rm.body.id === 'r-fx', [rm.statusCode, rm.body]);
+  ok('…r-fx\'s delivery leaves PO-0001 now, as the row\'s DELETE ?id takes it off; r-fx-2\'s stays', !(await lineFor('r-fx'))
+    && Boolean(await lineFor('r-fx-2')), await orderLines());
+  ok('…the answer carries PO-0001 as it now stands (without r-fx\'s delivery, with r-fx-2\'s) and its version, for the page to take on',
+    told(rm.body, 'r-fx') === 0 && told(rm.body, 'r-fx-2') === 1 && typeof rm.body.po.updatedAt === 'string' && rm.body.po.updatedAt !== '', rm.body);
+  const tb = await tombsOf('r-fx');
+  ok('…one tombstone, still the take\'s (via trucking-remove): none added, no receipt of a delete', tb.length === 1 && tb[0].via === 'trucking-remove', tb);
+  // The DELETE ?id path, for the same case, does the same (the page's deleteTR and older pages send it).
+  const { s: s2 } = await failedTake('r-fy', 'FY');
+  ok('(r-fy taken, its delivery left on PO-0001)', s2.out.statusCode === 200 && await tookRow('r-fy', 'FY') && Boolean(await lineFor('r-fy')), await orderLines());
+  const del = await rows('DELETE', '/api/daily-rows?division=turf&id=r-fy', null, { as: 't_l2' });
+  ok('the row\'s DELETE ?id answers the same way (200, the order without the delivery)', del.statusCode === 200 && told(del.body, 'r-fy') === 0
+    && !(await lineFor('r-fy')), [del.body, await orderLines()]);
+  // The order step fails again at the ✕: still 200 alreadyGone, the order as it stands (its delivery still on it), as the
+  // server holds it, so the page shows what is stored; sent again later, the delivery goes.
+  await failedTake('r-fz', 'FZ');
+  const orig = H.poSync.syncRowsToOrders;
+  H.poSync.syncRowsToOrders = async () => { throw new Error('test: the order step fails again'); };
+  let rz;
+  try { rz = await errorsDuring(() => remove('r-fz')); } finally { H.poSync.syncRowsToOrders = orig; }
+  ok('the order step failing again at the ✕: 200 alreadyGone, the answer carries PO-0001 as stored (the delivery still on it), logged',
+    rz.out.statusCode === 200 && rz.out.body.status === 'alreadyGone' && told(rz.out.body, 'r-fz') === 1 && Boolean(await lineFor('r-fz'))
+    && rz.lines.some(l => /could not carry the rows to their purchase orders/.test(l)), [rz.out.body, rz.lines]);
+  const rz2 = await remove('r-fz');
+  ok('…sent again: the delivery goes, the order answered without it; one tombstone', rz2.statusCode === 200 && rz2.body.status === 'alreadyGone'
+    && told(rz2.body, 'r-fz') === 0 && !(await lineFor('r-fz')) && (await tombsOf('r-fz')).length === 1, rz2.body);
+  // Level 1 may not delete a daily entry: refused, as before, the order untouched.
+  await failedTake('r-fl', 'FL');
+  const l1 = await remove('r-fl', 't_l1');
+  ok('level 1\'s ✕ on a taken row: refused 403 as before, the delivery left on PO-0001', l1.statusCode === 403 && Boolean(await lineFor('r-fl')), [l1.statusCode, l1.body]);
+  // The take's order step that worked: the ✕ changes nothing and still answers with the order as it stands.
+  await H.clean();
+  await orderWith(['r-fw', 'r-fw-2']);
+  await seedTickets('turf', [ticket('FW', { tr_row_id: 'r-fw' })]);
+  const w = await put('turf', [], { as: 't_l2' });
+  const lines = JSON.stringify(await orderLines());
+  const rw = await remove('r-fw');
+  ok('a take whose order step worked: the ✕ answers 200 alreadyGone with PO-0001 as it stands, the order unchanged, one tombstone',
+    w.statusCode === 200 && await tookRow('r-fw', 'FW') && rw.statusCode === 200 && rw.body.status === 'alreadyGone' && told(rw.body, 'r-fw') === 0
+    && told(rw.body, 'r-fw-2') === 1 && JSON.stringify(await orderLines()) === lines && (await tombsOf('r-fw')).length === 1, [rw.body, await orderLines()]);
+  // Another path's delete (the row's own DELETE ?id): nothing of it touched, no order in the answer, as before.
+  await H.clean();
+  await orderWith(['r-fd']);
+  await rows('DELETE', '/api/daily-rows?division=turf&id=r-fd', null, { as: 't_l2' });
+  const rd = await remove('r-fd');
+  ok('a row the DELETE ?id took: alreadyGone, no order in the answer, as before', rd.statusCode === 200 && rd.body.status === 'alreadyGone'
+    && !has(rd.body, 'po') && (await tombsOf('r-fd')).length === 1 && (await tombsOf('r-fd'))[0].via === 'daily-delete', rd.body);
+}
+
 (async () => {
   try {
     await H.setUp();
     for (const t of [t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t23, t25, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39,
-      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52]) {
+      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53]) {
       try { await t(); }
       catch (err) { ok(`${t.name} ran to the end`, false, err.stack); }
     }

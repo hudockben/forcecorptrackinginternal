@@ -37,6 +37,16 @@
  *  16  the block is one, word for word, on every page; build 9 on all four
  *  17  a job's Reload merges: a row with an edit owed keeps its value, one
  *      deleted elsewhere leaves, one deleted here is not put back
+ *  18  the write-ahead log replayed: a logged POST the server skipped as
+ *      deleted (removedIds: another tab's delete, or a ticket's delete that
+ *      took the row before it was stored) is counted as deleted, once, and
+ *      leaves the page; its logged edits are not sent. Rows saved are counted
+ *      by row too: a row's POST and edit both landing is one row recovered
+ *  19  a row deleted elsewhere while an order save owes it leaves the page,
+ *      quietly, once that save is answered, however long it took; one put
+ *      back meanwhile stays
+ *  20  Cost Tracking's sub code delete takes the bid lines off the jobs as
+ *      they are when the server answers (a jobs reload meanwhile)
  *
  * Run as it is, it runs again on paving.html, kiewit-pinetree.html and
  * kiewit-mansio.html (each page's own functions, FEED_PAGE), and counts all.
@@ -73,6 +83,8 @@ Module._load = function (request) {
 
 const jwt       = require('jsonwebtoken');
 const dailyRows = require(path.join(ROOT, 'api/daily-rows.js'));
+// The ticket list's whole save, for a ticket's delete that takes its row (18).
+const trucking  = require(path.join(ROOT, 'api/trucking.js'));
 const { requireFn } = require(path.join(ROOT, 'scripts/lib/fn-source.js'));
 
 let passed = 0, failed = 0;
@@ -101,6 +113,7 @@ const TOKENS = {};
 async function wipe() {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
+  await q('DELETE FROM trucking_entries WHERE company_code = $1', [CO]).catch(() => {});
   for (const t of ['record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts']) {
     await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]).catch(() => {});
   }
@@ -719,6 +732,214 @@ const sentLike = (P, re, method) => P.sent.filter(s => (!method || s.method === 
     await wait(1000); await A.settle();
     ok('  the edit lands (the later save wins), and the delete goes', Number((await rowById('f17-a')).quantity) === 41 && !(await rowById('f17-c')),
       [await rowById('f17-a'), Boolean(await rowById('f17-c'))]);
+  });
+
+  await section('[18] the write-ahead log: a logged POST the server skipped as deleted is counted as deleted, once', async () => {
+    const W = (method, id, over = {}) => ({ method, rowId: id, row: ROW(id, over), projectId: 'job-a', _ts: Date.now() });
+    // w18-a was stored, then deleted by another tab; this tab's POST of it (its answer lost) and a later edit wait in its
+    // log, beside a POST of a row never stored (w18-b) and an edit of a stored row (w18-c).
+    await other.add('w18-a'); await other.del('w18-a');
+    await other.add('w18-c');
+    const B = page('t_l3');
+    await B.load();
+    B.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-a'))}, ${JSON.stringify(ROW('w18-b'))})`);
+    B.run(`_walWrite(${JSON.stringify({ 'post_w18-a': W('POST', 'w18-a'), 'put_w18-a': W('PUT', 'w18-a', { labor_hours: '6' }),
+      'post_w18-b': W('POST', 'w18-b'), 'put_w18-c': W('PUT', 'w18-c', { labor_hours: '5' }) })})`);
+    await B.run('_walReplay()');
+    await B.settle();
+    const postA = B.answers.find(a => a.method === 'POST' && a.body && Array.isArray(a.body.removedIds) && a.body.removedIds.includes('w18-a'));
+    ok('(the POST of w18-a is answered 200, skipped, naming it in removedIds)', Boolean(postA) && postA.status === 200, B.answers);
+    ok('w18-a is counted deleted, not recovered: the rows saved are counted, each row once',
+      B.label() === 'Recovered 2 rows; 1 row had been deleted, so its change was not saved', B.label());
+    ok('  its logged edit is not sent (no 409 for the same row), and leaves the log', !sentLike(B, /&id=w18-a/, 'PUT').length
+      && B.run('Object.keys(_walRead()).length') === 0, [B.sent.map(x => x.method + ' ' + x.url), B.run('Object.keys(_walRead())')]);
+    ok('  it leaves the page, and the line that stays until closed says so', !B.row('w18-a')
+      && B.notices.filter(n => n.key === 'dr-wal-gone').length === 1
+      && /not saved: its daily entry had been deleted by someone else/.test(B.notices.find(n => n.key === 'dr-wal-gone').text), [B.rows(), B.notices]);
+    ok('  the POST that inserted is stored and stays (recovered), and the other row\'s edit is stored',
+      Boolean(await rowById('w18-b')) && Boolean(B.row('w18-b')) && Number((await rowById('w18-c')).labor_hours) === 5 && !(await rowById('w18-a')),
+      [await rowById('w18-b'), await rowById('w18-c')]);
+    // A row whose logged POST and logged edit both land is one row recovered, counted by row as the deleted are,
+    // not once per write ("Recovered 2 rows" for the one row).
+    await other.add('w18-h'); await other.del('w18-h');
+    const G = page('t_l3');
+    await G.load();
+    G.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-g'))}, ${JSON.stringify(ROW('w18-h'))})`);
+    G.run(`_walWrite(${JSON.stringify({ 'post_w18-g': W('POST', 'w18-g'), 'put_w18-g': W('PUT', 'w18-g', { labor_hours: '6' }),
+      'post_w18-h': W('POST', 'w18-h') })})`);
+    await G.run('_walReplay()');
+    await G.settle();
+    ok('a row\'s POST and its edit both saved, beside a row deleted: one row recovered, one deleted',
+      G.label() === 'Recovered 1 row; 1 row had been deleted, so its change was not saved', [G.label(), G.answers.map(a => a.method + ' ' + a.status)]);
+    ok('  the row and its edit are stored and stay; the deleted row leaves', Boolean(G.row('w18-g')) && !G.row('w18-h')
+      && Number(((await rowById('w18-g')) || {}).labor_hours) === 6 && !(await rowById('w18-h')) && G.run('Object.keys(_walRead()).length') === 0,
+      [G.rows(), await rowById('w18-g')]);
+    const H = page('t_l3');
+    await H.load();
+    H.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-i'))})`);
+    H.run(`_walWrite(${JSON.stringify({ 'post_w18-i': W('POST', 'w18-i'), 'put_w18-i': W('PUT', 'w18-i', { labor_hours: '4' }) })})`);
+    await H.run('_walReplay()');
+    await H.settle();
+    ok('only one row\'s POST and edit logged: "Recovered 1 row(s)", not 2', H.label() === 'Recovered 1 row(s)'
+      && Boolean(H.row('w18-i')) && Number(((await rowById('w18-i')) || {}).labor_hours) === 4, [H.label(), H.rows()]);
+    // The POST lands, then another tab deletes the row before its logged edit goes (409): the one row is counted
+    // as deleted, not also as recovered.
+    const J = page('t_l3');
+    await J.load();
+    J.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-j'))})`);
+    J.run(`_walWrite(${JSON.stringify({ 'post_w18-j': W('POST', 'w18-j'), 'put_w18-j': W('PUT', 'w18-j', { labor_hours: '2' }) })})`);
+    const letGo = J.hold((u, m) => m === 'POST' && /daily-rows\?division=turf$/.test(u));
+    const replayJ = J.run('_walReplay()');
+    for (let i = 0; i < 600 && !J.answers.some(a => a.method === 'POST'); i++) await wait(5);
+    const delJ = await other.del('w18-j');
+    letGo();
+    await replayJ;
+    await J.settle();
+    const putJ = J.answers.find(a => a.method === 'PUT' && /&id=w18-j/.test(a.url));
+    ok('(the POST of w18-j is stored, the other tab deletes it, its edit is answered 409)',
+      J.answers.some(a => a.method === 'POST' && a.status === 200) && delJ.statusCode === 200 && Boolean(putJ) && putJ.status === 409,
+      [J.answers.map(a => a.method + ' ' + a.status), delJ.statusCode]);
+    ok('  the one row is counted once, as deleted ("Recovered" nowhere), and leaves the page',
+      J.label() === '1 row had been deleted, so its change was not saved' && !J.row('w18-j')
+      && J.notices.filter(n => n.key === 'dr-wal-gone').length === 1 && !(await rowById('w18-j')), [J.label(), J.rows(), J.notices]);
+    // Only the POST in the log: no "Recovered", and the row leaves at once.
+    await other.add('w18-d'); await other.del('w18-d');
+    const C = page('t_l3');
+    await C.load();
+    C.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-d'))})`);
+    C.run(`_walWrite(${JSON.stringify({ 'post_w18-d': W('POST', 'w18-d') })})`);
+    await C.run('_walReplay()');
+    await C.settle();
+    ok('only the POST logged: "1 row had been deleted", not "Recovered", and the row leaves the page',
+      C.label() === '1 row had been deleted, so its change was not saved' && !C.row('w18-d') && C.notices.some(n => n.key === 'dr-wal-gone'),
+      [C.label(), C.rows(), C.notices]);
+    // The edit logged before the POST (an older entry first): still one row deleted, and the POST not sent.
+    await other.add('w18-e'); await other.del('w18-e');
+    const E = page('t_l3');
+    await E.load();
+    E.run(`getProj('job-a').dailyRows.push(${JSON.stringify(ROW('w18-e'))})`);
+    E.run(`_walWrite(${JSON.stringify({ 'put_w18-e': W('PUT', 'w18-e', { labor_hours: '3' }), 'post_w18-e': W('POST', 'w18-e') })})`);
+    await E.run('_walReplay()');
+    await E.settle();
+    ok('the edit first (409), then the POST: counted once, the POST not sent',
+      E.label() === '1 row had been deleted, so its change was not saved' && !sentLike(E, /daily-rows\?division=turf$/, 'POST').length
+      && !E.row('w18-e') && E.run('Object.keys(_walRead()).length') === 0, [E.label(), E.sent.map(x => x.method + ' ' + x.url)]);
+    // A ticket's delete in an old tab took the row before it was stored (the take, via trucking-remove): the POST and an
+    // edit of it wait in this tab's log.
+    const TK = (id, over = {}) => Object.assign({ id, tr_number: 'TR-' + id, driver: 'Worker A', truck_type: 'Tri-Axle 1', project_id: 'job-a',
+      date: '2026-12-02', material_hauled: 'Stone', loads: '4', rate: '90', hours: '3', status: 'pending', notes: '', cost_code: '', sub_code: '' }, over);
+    const truckPut = (list, as) => call(trucking, 'PUT', '/api/trucking?division=turf', { truckingEntries: list }, { as });
+    const F = page('t_l3');
+    await F.load();
+    const s0 = await truckPut([TK('T18-0'), TK('T18-1', { tr_row_id: 'n18' })], 't_l3');
+    const TROW = { id: 'n18', _projectId: 'job-a', date: '2026-12-02', employee: 'Worker A', job_class: 'Trucking', equipment: 'Tri-Axle 1',
+      equip_unit_cost: '90', equip_hours: '3', quantity: '4', cost_code: '', sub_code: '' };
+    F.run(`getProj('job-a').dailyRows.push(${JSON.stringify(TROW)})`);
+    F.run(`_walWrite(${JSON.stringify({ post_n18: { method: 'POST', rowId: 'n18', row: TROW, projectId: 'job-a', _ts: Date.now() },
+      put_n18: { method: 'PUT', rowId: 'n18', row: Object.assign({}, TROW, { equip_hours: '4' }), projectId: 'job-a', _ts: Date.now() } })})`);
+    const list = ((await call(trucking, 'GET', '/api/trucking?division=turf', null, { as: 'admin' })).body.truckingEntries || []);
+    const take = await truckPut(list.filter(t => t.id !== 'T18-1'), 'admin');
+    const tomb = (await q(`SELECT via FROM record_tombstones WHERE company_code = $1 AND kind = 'daily_row' AND record_id = 'n18'`, [CO]))[0];
+    ok('(the ticket saved linked to n18, not stored; an up-to-date tab\'s save without it takes n18: trucking-remove)',
+      s0.statusCode === 200 && take.statusCode === 200 && Boolean(tomb) && tomb.via === 'trucking-remove', [s0.body, take.body, tomb]);
+    await F.run('_walReplay()');
+    await F.settle();
+    ok('the replay counts the one row never saved once, as deleted ("Recovered" nowhere), its edit not sent',
+      F.label() === '1 row had been deleted, so its change was not saved' && !sentLike(F, /&id=n18/, 'PUT').length, [F.label(), F.sent.map(x => x.method + ' ' + x.url)]);
+    ok('  n18 leaves the page, the log is empty, the notice says so, and nothing is stored', !F.row('n18') && F.run('Object.keys(_walRead()).length') === 0
+      && F.notices.some(n => n.key === 'dr-wal-gone') && !(await rowById('n18')), [F.rows(), F.notices]);
+  });
+
+  await section('[19] a row deleted elsewhere while an order save owes it leaves once that save is answered', async () => {
+    const MAT = { po_num: 'PO-0400', cost_code: '02-400', sub_code: 'Sand', material: 'Sand', field_type: 'Material', quantity: '5', unit_cost: '10' };
+    for (const id of ['o19-a', 'o19-b', 'o19-k']) await other.add(id, MAT);
+    const B = page('t_l3');
+    await B.load();
+    if (!B.hasFeed) { ok('the page has the feed', false); return; }
+    // Their figures set from an order whose save is still owed (_poOweRows); another tab deletes two of them.
+    B.run(`_drPoOwe(['o19-a', 'o19-b', 'o19-k'])`);
+    await other.del('o19-a'); await other.del('o19-b');
+    await B.poll(); await B.settle();
+    ok('(kept while the order save is owed)', Boolean(B.row('o19-a')) && Boolean(B.row('o19-b')), B.rows());
+    // o19-b is put back (an Undo) before the save is answered; the save stays owed past the feed's overlap, so no later
+    // read names o19-a again.
+    await q(`DELETE FROM record_tombstones WHERE company_code = $1 AND record_id = 'o19-b'`, [CO]);
+    await other.add('o19-b', Object.assign({}, MAT, { quantity: '6' }));
+    await q(`UPDATE record_tombstones SET deleted_at = deleted_at - INTERVAL '3 minutes' WHERE company_code = $1 AND kind = 'daily_row' AND record_id = 'o19-a'`, [CO]);
+    await B.poll(); await B.settle();
+    ok('(still owed: both kept)', Boolean(B.row('o19-a')) && Boolean(B.row('o19-b')), B.rows());
+    const label = B.label(), notes = B.notices.length;
+    B.run(`_drPoSaved(['o19-a', 'o19-b', 'o19-k'], true)`);
+    await wait(20); await B.settle();
+    await B.poll(); await B.settle();
+    ok('the order save answered: the row deleted elsewhere leaves the page (it is not on the server)', !B.row('o19-a') && !(await rowById('o19-a')), B.rows());
+    ok('  quietly: no notice, the save line as it was', B.notices.length === notes && B.label() === label, [B.label(), label, B.notices]);
+    ok('  the row put back before the save was answered stays, as stored', Boolean(B.row('o19-b')) && Number(B.row('o19-b').quantity) === 6, B.row('o19-b'));
+    ok('  the row never deleted stays', Boolean(B.row('o19-k')), B.rows());
+    // The read that checks is lost: tried again with the minute's read.
+    await other.add('o19-c', MAT);
+    await B.poll(); await B.settle();
+    B.run(`_drPoOwe('o19-c')`);
+    await other.del('o19-c');
+    await B.poll(); await B.settle();
+    await q(`UPDATE record_tombstones SET deleted_at = deleted_at - INTERVAL '3 minutes' WHERE company_code = $1 AND kind = 'daily_row' AND record_id = 'o19-c'`, [CO]);
+    await B.poll(); await B.settle();
+    B.lose((url, method) => method === 'GET' && /projectId=job-a/.test(url) && !/changedSince=/.test(url), 1);
+    B.run(`_drPoSaved([], true)`);
+    await wait(20); await B.settle();
+    const keptAfterLoss = Boolean(B.row('o19-c'));
+    await B.poll(); await B.settle();
+    ok('a check whose read is lost is made again with the next minute\'s read: the row leaves then', keptAfterLoss && !B.row('o19-c'), B.rows());
+  });
+
+  await section('[20] Cost Tracking\'s sub code delete: the bid lines go from the jobs as they are when the server answers', async () => {
+    let n = 0;
+    for (const when of ['while the delete is out', 'while the dialog is open']) {
+      const rid = 's20-' + (++n);
+      await other.add(rid, { cost_code: '02-200', sub_code: 'Stone' });
+      const A = page('t_l3');
+      await A.load();
+      A.run(`getProj('job-a').bidItems = [{ id: 'b1', cost_code: '02-200', sub_code: 'Stone', quantity: '10' }, { id: 'b2', cost_code: '02-200', sub_code: 'Gravel', quantity: '5' }];`);
+      // What saveProject sends: the job as getProj holds it (the page's own sends _putProjectThenRenamedLines(id, getProj(id) || p)).
+      A.run(`var __sentBids = []; saveProject = function (id) { __calls.project++; const p = getProj(id); __sentBids.push(p ? (p.bidItems || []).map(b => b.id).join(' ') : 'none'); };`);
+      // A jobs reload (the minute's poll, a colleague's job save): new job objects, the rows carried over (_drCarryRows).
+      const reload = () => A.run(`(function () { const held = new Map(_drJobs().map(p => [String(p.id), p]));
+        projectsList = projectsList.map(p => { const { dailyRows, ...blob } = p; return JSON.parse(JSON.stringify(blob)); });
+        projectsList.forEach(p => { p.dailyRows = []; });
+        held.forEach((was, id) => { const p = getProj(id); if (p) p.dailyRows = was.dailyRows; }); })()`);
+      const release = A.hold((url, method) => method === 'DELETE' && /subCode=Stone/.test(url));
+      A.run(`deleteDailyRowsBySubCode('02-200', 'Stone')`);
+      const dlg = A.document.body.kids[A.document.body.kids.length - 1];
+      dlg.sel['#dsc-input'].value = 'Stone';
+      (dlg.sel['#dsc-input'].handlers.input || []).forEach(f => f());
+      if (when === 'while the dialog is open') reload();
+      const clicked = Promise.all((dlg.sel['#dsc-confirm'].handlers.click || []).map(f => f()));
+      await wait(50);
+      if (when === 'while the delete is out') reload();
+      release();
+      await clicked;
+      await A.settle();
+      const sent = A.run('__sentBids'), shown = A.run("getProj('job-a').bidItems.map(b => b.id).join(' ')");
+      ok(`a jobs reload ${when}: the rows are deleted`, !(await rowById(rid)) && !A.row(rid), A.rows());
+      ok('  the job saved once, without the sub code\'s bid line; the job on screen without it too',
+        sent.length === 1 && sent[0] === 'b2' && shown === 'b2', [sent, shown]);
+    }
+  });
+
+  await section('[21] a read row that names no job leaves the row held as it is; one naming a job not held still takes it off', async () => {
+    for (const id of ['f21-a', 'f21-b']) await other.add(id, { quantity: '7' });
+    const A = page('t_l3');
+    await A.load();
+    ok('(the load read both rows)', Boolean(A.row('f21-a')) && Boolean(A.row('f21-b')), A.rows());
+    // A read whose row carries no _projectId (the server always sends one; a stand-in may not).
+    A.run(`_drApplyFeed([{ id: 'f21-a', project_id: 'job-a', quantity: '99' }], [], _drNextSeq(), { now: true, quiet: true })`);
+    ok('a row naming no job stays on its job with its own values', Boolean(A.row('f21-a')) && Number(A.row('f21-a').quantity) === 7, A.row('f21-a'));
+    // The 90-day read whole for the job, its rows naming no job: none is taken as deleted.
+    A.run(`_drApplyFeed([{ id: 'f21-a' }, { id: 'f21-b' }], [], _drNextSeq(), { now: true, quiet: true, whole: ['job-a'] })`);
+    ok('  a whole read of the job whose rows name no job takes none off', Boolean(A.row('f21-a')) && Boolean(A.row('f21-b')), A.rows());
+    // Control: a row naming a job this page does not hold leaves (moved there).
+    A.run(`_drApplyFeed([{ id: 'f21-b', _projectId: 'job-not-held', quantity: '7' }], [], _drNextSeq(), { now: true, quiet: true })`);
+    ok('  (control) a row naming a job this page does not hold leaves the one it was on', !A.row('f21-b') && Boolean(A.row('f21-a')), A.rows());
   });
 
   await wipe();

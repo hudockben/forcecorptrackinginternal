@@ -848,7 +848,7 @@ function refusePriceRead(res, err) {
 }
 
 // What api/lib/daily-row-ops.js uses of this file's own helpers.
-const OPS_KIT = Object.freeze({ dbRowToFrontend, syncOrders, sweepRemoved, noPriceOf, namesPO, isInjectedRowId, refusePriceRead });
+const OPS_KIT = Object.freeze({ dbRowToFrontend, syncOrders, ordersOfTakenRow, sweepRemoved, noPriceOf, namesPO, isInjectedRowId, refusePriceRead });
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
