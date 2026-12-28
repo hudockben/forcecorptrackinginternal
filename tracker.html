@@ -6078,9 +6078,6 @@ function _ffDrawNow() {
     return;
   }
   try {
-    // The Schedule tab keeps each job's pace while the job's count of rows
-    // stays the same: a row changed in place is counted afresh.
-    if (typeof _schedPaceCache !== 'undefined' && _schedPaceCache && typeof _drJobs === 'function') _drJobs().forEach(p => _schedPaceCache.delete(p));
     const tbody = activeTab === 'cost' ? document.getElementById('cost-tbody') : null;
     const keyOf = tr => {
       if (tr.dataset.sc != null) return tr.dataset.sc;
@@ -51183,13 +51180,15 @@ function _schedDeadlineChip(days) {
   return `<span class="sched-deadline-chip" style="background:rgba(34,197,94,0.12);color:var(--green)">${days}d left</span>`;
 }
 
-/** Aggregate a project's daily rows by cost_code+sub_code. */
-const _schedPaceCache = new WeakMap(); // proj → { agg, rowCount }
-
+/** Aggregate a project's daily rows by cost_code+sub_code. Worked out from
+ *  the rows as they are now, every time, as Bid Items does: it was kept per
+ *  job and keyed on how many rows there were, so a row changed where it
+ *  stands (an edit here, a colleague's change the live feed applies in place,
+ *  the server's corrected quantity) kept the old figures on the Schedule tab,
+ *  the Job Summary, the Daily PM report, the Schedule and Gantt PDFs and the
+ *  planner until a row was added or removed. One pass over one job's rows. */
 function _schedPaceForProject(proj) {
   const rows = proj.dailyRows || [];
-  const cached = _schedPaceCache.get(proj);
-  if (cached && cached.rowCount === rows.length) return cached.agg;
 
   const agg = {};
   rows.forEach(row => {
@@ -51216,7 +51215,6 @@ function _schedPaceForProject(proj) {
     }
     if (row.equipment && row.equipment.trim()) a.equipment.add(row.equipment.trim());
   });
-  _schedPaceCache.set(proj, { agg, rowCount: rows.length });
   return agg;
 }
 

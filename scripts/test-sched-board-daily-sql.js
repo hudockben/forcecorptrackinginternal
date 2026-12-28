@@ -160,7 +160,7 @@ async function cleanUp() {
 // rows the page reads. All four pages carry the same function.
 function pageAgg(division) {
   const html = fs.readFileSync(path.join(ROOT, PAGE[division]), 'utf8');
-  const start = html.indexOf('const _schedPaceCache = new WeakMap()');
+  const start = html.indexOf('function _schedPaceForProject(');
   const end = html.indexOf('function _schedStatus(', start);
   if (start < 0 || end < 0) throw new Error('no _schedPaceForProject on ' + PAGE[division]);
   const ctx = { dailyRowCost: () => 0, WeakMap, Set, parseFloat, Object };
