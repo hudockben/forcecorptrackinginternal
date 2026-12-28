@@ -9,20 +9,23 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500;600&display=swap" rel="stylesheet">
   <!-- ── Seasonal theme ────────────────────────────────────────────
-       From 1 December through New Year's Day the sign-in page wears the
-       Christmas backdrop; the rest of the year it keeps the cadence
-       ridges. Decided here, before first paint, so neither backdrop
-       flashes in ahead of the other. ?theme=christmas shows it on any
-       date and ?theme=standard turns it off for that visit.
+       The sign-in page wears the Christmas backdrop 1-25 December and the
+       winter one (a Pennsylvania sunrise) from 26 December to the end of
+       February; the rest of the year it keeps the cadence ridges. Decided
+       here, before first paint, so no backdrop flashes in ahead of
+       another. ?theme=christmas or ?theme=winter shows one on any date
+       and ?theme=standard turns them off for that visit.
   ──────────────────────────────────────────────────────────────────── -->
   <script>
     (function () {
       var asked = new URLSearchParams(location.search).get('theme');
       var d = new Date();
-      var inSeason = d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() === 1);
-      if (asked === 'christmas' || (inSeason && asked !== 'standard')) {
-        document.documentElement.setAttribute('data-theme', 'christmas');
-      }
+      var month = d.getMonth();   // 0 = January
+      var theme = month === 11 ? (d.getDate() <= 25 ? 'christmas' : 'winter')
+                : month <= 1   ? 'winter'
+                : 'standard';
+      if (asked === 'christmas' || asked === 'winter' || asked === 'standard') theme = asked;
+      if (theme !== 'standard') document.documentElement.setAttribute('data-theme', theme);
     })();
   </script>
   <style>
@@ -531,28 +534,35 @@
       .status-dot { animation: none; }
     }
 
-    /* ── Christmas backdrop ──────────────────────────────────── */
-    /* Two canvases: the scene is painted once per resize, the snow and
-       the twinkling bulbs are the only things redrawn each frame. */
-    .xmas-layer {
+    /* ── Seasonal backdrops (Christmas, winter) ──────────────── */
+    /* Two canvases, shared by both: the scene is painted once per resize,
+       and only what moves (snow, bulbs, smoke) is redrawn each frame. */
+    .season-layer {
       display: none;
       position: fixed;
       inset: 0;
       pointer-events: none;
     }
-    #xmasScene { z-index: 0; }
+    #seasonScene { z-index: 0; }
     /* Same layer as the vignette but later in the page, so the snow
        falls in front of the darkened edges, still behind the card. */
-    #xmasSnow  { z-index: 2; }
+    #seasonMotion { z-index: 2; }
 
     html[data-theme="christmas"] body { background: #060a16; }
-    html[data-theme="christmas"] .xmas-layer { display: block; }
-    html[data-theme="christmas"] #bgCanvas,
-    html[data-theme="christmas"] .grid-overlay { display: none; }
+    html[data-theme="winter"] body { background: #0b1230; }
+    html[data-theme] .season-layer { display: block; }
+    html[data-theme] #bgCanvas,
+    html[data-theme] .grid-overlay { display: none; }
     html[data-theme="christmas"] .vignette {
       background:
         radial-gradient(ellipse 120% 95% at 50% 45%, transparent 55%, rgba(0,0,0,0.42) 100%),
         linear-gradient(180deg, rgba(0,0,0,0.40) 0%, transparent 20%, transparent 74%, rgba(0,0,0,0.58) 100%);
+    }
+
+    html[data-theme="winter"] .vignette {
+      background:
+        radial-gradient(ellipse 120% 95% at 50% 45%, transparent 60%, rgba(0,0,0,0.34) 100%),
+        linear-gradient(180deg, rgba(0,0,0,0.36) 0%, transparent 20%, transparent 78%, rgba(0,0,0,0.45) 100%);
     }
 
     /* ── Mobile ──────────────────────────────────────────────── */
@@ -581,11 +591,11 @@
 </head>
 <body>
   <canvas id="bgCanvas"></canvas>
-  <canvas id="xmasScene" class="xmas-layer" aria-hidden="true"></canvas>
+  <canvas id="seasonScene" class="season-layer" aria-hidden="true"></canvas>
   <div class="grain" id="bgGrain"></div>
   <div class="grid-overlay"></div>
   <div class="vignette"></div>
-  <canvas id="xmasSnow" class="xmas-layer" aria-hidden="true"></canvas>
+  <canvas id="seasonMotion" class="season-layer" aria-hidden="true"></canvas>
 
   <div class="chrome">
     <span class="chrome-corner tl"></span>
@@ -937,9 +947,9 @@
 
       paintGrain();
 
-      // The Christmas theme brings its own backdrop (next script); the
-      // grain above is shared, the ridges are not.
-      if (document.documentElement.getAttribute('data-theme') === 'christmas') return;
+      // The seasonal themes bring their own backdrops (next two scripts);
+      // the grain above is shared, the ridges are not.
+      if (document.documentElement.hasAttribute('data-theme')) return;
 
       window.addEventListener('resize', () => {
         clearTimeout(resizeTimer);
@@ -959,8 +969,8 @@
 
        Same budget as the cadence backdrop above. Everything that does
        not move (sky, moon, stars, hills, trees, the crane's steel) is
-       painted once per resize on #xmasScene. The frame loop, capped at
-       30fps, only clears #xmasSnow and draws snowflakes (one fill per
+       painted once per resize on #seasonScene. The frame loop, capped at
+       30fps, only clears #seasonMotion and draws snowflakes (one fill per
        depth tier), the bulbs (one pre-rendered glow sprite each) and a
        handful of twinkling stars. A seeded random keeps the same hills
        and trees through a resize instead of dealing a new scene.
@@ -969,8 +979,8 @@
     (function () {
       if (document.documentElement.getAttribute('data-theme') !== 'christmas') return;
 
-      const sceneEl = document.getElementById('xmasScene');
-      const snowEl  = document.getElementById('xmasSnow');
+      const sceneEl = document.getElementById('seasonScene');
+      const snowEl  = document.getElementById('seasonMotion');
       const sc      = sceneEl.getContext('2d');
       const sn      = snowEl.getContext('2d');
       const still   = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1587,6 +1597,928 @@
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(() => { paintScene(); if (still) drawMoving(0, 0); });
       }
+
+      resize();
+      if (!still) requestAnimationFrame(frame);
+    })();
+  </script>
+
+  <!-- ── Winter backdrop ────────────────────────────────────────
+       First light over western Pennsylvania: the sun in a water gap,
+       level wooded ridges, a farm valley with a bank barn, and an
+       excavator under snow in the gap between the brand block and the
+       card (left out on a phone, where the card fills the width).
+
+       Same budget as the Christmas backdrop: all of that is painted once
+       per resize on #seasonScene, and the loop, capped at 30fps, only
+       draws the chimney smoke and the glinting frost on #seasonMotion.
+       The random is seeded, so a resize keeps the same hills and trees.
+  ──────────────────────────────────────────────────────────────────── -->
+  <script>
+    (function () {
+      if (document.documentElement.getAttribute('data-theme') !== 'winter') return;
+
+      const sceneEl = document.getElementById('seasonScene');
+      const moveEl = document.getElementById('seasonMotion');
+      const sc = sceneEl.getContext('2d');
+      const mv = moveEl.getContext('2d');
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const SCENE_RES = Math.min(window.devicePixelRatio || 1, 2);
+      const MOVE_RES = Math.min(window.devicePixelRatio || 1, 1.5);
+      const TAU = Math.PI * 2;
+
+      let W = 0,
+        H = 0,
+        clock = 0,
+        last = 0,
+        resizeTimer = 0;
+      let hills = [];
+      let flakes = [];
+      let S = {}; // where the sun and the chimney ended up, for the moving layer
+
+      function seeded(a) {
+        return function () {
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      const between = (r, lo, hi) => lo + (hi - lo) * r();
+      const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+      const rgba = (c, a) => 'rgba(' + c.join(',') + ',' + a + ')';
+
+      // ── Layout: the free gap between the brand block and the card ──
+      function gapBox() {
+        const b = document.querySelector('.brand').getBoundingClientRect();
+        const a = document.querySelector('.auth').getBoundingClientRect();
+        if (W < 980 || !b.width) return null;
+        const w = document.querySelector('.wordmark').getBoundingClientRect();
+        return {
+          l: b.right,
+          r: a.left,
+          mid: (b.right + a.left) / 2,
+          top: b.top,
+          w: a.left - b.right,
+          wm: w.right
+        };
+      }
+
+      // ── Sky, stars, glow ──
+      function sky(g, stops) {
+        const s = g.createLinearGradient(0, 0, 0, H);
+        stops.forEach(p => s.addColorStop(p[0], p[1]));
+        g.fillStyle = s;
+        g.fillRect(0, 0, W, H);
+      }
+      function starfield(g, rnd, strength, floor) {
+        const n = Math.round((W * H) / 3000);
+        for (let i = 0; i < n; i++) {
+          const y = Math.pow(rnd(), 1.4) * H * floor,
+            x = rnd() * W;
+          const a = between(rnd, 0.15, 0.85) * (1 - y / (H * floor * 1.05)) * strength;
+          g.fillStyle = 'rgba(225,235,255,' + a.toFixed(3) + ')';
+          g.beginPath();
+          g.arc(x, y, rnd() < 0.07 ? 1.4 : between(rnd, 0.4, 0.95), 0, TAU);
+          g.fill();
+        }
+      }
+      function glow(g, x, y, r, c, a, sx) {
+        g.save();
+        g.translate(x, y);
+        g.scale(sx || 1, 1);
+        const q = g.createRadialGradient(0, 0, 0, 0, 0, r);
+        q.addColorStop(0, rgba(c, a));
+        q.addColorStop(0.35, rgba(c, a * 0.38));
+        q.addColorStop(1, rgba(c, 0));
+        g.fillStyle = q;
+        g.fillRect(-r, -r, 2 * r, 2 * r);
+        g.restore();
+      }
+
+      // ── Snow hills and firs ──
+      function setHills(rnd, L) {
+        hills = L.map(l => ({
+          l,
+          base: H * l.base,
+          waves: [0.9, 0.33, 0.11].map((w, k) => ({
+            a: H * l.amp * [1, 0.4, 0.13][k],
+            f: TAU / Math.max(120, W * w),
+            p: rnd() * TAU
+          }))
+        }));
+      }
+      function hillY(i, x) {
+        let y = hills[i].base;
+        for (const w of hills[i].waves) y -= Math.sin(x * w.f + w.p) * w.a;
+        return y;
+      }
+      function hillPath(i) {
+        const p = new Path2D();
+        p.moveTo(-10, hillY(i, -10));
+        for (let x = 0; x <= W + 10; x += 8) p.lineTo(x, hillY(i, x));
+        return p;
+      }
+      function hill(g, i) {
+        const l = hills[i].l,
+          e = hillPath(i),
+          b = new Path2D(e);
+        b.lineTo(W + 10, H + 10);
+        b.lineTo(-10, H + 10);
+        b.closePath();
+        const q = g.createLinearGradient(0, H * (l.base - l.amp * 1.5), 0, H * Math.min(1.02, l.base + 0.24));
+        q.addColorStop(0, rgba(l.top, 1));
+        q.addColorStop(1, rgba(l.bot, 1));
+        g.fillStyle = q;
+        g.fill(b);
+        g.strokeStyle = rgba(l.rimc || [210, 226, 255], l.rim);
+        g.lineWidth = 1.2;
+        g.stroke(e);
+        return b;
+      }
+      function fir(g, x, y, h, col, snow) {
+        const w = h * 0.44,
+          T = 5;
+        g.fillStyle = col;
+        g.fillRect(x - h * 0.02, y - h * 0.1, h * 0.04, h * 0.12);
+        for (let k = 0; k < T; k++) {
+          const base = y - h * 0.07 - k * h * 0.165,
+            tw = w * (1 - k * 0.175),
+            top = base - h * (k === T - 1 ? 0.27 : 0.29);
+          g.fillStyle = col;
+          g.beginPath();
+          g.moveTo(x, top);
+          g.quadraticCurveTo(x + tw * 0.16, base - h * 0.1, x + tw / 2, base);
+          g.quadraticCurveTo(x, base - h * 0.075, x - tw / 2, base);
+          g.quadraticCurveTo(x - tw * 0.16, base - h * 0.1, x, top);
+          g.fill();
+          if (snow) {
+            g.fillStyle = snow;
+            g.beginPath();
+            g.moveTo(x, top); // snow lying on each bough
+            g.quadraticCurveTo(x + tw * 0.13, base - h * 0.1, x + tw * 0.46, base - h * 0.012);
+            g.quadraticCurveTo(x + tw * 0.13, base - h * 0.085, x + tw * 0.05, base - h * 0.155);
+            g.quadraticCurveTo(x - tw * 0.02, base - h * 0.1, x - tw * 0.3, base - h * 0.045);
+            g.quadraticCurveTo(x - tw * 0.12, base - h * 0.11, x, top);
+            g.fill();
+          }
+        }
+      }
+
+      function mist(g, y, h, c, a) {
+        const q = g.createLinearGradient(0, y - h, 0, y + h);
+        q.addColorStop(0, rgba(c, 0));
+        q.addColorStop(0.5, rgba(c, a));
+        q.addColorStop(1, rgba(c, 0));
+        g.fillStyle = q;
+        g.fillRect(0, y - h, W, 2 * h);
+      }
+
+      // ── Pennsylvania: level wooded ridges, bare hardwoods, a farm ──
+      // A long Allegheny ridge: almost flat on top, with a water gap cut at o.gap.
+      function ridgeY(o, x) {
+        const u = x / W,
+          s = Math.sin(u * o.f + o.p) + 0.45 * Math.sin(u * o.f * 2.3 + o.p * 2);
+        let y = H * (o.base - o.amp * Math.tanh(s * 1.1));
+        if (o.gap) {
+          const d = (x - o.gap) / o.gw;
+          y += H * o.gd * Math.exp(-d * d * d * d);
+        }
+        return y;
+      }
+      function ridge(g, rnd, o) {
+        const p = new Path2D();
+        p.moveTo(-5, H);
+        for (let x = -5; x <= W + 5; x += 3) p.lineTo(x, ridgeY(o, x));
+        p.lineTo(W + 5, H);
+        p.closePath();
+        const q = g.createLinearGradient(0, H * (o.base - o.amp), 0, H * (o.base + o.deep));
+        q.addColorStop(0, rgba(o.top, 1));
+        q.addColorStop(1, rgba(o.bot, 1));
+        g.fillStyle = q;
+        g.fill(p);
+        // Leafless woods: fine upright strokes, snow showing between the trunks
+        g.save();
+        g.lineWidth = o.w;
+        const n = Math.round(W * o.n);
+        for (const [c, a, m] of [
+          [o.wood, 0.3, 1.3],
+          [o.lit, 0.26, 0.7],
+          [o.wood, 0.42, 0.7]
+        ]) {
+          g.strokeStyle = rgba(c, a);
+          g.beginPath();
+          for (let k = 0; k < n * m; k++) {
+            const x = rnd() * W,
+              d = Math.pow(rnd(), 1.25),
+              y = ridgeY(o, x) + d * H * o.deep,
+              h = o.h * H * (0.4 + 0.6 * rnd());
+            g.moveTo(x, y + h * 0.3);
+            g.lineTo(x + (rnd() - 0.5) * 1.4, y - h * 0.7);
+          }
+          g.stroke();
+        }
+        g.strokeStyle = rgba(o.wood, 0.85);
+        g.beginPath();
+        for (let x = 0; x < W; x += o.w * 1.7) {
+          const y = ridgeY(o, x),
+            h = o.h * H * (0.5 + 0.22 * Math.sin(x * 0.05) * Math.sin(x * 0.017) + 0.3 * rnd());
+          g.moveTo(x, y + 2);
+          g.lineTo(x + (rnd() - 0.5) * 1.5, y - h);
+        }
+        g.stroke();
+        g.restore();
+      }
+      // Bare oak or maple, grown branch by branch, with snow on the big limbs
+      function hardwood(g, x, y, h, rnd, col, snow) {
+        const twigs = [],
+          limbs = [],
+          depth = h > H * 0.09 ? 7 : h > H * 0.05 ? 6 : 5;
+        (function grow(x, y, a, len, d) {
+          const nx = x + Math.cos(a) * len,
+            ny = y + Math.sin(a) * len;
+          (d > depth - 3 ? limbs : twigs).push([x, y, nx, ny, d]);
+          if (d <= 1) return;
+          const n = d >= depth - 2 ? 3 : 2;
+          for (let k = 0; k < n; k++) {
+            const mid = n === 3 && k === 1;
+            grow(
+              nx,
+              ny,
+              a +
+                (k / (n - 1) - 0.5) * between(rnd, 0.8, 1.25) +
+                (rnd() - 0.5) * 0.28 +
+                (-Math.PI / 2 - a) * (mid ? 0.5 : 0.24),
+              len * (mid ? between(rnd, 0.82, 0.94) : between(rnd, 0.58, 0.8)),
+              d - 1
+            );
+          }
+        })(x, y, -Math.PI / 2 + (rnd() - 0.5) * 0.1, h * 0.225, depth);
+        g.strokeStyle = col;
+        g.lineCap = 'round';
+        for (let d = depth; d >= 1; d--) {
+          g.lineWidth = Math.max(0.45, h * 0.034 * Math.pow(d / depth, 2.3));
+          g.beginPath();
+          for (const b of limbs.concat(twigs))
+            if (b[4] === d) {
+              g.moveTo(b[0], b[1]);
+              g.lineTo(b[2], b[3]);
+            }
+          g.stroke();
+        }
+        if (snow) {
+          g.strokeStyle = snow;
+          g.lineWidth = Math.max(0.5, h * 0.008);
+          g.beginPath();
+          for (const b of limbs)
+            if (b[4] < depth && Math.abs(b[2] - b[0]) > Math.abs(b[3] - b[1]) * 0.35) {
+              const o = h * 0.034 * Math.pow(b[4] / depth, 2.3) * 0.5;
+              g.moveTo(b[0], b[1] - o);
+              g.lineTo(b[2], b[3] - o);
+            }
+          g.stroke();
+        }
+      }
+      // Mixed woods: mostly hardwood, some hemlock
+      function woods(g, i, rnd, xs, h, c, snow, firs, skip) {
+        xs.forEach(x => {
+          const hh = H * between(rnd, h[0], h[1]),
+            f = rnd() < firs;
+          if (skip && x > skip[0] && x < skip[1]) return;
+          const y = hillY(i, x) + hh * 0.04;
+          f ? fir(g, x, y, hh * 0.9, c, snow) : hardwood(g, x, y, hh, rnd, c, snow);
+        });
+      }
+      const scatter = (rnd, n, a, b) =>
+        Array.from({ length: Math.max(1, Math.round(n)) }, () => between(rnd, a, b)).sort((p, q) => p - q);
+      // Bank barn on a stone foundation, with silo, and a farmhouse with the kitchen light on
+      function farm(g, x, y, s) {
+        const R = (c, a, b, w, h) => {
+            g.fillStyle = c;
+            g.fillRect(x + a * s, y - b * s, w * s, h * s);
+          },
+          P = (c, p) => {
+            g.fillStyle = c;
+            poly(
+              g,
+              p.map(q => [x + q[0] * s, y - q[1] * s])
+            );
+          };
+        const red = 'rgb(134,48,52)',
+          dk = 'rgb(88,34,50)',
+          roof = 'rgb(236,206,212)',
+          shade = 'rgb(182,154,186)',
+          trim = 'rgb(226,196,196)';
+        R('rgb(150,138,160)', 1.62, 1.75, 0.42, 1.8);
+        R('rgba(60,46,86,.35)', 1.62, 1.75, 0.16, 1.8);
+        g.fillStyle = roof;
+        g.beginPath();
+        g.arc(x + 1.83 * s, y - 1.74 * s, 0.215 * s, Math.PI, TAU);
+        g.fill();
+        R('rgb(112,98,120)', 0, 0.3, 1.5, 0.36);
+        R(red, 0, 0.92, 1.5, 0.64);
+        P(dk, [
+          [-0.62, -0.04],
+          [-0.62, 0.92],
+          [-0.5, 1.22],
+          [-0.31, 1.42],
+          [-0.12, 1.22],
+          [0, 0.92],
+          [0, -0.04]
+        ]);
+        P(roof, [
+          [-0.31, 1.46],
+          [1.2, 1.46],
+          [1.41, 1.24],
+          [-0.11, 1.24]
+        ]);
+        P(shade, [
+          [-0.11, 1.24],
+          [1.41, 1.24],
+          [1.56, 0.89],
+          [0.02, 0.89]
+        ]);
+        g.strokeStyle = roof;
+        g.lineWidth = Math.max(1, s * 0.05);
+        g.beginPath();
+        [
+          [-0.65, 0.9],
+          [-0.51, 1.24],
+          [-0.31, 1.45],
+          [-0.11, 1.24],
+          [0.02, 0.9]
+        ].forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](x + p[0] * s, y - p[1] * s));
+        g.stroke();
+        R(trim, 0.5, 0.74, 0.44, 0.44);
+        R(dk, 0.53, 0.71, 0.38, 0.41);
+        R(trim, 0.7, 0.71, 0.03, 0.41);
+        for (const k of [0.2, 1.15]) R(trim, k, 0.66, 0.13, 0.17);
+        R('rgb(255,206,130)', -0.38, 1.1, 0.14, 0.14);
+        const h = 2.75;
+        R('rgb(202,176,192)', h, 0.72, 0.8, 0.76);
+        P('rgb(150,126,162)', [
+          [h - 0.45, -0.04],
+          [h - 0.45, 0.72],
+          [h - 0.22, 1.06],
+          [h, 0.72],
+          [h, -0.04]
+        ]);
+        P(roof, [
+          [h - 0.24, 1.1],
+          [h + 0.58, 1.1],
+          [h + 0.86, 0.68],
+          [h + 0.02, 0.68]
+        ]);
+        R(dk, h + 0.36, 1.32, 0.12, 0.26);
+        R('rgb(255,214,140)', h + 0.12, 0.5, 0.14, 0.2);
+        R('rgb(96,80,122)', h + 0.5, 0.5, 0.14, 0.2);
+        R('rgb(255,214,140)', h - 0.3, 0.45, 0.12, 0.18);
+        return [x + (h + 0.42) * s, y - 1.34 * s];
+      }
+      function fence(g, i, x0, x1, gap, h, col, snow) {
+        const n = Math.round((x1 - x0) / gap),
+          at = k => {
+            const x = x0 + k * gap;
+            return [x, hillY(i, x) + H * 0.012];
+          };
+        g.lineCap = 'butt';
+        for (const [c, o, w] of [
+          [col, 0, 1.6],
+          [snow, -1.3, 1]
+        ]) {
+          g.strokeStyle = c;
+          g.lineWidth = w;
+          g.beginPath();
+          for (let k = 0; k < n; k++)
+            for (const v of [0.42, 0.8]) {
+              const a = at(k),
+                b = at(k + 1);
+              g.moveTo(a[0], a[1] - h * v + o);
+              g.lineTo(b[0], b[1] - h * v + o);
+            }
+          g.stroke();
+        }
+        for (let k = 0; k <= n; k++) {
+          const a = at(k);
+          g.fillStyle = col;
+          g.fillRect(a[0] - 1.4, a[1] - h, 2.8, h + 1);
+          g.fillStyle = snow;
+          g.fillRect(a[0] - 1.9, a[1] - h - 1.6, 3.8, 2.2);
+        }
+      }
+
+      // ── The excavator ──
+      function poly(g, P) {
+        g.beginPath();
+        P.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+        g.closePath();
+        g.fill();
+      }
+      function rr(g, x, y, w, h, r) {
+        g.beginPath();
+        g.roundRect(x, y, w, h, r);
+        g.fill();
+      }
+      // Side view, facing +x. Unit: s is about half the track length.
+      function excavator(g, x, y, s, dir, C, parked) {
+        g.save();
+        g.translate(x, y);
+        g.scale(s * dir, s);
+        g.fillStyle = C.dark;
+        rr(g, -1.05, -0.42, 2.1, 0.42, 0.2);
+        g.fillStyle = C.mid;
+        for (let k = 0; k < 6; k++) {
+          g.beginPath();
+          g.arc(-0.8 + k * 0.32, -0.19, k % 5 ? 0.09 : 0.14, 0, TAU);
+          g.fill();
+        }
+        g.fillStyle = C.dark;
+        g.fillRect(-0.4, -0.56, 0.8, 0.16);
+        const E = parked ? [1.75, -1.75] : [1.7, -2.05],
+          B = parked ? [2.25, -0.42] : [2.62, -1.12];
+        // boom (kinked), stick, bucket
+        g.fillStyle = C.body;
+        poly(g, [
+          [0.35, -0.95],
+          [0.62, -0.72],
+          [1.12, -1.74],
+          [E[0] + 0.06, E[1] + 0.1],
+          [E[0] + 0.02, E[1] - 0.1],
+          [0.98, -2.06]
+        ]);
+        poly(g, [
+          [E[0] - 0.2, E[1] - 0.16],
+          [E[0] + 0.08, E[1] - 0.12],
+          [B[0] + 0.07, B[1]],
+          [B[0] - 0.07, B[1] + 0.03],
+          [E[0] - 0.06, E[1] + 0.16]
+        ]);
+        g.strokeStyle = C.mid;
+        g.lineWidth = 0.055;
+        g.beginPath();
+        g.moveTo(0.72, -0.82);
+        g.lineTo(1.12, -1.6);
+        g.moveTo(1.02, -2.08);
+        g.lineTo(E[0] - 0.17, E[1] - 0.17);
+        g.stroke();
+        g.fillStyle = C.dark;
+        g.save();
+        g.translate(B[0], B[1]);
+        poly(
+          g,
+          parked
+            ? [
+                [-0.12, -0.05],
+                [0.12, -0.05],
+                [0.14, 0.2],
+                [-0.02, 0.42],
+                [-0.34, 0.4],
+                [-0.5, 0.22],
+                [-0.2, 0.18]
+              ]
+            : [
+                [-0.12, -0.05],
+                [0.12, -0.05],
+                [0.16, 0.2],
+                [-0.05, 0.4],
+                [-0.36, 0.34],
+                [-0.44, 0.1],
+                [-0.2, 0.12]
+              ]
+        );
+        g.restore();
+        // house, counterweight, cab
+        g.fillStyle = C.body;
+        g.beginPath();
+        g.roundRect(-1.15, -1.12, 1.35, 0.58, [0.12, 0.04, 0.02, 0.16]);
+        g.fill();
+        g.fillStyle = C.mid;
+        g.beginPath();
+        g.roundRect(-1.2, -1.08, 0.36, 0.54, [0.14, 0, 0, 0.16]);
+        g.fill();
+        for (let k = 0; k < 4; k++) g.fillRect(-0.72 + k * 0.09, -0.98, 0.04, 0.24);
+        g.fillStyle = C.body;
+        poly(g, [
+          [0.0, -0.54],
+          [0.0, -1.55],
+          [0.42, -1.55],
+          [0.62, -1.05],
+          [0.62, -0.54]
+        ]);
+        g.fillStyle = C.glass;
+        poly(g, [
+          [0.08, -1.0],
+          [0.08, -1.46],
+          [0.38, -1.46],
+          [0.55, -1.03],
+          [0.55, -0.86],
+          [0.08, -0.86]
+        ]);
+        g.fillStyle = C.body;
+        g.fillRect(0.27, -1.5, 0.035, 0.7);
+        g.fillStyle = C.dark;
+        g.fillRect(-0.62, -1.32, 0.06, 0.22);
+        if (C.snow) {
+          g.fillStyle = C.snow;
+          rr(g, -1.17, -1.19, 1.17, 0.11, 0.055);
+          rr(g, -0.03, -1.63, 0.5, 0.1, 0.05);
+          g.strokeStyle = C.snow;
+          g.lineCap = 'round';
+          g.lineJoin = 'round';
+          g.lineWidth = 0.07;
+          g.beginPath();
+          g.moveTo(0.62, -1.52);
+          g.lineTo(0.98, -2.08);
+          g.lineTo(E[0] - 0.1, E[1] - 0.17);
+          g.stroke();
+        }
+        g.restore();
+        return { beacon: [x + dir * s * -0.1, y - s * 1.68], lamp: [x + dir * s * 0.6, y - s * 1.5] };
+      }
+
+      // ── Diamond dust ──
+      function seedSnow(tiers, density) {
+        const r = Math.random,
+          want = clamp((W * H) / 5200, 90, 420) * density;
+        flakes = [];
+        tiers.forEach((T, t) => {
+          for (let i = 0; i < want * T.share; i++)
+            flakes.push({
+              t,
+              x: r() * W,
+              y: r() * H,
+              r: between(r, ...T.r),
+              vy: between(r, ...T.vy),
+              sw: T.sway * between(r, 0.5, 1),
+              ph: r() * TAU,
+              fr: between(r, 0.0004, 0.0011)
+            });
+        });
+        flakes.tiers = tiers;
+      }
+
+      function stepSnow(t, dt, wind) {
+        const s = dt / 1000;
+        for (const f of flakes) {
+          f.y += f.vy * s;
+          f.x += wind * (0.5 + f.t * 0.4) * s;
+          if (f.y > H + 6) {
+            f.y = -6;
+            f.x = Math.random() * W;
+          }
+          if (f.x > W + 20) f.x -= W + 40;
+          else if (f.x < -20) f.x += W + 40;
+        }
+      }
+
+      const scene = {
+        paint(g) {
+          const rnd = seeded(733),
+            G = gapBox(),
+            sx = G ? G.mid + G.w * 0.12 : W * 0.7,
+            sy = H * 0.635;
+          S = { sx, sy };
+          sky(g, [
+            [0, '#0b1230'],
+            [0.22, '#1d2450'],
+            [0.4, '#4a3a6c'],
+            [0.52, '#96557a'],
+            [0.61, '#dd7f6c'],
+            [0.68, '#f6b27a']
+          ]);
+          starfield(g, rnd, 0.5, 0.26);
+          for (let k = 0; k < 13; k++) {
+            const y = H * (0.26 + 0.27 * rnd()),
+              x = sx + (rnd() - 0.5) * W * 0.95,
+              w = W * (0.07 + 0.15 * rnd()); // thin cloud bars lit from below
+            const q = g.createLinearGradient(x - w, 0, x + w, 0),
+              c = y > H * 0.4 ? [255, 168, 128] : [206, 112, 132],
+              a = 0.2 + 0.2 * rnd();
+            q.addColorStop(0, rgba(c, 0));
+            q.addColorStop(0.5, rgba(c, a));
+            q.addColorStop(1, rgba(c, 0));
+            g.fillStyle = q;
+            g.beginPath();
+            g.ellipse(x, y, w, 2 + 5 * rnd(), 0, 0, TAU);
+            g.fill();
+          }
+          glow(g, sx, sy, H * 0.62, [255, 178, 112], 0.6, 1.35);
+          g.fillStyle = '#fff1cf';
+          g.beginPath();
+          g.arc(sx, sy - H * 0.01, H * 0.034, 0, TAU);
+          g.fill();
+          glow(g, sx, sy - H * 0.01, H * 0.13, [255, 236, 190], 0.8);
+          const RG = { f: 5, w: 1, n: 5 };
+          ridge(g, rnd, {
+            ...RG,
+            base: 0.592,
+            amp: 0.012,
+            p: 0.6,
+            gap: sx,
+            gw: W * 0.075,
+            gd: 0.055,
+            deep: 0.1,
+            h: 0.006,
+            top: [206, 122, 126],
+            bot: [232, 152, 136],
+            wood: [150, 88, 118],
+            lit: [255, 190, 160]
+          });
+          mist(g, H * 0.665, H * 0.035, [255, 196, 156], 0.55);
+          ridge(g, rnd, {
+            ...RG,
+            f: 4.1,
+            base: 0.645,
+            amp: 0.017,
+            p: 3.3,
+            gap: sx + W * 0.03,
+            gw: W * 0.055,
+            gd: 0.03,
+            deep: 0.1,
+            h: 0.009,
+            top: [152, 96, 126],
+            bot: [196, 134, 146],
+            wood: [96, 62, 104],
+            lit: [244, 176, 164]
+          });
+          mist(g, H * 0.715, H * 0.03, [255, 190, 164], 0.45);
+          ridge(g, rnd, {
+            ...RG,
+            f: 6.3,
+            w: 1.2,
+            base: 0.7,
+            amp: 0.018,
+            p: 1.9,
+            deep: 0.1,
+            h: 0.014,
+            top: [122, 88, 128],
+            bot: [178, 138, 164],
+            wood: [66, 48, 90],
+            lit: [232, 178, 182]
+          });
+          setHills(rnd, [
+            {
+              base: 0.765,
+              amp: 0.016,
+              top: [196, 150, 172],
+              bot: [140, 112, 156],
+              rim: 0.45,
+              rimc: [255, 210, 184]
+            },
+            {
+              base: 0.815,
+              amp: 0.022,
+              top: [182, 146, 178],
+              bot: [92, 82, 134],
+              rim: 0.55,
+              rimc: [255, 210, 184]
+            },
+            {
+              base: 0.885,
+              amp: 0.016,
+              top: [172, 148, 188],
+              bot: [60, 62, 110],
+              rim: 0.65,
+              rimc: [255, 214, 184]
+            },
+            { base: 0.97, amp: 0.016, top: [128, 122, 174], bot: [40, 44, 86], rim: 0.5, rimc: [255, 206, 184] }
+          ]);
+          mist(g, H * 0.755, H * 0.025, [255, 196, 172], 0.4);
+          // The excavator keeps its bucket clear of the card, and the farm keeps clear of it.
+          const es = H * 0.066,
+            ex = G ? Math.min(G.mid - G.w * 0.1, G.r - es * 2.6) : W * 0.3;
+          // Farm valley: open snow fields split by hedgerows and woodlots
+          const fs = clamp(H * 0.043, 24, 40),
+            fx = G ? Math.min(W * 0.335, ex - es * 1.4 - fs * 3.7) : W * 0.24;
+          hill(g, 0);
+          for (let k = 0; k < 5; k++) {
+            const a = W * (k * 0.21 + 0.07 * rnd());
+            woods(
+              g,
+              0,
+              rnd,
+              scatter(rnd, (W * 0.09) / 7, a, a + W * 0.09),
+              [0.018, 0.034],
+              'rgb(88,64,106)',
+              null,
+              0.2
+            );
+          }
+          const b1 = hill(g, 1);
+          g.save();
+          g.clip(b1);
+          g.lineWidth = 1; // corn stubble showing through
+          for (let k = 0; k < 24; k++) {
+            g.strokeStyle = 'rgba(112,82,120,' + (0.34 - k * 0.011) + ')';
+            g.setLineDash([2, 3]);
+            g.beginPath();
+            for (let x = W * 0.52; x < W * 0.86; x += 12) {
+              const y = hillY(1, x) + 5 + k * (2.2 + k * 0.16);
+              x === W * 0.52 ? g.moveTo(x, y) : g.lineTo(x, y);
+            }
+            g.stroke();
+          }
+          g.restore();
+          woods(
+            g,
+            1,
+            rnd,
+            scatter(rnd, W / 46, 0, fx - fs * 2),
+            [0.04, 0.075],
+            'rgb(58,46,84)',
+            'rgba(255,204,188,.5)',
+            0.25
+          );
+          woods(
+            g,
+            1,
+            rnd,
+            scatter(rnd, W / 60, fx + fs * 5, W),
+            [0.035, 0.07],
+            'rgb(58,46,84)',
+            'rgba(255,204,188,.5)',
+            0.25,
+            [G ? sx - W * 0.09 : W * 2, sx + W * 0.09]
+          );
+          hardwood(
+            g,
+            fx + fs * 2.35,
+            hillY(1, fx + fs * 2.35) + 3,
+            H * 0.085,
+            rnd,
+            'rgb(58,46,84)',
+            'rgba(255,204,188,.5)'
+          );
+          S.smoke = farm(g, fx, Math.max(hillY(1, fx), hillY(1, fx + fs * 3)) + fs * 0.12, fs);
+          mist(g, H * 0.855, H * 0.028, [240, 180, 180], 0.22);
+          const b2 = hill(g, 2);
+          g.save();
+          g.clip(b2);
+          glow(g, sx, H * 0.86, H * 0.45, [255, 176, 130], 0.55, 1.7);
+          g.restore();
+          fence(
+            g,
+            2,
+            0,
+            G ? ex - es * 3 : W,
+            clamp(W / 44, 24, 42),
+            H * 0.025,
+            'rgb(58,46,80)',
+            'rgba(255,220,206,.8)'
+          );
+          woods(
+            g,
+            2,
+            rnd,
+            scatter(rnd, W / 230, 0, W),
+            [0.1, 0.15],
+            'rgb(38,33,66)',
+            'rgba(255,208,194,.6)',
+            0.2,
+            G ? [W * 0.3, G.r] : [0, W * 0.8]
+          );
+          if (G) {
+            const ey = hillY(2, ex) + es * 0.22;
+            g.save();
+            g.clip(b2);
+            g.fillStyle = 'rgba(44,40,88,.4)';
+            poly(g, [
+              [ex - es * 1.1, ey - 3],
+              [ex + es * 2.3, ey - 3],
+              [ex + es * 1.0, ey + es * 1.9],
+              [ex - es * 3.6, ey + es * 1.9]
+            ]);
+            g.restore();
+            excavator(
+              g,
+              ex,
+              ey,
+              es,
+              1,
+              {
+                body: 'rgb(176,116,44)',
+                mid: 'rgb(74,58,72)',
+                dark: 'rgb(40,34,58)',
+                glass: 'rgb(255,196,150)',
+                snow: 'rgb(255,226,214)'
+              },
+              true
+            );
+          }
+          hill(g, 3);
+          woods(
+            g,
+            3,
+            rnd,
+            G ? [W * 0.035, W * 0.285, W * 0.725, W * 0.8, W * 0.945] : [W * 0.88],
+            [0.17, 0.25],
+            'rgb(25,24,52)',
+            'rgba(240,208,218,.6)',
+            0.3
+          );
+          // Keep the copy readable: the left side stays in the night
+          const q = g.createLinearGradient(0, 0, W * 0.5, 0);
+          q.addColorStop(0, 'rgba(14,14,42,.80)');
+          q.addColorStop(0.55, 'rgba(14,14,42,.62)');
+          q.addColorStop(1, 'rgba(14,14,42,0)');
+          if (G) {
+            g.fillStyle = q;
+            g.fillRect(0, 0, W * 0.5, H);
+          }
+          seedSnow(
+            [
+              { share: 0.8, r: [0.5, 1.1], vy: [4, 10], sway: 14, alpha: 0.9 },
+              { share: 0.2, r: [1.1, 1.7], vy: [8, 14], sway: 18, alpha: 0.9 }
+            ],
+            0.55
+          );
+        },
+        move(g, t, dt) {
+          // diamond dust: each crystal flashes as it turns, most near the sun
+          for (let k = 0; k < 9; k++) {
+            const u = (t * 0.00006 + k / 9) % 1,
+              q = S.smoke;
+            g.globalAlpha = 0.26 * Math.sin(Math.PI * Math.min(1, u * 1.05));
+            g.fillStyle = '#f0ccd0';
+            g.beginPath();
+            g.arc(
+              q[0] + u * u * 34 + Math.sin(u * 9 + t * 0.0004) * 3 * u,
+              q[1] - u * H * 0.075,
+              1.6 + u * 7,
+              0,
+              TAU
+            );
+            g.fill();
+          }
+          g.globalAlpha = 1; // chimney smoke
+          stepSnow(t, dt, 6);
+          for (const f of flakes) {
+            const x = f.x + Math.sin(f.ph + t * f.fr) * f.sw,
+              k = Math.pow(0.5 + 0.5 * Math.sin(t * f.fr * 3.2 + f.ph * 5), 4),
+              near = Math.exp(-Math.abs(x - S.sx) / (W * 0.28));
+            const a = (0.12 + 0.88 * k) * (0.25 + 0.75 * near);
+            g.globalAlpha = a;
+            g.fillStyle = '#fff0dc';
+            g.beginPath();
+            g.arc(x, f.y, f.r * (0.8 + 0.5 * k), 0, TAU);
+            g.fill();
+          }
+          g.globalAlpha = 0.1 + 0.05 * Math.sin(t * 0.0005);
+          glow(g, S.sx, S.sy, H * 0.4, [255, 210, 150], 1, 1.4);
+          g.globalAlpha = 1;
+        }
+      };
+
+      // ── Size and loop ──
+      function repaint() {
+        sc.setTransform(SCENE_RES, 0, 0, SCENE_RES, 0, 0);
+        sc.clearRect(0, 0, W, H);
+        scene.paint(sc);
+        if (still) draw(6000, 0);
+      }
+      function draw(t, dt) {
+        mv.setTransform(MOVE_RES, 0, 0, MOVE_RES, 0, 0);
+        mv.clearRect(0, 0, W, H);
+        scene.move(mv, t, dt);
+      }
+      function resize() {
+        W = window.innerWidth;
+        H = window.innerHeight;
+        for (const [el, res] of [
+          [sceneEl, SCENE_RES],
+          [moveEl, MOVE_RES]
+        ]) {
+          el.width = Math.round(W * res);
+          el.height = Math.round(H * res);
+          el.style.width = W + 'px';
+          el.style.height = H + 'px';
+        }
+        repaint();
+      }
+
+      const MIN_FRAME_MS = 1000 / 30;
+      function frame(now) {
+        requestAnimationFrame(frame);
+        if (!last) {
+          last = now;
+          draw(clock, 0);
+          return;
+        }
+        const dt = now - last;
+        if (dt < MIN_FRAME_MS) return;
+        const step = Math.min(dt, 64);
+        clock += step;
+        last = now;
+        draw(clock, step);
+      }
+
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 120);
+      });
+      // The excavator is placed against the brand block, whose size moves once
+      // the web fonts land.
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(repaint);
 
       resize();
       if (!still) requestAnimationFrame(frame);
