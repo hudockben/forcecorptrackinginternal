@@ -2135,7 +2135,7 @@ const SCHEDULER_LIMITS = [
   'addlLaborersNeeded is arithmetic — the extra bodies the pace implies — not a decision about who is available. Never present it as a staffing instruction.',
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
   'crewSize counts the people the Scheduler can book. keptOffScheduler counts people still on the roster whom an admin has kept off the Scheduler\'s crew list in Manage System (office staff, crew away at school): they are not idle and not spare capacity, so never count them as either.',
-  'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. Say which part could not be read.',
+  'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. "daily entries" or "part of the daily entries" named there means the jobs\' daily entries (what was done, by whom, and how fast) could not be read in full, so subCodes, addlLaborersNeeded, unstaffedAtRisk and problems are null: whether any job is behind is unknown, never that every job is behind or none is. Say which part could not be read.',
   'bookedToday counts the jobs with at least one person or machine placed on the saved board for today. null means the saved board could not be read: unknown, never none.',
   'offToday counts the people away for the WHOLE of today with the time off approved (approved and not partial), across every timeOff row, not only the 15 listed. null means the time off could not be read: unknown, never nobody off.',
   'timeOff is one row per person per DAY, and two fields on it decide what may be said. status is "approved" or "requested" — a requested day is a form a supervisor has not answered yet, so never report it as time the person is taking. partial is true when the day off leaves part of the day standing (hours says how much): that person IS working that day and IS schedulable, so never describe a partial day as being out. Only an approved, non-partial row means away for the whole day. Zero hours is an unpaid day off — away all day, and a payroll fact, not an extra kind of absence.',
@@ -2173,6 +2173,11 @@ async function schedulerDigest(c, opts = {}) {
   // A division's job list unread: the board drew it with no jobs, and every
   // count across the projects would be a count over the rest.
   const jobsUnread    = boardUnread.some(w => / job list$/.test(w));
+  // The jobs' daily entries unread, in whole or in part: a sub code's
+  // quantity, pace and status were worked out from none (the board draws 0
+  // done and calls it at risk), so the status counts and the list of problems
+  // are unknown, not a board of jobs falling behind.
+  const paceUnread    = boardGone('daily entries') || boardGone('part of the daily entries');
   const timeOffUnread = boardGone('time off');
   const otherUnread   = boardGone('dust and EES jobs') || boardGone('trucking customers')
     || boardUnread.some(w => / board$/.test(w));
@@ -2299,13 +2304,13 @@ async function schedulerDigest(c, opts = {}) {
     unavailableParts: (assignmentsUnread ? ['the saved assignments'] : []).concat(boardUnread),
     activeJobs: jobsUnread ? null : jobsPaced.length,
     otherWorkRows: otherUnread ? null : (board.jobs || []).length - jobsPaced.length,
-    subCodes: jobsUnread ? null : counts,
-    addlLaborersNeeded: jobsUnread ? null : addlLaborersNeeded,
-    unstaffedAtRisk: jobsUnread ? null : unstaffed,
+    subCodes: jobsUnread || paceUnread ? null : counts,
+    addlLaborersNeeded: jobsUnread || paceUnread ? null : addlLaborersNeeded,
+    unstaffedAtRisk: jobsUnread || paceUnread ? null : unstaffed,
     crewSize: rosterUnread ? null : (board.employees || []).length,
     keptOffScheduler: rosterUnread ? null : (board.offScheduler || []).length,
     equipmentCount: equipUnread ? null : (board.equipment || []).length,
-    problems: capList(problems),
+    problems: paceUnread ? null : capList(problems),
     conflicts: assignmentsUnread ? null : capList(conflicts),
     bookedToday: assignmentsUnread ? null : crewedToday.size,
     // Time off the board could not read is unknown, never nobody off.
