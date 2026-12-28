@@ -493,7 +493,7 @@ function hold(what, m, anchor, o) {
     const html = fs.readFileSync(path.join(ROOT, 'mathis.html'), 'utf8');
     ok('the page loads the site plan as n10 (it watches the greeting and says what room its office needs)',
       html.includes('<script src="mathis-neurons.js?v=n10" async id="mathis-neurons"></script>'));
-    ok('  and the widget as m30 (the card folded to one line)', html.includes('<script src="mathis.js?v=m30" defer></script>'));
+    ok('  and the widget as m31 (it keeps m30\'s card folded to one line)', html.includes('<script src="mathis.js?v=m31" defer></script>'));
     ok('  the card\'s height is the page\'s measure on a desk, the old guess only where there is none',
       /\.mathis-hello \.mathis-brief-body \{ max-height: var\(--mathis-brief-room, max\(120px, calc\(100vh - 640px\)\)\);/.test(html));
     const room = html.slice(html.indexOf('const greetRoom = '), html.indexOf('return { start, soon, now };'));
