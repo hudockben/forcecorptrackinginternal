@@ -2380,9 +2380,9 @@
       </div>
       <div class="modal-body" style="padding:1.1rem 1.25rem 1.25rem">
         <p style="margin:0 0 0.95rem;font-size:0.72rem;color:var(--muted);line-height:1.5">
-          Pick a date range and one or more customers. The report lists each job the way it is
-          tracked — date, location, hours, each vehicle and its total, gallons of UB and its
-          total — then the hours or gallons and the total for each vehicle and Ultra Bond at the bottom.
+          Pick a date range and one or more customers. The report lists each job's date,
+          location, customer, each vehicle with its hours and total, gallons of UB with its total,
+          and the grand total — then the totals for each vehicle and Ultra Bond at the bottom.
         </p>
 
         <div style="display:flex;gap:0.6rem;margin-bottom:0.85rem">
@@ -6619,9 +6619,9 @@
     /* ═══════════════════════════════════════════
        PRINT / PDF REPORT
        A date-range + customer filtered summary of the
-       tracking sheet — date, location, hours, truck
-       hours (= job hours × number of trucks on the
-       row), and gallons of UB — with column totals so
+       tracking sheet — date, location, customer, each vehicle
+       with its hours and total, gallons of UB with
+       its total, no rates — with column totals so
        a week's (or more) worth can be tallied at a
        glance. Renders into a clean print-only window
        the user can save as a PDF.
@@ -6731,16 +6731,15 @@
       ).map(r => {
         const c = calc(r);
         const hours = c.totalHours || 0;
-        // Truck hours = job duration × number of trucks present on the row.
-        const truckCount = (String(r.vehicle1 || '').trim() ? 1 : 0)
-                         + (String(r.vehicle2 || '').trim() ? 1 : 0);
+        // A vehicle works the job's hours. An empty slot is no vehicle, unless it
+        // was billed: that money is in the row's total.
+        const slot = (vehicle, unit, total) => {
+          const label = _dustVehicleLabel(vehicle, unit, total);
+          return { label, hours: label ? hours : 0, total: total || 0 };
+        };
+        const vehicles = [slot(r.vehicle1, r.v1_unit, c.v1Total), slot(r.vehicle2, r.v2_unit, c.v2Total)];
         return { date: r.date, company: r.company || '', location: r.location || '',
-                 hours, truckHrs: round2(hours * truckCount), gal: c.gallons || 0,
-                 v1: c.v1Total || 0, v2: c.v2Total || 0, ub: c.ubTotal || 0, total: c.invTotal || 0,
-                 vehicles: [
-                   { label: _dustVehicleLabel(r.vehicle1, r.v1_unit, c.v1Total), named: !!String(r.vehicle1 || '').trim(), total: c.v1Total || 0 },
-                   { label: _dustVehicleLabel(r.vehicle2, r.v2_unit, c.v2Total), named: !!String(r.vehicle2 || '').trim(), total: c.v2Total || 0 },
-                 ],
+                 gal: c.gallons || 0, ub: c.ubTotal || 0, total: c.invTotal || 0, vehicles,
                  hidden: !!c.hidden };
       });
 
@@ -6765,17 +6764,16 @@
     // truth for grouping, ordering, and sums, shared by the print and email
     // renderers. When the report spans more than one customer, rows group by
     // customer (alphabetical, date-sorted) with a per-customer subtotal, then a
-    // grand total; otherwise a flat list with one total. `showCo` says whether
-    // the Customer column should appear.
+    // grand total; otherwise a flat list with one total.
     function _dustReportItems(bodyRows, selected) {
       const showCo  = selected.length !== 1;
       const entries = n => `${n} ${n === 1 ? 'entry' : 'entries'}`;
       const sum = arr => ({
-        h:  arr.reduce((s, r) => s + r.hours,    0),
-        t:  arr.reduce((s, r) => s + r.truckHrs, 0),
         g:  arr.reduce((s, r) => s + r.gal,      0),
-        v1: arr.reduce((s, r) => s + r.v1,       0),
-        v2: arr.reduce((s, r) => s + r.v2,       0),
+        vehicles: [0, 1].map(i => ({
+          hours: arr.reduce((s, r) => s + r.vehicles[i].hours, 0),
+          total: arr.reduce((s, r) => s + r.vehicles[i].total, 0),
+        })),
         ub: arr.reduce((s, r) => s + r.ub,       0),
         tc: arr.reduce((s, r) => s + r.total,    0),
         // Money held back from this login in any of them: none of the sums shown.
@@ -6797,7 +6795,7 @@
         bodyRows.forEach(r => items.push({ type: 'data', r }));
         if (bodyRows.length) items.push({ type: 'tot', label: `TOTAL — ${entries(bodyRows.length)}`, ...sum(bodyRows) });
       }
-      return { showCo, items };
+      return items;
     }
 
     // What the report calls the vehicle in a row's slot: its name, with its unit #
@@ -6813,8 +6811,7 @@
     // The report's hours, gallons and dollars by item: one line per truck / vehicle (name + unit #)
     // whichever of the row's two slots it was in, then Ultra Bond. One block per
     // customer, and with more than one customer a last block across all of them.
-    // Each block adds up to the same Truck Hours, Gallons of UB and Total
-    // Cost as the daily table's, so a slot billed with no vehicle picked has no hours here either.
+    // Each block adds up to the same hours, gallons and dollars as the lines.
     function _dustReportItemized(bodyRows, selected) {
       const block = (title, list) => {
         const byItem = new Map();
@@ -6831,7 +6828,7 @@
         list.forEach(r => {
           r.vehicles.forEach(v => {
             if (!v.label) return;
-            add(v.label, v.named ? r.hours : null, v.total, r.hidden);
+            add(v.label, v.hours, v.total, r.hidden);
           });
           if (r.gal || r.ub) {
             hasUb = true;
@@ -6843,7 +6840,7 @@
         const lines = [...byItem.values()]
           .sort((a, b) => a.label.localeCompare(b.label, 'en-US', { numeric: true }));
         if (hasUb) lines.push(ub);
-        return { title, lines, hours: list.reduce((s, r) => s + r.truckHrs, 0),
+        return { title, lines, hours: list.reduce((s, r) => s + r.vehicles[0].hours + r.vehicles[1].hours, 0),
                  gal: list.reduce((s, r) => s + r.gal, 0),
                  total: list.reduce((s, r) => s + r.total, 0), hidden: list.some(r => r.hidden) };
       };
@@ -6853,6 +6850,31 @@
       return names.map(n => block(n || 'No customer', bodyRows.filter(r => r.company === n)))
         .concat(block('All customers on this report', bodyRows));
     }
+
+    // The report's line, column by column, for the print window and the email:
+    // `cell` is a job's text, `sum` a subtotal's or total's (after its label,
+    // which spans the first three). Hours and money, no rates.
+    const _DUST_REPORT_COLS = (() => {
+      const hrs = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const gal = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
+      const ymd = v => { const [y, m, d] = String(v).split('-'); return `${parseInt(m, 10)}/${parseInt(d, 10)}/${y}`; };
+      const veh = i => [
+        { head: `Vehicle ${i + 1}`,       cell: r => r.vehicles[i].label || '—', sum: () => '' },
+        { head: `Vehicle ${i + 1} Hours`, num: true, cell: r => r.vehicles[i].label ? hrs(r.vehicles[i].hours) : '—',
+          sum: t => hrs(t.vehicles[i].hours) },
+        { head: `Vehicle ${i + 1} Total`, num: true, cell: r => r.vehicles[i].label ? reportMoney(r, r.vehicles[i].total) : '—',
+          sum: t => reportMoney(t, t.vehicles[i].total) },
+      ];
+      return [
+        { head: 'Date',     cell: r => ymd(r.date) },
+        { head: 'Location', cell: r => r.location },
+        { head: 'Customer', cell: r => r.company },
+        ...veh(0), ...veh(1),
+        { head: 'Gallons of UB', num: true, cell: r => gal(r.gal),              sum: t => gal(t.g) },
+        { head: 'UB Total',      num: true, cell: r => reportMoney(r, r.ub),    sum: t => reportMoney(t, t.ub) },
+        { head: 'Grand Total',   num: true, cell: r => reportMoney(r, r.total), sum: t => reportMoney(t, t.tc) },
+      ];
+    })();
 
     // Inline-styled, so the print window and the email show the same table.
     function _dustItemizedHtml(bodyRows, selected) {
@@ -6882,16 +6904,13 @@
 
     function _openDustReportWindow(data) {
       const { start, end, selected, bodyRows } = data;
-      const { showCo, items } = _dustReportItems(bodyRows, selected);
+      const items = _dustReportItems(bodyRows, selected);
 
       const fmtDate = ymd => {
         if (!ymd) return '';
         const [y, m, d] = ymd.split('-');
         return `${parseInt(m, 10)}/${parseInt(d, 10)}/${y}`;
       };
-      const hrs = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const gal = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
-
       const rangeLabel = (start || end)
         ? `${start ? fmtDate(start) : '(start)'} – ${end ? fmtDate(end) : 'today'}`
         : 'All dates';
@@ -6899,32 +6918,12 @@
       const genLabel  = new Date().toLocaleString('en-US',
         { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-      const numStart  = showCo ? 3 : 2; // index where the numeric columns begin
-      const headCells = ['Date']
-        .concat(showCo ? ['Customer'] : [])
-        .concat(['Location', 'Hours', 'Vehicle 1', 'Vehicle 1 Total', 'Vehicle 2', 'Vehicle 2 Total',
-                 'Truck Hours', 'Gallons of UB', 'UB Total', 'Total Cost']);
-      const isNum = (h, i) => i >= numStart && h !== 'Vehicle 1' && h !== 'Vehicle 2';
-      const colCount  = headCells.length;
-
-      const cellNum = v => `<td class="num">${v}</td>`;
+      const cells = (it, f, cols) => cols.map(c => `<td${c.num ? ' class="num"' : ''}>${esc(c[f](it))}</td>`).join('');
       const bodyHtml = items.length
-        ? items.map(it => {
-            if (it.type === 'data') {
-              const r = it.r;
-              return `<tr>
-              <td>${esc(fmtDate(r.date))}</td>
-              ${showCo ? `<td>${esc(r.company)}</td>` : ''}
-              <td>${esc(r.location)}</td>
-              ${cellNum(hrs(r.hours))}${r.vehicles.map(v => `<td>${esc(v.label || '—')}</td>${cellNum(v.label ? reportMoney(r, v.total) : '—')}`).join('')}${cellNum(hrs(r.truckHrs))}${cellNum(gal(r.gal))}${cellNum(reportMoney(r, r.ub))}${cellNum(reportMoney(r, r.total))}
-            </tr>`;
-            }
-            return `<tr class="${it.type === 'sub' ? 'subtotal' : 'totals'}">
-              <td colspan="${numStart}">${esc(it.label)}</td>
-              ${cellNum(hrs(it.h))}<td></td>${cellNum(reportMoney(it, it.v1))}<td></td>${cellNum(reportMoney(it, it.v2))}${cellNum(hrs(it.t))}${cellNum(gal(it.g))}${cellNum(reportMoney(it, it.ub))}${cellNum(reportMoney(it, it.tc))}
-            </tr>`;
-          }).join('')
-        : `<tr><td colspan="${colCount}" class="empty">No entries found for this date range and customer.</td></tr>`;
+        ? items.map(it => it.type === 'data'
+            ? `<tr>${cells(it.r, 'cell', _DUST_REPORT_COLS)}</tr>`
+            : `<tr class="${it.type === 'sub' ? 'subtotal' : 'totals'}"><td colspan="3">${esc(it.label)}</td>${cells(it, 'sum', _DUST_REPORT_COLS.slice(3))}</tr>`).join('')
+        : `<tr><td colspan="${_DUST_REPORT_COLS.length}" class="empty">No entries found for this date range and customer.</td></tr>`;
 
       const html = `<!doctype html><html><head><meta charset="utf-8">
         <title>Dust Control Report — ${esc(custLabel)}</title>
@@ -6962,7 +6961,7 @@
             <span>Generated: <b>${esc(genLabel)}</b></span>
           </div>
           <table>
-            <thead><tr>${headCells.map((h, i) => `<th${isNum(h, i) ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead>
+            <thead><tr>${_DUST_REPORT_COLS.map(c => `<th${c.num ? ' class="num"' : ''}>${esc(c.head)}</th>`).join('')}</tr></thead>
             <tbody>${bodyHtml}</tbody>
           </table>
           ${_dustItemizedHtml(bodyRows, selected)}
@@ -6983,31 +6982,20 @@
     // so every cell carries its own style. Returns the meta line + table only;
     // the send-report endpoint wraps it (company header, "Generated" timestamp,
     // optional note, footer). Mirrors the print/PDF view exactly — same columns
-    // (each vehicle with its total, UB Total, Total Cost), data, and order via the shared
-    // _dustReportItems() — with compact sizing so all twelve columns fit the page.
+    // (_DUST_REPORT_COLS), data, and order (_dustReportItems()) — with compact sizing so all twelve columns fit the page.
     function _dustReportEmailHtml(data) {
       const { start, end, selected, bodyRows } = data;
-      const { showCo, items } = _dustReportItems(bodyRows, selected);
+      const items = _dustReportItems(bodyRows, selected);
 
       const fmtDate = ymd => {
         if (!ymd) return '';
         const [y, m, d] = ymd.split('-');
         return `${parseInt(m, 10)}/${parseInt(d, 10)}/${y}`;
       };
-      const hrs = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const gal = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
-
       const rangeLabel = (start || end)
         ? `${start ? fmtDate(start) : '(start)'} – ${end ? fmtDate(end) : 'today'}`
         : 'All dates';
       const custLabel = _dustCustLabel(selected);
-
-      const numStart  = showCo ? 3 : 2; // index where the numeric columns begin
-      const headCells = ['Date'].concat(showCo ? ['Customer'] : [])
-        .concat(['Location', 'Hours', 'Vehicle 1', 'Vehicle 1 Total', 'Vehicle 2', 'Vehicle 2 Total',
-                 'Truck Hours', 'Gallons of UB', 'UB Total', 'Total Cost']);
-      const isNum = (h, i) => i >= numStart && h !== 'Vehicle 1' && h !== 'Vehicle 2';
-      const colCount  = headCells.length;
 
       // Compact, PDF-matching sizing so all twelve columns fit on the page.
       // Numeric cells stay on one line (nowrap) so dollar values don't wrap.
@@ -7020,39 +7008,15 @@
       const TOT = 'padding:5px 6px;border-top:2px solid #b45309;background:#fff7ed;color:#111;font-size:10px;font-weight:800;';
       const rt  = s => s + 'text-align:right;' + NUM;
 
-      const th = headCells.map((h, i) => `<th style="${isNum(h, i) ? THN : TH}">${esc(h)}</th>`).join('');
-
+      const th = _DUST_REPORT_COLS.map(c => `<th style="${c.num ? THN : TH}">${esc(c.head)}</th>`).join('');
+      const cells = (it, f, cols, txt, num) => cols.map(c => `<td style="${c.num ? num : txt}">${esc(c[f](it))}</td>`).join('');
       const rowsHtml = items.length
         ? items.map(it => {
-            if (it.type === 'data') {
-              const r = it.r;
-              return `<tr>
-                <td style="${TD}">${esc(fmtDate(r.date))}</td>
-                ${showCo ? `<td style="${TD}">${esc(r.company)}</td>` : ''}
-                <td style="${TD}">${esc(r.location)}</td>
-                <td style="${TDN}">${hrs(r.hours)}</td>
-                ${r.vehicles.map(v => `<td style="${TD}">${esc(v.label || '—')}</td><td style="${TDN}">${v.label ? reportMoney(r, v.total) : '—'}</td>`).join('')}
-                <td style="${TDN}">${hrs(r.truckHrs)}</td>
-                <td style="${TDN}">${gal(r.gal)}</td>
-                <td style="${TDN}">${reportMoney(r, r.ub)}</td>
-                <td style="${TDN}">${reportMoney(r, r.total)}</td>
-              </tr>`;
-            }
+            if (it.type === 'data') return `<tr>${cells(it.r, 'cell', _DUST_REPORT_COLS, TD, TDN)}</tr>`;
             const base = it.type === 'sub' ? SUB : TOT;
-            return `<tr>
-                <td style="${base}" colspan="${numStart}">${esc(it.label)}</td>
-                <td style="${rt(base)}">${hrs(it.h)}</td>
-                <td style="${base}"></td>
-                <td style="${rt(base)}">${reportMoney(it, it.v1)}</td>
-                <td style="${base}"></td>
-                <td style="${rt(base)}">${reportMoney(it, it.v2)}</td>
-                <td style="${rt(base)}">${hrs(it.t)}</td>
-                <td style="${rt(base)}">${gal(it.g)}</td>
-                <td style="${rt(base)}">${reportMoney(it, it.ub)}</td>
-                <td style="${rt(base)}">${reportMoney(it, it.tc)}</td>
-              </tr>`;
+            return `<tr><td style="${base}" colspan="3">${esc(it.label)}</td>${cells(it, 'sum', _DUST_REPORT_COLS.slice(3), base, rt(base))}</tr>`;
           }).join('')
-        : `<tr><td colspan="${colCount}" style="${TD}text-align:center;color:#888;padding:20px;font-style:italic;">No entries found for this date range and customer.</td></tr>`;
+        : `<tr><td colspan="${_DUST_REPORT_COLS.length}" style="${TD}text-align:center;color:#888;padding:20px;font-style:italic;">No entries found for this date range and customer.</td></tr>`;
 
       return `
         <div style="font-size:11px;color:#555;margin:0 0 12px;">
