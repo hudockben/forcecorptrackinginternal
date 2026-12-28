@@ -33263,7 +33263,7 @@ function _jsBidScheduleHtml(proj) {
 
   // One pass per item: status, progress, and where the current pace lands it.
   const rows = dated.map(({ bi, d }) => {
-    const c = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const c = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     let projFin = null;
     if (!c.forcedComplete && c.pct < 100 && !c.isLumpSum) {
       const pace = c.recentPace > 0 ? c.recentPace : c.currentPace;
@@ -39824,11 +39824,25 @@ function _schedBar(pct, status) {
   return `<div class="sched-progress-bar"><div class="sched-progress-fill" style="width:${Math.min(Math.max(pct,0),100)}%;background:${colors[status]||'var(--muted)'}"></div></div>`;
 }
 
-/** Count planned working days remaining in the Projection Planner for a cost code key.
+/** The Projection Planner days of the job being drawn, by cost code key: the
+ *  planner's own days while it is open on that job (a day changed there and
+ *  the days it fills in count at once), else the days saved on the job
+ *  (ppSchedule), as the Scheduler board reads them (api/scheduler/board.js).
+ *  The lines read the page's one planner whatever job was drawn, so a job
+ *  drawn after another job's planner had been opened took that job's days
+ *  for a cost code both jobs have, and its status with them. */
+function _schedPlannerDays(proj) {
+  if (!proj) return null;
+  if (_pp && _pp.open && _pp.projId != null && String(_pp.projId) === String(proj.id)) return _pp.schedule || null;
+  return (proj.ppSchedule && typeof proj.ppSchedule === 'object') ? proj.ppSchedule : null;
+}
+
+/** Count planned working days remaining in the Projection Planner for a cost code key,
+ *  from the drawn job's planner days (_schedPlannerDays).
  *  Half-days count as 0.5. noWork days are skipped. Days beyond the deadline are excluded.
  *  Returns null if the PP has no data for this key (caller falls back to calendar days). */
-function _ppWorkingDaysRemaining(biKey, deadlineStr) {
-  const sched = _pp && _pp.schedule && _pp.schedule[biKey];
+function _ppWorkingDaysRemaining(biKey, deadlineStr, plannerDays) {
+  const sched = plannerDays && typeof plannerDays === 'object' ? plannerDays[biKey] : null;
   if (!sched) return null;
   const todayStr  = _localDateStr();
   const deadlineD = deadlineStr ? new Date(deadlineStr + 'T23:59:59') : null;
@@ -39843,7 +39857,7 @@ function _ppWorkingDaysRemaining(biKey, deadlineStr) {
   return hasFuture ? Math.max(workDays, 0) : null;
 }
 
-function _schedCalcRow(bi, agg, daysLeft, deadline) {
+function _schedCalcRow(bi, agg, daysLeft, deadline, plannerDays) {
   const key         = (bi.cost_code || '') + '||' + (bi.sub_code || '');
   const a           = agg[key] || { running_qty: 0, labor_hours: 0, equip_hours: 0, total_cost: 0, dates: new Set(), employees: new Set(), equipment: new Set(), crewDays: new Set(), dailyByDate: {} };
 
@@ -39882,7 +39896,8 @@ function _schedCalcRow(bi, agg, daysLeft, deadline) {
   }
 
   // Use Projection Planner working days when available, else fall back to per-item calendar days
-  const ppDays            = _ppWorkingDaysRemaining(key, biDeadline);
+  // (the drawn job's planner days, passed in: _schedPlannerDays)
+  const ppDays            = _ppWorkingDaysRemaining(key, biDeadline, plannerDays);
   const effectiveDaysLeft = ppDays !== null ? ppDays : biDaysLeft;
   const usingPPDays       = ppDays !== null;
 
@@ -40030,7 +40045,7 @@ function renderScheduleProjectDetail(proj) {
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
   const rows = bidItems.map(bi => {
-    const { a, bidQty, baseBidQty, coQtyDelta, runningQty, daysWorked, currentPace, recentPace, avgCrewPerDay, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet, isLumpSum, forcedComplete, costToComplete, costPerUnit } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, baseBidQty, coQtyDelta, runningQty, daysWorked, currentPace, recentPace, avgCrewPerDay, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet, isLumpSum, forcedComplete, costToComplete, costPerUnit } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
     const unit = (bi.unit || '').toUpperCase();
     const uLabel = unit ? ` ${unit}` : '';
@@ -40307,7 +40322,7 @@ function renderScheduleAllProjects() {
     const counts   = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
     (proj.bidItems || []).forEach(bi => {
-      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline);
+      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
       counts[status] = (counts[status] || 0) + 1;
     });
 
@@ -40469,7 +40484,6 @@ async function renderScheduleTab() {
       if (ganttBtn) ganttBtn.style.display = hasGanttData ? '' : 'none';
       // Store current projId for the PP button
       _pp.projId = proj.id;
-      if (_pp.projId !== proj.id) { _pp.days = {}; _pp.biKey = null; }
     } else {
       body.innerHTML = '<div class="sched-no-data">Project not found.</div>';
       if (aiBtn)    aiBtn.style.display    = 'none';
@@ -40566,7 +40580,7 @@ function _buildDailyPMReport(proj, aiResult) {
   const progColors = { 'on-track': 'var(--green)', 'at-risk': 'var(--yellow)', 'behind': 'var(--red)', 'complete': 'var(--blue)', 'no-data': 'var(--muted)', 'not-started': '#818cf8' };
 
   const cards = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
 
     // Trend
@@ -40717,7 +40731,7 @@ function printDailyPMReport(opts) {
 
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
   const cardRows = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, isLumpSum, notStartedYet, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, isLumpSum, notStartedYet, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
 
     // Trend (print)
@@ -40907,7 +40921,7 @@ async function printSchedulePDF() {
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
   const tableRows = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, recentPace, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum, forcedComplete, hoursLeft, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, recentPace, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum, forcedComplete, hoursLeft, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
     const pdfUnit   = (bi.unit || '').toUpperCase();
     const pdfULabel = pdfUnit ? ` ${pdfUnit}` : '';
@@ -41208,7 +41222,7 @@ function _renderGanttModal() {
   let bidItems = proj.bidItems || [];
   if (_ganttState.filters.hideComplete || _ganttState.filters.hideNotStarted) {
     bidItems = bidItems.filter(bi => {
-      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline);
+      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
       if (_ganttState.filters.hideComplete   && status === 'complete')    return false;
       if (_ganttState.filters.hideNotStarted && status === 'not-started') return false;
       return true;
@@ -41237,7 +41251,7 @@ function _renderGanttModal() {
   });
   if (deadline) allMs.push(new Date(deadline + 'T12:00:00').getTime());
   bidItems.forEach(bi => {
-    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     if (!forcedComplete && pct < 100) {
       const pace = recentPace > 0 ? recentPace : currentPace;
       if (pace > 0 && unitsLeft > 0) {
@@ -41330,7 +41344,7 @@ function _renderGanttModal() {
   const rowSvgs = bidItems.map((bi, i) => {
     const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete,
             notStartedYet, isLumpSum, daysWorked, hoursLeft, unitsPerHour,
-            bidQty, runningQty, requiredPace } = _schedCalcRow(bi, agg, daysLeft, deadline);
+            bidQty, runningQty, requiredPace } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
 
     const y      = HDR_H + i * ROW_H;
     const bgFill = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0)';
@@ -41582,7 +41596,7 @@ function printGanttPDF() {
 
   // Compute projected finish dates and add to range
   bidItems.forEach(bi => {
-    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     if (!forcedComplete && pct < 100) {
       const pace = recentPace > 0 ? recentPace : currentPace;
       if (pace > 0 && unitsLeft > 0) {
@@ -41657,7 +41671,7 @@ function printGanttPDF() {
 
   // ── Render rows ───────────────────────────────────────────────────────────
   const rows = bidItems.map((bi, i) => {
-    const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     const y = HEADER_H + i * ROW_H;
     const rowBg = i % 2 === 0 ? '#1a1a2e' : '#16213e';
 
@@ -41835,7 +41849,7 @@ function _buildAIPayload(proj) {
   const daysLeft = _schedDaysRemaining(deadline);
   const agg      = _schedPaceForProject(proj);
   const costCodes = (proj.bidItems || []).map(bi => {
-    const { bidQty, runningQty, daysWorked, currentPace, requiredPace, gap, status, a, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { bidQty, runningQty, daysWorked, currentPace, requiredPace, gap, status, a, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     const _aiKey       = (bi.cost_code || '') + '||' + (bi.sub_code || '');
     const _aiBreakdown = _schedDailyBreakdown(proj, _aiKey);
     const _aiTrend     = _schedTrendMetrics(_aiBreakdown);
@@ -42180,6 +42194,11 @@ function _ppClose() {
   _pp.open = false;
   const el = document.getElementById('pp-overlay');
   if (el) el.remove();
+  // The Schedule tab behind it was drawn before the planner opened: drawn
+  // again, its lines read the job's saved days now (_schedPlannerDays).
+  if (typeof activeTab !== 'undefined' && activeTab === 'schedule' && typeof renderScheduleTab === 'function') {
+    Promise.resolve(renderScheduleTab()).catch(() => {});
+  }
 }
 
 function _ppSetBi(biKey) {
