@@ -56,6 +56,7 @@ const UNITS = [
     annual_other: null, in_service_date: null, odometer_miles: null, updated_at: null, app_names: {} },
 ];
 
+const TRUCK = { entries: null, manual: null };
 const dates = (mo, n) => Array.from({ length: n }, (_, i) => `${mo}-${String(i + 2).padStart(2, '0')}`);
 // What readHours' grouped daily-row read returns, a row per division, name and month.
 const HOUR_ROWS = [
@@ -189,6 +190,7 @@ function makeSql(fail = []) {
 function kindOf(text, params) {
   if (/FROM equipment_units/.test(text)) return 'register';
   if (/FROM daily_tracking dt/.test(text) && /GROUPING/.test(text)) return 'labor_figures';
+  if (/FROM daily_tracking dt/.test(text) && /dt\.date = ANY/.test(text)) return 'truck_manual';
   if (/FROM daily_tracking dt/.test(text)) return 'equip_hours';
   if (/^SELECT key, value FROM app_data WHERE key = ANY/.test(text)) return 'equip_blobs';
   if (/jsonb_typeof\(value\) AS kind/.test(text)) return 'lists';
@@ -196,6 +198,8 @@ function kindOf(text, params) {
   if (/^SELECT value FROM app_data WHERE key = \?$/.test(text)) {
     const k = String(params[0] || '');
     if (k.endsWith(':fct_equipment_settings')) return 'settings';
+    if (/(^|:)fct_truck_division$/.test(k)) return 'truck_blob';
+    if (/(^|:)fct_truck_division_lists$/.test(k)) return 'truck_lists';
     return 'labor_index';
   }
   if (/FROM employees/.test(text)) return 'employees_table';
@@ -215,6 +219,11 @@ function answer(kind, text, params) {
   switch (kind) {
     case 'register': return UNITS.map(u => ({ ...u }));
     case 'settings': return [{ value: { hoursPerDay: 8 } }];
+    // Truck Tracking, for the checks that seed it (TRUCK.entries); only the
+    // company's own record is ever answered.
+    case 'truck_blob': return TRUCK.entries && String(params[0]) === `${CO}:fct_truck_division` ? [{ value: TRUCK.entries }] : [];
+    case 'truck_lists': return [];
+    case 'truck_manual': return TRUCK.manual || [];
     case 'equip_hours': {
       const [, , from, to] = params;
       return HOUR_ROWS.filter(r => r.month >= from.slice(0, 7) && r.month <= to.slice(0, 7)).map(r => ({ ...r }));
@@ -454,6 +463,34 @@ console.log('\nEquipment hours');
   const r = await run(who({ turf: 'level3' }), { dataset: 'equipment_hours', date_from: '2026-03-04', date_to: '2026-03-31' });
   assert('a window starting mid-month dates its month row at the window start (kept by the window)',
     rowsOf(r).length === 1 && rowsOf(r)[0].month === '2026-03-04', JSON.stringify(rowsOf(r)));
+}
+{
+  // Truck Tracking's hauls, by unit number (the VIN's last four): the
+  // Kenworth Tri-Axle - 7777 hauled 6 + 4 hours; on 06-10 a foreman also
+  // logged it on a job by hand for 3, so Truck Tracking adds only 1 there.
+  TRUCK.entries = [
+    { id: 't1', unit: '7777', actual_date: '2026-06-09', total_hours: 6, haul_fee: 100 },
+    { id: 't2', unit: 'Truck 7777', actual_date: '2026-06-10', total_hours: 4, haul_fee: 100 },
+    { id: 't3', unit: '1000', actual_date: '2026-06-11', total_hours: 2, haul_fee: 100 },
+  ];
+  TRUCK.manual = [{ division: 'turf', name: 'Kenworth Tri-Axle - 7777', date: '2026-06-10', hours: 3 }];
+  const r = await run(OWNER(), { dataset: 'equipment_hours', date_from: '2026-06-01', date_to: '2026-06-30',
+    columns: ['month', 'division', 'machine', 'on_register', 'home_division', 'hours', 'days'] });
+  const ken = rowsOf(r).find(x => x.machine === 'Kenworth Tri-Axle - 7777' && x.division === 'trucking');
+  assert('Truck Tracking\'s hauls are Trucking hours on the machine whose VIN ends in the unit number: 6 + (4 − the job\'s 3)',
+    ken && near(ken.hours, 7) && ken.days === 2 && ken.on_register === true, r.error || JSON.stringify(rowsOf(r)));
+  const loose = rowsOf(r).find(x => x.machine === 'Unit 1000');
+  assert('  a unit no machine answers to is "Unit 1000", off the register', loose && loose.division === 'trucking' && near(loose.hours, 2) && loose.on_register === false, JSON.stringify(loose));
+  const reads = r.log.filter(x => /FROM app_data WHERE key = \?$/.test(x.text)).map(x => String(x.params[0]));
+  assert('  only the company\'s own Truck Tracking record is read, never the unprefixed one',
+    reads.includes(`${CO}:fct_truck_division`) && !reads.some(k => /^fct_truck_division/.test(k)), JSON.stringify(reads));
+  const u = await run(OWNER(), { dataset: 'equipment_utilization', columns: ['machine', 'hours'] });
+  const ku = rowsOf(u).find(x => x.machine === 'Kenworth Tri-Axle - 7777');
+  assert('  equipment_utilization counts them on the machine too', ku && ku.hours >= 7, u.error || JSON.stringify(ku));
+  const t = await run(who({ turf: 'level3' }), { dataset: 'equipment_hours', date_from: '2026-06-01', date_to: '2026-06-30' });
+  assert('  a Turf login sees no Trucking hours and no Trucking unit', !rowsOf(t).some(x => x.division === 'trucking' || /^Unit /.test(x.machine)), JSON.stringify(rowsOf(t)));
+  TRUCK.entries = null;
+  TRUCK.manual = null;
 }
 
 // ── People ────────────────────────────────────────────────────────────────

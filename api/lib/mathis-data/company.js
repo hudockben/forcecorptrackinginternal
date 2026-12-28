@@ -321,7 +321,7 @@ const equipmentUtilization = {
   defaultColumns: ['year', 'division', 'machine', 'hours', 'available_hours', 'utilization_pct', 'use_state', 'recovery_pct', 'shortfall'],
   limits: [
     'There is one row per machine PER YEAR: the current year to date and last year in full. ALWAYS filter year (eq) or group by year — a total across both years counts every machine twice. No other year is available here, and date_from/date_to are not accepted: the figures are by calendar year.',
-    'hours are every hour the machine charged to jobs in ANY division (every division\'s daily entries and the job Trucking tabs), filed under the machine\'s HOME division. For hours by the division that used the machine, or by month, use equipment_hours.',
+    'hours are every hour the machine worked in ANY division (every division\'s daily entries, the job Trucking tabs, and the haul log\'s hauls, matched to the machine by unit number), filed under the machine\'s HOME division. For hours by the division that used the machine, or by month, use equipment_hours.',
     'available_hours are the work days of the year so far (Monday to Friday less six holidays, from the in-service date if later) times the company\'s hours per work day. Utilization of a group is sum(hours) over sum(available_hours) — metric ratio hours per available_hours, ×100 — never the average of utilization_pct.',
     'The Equipment tab\'s fleet totals count only machines on the register (on_register true), in the fleet (in_fleet true) and in service (use_state not "not in service yet"); filter the same way to match them. Rows with on_register false are names that charged hours but match no register machine.',
     'recovery_pct is hours over break-even hours to date: 100 means the machine has paid for owning it so far this year. shortfall is ownership cost to date less what its hours earned at its rate (never below 0). A machine with no ownership cost or no rate on the register has null recovery — unknown, not 0%.',
@@ -334,7 +334,7 @@ const equipmentUtilization = {
     const rows = [];
     for (const year of [thisYear, thisYear - 1]) {
       const per = M.periodFor(year, today);
-      const hours = await M.readHours(c.sql, c.companyCode, per);
+      const { hours } = await M.readAllHours(c.sql, c.companyCode, per, units);
       const rep = M.buildReport({ units, hours, per, hoursPerDay: settings.hoursPerDay, focus: 'all', costs: true });
       for (const m of rep.machines) {
         const division = m.onRegister ? homeKey(m.homeDivision) : m.homeDivision;
@@ -379,7 +379,7 @@ const equipmentHours = {
   key: 'equipment_hours',
   label: 'Equipment hours',
   about: 'hours each machine charged to jobs, by the division that used it and by month — every source of machine hours the Equipment tabs count, under the register\'s machine name',
-  divisions: M.HOUR_DIVISIONS,
+  divisions: M.FOCUS_DIVISIONS,
   divisionLabel,
   tierIn: equipTierIn,
   needWords: equipNeedWords,
@@ -402,6 +402,7 @@ const equipmentHours = {
     'One row per machine, per division that used it, per month. `month` is the first day of the month, or date_from when the window starts later in that month; group by month:month, month:quarter or month:year for periods.',
     'With no date_from these are ALL the hours on record; with one, only hours on or after it, and so on for date_to. Nothing after today is counted.',
     'A machine is matched to the register by its name in the app or the name its division\'s list had before the rename; on_register false means the name matches no register machine (often a generic name like "Pickup", which may be several machines). home_division is the register\'s, as a division key; null off the register.',
+    'Hauls from the haul log are matched by their unit number to the register machine whose VIN ends in it; a unit no machine answers to is listed as "Unit <number>", on_register false. On a day the same machine is also logged by hand on a job, the haul log adds only the hours beyond the job\'s, so a haul logged in both places is counted once.',
     'days counts the distinct dates the machine has hours in that division and month; days across divisions can overlap, so do not add them up across divisions for a machine.',
     'Hours only — no available hours or cost here. Utilization and cost recovery are in equipment_utilization; what each entry charged is daily_entries.equip_cost.',
   ],
@@ -411,7 +412,8 @@ const equipmentHours = {
     const to = scope.to && scope.to < today ? scope.to : today;
     if (from > to) return { rows: [] };
     const per = { from, to, started: true };
-    const [units, hours] = await Promise.all([M.readRegister(c.sql, c.companyCode), M.readHours(c.sql, c.companyCode, per)]);
+    const units = await M.readRegister(c.sql, c.companyCode);
+    const { hours } = await M.readAllHours(c.sql, c.companyCode, per, units);
     // The register's names as buildReport matches them (api/lib/equipment-metrics.js).
     const byName = new Map(), byOld = new Map();
     for (const u of units) {

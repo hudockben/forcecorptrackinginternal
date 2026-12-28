@@ -28,9 +28,13 @@
  *     with costs for an admin or level3 and without them for level1; the
  *     table's own cost follows a row's pre-computed total; Quarry's
  *     Analytics has it too, over its own equipment table;
+ *   - Trucking's Equipment Utilization tab has the panel too, over its own
+ *     table by unit: Truck Tracking's hours on the machine whose VIN ends in
+ *     the unit number, and the units no machine answers to listed (a unit
+ *     typed with markup shown as text); Executive shows a Trucking column;
  *   - the Equipment page (equipment-rename.html) opens on Usage, the same
  *     company view, for a company admin with no Executive role: a machine
- *     opens to its jobs, a Trucking / Dust vehicle to its customers, a failed
+ *     opens to its jobs, a truck and a Dust vehicle to their customers, a failed
  *     read says so and can be tried again, the CSV has both, and Rename is
  *     its other tab;
  *   - the tab fits a phone's width, and no page throws;
@@ -146,6 +150,10 @@ const PAGES = {
   kiewit: { file: 'kiewit-pinetree.html', pfx: 'fct_kiewit_' },
 };
 const STORE = {};
+// The Trucking division's Truck Tracking: what /api/truck-division serves the
+// page, and (once the Trucking section seeds it) the company's own record.
+const LOWBOY = 'Peterbilt 389 Lowboy - 9246';
+const TRUCK = { entries: [], lists: { drivers: ['Sam'], customers: ['Kovalchick'], units: [{ name: '9246', number: '9246' }, { name: '1000', number: '' }] } };
 const DAILY = { turf: [], paving: [], kiewit: [] };
 for (const [div, pg] of Object.entries(PAGES)) {
   STORE[`${pg.pfx}projects_index`] = ['p1'];
@@ -212,6 +220,7 @@ const server = http.createServer((req, res) => {
     }
     if (p === '/api/purchase-orders') return json(res, { purchaseOrders: [] });
     if (p === '/api/trucking') return json(res, { truckingEntries: [] });
+    if (p === '/api/truck-division') return json(res, { entries: TRUCK.entries, lists: TRUCK.lists });
     if (p === '/api/employees') return json(res, { employees: [] });
     return json(res, {});
   }
@@ -224,7 +233,7 @@ const server = http.createServer((req, res) => {
 // ── The test company ──
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
-  for (const t of ['equipment_units', 'daily_tracking']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
+  for (const t of ['equipment_units', 'daily_tracking', 'dust_control_entries']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
   await q('DELETE FROM users WHERE company_code = $1', [CO]);
   await q('DELETE FROM companies WHERE code = $1', [CO]);
 }
@@ -344,6 +353,7 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
         { id: 't1', actual_date: workDay(2), unit: 'Test Truck <b>12</b>', customer: 'Acme <i>Stone</i>', total_hours: '8' },
         { id: 't2', actual_date: workDay(3), unit: 'Test Truck 14', customer: 'Beta Gravel', total_hours: '5' }])]);
       await q("UPDATE app_data SET value = $2::jsonb WHERE key = $1", [`${CO}:fct_project_p1`, JSON.stringify({ id: 'p1', 'project-name': 'Maple <u>Ave</u>', 'job-number': '26101' })]);
+      await q(`INSERT INTO dust_control_entries (id, company_code, date, start_time, end_time, company, vehicle1, v1_unit) VALUES ('equb-d1',$1,$2,'07:00','11:00','Gas <i>Co</i>','Escort <b>1</b>','7549')`, [CO, workDay(2)]);
       const p = await signedInPage(browser, admin);
       const U = '#usageView';
       await p.goto(`${base}/equipment-rename.html`);
@@ -370,15 +380,19 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
       await p.click(`${U} .ec-jobs-retry`);
       await until(p, () => document.querySelector('#usageView .ec-detail table'));
       ok('…and Try again reads them', (await cellsOf(p, `${U} .ec-machines .ec-detail tbody tr`))[0][2] === '16');
+      await open('Unit Test Truck <b>12</b>', '.ec-machines').click();
+      await until(p, () => [...document.querySelectorAll('#usageView .ec-machines .ec-detail')].some(d => /Acme/.test(d.innerText)));
+      const haul = (await cellsOf(p, `${U} .ec-machines .ec-detail tbody tr`)).find(r => r[0] === 'Trucking');
+      ok('a truck opens to its customers, as text', haul && haul[1] === 'Acme <i>Stone</i>' && haul[2] === '8', haul);
       const veh = await cellsOf(p, `${U} .ec-vehicles tbody tr`);
-      ok('Trucking\'s units are listed apart, most hours first', veh.length === 2 && veh[0][0].startsWith('Test Truck <b>12</b>') && veh[1][0].startsWith('Test Truck 14'), veh);
-      await open('12', '.ec-vehicles').click();
+      ok('Dust\'s vehicles are listed apart, and Trucking\'s units only among the machines', veh.length === 1 && veh[0][0].startsWith('Escort <b>1</b>'), veh);
+      await open('Escort', '.ec-vehicles').click();
       const cust = await cellsOf(p, `${U} .ec-vehicles .ec-detail tbody tr`);
-      ok('…and open to their customers, as text', cust.length === 1 && cust[0][1] === 'Acme <i>Stone</i>' && cust[0][2] === '8', cust);
+      ok('…and open to their customers, as text', cust.length === 1 && cust[0][0] === 'Gas <i>Co</i>' && cust[0][1] === '4', cust);
       const [d] = await Promise.all([p.waitForEvent('download'), p.click(`${U} .ec-csv`)]);
       const ls = fs.readFileSync(await d.path(), 'utf8').trim().split(/\r\n/);
       const cells = l => l.replace(/"(?:[^"]|"")*"/g, 'q').split(',').length;
-      ok('the CSV has the vehicles too, every line as wide as the heading', ls.some(l => l.includes('Test Truck 14')) && ls[0].includes('Hours Trucking') && ls.every(l => cells(l) === cells(ls[0])), ls.map(cells));
+      ok('the CSV has the vehicles too, every line as wide as the heading', ls.filter(l => l.includes('Test Truck 14')).length === 1 && ls.some(l => l.includes('Escort')) && ls[0].includes('Hours Trucking') && ls[0].includes('Hours Dust') && ls.every(l => cells(l) === cells(ls[0])), ls.map(cells));
       await p.click('#tabs [data-view="rename"]');
       ok('Rename opens the register tools, and #rename in the address', await p.isVisible('#app') && !await p.isVisible(U) && p.url().endsWith('#rename'));
       await shot(p, 'equipment-rename-tab');
@@ -389,6 +403,7 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
       ok('nothing threw', p.errors.length === 0, p.errors);
       await p.ctx.close();
       await q('DELETE FROM app_data WHERE key = $1', [`${CO}:fct_truck_division`]);
+      await q('DELETE FROM dust_control_entries WHERE company_code = $1', [CO]);
       CALLS.length = 0;
     }
 
@@ -671,6 +686,61 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     await hideTab(page, false);
     ok('  back on it with Analytics showing, Quarry\'s panel is read again', await callsReach(n + 1) && CALLS.length === n + 1, CALLS.slice(n));
     ok('Quarry threw nothing', page.errors.length === 0, page.errors);
+    await page.ctx.close();
+
+    console.log('\nTrucking → Analytics → Equipment Utilization (a Trucking level 3)');
+    await unit('T1', LOWBOY, 'trucking', { vin: '1XPXD49X8KD639246', make: 'Peterbilt', model: '389', type: 'Lowboy', rate: 121, dep: 12100 });
+    TRUCK.entries = [
+      { id: 'tt1', task_number: 'TR-1', unit: '9246', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(2), actual_start: '06:00', actual_end: '16:00', total_hours: 10, haul_fee: 120 },
+      { id: 'tt2', task_number: 'TR-2', unit: '9246', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(3), actual_start: '06:00', actual_end: '12:00', total_hours: 6, haul_fee: 120 },
+      { id: 'tt3', task_number: 'TR-3', unit: '1000', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(4), actual_start: '06:00', actual_end: '10:00', total_hours: 4, haul_fee: 100 },
+      { id: 'tt4', task_number: 'TR-4', unit: '<img src=x onerror="window.__xss2=1">', driver: 'Sam', customer: 'Kovalchick', actual_date: workDay(5), total_hours: 1, haul_fee: 100 },
+    ];
+    await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:fct_truck_division`, JSON.stringify(TRUCK.entries)]);
+    await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:fct_truck_division_lists`, JSON.stringify(TRUCK.lists)]);
+    const truck3 = await addUser('truck3', 'level3', { trucking: 'level3' });
+    CALLS.length = 0;
+    page = await signedInPage(browser, truck3, { division: 'trucking' });
+    await page.goto(`${base}/trucking.html`, { waitUntil: 'domcontentloaded' });
+    await until(page, () => typeof renderEquipmentUtilization === 'function' && window.EquipCost && document.querySelector('.tab-btn[data-tab="analytics"]'), null, 30000);
+    ok('Trucking reads nothing for it until the tab is opened', CALLS.length === 0, CALLS);
+    await page.click('.tab-btn[data-tab="analytics"]');
+    await page.click('.sub-tab-btn[data-sub="equipment-utilization"]');
+    await until(page, () => document.querySelector('#equip-recovery .ec-card table') && document.querySelector('#equip-util-body table'));
+    await shot(page, 'trucking-equipment');
+    ok('Cost recovery is read for Trucking, once', CALLS.length === 1 && CALLS[0].includes('division=trucking'), CALLS);
+    const tr = await cellsOf(page, '#equip-recovery tbody tr');
+    const lr = rowFor(tr, LOWBOY);
+    ok('the lowboy: its 16 Truck Tracking hours (units 9246), below break-even, costs shown to level 3',
+      lr && lr[1] === '16' && /Below break-even/.test(lr.join(' ')), lr);
+    ok('the panel\'s heading is Trucking\'s', (await heads(page, '#equip-recovery thead th')).includes('Hours, Trucking'), await heads(page, '#equip-recovery thead th'));
+    const tnote = await page.innerText('#equip-recovery');
+    ok('the note says how the hauls matched: 2 of 4, 16 hrs', /Truck Tracking: 2 of 4 hauls matched to a machine by unit number/.test(tnote) && /16 hrs counted/.test(tnote), tnote.slice(-600));
+    ok('... and lists Unit 1000, which no machine answers to', /Unit 1000 · 4 hrs, 1 haul: no machine on the register has that number/.test(tnote), tnote.slice(-600));
+    ok('a unit typed with markup is shown as text, never run', await page.evaluate(() => window.__xss2 === undefined && !document.querySelector('#equip-recovery img'))
+      && tnote.includes('<img src=x'), tnote.slice(-400));
+    ok('Trucking\'s own table by unit is still drawn under it', /9246/.test(await page.innerText('#equip-util-body')) && /1000/.test(await page.innerText('#equip-util-body')));
+    await page.click('.sub-tab-btn[data-sub="financials"]');
+    await page.click('.sub-tab-btn[data-sub="equipment-utilization"]');
+    await page.waitForTimeout(300);
+    ok('opening the tab again draws the table again but reads the panel once', CALLS.length === 1 && await page.$('#equip-recovery .ec-card table') !== null, CALLS);
+    ok('Trucking threw nothing', page.errors.length === 0, page.errors);
+    await page.ctx.close();
+
+    console.log('\nExecutive → Equipment, with Truck Tracking (a company admin)');
+    page = await signedInPage(browser, boss);
+    await page.goto(`${base}/executive.html#equipment`, { waitUntil: 'domcontentloaded' });
+    await until(page, () => document.querySelector('.ec-machines tbody tr'), null, 30000);
+    const eh = await heads(page, '.ec-machines thead th');
+    ok('the machine table has a Trucking column', eh.includes('Trucking'), eh);
+    const er = await cellsOf(page, '.ec-machines tbody tr');
+    const el = rowFor(er, LOWBOY);
+    ok('... the lowboy\'s 16 hours in it, based in Trucking', el && el[eh.indexOf('Trucking')] === '16' && el[eh.indexOf('Based')] === 'Trucking', el);
+    ok('... Unit 1000 listed as not on the register', !!rowFor(er, 'Unit 1000') && /Not on the register/.test(rowFor(er, 'Unit 1000').join(' ')), rowFor(er, 'Unit 1000'));
+    const dr = await cellsOf(page, '.ec-div tbody tr');
+    ok('by division: a Trucking row, 21 hours worked there', !!rowFor(dr, 'Trucking') && rowFor(dr, 'Trucking').includes('21'), rowFor(dr, 'Trucking'));
+    ok('the Truck Tracking note is on the tab', /Truck Tracking: 2 of 4 hauls matched/.test(await page.innerText('.ec')));
+    ok('Executive threw nothing', page.errors.length === 0, page.errors);
     await page.ctx.close();
   } catch (err) {
     failed++;

@@ -5,21 +5,28 @@
  *   GET ?division=all&year=2027     the whole company: the Executive
  *                                   division's Equipment tab, and the Usage tab
  *                                   of the Equipment page. Executive access or
- *                                   a company admin. `vehicles` adds the
- *                                   Trucking and Dust vehicles (null when they
- *                                   could not be read).
+ *                                   a company admin. `vehicles` adds
+ *                                   Dust's vehicles (null when they could not
+ *                                   be read).
  *   GET ?division=all&year=2027&machine=KEY
  *                                   → { ok, jobs }: that machine's work, job
- *                                   by job. The same access.
+ *                                   by job, and Trucking's by customer. The
+ *                                   same access.
  *   GET ?division=paving&year=2027  one division's machines (those it is home
  *                                   to, and those that worked for it): the
  *                                   panel on its Equipment Utilization tab.
- *                                   Access to the division.
+ *                                   Access to the division. Trucking too
+ *                                   (?division=trucking): its hours are
+ *                                   Truck Tracking's, by unit number.
  *   PUT { hoursPerDay }             the company's hours per work day.
  *                                   Company admins.
  *
  * GET → { ok, year, years, today, period, hoursPerDay, costs, focus, labels,
- *         registerCount, machines, fleet, byDivision, vehicles }
+ *         registerCount, machines, fleet, byDivision, trucking, vehicles }
+ *
+ * `trucking` (the company's view and Trucking's only) says how Truck
+ * Tracking's rows were matched to machines: the units no machine answers to,
+ * those several do, and the hours set aside as already logged on a job.
  *
  * Ownership cost, rate, break-even and recovery go only to those who see a
  * division's costs in full: company admins, a division's admins and level 3,
@@ -70,7 +77,7 @@ module.exports = async (req, res) => {
   const focus = String(q.division || 'all').toLowerCase();
   if (focus === 'all') {
     if (!isCompanyAdmin(payload) && !hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
-  } else if (!M.HOUR_DIVISIONS.includes(focus)) {
+  } else if (!M.FOCUS_DIVISIONS.includes(focus)) {
     return res.status(400).json({ ok: false, error: 'Unknown division' });
   } else if (!hasDivisionAccess(payload, focus)) {
     return res.status(403).json({ ok: false, error: 'You do not have access to this division' });
@@ -85,16 +92,18 @@ module.exports = async (req, res) => {
     const per = M.periodFor(year, today);
     if (q.machine != null) {
       if (focus !== 'all') return res.status(400).json({ ok: false, error: 'A machine\'s jobs are in the company view.' });
-      const [units, hours] = await Promise.all([M.readRegister(sql, co), M.readHours(sql, co, per)]);
+      const units = await M.readRegister(sql, co);
+      const { hours } = await M.readAllHours(sql, co, per, units);
       const jobs = await M.readMachineJobs(sql, co, per, { units, hours, key: String(q.machine) });
       if (!jobs) return res.status(404).json({ ok: false, error: 'That machine is not listed any more. Read the figures again.' });
       return res.json({ ok: true, year, jobs });
     }
-    const [settings, units, hours, first] = await Promise.all([
-      M.readSettings(sql, co), M.readRegister(sql, co), M.readHours(sql, co, per), M.firstYear(sql, co),
+    const [settings, units, first] = await Promise.all([
+      M.readSettings(sql, co), M.readRegister(sql, co), M.firstYear(sql, co),
     ]);
+    const { hours, trucking } = await M.readAllHours(sql, co, per, units);
     const report = M.buildReport({ units, hours, per, hoursPerDay: settings.hoursPerDay, focus, costs });
-    // Trucking's and Dust's vehicles, which stand apart from the figures above:
+    // Dust's vehicles, which stand apart from the figures above:
     // failing to read them says so, and leaves the rest.
     let vehicles;
     if (focus === 'all') {
@@ -111,7 +120,8 @@ module.exports = async (req, res) => {
       ok: true, year, years, today, focus, costs,
       period: per, hoursPerDay: settings.hoursPerDay, canEditSettings: isCompanyAdmin(payload),
       labels: M.LABELS, registerCount: units.length,
-      machines: report.machines, fleet: report.fleet, byDivision: report.byDivision, vehicles,
+      machines: report.machines, fleet: report.fleet, byDivision: report.byDivision,
+      trucking: focus === 'all' || focus === 'trucking' ? trucking : null, vehicles,
     });
   } catch (err) {
     console.error('[equipment-utilization]', err.message);
