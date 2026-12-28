@@ -2,7 +2,7 @@
 'use strict';
 /**
  * The Dust Control Tracking report (Print / PDF and Email) itemizes
- * each line as it is tracked, then the whole report: hours and dollars per truck / vehicle, dollars for Ultra Bond,
+ * each line as it is tracked, then the whole report: hours and dollars per truck / vehicle, gallons and dollars for Ultra Bond,
  * and totals that agree with the daily table. No rates.
  *
  * Run: node scripts/test-dust-report-itemized.js
@@ -70,11 +70,11 @@ const ROWS = [
     win.eval('emailDustReport()');
     return { print: tables(printed), email: tables(emailed) };
   };
-  const ACME = [['Acme', 'Hours', 'Total'], ['Distributor Truck 500', '4.00', '$100.00'],
-                ['Distributor Truck 4000', '6.00', '$600.00'], ['Escort Vehicle', '4.00', '$200.00'],
-                ['Ultra Bond', '—', '$500.00'], ['Total', '14.00', '$1,400.00']];
-  const BETA = [['Beta <b>', 'Hours', 'Total'], ['Truck <img>', '4.00', '$40.00'],
-                ['Vehicle not named', '—', '$20.00'], ['Total', '4.00', '$60.00']];
+  const ACME = [['Acme', 'Hours', 'Gallons', 'Total'], ['Distributor Truck 500', '4.00', '—', '$100.00'],
+                ['Distributor Truck 4000', '6.00', '—', '$600.00'], ['Escort Vehicle', '4.00', '—', '$200.00'],
+                ['Ultra Bond', '—', '1,000', '$500.00'], ['Total', '14.00', '1,000', '$1,400.00']];
+  const BETA = [['Beta <b>', 'Hours', 'Gallons', 'Total'], ['Truck <img>', '4.00', '—', '$40.00'],
+                ['Vehicle not named', '—', '—', '$20.00'], ['Total', '4.00', '0', '$60.00']];
 
   let r = run(['Acme']);
   eq('one customer: the daily table, then an itemized block', r.print.length, 2);
@@ -86,6 +86,7 @@ const ROWS = [
     ['10/7/2026', 'Pad 1', '4.00', 'Distributor Truck 500', '$100.00', '—', '—', '4.00', '0', '$0.00', '$100.00']]);
   eq('the total is the daily table\'s', r.print[0].at(-1).at(-1), '$1,400.00');
   eq('and the hours its Truck Hours', r.print[0].at(-1)[6], '14.00');
+  eq('and the gallons its Gallons of UB', r.print[0].at(-1)[7], '1,000');
   eq('the email itemizes the same', r.email, r.print);
   if (process.env.SAVE_HTML) fs.writeFileSync(process.env.SAVE_HTML, printed);
 
@@ -94,8 +95,8 @@ const ROWS = [
   eq('all customers: the daily table, a block each, one across them', r.print.length, 4);
   eq('  the first customer', r.print[1], ACME);
   eq('  the second: names escaped, unnamed vehicle money kept', r.print[2], BETA);
-  eq('  all of them', r.print[3], [['All customers on this report', 'Hours', 'Total'], ...ACME.slice(1, 4),
-    ['Truck <img>', '4.00', '$40.00'], ['Vehicle not named', '—', '$20.00'], ACME[4], ['Total', '18.00', '$1,460.00']]);
+  eq('  all of them', r.print[3], [['All customers on this report', 'Hours', 'Gallons', 'Total'], ...ACME.slice(1, 4),
+    ['Truck <img>', '4.00', '—', '$40.00'], ['Vehicle not named', '—', '—', '$20.00'], ACME[4], ['Total', '18.00', '1,000', '$1,460.00']]);
   eq('  agrees with the grand total', r.print[0].at(-1).at(-1), '$1,460.00');
   eq('  and its Truck Hours', r.print[0].at(-1)[6], '18.00');
   eq('  and the email the same', r.email, r.print);
@@ -105,7 +106,7 @@ const ROWS = [
   const H = 'Not shown at your level';
   r = run(['Acme']);
   eq('held-back money is not shown as a smaller total', r.print[1], [ACME[0], ACME[1],
-    ['Distributor Truck 4000', '6.00', H], ['Escort Vehicle', '4.00', H], ['Ultra Bond', '—', H], ['Total', '14.00', H]]);
+    ['Distributor Truck 4000', '6.00', '—', H], ['Escort Vehicle', '4.00', '—', H], ['Ultra Bond', '—', '1,000', H], ['Total', '14.00', '1,000', H]]);
 
   eq('  nor on its own line', r.print[0][1], ['10/5/2026', 'Pad 1', '4.00', 'Distributor Truck 4000', H, 'Escort Vehicle', H, '8.00', '1,000', H, H]);
 
