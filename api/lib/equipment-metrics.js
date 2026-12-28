@@ -2,9 +2,10 @@
 /**
  * Equipment utilization and cost recovery, machine by machine, for a year.
  *
- * Read by api/equipment-utilization.js for the Executive division's Equipment
- * tab (the whole company) and for the cost-recovery panel on each division's
- * Equipment Utilization tab (equipment-cost.js draws both).
+ * Read by api/equipment-utilization.js for the whole company (the Executive
+ * division's Equipment tab and the Usage tab of equipment-rename.html) and for
+ * the cost-recovery panel on each division's Equipment Utilization tab
+ * (equipment-cost.js draws them all).
  *
  * The rules are the equipment register's own (the "Equipment register 2027"
  * sheet the rename tool loads into equipment_units):
@@ -40,11 +41,13 @@
  * read them. A row's hours go to the register machine its unit number names,
  * under the division 'trucking'.
  *
- * Dust is not counted yet: its vehicles are not renamed from the register
- * either (see api/lib/equipment-rename.js).
+ * Dust's vehicles are not matched to the register: they are not renamed from
+ * it yet (see api/lib/equipment-rename.js). The company view lists them on
+ * their own (readVehicles), outside the totals above.
  */
 
 const { DIVISIONS, normName, sqlNorm } = require('./equipment-rename');
+const { rowHours } = require('./dust-metrics');
 
 const TZ = 'America/New_York';
 const DEFAULT_HOURS_PER_DAY = 8;
@@ -182,19 +185,59 @@ function addTo(s, { hours, charged, date, dates, job, month, last }) {
   if (month) s.months[month] = (s.months[month] || 0) + hours;
 }
 
-// A daily row (alias dt, the company as $1) whose job's record was not
-// deleted: a deleted job is stored as null, and the job pages leave its rows
-// out.
-function liveJob() {
-  const prefix = d => DIVISIONS[d].jobPrefix;
-  return `NOT EXISTS (
-             SELECT 1 FROM app_data a
-             WHERE a.key = $1 || ':' || (CASE dt.division WHEN 'turf' THEN '${prefix('turf')}'
-                                                           WHEN 'paving' THEN '${prefix('paving')}'
-                                                           WHEN 'mansio' THEN '${prefix('mansio')}'
-                                                           ELSE '${prefix('kiewit')}' END) || dt.project_id
-               AND (a.value IS NULL OR jsonb_typeof(a.value) = 'null'))`;
+// Several slots as one: days worked in two divisions on one date are one day.
+function sumSlots(list) {
+  const t = { hours: 0, charged: 0, chargedKnown: false, days: 0, jobs: 0, last: null, months: {} };
+  const dates = new Set();
+  for (const s of list) {
+    t.hours += s.hours;
+    if (s.chargedKnown) { t.charged += s.charged; t.chargedKnown = true; }
+    s.dates.forEach(d => dates.add(d));
+    t.jobs += s.jobs.size;
+    if (s.last && (!t.last || s.last > t.last)) t.last = s.last;
+    for (const [mo, h] of Object.entries(s.months)) t.months[mo] = (t.months[mo] || 0) + h;
+  }
+  t.days = dates.size;
+  for (const mo of Object.keys(t.months)) t.months[mo] = round(t.months[mo], 2);
+  return t;
 }
+
+/**
+ * Each entry in the period that is kept in a list rather than a table: the job
+ * pages' Trucking tabs, bar entries that made a daily row of their own, and
+ * the quarry's daily entries. cb(division, machine, slot addition, where), where
+ * being the job's id, or the quarry's location.
+ */
+async function eachBlobEntry(sql, co, per, cb) {
+  const keys = JOB_HOUR_DIVISIONS.map(d => `${co}:${DIVISIONS[d].truckingKey}`).concat(`${co}:fct_quarry_daily`);
+  const blobs = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
+  const inPeriod = d => isDate(d) && d >= per.from && d <= per.to;
+  for (const b of blobs) {
+    const list = Array.isArray(b.value) ? b.value : [];
+    if (b.key === `${co}:fct_quarry_daily`) {
+      for (const e of list) {
+        if (!e || !inPeriod(e.date) || !(num(e.hours) > 0)) continue;
+        cb('quarry', e.equipmentName, { hours: num(e.hours), charged: null, date: e.date, month: e.date.slice(0, 7) }, String(e.locationName || '').trim());
+      }
+      continue;
+    }
+    const division = JOB_HOUR_DIVISIONS.find(d => b.key === `${co}:${DIVISIONS[d].truckingKey}`);
+    for (const e of list) {
+      if (!e || e.tr_row_id || !inPeriod(e.date) || !(num(e.hours) > 0)) continue;
+      cb(division, e.truck_type, { hours: num(e.hours), charged: num(e.hours) * num(e.rate), date: e.date, job: e.project_id, month: e.date.slice(0, 7) },
+        e.project_id == null ? '' : String(e.project_id));
+    }
+  }
+}
+
+// A daily row whose job still stands: a deleted job's record is stored as null.
+const JOB_NOT_DELETED = `NOT EXISTS (
+             SELECT 1 FROM app_data a
+             WHERE a.key = $1 || ':' || (CASE dt.division WHEN 'turf' THEN '${DIVISIONS.turf.jobPrefix}'
+                                                           WHEN 'paving' THEN '${DIVISIONS.paving.jobPrefix}'
+                                                           WHEN 'mansio' THEN '${DIVISIONS.mansio.jobPrefix}'
+                                                           ELSE '${DIVISIONS.kiewit.jobPrefix}' END) || dt.project_id
+               AND (a.value IS NULL OR jsonb_typeof(a.value) = 'null'))`;
 
 /**
  * Every machine's hours in the period, by division and by the machine's name
@@ -230,7 +273,7 @@ async function readHours(sql, co, per) {
       AND  dt.date BETWEEN $3::date AND $4::date
       AND  BTRIM(COALESCE(dt.equipment, '')) <> ''
       AND  (COALESCE(dt.equip_hours, 0) > 0 OR COALESCE(dt.equip_total_override, 0) > 0)
-      AND  ${liveJob()}
+      AND  ${JOB_NOT_DELETED}
     GROUP  BY dt.division, ${sqlNorm('dt.equipment')}, TO_CHAR(dt.date, 'YYYY-MM')`,
     [co, JOB_HOUR_DIVISIONS, per.from, per.to]);
   for (const r of rows) {
@@ -241,24 +284,130 @@ async function readHours(sql, co, per) {
 
   // The Trucking tab's entries, bar those that made a daily row of their own
   // (counted above), and the quarry's daily entries.
-  const keys = JOB_HOUR_DIVISIONS.map(d => `${co}:${DIVISIONS[d].truckingKey}`).concat(`${co}:fct_quarry_daily`);
-  const blobs = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
-  const inPeriod = d => isDate(d) && d >= per.from && d <= per.to;
-  for (const b of blobs) {
-    const list = Array.isArray(b.value) ? b.value : [];
-    if (b.key === `${co}:fct_quarry_daily`) {
-      for (const e of list) {
-        if (!e || !inPeriod(e.date) || !(num(e.hours) > 0)) continue;
-        put('quarry', e.equipmentName, { hours: num(e.hours), charged: null, date: e.date, month: e.date.slice(0, 7) });
-      }
-      continue;
-    }
-    const division = JOB_HOUR_DIVISIONS.find(d => b.key === `${co}:${DIVISIONS[d].truckingKey}`);
-    for (const e of list) {
-      if (!e || e.tr_row_id || !inPeriod(e.date) || !(num(e.hours) > 0)) continue;
-      put(division, e.truck_type, { hours: num(e.hours), charged: num(e.hours) * num(e.rate), date: e.date, job: e.project_id, month: e.date.slice(0, 7) });
-    }
+  await eachBlobEntry(sql, co, per, put);
+  return out;
+}
+
+/**
+ * One machine's work in the period, job by job, for the company view: `key` is
+ * the machine's key in buildReport's list, and the hours add up to its row's.
+ * [{ division, id, name, number, hours, charged, days, last }], most hours
+ * first; null when no such machine is listed. `hours` is readAllHours'. The
+ * quarry's work is by location, and Trucking's by customer.
+ */
+async function readMachineJobs(sql, co, per, { units, hours, key }) {
+  const unitOf = matcher(units);
+  const names = [];
+  for (const [k, e] of hours) {
+    const u = unitOf(k, e);
+    if (u ? u.unit_key === key : k === key) names.push(e);
   }
+  if (!names.length) return units.some(u => u.unit_key === key) ? [] : null;
+
+  const jobs = new Map();
+  const put = (division, id, add) => {
+    const k = `${division}|${id}`;
+    if (!jobs.has(k)) jobs.set(k, { division, id, slot: slot() });
+    addTo(jobs.get(k).slot, add);
+  };
+  const rows = await sql(`
+    SELECT dt.division, COALESCE(dt.project_id, '') AS job,
+           SUM(COALESCE(dt.equip_hours, 0))::float8 AS hours,
+           SUM(COALESCE(NULLIF(dt.equip_total_override, 0), COALESCE(dt.equip_unit_cost, 0) * COALESCE(dt.equip_hours, 0)))::float8 AS charged,
+           ARRAY_AGG(DISTINCT dt.date::text) AS dates, MAX(dt.date)::text AS last
+    FROM   daily_tracking dt
+    JOIN   unnest($2::text[], $3::text[]) AS n(division, norm)
+           ON n.division = dt.division AND n.norm = ${sqlNorm('dt.equipment')}
+    WHERE  dt.company_code = $1 AND dt.division = ANY($6::text[])
+      AND  dt.date BETWEEN $4::date AND $5::date
+      AND  (COALESCE(dt.equip_hours, 0) > 0 OR COALESCE(dt.equip_total_override, 0) > 0)
+      AND  ${JOB_NOT_DELETED}
+    GROUP  BY dt.division, COALESCE(dt.project_id, '')`,
+    [co, names.map(e => e.division), names.map(e => e.norm), per.from, per.to, JOB_HOUR_DIVISIONS]);
+  for (const r of rows) put(r.division, r.job, { hours: num(r.hours), charged: num(r.charged), dates: r.dates, last: r.last });
+
+  const wanted = new Set(names.map(e => `${e.division}|${e.norm}`));
+  await eachBlobEntry(sql, co, per, (division, name, add, where) => {
+    if (wanted.has(`${division}|${normName(name)}`)) put(division, where, add);
+  });
+
+  for (const e of names) {
+    if (e.customers) for (const c of e.customers.values()) jobs.set(`${e.division}|${c.name}`, { division: e.division, id: c.name, slot: c.slot });
+  }
+
+  // The jobs' names and numbers.
+  const list = [...jobs.values()];
+  const keyOf = j => (DIVISIONS[j.division] && DIVISIONS[j.division].jobPrefix && j.id ? `${co}:${DIVISIONS[j.division].jobPrefix}${j.id}` : null);
+  const keys = list.map(keyOf).filter(Boolean);
+  const recs = keys.length ? await sql(`
+    SELECT key, COALESCE(NULLIF(value ->> 'project-name', ''), value ->> 'name') AS name,
+           COALESCE(value ->> 'job-number', value ->> 'job_number') AS number
+    FROM   app_data WHERE key = ANY($1::text[])`, [keys]) : [];
+  const byKey = new Map(recs.map(r => [r.key, r]));
+  return list.map(j => {
+    const rec = byKey.get(keyOf(j)) || {};
+    return {
+      division: j.division, id: j.id, name: rec.name || (j.division === 'quarry' || j.division === 'trucking' ? j.id : ''), number: rec.number || '',
+      hours: round(j.slot.hours, 2), charged: j.slot.chargedKnown ? round(j.slot.charged, 2) : null,
+      days: j.slot.dates.size, last: j.slot.last,
+    };
+  }).sort((a, b) => b.hours - a.hours || String(a.name).localeCompare(String(b.name)));
+}
+
+/**
+ * Dust's vehicles in the period, by name with case and spacing folded:
+ *   { list: [{ name, units, hours, days, lastUsed, months, availableHours,
+ *              utilization, customers }], hours, noVehicle }
+ * Their hours are those of the jobs each was on (Dust Control Tracking). Other
+ * Billing's hauls are on Truck Tracking, counted there, and EES Other is yard
+ * work on a truck, not use of it. `noVehicle` is the hours of jobs that name
+ * no vehicle.
+ */
+async function readVehicles(sql, co, per, hoursPerDay) {
+  const out = { list: [], hours: 0, noVehicle: 0 };
+  if (!per.started) return out;
+  const dust = await sql`
+    SELECT date::text AS date, start_time, end_time, company, vehicle1, v1_unit, vehicle2, v2_unit
+    FROM   dust_control_entries
+    WHERE  company_code = ${co} AND date BETWEEN ${per.from}::date AND ${per.to}::date`;
+
+  const byName = new Map();
+  const put = (rawName, unit, customer, hours, date) => {
+    const norm = normName(rawName);
+    if (!norm) return;
+    if (!byName.has(norm)) byName.set(norm, { name: String(rawName).replace(/\s+/g, ' ').trim(), units: new Set(), slot: slot(), customers: new Map() });
+    const v = byName.get(norm);
+    if (String(unit == null ? '' : unit).trim()) v.units.add(String(unit).trim());
+    const add = { hours, date, month: date.slice(0, 7) };
+    addTo(v.slot, add);
+    const who = String(customer || '').replace(/\s+/g, ' ').trim();
+    if (!v.customers.has(normName(who))) v.customers.set(normName(who), { name: who, slot: slot() });
+    addTo(v.customers.get(normName(who)).slot, add);
+  };
+  for (const r of dust) {
+    const h = rowHours(r);
+    if (!(h > 0)) continue;
+    if (!normName(r.vehicle1) && !normName(r.vehicle2)) { out.noVehicle += h; continue; }
+    put(r.vehicle1, r.v1_unit, r.company, h, r.date);
+    put(r.vehicle2, r.v2_unit, r.company, h, r.date);
+  }
+
+  const available = per.workDays * hoursPerDay;
+  for (const v of byName.values()) {
+    const t = sumSlots([v.slot]);
+    // Several unit numbers under one name are several trucks: no one share.
+    const one = v.units.size < 2;
+    out.list.push({
+      name: v.name, units: [...v.units].sort(), hours: round(t.hours, 2),
+      days: t.days, lastUsed: t.last, months: t.months,
+      availableHours: one ? round(available, 2) : null, utilization: one && available > 0 ? round(t.hours / available, 4) : null,
+      customers: [...v.customers.values()].map(c => ({ name: c.name, hours: round(c.slot.hours, 2), days: c.slot.dates.size, last: c.slot.last }))
+        .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
+    });
+  }
+  out.list.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
+  out.hours = round(out.list.reduce((s, v) => s + v.hours, 0), 2);
+  out.noVehicle = round(out.noVehicle, 2);
   return out;
 }
 
@@ -347,7 +496,8 @@ function truckDate(v) {
 
 /**
  * Truck Tracking's hours in the period, by register machine, for readHours'
- * map: Map "trucking|<machine name>" → { division: 'trucking', norm, name, slot }.
+ * map: Map "trucking|<machine name>" → { division: 'trucking', norm, name, slot,
+ * customers }.
  * A unit no register machine answers to is kept under "Unit <its text>", as a
  * name on no register row is (buildReport lists it as not on the register).
  *
@@ -408,7 +558,7 @@ async function readTruckHours(sql, co, per, units) {
     r.hours += h;
     summary.rows++;
     summary.hours += h;
-    rows.push({ r, date, hours: h, charged: h * num(e.haul_fee) });
+    rows.push({ r, date, hours: h, charged: h * num(e.haul_fee), customer: String(e.customer || '').replace(/\s+/g, ' ').trim() });
   }
 
   // The hours hand-logged on jobs, by machine and day, for the days a matched
@@ -432,7 +582,7 @@ async function readTruckHours(sql, co, per, units) {
       WHERE  dt.company_code = $1 AND dt.division = ANY($2::text[]) AND dt.date = ANY($3::date[])
         AND  BTRIM(COALESCE(dt.equipment, '')) <> '' AND COALESCE(dt.equip_hours, 0) > 0
         AND  dt.timesheet_entry_id IS NULL AND COALESCE(dt.row_id, '') !~ '^ts[0-9]+-'
-        AND  ${liveJob()}
+        AND  ${JOB_NOT_DELETED}
       GROUP  BY dt.division, ${sqlNorm('dt.equipment')}, dt.date`,
       [co, JOB_HOUR_DIVISIONS, dates]);
     for (const d of daily) addJob(machineOf(d.division, d.name), String(d.date).slice(0, 10), num(d.hours));
@@ -474,11 +624,17 @@ async function readTruckHours(sql, co, per, units) {
     if (kept < t) { summary.setAside.days++; summary.setAside.hours += t - kept; }
   }
 
-  const put = (name, add) => {
+  // Each machine's hours, and the same hours by customer for its detail
+  // (readMachineJobs).
+  const put = (name, customer, add) => {
     const norm = normName(name);
     const k = `trucking|${norm}`;
-    if (!hours.has(k)) hours.set(k, { division: 'trucking', norm, name, slot: slot() });
-    addTo(hours.get(k).slot, add);
+    if (!hours.has(k)) hours.set(k, { division: 'trucking', norm, name, slot: slot(), customers: new Map() });
+    const e = hours.get(k);
+    addTo(e.slot, add);
+    const c = normName(customer);
+    if (!e.customers.has(c)) e.customers.set(c, { name: customer, slot: slot() });
+    addTo(e.customers.get(c).slot, add);
   };
   for (const x of rows) {
     const month = x.date.slice(0, 7);
@@ -488,9 +644,9 @@ async function readTruckHours(sql, co, per, units) {
       summary.matchedRows++;
       if (!(f > 0)) continue;
       summary.matchedHours += x.hours * f;
-      put(u.name, { hours: x.hours * f, charged: x.charged * f, date: x.date, month });
+      put(u.name, x.customer, { hours: x.hours * f, charged: x.charged * f, date: x.date, month });
     } else {
-      put(`Unit ${x.r.text || '(none)'}`, { hours: x.hours, charged: x.charged, date: x.date, month });
+      put(`Unit ${x.r.text || '(none)'}`, x.customer, { hours: x.hours, charged: x.charged, date: x.date, month });
     }
   }
 
@@ -528,24 +684,32 @@ function annualCost(u) {
 const round = (n, p) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10 ** p) / 10 ** p);
 
 /**
- * The report: every machine in `focus` (a division's key, or 'all') with its
- * figures, and the totals. `costs` false leaves out everything the register's
- * costs would tell (ownership cost, rate, break-even, recovery).
+ * Which register row a name's hours belong to: the machine of that name, in
+ * any division, or the one the division's list called that before the rename.
+ * Returns (key of readHours' map, its entry) → the row, or undefined.
  */
-function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
-  const all = focus === 'all';
-  // Hours claimed by a register row: its name in any division, or the name a
-  // division's list had for it before the rename, in that division.
+function matcher(units) {
   const byName = new Map(), byOld = new Map();
   for (const u of units) {
     byName.set(normName(u.name), u);
     const names = u.app_names && typeof u.app_names === 'object' ? u.app_names : {};
     for (const [d, n] of Object.entries(names)) if (normName(n)) byOld.set(`${d}|${normName(n)}`, u);
   }
+  return (k, e) => byName.get(e.norm) || byOld.get(k);
+}
+
+/**
+ * The report: every machine in `focus` (a division's key, or 'all') with its
+ * figures, and the totals. `costs` false leaves out everything the register's
+ * costs would tell (ownership cost, rate, break-even, recovery).
+ */
+function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
+  const all = focus === 'all';
+  const unitOf = matcher(units);
   const unitHours = new Map(units.map(u => [u, {}]));
   const loose = [];
   for (const [k, e] of hours) {
-    const u = byName.get(e.norm) || byOld.get(k);
+    const u = unitOf(k, e);
     if (u) {
       const m = unitHours.get(u);
       if (!m[e.division]) m[e.division] = slot();
@@ -559,22 +723,6 @@ function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
   }
 
   const fullAvail = per.workDays * hoursPerDay;
-  const sumSlots = list => {
-    const t = { hours: 0, charged: 0, chargedKnown: false, days: 0, jobs: 0, last: null, months: {} };
-    const dates = new Set();
-    for (const s of list) {
-      t.hours += s.hours;
-      if (s.chargedKnown) { t.charged += s.charged; t.chargedKnown = true; }
-      s.dates.forEach(d => dates.add(d));
-      t.jobs += s.jobs.size;
-      if (s.last && (!t.last || s.last > t.last)) t.last = s.last;
-      for (const [mo, h] of Object.entries(s.months)) t.months[mo] = (t.months[mo] || 0) + h;
-    }
-    t.days = dates.size;
-    for (const mo of Object.keys(t.months)) t.months[mo] = round(t.months[mo], 2);
-    return t;
-  };
-
   const machines = [];
   for (const u of units) {
     const m = unitHours.get(u);
@@ -679,7 +827,7 @@ function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
 module.exports = {
   TZ, DEFAULT_HOURS_PER_DAY, SETTINGS_KEY, HOUR_DIVISIONS, FOCUS_DIVISIONS, LABELS,
   todayIn, holidays, workDays, periodFor,
-  readSettings, writeSettings, readRegister, firstYear, readHours,
+  readSettings, writeSettings, readRegister, firstYear, readHours, readMachineJobs, readVehicles,
   unitMatcher, readTruckHours, readAllHours,
   annualCost, buildReport,
 };

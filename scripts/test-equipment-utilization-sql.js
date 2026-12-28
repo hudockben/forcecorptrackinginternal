@@ -23,6 +23,11 @@
  *   - a division's view: its own machines and those that worked for it;
  *   - who sees what: the Executive division for the company, a division's
  *     people for theirs, costs only for admins, level 3 and Executive;
+ *   - a machine's jobs (machine=KEY) add up to its row: its old names, the
+ *     Trucking tab and the quarry in, a deleted job out;
+ *   - Dust's vehicles: outside the company's totals, one line a name, hours
+ *     naming no vehicle said, a failed read answered as null and never as no
+ *     hours;
  *   - hours per work day: company admins only, and it moves every figure.
  *
  * Only this test's rows (company TESTEQUT) are written, and they are taken off.
@@ -90,7 +95,7 @@ const seed = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VA
 
 async function cleanup() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [`${CO}:%`]);
-  for (const t of ['equipment_units', 'daily_tracking']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
+  for (const t of ['equipment_units', 'daily_tracking', 'dust_control_entries']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
   await q('DELETE FROM companies WHERE code = $1', [CO]);
 }
 
@@ -232,6 +237,49 @@ async function seedAll() {
   r = await call('GET', { division: 'dust', year: '2025' });
   assert('a division with no figures yet is refused (400)', r.code === 400);
 
+  PAYLOAD = { ...ADMIN, divisionRoles: { turf: 'admin' } };
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('a company admin sees the company without an Executive role (the Equipment page is theirs)', r.code === 200 && r.body.costs === true, r.body.error);
+
+  console.log('\nA machine\'s jobs');
+  PAYLOAD = ADMIN;
+  for (const m of all.machines) {
+    r = await call('GET', { division: 'all', year: '2025', machine: m.key });
+    const sum = f => (r.body.jobs || []).reduce((s, j) => s + (j[f] || 0), 0);
+    assert(`${m.name}: its jobs add up to its ${m.hours} hours and its charge`, r.code === 200 && near(sum('hours'), m.hours) && near(sum('charged'), m.charged || 0), { m: [m.hours, m.charged], jobs: r.body });
+  }
+  r = await call('GET', { division: 'all', year: '2025', machine: 'A' });
+  assert('... named by the job, the deleted job left out', r.body.jobs.some(j => j.id === 'j1' && j.division === 'turf' && j.name === 'Job 1') && !r.body.jobs.some(j => j.id === 'j2'), r.body.jobs);
+  r = await call('GET', { division: 'all', year: '2025', machine: 'nope' });
+  assert('... a machine not listed is 404', r.code === 404, r.body);
+  PAYLOAD = { ...ADMIN, role: 'level3', divisionRoles: { turf: 'level3' } };
+  r = await call('GET', { division: 'all', year: '2025', machine: 'A' });
+  assert('... and closed to a division login', r.code === 403);
+
+  console.log('\nDust vehicles');
+  PAYLOAD = ADMIN;
+  assert('none logged: an empty list, not an error', all.vehicles && all.vehicles.list.length === 0 && all.vehicles.hours === 0, all.vehicles);
+  const dustRow = (id, date, st, en, v1, u1, v2, u2) => q(`INSERT INTO dust_control_entries
+    (id, company_code, date, start_time, end_time, company, vehicle1, v1_unit, vehicle2, v2_unit) VALUES ($1,$2,$3,$4,$5,'Gas Co',$6,$7,$8,$9)`, [id, CO, date, st, en, v1, u1, v2, u2]);
+  await dustRow('eqd-1', '2025-03-06', '07:00', '17:00', 'Distributor', '4000', 'Escort', '7549');
+  await dustRow('eqd-2', '2025-03-07', '22:00', '02:00', 'escort', '7550', null, null);      // overnight, another truck of that name
+  await dustRow('eqd-3', '2024-03-07', '07:00', '09:00', 'Escort', '7549', null, null);      // another year
+  await dustRow('eqd-4', '2025-03-08', '07:00', '10:00', null, null, null, null);            // no vehicle
+  r = await call('GET', { division: 'all', year: '2025' });
+  const V = r.body.vehicles, dist = V.list.find(v => v.name === 'Distributor'), esc = V.list.find(v => /escort/i.test(v.name));
+  assert('each vehicle on a job has the job\'s hours, by customer', V.list.length === 2 && dist.hours === 10 && dist.days === 1 && dist.customers.length === 1 && dist.customers[0].hours === 10, V.list);
+  assert('... and its utilization on the company\'s available hours', dist.utilization === Math.round(10 / (W * 8) * 1e4) / 1e4, dist.utilization);
+  assert('two unit numbers under one name: hours, but no utilization', esc.hours === 14 && esc.units.join() === '7549,7550' && esc.utilization === null, esc);
+  assert('hours naming no vehicle are said apart', V.noVehicle === 3 && V.hours === 24, V);
+  assert('the company\'s own totals do not move', JSON.stringify(r.body.fleet) === JSON.stringify(all.fleet) && JSON.stringify(r.body.byDivision) === JSON.stringify(all.byDivision));
+  r = await call('GET', { division: 'turf', year: '2025' });
+  assert('a division\'s view has none', r.code === 200 && !('vehicles' in JSON.parse(JSON.stringify(r.body))));
+  const readVehicles = M.readVehicles;
+  M.readVehicles = async () => { throw new Error('the test\'s failed read'); };
+  try { r = await call('GET', { division: 'all', year: '2025' }); }
+  finally { M.readVehicles = readVehicles; }
+  assert('a failed read is null, and the machines still come', r.code === 200 && r.body.vehicles === null && r.body.fleet.machines === all.fleet.machines, r.body.vehicles);
+
   console.log('\nThe year');
   PAYLOAD = ADMIN;
   const thisYear = Number(M.todayIn(M.TZ).slice(0, 4));
@@ -338,6 +386,15 @@ async function seedAll() {
   const tbd = Object.fromEntries(r.body.byDivision.map(d => [d.key, d]));
   assert('by division: Trucking is home to the lowboy and the two 5000s; 38.5 hours worked there', tbd.trucking && tbd.trucking.machines === 3
     && tbd.trucking.hoursWorked === 38.5 && tbd.trucking.label === 'Trucking', tbd.trucking);
+
+  // Truck Tracking is in the machines, once: not in a list of its own too.
+  assert('no Truck Tracking unit is among the vehicles listed apart', !r.body.vehicles.list.some(v => /9246|5000|7777/.test(v.name)), r.body.vehicles.list.map(v => v.name));
+  for (const m of r.body.machines.filter(x => (x.byDivision.trucking || 0) > 0)) {
+    const d = await call('GET', { division: 'all', year: '2025', machine: m.key });
+    const sum = f => (d.body.jobs || []).reduce((t, j) => t + (j[f] || 0), 0);
+    assert(`${m.name}: its jobs and customers add up to its ${m.hours} hours and its charge`, d.code === 200 && near(sum('hours'), m.hours, 0.02) && near(sum('charged'), m.charged || 0, 0.02), { m: [m.hours, m.charged], jobs: d.body });
+    if (m.key === 'T1') assert('... Kovalchick\'s 10 hours by name', d.body.jobs.some(j => j.division === 'trucking' && j.name === 'Kovalchick' && j.hours === 10), d.body.jobs);
+  }
 
   PAYLOAD = { ...ADMIN, role: 'level1', divisionRoles: { trucking: 'level1' } };
   r = await call('GET', { division: 'trucking', year: '2025' });
