@@ -245,7 +245,7 @@
     </div>
   </main>
   <div id="callSheet" class="callsheet"></div>
-  <script src="equipment-cost.js?v=4"></script>
+  <script src="equipment-cost.js?v=5"></script>
 
 <script>
 'use strict';
@@ -680,7 +680,7 @@ async function loadHistory() {
     if (!$('divs').childElementCount) {
       $('divs').innerHTML = r.divisions.map(d => `<label><input type="checkbox" value="${esc(d.key)}" checked> ${esc(d.label)}</label>`).join('');
       $('divs').addEventListener('change', staleCheck);
-      $('later').textContent = r.later.length ? `${r.later.map(d => d.label).join(' and ')}, and the Trucking division's units, are not renamed by this page yet. Their vehicles are named in step with intercompany billing and get a pass of their own. Their names on the sheet are kept with each machine.` : '';
+      $('later').textContent = r.later.length ? `${r.later.map(d => d.label).join(' and ')}, and the Trucking division's units, are not renamed by this page yet. Their vehicles are named in step with intercompany billing and get a pass of their own. Their names on the sheet are kept with each machine${r.later.some(d => d.key === 'dust') ? ', and the equipment figures count a Dust vehicle\'s hours on the machine its unit # (the last four of the VIN) or its Dust name says' : ''}.` : '';
     }
     const label = d => (r.divisions.find(x => x.key === d) || { label: d }).label;
     $('histBody').innerHTML = r.history.length ? r.history.map(b => {

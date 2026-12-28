@@ -1573,6 +1573,7 @@
           <button class="an-subtab" data-an="financial">Financial</button>
           <button class="an-subtab" data-an="profit">Profit Margin Calculator</button>
           <button class="an-subtab" data-an="actual">Actual Profit Margin</button>
+          <button class="an-subtab" data-an="equipment">Equipment</button>
         </div>
         <div id="an-yr-filter" class="yr-filter"></div>
         <button class="an-export-btn" onclick="exportPDF()">↓ Export PDF</button>
@@ -1874,6 +1875,13 @@
         </div>
 
       </div><!-- /an-actual -->
+
+      <!-- Each vehicle's hours on the equipment register: Dust Control
+           Tracking's vehicles matched by unit # to the machine whose VIN ends
+           in it, with utilization and cost recovery (equipment-cost.js). -->
+      <div id="an-equipment" style="display:none">
+        <div id="equip-recovery"><!-- cost recovery, drawn by equipment-cost.js --></div>
+      </div>
 
     </div>
   </div><!-- /tab-analytics -->
@@ -2412,6 +2420,7 @@
   <script src="report-tab.js" defer></script>
   <script src="report-email.js" defer></script>
   <script src="mathis.js" defer></script>
+  <script src="equipment-cost.js?v=5" defer></script>
 
   <script>
     /* ═══════════════════════════════════════════
@@ -6849,10 +6858,16 @@
         document.getElementById('an-financial').style.display = panel === 'financial' ? '' : 'none';
         document.getElementById('an-profit').style.display    = panel === 'profit'    ? '' : 'none';
         document.getElementById('an-actual').style.display    = panel === 'actual'    ? '' : 'none';
+        document.getElementById('an-equipment').style.display = panel === 'equipment' ? '' : 'none';
+        // The year pills and the PDF are the tracking rows'; the equipment
+        // panel has its own year picker, ↻ and figures.
+        document.getElementById('an-yr-filter').style.display = panel === 'equipment' ? 'none' : '';
+        document.querySelector('.an-export-btn').style.display = panel === 'equipment' ? 'none' : '';
         if (panel === 'customer')  renderCustomerAnalytics();
         if (panel === 'financial') renderFinancial();
         if (panel === 'profit')    renderProfitMargin();
         if (panel === 'actual')    renderActualProfitMargin();
+        if (panel === 'equipment') renderEquipment();
       });
     });
 
@@ -6883,10 +6898,21 @@
       if (panel === 'customer') renderCustomerAnalytics();
       else if (panel === 'profit') renderProfitMargin();
       else if (panel === 'actual') renderActualProfitMargin();
-      else renderFinancial();
+      else if (panel === 'financial') renderFinancial();
     }
 
-    function renderAnalytics() { buildYearFilter(); renderCustomerAnalytics(); }
+    // The equipment register's view of Dust's vehicles (drawn once; its own
+    // year picker and ↻ read it again).
+    function renderEquipment() {
+      if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('equip-recovery'), 'dust');
+      else document.getElementById('equip-recovery').innerHTML = '<div style="color:var(--muted);padding:0.8rem">The equipment figures could not be loaded. Reload the page to try again.</div>';
+    }
+
+    function renderAnalytics() {
+      buildYearFilter();
+      const panel = document.querySelector('.an-subtab.active')?.dataset.an;
+      if (panel === 'equipment') renderEquipment(); else renderCustomerAnalytics();
+    }
     function renderCustomerAnalytics() {
       buildYearFilter();
       const anRows = getAnRows();

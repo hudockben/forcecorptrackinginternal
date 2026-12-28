@@ -34,16 +34,12 @@
  * division, or by the name a division's list had for it before the rename
  * (equipment_units.app_names), so a division not yet renamed still counts.
  *
- * The Trucking division's Truck Tracking rows count too (readTruckHours), by
- * the unit on the row rather than by name: Trucking's units are numbered with
- * the last four of the VIN ("2767" is Mack GU713 Tri-Axle - 2767), and its
- * names are left as they are because Intercompany billing and the dust hauls
- * read them. A row's hours go to the register machine its unit number names,
- * under the division 'trucking'.
- *
- * Dust's vehicles are not matched to the register: they are not renamed from
- * it yet (see api/lib/equipment-rename.js). The company view lists them on
- * their own (readVehicles), outside the totals above.
+ * The Trucking division's Truck Tracking rows and Dust's Dust Control Tracking
+ * rows count too (readLogHours), by the unit on the row rather than by name:
+ * their units are numbered with the last four of the VIN ("2767" is Mack GU713
+ * Tri-Axle - 2767), and their names are left as they are because Intercompany
+ * billing and payroll's dust hauls read them. A row's hours go to the register
+ * machine its unit number names, under the division 'trucking' or 'dust'.
  */
 
 const { DIVISIONS, normName, sqlNorm } = require('./equipment-rename');
@@ -56,9 +52,9 @@ const SETTINGS_KEY = 'fct_equipment_settings';
 // the quarry's daily entries.
 const HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
 const JOB_HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
-// The divisions a report can be asked for: those above, and Trucking, whose
-// hours come from Truck Tracking (readTruckHours).
-const FOCUS_DIVISIONS = HOUR_DIVISIONS.concat('trucking');
+// The divisions a report can be asked for: those above, and Trucking and Dust,
+// whose hours come from Truck Tracking and Dust Control Tracking (readLogHours).
+const FOCUS_DIVISIONS = HOUR_DIVISIONS.concat('trucking', 'dust');
 const LABELS = { turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry', dust: 'Dust', trucking: 'Trucking' };
 // Register statuses that take a machine out of the fleet.
 const GONE = /^(sold|retired)\b/i;
@@ -293,7 +289,7 @@ async function readHours(sql, co, per) {
  * the machine's key in buildReport's list, and the hours add up to its row's.
  * [{ division, id, name, number, hours, charged, days, last }], most hours
  * first; null when no such machine is listed. `hours` is readAllHours'. The
- * quarry's work is by location, and Trucking's by customer.
+ * quarry's work is by location, and Trucking's and Dust's by customer.
  */
 async function readMachineJobs(sql, co, per, { units, hours, key }) {
   const unitOf = matcher(units);
@@ -347,83 +343,40 @@ async function readMachineJobs(sql, co, per, { units, hours, key }) {
   return list.map(j => {
     const rec = byKey.get(keyOf(j)) || {};
     return {
-      division: j.division, id: j.id, name: rec.name || (j.division === 'quarry' || j.division === 'trucking' ? j.id : ''), number: rec.number || '',
+      division: j.division, id: j.id, name: rec.name || (['quarry', 'trucking', 'dust'].includes(j.division) ? j.id : ''), number: rec.number || '',
       hours: round(j.slot.hours, 2), charged: j.slot.chargedKnown ? round(j.slot.charged, 2) : null,
       days: j.slot.dates.size, last: j.slot.last,
     };
   }).sort((a, b) => b.hours - a.hours || String(a.name).localeCompare(String(b.name)));
 }
 
-/**
- * Dust's vehicles in the period, by name with case and spacing folded:
- *   { list: [{ name, units, hours, days, lastUsed, months, availableHours,
- *              utilization, customers }], hours, noVehicle }
- * Their hours are those of the jobs each was on (Dust Control Tracking). Other
- * Billing's hauls are on Truck Tracking, counted there, and EES Other is yard
- * work on a truck, not use of it. `noVehicle` is the hours of jobs that name
- * no vehicle.
- */
-async function readVehicles(sql, co, per, hoursPerDay) {
-  const out = { list: [], hours: 0, noVehicle: 0 };
-  if (!per.started) return out;
-  const dust = await sql`
-    SELECT date::text AS date, start_time, end_time, company, vehicle1, v1_unit, vehicle2, v2_unit
-    FROM   dust_control_entries
-    WHERE  company_code = ${co} AND date BETWEEN ${per.from}::date AND ${per.to}::date`;
-
-  const byName = new Map();
-  const put = (rawName, unit, customer, hours, date) => {
-    const norm = normName(rawName);
-    if (!norm) return;
-    if (!byName.has(norm)) byName.set(norm, { name: String(rawName).replace(/\s+/g, ' ').trim(), units: new Set(), slot: slot(), customers: new Map() });
-    const v = byName.get(norm);
-    if (String(unit == null ? '' : unit).trim()) v.units.add(String(unit).trim());
-    const add = { hours, date, month: date.slice(0, 7) };
-    addTo(v.slot, add);
-    const who = String(customer || '').replace(/\s+/g, ' ').trim();
-    if (!v.customers.has(normName(who))) v.customers.set(normName(who), { name: who, slot: slot() });
-    addTo(v.customers.get(normName(who)).slot, add);
-  };
-  for (const r of dust) {
-    const h = rowHours(r);
-    if (!(h > 0)) continue;
-    if (!normName(r.vehicle1) && !normName(r.vehicle2)) { out.noVehicle += h; continue; }
-    put(r.vehicle1, r.v1_unit, r.company, h, r.date);
-    put(r.vehicle2, r.v2_unit, r.company, h, r.date);
-  }
-
-  const available = per.workDays * hoursPerDay;
-  for (const v of byName.values()) {
-    const t = sumSlots([v.slot]);
-    // Several unit numbers under one name are several trucks: no one share.
-    const one = v.units.size < 2;
-    out.list.push({
-      name: v.name, units: [...v.units].sort(), hours: round(t.hours, 2),
-      days: t.days, lastUsed: t.last, months: t.months,
-      availableHours: one ? round(available, 2) : null, utilization: one && available > 0 ? round(t.hours / available, 4) : null,
-      customers: [...v.customers.values()].map(c => ({ name: c.name, hours: round(c.slot.hours, 2), days: c.slot.dates.size, last: c.slot.last }))
-        .sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name)),
-    });
-  }
-  out.list.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
-  out.hours = round(out.list.reduce((s, v) => s + v.hours, 0), 2);
-  out.noVehicle = round(out.noVehicle, 2);
-  return out;
-}
-
-// ── The Trucking division's Truck Tracking ─────────────────────────────────
+// ── The logs kept by unit number: Truck Tracking and Dust Control Tracking ──
 //
-// Truck Tracking is the Trucking division's record of every haul: one row per
-// haul with its unit, date and hours (the fct_truck_division blob, which its
-// page saves whole; truck_division_entries only mirrors it). Its units keep
-// their own names: Intercompany billing and the dust hauls match on them. They
+// Two logs record a truck's work by its number rather than by a name from the
+// register:
+//
+//   Truck Tracking         the Trucking division's record of every haul: one
+//                          row per haul with its unit, date and hours (the
+//                          fct_truck_division blob, which its page saves
+//                          whole; truck_division_entries only mirrors it).
+//   Dust Control Tracking  Dust's record of every pad visit: one row per
+//                          visit with up to two vehicles, each with its
+//                          unit #, and the visit's clock window (the
+//                          dust_control_entries table). Each vehicle on the
+//                          row worked the visit's hours, and bills its own
+//                          rate for them.
+//
+// Neither log's names are renamed from the register: Intercompany billing and
+// payroll's dust hauls read them (see api/lib/equipment-rename.js). Their units
 // are numbered with the last four of the VIN, so a row's unit names the
-// register machine it was.
+// register machine it was. Dust's other two books are not machine use read
+// here: Other Billing's hauls are on Truck Tracking, and EES Other is yard work
+// on a truck (pre-loads and washes), not use of it.
 
 const TRUCK_KEY = 'fct_truck_division';
 const TRUCK_LISTS_KEY = 'fct_truck_division_lists';
-// What a Trucking unit can be: a truck, a tractor, a trailer, a pickup. A
-// unit number that is also an excavator's VIN is not that excavator.
+// What a logged unit can be: a truck, a tractor, a trailer, a pickup. A unit
+// number that is also an excavator's VIN is not that excavator.
 const VEHICLE_RE = /truck|tractor|tri[\s-]?axle|low[\s-]?boy|pick[\s-]?up|trailer|\bsuv\b|\bvan\b/i;
 const VEHICLE_HOMES = ['trucking', 'lowboy', 'dust'];
 
@@ -441,7 +394,7 @@ const isVehicle = u => VEHICLE_RE.test(`${u.name || ''} ${u.type || ''}`)
   || VEHICLE_HOMES.includes(String(u.home_division || '').toLowerCase());
 
 /**
- * Which register machine a Truck Tracking unit is. matchUnit(text) →
+ * Which register machine a logged unit is. matchUnit(text) →
  * { units: [the vehicles it names], others: [machines with that number that
  * are not vehicles] }. One unit in `units` is a match; several cannot be told
  * apart; none is a unit the register does not know.
@@ -494,30 +447,14 @@ function truckDate(v) {
   return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : null;
 }
 
-/**
- * Truck Tracking's hours in the period, by register machine, for readHours'
- * map: Map "trucking|<machine name>" → { division: 'trucking', norm, name, slot,
- * customers }.
- * A unit no register machine answers to is kept under "Unit <its text>", as a
- * name on no register row is (buildReport lists it as not on the register).
- *
- * The same haul logged twice. The trucking office logs a haul on Truck
- * Tracking, and a job's foreman can log the same truck on the job by hand (a
- * daily row with no timesheet behind it, or the job's Trucking tab): the hours
- * would count twice. So on a day a machine has hours on Truck Tracking AND
- * hand-logged on a job, Truck Tracking adds only the hours beyond the job's
- * (the day counts the larger of the two). Rows payroll made from a timesheet
- * are never the same haul: a timesheet's day goes to one place, Truck Tracking
- * or the job, so those always add.
- *
- * `units` is readRegister's. Returns { hours, summary }: summary says how the
- * rows were matched, for the Trucking panel and the Executive tab.
- */
-async function readTruckHours(sql, co, per, units) {
-  const hours = new Map();
-  const summary = { rows: 0, hours: 0, matchedRows: 0, matchedHours: 0, setAside: { days: 0, hours: 0 }, unmatched: [], several: [] };
-  if (!per.started) return { hours, summary };
+const clean = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
 
+/**
+ * Truck Tracking's hauls in the period: { rows: [{ unit, date, hours, charged,
+ * customer }], roster } where roster is the unit list's number for each unit
+ * name (folded), for a unit whose own text names no number.
+ */
+async function readTruckRows(sql, co, per) {
   const [blob, listsBlob] = await Promise.all([
     sql`SELECT value FROM app_data WHERE key = ${`${co}:${TRUCK_KEY}`}`,
     sql`SELECT value FROM app_data WHERE key = ${`${co}:${TRUCK_LISTS_KEY}`}`,
@@ -531,38 +468,62 @@ async function readTruckHours(sql, co, per, units) {
     const name = typeof r === 'string' ? r : r && r.name;
     if (normName(name)) roster.set(normName(name), typeof r === 'string' ? '' : String(r.number == null ? '' : r.number).trim());
   }
-
-  const match = unitMatcher(units);
-  const resolved = new Map();       // unit text (folded) → { text, units, others, rows, hours }
   const rows = [];
   for (const e of entries) {
     if (!e || typeof e !== 'object') continue;
     const date = truckDate(e.actual_date);
     const h = num(e.total_hours);
     if (!date || date < per.from || date > per.to || !(h > 0)) continue;
-    const text = String(e.unit == null ? '' : e.unit).replace(/\s+/g, ' ').trim();
-    const key = normName(text);
-    let r = resolved.get(key);
-    if (!r) {
-      let m = match(text);
-      // The roster's number for the unit, where the unit's own text names none.
-      if (!m.units.length && roster.get(key)) {
-        const byNumber = match(roster.get(key));
-        if (byNumber.units.length) m = byNumber;
-        else if (!m.others.length) m = byNumber;
-      }
-      r = { text, units: m.units, others: m.others, rows: 0, hours: 0 };
-      resolved.set(key, r);
-    }
-    r.rows++;
-    r.hours += h;
-    summary.rows++;
-    summary.hours += h;
-    rows.push({ r, date, hours: h, charged: h * num(e.haul_fee), customer: String(e.customer || '').replace(/\s+/g, ' ').trim() });
+    rows.push({ unit: clean(e.unit), date, hours: h, charged: h * num(e.haul_fee), customer: clean(e.customer) });
   }
+  return { rows, roster };
+}
 
-  // The hours hand-logged on jobs, by machine and day, for the days a matched
-  // unit hauled.
+/**
+ * Dust Control Tracking's vehicles in the period, one line a vehicle a visit:
+ * { rows: [{ vehicle, unit, date, hours, charged, customer }], noVehicle }.
+ * A vehicle with no unit # on the row takes the one Dust's vehicle list gives
+ * it. `noVehicle` is the hours of visits that name no vehicle.
+ */
+async function readDustRows(sql, co, per) {
+  const [visits, equipment] = await Promise.all([
+    sql`
+      SELECT date::text AS date, start_time, end_time, company,
+             vehicle1, v1_unit, v1_rate::float8 AS v1_rate, vehicle2, v2_unit, v2_rate::float8 AS v2_rate
+      FROM   dust_control_entries
+      WHERE  company_code = ${co} AND date BETWEEN ${per.from}::date AND ${per.to}::date`,
+    sql`SELECT name, unit_number FROM dust_equipment WHERE company_code = ${co}`,
+  ]);
+  const listUnit = new Map();
+  for (const e of equipment) if (normName(e.name) && clean(e.unit_number)) listUnit.set(normName(e.name), clean(e.unit_number));
+  const rows = [];
+  let noVehicle = 0;
+  for (const r of visits) {
+    const h = rowHours(r);
+    if (!(h > 0)) continue;
+    const date = String(r.date).slice(0, 10);
+    const slots = [[r.vehicle1, r.v1_unit, r.v1_rate], [r.vehicle2, r.v2_unit, r.v2_rate]]
+      .map(([v, u, rate]) => ({ vehicle: clean(v), unit: clean(u), rate }))
+      .filter(s => s.vehicle || s.unit);
+    if (!slots.length) { noVehicle += h; continue; }
+    // The same vehicle picked in both places on one visit is one vehicle.
+    if (slots.length === 2 && normName(slots[0].vehicle) === normName(slots[1].vehicle) && normName(slots[0].unit) === normName(slots[1].unit)) slots.pop();
+    for (const s of slots) {
+      rows.push({ vehicle: s.vehicle, unit: s.unit || listUnit.get(normName(s.vehicle)) || '', date, hours: h, charged: h * num(s.rate), customer: clean(r.company) });
+    }
+  }
+  return { rows, noVehicle };
+}
+
+/**
+ * The hours hand-logged on jobs, by machine and day, on `dates`: Map
+ * "<unit_key>|<date>" → hours. Hand-logged is a daily row with no timesheet
+ * behind it, a job Trucking-tab entry with no daily row, and a quarry entry
+ * typed in by hand.
+ */
+async function readJobDays(sql, co, units, dates) {
+  const onJobs = new Map();
+  if (!dates.length) return onJobs;
   const unitOf = new Map();
   for (const u of units) unitOf.set(normName(u.name), u);
   const oldOf = new Map();
@@ -571,107 +532,235 @@ async function readTruckHours(sql, co, per, units) {
     for (const [d, n] of Object.entries(names)) if (normName(n)) oldOf.set(`${d}|${normName(n)}`, u);
   }
   const machineOf = (division, name) => unitOf.get(normName(name)) || oldOf.get(`${division}|${normName(name)}`) || null;
-  const onJobs = new Map();         // "<unit_key>|<date>" → hours
   const addJob = (u, date, h) => { if (u) onJobs.set(`${u.unit_key}|${date}`, (onJobs.get(`${u.unit_key}|${date}`) || 0) + h); };
-  const dates = [...new Set(rows.filter(x => x.r.units.length === 1).map(x => x.date))];
-  if (dates.length) {
-    const daily = await sql(`
-      SELECT dt.division, MIN(BTRIM(dt.equipment)) AS name, dt.date::text AS date,
-             SUM(COALESCE(dt.equip_hours, 0))::float8 AS hours
-      FROM   daily_tracking dt
-      WHERE  dt.company_code = $1 AND dt.division = ANY($2::text[]) AND dt.date = ANY($3::date[])
-        AND  BTRIM(COALESCE(dt.equipment, '')) <> '' AND COALESCE(dt.equip_hours, 0) > 0
-        AND  dt.timesheet_entry_id IS NULL AND COALESCE(dt.row_id, '') !~ '^ts[0-9]+-'
-        AND  ${JOB_NOT_DELETED}
-      GROUP  BY dt.division, ${sqlNorm('dt.equipment')}, dt.date`,
-      [co, JOB_HOUR_DIVISIONS, dates]);
-    for (const d of daily) addJob(machineOf(d.division, d.name), String(d.date).slice(0, 10), num(d.hours));
-    const want = new Set(dates);
-    const keys = JOB_HOUR_DIVISIONS.map(d => `${co}:${DIVISIONS[d].truckingKey}`).concat(`${co}:fct_quarry_daily`);
-    const blobs = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
-    for (const b of blobs) {
-      const list = Array.isArray(b.value) ? b.value : [];
-      if (b.key === `${co}:fct_quarry_daily`) {
-        // The quarry's entries typed in by hand; payroll's carry its tsq- id.
-        for (const e of list) {
-          if (!e || !want.has(e.date) || !(num(e.hours) > 0) || /^tsq-/.test(String(e.id || ''))) continue;
-          addJob(machineOf('quarry', e.equipmentName), e.date, num(e.hours));
-        }
-        continue;
-      }
-      const division = JOB_HOUR_DIVISIONS.find(d => b.key === `${co}:${DIVISIONS[d].truckingKey}`);
-      // A Trucking-tab entry with a daily row of its own was counted above.
+  const daily = await sql(`
+    SELECT dt.division, MIN(BTRIM(dt.equipment)) AS name, dt.date::text AS date,
+           SUM(COALESCE(dt.equip_hours, 0))::float8 AS hours
+    FROM   daily_tracking dt
+    WHERE  dt.company_code = $1 AND dt.division = ANY($2::text[]) AND dt.date = ANY($3::date[])
+      AND  BTRIM(COALESCE(dt.equipment, '')) <> '' AND COALESCE(dt.equip_hours, 0) > 0
+      AND  dt.timesheet_entry_id IS NULL AND COALESCE(dt.row_id, '') !~ '^ts[0-9]+-'
+      AND  ${JOB_NOT_DELETED}
+    GROUP  BY dt.division, ${sqlNorm('dt.equipment')}, dt.date`,
+    [co, JOB_HOUR_DIVISIONS, dates]);
+  for (const d of daily) addJob(machineOf(d.division, d.name), String(d.date).slice(0, 10), num(d.hours));
+  const want = new Set(dates);
+  const keys = JOB_HOUR_DIVISIONS.map(d => `${co}:${DIVISIONS[d].truckingKey}`).concat(`${co}:fct_quarry_daily`);
+  const blobs = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
+  for (const b of blobs) {
+    const list = Array.isArray(b.value) ? b.value : [];
+    if (b.key === `${co}:fct_quarry_daily`) {
+      // The quarry's entries typed in by hand; payroll's carry its tsq- id.
       for (const e of list) {
-        if (!e || e.tr_row_id || !want.has(e.date) || !(num(e.hours) > 0)) continue;
-        addJob(machineOf(division, e.truck_type), e.date, num(e.hours));
+        if (!e || !want.has(e.date) || !(num(e.hours) > 0) || /^tsq-/.test(String(e.id || ''))) continue;
+        addJob(machineOf('quarry', e.equipmentName), e.date, num(e.hours));
       }
+      continue;
+    }
+    const division = JOB_HOUR_DIVISIONS.find(d => b.key === `${co}:${DIVISIONS[d].truckingKey}`);
+    // A Trucking-tab entry with a daily row of its own was counted above.
+    for (const e of list) {
+      if (!e || e.tr_row_id || !want.has(e.date) || !(num(e.hours) > 0)) continue;
+      addJob(machineOf(division, e.truck_type), e.date, num(e.hours));
     }
   }
+  return onJobs;
+}
 
-  // Truck Tracking's hours a machine-day: what it logged, less what the jobs
-  // already hold for that machine that day.
-  const tt = new Map();             // "<unit_key>|<date>" → hours on Truck Tracking
-  for (const x of rows) {
+/**
+ * Truck Tracking's and Dust Control Tracking's hours in the period, by
+ * register machine, for readHours' map: Map "<trucking|dust>|<machine name>" →
+ * { division, norm, name, slot, customers }. A unit no register machine
+ * answers to is kept under its own name ("Unit 4410", or Dust's vehicle and
+ * unit), as a name on no register row is (buildReport lists it as not on the
+ * register).
+ *
+ * Which machine. A Truck Tracking row's unit, or the unit roster's number for
+ * it. A Dust vehicle's unit #; else the vehicle's name as the register's Dust
+ * column has it (the sheet's "Current Name in App" for Dust); else the vehicle's
+ * name itself, where it is a register name or carries a machine's number.
+ *
+ * The same work logged twice. The same truck on the same day can be on more
+ * than one record of it: a job's foreman logs it on the job by hand (a daily
+ * row with no timesheet behind it, or the job's Trucking tab), and payroll
+ * posts a dust haul to Dust Control Tracking and to Truck Tracking both. So
+ * a machine-day counts the longest of its records, once: the jobs' hand-logged
+ * hours first, then Dust's beyond those, then Truck Tracking's beyond both
+ * (a dust haul is Dust's work; Truck Tracking only records who drove it).
+ * Rows payroll made on a job from a timesheet are never the same haul as a
+ * log's: a timesheet's day goes to one place, so those always add.
+ *
+ * `units` is readRegister's. Returns { hours, trucking, dust }: the two
+ * summaries say how each log's rows were matched, for the panels.
+ */
+async function readLogHours(sql, co, per, units) {
+  const hours = new Map();
+  const trucking = { rows: 0, hours: 0, matchedRows: 0, matchedHours: 0, setAside: { days: 0, hours: 0 }, onDust: { days: 0, hours: 0 }, unmatched: [], several: [] };
+  const dust = { rows: 0, hours: 0, matchedRows: 0, matchedHours: 0, setAside: { days: 0, hours: 0 }, unmatched: [], several: [], noVehicle: 0 };
+  if (!per.started) return { hours, trucking, dust };
+
+  const [truck, dustLog] = await Promise.all([readTruckRows(sql, co, per), readDustRows(sql, co, per)]);
+  const match = unitMatcher(units);
+  const none = { units: [], others: [] };
+
+  // Each log's units, resolved once a text: key → { units, others, rows, hours, ... }.
+  const truckOf = new Map();
+  const resolveTruck = text => {
+    const key = normName(text);
+    let r = truckOf.get(key);
+    if (!r) {
+      let m = match(text);
+      // The roster's number for the unit, where the unit's own text names none.
+      if (!m.units.length && truck.roster.get(key)) {
+        const byNumber = match(truck.roster.get(key));
+        if (byNumber.units.length) m = byNumber;
+        else if (!m.others.length) m = byNumber;
+      }
+      r = { unit: text, units: m.units, others: m.others, rows: 0, hours: 0 };
+      truckOf.set(key, r);
+    }
+    return r;
+  };
+  const dustNamed = new Map();      // the register's Dust name (folded) → its machines
+  for (const u of units) {
+    const n = normName(u.app_names && typeof u.app_names === 'object' ? u.app_names.dust : '');
+    if (n) dustNamed.set(n, (dustNamed.get(n) || []).concat(u));
+  }
+  const dustOf = new Map();
+  const resolveDust = (unit, vehicle) => {
+    const key = `${normName(unit)}|${normName(vehicle)}`;
+    let r = dustOf.get(key);
+    if (!r) {
+      // One machine, and (where the unit # names several) one of those.
+      const one = (list, within) => (list.length === 1 && (!within.length || within.includes(list[0])) ? list : null);
+      const m = unit ? match(unit) : none;
+      let units = m.units.length === 1 ? m.units : null;
+      let others = [];
+      if (!units) units = one(dustNamed.get(normName(vehicle)) || [], m.units);
+      if (!units) {
+        const mv = vehicle ? match(vehicle) : none;
+        units = one(mv.units, m.units);
+        if (!units) {
+          // Several machines the unit #, the vehicle's name or the register's
+          // Dust name could be; else none, and the machines with that number
+          // that are no vehicle.
+          units = m.units.length ? m.units : mv.units.length ? mv.units : dustNamed.get(normName(vehicle)) || [];
+          others = units.length ? [] : [...new Set(m.others.concat(mv.others))];
+        }
+      }
+      r = { unit, vehicle, units, others, rows: 0, hours: 0 };
+      dustOf.set(key, r);
+    }
+    return r;
+  };
+
+  const logged = [];                // { source, r, date, hours, charged, customer }
+  for (const x of truck.rows) {
+    const r = resolveTruck(x.unit);
+    r.rows++; r.hours += x.hours;
+    trucking.rows++; trucking.hours += x.hours;
+    logged.push(Object.assign({ source: 'trucking', r }, x));
+  }
+  for (const x of dustLog.rows) {
+    const r = resolveDust(x.unit, x.vehicle);
+    r.rows++; r.hours += x.hours;
+    dust.rows++; dust.hours += x.hours;
+    logged.push(Object.assign({ source: 'dust', r }, x));
+  }
+
+  // Each machine-day on each log, and what the jobs hold for it by hand.
+  const onLog = { trucking: new Map(), dust: new Map() };
+  for (const x of logged) {
     if (x.r.units.length !== 1) continue;
     const k = `${x.r.units[0].unit_key}|${x.date}`;
-    tt.set(k, (tt.get(k) || 0) + x.hours);
+    onLog[x.source].set(k, (onLog[x.source].get(k) || 0) + x.hours);
   }
-  const share = new Map();          // the part of each machine-day Truck Tracking keeps
-  for (const [k, t] of tt) {
+  const dates = [...new Set(logged.filter(x => x.r.units.length === 1).map(x => x.date))];
+  const onJobs = await readJobDays(sql, co, units, dates);
+
+  // The part of each machine-day each log keeps.
+  const share = { trucking: new Map(), dust: new Map() };
+  for (const k of new Set([...onLog.trucking.keys(), ...onLog.dust.keys()])) {
     const j = onJobs.get(k) || 0;
-    const kept = Math.max(0, t - j);
-    share.set(k, t > 0 ? kept / t : 0);
-    if (kept < t) { summary.setAside.days++; summary.setAside.hours += t - kept; }
+    const d = onLog.dust.get(k) || 0;
+    const t = onLog.trucking.get(k) || 0;
+    if (d > 0) {
+      const kept = Math.max(0, d - j);
+      share.dust.set(k, kept / d);
+      if (kept < d) { dust.setAside.days++; dust.setAside.hours += d - kept; }
+    }
+    if (t > 0) {
+      const kept = Math.max(0, t - Math.max(j, d));
+      share.trucking.set(k, kept / t);
+      const onJob = Math.min(t, j);
+      const onDust = t - kept - onJob;
+      if (onJob > 0) { trucking.setAside.days++; trucking.setAside.hours += onJob; }
+      if (onDust > 0) { trucking.onDust.days++; trucking.onDust.hours += onDust; }
+    }
   }
 
   // Each machine's hours, and the same hours by customer for its detail
   // (readMachineJobs).
-  const put = (name, customer, add) => {
+  // A unit no machine answers to is `loose`: matched here or not at all, so
+  // a name it is kept under is never matched again by the register's names.
+  const put = (division, name, customer, add, loose) => {
     const norm = normName(name);
-    const k = `trucking|${norm}`;
-    if (!hours.has(k)) hours.set(k, { division: 'trucking', norm, name, slot: slot(), customers: new Map() });
+    const k = `${division}|${norm}`;
+    if (!hours.has(k)) hours.set(k, { division, norm, name, slot: slot(), customers: new Map(), loose: !!loose });
     const e = hours.get(k);
     addTo(e.slot, add);
     const c = normName(customer);
     if (!e.customers.has(c)) e.customers.set(c, { name: customer, slot: slot() });
     addTo(e.customers.get(c).slot, add);
   };
-  for (const x of rows) {
+  const looseName = x => (x.source === 'trucking' ? `Unit ${x.r.unit || '(none)'}`
+    : [x.r.vehicle, x.r.unit ? `Unit ${x.r.unit}` : ''].filter(Boolean).join(' · '));
+  for (const x of logged) {
+    const sum = x.source === 'trucking' ? trucking : dust;
     const month = x.date.slice(0, 7);
     if (x.r.units.length === 1) {
       const u = x.r.units[0];
-      const f = share.get(`${u.unit_key}|${x.date}`);
-      summary.matchedRows++;
+      const f = share[x.source].get(`${u.unit_key}|${x.date}`);
+      sum.matchedRows++;
       if (!(f > 0)) continue;
-      summary.matchedHours += x.hours * f;
-      put(u.name, x.customer, { hours: x.hours * f, charged: x.charged * f, date: x.date, month });
+      sum.matchedHours += x.hours * f;
+      put(x.source, u.name, x.customer, { hours: x.hours * f, charged: x.charged * f, date: x.date, month });
     } else {
-      put(`Unit ${x.r.text || '(none)'}`, x.customer, { hours: x.hours, charged: x.charged, date: x.date, month });
+      put(x.source, looseName(x), x.customer, { hours: x.hours, charged: x.charged, date: x.date, month }, true);
     }
   }
 
-  for (const r of resolved.values()) {
-    if (r.units.length === 1) continue;
-    const item = { unit: r.text, rows: r.rows, hours: round(r.hours, 2) };
-    if (r.units.length > 1) summary.several.push(Object.assign(item, { machines: r.units.map(u => u.name).sort() }));
-    else summary.unmatched.push(Object.assign(item, { notTrucks: r.others.map(u => u.name).sort() }));
-  }
-  summary.unmatched.sort((a, b) => b.hours - a.hours || a.unit.localeCompare(b.unit));
-  summary.several.sort((a, b) => b.hours - a.hours || a.unit.localeCompare(b.unit));
-  summary.hours = round(summary.hours, 2);
-  summary.matchedHours = round(summary.matchedHours, 2);
-  summary.setAside.hours = round(summary.setAside.hours, 2);
-  return { hours, summary };
+  // What each log's office can fix, by unit.
+  const listOut = (sum, resolved, extra) => {
+    for (const r of resolved.values()) {
+      if (r.units.length === 1) continue;
+      const item = Object.assign({ unit: r.unit }, extra(r), { rows: r.rows, hours: round(r.hours, 2) });
+      if (r.units.length > 1) sum.several.push(Object.assign(item, { machines: r.units.map(u => u.name).sort() }));
+      else sum.unmatched.push(Object.assign(item, { notTrucks: r.others.map(u => u.name).sort() }));
+    }
+    const order = (a, b) => b.hours - a.hours || String(a.unit).localeCompare(String(b.unit)) || String(a.vehicle || '').localeCompare(String(b.vehicle || ''));
+    sum.unmatched.sort(order);
+    sum.several.sort(order);
+    sum.hours = round(sum.hours, 2);
+    sum.matchedHours = round(sum.matchedHours, 2);
+    sum.setAside.hours = round(sum.setAside.hours, 2);
+  };
+  listOut(trucking, truckOf, () => ({}));
+  listOut(dust, dustOf, r => ({ vehicle: r.vehicle }));
+  trucking.onDust.hours = round(trucking.onDust.hours, 2);
+  dust.noVehicle = round(dustLog.noVehicle, 2);
+  return { hours, trucking, dust };
 }
 
 /**
- * Every machine's hours (readHours) with Truck Tracking's (readTruckHours)
- * added under 'trucking': { hours, trucking } where trucking is the summary.
+ * Every machine's hours (readHours) with Truck Tracking's and Dust Control
+ * Tracking's (readLogHours) added under 'trucking' and 'dust':
+ * { hours, trucking, dust }, the last two being the logs' summaries.
  */
 async function readAllHours(sql, co, per, units) {
-  const [hours, truck] = await Promise.all([readHours(sql, co, per), readTruckHours(sql, co, per, units)]);
-  for (const [k, e] of truck.hours) hours.set(k, e);
-  return { hours, trucking: truck.summary };
+  const [hours, logs] = await Promise.all([readHours(sql, co, per), readLogHours(sql, co, per, units)]);
+  for (const [k, e] of logs.hours) hours.set(k, e);
+  return { hours, trucking: logs.trucking, dust: logs.dust };
 }
 
 // ── Figures ────────────────────────────────────────────────────────────────
@@ -686,7 +775,8 @@ const round = (n, p) => (n == null || !Number.isFinite(n) ? null : Math.round(n 
 /**
  * Which register row a name's hours belong to: the machine of that name, in
  * any division, or the one the division's list called that before the rename.
- * Returns (key of readHours' map, its entry) → the row, or undefined.
+ * Returns (key of readHours' map, its entry) → the row, or undefined. A log's
+ * unit no machine answers to (readLogHours' `loose`) belongs to none.
  */
 function matcher(units) {
   const byName = new Map(), byOld = new Map();
@@ -695,7 +785,7 @@ function matcher(units) {
     const names = u.app_names && typeof u.app_names === 'object' ? u.app_names : {};
     for (const [d, n] of Object.entries(names)) if (normName(n)) byOld.set(`${d}|${normName(n)}`, u);
   }
-  return (k, e) => byName.get(e.norm) || byOld.get(k);
+  return (k, e) => (e.loose ? undefined : byName.get(e.norm) || byOld.get(k));
 }
 
 /**
@@ -827,7 +917,7 @@ function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
 module.exports = {
   TZ, DEFAULT_HOURS_PER_DAY, SETTINGS_KEY, HOUR_DIVISIONS, FOCUS_DIVISIONS, LABELS,
   todayIn, holidays, workDays, periodFor,
-  readSettings, writeSettings, readRegister, firstYear, readHours, readMachineJobs, readVehicles,
-  unitMatcher, readTruckHours, readAllHours,
+  readSettings, writeSettings, readRegister, firstYear, readHours, readMachineJobs,
+  unitMatcher, readLogHours, readAllHours,
   annualCost, buildReport,
 };

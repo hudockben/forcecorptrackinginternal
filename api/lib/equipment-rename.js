@@ -41,7 +41,9 @@
  * picked from Trucking's units and matched by name to Dust's vehicles for its
  * unit number and rate), so they are renamed together, in a pass of their
  * own. The sheet's Dust column is read and stored with each machine, and the
- * preview says those names are left as they are.
+ * preview says those names are left as they are. The equipment figures match
+ * Dust Control Tracking's vehicles by it where a vehicle's unit # does not
+ * name the machine (api/lib/equipment-metrics.js readLogHours).
  */
 
 // The divisions a rename reaches, and where each keeps its machines.
@@ -344,7 +346,7 @@ function checkRegister(rawRows, holding, opts) {
     }
   }
   for (const d of Object.keys(later)) {
-    warnings.push({ message: `${later[d]} row${later[d] === 1 ? ' names' : 's name'} a ${LATER_DIVISIONS[d]} vehicle. ${LATER_DIVISIONS[d]} is not renamed by this pass yet, so those names stay as they are; they are kept with each machine's record.` });
+    warnings.push({ message: `${later[d]} row${later[d] === 1 ? ' names' : 's name'} a ${LATER_DIVISIONS[d]} vehicle. ${LATER_DIVISIONS[d]} is not renamed by this pass yet, so those names stay as they are; they are kept with each machine's record${d === 'dust' ? ', and a Dust vehicle\'s hours go to the machine its unit # (the last four of the VIN) or that name says' : ''}.` });
   }
 
   // Each division's renames, and what each would collide with. A row whose
