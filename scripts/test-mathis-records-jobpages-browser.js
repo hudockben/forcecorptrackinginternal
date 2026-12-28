@@ -38,7 +38,7 @@
  *     script (cached at the URL it was pinned at before its hook): the page
  *     asks for the script at its new pin, so each kind in its
  *     FCT_RECORDS_LISTENS has its hook (procurement.js?v=2 on tracker.html,
- *     PR 3, G1; equipment-cost.js?v=2 on the job pages, executive.html and
+ *     PR 3, G1; equipment-cost.js?v=3 on the job pages, executive.html and
  *     quarry.html, G2; custom-reports.js?v=3 on the job pages, G3).
  *
  * Run: node scripts/test-mathis-records-jobpages-browser.js

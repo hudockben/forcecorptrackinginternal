@@ -2947,7 +2947,7 @@
   <script src="custom-reports.js?v=3" defer></script>
   <script src="custom-reports-ai.js?v=2" defer></script>
   <script src="mathis.js" defer></script>
-  <script src="equipment-cost.js?v=2" defer></script>
+  <script src="equipment-cost.js?v=3" defer></script>
 </head>
 <body>
 
@@ -25027,7 +25027,7 @@ function renderAllListPanels() {
 
   // Equipment (name + unit cost). A machine from the equipment register
   // (register: true) is named and priced in the register sheet and comes
-  // onto this list from the Rename Equipment page; the server keeps it to the
+  // onto this list from the Equipment page's Rename tab; the server keeps it to the
   // sheet on every save, so it is shown here, not offered to edit.
   const eqContainer = document.getElementById('items-equipment');
   eqContainer.innerHTML = '';
@@ -25035,7 +25035,7 @@ function renderAllListPanels() {
   if (lists.equipment.some(item => item && item.register)) {
     const note = document.createElement('div');
     note.className = 'list-register-note';
-    note.textContent = 'Machines tagged Register come from the equipment register. Change their names and rates in the register sheet, then load it on the Rename Equipment page.';
+    note.textContent = 'Machines tagged Register come from the equipment register. Change their names and rates in the register sheet, then load it on the Equipment page, Rename tab.';
     eqContainer.appendChild(note);
   }
   lists.equipment.forEach((item, idx) => {

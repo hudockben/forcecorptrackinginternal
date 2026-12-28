@@ -23,6 +23,11 @@
  *   - a division's view: its own machines and those that worked for it;
  *   - who sees what: the Executive division for the company, a division's
  *     people for theirs, costs only for admins, level 3 and Executive;
+ *   - a machine's jobs (machine=KEY) add up to its row: its old names, the
+ *     Trucking tab and the quarry in, a deleted job out;
+ *   - the Trucking and Dust vehicles: outside the company's totals, one line a
+ *     name, a haul posted to both counted once, hours naming no vehicle said,
+ *     a failed read answered as null and never as no hours;
  *   - hours per work day: company admins only, and it moves every figure.
  *
  * Only this test's rows (company TESTEQUT) are written, and they are taken off.
@@ -89,7 +94,7 @@ const seed = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VA
 
 async function cleanup() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [`${CO}:%`]);
-  for (const t of ['equipment_units', 'daily_tracking']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
+  for (const t of ['equipment_units', 'daily_tracking', 'dust_control_entries', 'truck_division_entries']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
   await q('DELETE FROM companies WHERE code = $1', [CO]);
 }
 
@@ -230,6 +235,62 @@ async function seedAll() {
   assert('the Executive division sees the company, costs and all', r.code === 200 && r.body.costs === true, r.body.error);
   r = await call('GET', { division: 'dust', year: '2025' });
   assert('a division with no figures yet is refused (400)', r.code === 400);
+
+  PAYLOAD = { ...ADMIN, divisionRoles: { turf: 'admin' } };
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('a company admin sees the company without an Executive role (the Equipment page is theirs)', r.code === 200 && r.body.costs === true, r.body.error);
+
+  console.log('\nA machine\'s jobs');
+  PAYLOAD = ADMIN;
+  for (const m of all.machines) {
+    r = await call('GET', { division: 'all', year: '2025', machine: m.key });
+    const sum = f => (r.body.jobs || []).reduce((s, j) => s + (j[f] || 0), 0);
+    assert(`${m.name}: its jobs add up to its ${m.hours} hours and its charge`, r.code === 200 && near(sum('hours'), m.hours) && near(sum('charged'), m.charged || 0), { m: [m.hours, m.charged], jobs: r.body });
+  }
+  r = await call('GET', { division: 'all', year: '2025', machine: 'A' });
+  assert('... named by the job, the deleted job left out', r.body.jobs.some(j => j.id === 'j1' && j.division === 'turf' && j.name === 'Job 1') && !r.body.jobs.some(j => j.id === 'j2'), r.body.jobs);
+  r = await call('GET', { division: 'all', year: '2025', machine: 'nope' });
+  assert('... a machine not listed is 404', r.code === 404, r.body);
+  PAYLOAD = { ...ADMIN, role: 'level3', divisionRoles: { turf: 'level3' } };
+  r = await call('GET', { division: 'all', year: '2025', machine: 'A' });
+  assert('... and closed to a division login', r.code === 403);
+
+  console.log('\nTrucking and Dust vehicles');
+  PAYLOAD = ADMIN;
+  assert('none logged: an empty list, not an error', all.vehicles && all.vehicles.list.length === 0 && all.vehicles.hours === 0, all.vehicles);
+  await seed('fct_truck_division', [
+    { id: 't1', actual_date: '2025-03-03', unit: 'Truck 12', customer: 'Acme', total_hours: '8' },
+    { id: 't2', actual_date: '2025-03-04', unit: 'truck  12', customer: 'Beta', total_hours: '4.5' },
+    { id: 't3', actual_date: '2024-03-04', unit: 'Truck 12', customer: 'Acme', total_hours: '9' },     // another year
+    { id: 't4', actual_date: '2025-03-05', unit: '', customer: 'Acme', total_hours: '3' },             // no unit
+    { id: 'tst-77-row', actual_date: '2025-03-06', unit: 'Truck 12', customer: 'Acme', total_hours: '10' },  // on Dust's grid too
+    { id: 'tst-77-2', actual_date: '2025-03-06', unit: 'Truck 12', customer: 'Acme', total_hours: '1' },     // another haul of that day
+  ]);
+  const dustRow = (id, date, st, en, v1, u1, v2, u2) => q(`INSERT INTO dust_control_entries
+    (id, company_code, date, start_time, end_time, company, vehicle1, v1_unit, vehicle2, v2_unit) VALUES ($1,$2,$3,$4,$5,'Gas Co',$6,$7,$8,$9)`, [id, CO, date, st, en, v1, u1, v2, u2]);
+  await dustRow('tsd-77-row', '2025-03-06', '07:00', '17:00', 'Truck 12', '4000', 'Escort', '7549');
+  await dustRow('eqd-2', '2025-03-07', '22:00', '02:00', 'Escort', '7550', null, null);      // overnight, another truck of that name
+  await dustRow('eqd-3', '2024-03-07', '07:00', '09:00', 'Escort', '7549', null, null);
+  r = await call('GET', { division: 'all', year: '2025' });
+  const V = r.body.vehicles, t12 = V.list.find(v => v.name === 'Truck 12'), esc = V.list.find(v => v.name === 'Escort');
+  assert('one truck in both logs is one line, the haul on both counted once', V.list.length === 2 && t12.hours === 23.5
+    && t12.byDivision.trucking === 13.5 && t12.byDivision.dust === 10 && t12.days === 3, t12);
+  assert('... with its hours by customer, adding up', near(t12.customers.reduce((s, c) => s + c.hours, 0), 23.5) && t12.customers.length === 3, t12.customers);
+  assert('... and its utilization on the company\'s available hours', t12.utilization === Math.round(23.5 / (W * 8) * 1e4) / 1e4, t12.utilization);
+  assert('two unit numbers under one name: hours, but no utilization', esc.hours === 14 && esc.units.join() === '7549,7550' && esc.utilization === null, esc);
+  assert('hours naming no vehicle are said apart', V.noUnit.trucking === 3 && V.noUnit.dust === 0 && V.hours === 37.5, V);
+  assert('the company\'s own totals do not move', JSON.stringify(r.body.fleet) === JSON.stringify(all.fleet) && JSON.stringify(r.body.byDivision) === JSON.stringify(all.byDivision));
+  r = await call('GET', { division: 'turf', year: '2025' });
+  assert('a division\'s view has none', r.code === 200 && !('vehicles' in JSON.parse(JSON.stringify(r.body))));
+  await seed('fct_truck_division', []);
+  await q(`INSERT INTO truck_division_entries (id, company_code, actual_date, unit, customer, total_hours) VALUES ('eqt-1', $1, '2025-02-03', 'Truck 9', 'Acme', 6)`, [CO]);
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('no saved log: its table is read, as the Trucking page does', r.body.vehicles.list.some(v => v.name === 'Truck 9' && v.hours === 6), r.body.vehicles);
+  const readVehicles = M.readVehicles;
+  M.readVehicles = async () => { throw new Error('the test\'s failed read'); };
+  try { r = await call('GET', { division: 'all', year: '2025' }); }
+  finally { M.readVehicles = readVehicles; }
+  assert('a failed read is null, and the machines still come', r.code === 200 && r.body.vehicles === null && r.body.fleet.machines === all.fleet.machines, r.body.vehicles);
 
   console.log('\nThe year');
   PAYLOAD = ADMIN;
