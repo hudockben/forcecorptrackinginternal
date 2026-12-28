@@ -2380,8 +2380,8 @@
       </div>
       <div class="modal-body" style="padding:1.1rem 1.25rem 1.25rem">
         <p style="margin:0 0 0.95rem;font-size:0.72rem;color:var(--muted);line-height:1.5">
-          Pick a date range and one or more customers. The report opens with the total for each
-          truck, vehicle and Ultra Bond, then lists each job's date, location, hours,
+          Pick a date range and one or more customers. The report opens with the hours and total
+          for each truck and vehicle, and the total for Ultra Bond, then lists each job's date, location, hours,
           truck&nbsp;hours, and gallons of UB — with a totals row at the bottom.
         </p>
 
@@ -6800,22 +6800,24 @@
       return { showCo, items };
     }
 
-    // The report's dollars by item: one line per truck / vehicle (name + unit #)
+    // The report's hours and dollars by item: one line per truck / vehicle (name + unit #)
     // whichever of the row's two slots it was in, then Ultra Bond. One block per
     // customer, and with more than one customer a last block across all of them.
-    // Each block adds up to the same total as the daily table's.
+    // Each block adds up to the same Truck Hours and Total Cost as the daily
+    // table's, so a slot billed with no vehicle picked has no hours here either.
     function _dustReportItemized(bodyRows, selected) {
       const clean = v => String(v ?? '').trim().replace(/\s+/g, ' ');
       const block = (title, list) => {
         const byItem = new Map();
-        const add = (label, total, hidden) => {
+        const add = (label, hours, total, hidden) => {
           const key = label.toLowerCase();
-          if (!byItem.has(key)) byItem.set(key, { label, total: 0, hidden: false });
+          if (!byItem.has(key)) byItem.set(key, { label, hours: null, total: 0, hidden: false });
           const it = byItem.get(key);
+          if (hours != null) it.hours = (it.hours || 0) + hours;
           it.total += total;
           if (hidden) it.hidden = true;
         };
-        const ub = { label: 'Ultra Bond', total: 0, hidden: false };
+        const ub = { label: 'Ultra Bond', hours: null, total: 0, hidden: false };
         let hasUb = false;
         list.forEach(r => {
           r.vehicles.forEach(v => {
@@ -6825,7 +6827,7 @@
             const label = !name ? `Vehicle not named${unit ? ' ' + unit : ''}`
               : unit && !name.toLowerCase().split(/[\s#]+/).includes(unit.toLowerCase()) ? `${name} ${unit}`
               : name;
-            add(label, v.total, r.hidden);
+            add(label, name ? r.hours : null, v.total, r.hidden);
           });
           if (r.gal || r.ub) {
             hasUb = true;
@@ -6836,7 +6838,8 @@
         const lines = [...byItem.values()]
           .sort((a, b) => a.label.localeCompare(b.label, 'en-US', { numeric: true }));
         if (hasUb) lines.push(ub);
-        return { title, lines, total: list.reduce((s, r) => s + r.total, 0), hidden: list.some(r => r.hidden) };
+        return { title, lines, hours: list.reduce((s, r) => s + r.truckHrs, 0),
+                 total: list.reduce((s, r) => s + r.total, 0), hidden: list.some(r => r.hidden) };
       };
       if (!bodyRows.length) return [];
       const names = [...new Set(bodyRows.map(r => r.company))].sort((a, b) => a.localeCompare(b));
@@ -6850,18 +6853,21 @@
       const blocks = _dustReportItemized(bodyRows, selected);
       if (!blocks.length) return '';
       const cell = 'padding:4px 8px;font-size:11px;text-align:left;';
-      const row = (style, label, amount) => `<tr style="page-break-inside:avoid;">
+      const hrs = n => n == null ? '—' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const row = (style, label, hours, amount) => `<tr style="page-break-inside:avoid;">
             <td style="${cell}${style}">${label}</td>
+            <td style="${cell}${style}text-align:right;white-space:nowrap;">${hours}</td>
             <td style="${cell}${style}text-align:right;white-space:nowrap;">${amount}</td>
           </tr>`;
+      const head = 'background:#f3f4f6;border-bottom:2px solid #b45309;color:#374151;font-weight:700;';
       const line = 'border-bottom:1px solid #e5e7eb;background:#fff;color:#111;';
       const tot  = 'border-top:2px solid #b45309;border-bottom:none;background:#fff7ed;color:#111;font-weight:800;';
       return `<div style="font-size:13px;font-weight:700;color:#374151;margin:0 0 6px;">Itemized Totals</div>
         ${blocks.map(b => `<table style="width:100%;max-width:440px;border-collapse:collapse;margin:0 0 16px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
           <tbody>
-          <tr><td colspan="2" style="${cell}background:#f3f4f6;border-bottom:2px solid #b45309;color:#374151;font-weight:700;">${esc(b.title || 'No customer')}</td></tr>
-          ${b.lines.map(l => row(line, esc(l.label), reportMoney(l, l.total))).join('')}
-          ${row(tot, 'Total', reportMoney(b, b.total))}
+          ${row(head, esc(b.title || 'No customer'), 'Hours', 'Total')}
+          ${b.lines.map(l => row(line, esc(l.label), hrs(l.hours), reportMoney(l, l.total))).join('')}
+          ${row(tot, 'Total', hrs(b.hours), reportMoney(b, b.total))}
           </tbody>
         </table>`).join('')}`;
     }
