@@ -646,10 +646,11 @@ async function askSeen(L, body, o) {
     o = await run(T3, 'get_help', { topic: 'sample' }, { c: { division: 'turf' } });
     assert('get_help on a page of a division held: n:<division>', JSON.stringify(keysOf(o)) === '["n:turf"]', keysOf(o));
     // Written help (6.1): the division, and for each control it named its
-    // tab and its need.
+    // tab and its need. Level 3 is also told of the ✕ that deletes an order
+    // (po.delete_order, need manage), so hn:turf:manage follows.
     o = await run(T3, 'get_help', { topic: 'purchase_orders' }, { c: { division: 'turf', helpTab: 'po' } });
     assert('get_help written: n:<division>, then tab:<d>:<tab> and hn:<d>:<need> for each control named',
-      o.help && /\+ Add Delivery/.test(o.help.text) && JSON.stringify(keysOf(o)) === '["n:turf","tab:turf:po","hn:turf:edit"]', keysOf(o));
+      o.help && /\+ Add Delivery/.test(o.help.text) && /To delete an order, use/.test(o.help.text) && JSON.stringify(keysOf(o)) === '["n:turf","tab:turf:po","hn:turf:edit","hn:turf:manage"]', keysOf(o));
     o = await run(T3, 'get_help', { topic: 'lists_and_rates' }, { c: { division: 'turf' } });
     assert('  …"Manage Lists" adds hn:turf:cost', (keysOf(o) || []).includes('hn:turf:cost') && (keysOf(o) || [])[0] === 'n:turf', keysOf(o));
     const realBack = help_.readBack;

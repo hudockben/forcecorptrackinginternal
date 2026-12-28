@@ -76,6 +76,7 @@ const help = require(root('api/lib/mathis-help.js'));
 const ctx = require(root('api/lib/mathis-context.js'));
 const share = require(root('api/lib/mathis-share.js'));
 const tools = require(root('api/lib/mathis-tools.js'));
+const policy = require(root('api/lib/mathis-actions/policy.js'));
 
 const DIVS = help.HELP_DIVISIONS;
 const LEVELS = ['level1', 'level2', 'sales', 'level3', 'admin'];
@@ -149,7 +150,37 @@ section('2. the plan\'s cases (3.2)');
     /Your level can open each order and read its lines, but creating an order or adding a delivery takes level 2 or above in Turf Management\./.test(po1), po1);
   const po2 = help.helpFor(at('turf', 'level2'), 'turf', 'purchase_orders').text;
   assert('Turf level 2: open the order, then "+ Add Delivery": quantity, unit cost and tax',
-    /open the order from the list, then use "\+ Add Delivery" to add a line with quantity, unit cost and tax/.test(po2) && !/takes level/.test(po2), po2);
+    /open the order from the list, then use "\+ Add Delivery" to add a line with quantity, unit cost and tax/.test(po2)
+      && !/creating an order or adding a delivery takes level/.test(po2), po2);
+  // The order's ✕ is drawn for level 3 and admin only (the server's
+  // canManage): level 2 hears the level it takes, never the button.
+  assert('  and is told, in one sentence naming no button, that deleting an order takes level 3 or admin in Turf Management',
+    (po2.match(/takes level/g) || []).length === 1 && /Deleting an order takes level 3 or admin in Turf Management\./.test(po2) && !/✕/.test(po2), po2);
+  for (const lvl of ['level3', 'admin']) {
+    const po3 = help.helpFor(at('turf', lvl), 'turf', 'purchase_orders').text;
+    assert(`Turf ${lvl}: told to delete an order with "✕" at the right end of its row, and no level sentence`,
+      /To delete an order, use "✕" at the right end of its row, then "Yes"/.test(po3) && !/takes level/.test(po3), po3);
+  }
+  // Central purchasing at level 3 or admin beside a lower job role: the job
+  // page draws no ✕ for it (the division's own level), but Mathis's delete
+  // card (policy 'po.delete') and the Purchase Orders page delete for it. It
+  // is told both, never only "takes level 3" (which its card contradicts).
+  for (const [label, d, roles, page] of [
+    ['Turf L2 + Purchasing L3', 'turf', { turf: 'level2', purchase_orders: 'level3' }, 'Turf Management'],
+    ['Turf L1 + Purchasing L3', 'turf', { turf: 'level1', purchase_orders: 'level3' }, 'Turf Management'],
+    ['Kiewit L2 + Purchasing admin', 'kiewit', { kiewit: 'level2', purchase_orders: 'admin' }, 'Kiewit Pinetree'],
+  ]) {
+    const L = login(roles, { role: roles.turf || 'level1' });
+    const t = help.helpFor(L, d, 'purchase_orders').text;
+    assert(`${label}: told this tab's delete takes level 3 or admin in ${page}, and that its Purchasing level deletes on the Purchase Orders page`,
+      new RegExp(`On this tab deleting an order takes level 3 or admin in ${page}; your Purchasing level deletes orders on the Purchase Orders page\\.`).test(t)
+        && !/(^|\. )Deleting an order takes level/.test(t) && !/✕/.test(t)
+        && policy.allowed(L, 'po.delete', d).ok === true, t);
+  }
+  {
+    const t = help.helpFor(at('turf', 'level2'), 'turf', 'purchase_orders').text;
+    assert('  (control) Turf level 2 with no Purchasing role is not told about the Purchase Orders page', !/Purchasing level/.test(t), t);
+  }
   const pav2 = all(at('paving', 'level2'), 'paving');
   assert('Paving level 2 never hears "Bid Items →" or "Daily Production Rate →"', !/Bid Items →|Daily Production Rate →/.test(pav2));
   assert('  and is told a job\'s bid takes level 3 or admin in Paving', /Opening a job's bid takes level 3 or admin in Paving\./.test(pav2));

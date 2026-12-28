@@ -24943,7 +24943,14 @@ function renderPOTab() {
         // It is what a pick leaves behind: the list closes on mousedown, so
         // the mouseup lands on the cell under the option, and the click goes
         // to the row, the parent of both cells. It must not open or close
-        // the order.
+        // the order. Its ✕ (delete the order) is drawn for level 3 and admin
+        // in this division only (perm.canDeleteProject). It deletes through
+        // the list's save (deletePO, then savePurchaseOrders with
+        // deletedOrderIds), and that save takes an order off the list only
+        // for level 3 or admin in this division (mayRemoveOrders in
+        // api/purchase-orders.js); a level 2 save keeps it. Central
+        // purchasing's level does not count on this tab, as for "+ New PO":
+        // it deletes on the Purchase Orders page.
         const headerRow = `<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="if(event.target!==this&&!event.target.closest('.del-btn'))_togglePOLines('${escJs(po.id)}')">
           <td style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--muted);text-align:center;width:28px">
             <span style="display:inline-block;transition:transform 0.15s;transform:rotate(${expanded?90:0}deg)" id="po-arrow-${esc(po.id)}">▶</span>
@@ -24965,7 +24972,7 @@ function renderPOTab() {
               style="background:none;border:1px solid var(--border);border-radius:4px;cursor:pointer;padding:0.15rem 0.4rem;
                      font-size:0.72rem;white-space:nowrap;color:${docCount ? 'var(--green)' : 'var(--muted)'}">&#128206;${docCount || ''}</button>
           </td>
-          ${perm.canEdit ? `<td style="padding:0.25rem 0.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="${esc(po.id)}">&#10005;</button></td>` : '<td></td>'}
+          ${perm.canDeleteProject ? `<td style="padding:0.25rem 0.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="${esc(po.id)}">&#10005;</button></td>` : '<td></td>'}
         </tr>`;
 
         // ── Delivery lines sub-table (when expanded) ───────────────────
