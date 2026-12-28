@@ -101,11 +101,33 @@
   /* The element the page reserved for the full-size module, if it has one. */
   function embedHost() { return document.getElementById('mathis-module'); }
 
-  /* Pages where the honest subject is the person, not the division. */
+  /* Pages where the honest subject is the person, not the division. The
+   * Safety Center is one for the crew and a division page for a supervisor:
+   * the page draws its Sign-Off Report tab only for a supervisor (its own
+   * canManage, which it takes again from the server's answer), so the panel
+   * reads that tab from the page rather than keeping a copy of the rule. The
+   * server decides the same from the roles it reads (isPersonalPage in
+   * api/lib/mathis-tools.js), so an older widget is answered the same way. */
   var PERSONAL_PAGES = ['timesheet', 'fuel', 'driver', 'quarry_sales', 'safety'];
-  function isPersonalPage() {
-    return PERSONAL_PAGES.indexOf(division()) >= 0;
+  function safetySupervisor() {
+    try {
+      var t = document.getElementById('tabReport');
+      return Boolean(t && t.style.display !== 'none');
+    } catch (e) { return false; }
   }
+  function isPersonalPage() {
+    var d = division();
+    if (d === 'safety' && safetySupervisor()) return false;
+    return PERSONAL_PAGES.indexOf(d) >= 0;
+  }
+  /* The one page whose side can change while it is open. The Safety Center
+   * first draws its tabs from the level the browser kept at sign-in, then
+   * again from the server's answer (loadDocs), and the two differ when the
+   * level changed since. So there the panel builds the full page link and
+   * the paperclip whatever the first answer, and shows or hides them from
+   * isPersonalPage() each time it opens and whenever the page redraws that
+   * tab (drawMode): a stale stored level needs no reload and no new sign-in. */
+  function modeMayChange() { return division() === 'safety'; }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -218,6 +240,7 @@
     '.mathis-x{background:none;border:none;color:var(--muted,#8b8b9a);font-size:19px;cursor:pointer;line-height:1;padding:0 2px}',
     '.mathis-full{font-size:11px;color:var(--muted,#8b8b9a);text-decoration:none;border:1px solid var(--border,#2a2a35);border-radius:5px;padding:1px 6px}',
     '.mathis-full:hover{color:var(--text,#e0e0e0);border-color:var(--green,#22c55e)}',
+    '.mathis-full[hidden]{display:none}',
     '.mathis-log{flex:1 1 auto;overflow-y:auto;padding:13px;display:flex;flex-direction:column;gap:12px}',
     '.mathis-msg{max-width:100%}',
     '.mathis-msg.me{align-self:flex-end;background:var(--green,#22c55e);color:#08130c;padding:7px 11px;border-radius:12px 12px 3px 12px;max-width:85%}',
@@ -780,7 +803,7 @@
   function canAttach() { return !isPersonalPage(); }
   function drawClip() {
     if (!clipBtn || !input) return;
-    var on = libOffer.state === true && !state.shared;
+    var on = canAttach() && libOffer.state === true && !state.shared;
     clipBtn.hidden = !on;
     input.classList.toggle('can-clip', on);
   }
@@ -2003,9 +2026,11 @@
       '<div class="mathis-head"><b>' + NAME + '</b>' +
       '<span class="mathis-where" id="mathis-where"></span>' +
       // The way to the full page from every division page. Not on a page
-      // about the person's own entries, where there is nothing wider to ask.
-      (host || isPersonalPage() ? '' :
-        '<a class="mathis-full" href="mathis.html" title="Open the full Mathis page">full page</a>') +
+      // about the person's own entries, where there is nothing wider to ask:
+      // left out there, or on the Safety Center built hidden (drawMode).
+      (host || (isPersonalPage() && !modeMayChange()) ? '' :
+        '<a class="mathis-full" href="mathis.html" title="Open the full Mathis page"' +
+        (isPersonalPage() ? ' hidden' : '') + '>full page</a>') +
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
       '<div class="mathis-attach" id="mathis-attach" hidden></div>' +
@@ -2018,7 +2043,7 @@
       // A screenshot pasted into the box, or files dropped on the panel, go
       // the same way; the drop area is drawn over the box while files are
       // dragged over the panel.
-      (canAttach() ?
+      (canAttach() || modeMayChange() ?
         '<button id="mathis-clip" class="mathis-clip" type="button" hidden aria-label="Attach a document" ' +
         'title="Attach a document (it is added to your library, private to you). You can also paste a screenshot ' +
         'or drop files on the box.">' + CLIP_SVG + '</button>' +
@@ -2028,7 +2053,7 @@
         ? 'Ask anything — jobs, production, crews, equipment…'
         : 'Ask about this division…') + '"></textarea>' +
       '<button id="mathis-send" type="button">Ask</button>' +
-      (canAttach() ? '<div class="mathis-drop" id="mathis-drop" hidden aria-hidden="true">' + DROP_SVG +
+      (canAttach() || modeMayChange() ? '<div class="mathis-drop" id="mathis-drop" hidden aria-hidden="true">' + DROP_SVG +
         '<span>Drop to attach to your question</span></div>' : '') +
       '</div>';
     (host || document.body).appendChild(panel);
@@ -2045,7 +2070,7 @@
       // Asked when the panel opens (toggle); asked again on focus while the
       // answer has not come back, so one failed probe does not lose it.
       input.addEventListener('focus', probeLibrary);
-      clipBtn.onclick = function () { if (!attachState.uploading && libOffer.state === true) fileIn.click(); };
+      clipBtn.onclick = function () { if (!attachState.uploading && canAttach() && libOffer.state === true) fileIn.click(); };
       fileIn.addEventListener('change', function () {
         var f = fileIn.files && fileIn.files[0];
         // Cleared at once, so choosing the same file again is a change too.
@@ -2063,6 +2088,17 @@
     panel.addEventListener('dragleave', onDragLeave);
     panel.addEventListener('drop', onDrop);
     panel.querySelector('.mathis-x').onclick = toggle;
+    // The Safety Center's tab redrawn from the server's answer: the panel
+    // follows at once, open or shut.
+    try {
+      var repTab = modeMayChange() && window.MutationObserver ? document.getElementById('tabReport') : null;
+      if (repTab) {
+        new MutationObserver(function () {
+          drawMode();
+          if (state.open) probeLibrary();
+        }).observe(repTab, { attributes: true, attributeFilter: ['style'] });
+      }
+    } catch (e) {}
     sendBtn.onclick = send;
     input.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -2835,6 +2871,19 @@
     nudgeTimers.push(setTimeout(dismissNudge, NUDGE_LIFE));
   }
 
+  /* What follows from the side of the page this login is on (isPersonalPage):
+   * the name in the head, the full page link and the paperclip. On every
+   * open, and on the Safety Center whenever the page redraws its Sign-Off
+   * Report tab. */
+  function drawMode() {
+    if (!panel) return;
+    var d = division();
+    if (whereEl) whereEl.textContent = (d && !isPersonalPage()) ? divisionName(d) : 'your entries';
+    var full = panel.querySelector('.mathis-full');
+    if (full) full.hidden = isPersonalPage();
+    drawClip();
+  }
+
   function toggle() {
     dismissNudge();
     if (state.embedded && state.open) return;   // the module page has nothing to close to
@@ -2842,7 +2891,7 @@
     panel.classList.toggle('on', state.open);
     if (state.open) {
       var d = division();
-      whereEl.textContent = (d && !isPersonalPage()) ? divisionName(d) : 'your entries';
+      drawMode();
       // A new division is a new conversation: replaying paving history into a
       // quarry answer would invite exactly the cross-division confusion the
       // server-side scoping exists to prevent.
@@ -3052,7 +3101,10 @@
       turf:   'jobs, purchase orders, the schedule, the crew, paperwork — and at level 3, job cost, profit and rubber stock',
       paving: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes',
       kiewit: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes',
-      mansio: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes'
+      mansio: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes',
+      // Only a supervisor gets here (isPersonalPage): the crew is greeted
+      // about their own signatures above.
+      safety: 'the safety forms posted, who has signed each one, the sign rate and the safety hours'
     };
     add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
@@ -8414,12 +8466,34 @@
     return null;
   }
 
+  /* The pages with no .tab-panel mark the tab itself as active: Payroll and
+   * Fuel Admin a .tab with data-tab, the Scheduler a .tab with data-view in
+   * its header, Executive an .exec-tab with data-view, the Safety Center a
+   * .tab whose id is "tab" and the tab's name. Read off the element, never a
+   * page variable, so a name the page shares with this file cannot clash. */
+  var TAB_ELEMENT = {
+    payroll:    ['.tab.active[data-tab]', 'data-tab'],
+    fuel_admin: ['.tab.active[data-tab]', 'data-tab'],
+    scheduler:  ['header .tab.active[data-view]', 'data-view'],
+    executive:  ['#execTabs .exec-tab.active', 'data-view'],
+    safety:     ['.tabs .tab.active[id^="tab"]', 'id']
+  };
+  function activeTabOf(d) {
+    var how = Object.prototype.hasOwnProperty.call(TAB_ELEMENT, d) ? TAB_ELEMENT[d] : null;
+    if (!how) return '';
+    var el = document.querySelector(how[0]);
+    if (!el) return '';
+    var v = how[1] === 'id' ? String(el.id || '').replace(/^tab/, '').toLowerCase() : String(el.getAttribute(how[1]) || '');
+    return v.slice(0, 40);
+  }
+
   function pageContext() {
     var ctx = {};
     try {
       var panel = document.querySelector('.tab-panel.active');
       if (panel && panel.id) ctx.tab = panel.id.replace(/^tab-/, '');
     } catch (e) {}
+    try { if (!ctx.tab) { var t = activeTabOf(division()); if (t) ctx.tab = t; } } catch (e) {}
     try {
       var id = openJobId();
       var list = [];
