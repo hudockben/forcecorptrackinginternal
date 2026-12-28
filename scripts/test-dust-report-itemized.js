@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * The Dust Control Tracking report (Print / PDF and Email) opens with the
- * work itemized: hours and dollars per truck / vehicle, dollars for Ultra Bond,
+ * The Dust Control Tracking report (Print / PDF and Email) itemizes
+ * each line as it is tracked, then the whole report: hours and dollars per truck / vehicle, dollars for Ultra Bond,
  * and totals that agree with the daily table. No rates.
  *
  * Run: node scripts/test-dust-report-itemized.js
@@ -77,29 +77,37 @@ const ROWS = [
                 ['Vehicle not named', '—', '$20.00'], ['Total', '4.00', '$60.00']];
 
   let r = run(['Acme']);
-  eq('one customer: an itemized block, then the daily table', r.print.length, 2);
-  eq('each truck is one line whichever slot it was in, then Ultra Bond and the total', r.print[0], ACME);
-  eq('the total is the daily table\'s', r.print[1].at(-1).at(-1), '$1,400.00');
-  eq('and the hours its Truck Hours', r.print[1].at(-1)[2], '14.00');
+  eq('one customer: the daily table, then an itemized block', r.print.length, 2);
+  eq('each truck is one line whichever slot it was in, then Ultra Bond and the total', r.print[1], ACME);
+  eq('each line names its vehicles, with a total each', r.print[0].slice(0, 4), [
+    ['Date', 'Location', 'Hours', 'Vehicle 1', 'Vehicle 1 Total', 'Vehicle 2', 'Vehicle 2 Total', 'Truck Hours', 'Gallons of UB', 'UB Total', 'Total Cost'],
+    ['10/5/2026', 'Pad 1', '4.00', 'Distributor Truck 4000', '$400.00', 'Escort Vehicle', '$200.00', '8.00', '1,000', '$500.00', '$1,100.00'],
+    ['10/6/2026', 'Pad 1', '2.00', '—', '—', 'distributor truck 4000', '$200.00', '2.00', '0', '$0.00', '$200.00'],
+    ['10/7/2026', 'Pad 1', '4.00', 'Distributor Truck 500', '$100.00', '—', '—', '4.00', '0', '$0.00', '$100.00']]);
+  eq('the total is the daily table\'s', r.print[0].at(-1).at(-1), '$1,400.00');
+  eq('and the hours its Truck Hours', r.print[0].at(-1)[6], '14.00');
   eq('the email itemizes the same', r.email, r.print);
   if (process.env.SAVE_HTML) fs.writeFileSync(process.env.SAVE_HTML, printed);
 
   r = run([]);
-  eq('all customers: a block each, one across them, then the daily table', r.print.length, 4);
-  eq('  the first customer', r.print[0], ACME);
-  eq('  the second: names escaped, unnamed vehicle money kept', r.print[1], BETA);
-  eq('  all of them', r.print[2], [['All customers on this report', 'Hours', 'Total'], ...ACME.slice(1, 4),
+  if (process.env.SAVE_HTML) fs.writeFileSync(process.env.SAVE_HTML + '.all.html', printed);
+  eq('all customers: the daily table, a block each, one across them', r.print.length, 4);
+  eq('  the first customer', r.print[1], ACME);
+  eq('  the second: names escaped, unnamed vehicle money kept', r.print[2], BETA);
+  eq('  all of them', r.print[3], [['All customers on this report', 'Hours', 'Total'], ...ACME.slice(1, 4),
     ['Truck <img>', '4.00', '$40.00'], ['Vehicle not named', '—', '$20.00'], ACME[4], ['Total', '18.00', '$1,460.00']]);
-  eq('  agrees with the grand total', r.print[3].at(-1).at(-1), '$1,460.00');
-  eq('  and its Truck Hours', r.print[3].at(-1)[2], '18.00');
+  eq('  agrees with the grand total', r.print[0].at(-1).at(-1), '$1,460.00');
+  eq('  and its Truck Hours', r.print[0].at(-1)[6], '18.00');
   eq('  and the email the same', r.email, r.print);
 
   // Money held back from this login: no item it touches shows a partial sum.
   win.eval("dustMoneyHidden = true; rows.find(r => r.id === 'a')._money_hidden = true");
   const H = 'Not shown at your level';
   r = run(['Acme']);
-  eq('held-back money is not shown as a smaller total', r.print[0], [ACME[0], ACME[1],
+  eq('held-back money is not shown as a smaller total', r.print[1], [ACME[0], ACME[1],
     ['Distributor Truck 4000', '6.00', H], ['Escort Vehicle', '4.00', H], ['Ultra Bond', '—', H], ['Total', '14.00', H]]);
+
+  eq('  nor on its own line', r.print[0][1], ['10/5/2026', 'Pad 1', '4.00', 'Distributor Truck 4000', H, 'Escort Vehicle', H, '8.00', '1,000', H, H]);
 
   win.eval('rows.length = 0');
   r = run(['Acme']);
