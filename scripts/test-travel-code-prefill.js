@@ -1347,6 +1347,8 @@ console.log('\n[the form and the server agree on what is saveable]');
     'var splitEquipmentGlobal = [];  var splitEquipmentByDivision = {};',
     'var splitProjEquipment = [];  var splitRows = [];',
     'var splitDestJobsCache = {};',
+    // Payroll level 3 here: the quarry rate is shown and asked for.
+    'var haulMoneyHidden = false;  var HAUL_NOT_SHOWN = "Not shown at your level";',
     'window.__sent = null;',
     'window.fetch = function (url, opts) { window.__sent = JSON.parse(opts.body);',
     '  return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ ok: true }); } }); };',

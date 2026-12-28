@@ -59,7 +59,44 @@
  *                            folderId present is a move (null: to the top);
  *                            { title } alone is a rename (the drawer's Rename,
  *                            plan sets too), for whoever may manage it
- *   DELETE ?id=N             a plan set goes with every sheet under it
+ *   DELETE ?id=N             a finished file goes to the trash → { ok, id,
+ *                            trashed: true, keepDays }: kept keepDays (30)
+ *                            days, read by nobody meanwhile, then deleted
+ *                            for good. A plan set (with every sheet under
+ *                            it) and an unfinished upload are deleted at
+ *                            once → { ok, id }
+ *   GET    ?trash=1          → { trash: [{ id, title, filename, sizeBytes,
+ *                            deletedAt, deletedBy, purgeAt, access }],
+ *                            keepDays }: what this login may put back (an
+ *                            admin of the division a file was filed for, a
+ *                            company admin for a company file, the owner of
+ *                            a private one), newest first
+ *   POST   { action: 'restore', id }
+ *                            put a file back from the trash → { document }:
+ *                            into its folder while that is no wider than it
+ *                            was, else at the top at exactly the filing it
+ *                            had; 404 for anything this login may not put back
+ *
+ *   Shared with me (docs8 E, api/lib/mathis-tags.js): files someone tagged
+ *   this login on. A tag never opens a file: each is listed only while the
+ *   library's own rule lets this login read it now.
+ *   GET    ?tagged=1         → { tagged: [{ id, document, sharedBy, note,
+ *                            sharedAt, seen }], unseen }, newest first
+ *   GET    ?tagged=count     → { unseen }
+ *   GET    ?tags=N           → { tags: [{ username, status: 'Opened'|'Not
+ *                            yet' }] }: the people this login tagged on file
+ *                            N, only for a login that manages it; anyone
+ *                            else gets an empty list
+ *   GET    ?tags=mine        → { files: [{ id, tags: [{ username, status }] }] }:
+ *                            the same for every file this login tagged
+ *                            people on and manages now (docs8 F2, the
+ *                            drawer's rows), in one read
+ *   POST   { action: 'tag_seen', id }   → { ok, id }: marked as seen
+ *   POST   { action: 'untag', id }      → { ok, id }: off this login's list
+ *   POST   { action: 'untag_undo', id } → { ok, id }: back on it (24 hours,
+ *                            only while it can still read the file)
+ *   The listing gains tagged: { unseen } when there are some. Downloading
+ *   part 0, the Text view and Mathis's read mark a tagged file seen.
  *
  *   The folder upload (folder-upload.js on the page; limits carry have:
  *   { maxHashes } and byFolder: true where this server has these):
@@ -170,6 +207,58 @@
  *   'paused'|'done', read, failed, queued, reading, zoom, toRead, minutes,
  *   pausedReason, readerOn, canStart, canManageReading } and textOnly.
  *
+ *   A set's review (api/lib/plan-review.js), written by the reader's cron once
+ *   a level 3's reading is done; read by every login that reads the set:
+ *   GET    ?id=N&review=1    → { review: { state: 'none'|'waiting'|'writing'|
+ *                            'ready'|'failed', stale, changedSheets, sections,
+ *                            writtenAt, waitReason, error } } (404 as a
+ *                            missing set for anyone who may not read it).
+ *   POST   { action: 'plan_review', id }
+ *                            "Write review" / "Rewrite review": who may start
+ *                            the reading only (403 in the review's words),
+ *                            the reader on, a sheet read (else 409), none
+ *                            waiting to be read (else 409); up to date: 409;
+ *                            waiting or being written: { ok } and nothing
+ *                            changes → { ok, queued, document }.
+ *   A document's plan meta gains review: { state, stale, canWrite, waitReason }.
+ *   Never an amount, anywhere.
+ *
+ *   A set linked to a job, matched to its bid and compared with it
+ *   (api/lib/mathis-plans.js, api/lib/plan-match.js):
+ *   GET    ?plan_jobs=1&division=d
+ *                            → { division, jobs: [{ id, name, number }] } or
+ *                            { division, unreadable: true }: the jobs this
+ *                            login may link a set to (level 1 or above there,
+ *                            with its jobs list; 403 elsewhere).
+ *   POST   { action: 'plan_link', id, job: { division, id }, was }
+ *                            who may change the set, at level 1 or above in
+ *                            the job's division; the job listed (404; a list
+ *                            that could not be read: 503); the set filed to
+ *                            that division at level 1 or 3, or private (409).
+ *                            → { ok, linked, matching, document }
+ *   POST   { action: 'plan_unlink', id, was }  → { ok, document }
+ *                            was (both): the comparison's linkTag, the link
+ *                            the page showed; changed since: 409, nothing done.
+ *   GET    ?id=N&compare=1  → { compare: { link, linkState, linkTag, canLink,
+ *                            linkDivisions, bid, note, match, rows, scope,
+ *                            notInBid, orphans, unmatchedLines } }: quantities
+ *                            only, and the bid side only for a login whose
+ *                            pages show that job's bid lines.
+ *   POST   { action: 'plan_match', id }   a level 3: match (again) → { ok, queued }
+ *   POST   { action: 'plan_match_set', id, sheet, item, bidItem }
+ *                            a level 3 corrects one item's match → { ok }
+ *   POST   { action: 'plan_unmatch', id, sheet, item }   → { ok }
+ *
+ *   Two revisions (api/lib/plan-diff.js):
+ *   POST   { action: 'plan_replaces', id, older }   who may change both: the
+ *                            newer set tied to the one it replaces (older
+ *                            null unties it) → { ok, replaces }
+ *   POST   { action: 'plan_diff', id }   a level 3: compare → { ok, queued }
+ *   GET    ?id=N&diff=1     → { diff: { replaces, canChoose, suggestions,
+ *                            state, stale, sections, writtenAt, waitReason,
+ *                            error, canStart } } (404 unless the login may
+ *                            read both sets).
+ *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel, createRef? }
  *                            → 201 { folder }. createRef (32 lowercase hex,
  *                            the folder upload's): sent again, the folder
@@ -177,13 +266,16 @@
  *   POST   { action: 'folder_update', id, name?, visibility?, division?, minLevel?, parentId? }
  *                            → { folder }; parentId present is a move (null: to the top)
  *   POST   { action: 'folder_delete', id }
- *                            → { ok: true, id }; only an empty folder
+ *                            → { ok: true, id }; only an empty folder (files
+ *                            in the trash in it are taken out of it and
+ *                            stay in the trash)
  *   POST   { action: 'folder_clear_check', id }
- *                            → { folder: { id, name }, files, folders, hidden, token }:
+ *                            → { folder: { id, name }, files, folders, hidden, trashed, token }:
  *                            what clearing it out would delete — every
  *                            document and folder under it, whoever's, in
- *                            any state (the folder itself not counted) —
- *                            and how many of those this login cannot see.
+ *                            any state, the trash too (the folder itself
+ *                            not counted) — how many of those this login
+ *                            cannot see, and how many files are in the trash.
  *                            Counts only, never a name, owner or id; token
  *                            is opaque (sealed, different on every check).
  *   POST   { action: 'folder_clear', id, files, folders, token, hidden? }
@@ -217,6 +309,10 @@ const { requireAuth } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const lib = require('../lib/mathis-library');
 const plans = require('../lib/mathis-plans');
+const planReview = require('../lib/plan-review');
+const planMatch = require('../lib/plan-match');
+const planDiff = require('../lib/plan-diff');
+const tagsLib = require('../lib/mathis-tags');
 
 function bodyOf(req) {
   let b = req.body;
@@ -261,6 +357,23 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       // The 403 above has already answered a login with no library.
       if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits(lib.libraryScope(authz)) });
+      if (has(q, 'draft')) {
+        // A document Mathis made in the chat (api/lib/doc-make.js): its maker
+        // only, for 24 hours, while their access still covers what it was
+        // made from. Every miss is the same 404; a check that cannot be made
+        // sends no bytes.
+        const r = await require('../lib/doc-make').readDraft(sql, authz, q.draft, has(q, 'part') ? q.part : null);
+        return res.status(r.status).json(r.body);
+      }
+      if (has(q, 'plan_jobs')) {
+        return res.status(200).json(await plans.planJobs(sql, authz, q.division));
+      }
+      if (has(q, 'id') && has(q, 'compare')) {
+        return res.status(200).json(await planMatch.getCompare(sql, authz, q.id));
+      }
+      if (has(q, 'id') && has(q, 'diff')) {
+        return res.status(200).json(await planDiff.getDiff(sql, authz, q.id));
+      }
       if (has(q, 'id') && has(q, 'sheets')) {
         return res.status(200).json(await plans.planSheets(sql, authz, q.id));
       }
@@ -278,13 +391,22 @@ module.exports = async (req, res) => {
       if (has(q, 'id') && has(q, 'sheet')) {
         return res.status(200).json(await plans.sheetRecord(sql, authz, q.id, q.sheet));
       }
+      if (has(q, 'id') && has(q, 'review')) {
+        return res.status(200).json(await planReview.getReview(sql, authz, q.id));
+      }
       if (has(q, 'id') && has(q, 'part')) {
-        return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
+        const part = await lib.readPart(sql, authz, q.id, q.part);
+        // docs8 E: a file someone tagged this login on reads as seen once its first part is downloaded.
+        if (Number(q.part) === 0) await tagsLib.seenQuietly(sql, authz, q.id);
+        return res.status(200).json(part);
       }
       if (has(q, 'id') && has(q, 'text')) {
         // The stored text, a page of chunks at a time, for the widget's Text
         // view: under ?part's rule, so no more than Download reaches.
-        return res.status(200).json(await lib.textPages(sql, authz, q.id, q.from));
+        const pages = await lib.textPages(sql, authz, q.id, q.from);
+        // docs8 E: and read as seen, as a download is (its first page: the view always opens there).
+        if (!Number(q.from)) await tagsLib.seenQuietly(sql, authz, q.id);
+        return res.status(200).json(pages);
       }
       if (has(q, 'id') && has(q, 'head')) {
         // The first lines of the stored text (at most lib.HEAD_CHARS), for a
@@ -305,7 +427,22 @@ module.exports = async (req, res) => {
       }
       if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
       if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));
-      return res.status(200).json(await lib.listing(sql, authz));
+      if (has(q, 'trash')) return res.status(200).json(await lib.trashList(sql, authz));
+      // docs8 E: Shared with me, its unseen count, and a manager's Opened / Not yet.
+      if (has(q, 'tagged')) {
+        if (String(q.tagged) === 'count') return res.status(200).json({ unseen: await tagsLib.taggedCount(sql, authz) });
+        return res.status(200).json(await tagsLib.taggedList(sql, authz));
+      }
+      // docs8 F2: the same for every file this login tagged people on and manages, in one read (the drawer's rows).
+      if (has(q, 'tags') && String(q.tags) === 'mine') return res.status(200).json(await tagsLib.tagStatusMine(sql, authz));
+      if (has(q, 'tags')) return res.status(200).json(await tagsLib.tagStatus(sql, authz, q.tags));
+      const listing = await lib.listing(sql, authz);
+      // docs8 E: how many files shared with this login it has not opened yet,
+      // only when there are some (a count, never the files): the listing
+      // itself is exactly as it was.
+      let unseen = 0;
+      try { unseen = await tagsLib.taggedCount(sql, authz); } catch (err) { console.error('[mathis-library] tags not counted:', err && err.message); }
+      return res.status(200).json(unseen > 0 ? Object.assign(listing, { tagged: { unseen } }) : listing);
     }
 
     const body = bodyOf(req);
@@ -352,6 +489,30 @@ module.exports = async (req, res) => {
       if (body.action === 'plan_reader_set') {
         return res.status(200).json(await plans.readerSet(sql, authz, body));
       }
+      if (body.action === 'plan_review') {
+        return res.status(200).json(await planReview.requestReview(sql, authz, body.id));
+      }
+      if (body.action === 'plan_link') {
+        return res.status(200).json(await plans.planLink(sql, authz, body));
+      }
+      if (body.action === 'plan_unlink') {
+        return res.status(200).json(await plans.planUnlink(sql, authz, body.id, body.was));
+      }
+      if (body.action === 'plan_match') {
+        return res.status(200).json(await planMatch.requestMatch(sql, authz, body.id));
+      }
+      if (body.action === 'plan_match_set') {
+        return res.status(200).json(await planMatch.setMatch(sql, authz, body));
+      }
+      if (body.action === 'plan_unmatch') {
+        return res.status(200).json(await planMatch.unmatch(sql, authz, body));
+      }
+      if (body.action === 'plan_replaces') {
+        return res.status(200).json(await planDiff.setReplaces(sql, authz, body));
+      }
+      if (body.action === 'plan_diff') {
+        return res.status(200).json(await planDiff.requestDiff(sql, authz, body.id));
+      }
       if (body.action === 'folder_create') {
         return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
       }
@@ -367,9 +528,18 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_clear') {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
+      if (body.action === 'restore') {
+        return res.status(200).json(await lib.restoreDoc(sql, authz, body.id));
+      }
+      // docs8 E: a file shared with this login: mark it seen, take it off its list, or put it back.
+      if (body.action === 'tag_seen') return res.status(200).json(await tagsLib.seenAction(sql, authz, body.id));
+      if (body.action === 'untag') return res.status(200).json(await tagsLib.removeMine(sql, authz, body.id));
+      if (body.action === 'untag_undo') return res.status(200).json(await tagsLib.untagUndo(sql, authz, body.id));
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
-        + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', "
-        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
+        + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', 'plan_review', "
+        + "'plan_link', 'plan_unlink', 'plan_match', 'plan_match_set', 'plan_unmatch', 'plan_replaces', 'plan_diff', "
+        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check', 'folder_clear', 'restore', "
+        + "'tag_seen', 'untag' or 'untag_undo'." });
     }
 
     if (req.method === 'PUT') {

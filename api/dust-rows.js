@@ -29,6 +29,9 @@ const {
   mergeInjectedDustRows,
   sweepInjectedDustRows,
 } = require('./lib/dust-injected');
+// The rates of rows billed through Intercompany, below level 3 in Dust
+// Control: not sent, and kept on a save (api/lib/dust-money.js).
+const DM = require('./lib/dust-money');
 
 // Idempotent guard so ALTER TABLE only runs once per cold-start
 let _columnsEnsured = false;
@@ -263,6 +266,14 @@ module.exports = async (req, res) => {
 
     // ── GET ──────────────────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // Below level 3 in Dust Control, the rows billed through Intercompany
+      // go without their rates, each marked, and the answer says moneyHidden
+      // (api/lib/dust-money.js). Not kept by the browser, at any level.
+      DM.noStore(res);
+      const sendRows = async list => {
+        const shown = await DM.trackingForCaller(sql, payload, list);
+        return res.json(Object.assign({ dustRows: shown.rows }, shown.moneyHidden ? { moneyHidden: true } : {}));
+      };
       const tableRows = await sql`
         SELECT * FROM dust_control_entries
         WHERE  company_code = ${companyCode}
@@ -276,7 +287,7 @@ module.exports = async (req, res) => {
       // injected rows are actually present.
       const answer = async rows => {
         const { rows: live } = await sweepInjectedDustRows(sql, companyCode, rows.map(dbToRow));
-        return res.json({ dustRows: live });
+        return sendRows(live);
       };
 
       // Whether the legacy blob still needs importing is a question about rows
@@ -310,7 +321,7 @@ module.exports = async (req, res) => {
         console.error('[dust-rows] blob migration failed:', err.message);
         // The import did not land, so answer from the blob as before rather than
         // reporting the table's lone payroll row as the company's dust history.
-        return res.json({ dustRows: list });
+        return sendRows(list);
       }
 
       // Re-read so the answer carries the migrated rows AND any payroll rows
@@ -358,8 +369,39 @@ module.exports = async (req, res) => {
         return res.json({ ok: true });
       }
 
-      const guarded = await _guardInjectedRows(sql, companyCode, dustRows);
+      // Below level 3 in Dust Control, a row billed through Intercompany keeps
+      // its stored rates, and a new or changed one takes what the page would
+      // have filled in; a save built from a copy read without them keeps a
+      // stored rate it sends blank (api/lib/dust-money.js keepTrackingRows).
+      // 503 where what it keeps cannot be read.
+      const dustBelow = !DM.seesDustMoney(payload);
+      const dustHiddenRead = req.body.moneyHidden === true;
+      let sentRows = dustRows;
+      const dustMarked = dustRows.some(r => r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, DM.HIDDEN));
+      if (dustBelow || dustHiddenRead || dustMarked) {
+        try {
+          const ids = dustRows.map(r => r && r.id).filter(Boolean).map(String);
+          const [storedRows, enrol, lists] = await Promise.all([
+            ids.length ? sql`SELECT * FROM dust_control_entries WHERE company_code = ${companyCode} AND id = ANY(${ids})` : [],
+            DM.readEnrolment(sql, companyCode),
+            dustBelow ? DM.readOwnLists(sql, companyCode) : { companies: [], equipment: [] },
+          ]);
+          const storedById = new Map(storedRows.map(r => [String(r.id), dbToRow(r)]));
+          sentRows = DM.keepTrackingRows(dustRows, storedById, enrol, lists, dustBelow, dustHiddenRead);
+        } catch (err) {
+          console.error(`[dust-rows] ${companyCode}: stored rates unread, save refused:`, err.message);
+          return res.status(503).json({ error: 'Try again', detail: 'This save could not be checked against what is stored, so it was not saved. Try again in a moment.' });
+        }
+      }
+
+      const guarded = await _guardInjectedRows(sql, companyCode, sentRows);
       await _upsertDustRows(sql, companyCode, guarded.rows, payload, opts);
+
+      // Their Intercompany entries, repriced where the rows no longer read as
+      // they were priced: the page below level 3 cannot price them.
+      if (dustBelow || dustHiddenRead || dustMarked) {
+        await DM.repriceIcEntries(sql, companyCode, 'Tracking', sentRows.map(r => r && r.id));
+      }
 
       // `withdrawn` names the payroll rows this save carried that no longer
       // exist. The tab has to forget them before it reconciles Intercompany off

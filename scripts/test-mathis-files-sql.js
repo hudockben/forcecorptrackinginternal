@@ -590,8 +590,12 @@ async function levelsAndSources() {
     { message: 'file this in Riverside Complex Photos', attachments: [att(madeFull)] });
   const r3 = await propose('alex.r', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ attached: 1 }] },
     { message: 'attach this to PO-0120', attachments: [att(madeSales)] });
-  ok('rule A: a file made from full-tier figures is refused for an order and for Documents; one from sales figures is filed',
-    !r1.card && /made from figures/.test(r1.error || '') && !r2.card && /made from figures/.test(r2.error || '') && r3.card && r3.card.status === 'proposed',
+  // docs8 D: a made file with no keys recorded (made_from_tier alone) is never
+  // filed on an order or into Documents: its keys cannot say who may read it.
+  ok('rule A: a file made from full-tier figures is refused for an order and for Documents (rule A\'s words); one from sales figures with no keys recorded is refused too (docs8 D)',
+    !r1.card && /made from figures/.test(r1.error || '') && !r2.card && /made from figures/.test(r2.error || '')
+      && !r3.card && /made from records that some people who can open .* purchase orders are not shown/.test(r3.error || '')
+      && /Central purchasing reads an order's files without holding/.test(r3.error || ''),
     [r1.error, r2.error, r3.error]);
 
   const limited = await libDoc('sam.t', { filename: 'bid-tab.pdf', bytes: PDF('bid'), visibility: 'division', division: 'turf', minLevel: 'full' });
@@ -785,8 +789,13 @@ async function divisionLogRedaction() {
   const log = await act('GET', '/api/ai/mathis-actions?log=division&division=turf', null, 'alex.r');
   const mineCard = (log.body.actions || []).find(a => a.id === p.card.id);
   const s = flat(mineCard);
+  // The size as a value of its own: the card's ISO times taken out first (a
+  // time ending in .333 seconds is no size), and never part of a longer
+  // number or a decimal.
+  const noTimes = s.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '');
+  const sizeShown = new RegExp(`(?<![\\d.])${d.bytes.length}(?!\\d)`).test(noTimes);
   ok('the admin\'s log shows the card with no file name, type, size or text', mineCard && !/medical-note|PDF|private matter|health/.test(s)
-    && /a file from jordan\.m's Mathis library/.test(s) && !new RegExp(String(d.bytes.length)).test(s), s.slice(0, 600));
+    && /a file from jordan\.m's Mathis library/.test(s) && !sizeShown, s.slice(0, 600));
   const own = await act('GET', `/api/ai/mathis-actions?id=${p.card.id}&thread=${p.thread}`, null, 'jordan.m');
   ok('  its asker still sees the file name', /medical-note\.pdf/.test(flat(own.body.card)), own.body);
 }
@@ -1646,6 +1655,35 @@ async function chatTurn() {
   const r3 = await ask({ message: 'attach the chat file I sent earlier to PO-0122', renders: FILES, threadId: thread });
   ok('"the one I sent earlier" is found from the stored ids', r3.body.proposals && r3.body.proposals[0] && r3.body.proposals[0].status === 'proposed'
     && r3.body.proposals[0].files[0].libraryId === d.id, r3.body.proposals || r3.body);
+  // T(A)-4 as the owner set it (26 December): two files sent earlier and
+  // "attach it": Mathis asks which, a button a file, and the button answers it.
+  const d2 = await libDoc('alex.r', { filename: 'second-receipt.png', text: 'Another receipt.' });
+  script = () => ({ text: 'Got it.', stop: 'end_turn' });
+  await ask({ message: 'here is another receipt', renders: FILES, attachments: [d2.id], threadId: thread });
+  const attachIt = ref => (body, i) => (i === 0
+    ? { tools: [{ name: 'propose_attach_to_purchase_order', input: { po: 'PO-0121', files: [ref] } }], stop: 'tool_use' }
+    : { text: 'Ready.', stop: 'end_turn' });
+  script = attachIt({ earlier: 'it' });
+  const r4 = await ask({ message: 'attach it to PO-0121', renders: FILES, threadId: thread });
+  const n4 = (r4.body.proposals || [])[0];
+  ok('"attach it to PO-0121" with two files sent earlier: "Which of the files you sent earlier?", one button a file, newest first, no card',
+    n4 && n4.status === 'needs' && n4.kind === 'po.attach' && n4.needs.question === 'Which of the files you sent earlier?'
+      && flat(n4.needs.choices.map(c => [c.label, c.value])) === flat([['second-receipt.png', `file #${d2.id}`], ['chat.png', `file #${d.id}`]]), r4.body.proposals || r4.body);
+  script = attachIt({ earlier: `file #${d.id}` });
+  const r5 = await ask({ message: `file #${d.id}`, renders: FILES, threadId: thread });
+  const c5 = (r5.body.proposals || [])[0];
+  ok('  the button for chat.png: the card attaches that file to PO-0121', c5 && c5.status === 'proposed' && c5.kind === 'po.attach'
+    && c5.files.length === 1 && c5.files[0].libraryId === d.id && /PO-0121/.test(c5.title), r5.body.proposals || r5.body);
+  // The button says only which file: the order the request named stands when the model sends the file alone.
+  script = attachIt({ earlier: 'it' });
+  await ask({ message: 'attach it to PO-0121', renders: FILES, threadId: thread });
+  script = (body, i) => (i === 0
+    ? { tools: [{ name: 'propose_attach_to_purchase_order', input: { files: [{ earlier: `file #${d2.id}` }] } }], stop: 'tool_use' }
+    : { text: 'Ready.', stop: 'end_turn' });
+  const r6 = await ask({ message: `file #${d2.id}`, renders: FILES, threadId: thread });
+  const c6 = (r6.body.proposals || [])[0];
+  ok('  the button for second-receipt.png, the model sending only the file: the card still attaches it to PO-0121', c6 && c6.status === 'proposed'
+    && c6.kind === 'po.attach' && c6.files.length === 1 && c6.files[0].libraryId === d2.id && /PO-0121/.test(c6.title), r6.body.proposals || r6.body);
 
   // A picture dropped or picked as it is, 9,000 px wide (under the byte
   // limit, so it would go as itself): the model refuses any image past 8,000

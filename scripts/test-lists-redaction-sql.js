@@ -259,7 +259,28 @@ const shownTo = who => (CRM_BELOW.has(who) ? SHOWN() : SHOWN_NO_CRM());
 const HIDDEN_TEXT = ['52.5', '61.25', '28.75', '58.5', '33.25', '41.5', '66.25', '"unit_cost"', '"unitCost"', '"rate"', '"pw_rate"',
   'prevailing_rate', 'pwRate', '1 Mill Rd', '555-0100', 'acme.test', '9 Field Ln', '555-0199', 'TW-77', '555-0404', '"state"', '"address"',
   '"phone"', '"website"'];
-const leaks = v => HIDDEN_TEXT.filter(t => JSON.stringify(v).includes(t));
+// The figures are looked for with the answer's times taken out (updated_at,
+// a version, an age, any time written out in a string): a stamp such as
+// 2026-12-24T10:24:52.512Z holds "52.5" as text. Every other entry (the
+// keys, the details) is looked for in the whole answer.
+const TIME_KEYS = new Set(['updated_at', 'updatedAt', 'version', 'versions', 'age', 'ages']);
+const TIME_TEXT = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?/g;
+function withoutTimes(v) {
+  if (v instanceof Date) return '<time>';
+  if (Array.isArray(v)) return v.map(withoutTimes);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v)) if (!TIME_KEYS.has(k)) out[k] = withoutTimes(v[k]);
+    return out;
+  }
+  return typeof v === 'string' ? v.replace(TIME_TEXT, '<time>') : v;
+}
+const isFigure = t => /^\d+(\.\d+)?$/.test(t);
+const leaks = v => {
+  const whole = JSON.stringify(v === undefined ? null : v);
+  const figures = JSON.stringify(withoutTimes(v === undefined ? null : v));
+  return HIDDEN_TEXT.filter(t => (isFigure(t) ? figures : whole).includes(t));
+};
 
 const KEYS = [
   { key: 'fct_lists',        d: 'turf',   below: ['T_SALES', 'T_L1', 'T_L2', 'LEGACY_L2', 'T_L2_ROLE3'], top: ['T_L3', 'T_ADMIN', 'PLAT', 'LEGACY_L3', 'MIXED'] },
@@ -280,6 +301,17 @@ async function testUnits() {
   assert('the stored record is not changed by reading it', JSON.stringify(s) === before);
   assert('a record with none of the three lists: as it is', same(redactLists({ field_types: ['A'] }), { field_types: ['A'] }));
   assert('a list that is not one (an object): as it is', same(redactLists({ employees: { a: 1 } }), { employees: { a: 1 } }));
+  // The leak check itself: a stamp's digits are not a rate; a rate, a key or a detail is.
+  const at = '2026-12-24T10:24:52.512Z';
+  assert('(a stamp holds a rate as text: the old whole-answer search found it)', JSON.stringify({ updated_at: at }).includes('52.5'));
+  assert('the leak check: an answer whose updated_at, version and age hold rates as text, with no rate: nothing found',
+    leaks({ value: { field_types: ['A'] }, updated_at: at, version: '2026-12-24T10:24:58.512345Z', age: 4152 }).length === 0
+      && leaks({ values: { fct_lists: null }, updated_ats: { fct_lists: at }, note: `read at ${at}` }).length === 0,
+    leaks({ value: {}, updated_at: at }).join(', '));
+  assert('…a rate beside the stamp is still found, and so are a rate key and a detail',
+    J(leaks({ updated_at: at, value: { employees: [{ name: 'A', hourly: 52.5 }] } })) === J(['52.5'])
+      && leaks({ updated_at: at, value: { employees: [{ rate: 1 }], suppliers: [{ phone: '555-0100' }] } }).join() === '"rate",555-0100,"phone"',
+    leaks({ updated_at: at, value: { employees: [{ rate: 1 }], suppliers: [{ phone: '555-0100' }] } }).join());
 }
 
 async function testReads() {

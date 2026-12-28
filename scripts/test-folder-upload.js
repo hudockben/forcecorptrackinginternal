@@ -36,6 +36,17 @@ const TYPES = ['pdf', 'docx', 'xlsx', 'pptx', 'csv', 'txt', 'md', 'jpg', 'jpeg',
 const IMG = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
 const UNREAD_FIXED = new Set(['too_big_to_read', 'no_text_found', 'unreadable']);
 const UNREAD_PASSING = new Set(['busy', 'timeout']);
+// The server's rule for a picture too large to read as uploaded
+// (api/lib/mathis-library.js pictureFromCopies): smaller copies may read it
+// when the sides its sentence names are within what they cover
+// (api/lib/picture-pieces.js layoutFor), or it names none.
+const PIECES = require(path.join(ROOT, 'api/lib/picture-pieces.js'));
+function pictureFromCopies(d) {
+  // (The server's kind for a picture is 'image'; this fake keeps its extension.)
+  if (!(d.kind === 'image' || IMG.has(d.kind)) || d.errorCode !== 'too_big_to_read') return false;
+  const m = /(\d+) \u00d7 (\d+) pixels/.exec(String(d.error || ''));
+  return !m || Boolean(PIECES.layoutFor(Number(m[1]), Number(m[2])));
+}
 const NO_FOLDER = 'No such folder.';
 const CHANGED = 'Somebody changed this just now. Reload and try again.';
 const OPEN_MAX = 8;
@@ -138,7 +149,7 @@ class FakeLibrary {
       mine: d.ownerId === L.id, canManage: can, error: d.error || null, errorCode: code, pages: d.pages || null,
       contentType: d.contentType || null, kind: d.kind || null, drawing: d.drawing === true,
       downloadable: d.hasOriginal && ['ready', 'no_text', 'failed'].includes(d.status),
-      canReread: (d.status === 'no_text' || d.status === 'failed') && d.hasOriginal && (code === null || UNREAD_PASSING.has(code)) && can,
+      canReread: (d.status === 'no_text' || d.status === 'failed') && d.hasOriginal && (code === null || UNREAD_PASSING.has(code) || pictureFromCopies(d)) && can,
       ocr: false, createdAt: d.createdAt, updatedAt: d.createdAt,
     };
   }
@@ -1266,8 +1277,33 @@ async function main() {
     ok('"3 scanned PDFs have more than 10 pages, so their text was not read. If they are plans, add them as a plan set…"',
       L.some(l => l.text === '3 scanned PDFs have more than 10 pages, so their text was not read. If they are plans, add them as a plan set to have every sheet read.'), L.map(l => l.text));
     L = m.summary(R({ total: 2, added: add(2, { status: 'no_text', errorCode: 'too_big_to_read', contentType: 'image/jpeg' }) }), {});
-    ok('"2 pictures are too large to read (over 3.75 MB, or 8,000 pixels on a side). Save smaller copies and upload those."',
-      L.some(l => l.text === '2 pictures are too large to read (over 3.75 MB, or 8,000 pixels on a side). Save smaller copies and upload those.'), L.map(l => l.text));
+    ok('"2 pictures are too large to read. Save smaller copies and upload those." (no Read again offered for them; the old limits are gone from the line)',
+      L.some(l => l.id === 'bigpictures' && l.text === '2 pictures are too large to read. Save smaller copies and upload those.' && !l.action)
+        && !L.some(l => /3\.75 MB|8,000 pixels/.test(l.text)), L.map(l => l.text));
+    L = m.summary(R({ total: 1, added: add(1, { status: 'no_text', errorCode: 'too_big_to_read', contentType: 'image/png' }) }), {});
+    ok('"1 picture is too large to read. Save a smaller copy and upload that."', L.some(l => l.id === 'bigpictures' && l.text === '1 picture is too large to read. Save a smaller copy and upload that.' && !l.action), L.map(l => l.text));
+    // Offered Read again by the library (canReread): smaller copies may read them.
+    const pics = add(3, { status: 'no_text', errorCode: 'too_big_to_read', contentType: 'image/png', kind: 'image' });
+    pics[0].doc.canReread = true; pics[2].doc.canReread = true;
+    L = m.summary(R({ total: 3, added: pics }), {});
+    const again = L.find(l => l.id === 'bigpictures-reread'), past = L.find(l => l.id === 'bigpictures');
+    ok('pictures the library offers Read again for: "2 pictures could not be read as uploaded. Use Read again to read them from smaller copies." with Read again on those two only',
+      again && again.text === '2 pictures could not be read as uploaded. Use Read again to read them from smaller copies.' && again.action === 'reread'
+        && JSON.stringify(again.ids) === JSON.stringify([1, 3]) && JSON.stringify(again.names) === JSON.stringify(['f0.pdf', 'f2.pdf']), again);
+    ok('…and the one not offered under its own line: "1 picture is too large to read. Save a smaller copy and upload that.", no action',
+      past && past.text === '1 picture is too large to read. Save a smaller copy and upload that.' && !past.action && JSON.stringify(past.names) === JSON.stringify(['f1.pdf']), past);
+    L = m.summary(R({ total: 1, added: add(1, { status: 'no_text', errorCode: 'too_big_to_read', contentType: 'image/jpeg', canReread: true }) }), {});
+    ok('"1 picture could not be read as uploaded. Use Read again to read it from smaller copies."',
+      L.some(l => l.id === 'bigpictures-reread' && l.text === '1 picture could not be read as uploaded. Use Read again to read it from smaller copies.' && l.action === 'reread' && l.ids[0] === 1)
+        && !L.some(l => l.id === 'bigpictures'), L.map(l => l.text));
+    // The fake library's offer is the server's rule (sides within the copies' limits, or none named).
+    const FL = new FakeLibrary();
+    const P = (error, o) => FL.meta(Object.assign({ id: 1, ownerId: 1, status: 'no_text', hasOriginal: true, kind: 'image', errorCode: 'too_big_to_read', error }, o), FL.login(1)).canReread;
+    ok('(the fake library offers it as the server does: no sides named, 1,500 x 12,000: yes; 20,000 x 20,000, or 12,000 x 9,000 at 20 MB: no; another\u2019s, or no original: no)',
+      P('This picture is 5.2 MB, too large to read.') === true && P('This picture is 1500 \u00d7 12000 pixels; the reader takes at most 8000 on a side.') === true
+        && P('This picture is 20000 \u00d7 20000 pixels; the reader takes at most 8000 on a side.') === false && P('This picture is 20.0 MB (12000 \u00d7 9000 pixels), too large to read.') === false
+        && P('This picture is 5.2 MB, too large to read.', { ownerId: 2 }) === false && P('This picture is 5.2 MB, too large to read.', { hasOriginal: false }) === false
+        && P('This scan has 14 pages.', { kind: 'pdf' }) === false);
     L = m.summary(R({ total: 7, added: add(7, { drawing: true }) }), {});
     ok('"7 look like drawings: add them as a plan set to have every sheet read."', L.some(l => l.text === '7 look like drawings: add them as a plan set to have every sheet read.'));
     L = m.summary(R({ total: 2, added: add(1), skipped: [{ path: ['Maple Ridge Fields'], name: 'Survey.dwg', reason: 'type' }, { path: ['Maple Ridge Fields'], name: 'Aerial.pdf', reason: 'size', size: 31.4 * MB }], junk: 14, junkExample: '.DS_Store' }), {});

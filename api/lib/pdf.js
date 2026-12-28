@@ -87,11 +87,19 @@ function inlineCidImages(html, attachments) {
 // only follow an import whose name it can read, and a package it cannot see is
 // left out of the deploy.
 const esmDefault = mod => mod.default ?? mod;
-const loadPuppeteer = async () => esmDefault(await import('puppeteer-core'));
-const loadChromium  = async () => esmDefault(await import('@sparticuz/chromium'));
+// `_deps` lets a test stand in for either package (to see what launch was
+// asked for); left null, the real ones are imported.
+const _deps = { puppeteer: null, chromium: null };
+const loadPuppeteer = async () => _deps.puppeteer || esmDefault(await import('puppeteer-core'));
+const loadChromium  = async () => _deps.chromium || esmDefault(await import('@sparticuz/chromium'));
 
-async function launchBrowser() {
+// `timeoutMs` (optional) bounds Chrome's start: the chat's document maker
+// gives 15 s, so a slow start costs a question that much at most. Callers
+// that pass nothing launch exactly as before (puppeteer's own default).
+async function launchBrowser(opts) {
   const puppeteer = await loadPuppeteer();
+  const timeoutMs = opts && typeof opts === 'object' ? opts.timeoutMs : undefined;
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeout: timeoutMs } : {};
 
   // Local dev / self-hosted: use whatever Chrome the box already has.
   const localPath = process.env.CHROME_EXECUTABLE_PATH || process.env.PUPPETEER_EXECUTABLE_PATH || '';
@@ -107,6 +115,7 @@ async function launchBrowser() {
       // chrome-headless-shell is what serverless runs; it takes the 'shell' mode.
       headless: /headless[-_]shell/.test(localPath) ? 'shell' : true,
       args,
+      ...timeout,
     });
   }
 
@@ -120,6 +129,7 @@ async function launchBrowser() {
     args: chromium.args,
     headless: chromium.headless ?? true,
     defaultViewport: { width: 1280, height: 1696, deviceScaleFactor: 1 },
+    ...timeout,
   });
 }
 
@@ -130,6 +140,9 @@ async function launchBrowser() {
 //
 // Never throws — the email path treats a failure as "send it inline instead",
 // so a broken renderer degrades the email rather than dropping it.
+//
+// `opts.launchTimeoutMs` (optional) bounds Chrome's start when no browser is
+// lent (see launchBrowser).
 //
 // `opts.browser` lends an already-running Chrome — the scheduled-report runner
 // has one open to build the reports and renders each PDF in it rather than
@@ -146,7 +159,7 @@ async function renderHtmlToPdf(html, opts = {}) {
   try {
     if (!browser) {
       try {
-        browser = await launchBrowser();
+        browser = await launchBrowser(opts.launchTimeoutMs ? { timeoutMs: opts.launchTimeoutMs } : {});
       } catch (err) {
         return { ok: false, error: `Could not start the PDF renderer: ${err.message}` };
       }
@@ -214,6 +227,7 @@ async function renderHtmlToPdf(html, opts = {}) {
 }
 
 module.exports = {
+  _deps,
   MAX_PDF_BYTES,
   inlineCidImages,
   launchBrowser,

@@ -4,7 +4,14 @@
  *                                    (to the sales level without rates)
  * PUT /api/trucking?division=turf  — full sync: { truckingEntries: [...] };
  *                                    below level 3 the rates are kept on the
- *                                    server (api/lib/trucking-keep.js)
+ *                                    server (api/lib/trucking-keep.js); in
+ *                                    the four job divisions merged onto the
+ *                                    list as stored (api/lib/linked-entries.js);
+ *                                    ?force=1 (a wipe) taken only from level 3
+ *                                    and admin
+ * POST /api/trucking?division=turf — one ticket, its cost row and its mirror
+ *                                    row in one write: { rid, op, ... }
+ *                                    (api/lib/linked-entries.js handlePost)
  *
  * `division` defaults to 'turf' for backward compatibility.
  * Primary source: trucking_entries normalized table (filtered by division).
@@ -28,6 +35,8 @@ const { truckingEntryWithoutMoney, noStore } = require('./lib/money-redact');
 // Daily Tracking (api/lib/row-links.js).
 const { isCurrentPage } = require('./lib/page-rev');
 const { keepLinksOfOldPage, letGoOfGoneRows, unlinkTruckingRows } = require('./lib/row-links');
+// The ticket endpoint, and old tabs' whole lists merged (api/lib/linked-entries.js).
+const linked = require('./lib/linked-entries');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -66,9 +75,16 @@ function dbToTR(r) {
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
+
+  // A ticket op names its division in the query, one of the four job
+  // divisions; nothing is read before that is so.
+  if (req.method === 'POST') {
+    const bad = linked.queryDivisionProblem(req);
+    if (bad) return res.status(400).json({ error: bad });
+  }
 
   const guard = await requireDivision(req, res);
   if (!guard) return;
@@ -88,9 +104,11 @@ module.exports = async (req, res) => {
       // What is sent depends on who asks, so the browser keeps no copy.
       noStore(res);
       const hideRates = isSalesIn(payload, division);
+      // Each ticket with the versions of its writes (_c, _t, _l, _e); what
+      // is kept of who added it (_r, _a, _ab) is not sent (linked-entries.js).
       const send = list => res.json(hideRates
-        ? { truckingEntries: list.map(truckingEntryWithoutMoney), moneyHidden: true }
-        : { truckingEntries: list });
+        ? { truckingEntries: list.map(e => linked.ticketShown(truckingEntryWithoutMoney(e), 'sales')), moneyHidden: true }
+        : { truckingEntries: list.map(e => linked.ticketShown(e, 'full')) });
 
       // JSON blob is the source of truth — PUT always awaits a write to it.
       const blobRows = await sql`
@@ -136,11 +154,17 @@ module.exports = async (req, res) => {
       // Bulk-wipe protection: an empty incoming list against an existing
       // non-trivial blob is almost always a client bug and would silently
       // destroy this division's trucking data. Single-row deletes still
-      // work. Override with ?force=1 for genuine wipes.
-      if (req.query.force !== '1') {
+      // work. Override with ?force=1 for genuine wipes, taken only from
+      // level 3, admin and a platform admin (linked-entries.js forceTaken;
+      // no page sends it): below that the save is checked as one without
+      // it, and a refusal the flag would have let through says so. The
+      // owner's rule for the Truck Tracking lists (api/truck-division.js),
+      // on the job pages' ticket lists.
+      const forced = linked.forceSent(req);
+      if (!linked.forceTaken(req, payload, division)) {
         if (truckingEntries.length === 0 && existingArr && existingArr.length > 1) {
           console.warn(`[trucking] refused empty PUT: would have wiped ${existingArr.length} entries for ${blobKey}`);
-          return res.status(409).json({
+          return res.status(409).json(forced ? linked.FORCE_REFUSED : {
             error: 'Refusing to wipe trucking entries',
             detail: `Cannot replace ${existingArr.length} entries with an empty list. Pass ?force=1 to override.`,
           });
@@ -149,7 +173,20 @@ module.exports = async (req, res) => {
         // while bringing new ones: what a page whose read of the list failed
         // sends — its one new entry over the division's list.
         const refusal = checkWipe(`fct_trucking:${division}`, stored, truckingEntries, false);
-        if (refusal) return refuseWipe(res, req, payload, `fct_trucking:${division}`, refusal);
+        if (refusal) {
+          return refuseWipe(res, req, payload, `fct_trucking:${division}`, forced ? Object.assign({}, refusal, { body: linked.FORCE_REFUSED }) : refusal);
+        }
+      }
+
+      // The four job divisions: the list sent is merged onto the list as
+      // stored, under a compare-and-set, with the link and rate rules below
+      // (api/lib/linked-entries.js). Any other division: written as before.
+      if (linked.DIVISIONS.includes(division)) {
+        const out = await linked.saveWholeList({
+          req, sql, payload, division, companyCode, sent: truckingEntries,
+          helpers: { syncTrucking: _syncTrucking, pushLinkedRates: _pushLinkedRates },
+        });
+        return res.status(out.status).json(out.body);
       }
 
       // The rates. Admin and level 3 save them as sent; below that the
@@ -267,6 +304,14 @@ module.exports = async (req, res) => {
       return res.json({ ok: true });
     }
 
+    // ── POST (one ticket) ─────────────────────────────────────────────────
+    if (req.method === 'POST') {
+      return await linked.handlePost({
+        req, res, sql, payload, division, companyCode,
+        helpers: { syncTrucking: _syncTrucking, pushLinkedRates: _pushLinkedRates },
+      });
+    }
+
     return res.status(405).json({ error: 'Method not allowed' });
 
   } catch (err) {
@@ -366,6 +411,7 @@ async function _syncTrucking(sql, companyCode, division, list) {
         status_changed_at  = EXCLUDED.status_changed_at,
         status_changed_by  = EXCLUDED.status_changed_by,
         updated_at         = NOW()
+      WHERE trucking_entries.company_code = EXCLUDED.company_code
     `;
   }
 }

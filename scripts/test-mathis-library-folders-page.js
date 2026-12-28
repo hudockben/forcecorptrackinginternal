@@ -511,7 +511,9 @@ async function main(chromium) {
     await openF(p, 106);
     ok('a folder with nothing this login can read: "Nothing in this folder yet."',
       (await rows(p)).length === 0 && await p.isVisible('#libEmpty') && (await p.textContent('#libEmpty')) === 'Nothing in this folder yet.');
-    ok('  opening folders asked the server nothing', S.calls.filter(c => c.method !== 'GET' || /\?/.test(c.url)).every(c => /probe/.test(c.url)),
+    // (docs8 F2's Shared with me is read when the page loads and when the drawer opens, never by a folder: ?tagged= and ?tags=.)
+    ok('  opening folders asked the server nothing', S.calls.filter(c => c.method !== 'GET' || /\?/.test(c.url))
+      .every(c => /probe/.test(c.url) || (c.method === 'GET' && /\?(?:tagged=(?:1|count)|tags=mine)$/.test(c.url))),
       S.calls.map(c => c.method + ' ' + c.url).join(' '));
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     if (SHOTS) {

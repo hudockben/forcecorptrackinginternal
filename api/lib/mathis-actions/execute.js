@@ -70,19 +70,107 @@ function shownStatus(s, kind) {
  * open tab (no reload is relied on).
  */
 const OLD_CONSOLE = 'This card files documents. This Mathis tab is out of date: reload the page, then confirm it again.';
+// docs8 B: the claim each kind's card needs from the console that confirms
+// or undoes it. Each lane adds its own rows; a file card of a kind not listed
+// (a row card carrying files) needs 'files'.
+const NEEDS_CAP = {
+  'po.attach': 'files', 'po.delivery.attach': 'files', 'docs.file': 'files', 'po.attach.unlink': 'files', 'docs.trash': 'files',
+  'library.file': 'places', 'safety.document.post': 'places', 'branding.logo': 'places',
+  // Lane G: an order made with its file. Its runner (./composite.js) checks
+  // the claim itself at Confirm, Cancel and Undo, before these sites.
+  'po.create.files': 'po-file', 'po.delivery.files': 'po-file',
+};
+// docs8 D: a file Mathis made, saved to the library, and its Undo (to the
+// trash): only from a console that draws the made file's cards ('make').
+NEEDS_CAP['library.save'] = 'make';
+NEEDS_CAP['library.trash'] = 'make';
+const OLD_MAKE = 'This card saves a file Mathis made. This Mathis tab is out of date: reload the page, then try again.';
+// docs8 E: tagging people on a library file, and taking tags off: only from
+// a console that draws the tag cards ('tags'). Its words go without the card.
+NEEDS_CAP['tag.add'] = 'tags';
+NEEDS_CAP['tag.remove'] = 'tags';
+const OLD_TAGS = 'This card tags people on a file. This Mathis tab is out of date: reload the page, then try again.';
+const OLD_PLACES = 'This card files a document where this Mathis tab cannot show it. This Mathis tab is out of date: reload the page, then try again.';
+function capFor(row, items) {
+  return NEEDS_CAP[row.kind] || (registry.isFileCard(row.kind, items) ? 'files' : null);
+}
 function oldConsoleFor(row, items, caps) {
-  return registry.isFileCard(row.kind, items) && !(Array.isArray(caps) && caps.includes('files'));
+  const cap = capFor(row, items);
+  return Boolean(cap) && !(Array.isArray(caps) && caps.includes(cap));
+}
+function oldConsoleWords(row, items) {
+  const cap = capFor(row, items);
+  if (cap === 'make') return OLD_MAKE;
+  if (cap === 'tags') return OLD_TAGS;
+  return cap === 'places' ? OLD_PLACES : OLD_CONSOLE;
+}
+// A Confirm refused for an older tab. A tab from before the places (m23)
+// draws a 409 that carries the card as the card changed, without its words,
+// so the places' refusal is sent without the card (the card is unchanged):
+// that tab then shows "This Mathis tab is out of date..." under it.
+function oldConsoleConfirm(row, items, authz) {
+  const error = oldConsoleWords(row, items);
+  if (['places', 'make'].includes(capFor(row, items))) return { status: 409, body: { ok: false, error } };
+  if (capFor(row, items) === 'tags') return { status: 409, body: { ok: false, error } };
+  return { status: 409, body: { ok: false, error, card: clientCard(row, authz) } };
 }
 // G6, the same for a card of several records (m18 sends caps 'multi'): an
 // older tab cannot show which records were put back, nor offer Retry undo.
 const OLD_MULTI = 'This card changes several records. This Mathis tab is out of date: reload the page, then try again.';
 function oldMultiFor(caps) { return !(Array.isArray(caps) && caps.includes('multi')); }
 
+// ── The composite cards (registry.COMPOSITE_KINDS) ──────────────────────────
+// A card that makes a purchase order (or a delivery on a named order) and
+// attaches the document it was read from, in one Confirm. Its runner is
+// lane G's; this table is where it plugs in, at the places a card is
+// confirmed, settled, cleaned up by the sweep, cancelled or undone. Without a
+// runner (G reverted) a composite card left in the store is never run, and is
+// never settled by landed() alone: its order, if saved, stays and the card
+// says to check the order's paperclip; if not, the cost rows its attempt
+// raised come off; either way the stored copies its files minted and no
+// document holds are dropped. Without the runner it offers no Undo.
+const COMPOSITE_NO_RUN = 'This card can no longer be confirmed. Cancel it, then ask again.';
+const COMPOSITE_ORDER_SAVED = 'The order was saved. Its file may not be on it: open the order\'s paperclip to check.';
+const COMPOSITE_NO_UNDO = 'Undo is not offered on this card. To change the order or take its file off, open the order on the Purchase Orders page.';
+const composite = {
+  // Before the claim: { status, error } to refuse with nothing written, or
+  // null. Never a 409 with the card: every Mathis tab reads that as "the card
+  // changed, redraw it" and never shows the words.
+  guard: async () => ({ status: 400, error: COMPOSITE_NO_RUN }),
+  run: null,
+  settle: (sql, row, actor) => compositeDefault(sql, row, actor, {}),
+  sweep: (sql, row) => compositeDefault(sql, row, null, {}),
+  cancel: (c, row, threadId) => compositeCancelDefault(c, row, threadId),
+  view: (card, row, authz) => files.viewFor(card, row, authz),
+  undo: (c, row) => ({ status: 409, body: { ok: false, error: COMPOSITE_NO_UNDO, card: clientCard(row, c.authz) } }),
+};
+// Lane G's runner (./composite.js) replaces the defaults above at the same
+// sites, and adds the order's Undo. Required when first used: it requires
+// this module back.
+const compositeG = () => require('./composite');
+Object.assign(composite, {
+  guard: (row, items, o) => compositeG().guard(row, items, o),
+  run: (sql, authz, authorization, row, items, o) => compositeG().run(sql, authz, authorization, row, items, o),
+  settle: (sql, row, actor) => compositeG().settle(sql, row, actor),
+  sweep: (sql, row) => compositeG().sweep(sql, row),
+  cancel: (c, row, threadId) => compositeG().cancel(c, row, threadId),
+  view: (card, row, authz) => compositeG().view(card, row, authz),
+  undo: (c, row, o) => compositeG().undo(c, row, o),
+  // A plain order card that read a library file, or left one off: its name
+  // is the asker's alone (the change log masks it).
+  privateView: (card, row, authz) => compositeG().privateView(card, row, authz),
+});
+
 function clientCard(row, authz) {
   if (!row) return null;
   let card = Object.assign({}, row.card, { status: shownStatus(row.status, row.kind) });
   // A file card is redacted for every reader but its asker (PR 1F, 3.7).
-  if (registry.FILE_KINDS.has(row.kind)) card = files.viewFor(card, row, authz);
+  if (registry.isComposite(row.kind)) card = composite.view(card, row, authz);
+  else if (registry.FILE_KINDS.has(row.kind)) card = files.viewFor(card, row, authz);
+  else if (Array.isArray(card._fileNames) && composite.privateView) card = composite.privateView(card, row, authz);
+  // So is a row card that names a library file (docs8 B: the report logo).
+  const K = rowKinds.isRowKind(row.kind) ? rowKinds.KINDS[row.kind] : null;
+  if (K && typeof K.viewFor === 'function') card = K.viewFor(card, row, authz);
   return preview.filterCard(card, authz);
 }
 files.__clientCard.clientCard = clientCard;
@@ -222,7 +310,7 @@ async function rebuild(sql, authz, authorization, row, item) {
   const actionId = store.newActionId();
   const b = new preview.Build({
     sql, authz, authorization, threadId: Number(row.thread_id), turnId: null, actionId,
-    message: row.source_text, chain: req.chain || [], today: req.today || new Date().toISOString().slice(0, 10), attachments: [],
+    message: row.source_text, chain: req.chain || [], ownChain: req.ownChain || [], today: req.today || new Date().toISOString().slice(0, 10), attachments: [],
     multi: Boolean(req.multiOk),
   });
   let out;
@@ -232,6 +320,7 @@ async function rebuild(sql, authz, authorization, row, item) {
   if ((out.items || []).length > 1 && rowKinds.multiProblem(out.kind, out.items, authz, out.division)) return null;
   out.items.forEach(it => {
     it.request.input = req.input; it.request.tool = req.tool; it.request.chain = req.chain; it.request.today = req.today;
+    if (req.ownChain) it.request.ownChain = req.ownChain;
     if (req.multiOk) it.request.multiOk = true;
   });
   // The card it replaces: a conversation opened again draws this one right
@@ -286,14 +375,30 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   // A file card whose library file reaches more people in the vault than in
   // the library (rule D) needs its tick box: refused before the claim, with
   // nothing written, so the card stays open to tick and confirm.
+  if (registry.isComposite(row.kind) && ['proposed', 'interrupted'].includes(row.status)) {
+    const no = await composite.guard(row, items, { sql, authz, authorization, acks, caps });
+    if (no) return { status: no.status, body: { ok: false, error: no.error, card: clientCard(no.row || row, authz) } };
+  }
   const fileCard = registry.isFileCard(row.kind, items);
-  if (fileCard && ['proposed', 'interrupted'].includes(row.status)) {
-    if (oldConsoleFor(row, items, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+  // A composite's guard above made these checks on its file items alone (the
+  // order is no file to count against the hourly budget).
+  if (fileCard && !registry.isComposite(row.kind) && ['proposed', 'interrupted'].includes(row.status)) {
+    if (oldConsoleFor(row, items, caps)) return oldConsoleConfirm(row, items, authz);
     const ack = files.ackProblem(items, acks);
     if (ack) return { status: 400, body: { ok: false, error: ack, card: clientCard(row, authz) } };
     // The per-user file budget (D12), for the files this confirm would file.
     const over = await files.budgetProblem(sql, authz, row, items);
     if (over) return { status: 429, body: { ok: false, error: over, card: clientCard(row, authz) } };
+  }
+  // docs8 B: a row card of a place (the library, the logo) needs its claim,
+  // and any row card that carries a tick box needs it ticked, as a file
+  // card's does: refused before the claim, with nothing written.
+  if (!fileCard && ['proposed', 'interrupted'].includes(row.status)) {
+    if (oldConsoleFor(row, items, caps)) return oldConsoleConfirm(row, items, authz);
+    const ack = row.card && row.card.ack && typeof row.card.ack === 'object' ? String(row.card.ack.key || 'audience') : '';
+    if (ack && !(Array.isArray(acks) && acks.map(String).includes(ack))) {
+      return { status: 400, body: { ok: false, error: 'Tick the box that says who will be able to read the file, then confirm.', card: clientCard(row, authz) } };
+    }
   }
   if (['proposed', 'interrupted'].includes(row.status) && isMultiRow(row, items) && oldMultiFor(caps)) {
     return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
@@ -324,6 +429,7 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   }
   // Dispatch first: a file card never reaches the PO path (landed(),
   // currentOrder()), and its runner gets every item, not the first.
+  if (registry.isComposite(claimed.kind) && composite.run) return composite.run(sql, authz, authorization, claimed, items, { acks });
   if (fileCard) return files.run(sql, authz, authorization, claimed, items, { acks });
   // Several records on one card (G6): all or nothing, below.
   if (isMultiRow(claimed, items)) return executeMulti(sql, authz, authorization, claimed, items, { prevAt: row.confirmed_at });
@@ -1273,8 +1379,11 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
   const threadId = store.threadNum(thread);
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
+  if ((row.status === 'interrupted' || row.status === 'releasing') && registry.isComposite(row.kind)) {
+    return composite.cancel({ sql, authz, authorization, caps }, row, threadId);
+  }
   if ((row.status === 'interrupted' || row.status === 'releasing') && registry.FILE_KINDS.has(row.kind)) {
-    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: oldConsoleWords(row, null), card: clientCard(row, authz) } };
     if (registry.TAKEBACK_KINDS.includes(row.kind)) {
       const r = await store.setState(sql, row.id, { status: 'cancelled', finished: true, fromStatus: 'interrupted' });
       if (!r) return { status: 409, body: { ok: false, error: 'This card can no longer be cancelled.', card: clientCard(row, authz) } };
@@ -1282,6 +1391,14 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
       return { status: 200, body: { ok: true, card: clientCard(r, authz) } };
     }
     return files.cancelFiles({ sql, authz, authorization }, row, threadId);
+  }
+  // docs8 D: a saved made file's interrupted card, from a tab without its claim (as Undo refuses it).
+  if ((row.status === 'interrupted' || row.status === 'releasing') && NEEDS_CAP[row.kind] === 'make' && oldConsoleFor(row, null, caps)) {
+    return { status: 409, body: { ok: false, error: OLD_MAKE } };
+  }
+  // docs8 E: a tag card's interrupted card, from a tab without its claim (its words, without the card).
+  if ((row.status === 'interrupted' || row.status === 'releasing') && NEEDS_CAP[row.kind] === 'tags' && oldConsoleFor(row, null, caps)) {
+    return { status: 409, body: { ok: false, error: OLD_TAGS } };
   }
   if (row.status === 'interrupted' && rowKinds.isRowKind(row.kind) && oldMultiFor(caps) && isMultiRow(row, await store.getItems(sql, row.id))) {
     return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
@@ -1369,12 +1486,19 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
   const threadId = store.threadNum(thread);
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
+  // A composite card: its own Undo (lane G's), or none without the runner.
+  if (registry.isComposite(row.kind) && composite.undo) return composite.undo({ sql, authz, authorization }, row, { threadId, today, seq, mode, caps });
   // A file card's take-back: Undo to the trash, or "Take off the order".
   if (registry.FILE_KINDS.has(row.kind)) {
-    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: oldConsoleWords(row, null), card: clientCard(row, authz) } };
     return files.takeBack({ sql, authz, authorization }, row, { threadId, seq, mode });
   }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
+  // docs8 E: a tag card's Undo from a tab without its claim: its words, without the card.
+  if (NEEDS_CAP[row.kind] === 'tags' && oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_TAGS } };
+  // docs8 B: a place's row card (the library, the logo) is undone only from
+  // a console that claims the place.
+  if (NEEDS_CAP[row.kind] && oldConsoleFor(row, null, caps)) return refuse(409, oldConsoleWords(row, null));
   // Retry undo (G6): a partial multi card's records still changed, put back.
   if (row.status === 'partial' && rowKinds.isRowKind(row.kind)) {
     if (oldMultiFor(caps)) return refuse(409, OLD_MULTI);
@@ -1668,6 +1792,7 @@ async function landed(sql, row, item) {
 async function settleRow(sql, row, actor) {
   // Kind-aware: a file card is done only when every file landed with its
   // links; the PO-only landed() would call any card on an existing order done.
+  if (registry.isComposite(row.kind)) return (await composite.settle(sql, row, actor)) || row;
   if (registry.FILE_KINDS.has(row.kind)) return files.settleFileRow(sql, row, actor);
   if (rowKinds.isRowKind(row.kind)) return settleRowKind(sql, row, actor);
   const items = await store.getItems(sql, row.id);
@@ -1761,6 +1886,17 @@ async function sweep(sql) {
     // Cancel) since. Nothing is touched unless this claim takes the card.
     const row = await store.claimRelease(sql, { id: snap.id, sweep: true });
     if (!row) continue;
+    if (registry.isComposite(row.kind)) {
+      try {
+        const done = await composite.sweep(sql, row);
+        if (!done) await unclaimRelease(sql, row);
+        else released++;
+      } catch (err) {
+        console.error('[mathis-actions] sweep of a composite card failed:', err.message);
+        await unclaimRelease(sql, row).catch(() => {});
+      }
+      continue;
+    }
     if (registry.FILE_KINDS.has(row.kind)) {
       try { await files.sweepFileRow(sql, row); released++; } catch (err) {
         console.error('[mathis-actions] sweep of a file card failed:', err.message);
@@ -1805,6 +1941,100 @@ async function sweep(sql) {
         restored: back.restored || 0, restoredIds: back.rowIds || [] } });
   }
   return { expired: expired.length, stuck: stuck.length, released };
+}
+
+// ── The composite cards without a runner (G0) ───────────────────────────────
+
+/**
+ * A composite card judged without its runner (settled, swept or cleaned up):
+ * never done by landed() alone. Its order saved: partial, saying to check the
+ * order's paperclip (the file may not be on it). Not saved: the cost rows its
+ * attempt raised under the action's ids come off (through the page's own
+ * release knob when a sign-in is at hand, else directly, as the sweep does),
+ * the stored keys its files minted are dropped, and it ends cancelled.
+ * → the row as left, or null when it could not be judged (nothing changed).
+ */
+async function compositeDefault(sql, row, actor, { authorization }) {
+  const items = await store.getItems(sql, row.id);
+  const item = items[0] || null;
+  const who = actor && actor.userId ? actor : { userId: null, username: 'mathis-sweep' };
+  const from = row.status;
+  let l = { landed: false };
+  if (item) {
+    try { l = await landed(sql, row, item); } catch (err) {
+      console.error('[mathis-actions] composite check failed:', err.message);
+      return null;
+    }
+  }
+  if (l.landed) {
+    const req = item.request || {};
+    const after = l.order || null;
+    const card = Object.assign({}, row.card, { status: 'partial' });
+    card.result = { ok: false, message: COMPOSITE_ORDER_SAVED, lines: [], orderLanded: true,
+      ...(after ? { link: linkFor(row.division, item.record_id) } : {}), undo: { offered: false, note: '' } };
+    const saved = await store.setState(sql, row.id, { status: 'partial', card, result: { ok: false, message: COMPOSITE_ORDER_SAVED, settled: true },
+      finished: true, fromStatus: from });
+    if (!saved) return null;
+    await store.setItem(sql, row.id, item.seq, { status: 'done', after,
+      afterPrint: after && req.undoProjection ? poSync.orderFingerprint(after, req.undoProjection) : null });
+    // A copy stored for a file no document holds is dropped (a registered one never is).
+    const dropped = await files.dropMintedKeys(sql, row, items.slice(1), authorization);
+    await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'settled_partial', userId: who.userId, username: who.username,
+      division: row.division, detail: { message: COMPOSITE_ORDER_SAVED, dropped } });
+    return saved;
+  }
+  const plan = item ? releasePlan(row, item) : null;
+  let released = 0, restored = 0;
+  if (plan && (plan.rowIds.length || plan.restore)) {
+    if (authorization) {
+      const rel = await invoke('purchase-orders', { method: 'POST', query: { division: plan.division }, body: {}, authorization,
+        mathis: { release: { orderId: plan.orderId, rowIds: plan.rowIds, restore: plan.restore } } });
+      if (rel.status !== 200) return null;
+      released = Number(rel.body && rel.body.released) || 0;
+      restored = Number(rel.body && rel.body.restored) || 0;
+    } else {
+      if (plan.rowIds.length) {
+        const out = await poSync.releaseActionRows(sql, { companyCode: row.company_code, division: plan.division, orderId: plan.orderId,
+          rowIds: plan.rowIds, username: row.username, via: 'mathis-release' });
+        released = out.released || 0;
+      }
+      if (plan.restore) {
+        const back = await poSync.restoreActionRows(sql, { companyCode: row.company_code, division: plan.division, orderId: plan.orderId,
+          sent: plan.restore.sent, figureLineIds: plan.restore.figureLineIds });
+        restored = back.restored || 0;
+      }
+    }
+  }
+  const dropped = await files.dropMintedKeys(sql, row, items.slice(1), authorization);
+  const message = `Cancelled${releasedText(released, restored)}. Nothing was saved.`;
+  const card = Object.assign({}, row.card, { status: 'cancelled' });
+  card.result = { ok: false, message, lines: [], undo: { offered: false, note: '' } };
+  const saved = await store.setState(sql, row.id, { status: 'cancelled', card, result: { ok: false, message }, finished: true, fromStatus: from });
+  if (!saved) return null;
+  await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'released', userId: who.userId, username: who.username,
+    division: plan ? plan.division : row.division, detail: { released, restored, dropped } });
+  return saved;
+}
+
+/** Cancel of an interrupted composite card with no runner: claimed first, then judged as above. */
+async function compositeCancelDefault({ sql, authz, authorization }, row, threadId) {
+  const co = authz.companyCode;
+  const claimed = await store.claimRelease(sql, { id: row.id, companyCode: co, userId: authz.userId, threadId });
+  if (!claimed) {
+    const now = await store.getAction(sql, { id: row.id, companyCode: co, userId: authz.userId });
+    if (now && now.status === 'cancelled') return { status: 200, body: { ok: true, card: clientCard(now, authz) } };
+    return { status: 409, body: { ok: false, error: 'This card can no longer be cancelled.', card: clientCard(now || row, authz) } };
+  }
+  let r = null;
+  try { r = await compositeDefault(sql, claimed, authz, { authorization }); } catch (err) {
+    console.error('[mathis-actions] composite cancel failed:', err.message);
+  }
+  if (!r) {
+    await unclaimRelease(sql, claimed).catch(() => {});
+    return { status: 503, body: { ok: false, error: 'The cancel did not finish. Try again.', card: clientCard(row, authz) } };
+  }
+  if (r.status === 'cancelled') return { status: 200, body: { ok: true, card: clientCard(r, authz) } };
+  return { status: 409, body: { ok: false, error: COMPOSITE_ORDER_SAVED, card: clientCard(r, authz) } };
 }
 
 // ── Reads ───────────────────────────────────────────────────────────────────
@@ -1939,4 +2169,7 @@ function statusLines(rows, authz) {
 module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
   undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
+  NEEDS_CAP, OLD_CONSOLE, OLD_PLACES, OLD_MAKE, OLD_TAGS,
+  // Lane G's runner (./composite.js) reads these.
+  landed, currentOrder, linkFor, buildRevert, unclaimRelease, compositeDefault,
 };

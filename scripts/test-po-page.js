@@ -821,8 +821,8 @@ console.log('\n[the phone]');
   // capture="environment" jumps straight to the rear camera, and on iOS that is
   // ALL it offers — a receipt photographed before signing in, or one a driver
   // sent through, could not be used at all.
-  assert('a photo already on the phone can be used',
-    /<input type="file" id="receipt-capture" accept="image\/\*" style="display:none"/.test(PAGE));
+  assert('a photo already on the phone can be used, or a PDF',
+    /<input type="file" id="receipt-capture" accept="image\/\*,application\/pdf,\.pdf" style="display:none"/.test(PAGE));
 
   // Close was the only way out of an undecodable photo, ending the attempt.
   assert('an undecodable photo offers another one',
@@ -901,6 +901,12 @@ console.log('\n[the receipt, when things go wrong]');
     assert('and the worst case fits inside the function it runs in',
       timeout * (retries + 1) < budget,
       `${timeout}ms x ${retries + 1} = ${timeout * (retries + 1)}ms vs ${budget}ms`);
+    // A PDF is read before the model is asked: that read's own limit, the
+    // model's worst case and five seconds to start the reader, inside the same.
+    const readMs = Number(((ep.match(/SCAN_PDF_READ_MS\s*=\s*([\d_]+)/) || [])[1] || '').replace(/_/g, ''));
+    assert('and a PDF\'s read, its model call and the reader\'s start fit too',
+      Number.isFinite(readMs) && readMs > 0 && readMs + timeout * (retries + 1) + 5000 < budget,
+      `${readMs}ms + ${timeout * (retries + 1)}ms + 5000ms vs ${budget}ms`);
   }
 }
 

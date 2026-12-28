@@ -452,6 +452,12 @@ CREATE INDEX IF NOT EXISTS idx_trucking_division ON trucking_entries(company_cod
 -- daily_tracking: add division column
 ALTER TABLE daily_tracking ADD COLUMN IF NOT EXISTS division TEXT NOT NULL DEFAULT 'turf';
 CREATE INDEX IF NOT EXISTS idx_dt_division ON daily_tracking(company_code, division);
+-- The rows of a division changed since a time (the change feed open job pages
+-- and Mathis read). scripts/run-schema.js builds it without holding writes up
+-- (CREATE INDEX CONCURRENTLY) before this file runs, so on a live database
+-- this line finds it there. Plain here: a CONCURRENTLY line cannot run inside
+-- a script sent as one string.
+CREATE INDEX IF NOT EXISTS idx_dt_company_division_updated ON daily_tracking (company_code, division, updated_at);
 
 -- company_board: add division column so each division has its own board
 ALTER TABLE company_board ADD COLUMN IF NOT EXISTS division TEXT NOT NULL DEFAULT 'turf';
@@ -2155,6 +2161,70 @@ ALTER TABLE mathis_messages
   ADD COLUMN IF NOT EXISTS attachment_ids JSONB;
 
 -- ─────────────────────────────────────────────────
+-- MATHIS TURN LEDGER — what each answer drew on (sharing, PR 2)
+--
+-- Written by api/ai/mathis.js through api/lib/mathis-share.js writeTurn, in
+-- one chained statement with the question and the answer. Nothing reads it
+-- yet. turns counts the turns this server has stored in a conversation and
+-- turn_no is the turn a message belongs to (a later share is a snapshot up
+-- to a turn). A server from before the ledger, still answering during a
+-- deploy, writes turn_no NULL and does not count its turn, so such a
+-- message is placed by its id, never by turn_no.
+-- sources_recorded is TRUE only on messages a production server wrote with
+-- their keys. An older server, a preview, or the one fallback write leaves it
+-- FALSE, and such a message is never shown to anyone else.
+-- access_mark is a short mark of the owner's access when the message was
+-- written (their levels, never their words), so a message stored without
+-- its keys is held back from its owner once their access has changed.
+--
+-- mathis_turn_sources holds one row per key a message drew on. ref says which
+-- part of the turn the key came from (d1, d2 and so on for each tool call in
+-- order, a for the question's attachments, scan for division names in the
+-- text, act, ctx, inh and ver). source_key names what was read, at the level
+-- it was read (a dataset per division and tier, a division, a library
+-- document, a job file, a change card and the like). detail keeps the
+-- fields, digest parts, query input and library chunks behind a key. No
+-- figure a tool read is copied in, but a query's input keeps its filter
+-- values as written (an amount included, which can be one Mathis read
+-- earlier in the turn) so the query can run again.
+-- ─────────────────────────────────────────────────
+ALTER TABLE mathis_threads
+  ADD COLUMN IF NOT EXISTS turns INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS turn_no INTEGER;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS sources_recorded BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS access_mark TEXT;
+
+CREATE TABLE IF NOT EXISTS mathis_turn_sources (
+    message_id    BIGINT  NOT NULL REFERENCES mathis_messages(id) ON DELETE CASCADE,
+    thread_id     BIGINT  NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    company_code  TEXT    NOT NULL,
+    ref           TEXT    NOT NULL,
+    source_key    TEXT    NOT NULL,
+    PRIMARY KEY (message_id, ref, source_key)
+);
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS source_doc_id BIGINT;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS label TEXT;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS detail JSONB;
+
+ALTER TABLE mathis_turn_sources
+  ADD COLUMN IF NOT EXISTS fetched_at TIMESTAMPTZ DEFAULT NOW();
+
+CREATE INDEX IF NOT EXISTS idx_mathis_turn_sources_thread
+    ON mathis_turn_sources (thread_id, message_id);
+
+-- ─────────────────────────────────────────────────
 -- MATHIS THREAD MARKS — one person's pins on conversations
 --
 -- One row per (person, conversation) that person has marked. pinned_at is
@@ -2164,8 +2234,9 @@ ALTER TABLE mathis_messages
 -- kept but neither listed nor counted. A mark goes with its conversation or
 -- its person (ON DELETE CASCADE), never otherwise.
 --
--- hidden_at and seen_through_id are for conversations shared with the person
--- (a later change): nothing writes them yet.
+-- hidden_at and seen_through_id are written for conversations shared with
+-- the person (MATHIS SHARES, below): Remove from my list, and how far they
+-- have read.
 --
 -- idx_mathis_thread_marks_thread backs the cascade from mathis_threads, so
 -- forgetting a conversation does not scan this table. The partial index is
@@ -2201,6 +2272,8 @@ CREATE INDEX IF NOT EXISTS idx_mathis_thread_marks_pins
 --              Never written for a Daily Tracking line (id 'dr-<row>'), which
 --              is re-derived from its row.
 --   daily_row  a job cost row (daily_tracking.row_id), scope = its division.
+--              Written for every row deleted, by any path. Those that named
+--              no order are swept after 90 days (api/lib/daily-row-ops.js).
 --
 -- reason is 'deleted' or 'moved' (moved_to then names the division the order
 -- went to). snapshot is the record as removed, which is what a restore puts
@@ -2239,16 +2312,22 @@ CREATE TABLE IF NOT EXISTS record_tombstones (
 CREATE INDEX IF NOT EXISTS idx_record_tombstones_num
     ON record_tombstones (company_code, kind, division, po_number);
 
+-- The records of a kind removed from a division since a time, and the age
+-- sweep of daily_row tombstones (api/lib/daily-row-ops.js).
+CREATE INDEX IF NOT EXISTS idx_record_tombstones_kind_scope_at
+    ON record_tombstones (company_code, kind, scope, deleted_at);
+
 -- ─────────────────────────────────────────────────
 -- RECORD TOMBSTONE REJECTS — what open tabs sent after a delete or a move
 --
 -- Append-only. A save from a tab opened before a delete or a move is answered
 -- "deleted" or "moved" and its record is not stored again. What it carried is
 -- kept here instead (capped at 64 KB), with who sent it and when, so the
--- restore card and the division's change log can show it. answer is 'deleted'
--- or 'moved'. The same payload from the same person for the same record is
--- stored once (a tab re-sends its list on every save). No foreign key to
--- users, so a deleted login keeps its history.
+-- restore card and the division's change log can show it. answer is
+-- 'deleted', 'moved' or 'stale'. The same payload from the same person for
+-- the same record is stored once (a tab re-sends its list on every save). No
+-- foreign key to users, so a deleted login keeps its history. Those of kind
+-- daily_row are swept after 90 days (api/lib/daily-row-ops.js).
 -- ─────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS record_tombstone_rejects (
     id            BIGSERIAL    PRIMARY KEY,
@@ -2270,6 +2349,24 @@ CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_rec
 
 CREATE INDEX IF NOT EXISTS idx_record_tombstone_rejects_div
     ON record_tombstone_rejects (company_code, division, created_at DESC);
+
+-- ─────────────────────────────────────────────────
+-- BLOB WRITE LEASES — a stored list's short write lease
+--
+-- A whole save of a stored list (api/lib/blob-entries.js) that met another
+-- save six times running takes its key's lease for five seconds, merges once
+-- more and writes, and drops the lease in that same write. While the lease
+-- stands every other write of the key waits. A lease whose holder died
+-- lapses at `until`, and the next writer takes it over. key is the company's
+-- key (company code, a colon, the key). holder is the request that holds it.
+-- The sweep removes leases past their time (api/cron/mathis-actions-sweep.js).
+-- A handful of rows at most, so no index beyond the key.
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS blob_write_leases (
+    key     TEXT         PRIMARY KEY,
+    holder  TEXT         NOT NULL,
+    until   TIMESTAMPTZ  NOT NULL
+);
 
 -- ============================================================
 -- MATHIS ACTIONS (Mathis action framework, PR 1b)
@@ -2371,6 +2468,106 @@ CREATE TABLE IF NOT EXISTS mathis_usage (
     turns         INTEGER       NOT NULL DEFAULT 0,
     PRIMARY KEY (company_code, user_id, day)
 );
+
+-- Scan Receipt on the Purchase Orders page reads PDFs as well as photos. Each
+-- PDF it sends to the model is counted here, in the same statement that checks
+-- the day's limit (api/ai/receipt-scan.js PDF_DAILY_READS). Photos are not
+-- counted. A row a PDF scan starts has turns 0, which Mathis adds to as before.
+ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS receipt_pdf_scans INTEGER NOT NULL DEFAULT 0;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS SHARES — a Mathis-page conversation shared with people in the
+-- company (sharing, PR 4: api/ai/mathis-module.js, api/lib/mathis-share.js)
+--
+-- One mathis_thread_shares row per shared conversation, written only by its
+-- owner: who it reaches (named people in mathis_thread_people, a division
+-- from a level, or the whole company from a level, which only a company
+-- admin may choose) and how far it is shared. through_turn is the
+-- conversation's turn count when Share (or Share the rest) was pressed, so
+-- a later question stays private, and through_message_id is the newest
+-- message then. version is bumped by every change, so a change sent from a
+-- stale tab is refused. A share never decides what anyone sees: each
+-- question and answer is checked against the reader's own access on every
+-- request. Shares and people go with the conversation, the owner or the
+-- person (ON DELETE CASCADE).
+--
+-- mathis_share_audit keeps one row per share, change, Share the rest,
+-- unshare and forget of a shared conversation: ids, levels, divisions,
+-- counts and turn numbers, never words or names. It also counts the
+-- hourly limit on sharing changes. It is append-only: the REVOKE makes an
+-- UPDATE, DELETE or TRUNCATE by the app's own role an error, and the two
+-- rules turn an UPDATE or DELETE that gets past it into nothing. It has no
+-- foreign key, so no cascade can take a row away.
+--
+-- mathis_usage.people_lookups counts a person's name searches in the share
+-- form per day (at most 200).
+--
+-- This text is frozen once pushed: a later change is an ADD COLUMN IF NOT
+-- EXISTS or a new CREATE INDEX IF NOT EXISTS below it, never an edit of a
+-- CREATE above (scripts/test-mathis-share-sql.js keeps a copy).
+-- ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS mathis_thread_shares (
+    id                  BIGSERIAL     PRIMARY KEY,
+    thread_id           BIGINT        NOT NULL UNIQUE REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    company_code        TEXT          NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    owner_id            INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    visibility          TEXT          NOT NULL DEFAULT 'people',
+    division            TEXT,
+    min_level           TEXT          NOT NULL DEFAULT 'basic',
+    through_turn        INTEGER       NOT NULL,
+    through_message_id  BIGINT        NOT NULL,
+    version             INTEGER       NOT NULL DEFAULT 1,
+    shared_at           TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_shares_audience
+    ON mathis_thread_shares (company_code, visibility, division);
+
+CREATE TABLE IF NOT EXISTS mathis_thread_people (
+    share_id      BIGINT        NOT NULL REFERENCES mathis_thread_shares(id) ON DELETE CASCADE,
+    thread_id     BIGINT        NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+    user_id       INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    company_code  TEXT          NOT NULL,
+    added_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (share_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_people_user
+    ON mathis_thread_people (company_code, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_thread_people_thread
+    ON mathis_thread_people (thread_id);
+
+CREATE TABLE IF NOT EXISTS mathis_share_audit (
+    id            BIGSERIAL     PRIMARY KEY,
+    company_code  TEXT          NOT NULL,
+    thread_id     BIGINT,
+    actor_id      INTEGER,
+    action        TEXT          NOT NULL,
+    detail        JSONB,
+    created_at    TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mathis_share_audit_actor
+    ON mathis_share_audit (company_code, actor_id, created_at DESC);
+
+REVOKE UPDATE, DELETE, TRUNCATE ON mathis_share_audit FROM CURRENT_USER;
+
+CREATE OR REPLACE RULE mathis_share_audit_no_update AS ON UPDATE TO mathis_share_audit DO INSTEAD NOTHING;
+
+CREATE OR REPLACE RULE mathis_share_audit_no_delete AS ON DELETE TO mathis_share_audit DO INSTEAD NOTHING;
+
+ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS people_lookups INTEGER NOT NULL DEFAULT 0;
+
+-- A follow-up (sharing PR 6): a reader's own new conversation, started from
+-- a conversation shared with them. seed_thread_id is the shared one and
+-- seed_through_turn how far it was shared when the follow-up started. Each
+-- turn re-reads only what the reader may see of it now, up to that turn.
+-- No foreign key: the shared one may be forgotten while the follow-up stays,
+-- and its answers are then held back (their thr: key).
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_thread_id BIGINT;
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_through_turn INTEGER;
 
 -- ─────────────────────────────────────────────────
 -- MATHIS GAPS — the questions it could not answer
@@ -3524,6 +3721,110 @@ CREATE TABLE IF NOT EXISTS equipment_tie_picks (
   PRIMARY KEY (company_code, division, old_norm, job_id)
 );
 
+-- MATHIS MAKES A DOCUMENT (C): a draft PDF, Excel, CSV or Word file made in
+-- the chat from the turn's own records, at the asker's level
+-- (api/lib/doc-make.js). Only its maker reads it, for 24 hours, and only
+-- while their access still covers what it was made from (made_keys judged
+-- as their own answer, and access_mark too when keys_tracked is false: a
+-- draft made on a preview or from an earlier answer with no keys). The
+-- bytes are in parts and the text the maker wrote beside them, so saving
+-- never reads the file again. Separate tables, not a library status, so no
+-- library read has to learn to skip drafts. One draft per turn (turn_id).
+-- The sweep (api/cron/mathis-actions-sweep.js) deletes expired drafts, and
+-- deleting the conversation deletes its drafts. Final before the first
+-- push: a later column comes by ALTER TABLE, never by editing this CREATE.
+-- Kept before the library section, which stays the file's last
+-- (scripts/test-mathis-library.js).
+CREATE TABLE IF NOT EXISTS mathis_made_drafts (
+  id              BIGSERIAL   PRIMARY KEY,
+  company_code    TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  owner_id        INTEGER     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  thread_id       BIGINT      NOT NULL REFERENCES mathis_threads(id) ON DELETE CASCADE,
+  turn_id         TEXT        NOT NULL,
+  format          TEXT        NOT NULL,
+  title           TEXT        NOT NULL,
+  filename        TEXT        NOT NULL,
+  content_type    TEXT        NOT NULL,
+  size_bytes      BIGINT      NOT NULL,
+  sha256          TEXT        NOT NULL,
+  part_count      INTEGER     NOT NULL,
+  text_chars      INTEGER     NOT NULL DEFAULT 0,
+  made_from_tier  TEXT        NOT NULL,
+  made_keys       JSONB       NOT NULL,
+  keys_tracked    BOOLEAN     NOT NULL DEFAULT FALSE,
+  access_mark     TEXT,
+  for_outside     BOOLEAN     NOT NULL DEFAULT FALSE,
+  pages           INTEGER,
+  row_count       INTEGER,
+  held_count      INTEGER     NOT NULL DEFAULT 0,
+  unknown_count   INTEGER     NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at      TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mathis_made_draft_parts (
+  draft_id      BIGINT      NOT NULL REFERENCES mathis_made_drafts(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  part_no       INTEGER     NOT NULL,
+  bytes         BYTEA       NOT NULL,
+  PRIMARY KEY (draft_id, part_no)
+);
+
+CREATE TABLE IF NOT EXISTS mathis_made_draft_text (
+  draft_id      BIGINT      NOT NULL REFERENCES mathis_made_drafts(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  chunk_no      INTEGER     NOT NULL,
+  text          TEXT        NOT NULL,
+  PRIMARY KEY (draft_id, chunk_no)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS mathis_made_drafts_turn_idx
+  ON mathis_made_drafts (company_code, owner_id, turn_id);
+
+CREATE INDEX IF NOT EXISTS mathis_made_drafts_live_idx
+  ON mathis_made_drafts (company_code, owner_id, expires_at);
+
+-- The card's own lines (made from what, what an outside file left out,
+-- prices left out), so a retried request gets the same card.
+ALTER TABLE mathis_made_drafts
+  ADD COLUMN IF NOT EXISTS card_notes JSONB;
+
+-- The day's count of drafts made, beside the day's turns (50 a day).
+ALTER TABLE mathis_usage
+  ADD COLUMN IF NOT EXISTS made_drafts INTEGER NOT NULL DEFAULT 0;
+
+-- The day's count of name lookups for tagging people on a library file
+-- (api/lib/mathis-tags.js, 200 a day), counted in the same statement that
+-- checks the day's limit.
+ALTER TABLE mathis_usage
+  ADD COLUMN IF NOT EXISTS tag_lookups INTEGER NOT NULL DEFAULT 0;
+
+-- Each confirmed change of tags on a library file (api/lib/mathis-tags.js),
+-- one row an attempt, written in the same statement that checks the hour's
+-- limit: `counted` is what it counts toward the 30 an hour (the people a tag
+-- or a put-back names, a removal counts 0), `ref` the change card it came
+-- from, so a card cut off after its change was saved still reads as done.
+-- A login deleted takes its rows with it; each login's rows older than 7
+-- days are cleared as it writes new ones.
+CREATE TABLE IF NOT EXISTS mathis_tag_changes (
+    id            BIGSERIAL    PRIMARY KEY,
+    company_code  TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    user_id       INTEGER      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    doc_id        BIGINT       NOT NULL,
+    counted       INTEGER      NOT NULL DEFAULT 0,
+    ref           TEXT,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+-- The hour's count for one login.
+CREATE INDEX IF NOT EXISTS idx_mathis_tag_changes_user
+  ON mathis_tag_changes (company_code, user_id, created_at);
+
+-- A change card's attempt, read when the card is settled.
+CREATE INDEX IF NOT EXISTS idx_mathis_tag_changes_ref
+  ON mathis_tag_changes (ref)
+  WHERE ref IS NOT NULL;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY — outside documents Mathis can search and read
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
@@ -3843,6 +4144,109 @@ CREATE TABLE IF NOT EXISTS mathis_plan_reader (
 ALTER TABLE mathis_library_docs
   ADD COLUMN IF NOT EXISTS made_from_tier TEXT;
 
+-- MATHIS SAVES A FILE IT MADE (docs8 D): made_keys. For a file Mathis made
+-- and its maker saved, the records it was made from, as the turn's keys were
+-- recorded ([{ key, detail }], api/lib/doc-make.js). Whoever opens, lists or
+-- re-files it must meet every key now (api/lib/mathis-made-audience.js). NULL
+-- for every upload. Kept before the folders section, which stays last.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS made_keys JSONB;
+
+-- PLAN REVIEW (step 3): a plan set's review report, written by the plan
+-- reader's cron (api/lib/plan-queue.js, api/lib/plan-review.js) from what was
+-- read off each sheet, and kept with its set (the row cascades with the
+-- document). One row per set and kind: 'review' now (later kinds name the
+-- set they compare against in against_doc_id). status is waiting, writing,
+-- ready or failed (checked in code, no CHECK: the values may grow).
+-- wait_reason says why a waiting row waits ('set_limit' or 'day_limit'), and
+-- waited_cap the set's cap when it stopped at the set limit (it waits until
+-- the cap changes). sections and body are the report, groups each sheet
+-- group's answer so far (a review cut off by the run's clock carries on
+-- without paying again), covered what each sheet was when the review was
+-- written and covered_hash its hash: a review whose hash differs from its
+-- sheets' now is out of date (worked out when read, never stored).
+-- tokens_in, tokens_out, cost_cents and the reservation columns are for the
+-- server's own limits and records: no page, answer or tool ever reads them.
+CREATE TABLE IF NOT EXISTS mathis_plan_reviews (
+  id                 BIGSERIAL   PRIMARY KEY,
+  doc_id             BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code       TEXT        NOT NULL,
+  kind               TEXT        NOT NULL DEFAULT 'review',
+  against_doc_id     BIGINT,
+  version            INTEGER,
+  status             TEXT        NOT NULL DEFAULT 'waiting',
+  wait_reason        TEXT,
+  waited_cap         INTEGER,
+  sections           JSONB,
+  body               TEXT,
+  groups             JSONB,
+  covered            JSONB,
+  covered_hash       TEXT,
+  tokens_in          INTEGER,
+  tokens_out         INTEGER,
+  cost_cents         INTEGER,
+  claim_token        TEXT,
+  claimed_at         TIMESTAMPTZ,
+  attempts           INTEGER     NOT NULL DEFAULT 0,
+  next_try_at        TIMESTAMPTZ,
+  reserved_cents     INTEGER     NOT NULL DEFAULT 0,
+  reserved_day_cents INTEGER     NOT NULL DEFAULT 0,
+  reserve_day        DATE,
+  error              TEXT,
+  armed_by           INTEGER,
+  armed_at           TIMESTAMPTZ,
+  written_at         TIMESTAMPTZ,
+  created_by         INTEGER,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_plan_reviews_one
+  ON mathis_plan_reviews (doc_id, kind, coalesce(against_doc_id, 0));
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_reviews_queue
+  ON mathis_plan_reviews (status, next_try_at);
+
+-- PLAN REVIEW (step 4): a set linked to a job (mathis_plan_sets.job_division
+-- and job_id), its items matched to that job's bid lines, and two revisions
+-- of a set compared. The reader's cron writes a 'match' row (one per set, for
+-- the job it names here) and a 'diff' row (the newer set, against_doc_id the
+-- older) in mathis_plan_reviews, under the review's own claim and limits.
+ALTER TABLE mathis_plan_reviews
+  ADD COLUMN IF NOT EXISTS job_division TEXT,
+  ADD COLUMN IF NOT EXISTS job_id       TEXT;
+
+-- One plan item (a quantity or a specification read off sheet seq sheet_id,
+-- item_key the hash of its kind, words and place) matched to one bid line
+-- of the linked job: bid_item_id the bid item's own id, cost_code and
+-- sub_code its codes (shown, and the key where a bid item has no id), or
+-- none of them for "not in the bid". how is 'model' (the reader's match,
+-- replaced when it matches again) or 'person' (a level 3's correction, which
+-- a new match never overwrites). One row per set, job, sheet and item: a
+-- correction sent twice lands once. item_text is the item's words as read
+-- (contacts and prices out), shown when a correction's item is no longer on
+-- its sheet. Quantities and money are never stored here: the bid's figures
+-- are read live. The rows go with the set.
+CREATE TABLE IF NOT EXISTS mathis_plan_matches (
+  id            BIGSERIAL   PRIMARY KEY,
+  doc_id        BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  job_division  TEXT        NOT NULL,
+  job_id        TEXT        NOT NULL,
+  sheet_id      INTEGER     NOT NULL,
+  item_key      TEXT        NOT NULL,
+  item_text     TEXT,
+  bid_item_id   TEXT,
+  cost_code     TEXT,
+  sub_code      TEXT,
+  how           TEXT        NOT NULL,
+  confidence    TEXT,
+  reason        TEXT,
+  created_by    INTEGER,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_plan_matches_one
+  ON mathis_plan_matches (doc_id, job_division, job_id, sheet_id, item_key);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
@@ -3908,3 +4312,84 @@ ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref
   ON mathis_library_folders (company_code, owner_id, create_ref)
   WHERE create_ref IS NOT NULL;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS LIBRARY TAGS — people told about a library file
+-- (api/lib/mathis-tags.js, api/lib/mathis-actions/kinds/tags.js)
+-- ─────────────────────────────────────────────────
+-- A tag is a pointer, never a grant: it puts a file on someone's "Shared
+-- with me" list and nothing else. Every read still runs the library's own
+-- rule for that person, so a tag on a file they cannot open shows them
+-- nothing. A tag is removed by setting removed_at (a tombstone, so Undo can
+-- put it back). A file deleted for good or a login deleted takes its tags
+-- with it. seen_at is set when the person opens, downloads or reads it.
+CREATE TABLE IF NOT EXISTS mathis_library_tags (
+    id             BIGSERIAL    PRIMARY KEY,
+    company_code   TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    doc_id         BIGINT       NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+    user_id        INTEGER      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tagged_by      INTEGER,
+    tagged_by_name TEXT,
+    note           TEXT,
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    seen_at        TIMESTAMPTZ,
+    removed_at     TIMESTAMPTZ,
+    removed_by     INTEGER
+);
+
+-- One live tag per person per file.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_tags_live
+  ON mathis_library_tags (doc_id, user_id)
+  WHERE removed_at IS NULL;
+
+-- A person's Shared with me list and its count.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_tags_person
+  ON mathis_library_tags (company_code, user_id)
+  WHERE removed_at IS NULL;
+
+-- ─────────────────────────────────────────────────
+-- MATHIS LIBRARY TRASH — a deleted file is kept 30 days, then purged
+-- (api/lib/mathis-library.js deleteDoc, restoreDoc, trashList, purgeTrash,
+-- api/cron/mathis-actions-sweep.js)
+-- ─────────────────────────────────────────────────
+-- Delete moves a finished library file to the trash: deleted_at is set and
+-- every reader in the library code leaves the row out. An admin who manages
+-- it (or, for a private file, its owner) can put it back for 30 days, then
+-- the sweep deletes it for good, with its parts and text (they cascade).
+-- Plan sets and unfinished uploads are still deleted at once.
+--
+-- While a file is in the trash its live filing is private to its uploader
+-- (visibility private, no division), so a build still running the library
+-- code from before the trash shows it to nobody else. Its real filing is
+-- kept beside it:
+--   trashed_own_*      the file's own filing when it was trashed, which a
+--                      put back into its folder restores
+--   trashed_* and trashed_owner_id
+--                      the narrowest of its own filing and every folder
+--                      above it then, which decides who may put it back and
+--                      the filing it gets at the top if its folder changed
+--                      or went
+-- deleted_by and deleted_by_name say who moved it there.
+--
+-- The CHECK rides on deleted_at's own ADD COLUMN, so it is added exactly
+-- once with the column: a plan set ('plans') is never in the trash, so the
+-- plan modules' reads and writes, which reach plan rows only, need no
+-- trash check. Additive only: ADD COLUMN IF NOT EXISTS and CREATE INDEX IF
+-- NOT EXISTS, safe to apply as often as a deploy likes.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ
+    CONSTRAINT mathis_library_docs_trash_kind_chk CHECK (deleted_at IS NULL OR kind IS DISTINCT FROM 'plans'),
+  ADD COLUMN IF NOT EXISTS deleted_by INTEGER,
+  ADD COLUMN IF NOT EXISTS deleted_by_name TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_visibility TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_division TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_own_min_level TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_visibility TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_division TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_min_level TEXT,
+  ADD COLUMN IF NOT EXISTS trashed_owner_id INTEGER;
+
+-- A company's trash (the trash list) and the sweep's oldest-first purge.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_trash
+  ON mathis_library_docs (company_code, deleted_at)
+  WHERE deleted_at IS NOT NULL;

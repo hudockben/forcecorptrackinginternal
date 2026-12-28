@@ -16,7 +16,8 @@
  *   - un-approve removes the injected row from both the blob and the table,
  *   - the driver best-effort matches the trucking roster.
  *
- * No DB or server required.
+ * The injections and removers run on a test database (PG_TEST_URL), the rest
+ * on the mock (scripts/lib/blob-db-sql.js).
  */
 
 const path = require('path');
@@ -43,7 +44,7 @@ function assert(label, cond) {
 // ── In-memory mock of the neon `sql` tagged template ────────────────────────
 // Backs three surfaces the helpers touch: app_data (blobs), dropdown_lists
 // (driver roster), and truck_division_entries (mirror table).
-function makeSql(initial = {}) {
+function mockSql(initial = {}) {
   const store = {
     appData:         new Map(Object.entries(initial.appData || {})),  // key → JS value
     driversMirror:   (initial.drivers   || []).slice(),   // dropdown_lists truck_drivers
@@ -147,6 +148,20 @@ function makeSql(initial = {}) {
     throw new Error('Unexpected query in mock: ' + q.slice(0, 80));
   };
   return { sql, store };
+}
+
+// The approve's injections and the un-approve's removers run on the test
+// database (PR 7A G2): they write Truck Tracking through a compare-and-set and
+// take rows out in one locked statement, which the mock above cannot answer.
+// The stored lists, the mirror and the billing mirror read here as they did
+// from the mock; the rosters and the timesheet entries stay on it.
+const { dbStore, appDataMap, rowsMap, icBySource } = require('./lib/blob-db-sql');
+const TDE_COLUMNS = ['id', 'task_number', 'actual_date', 'driver', 'unit', 'actual_start', 'actual_end',
+  'total_hours', 'haul_fee', 'haul_fee_override', 'haul_fee_payroll', 'customer', 'description', 'division'];
+function makeSql(initial = {}) {
+  return dbStore(mockSql(initial), {
+    co: CO, maps: { appData: appDataMap(), tde: rowsMap('truck_division_entries', TDE_COLUMNS), icMirror: icBySource() },
+  });
 }
 
 const CO = 'ACME';
@@ -274,13 +289,14 @@ const ubDay = (n = 1) => ({ dustLegs: Array.from({ length: n }, () => ({ dest: '
     assert('jobs: id equals the customer name', jobs.every(j => j.id === j.label));
   }
   {
-    // Legacy unscoped blob is used when the scoped key is absent.
+    // The bare key saved before companies were separated is no company's: a
+    // company with no list of its own is not offered its customers.
     const { sql } = makeSql({
       appData: { [LISTS_BLOB]: { drivers: [], customers: ['Legacy Co'], units: [] } },
     });
     const jobs = await truckingJobs(sql, CO);
-    assert('jobs: falls back to the legacy unscoped blob',
-      jobs.length === 1 && jobs[0].label === 'Legacy Co');
+    assert('jobs: never falls back to the old unscoped blob',
+      !jobs.some(j => j.label === 'Legacy Co'));
   }
   {
     // No blob at all → fall back to the dropdown_lists mirror.
@@ -469,11 +485,14 @@ const ubDay = (n = 1) => ({ dustLegs: Array.from({ length: n }, () => ({ dest: '
       }
     }
     {
+      // The bare key saved before companies were separated holds another
+      // company's prices: a haul is never priced from it.
       const { sql } = makeSql({
         appData: { [LISTS_BLOB]: { drivers: [], customers: [], units: [], rates: { 'Acme Materials': '99' } } },
       });
-      assert('the legacy unscoped lists blob is read too',
-        (await insertTruckingRow(sql, CO, entry())).haul_fee === 99);
+      const fee = (await insertTruckingRow(sql, CO, entry())).haul_fee;
+      assert('the old unscoped lists blob is never read for a price',
+        fee !== 99 && fee !== '99', JSON.stringify(fee));
     }
     {
       // A split day prices each haul from its OWN customer, which is the whole

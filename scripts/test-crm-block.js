@@ -343,10 +343,10 @@ const TURF_KEYS = (init) => Object.assign({ [K.people]: [], [K.companies]: [], [
 
 (async () => {
   // ── Source checks ──
-  section('Build 8 on every page (G4 raised it from 7); one leave prompt; no whole saves of a CRM key left');
+  section('Build 11 on every page (G4 raised it from 7 to 8, PR 6 G3 to 9, PR 6 G5 to 10, PR 6 G7 to 11); one leave prompt; no whole saves of a CRM key left');
   {
     const pages = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
-    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '8'`, /\nconst FCT_PAGE_REV = '8';\n/.test(read(f)));
+    for (const f of pages) ok(`${f}: FCT_PAGE_REV is '11'`, /\nconst FCT_PAGE_REV = '11';\n/.test(read(f)));
     let check = null;
     try { check = execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-kiewit-mansio.js'), '--check'], { cwd: ROOT, encoding: 'utf8' }); } catch (e) { check = null; }
     ok('kiewit-mansio.html is built from kiewit-pinetree.html (build-kiewit-mansio --check)', check !== null && /up to date/.test(check), check);

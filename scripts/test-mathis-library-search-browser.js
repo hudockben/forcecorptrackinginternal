@@ -531,8 +531,10 @@ function startServer() {
       await search(p, 'duplicate');
       await act(p, 'd:' + dDup, 'Delete');
       await p.waitForFunction(() => document.getElementById('libFindText').textContent === 'Nothing in the library matches \u201cduplicate\u201d.');
-      ok('deleted from a result: gone, "Nothing in the library matches \u201cduplicate\u201d.", the focus in the box', !(await shown(p)).some(r => r.key === 'd:' + dDup)
-        && (await q('SELECT 1 FROM mathis_library_docs WHERE id = $1', [dDup])).length === 0 && await focusIs(p, '#libQ'));
+      // Lane D0: a finished file deleted goes to the trash (its row kept, read by nobody).
+      ok('deleted from a result: gone (to the trash), "Nothing in the library matches \u201cduplicate\u201d.", the focus in the box', !(await shown(p)).some(r => r.key === 'd:' + dDup)
+        && (await q('SELECT 1 FROM mathis_library_docs WHERE id = $1 AND deleted_at IS NOT NULL', [dDup])).length === 1 && await focusIs(p, '#libQ')
+        && (await line(p)) === 'Moved to the trash. It is kept for 30 days.', await line(p));
 
       // Attached from a result: the drawer closes as from a folder; opened again, the search is still there.
       await search(p, 'concrete');

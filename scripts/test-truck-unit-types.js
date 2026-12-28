@@ -91,11 +91,17 @@ function newPage(state) {
     saves: 0,
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     tdDivPut() { sandbox.saves++; },
-    saveTruckLists() { sandbox.saves++; },
+    // Answered as the server answers a lists save it took: a rename marks
+    // the boards for saving once it is (_schedAfterLists).
+    saveTruckLists() { sandbox.saves++; return state.listsSaved || Promise.resolve(true); },
+    _divSaveSeq: 0,
+    schedReach: () => state.reach || 'any',
+    schedCanChange: () => (state.reach || 'any') === 'any',
     renderListsPanel() {}, renderTrackingTab() {}, renderScheduler() {},
     schedIsActive: () => false, schedSave() {}, calcHours: () => null,
     // Payroll owns the rows it injected; a rename must leave them alone.
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     driverLoginMap: {}, saveDriverLogins() {},
     // Both boards name the truck, so both are walked.
     SCHED_BOARDS: [{ id: 'trucking' }, { id: 'labor' }],
@@ -156,6 +162,7 @@ function renderPanel(state, drive) {
     schedSave() {}, calcHours: () => null, tdDivPut() {}, saveTruckLists() {},
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body
         : id === 'lists-tabs' ? tabs
@@ -267,7 +274,8 @@ function renderPanel(state, drive) {
     assert('the board is renamed too',
       p._schedStates.trucking.assignments['2026-08-27'][0].unit === '2757A',
       JSON.stringify(p._schedStates.trucking.assignments));
-    assert('and marked for saving', p.schedDirty > 0, String(p.schedDirty));
+    await new Promise(r => setImmediate(r));
+    assert('and marked for saving once the lists save is answered', p.schedDirty > 0, String(p.schedDirty));
     assert('another truck on the same day is untouched',
       p._schedStates.trucking.assignments['2026-08-27'][1].unit === 'Lowboy');
 
@@ -277,12 +285,21 @@ function renderPanel(state, drive) {
       (p.divTruckLists.removed.units || []).length === 0,
       JSON.stringify(p.divTruckLists.removed.units));
 
+    // What lets the server take the rename on a haul outside a level 1 or 2
+    // login's reach (api/lib/dispatch-entries.js): the lists say so.
+    assert('the lists record the old name as renamed into the new one',
+      p.divTruckLists.renamed && p.divTruckLists.renamed.units && p.divTruckLists.renamed.units['2757'] === '2757A',
+      JSON.stringify(p.divTruckLists.renamed));
+
     p.undoListChange();
     assert('undo puts the name back', p.divTruckLists.units[0].name === '2757',
       JSON.stringify(p.divTruckLists.units));
     assert('and the rows with it', p.divEntries[0].unit === '2757');
     assert('and the board with them',
       p._schedStates.trucking.assignments['2026-08-27'][0].unit === '2757');
+    assert('and the lists record the undo as the rename back',
+      p.divTruckLists.renamed.units['2757A'] === '2757' && !p.divTruckLists.renamed.units['2757'],
+      JSON.stringify(p.divTruckLists.renamed));
   }
 
   console.log('\n[a payroll row keeps the old name, and is said so]');

@@ -641,8 +641,12 @@ function deleteTargets(text, families) {
   };
   for (const o of deleteObjects(joinScaleName(text))) {
     const { w, i, obj, head, p, container, containerHead, only } = o;
-    // "remove the contact from the Rebar #4 row": a field of that row.
-    if (ONE_RECORD.has(containerHead)) continue;
+    // "remove the contact from the Rebar #4 row": a field of that row. A
+    // change order on a bid line is the line's own record, never a field of
+    // it (PR 4 G4: "delete change order 2 on the bid line for cost code 2100 /
+    // 05", "… from the 2100 / 05 bid line"): the bid line's delete, no other.
+    const coOnLine = ONE_RECORD.has(containerHead) && families.includes('bid-line') && obj.some(x => /^changeorders?$/.test(x));
+    if (ONE_RECORD.has(containerHead) && !coOnLine) continue;
     const rest = w.slice(p).join(' ');
     const removing = /^remov/.test(w[i]);
     // "remove the Geotech Report.pdf from the Submittals folder": out of a
@@ -652,6 +656,7 @@ function deleteTargets(text, families) {
       const nouns = RECORD_NOUNS[f];
       if (!nouns) continue;
       if (only && only !== f) continue;
+      if (coOnLine && f !== 'bid-line') continue;
       // A list read on past its clause (G6) counts only when it ends on the
       // family's record noun, or is taken off the family's list by name; and
       // never when a member of it is a field ("remove the SCA status and dates
@@ -683,6 +688,9 @@ function deleteTargets(text, families) {
       if (headOfAnother(f, o, families)) continue;
       // G8: a construction template's or a Scale of Economy entry's delete (g8Deletes).
       if (G8_FAMILIES.has(f)) { if (g8Deletes(f, o)) add(f, o); continue; }
+      if (f === 'scheduler-booking') { if (sbDeleteKind(o)) { add(f, o); kinds[f] = sbKinds(o, kinds[f]); } continue; }
+      // PR 4 G6: a Construction Schedule row's delete (csRowDeletes).
+      if (f === 'conschedule') { if (csRowDeletes(o)) add(f, o); continue; }
       if (f === 'pick-list' && families.includes('scale') && g8Deletes('scale', o)) continue;
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
@@ -690,6 +698,8 @@ function deleteTargets(text, families) {
       if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (f === 'fuel' || f === 'fuel-admin' || f === 'quarry-sales') { if (g5Deletes(f, o)) add(f, o); continue; }
       if (G6_FAMILIES.has(f) && g6Field(o)) continue;
+      // F0: one job's own Field Type or Scope of Work is that job's box, never the list's entry (cardBoxDelete).
+      if (f === 'pick-list' && cardBoxDelete(o)) continue;
       if (f === 'crm') { if (crmDeletes(o)) add(f, o); continue; }
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
@@ -899,6 +909,460 @@ function g8Deletes(f, o) {
   return ['from', 'off', 'out', 'in'].includes(w[p]) && CONTAINER_RE[f].test(w.slice(p + 1).join(' '));
 }
 
+// ── PR 7E G3: the crew Scheduler's bookings, site times, notes and crews ────
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names none of these reads exactly as before.
+//
+// scheduler-booking: a booking named ("Pat's booking", "rebook"), a job's
+// site or shop time, a note line on the Scheduler, a saved crew; or a person
+// or machine put, scheduled, assigned, sent, booked or taken onto or off a
+// job on a day the user names ("put Pat on Test Job 100 tomorrow", "remove
+// Pat from Test Job 100 on Monday"). Never a question (HELP_RE), and never
+// another family's request: time sheets and time off, hauls and dispatch,
+// templates and the construction schedule, the crew list and who is on or off
+// the Scheduler (people), a job's row on the board (scheduler-board), fuel,
+// orders and reports. A person or machine put on a job, or a crew, is read
+// only where no other family's record is named.
+const SB_DAY = /\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekdays?|(?:this|next)\s+week|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)\b/i;
+const SB_BOOKING = /\b(?:re-?)?bookings?\b/i;
+const SB_TIMES = /\b(?:site|shop)\s+times?\b/i;
+const SB_NOTE = /\bnote\s+lines?\b|\bscheduler\s+notes?\b|\bnotes?\b(?=(?:[^.?!]|\.(?=\S))*\bscheduler\b(?!(?:'s)?\s+board))/i;
+const SB_CREW = /\bcrews?\b(?!\s*(?:'s\s+)?(?:lists?|rosters?|time\s*-?\s*sheets?|hours|entr(?:y|ies)|pay|rates?|lunch|leads?|leaders?|foreman|foremen|size|costs?)\b)/i;
+const SB_ON = /\b(?:(?:re-?)?book(?:s|ing)?|put|puts|putting|schedul(?:e|es|ing)|assign(?:s|ing)?|send|sends|sending)\s+(?!me\b|us\b|in\b|it\s+in\b|out\b|a\s+(?:meeting|call|room|flight|hotel|trip)\b)(?:[^.?!]|\.(?=\S)){1,80}?\b(?:on|onto|to|at|for)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
+const SB_MOVE = /\bmov(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){1,80}?\bfrom\b(?:[^.?!]|\.(?=\S)){1,80}?\bto\b/i;
+const SB_OFF = /\b(?:take|takes|taking|pull|pulls|pulling|remove|removes|removing|delete|deletes|deleting)\s+(?!me\b|us\b|a\s+look\b)(?:[^.?!]|\.(?=\S)){1,60}?\b(?:off|from)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
+const SB_NOT = /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bhaul(?:s|ing|ed)?\b|\bdispatch(?:es|ing)?\b|\btons?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\bvacations?\b|\bpto\b|\bsick\b|\bconstruction\s+schedules?\b|\btemplates?\b|\bcrew\s+lists?\b|\bmeetings?\b/i;
+// The families before this one, by name (read through FAMILY_NOUNS, so F0's
+// pick list is its own): the families added after it (PR 4's job and planner,
+// whose words weigh this one's) are never read here, so a phrase reads as it
+// did before them, and the two never read each other in a loop.
+const SB_BEFORE = Object.keys(FAMILY_NOUNS);
+const SB_OTHER = t => NOUN_RE.test(t) || FUEL_NOUN.test(t)
+  || SB_BEFORE.some(f => f !== 'scheduler-booking' && FAMILY_NOUNS[f].test(t));
+// "cost code 100" in a booking is its code, not the pick list of codes.
+const SB_CODE = /\b(?:cost|sub)[\s-]*codes?\s*(?:#\s*)?\d[\w.-]*/gi;
+function bookingNamed(t) {
+  if (SB_NOT.test(t)) return false;
+  if (SB_BOOKING.test(t) || SB_TIMES.test(t) || SB_NOTE.test(t)) return !FAMILY_NOUNS['scheduler-board'].test(t);
+  const u = t.replace(SB_CODE, ' ');
+  // A list is a pick list's, never the board's.
+  if (SB_OTHER(u) || /\blists?\b/i.test(u)) return false;
+  return SB_CREW.test(u) || (SB_DAY.test(u) && (SB_ON.test(u) || SB_MOVE.test(u) || SB_OFF.test(u)));
+}
+FAMILY_NOUNS['scheduler-booking'] = { test: t => bookingNamed(String(t == null ? '' : t)) };
+// Its own verbs, each with its object: booked, put, scheduled, assigned or
+// sent on or to something; taken or pulled off; moved from one to another; a
+// time or note cleared. "Take a look at the bookings" changes nothing.
+FAMILY_VERBS['scheduler-booking'] = { test: t => SB_ON.test(t) || SB_MOVE.test(t) || SB_OFF.test(t)
+  || /\b(?:re-?)?book(?:s|ing)?\s+(?!me\b|us\b)\w/i.test(t) || /\bclear(?:s|ing)?\s+(?!up\b|my\s+head\b)\w/i.test(t) };
+RECORD_NOUNS['scheduler-booking'] = new Set(['booking', 'bookings', 'crew', 'crews']);
+CONTAINER_RE['scheduler-booking'] = /\bbookings\b|\bcrews\b/;
+FAMILY_KINDS['scheduler-booking'] = ['sched.booking.delete', 'sched.crews.delete'];
+DELETE_KINDS.push('sched.booking.delete', 'sched.crews.delete');
+const SB_CREW_NOUNS = new Set(['crew', 'crews']);
+const SB_BOOKING_NOUNS = new Set(['booking', 'bookings']);
+const SB_PLACE_NOT = new Set(['scheduler', 'board', 'list', 'roster', 'timesheet', 'timesheets']);
+const sbDayWord = x => SB_DAY.test(x);
+/** Is a delete word's object a booking or a saved crew (G3)? Which of the two deletes, or null. */
+function sbDeleteKind(o) {
+  const { obj, head, w, p, container, containerHead } = o;
+  if (o.neg) return null;
+  const off = ['from', 'off', 'out'].includes(w[p]);
+  // "Remove Sam from the Test Crew North crew": a member taken off a crew, its change.
+  if (off && (SB_CREW_NOUNS.has(containerHead) || container.some(x => SB_CREW_NOUNS.has(x)))) return null;
+  if (SB_BOOKING_NOUNS.has(head) || obj.some(x => SB_BOOKING_NOUNS.has(x))) return 'sched.booking.delete';
+  if (SB_CREW_NOUNS.has(head) || obj.some(x => SB_CREW_NOUNS.has(x))) return 'sched.crews.delete';
+  if (FIELD_WORDS.has(head)) return null;
+  // "Remove Pat from Test Job 100 on Monday": a person or machine taken off a
+  // job on a day named, never off the Scheduler or its board.
+  const rest = w.slice(p + 1);
+  if (off && !rest.some(x => SB_PLACE_NOT.has(x)) && sbDayWord(rest.join(' '))) return 'sched.booking.delete';
+  return null;
+}
+const sbKinds = (o, had) => [...new Set((had || []).concat(sbDeleteKind(o) || []))];
+
+// ── PR 4 G2: a job's own fields, the year it counts in, its planner days ───
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names neither reads exactly as before.
+//
+// job: a job's Info field named with a job or project word ("set the Elm
+// Park job's status to Complete", "change the GC on job 24-118"), or a field
+// only a job has (its contract value, retention, projected completion,
+// prevailing wage, superintendent, the year it counts in on the Home tab).
+// A purchase order's, a row's or a line's field with no job word names no
+// job ("set the status of PO-0043 to Closed").
+const JOB_WORD = /\b(?:jobs?|projects?)\b/i;
+const JOB_FIELD = new RegExp([
+  /\bstatus\b|\bcontract\s+(?:type|value|amount|days)\b|\brevised\s+(?:contract\s+)?amount\b|\bretention\b/,
+  /\bstart\s+date\b|\bend\s+date\b|\bprojected\s+completion\b|\bsq(?:uare)?\.?\s*f(?:ee)?t\b|\bsqft\b/,
+  /\baddress\b|\bcity\b|\bscopes?\s+of\s+works?\b|\bscope\b|\bnotes?\b|\bclient(?:\s+contact)?\b|\bgeneral\s+contractor\b|\bgc\b|\bproject\s+manager\b|\bpm\b/,
+  /\bsuperintendent\b|\bestimator\b|\bprevailing\s+wage\b|\bexecutive\s+report\b|\brollup\b|\bsite\b|\bfield\s+type\b/,
+  /\bjob\s+(?:number|name)\b|\bproject\s+name\b|\bassign(?:ed|s|ing)?\b|\bunassign\w*/,
+  /\b(?:complete|in\s+progress|(?:on|off)\s+hold|awarded|bidding)\b|\bhome\s+(?:tab\s+)?year\b|\bcounts?\s+in\b|\bcount(?:s|ing)?\b[^.?!]{0,80}?\bin\s+(?:19|20)\d{2}\b/,
+].map(r => r.source).join('|'), 'i');
+const JOB_ONLY = /\bcontract\s+(?:value|amount|days)\b|\brevised\s+contract\b|\bretention\b|\bprojected\s+completion\b|\bprevailing\s+wage\b|\bgeneral\s+contractor\b|\bsuperintendent\b|\bestimator\b|\bhome\s+(?:tab\s+)?year\b|\bset\s+years\b|\byear\b[^.?!]{0,40}\bcounts?\s+in\b|\bcount(?:s|ing)?\s+in\s+(?:19|20)\d{2}\b/i;
+// Words or a picture of the jobs asked for ("a count of jobs by status in
+// 2025", "put the job notes in a table", "a chart of job status counts",
+// "put together a summary of the job status"): a read, never a job's change.
+const JOB_READ_ASK = /\b(?:charts?|graphs?|tables?|summary|summaries|breakdowns?|totals?|spreadsheets?|pdfs?|exports?|overview|rundown|counts?|tally)\s+(?:of|on|for|by|showing|with)\b|\b(?:in|into|as|onto)\s+(?:a|an)\s+(?:[\w-]+\s+)?(?:table|chart|graph|list|spreadsheet|pdf|summary|report)\b|\bput(?:s|ting)?\s+together\b/i;
+// A job's own field, said as the job's: "the job status", "the Elm Park
+// job's notes", "the job card's field type", "the notes on the job" (never "the Job Status report" or "the
+// Field Type dropdown on the job card": a report's, a list's).
+const JOB_FIELD_WORDS = 'status|contract\\s+(?:type|value|amount|days)|revised\\s+(?:contract\\s+)?amount|retention|start\\s+date|end\\s+date|projected\\s+completion'
+  + '|sq(?:uare)?\\.?\\s*f(?:ee)?t|sqft|address|city(?:\\s*\\/\\s*state)?|scopes?\\s+of\\s+works?|scope|notes?|client(?:\\s+contact)?|general\\s+contractor|gc|project\\s+manager|pm'
+  + '|superintendent|estimator|prevailing\\s+wage|site|field\\s+type|number|name|home\\s+(?:tab\\s+)?year|assigned\\s+(?:employees|equipment|crew)';
+const JOB_FIELD_NOT = 'reports?|dropdowns?|drop-downs?|lists?|options|choices|box(?:es)?|columns?|filters?|charts?|templates?|menus?|pickers?|selects?|types?|fields?';
+// "…on the Willow Bend Fields job": the job's name between, a word at a time,
+// never a preposition or an order ("the notes on PO-0043 for the … job"), and
+// never the job's own record of another kind ("on the … job's procurement sheet").
+const JOB_NAME_WORD = "(?!(?:for|on|of|in|to|from|at|with|by|and|or|the|a|an)\\b)(?!p\\.?o\\.?s?\\b|po[\\s#-]*\\d)[\\w'.&/-]+";
+const JOB_ATTACHED = new RegExp(`\\b(?:jobs?|projects?)(?:\\s+cards?)?(?:'s|s')?\\s+(?:${JOB_FIELD_WORDS})\\b(?!\\s+(?:${JOB_FIELD_NOT})\\b)`
+  + `|\\b(?:${JOB_FIELD_WORDS})\\s+(?:of|on|for|in)\\s+(?:the\\s+|this\\s+|that\\s+|our\\s+)?(?:${JOB_NAME_WORD}\\s+){0,6}?(?:jobs?|projects?)\\b(?!['\u2019]s\\b)`, 'i');
+// Fields no other record has (a job's retention, its projected completion,
+// the year it counts in): the job's even beside another record's words. Not
+// the people a job names (an estimator or superintendent is a CRM contact
+// type too), its prevailing wage (Manage Lists' rates) or contract value.
+const JOB_STRONG = /\bcontract\s+(?:amount|days)\b|\brevised\s+contract\b|\bretention\b|\bprojected\s+completion\b|\bhome\s+(?:tab\s+)?year\b|\bset\s+years\b|\byear\b[^.?!]{0,40}\bcounts?\s+in\b|\bcount(?:s|ing)?\s+in\s+(?:19|20)\d{2}\b/i;
+// Another record named (an order, a row, a deadline, a contact, a report, a
+// list, a planner day...): its field, unless the field is said as the job's.
+// A Daily Tracking row or entry is one, though no family of this gate
+// covers it: "the field type on the daily row for the … job" is the row's.
+const DAILY_ROW_NAMED = /\bdaily\s+(?:tracking\s+)?(?:rows?|entr(?:y|ies))\b|\bdaily\s+tracking\b/i;
+const otherNamed = t => NOUN_RE.test(t) || DAILY_ROW_NAMED.test(t) || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && familyNamed(f, t));
+// A change to the job's own record beside a crew booking: "put job MR-101
+// on hold tomorrow" (the day reads it as a booking too), "restore job MR-101
+// and put Pat Example on it Monday". Where the job itself is what is changed
+// (jobRecordChange, with G5's words below) and the booking is the only other
+// record named, the job's tools are offered beside the Scheduler's. An
+// order, a Daily Tracking row or any other family's record named still
+// closes the job's. The Scheduler's own reading is untouched (SB_BEFORE
+// holds no job), so the two never read each other in a loop.
+const namedBesides = t => NOUN_RE.test(t) || DAILY_ROW_NAMED.test(t)
+  || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && f !== 'scheduler-booking' && familyNamed(f, t));
+// Read again with the days taken out: a family that gives way to a booking
+// still closes the job's ("put job MR-101 on hold tomorrow and add a change
+// order": the day reads a booking, and a bid line yields to one). Where a
+// booking is read, its cost or sub code is its own, as bookingNamed reads
+// it, never the pick list's codes or a bid line ("… and book Pat Example on
+// job MR-102 cost code 100 on Monday").
+const SB_DAYS = new RegExp(SB_DAY.source, 'gi');
+const namedBesidesBooking = t0 => {
+  const t = bookingNamed(t0) ? t0.replace(SB_CODE, ' ') : t0;
+  return namedBesides(t) || namedBesides(t.replace(SB_DAYS, ' '));
+};
+const jobBesideBooking = t => jobRecordChange(t) && !namedBesidesBooking(t);
+// A job named: the word job or project, a job number ("job 24-118", "MR-101";
+// never an order's, "PO-0043"), or a record phrase. A word only a job has
+// (its estimator, retention, home year...) names no job by itself: an
+// estimator or superintendent is a CRM contact type too, a retention line is
+// a report's, "set the retention to 5% on PO-0043" is the order's, and "set
+// the estimator for the CRM contact" the CRM's; so with no job named, the CRM
+// and pick-list turns are offered only their own tools. A record phrase names
+// the job by a capitalised name (case-sensitive; intent's other patterns are
+// not): right after the field ("the retention on Maple Run Fields", "the home
+// year for Maple Run Fields"; never "for the CRM contact" or "on the
+// Report"), or before the count-in words in the same clause ("make Maple Run
+// Fields count in 2025", "the year Maple Run Fields counts in"; a capitalised
+// first verb, "Set to count in 2024", is no name). A lowercase name is none:
+// the person says "job" or gives the number.
+const JOB_NUMBER = /\b(?:job|project)\s*#?\s*[A-Z0-9][\w-]*\d|\b(?!PO-)[A-Z]{1,5}-\d{2,}\b/;
+const JOB_NAME_CAP = "(?!(?:CRM|Report|Reports|PO|POs|Procurement|Manage|Mathis)\\b)[A-Z][\\w'&.-]*(?:\\s+[A-Z][\\w'&.-]*){0,5}";
+const JOB_NAME_AFTER = new RegExp(`^\\s+(?:[Oo]n|[Ff]or|[Oo]f)\\s+(?:the\\s+)?${JOB_NAME_CAP}`);
+const JOB_NAME_COUNTS = new RegExp(`\\b(?!(?:Set|Make|Move|Change|Put|Have|Let|Count|Please|Can|Could|Would|The)\\b)${JOB_NAME_CAP}(?:\\s+(?:to|should|now|will))?\\s+counts?\\s+in\\b`);
+const JOB_ONLY_ALL = new RegExp(JOB_ONLY.source, 'gi');
+function jobRecordPhrase(t) {
+  for (const m of t.matchAll(JOB_ONLY_ALL)) if (JOB_NAME_AFTER.test(t.slice(m.index + m[0].length))) return true;
+  return JOB_NAME_COUNTS.test(t);
+}
+const jobPointed = t => JOB_WORD.test(t) || JOB_NUMBER.test(t) || jobRecordPhrase(t);
+// The list meant, not a job's box: "as a field type", the field types' or
+// scope of work's dropdown, list, choices or options, "to the field types",
+// "to the scope of work" (not "to the scope of work on the Maple job").
+const JOB_LIST_MEANT = /\bas\s+an?\s+field[\s-]+type\b|\b(?:field[\s-]+types?|scopes?\s+of\s+works?)\s+(?:drop[\s-]?downs?|lists?|choices|options)\b|\bto\s+the\s+field[\s-]+types\b|\bto\s+(?:the\s+)?scopes?\s+of\s+works?\b(?!\s+(?:on|for|of)\b)/i;
+// A job number names a job as the word does ("set the status of MR-101 to
+// Complete", "put MR-101 on hold", "change the field type on MR-101"): each
+// is read as "job" where the job's words are weighed.
+const JOB_NUMBER_ALL = new RegExp(JOB_NUMBER.source, 'g');
+// One job's own Field Type or Scope of Work taken off it, the job named by
+// the word or its number ("remove the field type from job MR-101", "remove
+// Hybrid from MR-101's field types", "remove the Hybrid field type from the
+// Pinwheel Park Field job"): the job's box (F0's cardBoxDelete), so the
+// job's change, never the list's delete.
+const jobBoxTakenOff = t => deleteObjects(t).some(o => cardBoxDelete(o) && (JOB_WORD.test(o.w.join(' ')) || JOB_NUMBER.test(t)));
+// One job's own Field Type or Scope of Work given a value, the job named
+// anywhere in the request: "On the Willow Bend Fields job set the field type
+// to Synthetic (and the scope of work to Full Conversion)", "set field type
+// Synthetic on the Willow Bend Fields job", "on the … job set the scope of
+// work to … and the field type to …". The box is said singular (the plural
+// is the list's), a set or change word gives it its value ("to Synthetic",
+// "as Synthetic", or the value right after it), and one job is named: its
+// number, or a word before "job" or "project" (F0's BOX_ONE_JOB: "the
+// Willow Bend Fields job", "this job"; never "the job card", "each job" or
+// "all jobs"). No list word ("the field type options", "the Scope of Work
+// list"), no Daily Tracking row (whose Field Type is the row's own), and no
+// record of another family but the pick list's, which "field type" opens
+// as it did (the list's tools stay beside the job's).
+const JOB_BOX_SET = new RegExp('\\b(?:set|sets|setting|change|changes|changing|make|makes|making|update|updates|updating|switch|switches|switching)\\s+'
+  + '(?:(?:the|its|their|this|that)\\s+)?(?:field[\\s-]+type|scope\\s+of\\s+work)\\s+(?:to\\s+(?:be\\s+)?|as\\s+)?'
+  + '(?!(?:on|for|of|in|from|at|by|with|and|or|to|into|onto|off|is|was|list|lists|drop[\\s-]?downs?|options|choices|menus?)\\b)[\\w"\'\u2018\u201c]', 'i');
+const JOB_BOX_LIST = /\b(?:drop[\s-]?downs?|lists?|choices|options|menus?|pickers?|manage[\s-]+lists?|pick[\s-]*lists?)\b/i;
+const JOB_BOX_NOT = /\bdaily\b|\brows?\b|\bentr(?:y|ies)\b|\btime\s*-?\s*sheets?\b|\bhauls?\b|\bloads?\b/i;
+const otherThanList = t => NOUN_RE.test(t) || Object.keys(FAMILY_NOUNS).some(f => f !== 'job' && f !== 'pick-list' && familyNamed(f, t));
+// Never some jobs or every job ("on every Turf job", "for each open job",
+// "for any new job"): a value for the jobs as a whole is the list's.
+const BOX_SOME_JOBS = /\b(?:every|each|all|any)\s+(?:[\w-]+\s+){0,2}(?:jobs?|projects?)\b/i;
+const jobBoxSet = t => JOB_BOX_SET.test(t) && !JOB_BOX_LIST.test(t) && !JOB_BOX_NOT.test(t) && !BOX_SOME_JOBS.test(t)
+  && (JOB_NUMBER.test(t) || BOX_ONE_JOB.test(clauseWords(t).join(' '))) && !BOX_ALL_JOBS.test(clauseWords(t).join(' ')) && !otherThanList(t);
+const JOB_SITE_PLACE = /\b(?:jobs?|projects?)[\s-]+sites?\b/gi;
+function jobNamed(t) {
+  if (JOB_READ_ASK.test(t)) return false;
+  if (jobBoxTakenOff(t)) return true;
+  const tj = t.replace(JOB_NUMBER_ALL, 'job');
+  if (!(JOB_ONLY.test(t) || (JOB_WORD.test(tj) && JOB_FIELD.test(t)))) return false;
+  if (!jobPointed(t) || JOB_LIST_MEANT.test(t)) return false;
+  // "The job site" is the place (where a crew or a load goes), not the
+  // job's Site field: read as one word, it says no field of the job's
+  // ("set the job site for MR-101 to East Lot", nothing else named, still
+  // opens the job's tool below). With a Daily Tracking row named, only a
+  // field no row has is the job's ("in daily tracking change the field type
+  // on job MR-101" is the rows').
+  const attached = JOB_ATTACHED.test(tj.replace(JOB_SITE_PLACE, 'jobsite')) && !DAILY_ROW_NAMED.test(t);
+  return attached || JOB_STRONG.test(t) || jobBoxSet(t) || !otherNamed(t) || jobBesideBooking(t);
+}
+FAMILY_NOUNS.job = { test: t => jobNamed(t) };
+// A name put on or taken off a job's assigned list; a job put on hold or
+// taken off it; a job counted in a year ("count the Elm Park job in 2025",
+// never "count the jobs" or "count how many"); one of its fields cleared.
+const JOB_CLEAR = CLEAR_FIELD(JOB_FIELD_WORDS.replace(/\|number\|name\|/, '|job\\s+(?:number|name)|'));
+const JOB_VERBS = /\b(?:un)?assign(?:s|ing)?\b|\b(?:put(?:s|ting)?|plac(?:e|es|ing))\b(?!\s+(?:together|me|us)\b)(?:[^.?!]|\.(?=\S)){0,80}?\bon\s+hold\b|\btak(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){0,80}?\boff\s+(?:of\s+)?hold\b|\bcount(?:s|ing)?\s+(?!(?:of|how|up|all|them|jobs|projects|the\s+(?:number|jobs|projects))\b)(?:[^.?!]|\.(?=\S)){0,80}?\bin\s+(?:19|20)\d{2}\b/i;
+// ("a blank contract amount" describes one: no clear asked for.)
+FAMILY_VERBS.job = { test: t => JOB_VERBS.test(t) || JOB_CLEAR.test(t.replace(/\b(?:a|an|the|is|are|was|were)\s+(?:blank|clear)\b/gi, '_')) };
+FAMILY_KINDS.job = [];
+// planner: a job's Projection Planner (the Daily Production Rate view), or
+// a half day, a no-work day or a rain day put on a bid line. Never the
+// Scheduler's board or crew schedule: a message that names the Scheduler
+// names no planner.
+const PLANNER_NAMED = /\b(?:projection|production)\s+planner\b|\bdaily\s+production\s+rate\b|\bplanner\b|\b(?:half[\s-]+day|no[\s-]+work(?:\s+day)?|rain\s+day)\b(?=[^.?!]*\b(?:sub[\s-]*code|cost[\s-]*code|bid\s+line)\b)/i;
+const PLANNER_NOT = /\bscheduler\b/i;
+// A half day on a code is a Scheduler booking's too (a booking keeps a half
+// day; it has no rain or no-work day): where the request reads as a booking
+// ("book Pat Example for a half day on TJ-100 cost code 100 on Friday"), only
+// the planner's own words or its own days name the planner.
+const PLANNER_WORD = /\b(?:projection|production)\s+planner\b|\bdaily\s+production\s+rate\b|\bplanner\b|\bno[\s-]+work(?:\s+day)?\b|\brain\s+day\b/i;
+FAMILY_NOUNS.planner = { test: t => PLANNER_NAMED.test(t) && !PLANNER_NOT.test(t)
+  && (PLANNER_WORD.test(t) || !FAMILY_NOUNS['scheduler-booking'].test(t)) };
+FAMILY_VERBS.planner = /\bplan(?:s|ning)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bbook(?:s|ing)?\b/i;
+FAMILY_KINDS.planner = [];
+
+// ── PR 4 G3: a job's invoices, Turf's combined invoices, a contract by year ─
+// Added after the families before them, and reading nothing of theirs but
+// G2's job words: every phrase that names neither reads exactly as before.
+//
+// invoice: an invoice of a job ("add an invoice to job MR-101", "date
+// invoice 1001 on the Maple Run Fields job", "delete invoice 2 on MR-101"),
+// or a combined invoice ("combine an invoice between MR-101 and MR-102").
+// Never a supplier's or a vendor's invoice, one on a purchase order, a
+// delivery or a ticket with no job word ("attach the invoice to PO-0043"),
+// or a read asked for. An invoice's own number ("INV-1001") names no job.
+const INVOICE_WORD = /\binvoices?\b/i;
+const COMBINED_INVOICE = /\b(?:combined|combo|shared)\s+invoices?\b|\binvoices?\s+(?:shared|split|combined)\s+(?:between|among|across|over|by)\b|\bcombin(?:e|es|ing)\b[^.?!]{0,60}?\binvoices?\b/i;
+const INVOICE_NOT = /\b(?:suppliers?|vendors?)(?:'s|s'|’s)?\s+(?:[\w-]+\s+){0,2}?invoices?\b|\binvoices?\s+(?:from|of|by)\s+(?:the\s+|a\s+|our\s+)?(?:suppliers?|vendors?)\b/i;
+const INVOICE_PO = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\bdeliver(?:y|ies)\b|\btickets?\b/i;
+// The invoice's own number ("invoice 1001", "invoice #INV-9") set aside before
+// the job is looked for, never the word job or project after it ("add
+// invoice job 1001": job 1001 is the job).
+const INVOICE_OWN_NUMBER = /\binvoices?\s*(?:#|no\.?|number)?\s*(?!(?:jobs?|projects?)\b)[A-Z0-9][\w-]*/gi;
+function invoiceNamed(t) {
+  if (!INVOICE_WORD.test(t) || JOB_READ_ASK.test(t) || INVOICE_NOT.test(t)) return false;
+  if (INVOICE_PO.test(t) && !JOB_WORD.test(t)) return false;
+  if (COMBINED_INVOICE.test(t)) return true;
+  return jobPointed(t.replace(INVOICE_OWN_NUMBER, 'invoice'));
+}
+FAMILY_NOUNS.invoice = { test: t => invoiceNamed(t) };
+// An invoice dated, combined or shared, split over jobs, renumbered.
+FAMILY_VERBS.invoice = /\bdat(?:e|es|ing)\s+(?:the\s+|that\s+|this\s+)?invoices?\b|\bcombin(?:e|es|ing)\b|\bshar(?:e|es|ing)\b|\bsplit(?:s|ting)?\b|\bre-?number(?:s|ing)?\b/i;
+RECORD_NOUNS.invoice = new Set(['invoice', 'invoices']);
+CONTAINER_RE.invoice = /\binvoices\b/;
+FAMILY_KINDS.invoice = ['job.invoice.delete', 'job.combo.delete'];
+DELETE_KINDS.push('job.invoice.delete', 'job.combo.delete');
+// contract-split: a Turf job's contract by year ("split the contract on job
+// MR-101 between 2025 and 2026", "set 2025's part of the contract to 40,000",
+// "put all of the contract in one year"). Never a purchase order's or a
+// subcontract's, nor a read asked for.
+const SPLIT_CONTRACT = /\bcontracts?\b/i;
+const SPLIT_WORDS = /\bby\s+years?\b|\bper\s+year\b|\beach\s+year\b|\bsplit(?:s|ting)?\b|\bin\s+one\s+year\b|\bpart\s+of\s+the\s+contract\b|\b(?:19|20)\d{2}(?:'s|’s)?\s+part\b|\b(?:earlier|later|another)\s+year\b/i;
+function splitNamed(t) {
+  if (!SPLIT_CONTRACT.test(t) || !SPLIT_WORDS.test(t) || JOB_READ_ASK.test(t)) return false;
+  return !(G5_PO_RE.test(t) && !JOB_WORD.test(t));
+}
+FAMILY_NOUNS['contract-split'] = { test: t => splitNamed(t) };
+FAMILY_VERBS['contract-split'] = /\bsplit(?:s|ting)?\b|\bstart(?:s|ing)?\b|\bdrop(?:s|ping)?\b|\bclear(?:s|ing)?\b|\bput(?:s|ting)?\b|\bspread(?:s|ing)?\b|\bdivid(?:e|es|ing)\b/i;
+FAMILY_KINDS['contract-split'] = [];
+
+// ── PR 4 G6: a job's Construction Schedule (its rows and its header) ───────
+// Added after the families before them, and reading nothing of theirs: every
+// phrase that names no Construction Schedule reads exactly as before.
+//
+// conschedule: a construction schedule, or a Gantt chart, named. Never with
+// a template named (G8's: a template saved from a schedule, or one applied to
+// it, which is done on the Construction Schedule tab), nor the Scheduler (the
+// crew board): those name no schedule's change here.
+const CS_NAMED = /\bconstruction\s+schedules?\b|\bgantt(?:\s+charts?)?\b/i;
+const CS_NOT = /\btemplates?\b|\bscheduler\b/i;
+FAMILY_NOUNS.conschedule = { test: t => CS_NAMED.test(t) && !CS_NOT.test(t) };
+// A row pushed out, flagged as off-field work, or a box of it cleared.
+FAMILY_VERBS.conschedule = /\bpush(?:es|ed|ing)?\b|\bflag(?:s|ged|ging)?\b|\bclear(?:s|ed|ing)?\b|\bcomplete\s+(?:the|this|that|row|task)\b/i;
+RECORD_NOUNS.conschedule = new Set(['row', 'rows', 'task', 'tasks', 'milestone', 'milestones', 'divider', 'dividers']);
+CONTAINER_RE.conschedule = /\bconstruction\s+schedules?\b|\bgantt\b/;
+FAMILY_KINDS.conschedule = ['conschedule.row.delete'];
+DELETE_KINDS.push('conschedule.row.delete');
+// A box of a row ("the deliverable", "the end date", "the subcode"), or of
+// the header ("the PM", "the heading"): cleared, the row stays.
+const CS_FIELD_HEADS = new Set(['status', 'priority', 'start', 'end', 'date', 'dates', 'duration', 'durations', 'timing', 'code', 'codes', 'subcode',
+  'subcodes', 'sub', 'description', 'descriptions', 'deliverable', 'deliverables', 'done', 'pct', 'percent', 'percentage', 'flag', 'off-field',
+  'header', 'heading', 'title', 'pm', 'manager', 'company', 'name', 'dependency', 'dependencies', 'link', 'links']);
+/** Is a delete word's object a row of a Construction Schedule (G6)? Never the schedule itself, never a box of a row. */
+function csRowDeletes(o) {
+  const { obj, head, w, p, containerHead } = o;
+  if (o.neg) return false;
+  const nouns = RECORD_NOUNS.conschedule;
+  if (CS_FIELD_HEADS.has(head)) return false;
+  // A box taken off one row ("the deliverable from the Sod install task").
+  if (PART_OFF.includes(w[p]) && nouns.has(containerHead) && !nouns.has(head)) return false;
+  // The schedule itself is no row. A backstop only: "delete the construction
+  // schedule" reads as the report family's schedule delete before it gets
+  // here (headOfAnother), and the server refuses a schedule's delete from
+  // chat at every level (mathis-knobs.js scheduleRefusal).
+  if (/^schedules?$/.test(head) && obj.includes('construction')) return false;
+  if (nouns.has(head)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  if (obj.some(x => nouns.has(x))) return true;
+  // A row named and taken off (or deleted in) the schedule: "remove Sod
+  // install from the construction schedule".
+  return ['from', 'off', 'out', 'in', 'on'].includes(w[p]) && CONTAINER_RE.conschedule.test(w.slice(p + 1).join(' '));
+}
+
+// ── PR 4 G5: a new job, a job archived or brought back; the bonus figures ──
+// Added after the families before them: every phrase that names none of
+// these reads exactly as before. G2's job test is widened, never narrowed.
+//
+// job: a new job or project made ("create a new job called Elm Park", "add
+// a project in Paving named Lot 4", "set up a new job"), or one archived or
+// brought back ("archive the Elm Park job", "unarchive job 24-118", "restore
+// the Maple project", "bring the Maple job back"). Never a job's number,
+// name, class or other part added ("add a job number to PO-0043", "add a new
+// job class"), never a read ("a table of archived jobs"), and never with
+// another record named (an order, a timesheet, a document, a planner day),
+// nor the Scheduler ("add a new job to the scheduler": its board's). A job's
+// other things are none either: "a new job estimate", "a new job safety
+// analysis", "a new job board post", "a new job description".
+const JOB_PART_AFTER = '(?![\\s-]+(?:numbers?|names?|class(?:es)?|types?|codes?|cards?|notes?|status|sites?|folders?|files?|documents?|costs?|schedules?|lists?|templates?|reports?|fields?'
+  + '|estimates?|safety|boards?|posts?|postings?|openings?|listings?|descriptions?|applications?|applicants?|offers?|titles?|sheets?|tickets?|photos?'
+  + '|budgets?|quotes?|bids?|hazards?|walks?|binders?|packets?|logs?|meetings?|briefings?|orders?|analys[ie]s|plans?|summar(?:y|ies)|overviews?)\\b)';
+const JOB_NEW = new RegExp('\\b(?:creat(?:e|es|ing)|add(?:s|ing)?|mak(?:e|es|ing))\\s+(?:(?:a|an|another|one)\\s+(?:new\\s+)?|new\\s+)(?:job|project)\\b' + JOB_PART_AFTER
+  + '|\\b(?:set(?:s|ting)?\\s+up|start(?:s|ing)?|open(?:s|ing)?)\\s+(?:(?:a|an|another)\\s+)?new\\s+(?:job|project)\\b' + JOB_PART_AFTER, 'i');
+const JOB_ARCHIVING = /\b(?:un-?)?archiv(?:e|es|ing)\b|\brestor(?:e|es|ing)\b/i;
+// "bring … back" brings a job back only where the thing brought back is one:
+// the words between ("bring the Maple job back", "bring Maple Run Fields
+// back"), or, where there are none, those after "back" to their first
+// preposition ("bring back job 24-118"), hold a job or project word or a job
+// number, or are a capitalised name. Never "bring the truck back to the yard
+// for the Elm Park job".
+const BRING_BACK = /\bbring(?:s|ing)?\s+((?:[^.?!]|\.(?=\S)){0,60}?)\s*\bback\b\s*((?:[^.?!]|\.(?=\S)){0,80})/gi;
+const BRING_STOP = /\s+(?:to|on|onto|in|into|from|for|at|with|by|off|out|as|and|so)\b[\s\S]*$/i;
+const BRING_NAME = new RegExp(`^(?:the\\s+)?${JOB_NAME_CAP}$`);
+function jobBroughtBack(t) {
+  for (const m of t.matchAll(BRING_BACK)) {
+    const obj = (m[1] || '').trim() || (m[2] || '').replace(BRING_STOP, '').trim();
+    if (obj && (JOB_WORD.test(obj) || JOB_NUMBER.test(obj) || BRING_NAME.test(obj))) return true;
+  }
+  return false;
+}
+// The job itself changed (read beside a crew booking: jobBesideBooking): a
+// new job made (JOB_NEW), or the job put on or taken off hold, given a status
+// by name ("mark job MR-101 complete", "set job MR-101 to In Progress"),
+// archived, unarchived, restored or brought back. The job is the object: the
+// word job or project, with its number or a name before it ("job MR-101",
+// "the Elm Park job"), its number ("MR-101"), or "it" or "that one" back to
+// a job named before. Never a person or a crew put on hold ("put Pat Example
+// on job MR-101 on hold tomorrow", "put the crew on hold"), a booking
+// restored ("restore the booking for Pat Example on job MR-101"), a part of
+// the job ("restore the job notes"), nor some or every job. A number after
+// the job word is the job's, kept whole: "job 7's booking" is the booking's,
+// never "job" with " 7's booking" after it.
+const JR_NUM = '(?:\\s*#\\s*|\\s+)(?=[A-Z0-9-]*\\d)[A-Z0-9][\\w-]*';
+const JR_JOB = new RegExp('^(?!(?:a|an|any|each|every|all|some|no|other|another|new)\\b)(?:(?:the|this|that|our)\\s+)?'
+  + `(?:${JOB_NAME_WORD}\\s+){0,6}?(?:job|project)(?:(?=(?<jrNum>${JR_NUM}))\\k<jrNum>|(?!${JR_NUM}))\\b${JOB_PART_AFTER}(?!['\u2019]s\\b)`, 'i');
+const JR_NUMBER = /^(?:the\s+)?(?!PO-)[A-Z]{1,5}-\d{2,}\b(?!['\u2019]s\b)/;
+const JR_BACK = /^(?:it|that\s+one|this\s+one)\b/i;
+// Where the job's words stop and the request goes on ("restore job MR-101
+// and …", "archive job MR-101 tomorrow"), never more words of a noun ("the
+// project manager").
+const JR_ENDS = /^(?:$|[,.;:!?)]|\s+(?:and|then|so|also|too|please|now|again|first|today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|next|this|on|for|to|in|at|from|by|with|back|as|before|after|but|once|\d))/i;
+/** Is `s` (the words after a change verb) the job? With `whole`, the job and nothing more; else the job, then the rest of the request. */
+function jobObject(s, before, whole) {
+  const x = String(s || '').trim();
+  const m = JR_JOB.exec(x) || JR_NUMBER.exec(x) || (jobPointed(before) ? JR_BACK.exec(x) : null);
+  return Boolean(m) && (whole ? m[0].length === x.length : JR_ENDS.test(x.slice(m[0].length)));
+}
+// Each verb is read on its own (a look-ahead, so a second verb in the same
+// request is read too): "put Pat Example on job MR-101 tomorrow and put it on hold".
+const JR_SPAN = '((?:[^.?!]|\\.(?=\\S)){1,60}?)';
+const JR_HOLD = new RegExp(`\\b(?:put(?:s|ting)?|plac(?:e|es|ing))\\s+(?=${JR_SPAN}\\s+(?:back\\s+)?on\\s+hold\\b)`
+  + `|\\btak(?:e|es|ing)\\s+(?=${JR_SPAN}\\s+off\\s+(?:of\\s+)?hold\\b)`, 'gi');
+const JR_STATUS = new RegExp('\\b(?:mark(?:s|ing)?|set(?:s|ting)?|mak(?:e|es|ing)|chang(?:e|es|ing)|switch(?:es|ing)?|mov(?:e|es|ing)|updat(?:e|es|ing))\\s+'
+  + `(?=${JR_SPAN}\\s+(?:(?:its\\s+|the\\s+)?status\\s+)?(?:(?:as|to|into|back\\s+to)\\s+(?:be\\s+)?)?`
+  + '(?:bidding|awarded|in[\\s-]+progress|(?:substantially\\s+)?completed?|(?:on|off)\\s+hold)\\b)', 'gi');
+const JR_LIFE = /\b(?:un-?)?archiv(?:e|es|ing)\s+|\brestor(?:e|es|ing)\s+/gi;
+// A new job's booking or crew, or a new job put on the crew's board, is the
+// Scheduler's, never a job made ("create a new job booking for Pat Example",
+// "add a new job crew", "create a new job for the crew tomorrow", "add a new
+// job to the crew board tomorrow"). Nor is a new job's file ("create a new
+// job memo", "a new job spreadsheet"): beside a booking it opens no job.
+const JR_NEW = new RegExp(JOB_NEW.source, 'gi');
+const JR_NEW_NOT = new RegExp('^(?:[\\s-]+(?:re-?)?book(?:ings?|ed)?\\b|[\\s-]+crews?\\b|[\\s-]+assignments?\\b'
+  + '|[\\s-]+(?:pdfs?|spreadsheets?|workbooks?|excel|xlsx?|csv|docs?|docx|word|memos?|memorand(?:um|a)|letters?|rfqs?|rfis?|checklists?|forms?|drawings?|specs?|specifications?)\\b'
+  + '|\\s+(?:to|on|onto|in|into|for)\\s+(?:(?:the|a|my|our|this|that|today\'?s|tomorrow\'?s|[a-z]+day\'?s|next\\s+week\'?s)\\s+)?'
+  + '(?:crews?|(?:crew\\s+)?(?:board|schedule|scheduler)s?)\\b)', 'i');
+// The Scheduler's board and crew are its own ("add a new job to the scheduler").
+const JOB_LIFE_NOT = /\bscheduler\b/i;
+function jobRecordChange(t) {
+  // The Scheduler named keeps a new job, an archive and a restore closed
+  // beside a booking too ("add a new job to the scheduler and assign Pat
+  // Example to it Monday"), as it does alone (jobLifeNamed).
+  const life = !JOB_LIFE_NOT.test(t);
+  if (life) for (const m of t.matchAll(JR_NEW)) if (!JR_NEW_NOT.test(t.slice(m.index + m[0].length))) return true;
+  for (const m of t.matchAll(JR_HOLD)) if (jobObject(m[1] || m[2], t.slice(0, m.index), true)) return true;
+  for (const m of t.matchAll(JR_STATUS)) if (jobObject(m[1], t.slice(0, m.index), true)) return true;
+  if (!life) return false;
+  for (const m of t.matchAll(JR_LIFE)) if (jobObject(t.slice(m.index + m[0].length), t.slice(0, m.index), false)) return true;
+  for (const m of t.matchAll(BRING_BACK)) {
+    const between = (m[1] || '').trim();
+    if (jobObject(between || (m[2] || '').replace(BRING_STOP, ''), t.slice(0, m.index), true)) return true;
+  }
+  return false;
+}
+function jobLifeNamed(t) {
+  if (JOB_READ_ASK.test(t) || (otherNamed(t) && !jobBesideBooking(t)) || JOB_LIFE_NOT.test(t)) return false;
+  return JOB_NEW.test(t) || ((JOB_ARCHIVING.test(t) || jobBroughtBack(t)) && jobPointed(t));
+}
+const JOB_NOUNS_BEFORE_G5 = FAMILY_NOUNS.job;
+FAMILY_NOUNS.job = { test: t => JOB_NOUNS_BEFORE_G5.test(t) || jobLifeNamed(t) };
+// An archive word is a change asked for (CHANGE_VERBS has no archive): so
+// is "bring … back".
+const JOB_VERBS_BEFORE_G5 = FAMILY_VERBS.job;
+const JOB_ARCHIVE_VERB = /\b(?:un-?)?archiv(?:e|es|ing)\b|\bbring(?:s|ing)?\b(?:[^.?!]|\.(?=\S)){0,60}?\bback\b/i;
+FAMILY_VERBS.job = { test: t => JOB_VERBS_BEFORE_G5.test(t) || JOB_ARCHIVE_VERB.test(t) };
+// bonus: the Financials tab's bonus figures ("set the bonus overhead to 8%",
+// "change the bonus share to 40 percent", "set overhead to 7 on Financials").
+// Never a person's bonus pay (a timesheet's, payroll's, a crew's), and never
+// a figure with no bonus or Financials word ("the share of the invoice").
+const BONUS_NAMED = /\bbonus(?:es)?\b(?=(?:[^.?!]|\.(?=\S))*?(?:\b(?:percent(?:ages?)?|figures?|settings?|overhead|target|share|split)\b|%))|\b(?:overhead|target|share)\b(?:[^.?!]|\.(?=\S)){0,60}?\bbonus\b|\bfinancials?\b(?=(?:[^.?!]|\.(?=\S))*?\b(?:overhead|target|share)\b)|\b(?:overhead|target|share)\b(?:[^.?!]|\.(?=\S)){0,60}?\bfinancials?\b/i;
+const BONUS_NOT = /\b(?:pay(?:check|roll|stubs?)?|timesheets?|crew|employees?|wages?|hourly|signing)\b/i;
+FAMILY_NOUNS.bonus = { test: t => BONUS_NAMED.test(t) && !BONUS_NOT.test(t) && !JOB_READ_ASK.test(t) };
+FAMILY_VERBS.bonus = /\b(?:lower(?:s|ing)?|bump(?:s|ing)?|increas(?:e|es|ing)|decreas(?:e|es|ing))\b/i;
+FAMILY_KINDS.bonus = [];
+
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of
 // files on this turn, never a file's text. A turn is a filing request when it
@@ -907,7 +1371,7 @@ function g8Deletes(f, o) {
 // a third word; and it does not name the library as the place without a vault
 // destination. "attach" or "upload" with a file on this turn needs no
 // destination: the tool asks where, with buttons.
-const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post', 'po.create.files', 'po.delivery.files'];
 // "file" is a verb only when no determiner or question word comes before it.
 const FILE_NOT_VERB_BEFORE = new Set(['this', 'that', 'the', 'a', 'an', 'my', 'your', 'which', 'what', 'these', 'those', 'any',
   'each', 'every', 'one', 'our', 'their', 'his', 'her', 'its', 'whose', 'same', 'new', 'old', 'last', 'first', 'next']);
@@ -926,44 +1390,324 @@ function words(message) {
     .split(/[^a-z0-9.'#-]+/).map(w => w.replace(/^['.#-]+|['.,-]+$/g, '').replace(/'s$/, '')).filter(Boolean);
 }
 
-/** { filing, help } from the typed words and the number of files on this turn. */
-function readFiling(message, fileCount) {
+// A file from an earlier message of this conversation is pointed at by one of
+// these (docs8 A): "upload this to documents", "put it in Permits".
+const POINTER_WORDS = new Set(['this', 'that', 'it', 'these', 'those', 'them']);
+
+// ── More places (docs8 B): only for a console that claims 'places' ──────────
+// "post" files ("post this PDF to the Safety Center"); the Safety Center, the
+// report logo and the library are places. "library" is the place only after
+// "to", "into", "in" or "under" ("save this to my library", "in my library
+// folder Specs"): "put my library photos in the Photos folder" names where
+// the files come from, and stays a Documents filing. Without the claim none
+// of these words counts, and the gate answers as it always did.
+const PLACE_ROW_KINDS = ['library.file', 'branding.logo'];
+const PLACE_FILE_KINDS = ['safety.document.post'];
+const POST_VERB_RE = /^post(?:s|ing)?$/;
+// "post" after a determiner or a describing word is a noun ("compare this to
+// the latest post on the Safety Center").
+const POST_NOT_VERB_BEFORE = new Set([...FILE_NOT_VERB_BEFORE, 'latest', 'recent', 'previous', 'blog', 'weekly', 'daily', 'safety',
+  'social', 'facebook', 'job', 'site', 'news']);
+// "keep", "drop" and "move" file a chat file only into a place named with
+// them ("keep this in my library", "drop this in the Safety Center", "move
+// this to my library folder Specs"); "move this file to Permits" stays the
+// Documents family's.
+const PLACE_VERB_RE = /^(?:keep(?:s|ing)?|drop(?:s|ped|ping)?|move[sd]?|moving)$/;
+// A job's Documents named as the place: Documents, a job, General, an order.
+const DOCS_PLACE_RE = /\bdocuments\b|\bdocs\b|\bjob(?:'s|s)?\b|\bgeneral\b|\bnon[\s-]?job\b|\bp\.?\s?o\b|\bpurchase\s+orders?\b/i;
+const LIB_DEST_RE = /\b(?:to|into|in|inside|under)\s+(?:(?:my|our|the)\s+)?(?:mathis\s+)?library\b|\b(?:to|into|in|inside|under)\s+my\s+files\b/i;
+const SAFETY_CENTER_RE = /\bsafety\s+cent(?:er|re)\b/i;
+const LOGO_RE = /\blogo\b/i;
+// The report logo as the place, never as the file ("put the company logo in
+// my library" files a logo into the library): "as our report logo", "to the
+// logo", "use this as our logo", "make this the report logo", "set this as
+// the logo", "change the report logo to this", "replace our logo with this
+// image".
+const LOGO_PLACE_RE = /\b(?:as|to|into|for|on)\s+(?:(?:our|the|a|my|company(?:'s)?|report(?:s|'s)?|reporting|customer|new)\s+){0,3}logo\b/i;
+const USE_AS_LOGO_RE = /\b(?:use|set)\s+(?:[\w'.-]+\s+){1,4}?as\s+(?:[\w'.-]+\s+){0,3}?logo\b/i;
+const LOGO_FILE = "(?:this|that|it|the\\s+(?:attached\\s+)?(?:image|picture|photo|file|png|jpe?g)|an?\\s+(?:image|picture|photo|file|png|jpe?g)|my\\s+(?:image|picture|photo|file))";
+const SET_LOGO_RE = new RegExp(`\\b(?:make|makes|making)\\s+${LOGO_FILE}\\s+(?:(?:our|the|a|my|company(?:'s)?|new|report(?:s|'s)?)\\s+){1,3}logo\\b`
+  + `|\\b(?:change|changes|changing|update|updates|updating|replace|replaces|replacing|swap|switch|set)\\s+(?:(?:our|the|a|my|company(?:'s)?|report(?:s|'s)?|current)\\s+){0,3}logo\\s+(?:to|with|for)\\s+${LOGO_FILE}\\b`, 'i');
+// Words about the report logo, for what is said about filing ("can you
+// change our report logo?"): a change word, then "logo".
+const LOGO_TALK_RE = /\b(?:change|update|replace|swap|set|use|upload|add|new|put)\b[^.?!]{0,40}?\blogo\b/i;
+const logoPlace = t => LOGO_PLACE_RE.test(t) || USE_AS_LOGO_RE.test(t) || SET_LOGO_RE.test(t);
+
+/**
+ * { filing, help } from the typed words and the number of files on this turn.
+ * hadFiles (docs8 A): a file was attached to an earlier question of this
+ * conversation. Then a request to file it counts with no file on this turn:
+ * a filing verb that starts a clause, as a request ("upload this to
+ * documents", "ok, attach it", "can you put it in Permits?"), where "attach"
+ * or "upload" needs no place and another filing verb needs one in the same
+ * clause, with the words pointing at a file ("this", "that", "it", or a file
+ * word). A filing verb asked about or told of ("where did I upload it?", "did
+ * you file it in Permits?", "I attach receipts every week") or used as a
+ * noun ("read my upload") is not a request. Which earlier file is still tied
+ * to the typed words at the card (files.js resolveFiles).
+ */
+function readFiling(message, fileCount, hadFiles, opts) {
   const t = textOf(message);
   const help = HELP_RE.test(t);
-  if (!t || help) return { filing: false, help };
-  const w = words(message);
+  const places = Boolean(opts && opts.places);
+  const none = { filing: false, help, places: [] };
+  if (!t || help) return none;
   const files = Number(fileCount) || 0;
+  const now = filingIn(t, files, false, places);
+  if (now.filing) return Object.assign({ help }, now);
+  if (files > 0 || !hadFiles) return none;
+  for (const c of requestClauses(t, places ? REQUEST_PLACE_VERB_RE : REQUEST_VERB_RE)) {
+    const r = filingIn(c, 0, true, places);
+    if (r.filing) return Object.assign({ help }, r);
+  }
+  return none;
+}
+
+/**
+ * Is this text a filing request? { filing, places }. `earlier`: a file from
+ * an earlier question can be the one filed. `places` (docs8 B): the console
+ * claims 'places', and the places the words name are read.
+ */
+function filingIn(t, files, earlier, places) {
+  const w = words(t);
+  const no = { filing: false, places: [] };
+  // A file word as a third word already counts (below); "this", "that" or
+  // "it" counts only when a file was attached earlier.
+  const pointer = earlier && w.some(x => POINTER_WORDS.has(x));
+  // docs8 B: the places these words name, for a console that claims 'places'.
+  const placeKinds = () => {
+    const out = [];
+    // "to my library", or a folder named with no library word and no word of
+    // a job's Documents ("in my Specs folder" may be a library folder: the
+    // builders ask). "my library photos" names where the files come from.
+    if (LIB_DEST_RE.test(t) || (!LIBRARY_RE.test(t) && !DOCS_PLACE_RE.test(t) && w.some(x => x === 'folder' || x === 'folders'))) out.push('library.file');
+    if (SAFETY_CENTER_RE.test(t)) out.push('safety.document.post');
+    if (logoPlace(t)) out.push('branding.logo');
+    return out;
+  };
+  // "use this as our report logo", "make this the report logo": a file put
+  // somewhere, with no filing verb.
+  if (places && (USE_AS_LOGO_RE.test(t) || SET_LOGO_RE.test(t)) && (files > 0 || earlier || w.some(x => FILE_WORDS.has(x)))) {
+    return { filing: true, places: ['branding.logo'] };
+  }
   const verbs = [];
+  const placeNamed = places && (LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || LOGO_PLACE_RE.test(t));
   w.forEach((x, i) => {
     // With a file on this turn, "link this file to PO-0042" files it (G2):
     // the Documents family's link is for a file already in Documents.
-    if (!FILING_VERB_RE.test(x) && !(files > 0 && LINK_VERB_RE.test(x))) return;
+    if (!FILING_VERB_RE.test(x) && !(files > 0 && LINK_VERB_RE.test(x)) && !(places && placeVerbAt(w, i)) && !(placeNamed && PLACE_VERB_RE.test(x))) return;
     if (/^fil(e|es|ing)$/.test(x) && i > 0 && FILE_NOT_VERB_BEFORE.has(w[i - 1])) return;
     verbs.push(i);
   });
-  if (!verbs.length) return { filing: false, help };
+  if (!verbs.length) return no;
   const dests = [];
-  w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x)) dests.push(i); });
+  const logoDest = places && LOGO_PLACE_RE.test(t);
+  w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x) || (logoDest && x === 'logo')) dests.push(i); });
   for (let i = 0; i + 1 < w.length; i++) {
     if (DEST_TWO.includes(`${w[i]} ${w[i + 1]}`)) dests.push(i, i + 1);
     if (w[i] === 'po' && /^#?\d+$/.test(w[i + 1])) dests.push(i);
   }
+  // The library named as the place (docs8 B): a destination of its own,
+  // never the same word as a verb.
+  if (places && LIB_DEST_RE.test(t)) dests.push(-1);
   const fileWords = [];
   w.forEach((x, i) => { if (FILE_WORDS.has(x)) fileWords.push(i); });
   const attachVerb = verbs.some(i => /^(attach|upload)/.test(w[i]));
-  // The library as the place, with no vault destination but "folder".
-  const strongDest = dests.some(i => !['folder', 'folders'].includes(w[i]));
-  if (LIBRARY_RE.test(t) && !strongDest) return { filing: false, help };
+  // The library as the place, with no vault destination but "folder". A
+  // console that claims 'places' files into the library instead (docs8 B).
+  const strongDest = dests.some(i => i >= 0 && !['folder', 'folders'].includes(w[i]));
+  if (!places && LIBRARY_RE.test(t) && !strongDest) return no;
   let ok = false;
   for (const v of verbs) {
     for (const d of dests) {
       if (d === v) continue;
-      if (files > 0 || fileWords.some(f => f !== v && f !== d)) { ok = true; break; }
+      if (files > 0 || pointer || fileWords.some(f => f !== v && f !== d)) { ok = true; break; }
     }
     if (ok) break;
   }
-  if (!ok && attachVerb && files > 0) ok = true;
-  return { filing: ok, help };
+  if (!ok && attachVerb && (files > 0 || earlier)) ok = true;
+  return { filing: ok, places: ok && places ? placeKinds() : [] };
+}
+
+/** "post" as a verb at word i: not after a determiner or a describing word ("the latest post"). */
+function placeVerbAt(w, i) {
+  return POST_VERB_RE.test(w[i]) && !(i > 0 && POST_NOT_VERB_BEFORE.has(w[i - 1]));
+}
+
+// A request's clause (docs8 A): its filing verb in the plain form, first, or
+// after words that only lead a request in ("ok", "please", "Mathis", "can
+// you", "I want you to"...). Clauses are split at punctuation, "and" and
+// "then". A console that claims 'places' (docs8 B) also has "post" and "use".
+const REQUEST_VERB_RE = /^(?:attach|upload|file|put|save|store|add)$/;
+const REQUEST_PLACE_VERB_RE = /^(?:attach|upload|file|put|save|store|add|post|use|set|make|change|update|replace|swap|keep|drop|move)$/;
+const REQUEST_LEAD_RE = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|great|good|perfect|thanks|thank\s+you|now|then|also|just|so|and|hey|hi|mathis|please|pls|go\s+ahead\s+and|(?:can|could|would|will)\s+(?:you|u)|i\s+(?:want|need)\s+you\s+to|i(?:'d|\s+would)\s+like\s+you\s+to)\s+)*$/;
+function requestClauses(t, verbRe = REQUEST_VERB_RE) {
+  const out = [];
+  for (const raw of textOf(t).toLowerCase().replace(/[\u2018\u2019]/g, "'").split(/[,.;:!?\n]+|\s(?:and|then)\s/)) {
+    const c = raw.replace(/\s+/g, ' ').trim();
+    if (!c) continue;
+    const w = c.split(' ');
+    const i = w.findIndex(x => verbRe.test(x));
+    if (i < 0) continue;
+    if (REQUEST_LEAD_RE.test(i ? `${w.slice(0, i).join(' ')} ` : '')) out.push(c);
+  }
+  return out;
+}
+
+// ── Files help and make help (docs8 A) ──────────────────────────────────────
+// Mathis never says it cannot upload. A question to Mathis about what it can
+// do with files ("can you upload files?", "are you able to attach a PDF?"),
+// with no file on this turn or earlier in the conversation and no file
+// named, is files help: no filing tool (there is nothing to file), and the
+// chat handler tells the model how a file is attached and where this login
+// can file one. HELP_RE is unchanged, so a reading question stays reading.
+// A question that names a file ("can you attach the Acme quote to PO-0120",
+// a library title) keeps the filing tools it had.
+const CAPABILITY_RE = /\b(?:can|could)\s+(?:you|u)\b|\bare\s+you\s+able\b|\bis\s+it\s+possible\b|\bdo\s+you\b/i;
+const HELP_FILE_WORDS = new Set([...FILE_WORDS, 'pdf', 'pdfs', 'image', 'images', 'screenshot', 'screenshots']);
+const NAMED_FILE_RE = /\b[\w-]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)\b/i;
+// The kinds of file a name is put before or after ("the Acme quote", "the
+// Gravel Spec document", "Acme's quote", "the quote from Acme").
+const FILE_KIND_WORDS = 'quotes?|invoices?|receipts?|tickets?|files?|pdfs?|photos?|documents?|docs?|images?|pictures?|scans?|letters?|contracts?|drawings?|spreadsheets?|sheets?';
+// "the <name> quote": a name of one to four words before the file's kind.
+const NAMED_KIND_RE = new RegExp(`\\bthe\\s+((?:[\\w&'.#-]+\\s+){1,4}?)(?:${FILE_KIND_WORDS})\\b`, 'gi');
+// "Acme's quote", "Casey's site photos": a name that owns the file.
+const NAMED_OWNER_RE = new RegExp(`\\b([\\w&.-]+)'s\\s+(?:[\\w&.-]+\\s+){0,2}?(?:${FILE_KIND_WORDS})\\b`, 'gi');
+// "the quote from Acme", "the photos by Casey": a name the file comes from.
+const NAMED_FROM_RE = new RegExp(`\\bthe\\s+(?:[\\w&.-]+\\s+){0,2}?(?:${FILE_KIND_WORDS})\\s+(?:from|by)\\s+(?:the\\s+)?([\\w&.-]+)`, 'gi');
+// A library folder the files come from: "the files in my Specs folder".
+const NAMED_FOLDER_RE = /\b(?:in|from)\s+(?:my|the)\s+(?:[\w&'.#-]+\s+){1,4}?folder\b/i;
+// Words that say which file without naming one ("the new file", "the attached
+// PDF", "yesterday's invoice", "the quote from the supplier"), and words a
+// name never runs across.
+const NOT_A_NAME = new Set(['new', 'old', 'last', 'latest', 'same', 'other', 'attached', 'uploaded', 'above', 'following', 'right',
+  'correct', 'first', 'second', 'next', 'previous', 'scanned', 'signed', 'whole', 'entire', 'actual', 'original', 'my', 'your',
+  'our', 'their', 'this', 'that', 'a', 'an', 'one', 'some', 'any', 'all']);
+const NOT_A_SOURCE = new Set([...NOT_A_NAME, 'today', 'yesterday', 'tomorrow', 'tonight', 'week', 'month', 'year', 'morning', 'earlier',
+  'before', 'him', 'her', 'them', 'me', 'us', 'it', 'its', 'his', 'everyone', 'someone', 'somebody', 'anyone', 'mathis',
+  'supplier', 'suppliers', 'vendor', 'vendors', 'customer', 'customers', 'office', 'field', 'site', 'crew', 'email', 'chat', 'library']);
+const NAME_BREAKS = new Set(['on', 'in', 'to', 'for', 'from', 'of', 'with', 'at', 'by', 'into', 'onto', 'and', 'or', 'as']);
+
+/** Does the typed text name one file (a name with a type, a quoted title, "the Acme quote", "Acme's quote", "the quote from Acme", a library folder)? */
+function fileNamed(text) {
+  const t = String(text).replace(/[\u2018\u2019]/g, "'");
+  if (NAMED_FILE_RE.test(t) || NAMED_FOLDER_RE.test(t)) return true;
+  if (new RegExp(QUOTED_RE.source).test(t)) return true;
+  for (const m of t.matchAll(NAMED_KIND_RE)) {
+    const name = m[1].toLowerCase().trim().split(/\s+/);
+    if (name.some(x => NAME_BREAKS.has(x))) continue;
+    if (name.some(x => !NOT_A_NAME.has(x) && !HELP_FILE_WORDS.has(x))) return true;
+  }
+  for (const re of [NAMED_OWNER_RE, NAMED_FROM_RE]) {
+    for (const m of t.matchAll(re)) {
+      const x = m[1].toLowerCase();
+      if (!NOT_A_SOURCE.has(x) && !NAME_BREAKS.has(x) && !HELP_FILE_WORDS.has(x)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The filing verbs and file words of the typed words. A "file" right after
+ * a determiner or another filing verb is a noun ("upload files", "save
+ * this file").
+ */
+function fileTalk(message) {
+  const t = textOf(message);
+  // A file's delete is never filing ("delete the old permit file").
+  if (DELETE_RE.test(t)) return { verb: false, fileWord: false };
+  const w = words(message);
+  // docs8 B: a place named (the Safety Center, the library, the report logo)
+  // says what is filed as a file word does ("can you post this to the Safety
+  // Center?"), for every console: one without the places is told to reload.
+  const placeNamed = LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t);
+  if (LOGO_TALK_RE.test(t)) return { verb: true, fileWord: true };
+  const verbs = [];
+  w.forEach((x, i) => {
+    if (!FILING_VERB_RE.test(x) && !placeVerbAt(w, i) && !(placeNamed && PLACE_VERB_RE.test(x))) return;
+    if (/^fil(e|es|ing)$/.test(x) && i > 0 && (FILE_NOT_VERB_BEFORE.has(w[i - 1]) || verbs.includes(i - 1))) return;
+    verbs.push(i);
+  });
+  const fileWord = placeNamed || w.some((x, i) => HELP_FILE_WORDS.has(x) && !verbs.includes(i));
+  return { verb: verbs.length > 0, fileWord };
+}
+
+/** Filing words (a filing verb and a file word) with no file on this turn. */
+function filesAskedOf(message, fileCount) {
+  if ((Number(fileCount) || 0) > 0) return false;
+  const f = fileTalk(textOf(message));
+  return f.verb && f.fileWord;
+}
+
+/** Files help: a capability question about filing, with no file anywhere in the thread and none named. */
+function filesHelpOf(message, fileCount, hadFiles) {
+  if ((Number(fileCount) || 0) > 0 || hadFiles) return false;
+  const t = textOf(message);
+  if (!t || !CAPABILITY_RE.test(t) || fileNamed(t)) return false;
+  const f = fileTalk(t);
+  return f.verb && f.fileWord;
+}
+
+// Until Mathis makes files (docs8 C, which replaces this branch whole), the
+// make words with a file format as their object ("make me a spreadsheet of
+// the open POs", "create a document", "export last week's tickets to Excel")
+// are make help: no change tool of any kind, and the chat handler tells the
+// model it cannot make a file yet. Only a format word right after the make
+// verb counts ("me", "us", an article or a plain adjective may come between);
+// bare "list" and "report" are not formats, "a PDF report" is. "make a PO"
+// keeps the PO tools, and "make a document folder" keeps the doc family.
+// Never when another family's own nouns are typed (a custom report, a pick
+// list, the crew list, the CRM, a schedule template...).
+const MAKE_FILE_RE = /\b(?:create|creates|creating|make|makes|making|write|writes|writing|draft|drafts|drafting|build|builds|building|generate|generates|generating|export|exports|exporting)\s+(?:(?:me|us|a|an|the|some|one|new|quick|short|blank|simple|basic)\s+)*(?:documents?|docs?|files?|pdfs?|spreadsheets?|excel|csv|letters?|rfqs?|memos?|word(?=\s+(?:docs?|documents?|files?)\b|\s*[.,;:!?]|\s*$))\b(?!\s+folders?\b)/i;
+const MAKE_AS_RE = /\b(?:export|exports|exporting|save|saves|saving|download|downloads|downloading|turn|turns|turning|convert|converts|converting)\b[^.?!]{0,120}?\b(?:as|to|into)\s+(?:an?\s+)?(?:pdfs?|excel|spreadsheets?|csv|xlsx|docx|word(?=\s+(?:docs?|documents?|files?|format)\b|\s*[.,;:!?]|\s*$))\b/i;
+
+/**
+ * The make words: a file of a format asked to be made, whatever else is
+ * named. A file made the report logo ("make the file our report logo", "use
+ * it as our logo", docs8 B) is a file put somewhere, never one asked for.
+ */
+function makeWordsOf(message) {
+  const t = unquoted(textOf(message)).replace(new RegExp(SET_LOGO_RE.source, 'gi'), ' ').replace(new RegExp(USE_AS_LOGO_RE.source, 'gi'), ' ');
+  return Boolean(t.trim()) && (MAKE_FILE_RE.test(t) || MAKE_AS_RE.test(t));
+}
+
+/** Make help: a file of a format asked to be made, and no other family named. */
+function makeHelpOf(message, records) {
+  if (!makeWordsOf(message)) return false;
+  const g0 = gateText(unquoted(textOf(message)));
+  return !Object.keys(FAMILY_NOUNS).some(f => f !== 'doc' && familyNamed(f, g0, records));
+}
+
+// A file asked to be made and filed in one message ("make a PDF of last
+// week's tickets and file it in General", "create a document and upload it to
+// my library"): "it" is the file asked for, never one attached earlier. With
+// no file on this turn, its filing words count only when a clause of their
+// own (no make words in it) names a file as the filing verb's object, before
+// the place: "... and attach invoice-4471.pdf to PO-0118", a quoted title,
+// "the Gravel Spec document". "it", "this", "them" or a bare "a file" names
+// none, and nor does the place ("in the Riverside Complex photos folder").
+const CLAUSE_BREAK_RE = /[,;:!?\n]+|\.(?=\s|$)|\s(?:and|then)\s/i;
+// docs8 B's place verbs too ("post the Toolbox Week 12 document to the Safety Center").
+const FILING_VERB_AT_RE = /\b(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?|post(?:s|ing)?|keep(?:s|ing)?|drop(?:s|ped|ping)?|move[sd]?|moving)\b/i;
+const OBJECT_END_RE = /\s(?:to|in|into|onto|on|under|inside|for|at|as|with)\s/i;
+function filingNamesFile(message) {
+  // A quoted title is one word here: a comma, an "and" or a "to" inside it splits nothing.
+  const t = textOf(message).replace(new RegExp(QUOTED_RE.source, 'g'), '"quotedname"');
+  return t.split(CLAUSE_BREAK_RE).some(c => {
+    if (!c || !c.trim() || makeWordsOf(c)) return false;
+    const v = FILING_VERB_AT_RE.exec(c);
+    return Boolean(v) && fileNamed(c.slice(v.index + v[0].length).split(OBJECT_END_RE)[0]);
+  });
+}
+
+/**
+ * The words of a make-help message besides the file asked for: "approve
+ * PO-0120 and save it as a PDF" still asks for a PO change, and keeps the PO
+ * gate; "make me a spreadsheet of the open POs" asks for nothing else.
+ */
+function makeAlsoChangesPO(message, records) {
+  const rest = textOf(message).replace(new RegExp(MAKE_FILE_RE.source, 'gi'), ' ').replace(new RegExp(MAKE_AS_RE.source, 'gi'), ' ');
+  return Boolean(readIntent(rest, records).poChange);
 }
 
 function textOf(message) {
@@ -975,7 +1719,9 @@ const UPDATE_ME_RE = /\b(updates?)\s+(me|us)\b/gi;
 
 /** The text the verb and noun tests read: without the phrases that name other records. */
 function gateText(message) {
-  return textOf(message).replace(NOT_OURS_RE, ' ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
+  // A change order is a job's bid line's (PR 4 G4: the bid-line family reads
+  // it as one word); never a purchase order, nor "change" as a verb.
+  return textOf(message).replace(NOT_OURS_RE, ' changeorder ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
 }
 
 /**
@@ -1185,17 +1931,80 @@ function isPOKind(kind) {
  *   threadOwned  the conversation is this user's own (checked by the server)
  *   shared       a shared or seeded conversation: never any tools
  *   needs        the open needs row for this user and thread, or null
+ *   fileCount    files attached to this question
+ *   hadFiles     a file was attached to an earlier question of this thread (docs8 A)
  * Returns { offer, del, kinds } — kinds null means every kind the registry
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs, fileCount, records }) {
-  const out = gatePO({ message, renders, threadOwned, shared, needs, records });
+function gate(args) {
+  const { message, renders, threadOwned, shared, needs, fileCount, records, hadFiles, drafts, saveDraft } = args;
+  // A document asked for (C), read only for a console that claims 'make',
+  // in the user's own unshared conversation: its words do not also open the
+  // purchase-order tools ("make a spreadsheet of last week's truck tickets").
+  // Words that name a purchase order ("make a PO from this PDF", "add a
+  // delivery to PO-0120 and make a pdf") are a purchase-order request first:
+  // the make words never close those tools. Every other console reads
+  // exactly as before.
+  const claimsMake = Array.isArray(renders) && renders.includes('make');
+  // docs8 A: files help and make help offer no tool, for any widget; the chat
+  // handler adds what to say. A choice button's text sent back is neither.
+  // Make help ("cannot make a file yet") only for a console without the
+  // 'make' claim: one that claims it reads the make words as C does.
+  const choice = Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
+  // Q19: a file shared with a division at a level ("share this with Paving,
+  // level 1 and up"): the library filing card, for a console that claims
+  // 'places'. "make the pdf available to Paving" is a file shared, never one
+  // asked to be made. A choice button's text sent back is never this, nor
+  // the rest of a message read again without its sharing words (args.restPass).
+  const shareSaid = !choice && !args.restPass ? shareAskOf({ message, fileCount, hadFiles, drafts }) : null;
+  const shareAsk = Boolean(shareSaid);
+  const share = shareAsk && Array.isArray(renders) && ['action', 'files', 'places'].every(c => renders.includes(c)) && Boolean(threadOwned) && !shared;
+  const make = claimsMake && Boolean(threadOwned) && !shared && !shareAsk && readMake(message).make;
+  const makeHelp = !choice && !claimsMake && !shareAsk && makeHelpOf(message, records);
+  const filesHelp = !choice && filesHelpOf(message, fileCount, hadFiles);
+  // A PO change typed beside it keeps the PO gate; the line still says the
+  // file cannot be made.
+  const makeBlocks = makeHelp && !makeAlsoChangesPO(message, records);
+  const out = gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp: makeBlocks, make: make && !namesPO(message) });
+  if (make) out.make = true;
+  out.makeHelp = makeHelp;
+  out.filesHelp = filesHelp;
+  if (readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft })) return out;
+  if (readTags(out, { message, renders, threadOwned, shared, needs })) return out;
+  if (share) {
+    // The other requests in the message ("Attach this to PO-0118. Share it
+    // with Paving too.") are read on their own, as if typed alone, and keep
+    // their tools; the library card is offered beside them. A save or tag
+    // turn there stays one (they are read first).
+    const rest = gate(Object.assign({}, args, { message: shareSaid.rest, restPass: true }));
+    if (rest.save || rest.tags) return rest;
+    if (rest.offer || rest.files || rest.places || rest.make) {
+      const kinds = rest.places && rest.placeKinds == null ? null
+        : [...new Set((rest.places && Array.isArray(rest.placeKinds) ? rest.placeKinds : []).concat(['library.file']))];
+      // shareMore: the message's own words ask for something else too, not
+      // only an open question's tools (the chat handler says one card a message).
+      const said = shareSaid.rest ? gate(Object.assign({}, args, { message: shareSaid.rest, restPass: true, needs: null })) : {};
+      const shareMore = Boolean(said.offer || said.files || said.places || said.make);
+      Object.assign(rest, { share: true, shareMore, places: true, placeKinds: kinds, placesOld: false });
+      rest.intent = Object.assign({}, rest.intent, { filing: true });
+      return rest;
+    }
+    Object.assign(out, { share: true, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {}, po: false,
+      files: false, fileKinds: null, places: true, placeKinds: ['library.file'], placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+    out.intent = Object.assign({}, out.intent, { filing: true });
+    return out;
+  }
+  // Filing words with no file on this turn ("save this file", "how do I
+  // upload a file to documents?"): the handler says where files can go.
+  out.filesAsked = !choice && filesAskedOf(message, fileCount);
   // A file put somewhere ("file this in Permits", "attach the receipt to
   // PO-0043") is a filing request: the filing tools', never the Documents
   // family's (G2), whatever the console claims. A file's delete is never a
   // filing request.
-  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc') && readFiling(message, fileCount).filing) {
+  const claimsPlaces = Array.isArray(renders) && renders.includes('places');
+  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc')
+      && readFiling(message, fileCount, hadFiles, { places: claimsPlaces }).filing) {
     out.families = out.families.filter(f => f !== 'doc');
     out.delFamilies = (out.delFamilies || []).filter(f => f !== 'doc');
     if (!out.families.length && !out.po && Array.isArray(out.kinds) && !out.kinds.length) out.offer = false;
@@ -1204,21 +2013,61 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount, records
   // in the user's own conversation, on filing words or an open filing question.
   out.files = false;
   out.fileKinds = null;
+  // docs8 B: the places' tools (registry.placeToolsFor), only for a console
+  // that claims 'places': on the place words typed now, or an open question
+  // about one of them. placeKinds narrows to those places.
+  out.places = false;
+  out.placeKinds = null;
+  out.placesOld = false;
   if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('files') || !threadOwned || shared) return out;
   const open = needs && typeof needs === 'object' && FILE_KINDS.includes(needs.kind) ? needs : null;
   const answer = Boolean(open && isChoiceAnswer(message, open));
-  const f = readFiling(message, fileCount);
-  out.intent = Object.assign({}, out.intent, { filing: f.filing && !answer });
-  if (f.filing && !answer) { out.files = true; return out; }
-  if (open) { out.files = true; out.fileKinds = [open.kind]; }
+  const f = readFiling(message, fileCount, hadFiles, { places: claimsPlaces });
+  // A console from before the places (docs8 B), asked to file into one of
+  // them: the chat handler tells it to reload.
+  if (!claimsPlaces && !answer) {
+    const fp = readFiling(message, fileCount, hadFiles, { places: true });
+    const t = textOf(message);
+    out.placesOld = ((LIB_DEST_RE.test(t) || SAFETY_CENTER_RE.test(t) || logoPlace(t))
+      && Boolean((fp.filing && fp.places.length) || filesHelp || out.filesAsked)) || shareAsk;
+  }
+  // Files help overrides a filing reading: there is nothing to file yet. So
+  // does a file asked to be made with no file on this turn or earlier ("create
+  // a document and upload it to my library"): that file cannot be made yet.
+  const nothingToFile = makeHelp && !(Number(fileCount) > 0) && !hadFiles;
+  // Nor does a file asked to be made and filed with an earlier file in the
+  // thread, unless the filing words name a file of their own: "it" is the
+  // file asked for (makeWordsOf reads past another family's nouns too).
+  const madeNotNamed = !choice && !(Number(fileCount) > 0) && makeWordsOf(message) && !filingNamesFile(message);
+  const filing = f.filing && !answer && !filesHelp && !nothingToFile && !madeNotNamed;
+  // ...and the model is told the file cannot be made.
+  if (f.filing && madeNotNamed && !claimsMake) out.makeHelp = true;
+  out.intent = Object.assign({}, out.intent, { filing });
+  if (filing) {
+    out.files = true;
+    if (claimsPlaces && f.places.length) { out.places = true; out.placeKinds = f.places.slice(); }
+    return out;
+  }
+  if (open) {
+    out.files = true;
+    out.fileKinds = [open.kind];
+    if (claimsPlaces && PLACE_FILE_KINDS.includes(open.kind)) { out.places = true; out.placeKinds = [open.kind]; }
+  }
+  if (claimsPlaces && needs && typeof needs === 'object' && PLACE_ROW_KINDS.includes(needs.kind)) {
+    out.places = true;
+    out.placeKinds = [needs.kind];
+  }
   return out;
 }
 
-function gatePO({ message, renders, threadOwned, shared, needs, records }) {
+function gatePO({ message, renders, threadOwned, shared, needs, records, makeHelp, make }) {
   const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], delKinds: {}, po: false, intent: readIntent(message, records) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
-  const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind) ? needs : null;
+  // docs8 B: an open question about a place (the library, the logo) reopens
+  // its tool through gate's places path alone, never as a row family's.
+  const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind)
+    && !PLACE_ROW_KINDS.includes(needs.kind) && !SAVE_ROW_KINDS.includes(needs.kind) && !TAG_ROW_KINDS.includes(needs.kind) ? needs : null;
   // A choice button's text is the server's or a record's (a job's name, an
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
@@ -1227,7 +2076,9 @@ function gatePO({ message, renders, threadOwned, shared, needs, records }) {
     ? Object.assign({}, none.intent, { change: false, poChange: false, del: false, cancelOnly: false, choice: true, families: [], delFamilies: [], delKinds: {} })
     : none.intent;
   const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [], delKinds: intent.delKinds || {} };
-  if (intent.poChange) {
+  // docs8 A: a file asked to be made opens no PO and no family tool (until C).
+  if (makeHelp) return Object.assign({}, none, { intent });
+  if (intent.poChange && !make) {
     return Object.assign({ offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, po: true, intent }, fam);
   }
   if (open) {
@@ -1237,7 +2088,7 @@ function gatePO({ message, renders, threadOwned, shared, needs, records }) {
     return Object.assign({ offer: true, del: openAllowsDelete(open), kinds, po, intent }, fam);
   }
   // A row family's words alone: its tools, and no purchase-order tool.
-  if (intent.change) return Object.assign({ offer: true, del: false, kinds: [], po: false, intent }, fam);
+  if (make ? fam.families.length > 0 : intent.change) return Object.assign({ offer: true, del: false, kinds: [], po: false, intent }, fam);
   return Object.assign({}, none, { intent });
 }
 
@@ -1262,4 +2113,497 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
+// ── A document asked for (C) ─────────────────────────────────────────────
+// A make verb, then within a few words a file noun: "make a PDF of last
+// week's production", "write a letter to …", "export the truck tickets to
+// Excel". Never a folder made ("create a folder called Permits": the
+// Documents family's), a custom report or a page's own report (the report
+// family's, or a record), or a reading question ("show me …", "how do I …").
+const MAKE_VERBS = 'make|makes|making|create|creates|creating|write|writes|writing|draft|drafts|drafting|build|builds|building|export|exports|exporting|generate|generates|generating';
+const MAKE_NOUNS = 'documents?|docs?|pdfs?|spreadsheets?|excel|xlsx|word|docx|csv|letters?|rfqs?|memos?|lists?|reports?|workbooks?';
+const MAKE_RE = new RegExp(`\\b(?:${MAKE_VERBS})\\b(?:\\s+[^\\s.!?;]+){0,8}?\\s+(?:a\\s+|an\\s+|the\\s+|into\\s+|in\\s+|as\\s+|to\\s+)?(${MAKE_NOUNS})\\b`, 'i');
+const MAKE_FOLDER_RE = new RegExp(`\\b(?:${MAKE_VERBS}|add|adds|adding)\\s+(?:(?:a|an|the|new|another|one|empty)\\s+)*(?:sub-?)?folders?\\b`, 'i');
+const MAKE_NOT_REPORT_RE = /\b(?:custom|auto|automatic|automated|scheduled|daily|haul(?:ing)?|incident|driver|injury|accident)\s+reports?\b|\breport\s+(?:templates?|schedules?|footer|contacts?|branding)\b/i;
+const MAKE_QUESTION_RE = /^\s*(?:how|what|what's|whats|why|where|when|which|who|whose|show|list|tell\s+me|did|does|do\s+(?:we|i|they)|is|are|was|were|has|have|had)\b/i;
+
+// A purchase order named: "PO", "P.O.", "POs", "purchase order", a PO
+// number, a delivery (one goes on an order).
+const MAKE_PO_RE = /\b(?:p\.?o\.?(?:'?s)?|purchase\s+orders?|deliver(?:y|ies))\b|\bpo[-#\s]?\d+\b/i;
+function namesPO(message) { return MAKE_PO_RE.test(textOf(message)); }
+
+/**
+ * Does the message ask for a document to be made? → { make }. A make verb
+ * whose object is a purchase order ("make a PO from this PDF", "create a PO
+ * for Job 1001 from the bid list", "build a purchase order from this pdf")
+ * makes an order, not a document; "export the purchase orders to Excel" and
+ * "make a PDF of the open POs" are documents.
+ */
+const MAKE_PHRASE_END = new Set(['from', 'for', 'of', 'on', 'onto', 'with', 'to', 'and', 'or', 'in', 'into', 'as', 'about', 'that', 'which',
+  'using', 'by', 'at', 'per', 'off', 'under', 'against', 'showing', 'listing', 'covering', 'including']);
+function makesOrder(text, at) {
+  // The words right after the verb, up to a preposition or the sentence's
+  // end: the thing made is the last of them.
+  const words = text.slice(at).split(/[.!?;,\n]/)[0].trim().split(/\s+/).slice(1);
+  const phrase = [];
+  for (const w of words) {
+    if (MAKE_PHRASE_END.has(w.toLowerCase())) break;
+    phrase.push(w);
+  }
+  const head = (phrase[phrase.length - 1] || '').toLowerCase().replace(/[^a-z0-9.'-]/g, '');
+  const before = (phrase[phrase.length - 2] || '').toLowerCase();
+  return /^(?:p\.?o\.?(?:'?s)?|po-?\d+|deliver(?:y|ies))$/.test(head) || (/^orders?$/.test(head) && before === 'purchase');
+}
+function readMake(message) {
+  const t = textOf(message);
+  if (!t || MAKE_QUESTION_RE.test(t) || MAKE_FOLDER_RE.test(t)) return { make: false };
+  const re = new RegExp(MAKE_RE.source, 'gi');
+  for (const m of t.matchAll(re)) {
+    if (!/^export/i.test(m[0]) && makesOrder(t, m.index)) continue;
+    if (/^reports?$/i.test(m[1]) && MAKE_NOT_REPORT_RE.test(t)) continue;
+    return { make: true };
+  }
+  return { make: false };
+}
+
+// ── Saving a file Mathis made (docs8 D) ──────────────────────────────────
+// For a console that claims 'make' (and 'action'), in the user's own unshared
+// conversation, where this conversation holds a live draft of theirs
+// (`drafts`, the chat handler's count): save or filing words about "it" or
+// the file made, with no file on this turn, offer the save tool alone
+// (gate.save): no purchase-order, family, filing or places tool, and no
+// files help. Never when the same words ask for a file to be made (make
+// words: that file is made first). An open question of the save card's kind,
+// answered with one of its own choices, reopens it; a pressed Save… button
+// (saveDraft: the handler sends one only for a console that claims 'make',
+// in the user's own conversation) is a save, even of a draft no longer live
+// (the save card then says it is no longer waiting). With no live draft and
+// no button, every message reads as before.
+//
+// Which words save (SV): "save it", "keep it", "store it", "file it" and
+// "upload it" alone, or followed by a place, who may read it or a title
+// ("save it to my library", "file it for Turf, level 1 and up", "save it as
+// Weekly Hours"); "put", "add", "attach", "move" and "drop" only with a place
+// that holds files (the library, a folder, Documents, an order) or who may
+// read it. A pronoun followed by another word is about something else
+// ("move that delivery to Friday", "keep it short", "add that supplier"),
+// and so is a place that holds no files ("add this to the fuel log", "move it
+// to next Monday"). Words that name a file the user attached ("the file I
+// attached earlier", "my upload") are never a save of a file Mathis made:
+// they read as before (the filing cards, D-9), unless they also name the
+// file Mathis made.
+const SAVE_ROW_KINDS = ['library.save'];
+const SAVE_LEAD = '(?:(?:please|pls|ok(?:ay)?|now|then|and|also|just|go\\s+ahead\\s+and|can\\s+you|could\\s+you|would\\s+you|will\\s+you)\\s+)*';
+const SAVE_VERB = '(?:save|keep|store|file|put|add|upload|attach|move|drop)';
+const SAVE_NOUN = '(?:file|document|doc|spreadsheet|workbook|pdf|excel(?:\\s+file)?|csv|word\\s+doc(?:ument)?|draft|rfq|memo|letter|report|list)';
+const SAVE_RE = new RegExp(`^${SAVE_LEAD}(${SAVE_VERB})\\s+(?:it|that|this|(?:the|your|my|that|this)\\s+(?:new\\s+)?${SAVE_NOUN}(?:\\s+(?:you|mathis)\\s+(?:just\\s+)?(?:made|created|generated|wrote|drew\\s+up))?)\\b`, 'i');
+const SAVE_CLAUSE_RE = /[,;:!?\n]+|\.(?=\s|$)/;
+// What may follow the file named: nothing (or a word of manners), a place, who may read it, or a title.
+const SAVE_ALONE_VERB_RE = /^(?:save|keep|store|file|upload)$/i;
+const SAVE_STORE_VERB_RE = /^(?:save|store|file|upload)$/i;
+const SAVE_NOTHING_RE = /^(?:\s+(?:please|now|too|again|as\s+well|for\s+me|for\s+now|thanks|thank\s+you))*\s*$/i;
+const SAVE_PREP_RE = /^\s+(?:to|in|into|inside|under|on|onto|for|as|at|with)\b/i;
+const SAVE_PLACE_RE = /^\s+(?:to|in|into|inside|under|on|onto)\s+(?:[^,;:!?\n]*?\s)?(?:(?:mathis\s+)?library|folders?|my\s+files|documents?|docs|purchase\s+orders?|p\.?\s?o\.?(?:\s*[-#]?\s*\d+)?|po-?\d+|orders?)\b/i;
+const SAVE_FOR_RE = /^\s+for\s+(?:[^,;:!?\n]*?\s)?(?:me|myself|everyone|everybody|company|levels?|admins?|division|turf|paving|kiewit|pinetree|mansio|trucking|dust|quarry|intercompany|sales|safety|purchasing)\b/i;
+const SAVE_DRAFT_RE = /^\s+as\s+(?:a\s+)?drafts?\b/i;
+const SAVE_EARLIER_RE = /\b(?:i|we)\s+(?:just\s+|already\s+)?(?:attached|uploaded|sent|added|dropped|pasted|gave\s+you)\b|\battached\s+(?:earlier|before|previously|above|last\s+time)\b|\b(?:earlier|previous)\s+(?:file|document|doc|pdf|upload|attachment)\b|\b(?:my|the|that|this)\s+(?:upload|attachment)s?\b/i;
+const SAVE_MADE_RE = /\b(?:you|mathis)\s+(?:just\s+)?(?:made|created|generated|wrote|drew\s+up|put\s+together)\b/i;
+function saveClause(c) {
+  const m = SAVE_RE.exec(c);
+  if (!m) return false;
+  const verb = m[1], tail = c.slice(m[0].length);
+  if (SAVE_DRAFT_RE.test(tail)) return false;
+  if (SAVE_NOTHING_RE.test(tail)) return SAVE_ALONE_VERB_RE.test(verb);
+  if (SAVE_PLACE_RE.test(tail) || SAVE_FOR_RE.test(tail)) return true;
+  return SAVE_STORE_VERB_RE.test(verb) && SAVE_PREP_RE.test(tail);
+}
+function saveWordsOf(message) {
+  const t = textOf(message);
+  if (SAVE_EARLIER_RE.test(t) && !SAVE_MADE_RE.test(t)) return false;
+  return t.split(SAVE_CLAUSE_RE).some(c => saveClause(c.trim()));
+}
+function readSave(out, { message, renders, threadOwned, shared, needs, fileCount, drafts, saveDraft }) {
+  if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('make') || !threadOwned || shared) return false;
+  const open = needs && typeof needs === 'object' && SAVE_ROW_KINDS.includes(needs.kind) ? needs : null;
+  const answer = Boolean(open && isChoiceAnswer(message, open));
+  // A choice button of another kind's open question, sent back as if typed
+  // ("Just attach the file to PO-0120", the order-and-file card's), answers
+  // that question: never read for save words of its own.
+  const otherChoice = !open && Boolean(needs && typeof needs === 'object' && isChoiceAnswer(message, needs));
+  const words = !(Number(fileCount) > 0) && !out.make
+    && (Boolean(saveDraft) || (!otherChoice && Number(drafts) > 0 && saveWordsOf(message)));
+  if (!answer && !words) return false;
+  Object.assign(out, { save: true, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {}, po: false,
+    files: false, fileKinds: null, places: false, placeKinds: null, placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+  return true;
+}
+
+// ── Tagging people on a library file (docs8 E) ──────────────────────────
+// For a console that claims 'tags' (and 'action'), in the user's own unshared
+// conversation: "tag demo.l2 on it", "untag demo.l2", "take demo.l2 off the
+// spec", "share this file with demo.l2" offer the tag tools alone
+// (gate.tags): no purchase-order, family, filing or places tool. Sharing with
+// a division, a level, the company or everyone is a filing (B's), never a
+// tag; a conversation shared is the sharing stack's. Never when the same
+// words ask for a file to be made (save it first). An open question of a tag
+// card's kind reopens its tool on one of its own choices, or on a reply of
+// names alone to a question that has none. Every other console reads
+// exactly as before.
+const TAG_ROW_KINDS = ['tag.add', 'tag.remove'];
+// A person: a username ("demo.l2"), or a crew name of two or three words an
+// admin linked to a login ("Sample Person"; letters only, no little words).
+const TAG_NAME = '@?[a-z0-9][a-z0-9._-]{0,59}';
+const TAG_STOP = '(?:on|in|to|onto|into|and|with|for|off|from|of|at|by|as|the|a|an|it|this|that|these|those|my|our|your|their|his|her|'
+  + 'every|each|all|any|some|no|none|please|too|also|now|then|never|mind|cancel|stop|forget|thanks|thank|yes|yeah|ok|okay|sure|'
+  + 'what|who|why|how|when|where|which|is|are|was|do|does|did|can|could|would|should|will|i|me|you|we|they)';
+const TAG_WORD = `(?!${TAG_STOP}\\b)[a-z][a-z'\u2019-]*`;
+const TAG_PERSON = `(?:${TAG_WORD}(?:\\s+${TAG_WORD}){1,2}|${TAG_NAME})`;
+const TAG_MORE = `((?:\\s*(?:&|\\band\\b)\\s*${TAG_PERSON})*)`;
+const TAG_NOT_NAME = /^@?(?:it|this|that|these|those|the|a|an|my|our|your|their|his|her|them|him|me|myself|us|everyone|everybody|anyone|all|people|files?|documents?|docs?)$/i;
+// "tag demo.l2", "tag demo.l2 and demo.l3 on the spec", "tag Sample Person on it": names, then only "on/in/to …".
+const TAG_ADD_RE = new RegExp(`^${SAVE_LEAD}(?:tag|mention)\\s+(${TAG_PERSON})${TAG_MORE}(?:\\s+(?:on|in|to|onto)\\s+.*)?\\s*[.!]?$`, 'i');
+const TAG_OFF_RE = new RegExp(`^${SAVE_LEAD}(?:(?:remove|take)\\s+(${TAG_PERSON})${TAG_MORE}\\s+(?:off|from)\\s+(?:it|this|that|the\\s+(?:file|document|doc|pdf|spreadsheet|drawing)|my\\s+(?:file|document))\\b)`, 'i');
+// "untag tg.l3", "untag Sample Person", "untag me": the verb, unless the
+// clause names a record of another kind ("untag the Sample School
+// opportunity" is the CRM's Tag field, never a file's tag).
+const TAG_UNTAG_RE = new RegExp(`^${SAVE_LEAD}un-?tag\\b`, 'i');
+// "remove my tag", "remove the tag from it", "delete the tags on the file",
+// "remove the tag for tg.l3": the bare words count only for a tag of one's
+// own, with the file pointed at, or with a name shaped like a login, and
+// nothing after. "remove the tag from the Sample Co opportunity", "remove the
+// tags from the PO" and "delete the tag from the safety document" are
+// changes to those records (the CRM's Tag field and the like).
+const TAG_FILE_PTR = '(?:it|this|that|(?:the|this|that|my)\\s+(?:file|document|doc|pdf|spreadsheet|drawing))';
+const TAG_OFF_BARE_RE = new RegExp(`^${SAVE_LEAD}(?:remove|take|delete)\\s+(?:(the|my|their|his|her)\\s+)?tags?(?:\\s+(?:for|of)\\s+(${TAG_NAME}))?(?:\\s+(?:off|from|on)\\s+(${TAG_FILE_PTR}))?(?:\\s+off)?\\s*[.!]?$`, 'i');
+const TAG_RECORD_RE = /\b(?:crm|opportunit(?:y|ies)|contacts?|compan(?:y|ies)|schools?|leads?|deals?|prospects?|procurement|purchase\s+orders?|p\.?\s?o\.?s?|po[\s#-]*\d+|suppliers?|vendors?|safety|rows?|records?|entr(?:y|ies)|trucks?|equipment)\b/i;
+// "take demo.l2 off it" reads as an untag only for a name shaped like a
+// login (a dot, a digit, an underscore or an @), or with the word "tag":
+// "remove gravel from it" is a change to something else.
+const TAG_LOGIN_SHAPED = /[._@0-9]/;
+const TAG_WORD_RE = /\btags?\b/i;
+// "share this file with demo.l2": a file shared with people named, and nothing after the names.
+const TAG_SHARE_RE = new RegExp(`^${SAVE_LEAD}share\\s+(?:it|this|that|(?:the|this|that|my)\\s+(?:file|document|doc|pdf|spreadsheet|drawing|workbook|report|spec|specs|plans?|letter|memo|list)|(?:the|my)\\s+[^,;:!?\\n]{1,60}?)\\s+with\\s+(${TAG_PERSON})${TAG_MORE}\\s*[.!]?$`, 'i');
+// Sharing with a place, a level or everyone: a filing (B), or the sharing stack's.
+const TAG_SHARE_NOT = /^@?(?:the|whole|entire|company|everyone|everybody|anyone|all|team|crew|office|me|myself|us|them|him|her|turf|paving|kiewit|pinetree|mansio|quarry|trucking|dust|safety|purchasing|central|general|level|levels|sales|admins?|management|division|divisions|executive|executives)$/i;
+const TAG_CONVERSATION_RE = /\b(?:conversation|chat|thread|answer|question|link)s?\b/i;
+const TAG_NAMES_ONLY_RE = new RegExp(`^\\s*${TAG_PERSON}${TAG_MORE}\\s*[.!]?\\s*$`, 'i');
+const tagNames = (first, more) => [first].concat(String(more || '').split(/\s*(?:&|\band\b)\s*/i).map(x => x.trim()).filter(Boolean));
+// A name of several words is a crew name: none of its words may be a place, a level or a pronoun.
+const tagNotPerson = n => TAG_NOT_NAME.test(n) || (/\s/.test(n) && n.split(/\s+/).some(w => TAG_NOT_NAME.test(w) || TAG_SHARE_NOT.test(w)));
+function tagWordsOf(message) {
+  const t = textOf(message);
+  if (!t) return null;
+  for (const c0 of t.split(SAVE_CLAUSE_RE)) {
+    const c = c0.trim();
+    const add = TAG_ADD_RE.exec(c);
+    if (add && !tagNames(add[1], add[2]).some(tagNotPerson)) return 'add';
+    const off = TAG_OFF_RE.exec(c);
+    if (off && !tagNames(off[1], off[2]).some(tagNotPerson)
+      && (tagNames(off[1], off[2]).every(n => TAG_LOGIN_SHAPED.test(n)) || TAG_WORD_RE.test(c))) return 'remove';
+    if (TAG_UNTAG_RE.test(c) && !TAG_RECORD_RE.test(c)) return 'remove';
+    const bare = TAG_OFF_BARE_RE.exec(c);
+    if (bare && (String(bare[1] || '').toLowerCase() === 'my' || bare[3] || (bare[2] && TAG_LOGIN_SHAPED.test(bare[2])))) return 'remove';
+    const share = TAG_SHARE_RE.exec(c);
+    if (share && !tagNames(share[1], share[2]).some(n => tagNotPerson(n) || TAG_SHARE_NOT.test(n)) && !TAG_CONVERSATION_RE.test(c)) return 'add';
+  }
+  return null;
+}
+function readTags(out, { message, renders, threadOwned, shared, needs }) {
+  if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('tags') || !threadOwned || shared) return false;
+  const open = needs && typeof needs === 'object' && TAG_ROW_KINDS.includes(needs.kind) ? needs : null;
+  const asked = open && open.card && open.card.needs;
+  const answer = Boolean(open && (isChoiceAnswer(message, open)
+    || (asked && !(Array.isArray(asked.choices) && asked.choices.length) && TAG_NAMES_ONLY_RE.test(textOf(message)) && !TAG_NOT_NAME.test(textOf(message).trim()))));
+  const words = !out.make && tagWordsOf(message);
+  if (!answer && !words) return false;
+  Object.assign(out, { tags: true, tagKinds: answer ? [open.kind] : null, offer: false, del: false, kinds: [], families: [], delFamilies: [], delKinds: {},
+    po: false, files: false, fileKinds: null, places: false, placeKinds: null, placesOld: false, filesHelp: false, filesAsked: false, makeHelp: false });
+  return true;
+}
+
+// ── A file shared with a division at a level (the owner's Q19) ──────────────
+// For a console that claims 'places' (and 'action' and 'files'), in the
+// user's own unshared conversation: "share this with Paving, level 1 and up",
+// "let Turf level 2 and up see this", "make this visible to everyone in Dust
+// Control", "make it available to the whole company" offer the library
+// filing card alone (gate.share: places, placeKinds ['library.file']), never
+// a purchase-order, family, Documents, save or tag tool. The file is one
+// attached to this message; with none here, one attached earlier in this
+// conversation and pointed at ("share it with Paving"), while no file Mathis
+// made is waiting to be saved (that file keeps its own save card). Who may
+// read it is exactly one division (one the library files to) or the whole
+// company, with level words or none: any other word ("Turf managers", a
+// person, "everyone" alone, the Safety Center as a place) is not read, so the
+// card is never wider than what was typed ("Paving sales", "level 1 only" and
+// "admins only" are not read either: the library has no such level). The
+// card itself checks the division is the login's, the level is one it holds
+// there, and the whole company is a company admin's (the library's own
+// rules). Tag words and a made file's save words are read first; a pressed
+// button answering another open question is never read as this. Another
+// request in another sentence of the message ("Attach this to PO-0118. Share
+// it with Paving too.") keeps its own tools, and the library card is offered
+// beside them. Make words in another sentence ("Make a PDF of the open jobs.
+// Share it with Paving.") or the file Mathis made named ("the file you made")
+// are never this: "it" there is the file asked to be made, never one
+// attached.
+const SHARE_LEAD = '(?:(?:ok(?:ay)?|yes|yeah|yep|sure|great|good|perfect|thanks|thank\\s+you|now|then|also|just|so|and|hey|hi|mathis|please|pls|'
+  + 'go\\s+ahead\\s+and|(?:can|could|would|will)\\s+(?:you|u)|i\\s+(?:want|need)\\s+you\\s+to|i(?:\'d|\\s+would)\\s+like\\s+you\\s+to)[\\s,]+)*';
+// Never "report" or "list": "share the report with the division" is a custom report's own sharing, and lists are the pick lists'.
+const SHARE_NOUN = '(?:file|document|doc|pdf|photo|picture|pic|image|scan|spreadsheet|workbook|drawing|spec|plan|letter|memo|receipt|quote|invoice|attachment|upload)s?';
+// The file: pointed at, named by what it is ("the curb spec", "my grade
+// sheet pdf"), by its place among the files ("the second one"), by its file
+// name ("curb-spec.pdf") or a quoted title. Which file that is stays the
+// card's to resolve, never guessed.
+const SHARE_ORD = '(?:first|second|third|last|latest|newest|other|earlier|previous|attached)';
+const SHARE_EXT = '(?:pdf|docx?|xlsx?|xlsm|csv|pptx?|png|jpe?g|gif|heic|webp|tiff?|txt|dwg)';
+const SHARE_OBJ = `(?:it|this|that|these|those|them|both(?:\\s+of\\s+them)?|all\\s+of\\s+them|`
+  + `(?:the|this|that|these|those|my|our|both)\\s+(?:[a-z0-9][a-z0-9'-]*\\s+){0,3}?${SHARE_NOUN}|`
+  + `the\\s+${SHARE_ORD}(?:\\s+one)?|"[^"]{1,120}"|[a-z0-9][a-z0-9._-]{0,80}\\.${SHARE_EXT})`;
+const SHARE_POLITE = '(?:\\s+(?:please|too|now|thanks|thank\\s+you))*';
+// Each form: [pattern, group of who, group of the file named or null].
+const SHARE_FORMS = [
+  [new RegExp(`^${SHARE_LEAD}share\\s+(?:(${SHARE_OBJ})\\s+)?(?:with|to)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}let\\s+(.+?)\\s+(?:see|read|open|view|have|access)\\s+(${SHARE_OBJ})${SHARE_POLITE}$`), 1, 2],
+  [new RegExp(`^${SHARE_LEAD}make\\s+(${SHARE_OBJ})\\s+(?:visible|available|readable|viewable|accessible|open)\\s+(?:to|for)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}open\\s+(${SHARE_OBJ})\\s+(?:up\\s+)?(?:to|for)\\s+(.+)$`), 2, 1],
+  [new RegExp(`^${SHARE_LEAD}give\\s+(.+?)\\s+access(?:\\s+to\\s+(${SHARE_OBJ}))?${SHARE_POLITE}$`), 1, 2],
+  [new RegExp(`^${SHARE_LEAD}put\\s+(${SHARE_OBJ})\\s+(?:out|up)\\s+(?:for|to)\\s+(.+)$`), 2, 1],
+];
+// The words who may read it is said in: one division's words, the company's, levels, and small words.
+const SHARE_WHO_WORDS = new Set(['turf', 'management', 'paving', 'kiewit', 'pinetree', 'mansio', 'quarry', 'dust', 'control', 'trucking',
+  'intercompany', 'executive', 'executives', 'scheduler', 'payroll', 'fuel', 'administration', 'purchasing', 'purchase', 'orders', 'central',
+  'general', 'safety', 'company', "company's", 'companywide', 'wide', 'whole', 'entire', 'everyone', 'everybody', 'all', 'level', 'levels', 'lvl', 'one',
+  'two', 'three', 'up', 'above', 'higher', 'over', 'plus', 'admins', 'admin', 'administrators', 'administrator', 'only', 'sales', 'included',
+  'including', 'there', 'every', 'the', 'in', 'at', 'of', 'across', 'and', 'or', 'to', 'for', 'from', 'on', 'people', 'folks', 'members',
+  'division', 'team', 'please', 'thanks', 'thank', 'you', 'too', 'now', 'as', 'well', 'our', 'my']);
+// One division the library files to, by the words its people call it ("dust control", "pinetree").
+const SHARE_DIVISIONS = [
+  ['mansio', /\b(?:kiewit\s+)?mansio\b/],
+  ['kiewit', /\b(?:kiewit\s+)?pinetree\b|\bkiewit\b(?!\s+mansio)/],
+  ['turf', /\bturf(?:\s+management)?\b/],
+  ['paving', /\bpaving\b/],
+  ['quarry', /\bquarry\b/],
+  ['dust', /\bdust(?:\s+control)?\b/],
+  ['trucking', /\btrucking\b/],
+  ['intercompany', /\bintercompany\b/],
+  ['executive', /\bexecutives?\b/],
+  ['scheduler', /\bscheduler\b/],
+  ['payroll', /\bpayroll\b/],
+  ['fuel_admin', /\bfuel\s+admin(?:istration)?\b/],
+  ['purchase_orders', /\bpurchase\s+orders\b|\b(?:central\s+|general\s+)?purchasing\b/],
+  ['safety', /\bsafety\b/],
+];
+// The whole company, as the library card reads it (kinds/library.js COMPANY_RE).
+const SHARE_COMPANY_RE = /\b(?:whole|entire)\s+company\b|\bcompany-?\s?wide\b|\bthe\s+company\b/;
+// Quarry Sales is a field division (no library), never Quarry at "everyone".
+const SHARE_NOT_RE = /\bquarry\s+sales\b|\bsafety\s+cent(?:er|re)\b/;
+// The library has no "sales only" or "level 1 only" level: "Paving sales" is
+// not everyone in Paving, nor "admins only" level 3 and admins. Only the
+// library's own words with these are read ("everyone in Paving, sales
+// included", "level 3 and admins only").
+const SHARE_SALES_OK_RE = /\bsales\s+included\b|\bincluding\s+sales\b/;
+const SHARE_ONLY_OK_RE = /\b(?:level|lvl|l)\s*-?\s*(?:3|three)\s+and\s+admins\s+only\b/;
+
+/**
+ * Sharing words: { who: 'division' | 'company', division (the words typed,
+ * or null), pointed (a file named or pointed at) }, or null. Read only from
+ * one clause, the request's verb first (after "ok", "please", "can you"...).
+ */
+function shareWordsOf(message) {
+  const r = shareRead(message);
+  return r ? { who: r.who, division: r.division, pointed: r.pointed } : null;
+}
+
+/** shareWordsOf, with `rest`: the message without the sharing clause (the other requests in it). */
+function shareRead(message) {
+  const t = textOf(message);
+  if (!t || HELP_RE.test(t)) return null;
+  // Each clause with the break after it, so the rest keeps its own sentences.
+  const parts = t.split(/([;:!?]+|\.(?=\s|$))/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const c = String(parts[i] || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, ' ').trim();
+    if (!c) continue;
+    for (const [re, whoAt, objAt] of SHARE_FORMS) {
+      const m = re.exec(c);
+      if (!m) continue;
+      const who = String(m[whoAt] || '').trim();
+      if (!who || SHARE_NOT_RE.test(who)) continue;
+      if (/\bsales\b/.test(who) && !SHARE_SALES_OK_RE.test(who)) continue;
+      if (/\bonly\b/.test(who) && !SHARE_ONLY_OK_RE.test(who)) continue;
+      const toks = who.split(/[^a-z0-9']+/).filter(Boolean);
+      if (!toks.length || !toks.every(w => SHARE_WHO_WORDS.has(w) || /^\d$/.test(w) || /^l[1-3]$/.test(w))) continue;
+      const divs = SHARE_DIVISIONS.filter(([, r]) => r.test(who));
+      const company = SHARE_COMPANY_RE.test(who);
+      if (company ? divs.length : divs.length !== 1) continue;
+      const pointed = Boolean(m[objAt]);
+      const rest = parts.filter((p, k) => k !== i && k !== i + 1).join('').replace(/\s+/g, ' ').trim();
+      if (company) return { who: 'company', division: null, pointed, rest };
+      return { who: 'division', division: divs[0][1].exec(who)[0], pointed, rest };
+    }
+  }
+  return null;
+}
+
+/**
+ * Is this a share turn (before the console's claims)? → the sharing words
+ * with `rest`, or null. A file attached to this message; or, with none here,
+ * one attached earlier and pointed at, while no file Mathis made waits to be
+ * saved here. Never with make words in another clause, nor with the file
+ * Mathis made named: "it" is then that file, never one attached.
+ */
+function shareAskOf({ message, fileCount, hadFiles, drafts }) {
+  const s = shareRead(message);
+  if (!s) return null;
+  if (s.rest && (makeWordsOf(s.rest) || readMake(s.rest).make)) return null;
+  if (SAVE_MADE_RE.test(textOf(message))) return null;
+  if (Number(fileCount) > 0) return s;
+  return hadFiles && s.pointed && !(Number(drafts) > 0) ? s : null;
+}
+
+// ── A document given with a named order (lane G) ─────────────────────────────
+// "enter this invoice on PO-0120" books a delivery from it, with the file on
+// it; "attach this to PO-0120" only attaches; "add this invoice to PO-0120"
+// says neither, and is asked with two buttons. Only the typed words count.
+const PO_FILE_DELIVERY_RE = /\b(?:receiv(?:e|es|ed|ing)|deliver(?:y|ies|ed)|tickets?|quantit(?:y|ies)|qty|enter(?:s|ed|ing)?|book(?:s|ed|ing)?)\b/i;
+const PO_FILE_ATTACH_RE = /\battach(?:es|ed|ing)?\b|\badd\s+(?:the|this|that|my)\s+(?:file|pdf|picture|photo|document|scan)\b/i;
+
+/** 'delivery', 'attach' or 'unclear', from the typed words alone. */
+function readPoFile(message) {
+  const t = textOf(message);
+  if (PO_FILE_DELIVERY_RE.test(t)) return 'delivery';
+  if (PO_FILE_ATTACH_RE.test(t)) return 'attach';
+  return 'unclear';
+}
+
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, PLACE_ROW_KINDS, PLACE_FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind, readMake,
+  readPoFile,
+  // docs8 D
+  SAVE_ROW_KINDS, saveWordsOf,
+  // docs8 E
+  TAG_ROW_KINDS, tagWordsOf,
+  // Q19
+  shareWordsOf };
+
+// ── F0: the job cards' lists, Field Types and Scope of Work ──────────────────
+// The Field Type on Turf's and Paving's job cards offers Manage Lists' Field
+// Types (the Daily Tracking rows' own list), and their Scope of Work Manage
+// Lists' Scope of Work. The pick-list family opens on "field type" as it did,
+// so the job or project field types and the Field Type dropdown on the job
+// card are Field Types. It opens on the Scope of Work list too: by a list
+// word ("the scope of work list, dropdown, choices or options"), as what a
+// value is added to ("add Full Conversion to the scope of work"), or by the
+// plural, "scopes of work", which is a list noun as "field types" is (a job
+// has one Scope of Work). Never by the singular alone, nor by a bare "scope":
+// a job's own Project Scope / Description, or its own Scope of Work ("set
+// the scope of work on the Maple job to Full Conversion"), is that job's.
+// A value taken off the Field Type dropdown on the job card, the job or
+// project field types by name, the Scope of Work list by a list word or the
+// scopes of work is the list's delete; one job's own Field Type ("remove
+// Lacrosse from the Maple job's field type") is not.
+const CARD_LIST_WORDS = 'drop[\\s-]?downs?|box(?:es)?|selects?|pickers?|menus?|lists?|options|choices';
+const SOW_LIST_WORDS = 'drop[\\s-]?downs?|lists?|choices|options|tabs?';
+const SOW_NAMED = new RegExp(`\\bscopes?\\s+of\\s+works?\\s+(?:${SOW_LIST_WORDS})\\b`
+  + '|\\b(?:add|put)\\b[^.?!]{0,60}?\\bto\\s+(?:the\\s+)?scopes?\\s+of\\s+works?\\b(?!\\s+(?:on|for|of)\\b)', 'i');
+const SOW_PLURAL = /\bscopes\s+of\s+works?\b/i;
+const PICK_LIST_BEFORE_F0 = FAMILY_NOUNS['pick-list'];
+FAMILY_NOUNS['pick-list'] = { test: t => PICK_LIST_BEFORE_F0.test(t) || SOW_NAMED.test(t)
+  || (SOW_PLURAL.test(t) && !PICK_LIST_NOT.test(t) && !payrollNamed(t)) };
+// A Field Type or a Scope of Work taken off one job is that job's own box,
+// never a value taken off the list, however it is said (deleteTargets): the
+// delete's clause names one job (its number, "job 24-118", or a word naming
+// it before "job" or "project": "the Maple job", "the Pinwheel Park Field
+// job", "this job"), or its object is the box itself, with no value ("remove
+// the field type from …", "delete the job's field type"); and it says no
+// list word (dropdown, list, choices, options, menu, picker, select, Manage
+// Lists, a pick list), nor the jobs' list as a whole ("the job or project
+// field types", "the field types for jobs", "… on the job card"). Such a
+// clause opens no list delete: "remove Hybrid from the field types", "delete
+// the Hybrid field type" and "remove Hybrid from the Field Type dropdown on
+// the job card" still do.
+const BOX_ABOUT = /\bfield[\s-]+types?\b|\bscopes?\s+of\s+works?\b/;
+const BOX_LIST_SAID = /\b(?:drop[\s-]?downs?|lists?|choices|options|menus?|pickers?|selects?|manage|pick)\b/;
+const BOX_ALL_JOBS = new RegExp('\\b(?:the|a|an|each|every|all|our|any)\\s+(?:jobs?|projects?)(?:\\s+(?:cards?|details))?\\s+(?:field[\\s-]+types|scopes\\s+of\\s+works?)\\b'
+  + '|\\b(?:field[\\s-]+types?|scopes?\\s+of\\s+works?)\\s+(?:for|of|on|in)\\s+(?:all\\s+|the\\s+|our\\s+)?(?:jobs|projects)\\b'
+  + '|\\b(?:on|in|of|for|from)\\s+(?:the\\s+|each\\s+|every\\s+|a\\s+|all\\s+|our\\s+)?(?:jobs?|projects?)(?:\'s|s\')?[\\s-]+(?:cards?|details)\\b');
+const BOX_ONE_JOB = new RegExp('(?:^|\\s)(?!po-)[a-z]{1,5}-\\d{2,}(?=\\s|$)|\\b(?:job|project)\\s*#?\\s*[a-z0-9][\\w-]*\\d'
+  + '|(?:^|\\s)(?!(?:the|a|an|each|every|all|our|any|your|my|their|new|next|no|open|active|from|on|of|for|in|to|off|at|by|with|and|or|remove|removes|removing|delete|deletes|deleting'
+  + '|erase|erases|erasing|clear|clears|clearing|take|takes|taking|get|rid)\\s)[a-z0-9][\\w\'&.-]*\\s+(?:job|project)(?=\\s|$)');
+const BOX_DET = new Set(['the', 'a', 'an', 'its', 'this', 'that', 'their', 'his', 'her', 'my', 'our', 'your', 'job', 'jobs', 'project', 'projects', 'card', 'cards']);
+/** Is this delete object (deleteObjects) one job's own Field Type or Scope of Work, not a value off the list? */
+function cardBoxDelete(o) {
+  const clause = o.w.join(' ');
+  if (!BOX_ABOUT.test(o.obj.concat(o.w.slice(o.p)).join(' ')) || BOX_LIST_SAID.test(clause) || BOX_ALL_JOBS.test(clause)) return false;
+  const bare = o.obj.filter(x => !BOX_DET.has(x)).join(' ') + (o.w[o.p] === 'of' && /^works?$/.test(o.w[o.p + 1] || '') ? ' of work' : '');
+  return /^(?:field[\s-]+type|scope of work)$/.test(bare) || BOX_ONE_JOB.test(clause);
+}
+// Named as what a value is taken off (a delete's container, read on the
+// gate's words, which drop a "'s"): Field Types by the job card's dropdown or
+// as the job or project field types, never one job's box ("the Maple job's
+// field type" reads "maple job field type"); the Scope of Work by a list
+// word or the plural.
+const CARD_PLACE = "(?:on|in|of|for|from)\\s+(?:the\\s+|each\\s+|every\\s+|a\\s+|all\\s+|our\\s+)?(?:jobs?|projects?)(?:'s|s')?[\\s-]+(?:cards?|details)\\b";
+const FT_BY_NAME = head => `\\b${head}(?:'s|s')?[\\s-]+field[\\s-]+types\\b`
+  + `|\\b${head}(?:'s|s')?[\\s-]+field[\\s-]+types?[\\s-]+(?:${CARD_LIST_WORDS})\\b`;
+const CARD_LISTS_CONTAINER = new RegExp([FT_BY_NAME('(?:jobs?|projects?)'), FT_BY_NAME('(?:jobs?|projects?)[\\s-]+(?:cards?|details)'),
+  `\\bfield[\\s-]+types?[\\s-]+(?:${CARD_LIST_WORDS})\\b(?:[^.?!]|\\.(?=\\S)){0,40}?\\b${CARD_PLACE}`,
+  `\\bscopes?\\s+of\\s+works?\\s+(?:${SOW_LIST_WORDS})\\b`, '\\bscopes\\s+of\\s+works?\\b'].join('|'), '');
+const PICK_LIST_CONTAINER_BEFORE_F0 = CONTAINER_RE['pick-list'];
+CONTAINER_RE['pick-list'] = { test: s => PICK_LIST_CONTAINER_BEFORE_F0.test(s) || CARD_LISTS_CONTAINER.test(s) };
+
+// ── PR 4 G4: a job's bid lines, their change orders, Mark Complete ──────────
+// Added after the families before them. bid-line: a bid line or item, a sub
+// code, Plan / Day (the planned rate), the quick edit, or a change order on a
+// line ("add a change order of 50 to sub code 05 on job MR-101"); or a line's
+// unit cost, quantity, cost code, start or target date, or Complete, with the
+// line or the job it is on named. Never a purchase order's line or code ("change
+// the cost code on PO 12"), a Procurement row, a Manage Lists entry, a
+// timesheet's or payroll's coding, a planner day, a report, the Scale of
+// Economy or a Construction Schedule row; a line named a bid line is one
+// beside them all the same. A change order put in a report is the report's.
+const BID_EXPLICIT = /\bbid\s+(?:lines?|items?|qty|quantit(?:y|ies))\b/i;
+const BID_STRONG = /\bsub[\s-]*codes?\b|\bplan\s*\/\s*day\b|\bplan(?:ned)?\s+(?:rate|per\s+day)\b|\bquick[\s-]+edit\b|\bline\s+items?\b/i;
+const BID_CO = /\bchangeorders?\b/i;
+const BID_CO_ELSEWHERE = /\b(?:to|in|into|on|onto)\s+(?:my|the|a|an|our|this|that)\s+(?:[\w'-]+\s+){0,2}?(?:reports?|e-?mails?|summary|notes?)\b/i;
+const BID_LINE_WORD = /\blines?\b/i;
+const BID_LINE_FIELD = /\bunit\s+costs?\b|\bquantit(?:y|ies)\b|\bqty\b|\bcost[\s-]*codes?\b/i;
+const BID_LINE_STATE = /\bstart\s+date\b|\btarget\s+date\b|\b(?:in)?complete\b/i;
+const BID_QTY = /(?:^|\s)[+-]?\d[\d,]*(?:\.\d+)?\b/;
+const BID_CO_CODE = /\bcost[\s-]*codes?\s*#?\s*\d/i;
+const BID_LINE_OWN = /\bunit\s+costs?\b|\bquantit(?:y|ies)\b|\bqty\b/i;
+// Read as the gate reads them (familyNamed: "the Job Cost report" is a
+// report's though it names no custom report). Fuel Admin's statement and
+// match lines and the crew Scheduler's bookings, note lines and board rows
+// (said without the word "scheduler") are theirs, never a bid line.
+const BID_NOT_FAMILIES = ['procurement', 'pick-list', 'timesheet', 'payroll', 'planner', 'report', 'scale', 'schedule-template', 'crm', 'quarry-sales', 'fuel', 'driver',
+  'fuel-admin', 'scheduler-booking', 'scheduler-board'];
+const bidYields = (t, but) => BID_NOT_FAMILIES.some(f => f !== but && FAMILY_NOUNS[f] && familyNamed(f, t));
+const BID_NOT = /\bconstruction\s+schedule\b|\bscheduler\b|\bdaily\s+(?:entr(?:y|ies)|rows?|tracking)\b/i;
+function bidNamed(t) {
+  if (JOB_READ_ASK.test(t) || BID_NOT.test(t)) return false;
+  if (FAMILY_NOUNS.planner && FAMILY_NOUNS.planner.test(t)) return false;
+  if (BID_EXPLICIT.test(t)) return true;
+  // A change order, or a line's quantity, unit cost, dates or Complete, on a
+  // line's numbered cost code, its job named ("delete change order 2 on cost
+  // code 2100 / 05 of the … job", "change the unit cost of cost code 2100 to
+  // 45 on the … job", "mark cost code 2100 complete on job MR-101"): the
+  // line's, though "cost code" names the Manage Lists list too (its tools stay
+  // beside, as they did; a list entry has none of these fields).
+  if ((BID_CO.test(t) || BID_LINE_OWN.test(t) || BID_LINE_STATE.test(t)) && BID_CO_CODE.test(t) && jobPointed(t) && !BID_CO_ELSEWHERE.test(t)
+    && !NOUN_RE.test(t) && !PICK_LIST_NAMED.test(t) && !bidYields(t, 'pick-list')) return true;
+  if (NOUN_RE.test(t) || bidYields(t)) return false;
+  if (BID_CO.test(t)) return !BID_CO_ELSEWHERE.test(t) && (BID_STRONG.test(t) || BID_LINE_WORD.test(t) || BID_LINE_FIELD.test(t) || jobPointed(t) || BID_QTY.test(t));
+  if (BID_STRONG.test(t)) return true;
+  const lineNamed = BID_LINE_WORD.test(t) && jobPointed(t);
+  // A job's line added or taken out ("remove the 05 line from job MR-101").
+  if (lineNamed && (DELETE_RE.test(t) || /\badd(?:s|ing)?\b/i.test(t))) return true;
+  if (BID_LINE_FIELD.test(t)) return lineNamed || jobPointed(t);
+  return BID_LINE_STATE.test(t) && lineNamed;
+}
+FAMILY_NOUNS['bid-line'] = { test: t => bidNamed(t) };
+// A quantity raised or cut, a line checked off.
+FAMILY_VERBS['bid-line'] = /\b(?:increas|decreas|reduc)(?:e|es|ing)\b|\b(?:bump|bumps|bumping|lower|lowers|lowering|uncheck|unchecks|unchecking)\b|\bcheck(?:s|ing)?\s+off\b/i;
+// A line, or a change order, taken off a job's bid ("remove the 05 line",
+// "delete sub code 05 from the bid", "delete change order 2 on sub code 05").
+RECORD_NOUNS['bid-line'] = new Set(['line', 'lines', 'item', 'items', 'changeorder', 'changeorders', 'code', 'codes']);
+CONTAINER_RE['bid-line'] = /\bbid(?:\s+(?:items?|lines?))?\b/;
+FAMILY_KINDS['bid-line'] = ['bid.line.remove', 'bid.co.delete'];
+DELETE_KINDS.push('bid.line.remove', 'bid.co.delete');

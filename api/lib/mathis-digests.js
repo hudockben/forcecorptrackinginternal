@@ -37,6 +37,7 @@ const dustCost = require('./dust-cost-metrics');
 const dailyM   = require('./daily-cost-metrics');
 const truckM   = require('./trucking-metrics');
 const icM      = require('./ic-metrics');
+const icEnrol  = require('./ic-enrolment');
 const officeTime = require('./report-schedule-time');
 // Close job names, for a job search that matched nothing — over names this
 // caller can already read, never anything else (./mathis-data/fuzzy.js).
@@ -1214,8 +1215,13 @@ async function jobDigest(c, division, opts = {}) {
     summary: sales ? null : full ? jobSummary(rows) : basicSummary(rows),
     ...(view === 'basic' ? { view } : {}),
     limits,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy):
+    // sales is sent each job's identity and none of its money, so the jobs
+    // table leaves its money columns out rather than draw them as blanks.
+    ...(sales ? { heldMarks: { columns: SALES_HELD_COLUMNS } } : {}),
   };
 }
+const SALES_HELD_COLUMNS = Object.freeze(['contract', 'actualCost', 'projectedFinalCost', 'projectedProfit']);
 
 /**
  * A job division's totals for the executive rollup, over EVERY job on its job
@@ -1272,6 +1278,12 @@ const QUARRY_LIMITS = [
 const QUARRY_UNREADABLE_LIMITS = [
   'THE QUARRY SALES RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say nothing was sold, and never quote $0, 0 tons or a break-even status. Tell the user the sales record could not be read and to ask again in a moment.',
 ];
+
+// Added only below Quarry level 3: the quarry page does not show that level
+// pay rates or the labor dollars built on them, so neither does Mathis
+// ("Match the pages"; pay rates are level 3 and admin only).
+const QUARRY_PAY_HELD_LIMIT = 'Pay rates and labor dollars are level 3 and admin only in Quarry, so payHeld lists the figures that include labor: each pit\'s dailyCost and crushCost, and the break-even\'s varCostPerTon, contributionPerTon, breakEvenTons and status are null. Not shown at this level: never zero, never "could not be read", and never worked out from the other figures. Sales, tons, royalty per ton and monthly fixed costs stand.';
+const QUARRY_PAY_HELD = ['dailyCost', 'crushCost', 'varCostPerTon', 'contributionPerTon', 'breakEvenTons', 'status'];
 
 // What each quarry blob is called when it could not be read.
 const QUARRY_PART_NAMES = {
@@ -1342,14 +1354,16 @@ async function quarryDigest(c, opts = {}) {
   const contribUnread = varUnread || royaltyUnread;
   const beUnread     = contribUnread || fixedUnread;
   const keep = (unknown, v) => (unknown ? null : v);
+  // Below Quarry level 3: every figure with labor in it (QUARRY_PAY_HELD_LIMIT).
+  const payHeld = !fullIn(c, 'quarry');
 
   const pit = e => ({
     name:        safeText(e.name, 60),
     totalSales:  money(e.totalSales),
     tonsSold:    round2(e.tonsSold),
     salesCount:  e.salesCount,
-    dailyCost:   keep(gone('daily'), money(e.dailyCost)),
-    crushCost:   keep(gone('crush'), money(e.crushCost)),
+    dailyCost:   keep(payHeld || gone('daily'), money(e.dailyCost)),
+    crushCost:   keep(payHeld || gone('crush'), money(e.crushCost)),
     tonsCrushed: keep(gone('crush'), round2(e.tonsCrushed)),
   });
 
@@ -1380,21 +1394,22 @@ async function quarryDigest(c, opts = {}) {
     breakEven: m.breakEven ? {
       name:           safeText(m.breakEven.name, 60),
       avgPricePerTon: money(m.breakEven.avgPrice),
-      varCostPerTon:  keep(varUnread, money(m.breakEven.varCostPerTon)),
+      varCostPerTon:  keep(payHeld || varUnread, money(m.breakEven.varCostPerTon)),
       royaltyPerTon:  keep(royaltyUnread, money(m.breakEven.royaltyPerTon)),
-      contributionPerTon: keep(contribUnread, money(m.breakEven.contribution)),
+      contributionPerTon: keep(payHeld || contribUnread, money(m.breakEven.contribution)),
       monthlyFixedCost:   keep(fixedUnread, money(m.breakEven.monthlyFixed)),
-      breakEvenTons:  beUnread || m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
+      breakEvenTons:  payHeld || beUnread || m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
       // breakEvenStatus returns {tone, value, sub}, not a string. Passing the
       // object through safeText stringified it to "[object Object]" — which
       // the model would have read as the status and could have repeated.
-      status: !beUnread && m.breakEven.status ? {
+      status: !payHeld && !beUnread && m.breakEven.status ? {
         state: safeText(m.breakEven.status.value, 40),
         note:  safeText(m.breakEven.status.sub, 120),
         tone:  safeText(m.breakEven.status.tone, 12),
       } : null,
     } : null,
-    limits: QUARRY_LIMITS,
+    ...(payHeld ? { payHeld: QUARRY_PAY_HELD } : {}),
+    limits: payHeld ? QUARRY_LIMITS.concat([QUARRY_PAY_HELD_LIMIT]) : QUARRY_LIMITS,
   };
 }
 
@@ -1410,6 +1425,18 @@ const DUST_LIMITS = [
   'Revenue spans three books: pad Tracking, Other Billing and EES Other. "Jobs" counts pad visits only, so job counts and revenue are not two views of the same rows.',
 ];
 
+// Added only below level 3 in Dust Control, and only when some lines were
+// held (decision 9: intercompany money is level 3 and admin only).
+const DUST_HELD_LIMIT = 'heldForIntercompany lists customers whose lines are billed to another company through Intercompany. Intercompany money is level 3 and admin only, so their lines are left out of every dollar figure here, and a division-wide figure they would be part of (revenue by book and total, revenueYtd, the average per job, the invoice buckets and their counts, invoices.untracked) is null: not shown at this level, never zero. withoutHeldLines gives those figures over the OTHER lines only: quote one only as "on the lines not billed through Intercompany", never as the division\'s figure. A held customer\'s revenue is null and its name says so; the product margin per gallon is worked out over the other lines. Jobs, gallons, hours and activeCustomers still count every line. Never work their money out from the other figures.';
+
+// Added only below level 3 when which lines are billed through Intercompany
+// could not be read.
+const DUST_ENROL_UNREAD_LIMIT = 'When unavailableParts names the intercompany lists, which lines are billed to another company through Intercompany could not be read just now, so every dollar figure (revenue, revenueYtd, the average per job, the invoice buckets and their counts, invoices.untracked, each customer\'s revenue, and an invoice- or UB-based product margin) is null: not shown, not zero. Jobs, gallons, hours and activeCustomers stand. Say it could not be read and to ask again in a moment.';
+
+/** Level 3 or admin in division d (engine.tierIn's 'full'): held, not sales, and canSeePay. */
+const fullIn = (c, d) => Boolean(c.authz) && ctx.resolveDivision(d, c.authz) === d
+  && !auth.isSalesIn(c.authz, d) && ctx.canSeePay(c.authz, d);
+
 async function dustDigest(c) {
   const yearStart = `${new Date().getUTCFullYear()}-01-01`;
   const eraStart  = `${dustM.INVOICE_ERA_START_YEAR}-01-01`;
@@ -1424,9 +1451,13 @@ async function dustDigest(c) {
   // returns — icDigest's pattern. They used to answer [] and 0, which priced
   // every customer at the shared rate, or every gallon at nothing, without a
   // word.
-  const [rows, companies, ubRate, obRows, eesRows] = await Promise.all([
+  // Below level 3 in Dust Control, the lines billed to another company
+  // through Intercompany are intercompany money (decision 9): read which they
+  // are. At level 3 nothing is held and nothing more is read.
+  const holds = !fullIn(c, 'dust');
+  const [rows, companies, ubRate, obRows, eesRows, enrol] = await Promise.all([
     c.sql`
-      SELECT date::text AS date, company, location, state,
+      SELECT id, date::text AS date, company, location, state,
              start_time, end_time,
              v1_rate::float AS v1_rate, v2_rate::float AS v2_rate,
              gallons_ub::float AS gallons_ub,
@@ -1444,6 +1475,7 @@ async function dustDigest(c) {
       .catch(err => { console.error('[mathis] dust UB rate read failed:', err.message); return null; }),
     bookOf('dust_other_billing_rows'),
     bookOf('dust_ees_other_rows'),
+    holds ? icEnrol.readDustEnrolment(c, readBlob) : null,
   ]);
 
   // profit_margin has no normalized column — api/dust-config.js says so — and
@@ -1459,11 +1491,49 @@ async function dustDigest(c) {
     || (settings.status === 'ok' && !isPlainObject(settings.value));
   const pm = settings.status === 'ok' && !batchUnread ? settings.value.profit_margin : null;
 
+  // Which lines are held, and whose: a held line's money is left out of every
+  // dollar figure; it still counts as a job, gallons and hours. When which
+  // lines are held could not be read, every dollar figure is held.
+  const enrolUnread = Boolean(enrol && enrol.unread.length);
+  const heldBy = new Map();
+  const heldRows = { 'Tracking': [], 'Other Billing': [], 'EES Other': [] };
+  const keepOf = (book, list) => {
+    if (!enrol || enrolUnread || !Array.isArray(list)) return list;
+    return list.filter(r => {
+      const co = r && typeof r === 'object' ? enrol.companyFor(book, r) : null;
+      if (!co) return true;
+      heldRows[book].push(r);
+      const name = String((book === 'Tracking' ? r.company : r.customer) || '').trim();
+      const k = dustM.customerKey(name) || dustM.NO_CUSTOMER;
+      if (!heldBy.has(k)) heldBy.set(k, { name: safeText(name || dustM.NO_CUSTOMER, 60), billedThrough: safeText(icEnrol.billedThrough(co), 120) });
+      return false;
+    });
+  };
+  const keptRows = keepOf('Tracking', rows);
+  const keptOb   = keepOf('Other Billing', obRows);
+  const keptEes  = keepOf('EES Other', eesRows);
+
+  // Dollar figures over the lines not held; counts over every line.
   const m = dustM.dustMetrics({
-    rows, obRows, eesRows,
+    rows: keptRows, obRows: keptOb, eesRows: keptEes,
     companies: companies || [],
     ubRate: ubRate || 0,
   });
+  const mAll = heldBy.size ? dustM.dustMetrics({ rows, obRows, eesRows, companies: companies || [], ubRate: ubRate || 0 }) : m;
+
+  // Which division-wide dollar figures a held line would be part of, by its
+  // book and date alone (never by its money): this year's revenue, and the
+  // invoice era's buckets. Those are null below — the panel draws them as the
+  // whole division's, so a figure without the held lines would read as the
+  // whole — and the same figures over the other lines go in
+  // withoutHeldLines, by that name.
+  const dayOf = (book, r) => String((book === 'EES Other' ? r.actual_date : r.date) || '').slice(0, 10);
+  const heldIn = (book, test) => heldRows[book].some(r => test(dayOf(book, r)));
+  const inYear = d => d.startsWith(m.year);
+  const inEra = d => { const y = parseInt(d.slice(0, 4), 10); return Number.isFinite(y) && y >= dustM.INVOICE_ERA_START_YEAR; };
+  const heldYear = { tracking: heldIn('Tracking', inYear), other: heldIn('Other Billing', inYear), ees: heldIn('EES Other', inYear) };
+  const heldEra = { tracking: heldIn('Tracking', inEra), other: heldIn('Other Billing', inEra), ees: heldIn('EES Other', inEra) };
+  const heldAnyYear = heldYear.tracking || heldYear.other || heldYear.ees;
 
   const unavailable = [];
   if (rows === null)    unavailable.push('Tracking');
@@ -1475,22 +1545,49 @@ async function dustDigest(c) {
   if (companies === null) unavailableRates.push('the dust customers\' own UB rates');
 
   const unavailableParts = batchUnread ? ['the Product Cost batch'] : [];
+  if (enrolUnread) unavailableParts.push(`the intercompany lists that say which lines are billed through Intercompany (${enrol.unread.join(' and ')})`);
 
   // Which figures an unread book or rate leaves unknown. Tracking's money is
   // priced with the UB rates; the other two books use none. Tracking alone is
   // behind jobs, gallons, hours and the invoice buckets.
   const trackingUnread = rows === null;
   const ratesUnread    = unavailableRates.length > 0;
-  const trackingMoney  = !trackingUnread && !ratesUnread;
+  // Every dollar figure is held when which lines are intercompany money could
+  // not be read: they are not shown on a guess.
+  const moneyKnown     = !ratesUnread && !enrolUnread;
+  const trackingMoney  = !trackingUnread && moneyKnown;
   const keep = (known, v) => (known ? v : null);
   const bucket = b => (trackingMoney ? b : { amount: null, count: null });
+  const heldBucket = b => (heldEra.tracking ? { amount: null, count: null } : bucket(b));
   const inv = m.invoices || {};
   const otherUnread = obRows === null, eesUnread = eesRows === null;
 
   // The panel narrows its charge to the year the user picked; the rest of this
   // digest is year-to-date, so the same year keeps the two consistent.
-  const margin = dustProductMarginFor(pm, rows, ubRate, companies, m.year,
-    { batch: batchUnread, tracking: trackingUnread, rates: ratesUnread });
+  const margin = dustProductMarginFor(pm, keptRows, ubRate, companies, m.year,
+    { batch: batchUnread, tracking: trackingUnread, rates: ratesUnread || enrolUnread });
+
+  // A customer with a held line has no revenue to show: what is left would be
+  // a part that looks like the whole. Listed after the rest, by name, so the
+  // order says nothing about their money.
+  const heldList = [...heldBy.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name));
+  const customerRows = trackingUnread ? null : (m.customers || [])
+    .filter(x => !heldBy.has(dustM.customerKey(x.name || x.customer) || dustM.NO_CUSTOMER))
+    .map(x => ({
+      name:    safeText(x.name || x.customer, 60),
+      revenue: keep(moneyKnown, money(x.revenue)),
+      jobs:    x.jobs,
+    }))
+    // The name says why the revenue is blank: the panel draws the name and a
+    // dash, and nothing else of the row.
+    .concat(heldList.map(([, h]) => ({ name: `${h.name} (billed through Intercompany: not shown at this login's level)`, revenue: null, billedThrough: h.billedThrough })));
+  const untrackedOf = gone => (gone.other || gone.ees ? {
+    amount: null, count: null,
+    byBook: {
+      other: gone.other ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.other,
+      ees:   gone.ees   ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.ees,
+    },
+  } : inv.untracked);
 
   return {
     division: 'dust',
@@ -1503,43 +1600,93 @@ async function dustDigest(c) {
     unavailableRates,
     unavailableParts,
     revenue: {
-      tracking: keep(trackingMoney, m.revenue.tracking),
-      other:    keep(!otherUnread, m.revenue.other),
-      ees:      keep(!eesUnread, m.revenue.ees),
+      tracking: keep(trackingMoney && !heldYear.tracking, m.revenue.tracking),
+      other:    keep(!otherUnread && !enrolUnread && !heldYear.other, m.revenue.other),
+      ees:      keep(!eesUnread && !enrolUnread && !heldYear.ees, m.revenue.ees),
       // A floor when a book is unavailable (the limits say so); unknown when
       // a rate is, since Tracking's share of it could be any figure.
-      total:    keep(!ratesUnread, m.revenue.total),
+      total:    keep(moneyKnown && !heldAnyYear, m.revenue.total),
     },
-    revenueYtd: keep(!ratesUnread, money(m.revenueYtd)),
-    jobsYtd: keep(!trackingUnread, m.jobsYtd),
-    jobsThisMonth: keep(!trackingUnread, m.jobsThisMonth),
-    gallonsYtd: keep(!trackingUnread, round2(m.gallonsYtd)),
-    hoursYtd: keep(!trackingUnread, round2(m.hoursYtd)),
-    activeCustomers: keep(!trackingUnread, m.activeCustomers),
-    avgRevenuePerJob: keep(trackingMoney, money(m.avgRevenuePerJob)),
+    revenueYtd: keep(moneyKnown && !heldAnyYear, money(m.revenueYtd)),
+    jobsYtd: keep(!trackingUnread, mAll.jobsYtd),
+    jobsThisMonth: keep(!trackingUnread, mAll.jobsThisMonth),
+    gallonsYtd: keep(!trackingUnread, round2(mAll.gallonsYtd)),
+    hoursYtd: keep(!trackingUnread, round2(mAll.hoursYtd)),
+    activeCustomers: keep(!trackingUnread, mAll.activeCustomers),
+    avgRevenuePerJob: keep(trackingMoney && !heldYear.tracking, money(m.avgRevenuePerJob)),
     invoices: {
-      overdue:      bucket(inv.overdue),
-      outstanding:  bucket(inv.outstanding),
-      paid:         bucket(inv.paid),
-      needsSent:    bucket(inv.needsSent),
-      needsPayment: bucket(inv.needsPayment),
-      untracked: (otherUnread || eesUnread) ? {
-        amount: null, count: null,
-        byBook: {
-          other: otherUnread ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.other,
-          ees:   eesUnread   ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.ees,
-        },
-      } : inv.untracked,
+      overdue:      heldBucket(inv.overdue),
+      outstanding:  heldBucket(inv.outstanding),
+      paid:         heldBucket(inv.paid),
+      needsSent:    heldBucket(inv.needsSent),
+      needsPayment: heldBucket(inv.needsPayment),
+      untracked: untrackedOf({ other: otherUnread || enrolUnread || heldEra.other, ees: eesUnread || enrolUnread || heldEra.ees }),
     },
+    // The same dollar figures over the lines NOT billed through
+    // Intercompany, where some are (DUST_HELD_LIMIT): never the division's.
+    ...(heldBy.size ? {
+      withoutHeldLines: {
+        revenue: {
+          tracking: keep(trackingMoney, m.revenue.tracking),
+          other:    keep(!otherUnread, m.revenue.other),
+          ees:      keep(!eesUnread, m.revenue.ees),
+          total:    keep(moneyKnown, m.revenue.total),
+        },
+        revenueYtd: keep(moneyKnown, money(m.revenueYtd)),
+        avgRevenuePerJob: keep(trackingMoney, money(m.avgRevenuePerJob)),
+        invoices: {
+          overdue:      bucket(inv.overdue),
+          outstanding:  bucket(inv.outstanding),
+          paid:         bucket(inv.paid),
+          needsSent:    bucket(inv.needsSent),
+          needsPayment: bucket(inv.needsPayment),
+          untracked:    untrackedOf({ other: otherUnread, ees: eesUnread }),
+        },
+      },
+    } : {}),
     // Tracking is most of every customer's money, so with it unread a ranking
     // of the rest would rank the wrong customers.
-    customers: trackingUnread ? null : capList((m.customers || []).map(x => ({
-      name:    safeText(x.name || x.customer, 60),
-      revenue: keep(!ratesUnread, money(x.revenue)),
-      jobs:    x.jobs,
-    }))),
-    limits: DUST_LIMITS,
+    customers: customerRows === null ? null : capList(customerRows),
+    ...(heldList.length ? { heldForIntercompany: capList(heldList.map(([, h]) => h)) } : {}),
+    limits: DUST_LIMITS.concat(heldList.length ? [DUST_HELD_LIMIT] : [], enrolUnread ? [DUST_ENROL_UNREAD_LIMIT] : []),
+    ...dustHeldMarks({ heldYear, heldEra, heldAnyYear, trackingMoney, moneyKnown, otherUnread, eesUnread, enrolUnread,
+      customerRows, heldCount: heldList.length }),
   };
+}
+
+/**
+ * Which of dustDigest's figures are blank only because this login's level
+ * does not show intercompany money (heldYear / heldEra, by a held line's book
+ * and date, never its money), for the panel's "Not shown at your level". A
+ * figure that is also blank because a book, a rate or the intercompany lists
+ * could not be read is not marked: it keeps "could not be read" or the plain
+ * dash. Paths and row positions only, never a value; for the browser only
+ * (api/ai/mathis.js strips it from the model's copy).
+ */
+function dustHeldMarks(x) {
+  const paths = [];
+  const mark = (held, ...ps) => { if (held) paths.push(...ps); };
+  const otherOk = !x.otherUnread && !x.enrolUnread, eesOk = !x.eesUnread && !x.enrolUnread;
+  mark(x.trackingMoney && x.heldYear.tracking, 'revenue.tracking', 'avgRevenuePerJob');
+  mark(otherOk && x.heldYear.other, 'revenue.other');
+  mark(eesOk && x.heldYear.ees, 'revenue.ees');
+  mark(x.moneyKnown && x.heldAnyYear, 'revenue.total', 'revenueYtd');
+  if (x.trackingMoney && x.heldEra.tracking) {
+    for (const b of ['overdue', 'outstanding', 'paid', 'needsSent', 'needsPayment']) paths.push(`invoices.${b}.amount`, `invoices.${b}.count`);
+  }
+  mark(otherOk && x.heldEra.other, 'invoices.untracked.byBook.other');
+  mark(eesOk && x.heldEra.ees, 'invoices.untracked.byBook.ees');
+  mark(otherOk && eesOk && (x.heldEra.other || x.heldEra.ees), 'invoices.untracked.amount', 'invoices.untracked.count');
+  // The held customers are the last rows of the list (customerRows), their
+  // revenue blank; their positions in the capped list sent. Not where a rate
+  // could not be read: every customer's revenue is unknown then.
+  const customers = [];
+  if (x.moneyKnown && Array.isArray(x.customerRows) && x.heldCount) {
+    const first = x.customerRows.length - x.heldCount;
+    for (let i = first; i < Math.min(x.customerRows.length, LIST_CAP); i++) customers.push(i);
+  }
+  if (!paths.length && !customers.length) return {};
+  return { heldMarks: { ...(paths.length ? { paths } : {}), ...(customers.length ? { customers } : {}) } };
 }
 
 /**
@@ -1671,7 +1818,17 @@ const IC_UNREADABLE_LIMITS = [
   'THE INTERCOMPANY BILLING RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say nothing was billed, that nothing is outstanding or aged, or quote $0 or no entries. Tell the user the billing record could not be read and to ask again in a moment.',
 ];
 
+// Below level 3 in Intercompany: in place of the two money lines above.
+const IC_HELD_LIMITS = [
+  'These figures come from the intercompany billing blob, which is the authoritative record.',
+  'INTERCOMPANY MONEY IS LEVEL 3 AND ADMIN ONLY. Every billed amount, what customers were charged, what is outstanding, not invoiced, awaiting payment or aged (amounts and counts), and each company\'s amount are null here: not shown at this login\'s level, never zero. heldFigures says so. The entry count, hours, duplicates and the companies billed stand. Tell the user their level does not include it and that an administrator can change it; never estimate or work out any of it.',
+  'A duplicate count above zero means the same haul was posted more than once and has already been collapsed. Mention it if it is not zero.',
+];
+
 async function icDigest(c) {
+  // Decision 9: below level 3 in Intercompany no money is shown, and the
+  // rates are not read.
+  if (!fullIn(c, 'intercompany')) return icDigestHeld(c);
   // Each source is read so that "could not be read" survives the read. A
   // failed read of the billing record used to become an empty list, and so a
   // year of $0. A failed read of a rate was quieter still: it priced every
@@ -1771,6 +1928,59 @@ async function icDigest(c) {
       amount: billedAmount(x.ic),
     }))),
     limits: IC_LIMITS,
+  };
+}
+
+/**
+ * The intercompany digest below level 3 in Intercompany: counts, hours,
+ * duplicates and the companies billed, with every money figure (and every
+ * count that turns on money) null. No rate is read.
+ */
+async function icDigestHeld(c) {
+  const entries = await listOrNull(c, 'fct_intercompany_billing_entries');
+  if (entries === null) {
+    return {
+      division: 'intercompany',
+      divisionName: 'Intercompany',
+      kind: 'intercompany',
+      covers: COVERS.intercompany,
+      error: true,
+      unavailable: ['billing entries'],
+      limits: IC_UNREADABLE_LIMITS.concat(IC_HELD_LIMITS),
+    };
+  }
+  const asOfIso = officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
+  // icMetrics with no rates: its money figures are thrown away; only its
+  // counts, hours and company names are kept.
+  const m = icM.icMetrics({ entries, ratesBlob: null, dustUbRate: 0, dustCompanies: [], year: asOfIso.slice(0, 4), asOfIso });
+  const heldMoney = { amount: null, count: null };
+  const names = [...new Set((m.companies || []).map(x => safeText(x.name || x.company, 60)).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  return {
+    division: 'intercompany',
+    divisionName: 'Intercompany',
+    kind: 'intercompany',
+    covers: COVERS.intercompany,
+    year: m.year,
+    entryCount: m.entryCount,
+    duplicatesCollapsed: m.duplicates,
+    unavailableRates: [],
+    billed: { total: null, truck: null, dust: null },
+    truckEntries: m.truckEntries,
+    dustEntries: m.dustEntries,
+    customerRevenue: null,
+    totalHours: round2(m.totalHours),
+    outstanding: heldMoney,
+    notInvoiced: heldMoney,
+    awaitingPayment: heldMoney,
+    aged: heldMoney,
+    // By name, so the order says nothing about what each was billed.
+    companies: capList(names.map(name => ({ name, amount: null }))),
+    heldFigures: ['Every intercompany money figure, and the not-invoiced, awaiting-payment and aged counts: not shown at this login\'s level — level 3 or admin in Intercompany shows them'],
+    limits: IC_HELD_LIMITS,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy):
+    // every money cell here is blank because of this login's level.
+    heldMarks: { all: true },
   };
 }
 
@@ -1926,13 +2136,17 @@ const SCHEDULER_LIMITS = [
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
   'crewSize counts the people the Scheduler can book. keptOffScheduler counts people still on the roster whom an admin has kept off the Scheduler\'s crew list in Manage System (office staff, crew away at school): they are not idle and not spare capacity, so never count them as either.',
   'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. Say which part could not be read.',
+  'bookedToday counts the jobs with at least one person or machine placed on the saved board for today. null means the saved board could not be read: unknown, never none.',
+  'offToday counts the people away for the WHOLE of today with the time off approved (approved and not partial), across every timeOff row, not only the 15 listed. null means the time off could not be read: unknown, never nobody off.',
   'timeOff is one row per person per DAY, and two fields on it decide what may be said. status is "approved" or "requested" — a requested day is a form a supervisor has not answered yet, so never report it as time the person is taking. partial is true when the day off leaves part of the day standing (hours says how much): that person IS working that day and IS schedulable, so never describe a partial day as being out. Only an approved, non-partial row means away for the whole day. Zero hours is an unpaid day off — away all day, and a payroll fact, not an extra kind of absence.',
 ];
 
 const SCHED_BAD = ['behind', 'at-risk'];
 
 async function schedulerDigest(c, opts = {}) {
-  const today = (opts && opts.today) || new Date().toISOString().slice(0, 10);
+  // The office's day unless the caller names one (the morning list passes
+  // its own): the server's UTC day turned over at 7 PM Eastern.
+  const today = (opts && opts.today) || officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
 
   let board;
   try {
@@ -2021,6 +2235,11 @@ async function schedulerDigest(c, opts = {}) {
     && (savedRead.value.assignments == null || isPlainObject(savedRead.value.assignments));
   const assignmentsUnread = savedRead.status !== 'empty' && !savedOk;
   const byDate = savedOk && savedRead.value.assignments ? savedRead.value.assignments : {};
+  // The jobs with anyone placed on them today, on the same saved board.
+  const crewedToday = new Set();
+  for (const a of (Array.isArray(byDate[today]) ? byDate[today] : [])) {
+    if (a && a.resource && a.jobId != null && a.jobId !== '') crewedToday.add(`${a.division}::${a.jobId}`);
+  }
   const conflicts = [];
   for (const date of Object.keys(byDate).sort()) {
     if (date < today) continue;                       // behind us is not a plan
@@ -2088,8 +2307,11 @@ async function schedulerDigest(c, opts = {}) {
     equipmentCount: equipUnread ? null : (board.equipment || []).length,
     problems: capList(problems),
     conflicts: assignmentsUnread ? null : capList(conflicts),
+    bookedToday: assignmentsUnread ? null : crewedToday.size,
     // Time off the board could not read is unknown, never nobody off.
     ...(timeOffUnread ? { timeOff: null } : { timeOff: capList(off) }),
+    // Counted over every row, not the 15 listed: a holiday week has more.
+    offToday: timeOffUnread ? null : off.filter(o => o.date === today && o.status === 'approved' && !o.partial).length,
     limits: SCHEDULER_LIMITS,
   };
 }
@@ -2450,6 +2672,9 @@ const EXEC_LIMITS = [
   'A section that lists unavailableBooks, unavailableRates or unavailableParts was read only in part. Dust revenue with an unavailable book is a floor, not the division\'s earnings. Any figure that is null because a rate or a part could not be read is unknown — not zero, and not priced at a default. Say which part could not be read.',
 ];
 
+// Added only when some section carries a held note (decision 9).
+const EXEC_HELD_LIMIT = 'A section that lists heldForIntercompany or heldFigures leaves intercompany money out at this login\'s level, which is level 3 and admin only: dust revenue there leaves out the lines billed to another company through Intercompany (heldForIntercompany names their customers), and when its measure says so it is the revenue of the other lines only, never the division\'s; an intercompany section\'s billed and notInvoiced are null. Not shown at this level: never zero, never "could not be read", and never estimated.';
+
 // What is worth carrying up from each division. Deliberately small: an
 // executive summary that reproduced every digest would just be every digest.
 //
@@ -2480,28 +2705,42 @@ function execSlice(d) {
     };
   }
   if (d.kind === 'quarry') return {
-    measure: 'contribution per ton',
+    // Its labor figures held below Quarry level 3: the measure says so.
+    measure: Array.isArray(d.payHeld) && d.payHeld.length
+      ? 'contribution per ton, not shown at this login\'s level (it includes labor, which level 3 or admin in Quarry shows)'
+      : 'contribution per ton',
     sales: d.total && d.total.totalSales, tonsSold: d.total && d.total.tonsSold,
     contributionPerTon: d.breakEven && d.breakEven.contributionPerTon,
     breakEvenStatus: d.breakEven && d.breakEven.status && d.breakEven.status.state,
     ...partlyRead('unavailableParts', d.unavailableParts),
   };
+  // Below Dust Control level 3 with lines billed through Intercompany this
+  // year, the division's revenue is not shown; the headline is the other
+  // lines', and its measure says so (the panel draws the measure beside it).
+  const dustPart = d.kind === 'dust' && d.revenueYtd == null && d.withoutHeldLines && d.withoutHeldLines.revenueYtd != null;
   if (d.kind === 'dust') return {
-    measure: 'revenue, plus a product margin',
-    revenue: d.revenueYtd, gallons: d.gallonsYtd,
+    measure: dustPart ? 'revenue on the lines not billed through Intercompany (those are not shown at this login\'s level), plus a product margin'
+      : 'revenue, plus a product margin',
+    revenue: dustPart ? d.withoutHeldLines.revenueYtd : d.revenueYtd, gallons: d.gallonsYtd,
     marginPct: d.productMargin && d.productMargin.marginPct,
     ...partlyRead('unavailableBooks', d.unavailableBooks),
     ...partlyRead('unavailableRates', d.unavailableRates),
     ...partlyRead('unavailableParts', d.unavailableParts),
+    ...partlyRead('heldForIntercompany', ((d.heldForIntercompany && d.heldForIntercompany.rows) || []).map(h => h && h.name).filter(Boolean)),
   };
   if (d.kind === 'trucking') return {
     measure: 'revenue only — no cost is captured, so no profit exists',
     revenue: d.revenue, hours: d.hours, cost: null, profit: null,
   };
   if (d.kind === 'intercompany') return {
-    measure: 'billed between divisions',
+    // Its money held below Intercompany level 3: the measure says so, beside
+    // the dash the panel draws for it.
+    measure: Array.isArray(d.heldFigures) && d.heldFigures.length
+      ? 'billed between divisions, not shown at this login\'s level (level 3 or admin in Intercompany shows it)'
+      : 'billed between divisions',
     billed: d.billed && d.billed.total, notInvoiced: d.notInvoiced && d.notInvoiced.amount,
     ...partlyRead('unavailableRates', d.unavailableRates),
+    ...partlyRead('heldFigures', d.heldFigures),
   };
   if (d.kind === 'payroll') return {
     measure: 'hours only — no rate exists in this data',
@@ -2528,12 +2767,16 @@ async function executiveDigest(c, opts = {}) {
   const scope = ctx.divisionScope(c.authz);
   const covered = EXEC_DIVISIONS.filter(d => scope.includes(d));
 
+  const heldSlices = {};
   const parts = await Promise.all(covered.map(async d => {
     try {
       // A job division's figures come from its whole job list (jobTotals), not
       // from the window of newest jobs its own digest lists.
       const digest = jobFin.jobDivision(d) ? await jobTotals(c, d) : await buildDigest(c, d);
-      return { division: d, slice: execSlice(digest) };
+      const slice = execSlice(digest);
+      const held = execHeldKeys(c, d, digest, slice);
+      if (held.length) heldSlices[d] = held;
+      return { division: d, slice };
     }
     catch (err) {
       console.error(`[mathis] exec rollup ${d} failed:`, err.message);
@@ -2550,8 +2793,38 @@ async function executiveDigest(c, opts = {}) {
     // Named so an answer cannot quietly present a partial view as the company.
     notCovered: EXEC_DIVISIONS.filter(d => !covered.includes(d)),
     divisions: parts,
-    limits: EXEC_LIMITS,
+    limits: parts.some(p => p.slice && (p.slice.heldForIntercompany || p.slice.heldFigures))
+      ? EXEC_LIMITS.concat([EXEC_HELD_LIMIT]) : EXEC_LIMITS,
+    // For the panel only (api/ai/mathis.js strips it from the model's copy).
+    ...(Object.keys(heldSlices).length ? { heldMarks: { slices: heldSlices } } : {}),
   };
+}
+
+/**
+ * The figures of one executive slice that are blank only because of this
+ * login's level, for the panel's "Not shown at your level": a job division
+ * where it is sales (the rollup adds up none of a sales login's job money),
+ * the intercompany section's billed and not invoiced below Intercompany
+ * level 3 (its slice carries heldFigures), and the quarry's contribution per
+ * ton below Quarry level 3. Keys only, never a value.
+ */
+function execHeldKeys(c, d, digest, slice) {
+  if (!slice || slice.available === false) return [];
+  const blank = k => slice[k] == null;
+  if (jobFin.jobDivision(d)) {
+    if (!digest || digest.kind !== 'jobs' || rollupView(c, d) !== 'sales') return [];
+    return ['contract', 'actualCost', 'projectedProfit', 'gpEarnedToDate'].filter(blank);
+  }
+  if (d === 'intercompany' && Array.isArray(slice.heldFigures) && slice.heldFigures.length) {
+    return ['billed', 'notInvoiced'].filter(blank);
+  }
+  // The quarry's contribution per ton below Quarry level 3 (it includes
+  // labor: payHeld), as the slice's measure says. The quarry panel itself
+  // draws its labor figures as held from payHeld.
+  if (d === 'quarry' && digest && Array.isArray(digest.payHeld) && digest.payHeld.length) {
+    return ['contributionPerTon'].filter(blank);
+  }
+  return [];
 }
 
 // ── The field queues: the asker's own records ──────────────────────────────
@@ -2617,8 +2890,11 @@ async function fuelOwnDigest(c) {
 }
 
 async function driverOwnDigest(c) {
-  const today = new Date().toISOString().slice(0, 10);
-  const to = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  // The office's day, not the server's: Vercel runs on UTC, which from 7 PM
+  // Eastern asked the board for tomorrow's hauls as "today".
+  const now = new Date();
+  const today = officeTime.localDate(now, officeTime.DEFAULT_TZ);
+  const to = officeTime.localDate(now, officeTime.DEFAULT_TZ, 14);
   let byDate = {};
   try {
     // resolveDriver maps this login to the name on the board. Using the

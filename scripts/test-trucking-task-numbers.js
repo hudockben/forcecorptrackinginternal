@@ -21,7 +21,8 @@
  * Covers the pure numbering rules, the number minted at injection (and what
  * happens to it across a re-approval), the read-time backfill for rows injected
  * before any of this existed, and the two wiring points that make it visible.
- * No DB or server required.
+ * The injection and the patch run on a test database (PG_TEST_URL), the rest
+ * on the mock (scripts/lib/blob-db-sql.js).
  */
 
 const path = require('path');
@@ -47,7 +48,7 @@ const BLOB_KEY  = `${CO}:${TRUCK_DIVISION_BLOB}`;
 // Same shape as the other injection suites: app_data blobs plus the
 // truck_division_entries mirror. The two task-number statements are dispatched
 // ahead of the generic blob rewrites, since they touch the same table.
-function makeSql(initial = {}) {
+function mockSql(initial = {}) {
   const store = {
     appData: new Map(Object.entries(initial.appData || {})),
     tde:     new Map((initial.tde || []).map(r => [r.id, { ...r }])),
@@ -120,6 +121,23 @@ function makeSql(initial = {}) {
     throw new Error('Unexpected query in mock: ' + q.slice(0, 90));
   };
   return { sql, store };
+}
+
+// The injection and the task-number patch run on the test database (PR 7A
+// G2): Truck Tracking is written through a compare-and-set, and the patch
+// waits out a lease, which the mock above cannot answer. The stored list and
+// the mirror read here as they did, and store.queries still holds every
+// statement the code sent (scripts/lib/blob-db-sql.js).
+const { dbStore, appDataMap, rowsMap } = require('./lib/blob-db-sql');
+function makeSql(initial = {}) {
+  return dbStore(mockSql(initial), {
+    co: CO,
+    maps: {
+      appData: appDataMap(),
+      tde: rowsMap('truck_division_entries', ['id', 'task_number', 'actual_date', 'driver', 'unit',
+        'actual_start', 'actual_end', 'total_hours', 'haul_fee', 'customer']),
+    },
+  });
 }
 
 // Raw timesheet_entries row shape (as returned by RETURNING *)

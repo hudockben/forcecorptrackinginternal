@@ -66,6 +66,10 @@ function chip(a, opts) {
     // dashed edge and the truck glyph turn on it; the names do not.
     isForeign: a => !!(a && a.src),
     fmtTime: s => s || '',
+    // A login whose level changes every haul: the drag and grip are offered.
+    canTouch: () => true,
+    haulReach: () => 'any',
+    haulLevelLine: () => '',
   };
   vm.createContext(sandbox);
   evalSlice(ESC + '\n' + CHIP, sandbox, 'the board chip', { filename: 'scheduler.html' });

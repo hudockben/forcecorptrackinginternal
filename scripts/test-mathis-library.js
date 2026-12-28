@@ -128,6 +128,8 @@ function oracleRead(a, doc) {
   const scope = mctx.divisionScope(a);
   if (!scope.length || scope.every(d => mctx.FIELD_ONLY.has(d))) return false;
   if (doc.company_code !== String(a.companyCode).toUpperCase()) return false;
+  // In the trash: nobody reads it, its owner neither, whatever it is filed as.
+  if (doc.deleted_at != null) return false;
   const own = Number(doc.owner_id) === Number(a.userId);
   if (doc.status === 'uploading' && !own) return false;
   const tier = d => (mctx.FIELD_ONLY.has(d) ? null : engine.tierIn(a, d));
@@ -143,11 +145,25 @@ function oracleRead(a, doc) {
   return false;
 }
 
-/** The grid: both companies, two owners, ready and unfinished, every filing at every level. */
+/** Whether a login is at level 1 or above in some division (a plan set is read by no one else), from the engine's levels alone. */
+function oracleLevel1Somewhere(a) {
+  return mctx.divisionScope(a).some(d => !mctx.FIELD_ONLY.has(d) && (TIER_RANK[engine.tierIn(a, d)] || 0) >= TIER_RANK.basic);
+}
+
+/**
+ * The grid: both companies, two owners, ready and unfinished, every filing at
+ * every level; and in the trash (deleted_at set), private to its uploader as
+ * the trash leaves it, or wide open as no code leaves it, so that only the
+ * trash clause of each twin keeps it out.
+ */
 function gridDocs() {
   const docs = [];
   for (const company_code of [CO, CO2]) {
     for (const owner_id of [101, 102]) {
+      const binned = { company_code, owner_id, status: 'ready', deleted_at: new Date('2026-12-01T12:00:00Z') };
+      docs.push({ ...binned, visibility: 'private', division: null, min_level: 'basic' });
+      docs.push({ ...binned, visibility: 'division', division: 'turf', min_level: 'sales' });
+      docs.push({ ...binned, visibility: 'company', division: null, min_level: 'sales' });
       for (const status of ['ready', 'uploading']) {
         const base = { company_code, owner_id, status };
         docs.push({ ...base, visibility: 'private', division: null, min_level: 'basic' });
@@ -160,7 +176,7 @@ function gridDocs() {
   }
   return docs;
 }
-const docName = d => `${d.company_code}/${d.owner_id}/${d.status}/${d.visibility}${d.division ? ':' + d.division : ''}/${d.min_level}`;
+const docName = d => `${d.company_code}/${d.owner_id}/${d.status}${d.deleted_at ? '/trash' : ''}/${d.visibility}${d.division ? ':' + d.division : ''}/${d.min_level}`;
 
 // ── Generated fixtures ────────────────────────────────────────────────────
 
@@ -424,10 +440,11 @@ function fakeAnswer(t, v) {
     d.updated_at = new Date();
     return [rowOut(d)];
   }
-  if (/FROM mathis_library_docs d WHERE d\.id = \$\d+ AND d\.company_code = \$\d+ AND d\.owner_id = \$\d+$/.test(t)) {
+  // ownRow (a row in the trash is none of its owner's business here).
+  if (/FROM mathis_library_docs d WHERE d\.id = \$\d+ AND d\.company_code = \$\d+ AND d\.owner_id = \$\d+(?: AND d\.deleted_at IS NULL)?$/.test(t)) {
     return FAKE.docs.filter(d => matches(d, eq)).map(rowOut);
   }
-  if (/^SELECT d\.id FROM mathis_library_docs d WHERE d\.id = \$\d+ AND d\.company_code = \$\d+$/.test(t)) {
+  if (/^SELECT d\.id FROM mathis_library_docs d WHERE d\.id = \$\d+ AND d\.company_code = \$\d+(?: AND d\.deleted_at IS NULL)?$/.test(t)) {
     return FAKE.docs.filter(d => matches(d, eq)).map(d => ({ id: String(d.id) }));
   }
   if (/^SELECT part_no, octet_length\(bytes\) AS n FROM mathis_library_parts/.test(t)) {
@@ -450,6 +467,10 @@ function fakeAnswer(t, v) {
     const [docId, co, nos, pages, bodies] = m.slice(1).map(i => v[Number(i) - 1]);
     if (!FAKE.docs.some(d => String(d.id) === String(docId))) throw new Error('insert or update on table "mathis_library_chunks" violates foreign key constraint');
     nos.forEach((n, i) => FAKE.chunks.push({ doc_id: Number(docId), company_code: co, chunk_no: n, page: pages[i], body: bodies[i] }));
+    return [];
+  }
+  // The plan sets a newer, finished set replaces (search leaves them out): none here.
+  if (/^SELECT n\.id, .* FROM mathis_plan_sets nps JOIN mathis_library_docs n ON n\.id = nps\.doc_id AND n\.company_code = nps\.company_code WHERE nps\.company_code = \$\d+ /.test(t)) {
     return [];
   }
   throw new Error('stand-in: unexpected statement: ' + t.slice(0, 140));
@@ -1169,9 +1190,19 @@ async function dbSection() {
       // scripts/test-mathis-library-folders.js, then 2 for the folder
       // upload's create_ref and its unique index (the have-sql suite). PR 1F
       // adds the documents' made_from_tier (ADD COLUMN IF NOT EXISTS) before
-      // the folders.
-      assert('the library section: 31 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 31 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 32
+      // the folders, and the plan review 3 (its table, its one-per-set unique
+      // index, its queue index: scripts/test-plan-review-sql.js), and the
+      // plan review 4 (the reviews' job columns, the matches table and its
+      // unique index: scripts/test-plan-link-sql.js), then 2 for the trash
+      // (its columns, with the CHECK that keeps a plan set out of it riding
+      // on deleted_at's ADD COLUMN, and its index:
+      // scripts/test-mathis-library-trash.js), at the very end.
+      // docs8 D adds the documents' made_keys (ADD COLUMN IF NOT EXISTS)
+      // right after made_from_tier. docs8 E adds 3 for the tags (the tags
+      // table, its one-live-tag unique index, its person index:
+      // scripts/test-mathis-tags-sql.js) between the create_ref pair and the trash.
+      assert('the library section: 43 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 43 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 44
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
@@ -1194,9 +1225,9 @@ async function dbSection() {
     // ── The read rule: SQL against JavaScript over the grid ──────────────
     const docs = gridDocs();
     for (const d of docs) {
-      const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status)
-        VALUES ($1, $2, 'grid', $3, $4, $5, $6, 'grid.txt', 'text/plain', 'txt', 4, $7, 1, $8) RETURNING id`,
-        [d.company_code, d.owner_id, d.visibility, d.division, d.min_level, docName(d), sha256(Buffer.from('grid')), d.status]);
+      const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status, deleted_at)
+        VALUES ($1, $2, 'grid', $3, $4, $5, $6, 'grid.txt', 'text/plain', 'txt', 4, $7, 1, $8, $9) RETURNING id`,
+        [d.company_code, d.owner_id, d.visibility, d.division, d.min_level, docName(d), sha256(Buffer.from('grid')), d.status, d.deleted_at || null]);
       d.id = Number(r[0].id);
       d.token = 'zq' + crypto.createHash('md5').update(String(d.id)).digest('hex').replace(/[0-9]/g, '').slice(0, 10);
       await q("INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes) VALUES ($1, $2, 0, decode('Z3JpZA==', 'base64'))", [d.id, d.company_code]);
@@ -1366,8 +1397,22 @@ async function dbSection() {
     r = await call({ method: 'DELETE', token: U.turfL1.token, query: { id: String(id) } });
     assert('somebody who cannot see it cannot delete it (404)', r.statusCode === 404);
     r = await call({ method: 'DELETE', token: U.owner.token, query: { id: String(id) } });
-    const [left] = await q('SELECT (SELECT count(*) FROM mathis_library_docs WHERE id = $1) AS d, (SELECT count(*) FROM mathis_library_parts WHERE doc_id = $1) AS p, (SELECT count(*) FROM mathis_library_chunks WHERE doc_id = $1) AS c', [id]);
-    assert('the owner deletes it: the document, its parts and its text all go (cascade)', r.statusCode === 200 && r.body.ok && Number(left.d) === 0 && Number(left.p) === 0 && Number(left.c) === 0, JSON.stringify(left));
+    const leftOf = async () => (await q('SELECT (SELECT count(*) FROM mathis_library_docs WHERE id = $1) AS d, (SELECT count(*) FROM mathis_library_parts WHERE doc_id = $1) AS p, (SELECT count(*) FROM mathis_library_chunks WHERE doc_id = $1) AS c', [id]))[0];
+    let left = await leftOf();
+    // Lane D0: a finished document goes to the trash (kept TRASH_KEEP_DAYS
+    // days, read by nobody), and the sweep's purge then deletes it for good.
+    assert('the owner deletes it: to the trash, the document kept whole (its parts and text) and read by nobody', r.statusCode === 200 && r.body.ok && r.body.trashed === true
+      && Number(left.d) === 1 && Number(left.p) > 0 && Number(left.c) > 0
+      && (await call({ method: 'GET', token: U.owner.token, query: { id: String(id) } })).statusCode === 404, JSON.stringify(left));
+    await q(`UPDATE mathis_library_docs SET deleted_at = deleted_at - make_interval(days => $2) - interval '1 minute' WHERE id = $1`, [id, lib.TRASH_KEEP_DAYS]);
+    {
+      // The sweep's purge runs for every company at once: not a login's statement.
+      const was = EXPECT.company;
+      EXPECT.company = null;
+      try { await lib.purgeTrash(sql); } finally { EXPECT.company = was; }
+    }
+    left = await leftOf();
+    assert('…and once past the trash\'s days the purge deletes it, its parts and its text with it (cascade)', Number(left.d) === 0 && Number(left.p) === 0 && Number(left.c) === 0, JSON.stringify(left));
 
     // ── Search: the generated tsvector, its GIN index, ranking ───────────
     const store = async (a, title, chunks, o = {}) => {
@@ -1494,10 +1539,12 @@ async function dbSection() {
       const a = U.owner.authz;
       TXT.detect = () => ({ kind: 'image', contentType: 'image/gif' });
       TXT.extract = async () => ({ pages: [], thin: true, warnings: [], pageCount: null });
-      OCR.run = async () => { const e = new Error('The scan reader is busy just now. Try again in a few minutes. The original is kept and can still be downloaded.'); e.userFacing = true; throw e; };
+      // As the scan reader marks it (api/lib/doc-ocr.js: reason 'unavailable'), so it is coded busy:
+      // Read again is offered, and the endpoint reads only what is offered.
+      OCR.run = async () => { const e = new Error('The scan reader is busy just now. Try again in a few minutes. The original is kept and can still be downloaded.'); e.userFacing = true; e.reason = 'unavailable'; throw e; };
       const s = await uploadAll(as(a), a, Buffer.from('GIF89a scan bytes'), { filename: 'busy.gif', visibility: 'division', division: 'turf' });
       let d = await quiet(() => lib.finishUpload(as(a), a, s.id));
-      assert('a scan the reader was too busy for: no_text, original kept', d.status === 'no_text' && d.downloadable, d.error);
+      assert('a scan the reader was too busy for: no_text, original kept, coded busy and offered Read again', d.status === 'no_text' && d.downloadable && d.errorCode === 'busy' && d.canReread === true, d.error);
       let r = await call({ method: 'POST', token: U.turfL1.token, body: { action: 'reread', id: s.id } });
       assert('reading it again is refused to somebody who can read but not manage it (403)', r.statusCode === 403, JSON.stringify(r.body));
       r = await call({ method: 'POST', token: U.other.token, body: { action: 'reread', id: s.id } });
@@ -2070,8 +2117,9 @@ async function dbSection() {
           for (const qq of QUERIES) beforeSearch.set(`${name}|${qq}`, JSON.stringify((await lib.searchLibrary(as(a), a, qq, { limit: 25 })).results));
         }
 
-        // The grid again, as plan sets: every filing, both owners, ready and unfinished, both companies.
-        const pdocs = gridDocs();
+        // The grid again, as plan sets: every filing, both owners, ready and
+        // unfinished, both companies (never in the trash: a plan set never is).
+        const pdocs = gridDocs().filter(d => d.deleted_at == null);
         for (const d of pdocs) {
           const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status, pages)
             VALUES ($1, $2, 'grid', $3, $4, $5, $6, 'plans', $7, 'plans', 100, NULL, 0, $8, 1) RETURNING id`,
@@ -2084,14 +2132,19 @@ async function dbSection() {
             [d.id, d.company_code, `Sheet index of the plan set ${d.token}.`, `Drawing sheet ${d.token} about bituminous paving tolerances.`]);
         }
         const pIds = new Set(pdocs.map(d => d.id));
-        let wrong = { filter: [], list: [], meta: [], sheets: [], read: [], search: [] };
+        let wrong = { filter: [], js: [], list: [], meta: [], sheets: [], read: [], search: [] };
         for (const [name, a] of Object.entries(L)) {
           const sc = lib.libraryScope(a);
           const passedIds = new Set(!sc ? [] : (await lib._test.run(as(a), lib._test.F`SELECT d.id FROM mathis_library_docs d WHERE ${lib.readableFilter(sc)}`)).map(r => Number(r.id)).filter(i => pIds.has(i)));
           const listed = new Map((await lib.documentsFor(as(a), a)).filter(x => pIds.has(x.id)).map(x => [x.id, x]));
           for (const d of pdocs) {
-            const want = lib.canRead(a, d);
+            // The grid's rows are plan sets (kind 'plans' in the table): read
+            // only by logins at level 1 or above somewhere (no sales-only
+            // login reads a plan set, its own private one included) — worked
+            // out here from the engine's levels, not from the library's rule.
+            const want = oracleRead(a, d) && oracleLevel1Somewhere(a);
             if (passedIds.has(d.id) !== want) wrong.filter.push(`${name} × ${docName(d)}`);
+            if (lib.canRead(a, { ...d, kind: 'plans' }) !== want) wrong.js.push(`${name} × ${docName(d)}`);
             if (listed.has(d.id) !== want) wrong.list.push(`${name} × ${docName(d)}`);
             const m = listed.get(d.id);
             if (m && !(m.kind === 'plans' && m.plan && m.plan.textOnly === true && m.plan.stage === (d.status === 'ready' ? 'ready' : 'uploading') && m.downloadable === false)) wrong.meta.push(`${name} × ${docName(d)}`);
@@ -2106,7 +2159,8 @@ async function dbSection() {
           }
         }
         const pp = Object.keys(L).length * pdocs.length;
-        assert(`plan sets: the SQL filter on its own agrees with canRead on all ${pp} login × plan set pairs`, wrong.filter.length === 0, wrong.filter.slice(0, 5).join('; '));
+        assert(`plan sets: the SQL filter on its own agrees with the rule written here on all ${pp} login × plan set pairs`, wrong.filter.length === 0, wrong.filter.slice(0, 5).join('; '));
+        assert('…so does canRead, the rule in JavaScript', wrong.js.length === 0, wrong.js.slice(0, 5).join('; '));
         assert('…so does the list, every plan set in it with plan meta and no download', wrong.list.length === 0 && wrong.meta.length === 0, wrong.list.concat(wrong.meta).slice(0, 5).join('; '));
         assert('…so does the sheet list (GET ?id&sheets=1): unreadable is 404, exactly as missing', wrong.sheets.length === 0, wrong.sheets.slice(0, 5).join('; '));
         assert('…so does reading a set', wrong.read.length === 0, wrong.read.slice(0, 5).join('; '));

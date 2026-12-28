@@ -427,22 +427,42 @@ async function setTruckBlobTaskNumbers(sql, companyCode, assigned) {
   if (!Object.keys(map).length) return;
   const scoped = `${companyCode}:${TRUCK_DIVISION_BLOB}`;
   const patch  = JSON.stringify(map);
-  await sql`
-    UPDATE app_data
-       SET value = COALESCE((
-             SELECT jsonb_agg(
-                      CASE WHEN jsonb_typeof(t) = 'object'
-                            AND COALESCE(t->>'task_number', '') = ''
-                            AND (${patch}::jsonb ->> (t->>'id')) IS NOT NULL
-                           THEN t || jsonb_build_object('task_number', ${patch}::jsonb ->> (t->>'id'))
-                           ELSE t END
-                      ORDER BY ord)
-               FROM jsonb_array_elements(value) WITH ORDINALITY AS a(t, ord)
-           ), '[]'::jsonb),
-           updated_at = NOW()
-     WHERE key = ${scoped}
-       AND jsonb_typeof(value) = 'array'
-  `;
+  // The version it writes is later than the stored one at the millisecond
+  // (blob-entries.js MS_STAMP_SQL), and nothing is written while another
+  // writer holds the list's write lease: that is waited out within the
+  // request's budget (injected-stores.js).
+  const { waitDeadline, busyWait } = require('./injected-stores');
+  const deadline = waitDeadline();
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) await busyWait(attempt, { key: TRUCK_DIVISION_BLOB, co: companyCode });
+    const [row] = await sql`
+      WITH free AS (
+        SELECT NOT EXISTS (SELECT 1 FROM blob_write_leases l WHERE l.key = ${scoped} AND l.until > clock_timestamp()) AS ok
+      ), upd AS (
+        UPDATE app_data
+           SET value = COALESCE((
+                 SELECT jsonb_agg(
+                          CASE WHEN jsonb_typeof(t) = 'object'
+                                AND COALESCE(t->>'task_number', '') = ''
+                                AND (${patch}::jsonb ->> (t->>'id')) IS NOT NULL
+                               THEN t || jsonb_build_object('task_number', ${patch}::jsonb ->> (t->>'id'))
+                               ELSE t END
+                          ORDER BY ord)
+                   FROM jsonb_array_elements(value) WITH ORDINALITY AS a(t, ord)
+               ), '[]'::jsonb),
+               updated_at = GREATEST(date_trunc('milliseconds', clock_timestamp()), date_trunc('milliseconds', app_data.updated_at) + interval '1 millisecond')
+          FROM free
+         WHERE key = ${scoped}
+           AND jsonb_typeof(value) = 'array'
+           AND free.ok
+        RETURNING 1
+      )
+      SELECT (SELECT count(*) FROM upd)::int AS written, NOT (SELECT ok FROM free) AS blocked`;
+    if (!row || !row.blocked) return;
+    if (Date.now() >= deadline) {
+      throw Object.assign(new Error(`${TRUCK_DIVISION_BLOB}: the list is being saved by someone else; no task number was written`), { code: 'BLOB_BUSY' });
+    }
+  }
 }
 
 /**
@@ -460,7 +480,10 @@ async function backfillInjectedTaskNumbers(sql, companyCode, entries) {
   const { entries: patched, assigned } = numberInjectedRows(entries);
   if (!assigned.length) return { entries: patched, assigned };
 
-  await setTruckBlobTaskNumbers(sql, companyCode, assigned);
+  // A read waits at most a second on another writer's lease (the caller
+  // serves the rows as they are when this throws).
+  const { withReadBudget } = require('./injected-stores');
+  await withReadBudget(() => setTruckBlobTaskNumbers(sql, companyCode, assigned));
 
   // Keep the normalized mirror honest — Intercompany reads it directly, and it
   // is what the GET falls back to when the blob is empty. Blank-only there too,
@@ -501,49 +524,34 @@ async function backfillInjectedTaskNumbers(sql, companyCode, entries) {
  * be none, but a malformed blob shouldn't be quietly pruned) from evaluating
  * to NULL and being dropped by the filter.
  */
-async function removeIcBillingEntries(sql, companyCode, source, sourceIds) {
+async function removeIcBillingEntries(sql, companyCode, source, sourceIds, tomb) {
   const ids = [...new Set((sourceIds || []).map(v => String(v || '')).filter(Boolean))];
   if (!ids.length) return 0;
   const scoped = `${companyCode}:${IC_BILLING_BLOB}`;
 
-  const rows = await sql`
-    WITH hits AS (
-      SELECT count(*)::int AS n
-        FROM app_data d, jsonb_array_elements(d.value) AS t
-       WHERE d.key = ${scoped}
-         AND jsonb_typeof(d.value) = 'array'
-         AND t->>'source' = ${source}
-         AND t->>'source_id' = ANY(${ids}::text[])
-    ),
-    upd AS (
-      UPDATE app_data
-         SET value = COALESCE((
-               SELECT jsonb_agg(t)
-                 FROM jsonb_array_elements(value) AS t
-                WHERE NOT COALESCE(
-                        t->>'source' = ${source}
-                    AND t->>'source_id' = ANY(${ids}::text[]), false)
-             ), '[]'::jsonb),
-             updated_at = NOW()
-       WHERE key = ${scoped}
-         AND jsonb_typeof(value) = 'array'
-         AND (SELECT n FROM hits) > 0
-      RETURNING 1
-    )
-    SELECT (SELECT n FROM hits) AS removed
-  `;
-  const removed = rows.length ? Number(rows[0].removed) || 0 : 0;
+  // One locked statement (injected-stores.js removeFromBlob), with an
+  // ic_billing tombstone per entry — keyed "<source>:<source_id>", the only
+  // key that survives a page re-creating the entry — when the caller names a
+  // reason. Required here, not at the top: injected-stores.js requires this
+  // module.
+  const { removeFromBlob } = require('./injected-stores');
+  const { removed } = await removeFromBlob(sql, companyCode, IC_BILLING_BLOB, { source, sourceIds: ids, tomb });
 
   // Keep the normalized mirror honest. syncForKey rewrites it wholesale from
   // the blob on the next PUT, but Intercompany reads the table directly, so a
-  // row left here bills for work the blob no longer carries.
+  // row left here bills for work the blob no longer carries. Only for the
+  // source rows the blob as stored now no longer bills: a page that put one
+  // back since keeps its mirror row.
   await sql`
     DELETE FROM intercompany_billing_entries
      WHERE company_code = ${companyCode}
        AND source = ${source}
        AND source_id = ANY(${ids}::text[])
+       AND NOT EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                        WHERE a.key = ${scoped} AND t->>'source' = ${source}
+                          AND t->>'source_id' = intercompany_billing_entries.source_id)
   `;
-  return removed;
+  return removed.length;
 }
 
 /**
@@ -560,20 +568,30 @@ async function removeIcBillingEntries(sql, companyCode, source, sourceIds) {
  * still filtered before it reaches the client, and the first save migrates it
  * to the scoped key.
  */
-async function deleteTruckBlobRows(sql, companyCode, rowIds) {
+async function deleteTruckBlobRows(sql, companyCode, rowIds, tomb) {
+  const ids = [...new Set((rowIds || []).map(v => String(v || '')).filter(Boolean))];
+  if (!ids.length) return;
+  // One locked statement, with a truck_entry tombstone per row when the
+  // caller names a reason (injected-stores.js; required here for the reason
+  // removeIcBillingEntries gives).
+  const { removeFromBlob } = require('./injected-stores');
+  await removeFromBlob(sql, companyCode, TRUCK_DIVISION_BLOB, { ids, tomb });
+}
+
+/**
+ * Delete Truck Tracking mirror rows (truck_division_entries) whose blob row
+ * went, but only those the blob as stored at this moment no longer holds: a
+ * re-approval that put one back since keeps its mirror row.
+ */
+async function deleteTruckMirrorRows(sql, companyCode, rowIds) {
   const ids = [...new Set((rowIds || []).map(v => String(v || '')).filter(Boolean))];
   if (!ids.length) return;
   const scoped = `${companyCode}:${TRUCK_DIVISION_BLOB}`;
   await sql`
-    UPDATE app_data
-       SET value = COALESCE((
-             SELECT jsonb_agg(t)
-               FROM jsonb_array_elements(value) AS t
-              WHERE NOT COALESCE(t->>'id' = ANY(${ids}::text[]), false)
-           ), '[]'::jsonb),
-           updated_at = NOW()
-     WHERE key = ${scoped}
-       AND jsonb_typeof(value) = 'array'
+    DELETE FROM truck_division_entries
+     WHERE company_code = ${companyCode} AND id = ANY(${ids}::text[])
+       AND NOT EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                        WHERE a.key = ${scoped} AND t->>'id' = truck_division_entries.id)
   `;
 }
 
@@ -693,14 +711,26 @@ async function sweepInjectedTruckRows(sql, companyCode, entries) {
   const staleSet = new Set(stale);
   const remaining = list.filter(r => !(r && typeof r === 'object' && staleSet.has(String(r.id))));
 
-  await deleteTruckBlobRows(sql, companyCode, stale);
-  await sql`
-    DELETE FROM truck_division_entries
-     WHERE company_code = ${companyCode} AND id = ANY(${stale}::text[])
-  `;
-  // The billing entry has to go with the row, or the trucking page reads it as
-  // a lost row and rebuilds exactly what we just swept.
-  await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, stale);
+  // A sweep is a remover with no caller: what it removes is tombstoned
+  // (reason 'sweep') and stays removed until an approval injects it again.
+  // A read waits at most a second on another writer's lease (withReadBudget);
+  // then the tab is served the list as swept and the write is left to a later
+  // read.
+  const SWEEP = { reason: 'sweep', via: 'sweep', by: null };
+  const { withReadBudget } = require('./injected-stores');
+  try {
+    await withReadBudget(async () => {
+      await deleteTruckBlobRows(sql, companyCode, stale, SWEEP);
+      await deleteTruckMirrorRows(sql, companyCode, stale);
+      // The billing entry has to go with the row, or the trucking page reads it as
+      // a lost row and rebuilds exactly what we just swept.
+      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, stale, SWEEP);
+    });
+  } catch (err) {
+    if (!err || err.code !== 'BLOB_BUSY') throw err;
+    console.warn(`[truck-injected] ${companyCode}: a list was being saved; ${stale.length} orphaned row(s) left for a later read: ${err.message}`);
+    return { entries: remaining, removed: [] };
+  }
 
   console.warn(`[truck-injected] swept ${stale.length} orphaned injected row(s) for ${companyCode}: ${stale.join(', ')}`);
   return { entries: remaining, removed: stale };
@@ -736,6 +766,7 @@ module.exports = {
   backfillInjectedTaskNumbers,
   removeIcBillingEntries,
   deleteTruckBlobRows,
+  deleteTruckMirrorRows,
   findStaleTruckRows,
   sweepInjectedTruckRows,
 };

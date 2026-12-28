@@ -381,7 +381,9 @@ async function testWrites() {
   assert('Paving level 2: a link to a row gone from Paving let go of; one to a row of that id in Turf counts as gone in Paving',
     r.statusCode === 200 && pv[0].inv_row_id === null && pv[1].inv_row_id === null, J(pv));
   r = await dataPut(U.T_L3, 'fct_inventory', [INV('x1')]);
-  assert('level 3: saved as sent', r.statusCode === 200 && J(await read('fct_inventory')) === J([INV('x1')]), show(r));
+  // The stamps of each write (_t, _l: api/lib/blob-entries.js) aside.
+  const inv3 = ((await read('fct_inventory')) || []).map(e => Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith('_'))));
+  assert('level 3: saved as sent', r.statusCode === 200 && J(inv3) === J([INV('x1')]), show(r) + ' ' + J(inv3));
 }
 
 async function testUnlinkOnDelete() {

@@ -38,6 +38,10 @@
  *     equipment, employees, documents, a query's) are folded under "About
  *     these figures"; the chart is folded, under the table, on the Mathis page
  *     too; the answer table itself never is.
+ *   - a plan set against its bid (widget m23): four columns as the library
+ *     drawer has them, a plan item's name only where the bid line's words
+ *     do not hold it, every figure on one line, and the Difference column
+ *     in view without scrolling, at 1280 and on a 375 px phone.
  *
  * Harness: a stub server serving the repository's own page, widget and map,
  * answering the Mathis endpoints with invented figures (nothing here is
@@ -128,6 +132,28 @@ const LEFT_OUT = Object.assign({}, CO10, { label: 'Change orders, one division l
 // division the query READ, all nine, though both files are one paving job's.
 const NINE = ['Turf Management', 'Paving', 'Kiewit Pinetree', 'Kiewit Mansio', 'Quarry', 'Dust Control', 'Trucking', 'Intercompany', 'Purchase Orders'];
 const FILES_OWNER = Object.assign({}, FILES, { label: 'Contract files (owner)', divisions: NINE });
+
+// A plan set against its bid (widget m23, plan_compare): invented quantities,
+// one bid line whose words hold the plan item's name, one whose do not, a
+// six-digit figure with decimals, and one long unbroken word.
+const cmpRow = (costCode, subCode, description, bidQuantity, unit, sheet, item, asWritten, difference, percent) => ({
+  costCode, subCode, description, bidQuantity, unit, specs: [], difference, percent, check: difference == null,
+  statements: [{ seq: sheet === 'C-102' ? 2 : 1, sheet, key: 'k-' + costCode, kind: 'quantity', item, asWritten }],
+});
+const LONG_WORD = 'GEOTEXTILEFABRICUNDERLAYMENTTYPEIIWOVEN';
+const PLAN_CMP = {
+  kind: 'plans', mode: 'compare', notice: 'Outside material.', set: { id: 41, title: 'Sample North Field Plans' },
+  compare: {
+    linkState: 'linked', link: { division: 'turf', divisionName: 'Turf Management', id: 't-100', name: 'Sample North Field', number: 'T-100' },
+    bid: true, match: { state: 'ready', stale: false }, notInBid: [], orphans: [], scope: [], unmatchedLines: 0,
+    rows: [
+      cmpRow('100', '01', 'TOPSOIL AND SEED', 1200, 'SY', 'C-101', 'TOPSOIL', '1,350 SY', 150, 12.5),
+      cmpRow('200', null, 'EROSION CONTROL', 123456.78, 'LF', 'C-101', 'SILT FENCE', '350 LF', -123106.78, -99.7),
+      cmpRow('300', '02', 'SYNTHETIC TURF', 80000, 'SF', 'C-102', 'SYNTHETIC TURF', '8,900 SY', null, null),
+      cmpRow('400', null, LONG_WORD, 13145.67, 'SY', 'C-102', LONG_WORD, '12,500 SY', -645.67, -4.9),
+    ],
+  },
+};
 const CO10_OWNER = Object.assign({}, CO10, { label: 'Change order 10 (owner)', divisions: NINE.slice(0, 4) });
 // Grouped by division: each row names its division already.
 const BY_DIVISION = q({
@@ -246,9 +272,9 @@ async function main(chromium) {
   const SSE = (...events) => ({ sse: events });
   const done = at => ['done', { threadId: 42, turnsRemaining: null }, at];
 
-  async function open(where, script) {
+  async function open(where, script, viewport) {
     S.script = script; S.posts = []; S.downloads = []; S.feedback = []; S.download = null; S.assets = [];
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+    const ctx = await browser.newContext({ viewport: viewport || { width: 1280, height: 900 }, deviceScaleFactor: 1 });
     const p = await ctx.newPage();
     p.setDefaultTimeout(8000);
     p.errors = [];
@@ -630,6 +656,54 @@ async function main(chromium) {
       ok('  under the table, which is in view', c.tableShown && c.under, JSON.stringify(c));
       await p.click('#mathis-log details.mathis-sec > summary');
       ok('  one click opens it', await p.evaluate(() => document.querySelector('#mathis-log .mathis-bars').offsetParent !== null));
+      await close(p);
+    });
+  }
+
+  // ── A plan set against its bid, in the chat (widget m23) ─────────────────
+  // The same four columns as the library drawer: the bid line with its code
+  // above it, the bid's quantity, what the plans say with the sheet (the
+  // item's own name only where the bid line's words do not hold it), and the
+  // difference with its percent below it. A figure never breaks inside
+  // itself, and the Difference column is in the box without scrolling: on
+  // the console and in a job page's floating panel, at 1280 and on a 375 px
+  // phone.
+  for (const [where, width] of [['division', 1280], ['module', 1280], ['division', 375], ['module', 375]]) {
+    const W = (where === 'module' ? '[Mathis page' : '[division page') + ', ' + width + ' px] ';
+    await section(W + 'the plan-and-bid table: four columns, figures whole, no name said twice, Difference in view', async () => {
+      const p = await open(where, SSE(['figures', PLAN_CMP, 30], ['text', { text: 'Here is the plan against the bid.' }, 80], done(140)),
+        { width, height: width < 600 ? 812 : 900 });
+      await ask(p, 'compare the North Field plans with the bid');
+      await p.evaluate(() => { const t = document.querySelector('#mathis-log .mathis-plans-cmp'); if (t) t.scrollIntoView({ block: 'center' }); });
+      const m = await p.evaluate(long => {
+        const box = document.querySelector('#mathis-log .mathis-plans-cmp');
+        if (!box) return null;
+        const b = box.getBoundingClientRect();
+        const ths = Array.from(box.querySelectorAll('th'));
+        const rows = Array.from(box.querySelectorAll('tbody tr')).map(tr => Array.from(tr.children).map(c => c.innerText.trim()));
+        const tops = el => new Set(Array.from(el.getClientRects()).map(r => Math.round(r.top))).size;
+        return {
+          headers: ths.map(t => t.textContent), rows, boxW: box.clientWidth, boxSW: box.scrollWidth,
+          lastRight: Math.round(ths[ths.length - 1].getBoundingClientRect().right), boxRight: Math.round(b.right),
+          figs: box.querySelectorAll('.mathis-plans-fig').length,
+          broken: Array.from(box.querySelectorAll('.mathis-plans-fig')).filter(f => tops(f) > 1).map(f => f.textContent),
+          spill: Array.from(box.querySelectorAll('th, td')).filter(c => c.scrollWidth > c.clientWidth + 1).map(c => c.innerText.trim().slice(0, 24)),
+          long: rows.some(r => r[0].replace(/\s+/g, '').includes(long)),
+        };
+      }, LONG_WORD);
+      ok('the table: Bid line, Bid qty, On the plans, Difference', m && JSON.stringify(m.headers) === JSON.stringify(['Bid line', 'Bid qty', 'On the plans', 'Difference']),
+        JSON.stringify(m && m.headers));
+      const row = d => (m ? m.rows : []).find(r => r[0].endsWith(d)) || [];
+      ok('  topsoil: its code above the bid line; "On the plans" is the figure and its sheet, the name not said again',
+        row('TOPSOIL AND SEED')[0] === '100 / 01\nTOPSOIL AND SEED' && row('TOPSOIL AND SEED')[2] === '1,350 SY C-101'
+          && row('TOPSOIL AND SEED')[3] === '+150\n(+12.5%)', JSON.stringify(row('TOPSOIL AND SEED')));
+      ok('  a plan item whose name the bid line does not hold: its name shown above its figure',
+        row('EROSION CONTROL')[2] === 'SILT FENCE\n350 LF C-101', JSON.stringify(row('EROSION CONTROL')));
+      ok('  every figure on one line (123,456.78 and -123,106.78 among them), the long word kept in its own cell',
+        m && m.figs >= 12 && m.broken.length === 0 && m.spill.length === 0 && m.long, JSON.stringify(m && { broken: m.broken, spill: m.spill, figs: m.figs }));
+      ok('  the Difference column inside the box, nothing to scroll sideways',
+        m && m.boxSW <= m.boxW && m.lastRight <= m.boxRight + 1, JSON.stringify(m && { boxW: m.boxW, boxSW: m.boxSW, lastRight: m.lastRight, boxRight: m.boxRight }));
+      ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
       await close(p);
     });
   }

@@ -26,7 +26,8 @@
  *
  * Covers the stable row id, the billing-entry removal, the read-time sweep that
  * clears rows stranded before those fixes, and the two guards in trucking.html.
- * No DB or server required.
+ * The injections, removers and the sweep run on a test database (PG_TEST_URL),
+ * the rest on the mock (scripts/lib/blob-db-sql.js).
  */
 
 const path = require('path');
@@ -52,7 +53,7 @@ const IC_KEY    = `${CO}:${IC_BILLING_BLOB}`;
 // ── In-memory mock of the neon `sql` tagged template ────────────────────────
 // Backs app_data (the truck + billing blobs), timesheet_entries (the sweep's
 // one lookup), and the two mirror tables the sweep prunes.
-function makeSql(initial = {}) {
+function mockSql(initial = {}) {
   const store = {
     appData:  new Map(Object.entries(initial.appData || {})),
     entries:  new Map((initial.entries || []).map(e => [Number(e.id), e])),
@@ -141,6 +142,23 @@ function makeSql(initial = {}) {
     throw new Error('Unexpected query in mock: ' + q.slice(0, 90));
   };
   return { sql, store };
+}
+
+// The removers and the read-time sweep run on the test database (PR 7A G2):
+// they take rows out in one locked statement with their tombstones, which the
+// mock above cannot answer. The stored lists and the three tables read here as
+// they did from the mock, and store.queries still holds every statement the
+// code sent (scripts/lib/blob-db-sql.js); the timesheet entries and the
+// rosters stay on it.
+const { dbStore, appDataMap, idSet, icById } = require('./lib/blob-db-sql');
+function makeSql(initial = {}) {
+  return dbStore(mockSql(initial), {
+    co: CO,
+    maps: {
+      appData: appDataMap(), tde: idSet('truck_division_entries'),
+      icMirror: icById(), dustRows: idSet('dust_control_entries'),
+    },
+  });
 }
 
 const tsEntry = (over = {}) => ({

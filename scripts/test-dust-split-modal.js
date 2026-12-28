@@ -194,10 +194,10 @@ console.log('\n[only a material haul reaches Truck Tracking]');
     && /if \(legDest\(list\[i\] \|\| \{\}\) === 'ob'\)/.test(SERVER)
     && /if \(legDest\(list\[i\] \|\| \{\}\) === 'ees'\)/.test(SERVER));
   assert('the per-haul fee box is gated on it',
-    /\$\{split && posts \? `<label style="\$\{TK_LABEL\}"><span>Haul Fee/.test(SRC));
+    /\$\{split && posts (&& !haulMoneyHidden )?\? `<label style="\$\{TK_LABEL\}"><span>Haul Fee/.test(SRC));
   assert('the day\'s Haul Fee and Division boxes are gated on it too',
     /const posts = anyTruckLeg\(\);/.test(SRC)
-    && /\$\{split \|\| !posts \? '' : `<label style="\$\{TK_LABEL\}"><span>Haul Fee/.test(SRC)
+    && /\$\{split \|\| !posts (\|\| haulMoneyHidden )?\? '' : `<label style="\$\{TK_LABEL\}"><span>Haul Fee/.test(SRC)
     && /\$\{!posts \? '' : `<label style="\$\{TK_LABEL\}"><span>Division/.test(SRC));
   assert('the Unit box is NOT — it seeds each haul\'s Vehicle 1 as well',
     /<span>Unit<\/span>\s*\n\s*<input type="text" id="tk_unit"/.test(SRC));
@@ -269,6 +269,9 @@ function makeSandbox(entry, options, companies) {
     // Wires a modal's backdrop to its close handler. The gate slice calls it
     // at evaluation time for the EES modal; nothing here is about backdrops.
     bindBackdropClose: () => {},
+    // Declared near the top of payroll.html, outside the slice: the window
+    // as Payroll level 3 sees it (every price box shown).
+    haulMoneyHidden: false,
     document: {
       activeElement: null,
       getElementById: id => el(id),

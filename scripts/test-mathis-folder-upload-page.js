@@ -34,6 +34,9 @@
  *   - "Also skip files that are already elsewhere" off on every ready step;
  *   - have answering 400 and folder-upload.js not loading: said, nothing sent;
  *   - "Read again" on exactly the rows whose canReread is true;
+ *   - pictures too large to read as uploaded: "Read again" in the summary on
+ *     the line for those the library offers it for, and a line of their own,
+ *     with none, for the rest;
  *   - a folder's own listing (?folder=) when the main one is cut, and the
  *     fall-back when a server answers it with the whole listing;
  *   - names drawn as text; no sideways scroll at 390 px on a phone, where
@@ -289,7 +292,11 @@ async function main(chromium) {
     }), L);
     ok('"Left out 3 system files such as .DS_Store."', L.includes('Left out 3 system files such as .DS_Store.'), L);
     ok('"1 hidden file and 1 hidden folder are skipped."', L.includes('1 hidden file and 1 hidden folder are skipped.'), L);
-    ok('the pictures line, with the one over 3.75 MB', L.includes('2 pictures will be read by the scan reader, which takes longer (scanned PDFs too). 1 of them is over 3.75 MB and will be kept but not read: save smaller copies to have them read.'), L);
+    // One of the two is over 3.75 MB: since the reader reads such a picture
+    // from a smaller copy (api/lib/doc-ocr.js), it is not said to go unread.
+    ok('the pictures line: both will be read, the one over 3.75 MB too (no "kept but not read")',
+      L.includes('2 pictures will be read by the scan reader, which takes longer (scanned PDFs too).') && !L.some(l => /not read|smaller cop/.test(l))
+        && await p.evaluate(() => !document.querySelector('#libDirLines [data-line="pictures"]').classList.contains('warn')), L);
     ok('"HEIC photos are not taken (1): export them as JPG."', L.includes('HEIC photos are not taken (1): export them as JPG.'), L);
     ok('"Files already in these folders are not sent again." and the box, unticked', L.includes('Files already in these folders are not sent again.')
       && await p.evaluate(() => !document.getElementById('libDirElse').checked && !document.getElementById('libDirElseRow').hidden));
@@ -488,6 +495,41 @@ async function main(chromium) {
     ok('Read again sends reread for that file and says what came of it', S.calls.slice(c0).some(c => c.payload && c.payload.action === 'reread'));
     ok('no amount of money in the strip', !/\$\s?\d/.test(await text(p, '#libRun')));
     ok('no page errors', p.errors.length === 0, p.errors);
+    await done(p);
+  });
+
+  await section('Pictures too large to read as uploaded: Read again in the summary, only where the library offers it', async () => {
+    const KEPT_WORDS = 'The original is kept and can still be downloaded.';
+    const p = await open({
+      setup: s => {
+        // The big photo's smaller copies could not be made (its sentence names no sides); the site photo's
+        // sides are past what smaller copies cover (400 million pixels).
+        s.lib.reader = d => (d.filename === 'Big photo.jpg' ? { status: 'no_text', errorCode: 'too_big_to_read', error: `This picture is 4.0 MB, too large to read (the limit is 3.6 MB). Save a smaller copy and upload that. ${KEPT_WORDS}` }
+          : d.filename === 'Site photo 01.jpg' ? { status: 'no_text', errorCode: 'too_big_to_read', error: `This picture is 20000 \u00d7 20000 pixels; the reader takes at most 8000 on a side. Save a smaller copy and upload that. ${KEPT_WORDS}` }
+            : { status: 'ready' });
+      },
+    });
+    await openFolder(p, 21);
+    await p.click('#libDirAdd');
+    await p.selectOption('#libTarget', { label: 'Paving' });
+    await p.setInputFiles('#libDirFile', MAPLE_DIR);
+    await p.waitForFunction(() => !document.getElementById('libDirReady').hidden);
+    await p.click('#libDirGo');
+    await waitDone(p);
+    const sum = await lines(p, '#libRunDone');
+    ok('"1 picture could not be read as uploaded. Use Read again to read it from smaller copies." and "1 picture is too large to read. Save a smaller copy and upload that."',
+      sum.includes('1 picture could not be read as uploaded. Use Read again to read it from smaller copies.') && sum.includes('1 picture is too large to read. Save a smaller copy and upload that.')
+        && !sum.some(l => /3\.75 MB|8,000 pixels/.test(l)), sum);
+    const acts = await p.evaluate(() => Array.from(document.querySelectorAll('#libRunDone .lib-act')).map(b => [b.textContent, b.parentNode.firstChild.textContent]));
+    ok('  one Read again, on the first line only', acts.length === 1 && acts[0][0] === 'Read again' && acts[0][1] === '1 picture could not be read as uploaded. Use Read again to read it from smaller copies.', acts);
+    const big = S.lib.docs.find(d => d.filename === 'Big photo.jpg');
+    const c0 = S.calls.length;
+    await p.click('#libRunDone .lib-act');
+    await p.waitForFunction(() => /Read again: 1 read\./.test(document.getElementById('libRunDone').textContent));
+    const sentIds = S.calls.slice(c0).filter(c => c.payload && c.payload.action === 'reread').map(c => c.payload.id);
+    ok('  it sends reread for the big photo alone, and says what came of it', big && JSON.stringify(sentIds) === JSON.stringify([big.id]), [sentIds, big && big.id]);
+    ok('  no amount of money in the strip', !/\$\s?\d/.test(await text(p, '#libRun')));
+    ok('  no page errors', p.errors.length === 0, p.errors);
     await done(p);
   });
 

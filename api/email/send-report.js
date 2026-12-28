@@ -80,6 +80,9 @@ const {
   sanitizeReportHtml,
 } = require('../lib/email');
 const { deliverReport } = require('../lib/report-delivery');
+// What a sales tab's email may no longer carry, taken out on the server
+// (shared with the scheduled sends).
+const { withoutHiddenLines } = require('../lib/report-strips');
 const { inlineCidImages } = require('../lib/pdf');
 // Each report type → which division the caller must have access to. Shared
 // with the scheduled sends, which check the same thing for the account a
@@ -297,7 +300,7 @@ module.exports = async (req, res) => {
     recipients:   cleaned,
     subject,
     note,
-    html,
+    html:         withoutHiddenLines(report_type, html, () => isSalesIn(payload, cfg.division)),
     attachments:  att.attachments,
     summary,
     attachPdf,

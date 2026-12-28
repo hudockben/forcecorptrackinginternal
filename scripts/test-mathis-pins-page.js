@@ -26,6 +26,9 @@
  *   - titles are text, never markup;
  *   - a phone (390 × 844): the pins shown at rest, big enough to tap,
  *     nothing past the drawer's edge;
+ *   - an answer the server holds back from its owner (sharing PR 3: its
+ *     words replaced, withheld: true beside it) opens as text like any
+ *     other, and its conversation still pins;
  *   - both directions of an old copy: a server without pins (no `pinned`)
  *     leaves the drawer exactly as before; the page as it was before pins
  *     (2968cd7) still lists, opens and deletes against a server with them,
@@ -56,6 +59,7 @@ const HOSTILE = '<img src=x onerror="window.__pwned=1">Sample <b>bold</b> questi
 const LIMIT = 20;
 const FULL = 'You can pin up to 20 conversations. Unpin one first.';
 const GONE = 'This conversation isn\'t available.';
+const WITHHELD = 'This answer used information you can no longer open.';
 function freshThreads() {
   const day = d => new Date(Date.UTC(2026, 11, d, 15, 0)).toISOString();
   const T = (id, title, d, pinned) => ({ id, title, questions: 2, updatedAt: day(d), pinned: Boolean(pinned) });
@@ -82,7 +86,7 @@ const GREEN = 'rgb(21, 128, 61)';      // #15803d, the page's --accent
 
 // ── The stub server ─────────────────────────────────────────────────────────
 function startStub() {
-  const S = { threads: freshThreads(), calls: [], oldServer: false, extraPinned: 0, vanish: new Set(), holdList: false, held: [] };
+  const S = { threads: freshThreads(), calls: [], oldServer: false, extraPinned: 0, vanish: new Set(), holdList: false, held: [], withheld: new Set() };
   const OLD_PAGE = gitShow(BEFORE_PINS + ':mathis.html');
   S.oldPageAvailable = Boolean(OLD_PAGE && !/t-pin/.test(OLD_PAGE));
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -135,9 +139,13 @@ function startStub() {
       if (id) {
         const t = S.threads.find(x => x.id === id);
         if (!t) return json(res, 404, { error: 'Conversation not found.' });
+        // An answer its owner can no longer open comes as the server sends
+        // it since sharing PR 3: its words replaced, withheld: true beside it.
+        const answer = S.withheld.has(id)
+          ? { role: 'assistant', content: WITHHELD, createdAt: t.updatedAt, withheld: true }
+          : { role: 'assistant', content: 'Stand-in answer ' + id + ' — not read from DataWatch.', createdAt: t.updatedAt };
         return json(res, 200, { thread: { id, division: 'all', createdAt: t.updatedAt, updatedAt: t.updatedAt },
-          messages: [{ role: 'user', content: 'Stand-in question ' + id, createdAt: t.updatedAt },
-                     { role: 'assistant', content: 'Stand-in answer ' + id + ' — not read from DataWatch.', createdAt: t.updatedAt }],
+          messages: [{ role: 'user', content: 'Stand-in question ' + id, createdAt: t.updatedAt }, answer],
           olderNotShown: false });
       }
       // Held: answered later, with the list as it was when asked.
@@ -184,6 +192,7 @@ async function main(chromium) {
     S.oldServer = Boolean(o.oldServer);
     S.extraPinned = o.extraPinned || 0;
     S.vanish = new Set();
+    S.withheld = new Set(o.withheld || []);
     S.holdList = false; S.held = [];
     const ctx = await browser.newContext(Object.assign({ viewport: o.viewport || { width: 1280, height: 900 }, deviceScaleFactor: 1 },
       o.phone ? { isMobile: true, hasTouch: true } : {}));
@@ -441,7 +450,25 @@ async function main(chromium) {
     await close(p);
   });
 
-  // ── 6. Old copies ────────────────────────────────────────────────────────
+  // ── 6. A withheld answer (sharing PR 3) ─────────────────────────────────
+  await section('a withheld answer opens as text, and its conversation still pins', async () => {
+    const p = await open({ withheld: [107] });
+    await p.click('#threadLists li[data-id="107"] .t-open');
+    await p.waitForFunction(w => ((document.getElementById('mathis-log') || {}).textContent || '').includes(w), WITHHELD, { timeout: 4000 });
+    const log = await p.textContent('#mathis-log');
+    ok('the question and the withheld words are shown as they came', log.includes('Stand-in question 107') && log.includes(WITHHELD)
+      && !log.includes('Stand-in answer 107'), log.slice(0, 300));
+    await p.click('#openHistory');
+    await p.waitForTimeout(250);
+    await pin(p, 107).click();
+    await settle(p, 1);
+    ok('its conversation still pins', JSON.stringify(posts()) === JSON.stringify([{ action: 'pin', id: 107 }])
+      && JSON.stringify(await ids(p, '#threadsPinned')) === '[108,107,105,90]', JSON.stringify([posts(), await ids(p, '#threadsPinned')]));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 7. Old copies ────────────────────────────────────────────────────────
   await section('a server without pins: the drawer as before', async () => {
     const p = await open({ oldServer: true });
     ok('no pin buttons and no headings', !(await p.$('.t-pin')) && !(await shown(p, 'threadsPinnedHead')) && !(await shown(p, 'threadsHead'))

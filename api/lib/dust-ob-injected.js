@@ -457,27 +457,20 @@ function findStaleObRows(rows, entriesById) {
  * and is shared, so one company's timesheet entries are no grounds to delete
  * rows out of it.
  */
-async function deleteObRows(sql, companyCode, rowIds) {
+async function deleteObRows(sql, companyCode, rowIds, tomb) {
   const ids = [...new Set((rowIds || []).map(v => String(v || '')).filter(Boolean))];
   if (!ids.length) return 0;
-  const scoped = `${companyCode}:${OB_BLOB_KEY}`;
-  await sql`
-    UPDATE app_data
-       SET value = COALESCE((
-             SELECT jsonb_agg(t)
-               FROM jsonb_array_elements(value) AS t
-              WHERE NOT COALESCE(t->>'id' = ANY(${ids}::text[]), false)
-           ), '[]'::jsonb),
-           updated_at = NOW()
-     WHERE key = ${scoped}
-       AND jsonb_typeof(value) = 'array'
-  `;
+  // One locked statement, with a dust_ob_row tombstone per row when the
+  // caller names a reason (injected-stores.js; required here, not at the top,
+  // because injected-stores.js requires this module).
+  const { removeFromBlob } = require('./injected-stores');
+  await removeFromBlob(sql, companyCode, OB_BLOB_KEY, { ids, tomb });
   // Non-fatal. Throwing here would fail an un-approve after the rows are
   // already gone, and the retry would find nothing to remove and return early —
   // so the billing entries would be stranded by the very error meant to protect
   // them.
   try {
-    await removeIcBillingEntries(sql, companyCode, IC_SOURCE_OB, ids);
+    await removeIcBillingEntries(sql, companyCode, IC_SOURCE_OB, ids, tomb);
   } catch (err) {
     console.error('[dust-ob-injected] removing IC billing entries failed:', err.message);
   }
@@ -518,7 +511,17 @@ async function sweepInjectedObRows(sql, companyCode, rows) {
   const staleSet  = new Set(stale);
   const remaining = list.filter(r => !(r && typeof r === 'object' && staleSet.has(String(r.id))));
 
-  await deleteObRows(sql, companyCode, stale);
+  // A sweep is a remover with no caller: its removals are tombstoned. A read
+  // waits at most a second on another writer's lease, then serves the list as
+  // swept and leaves the write to a later read.
+  const { withReadBudget } = require('./injected-stores');
+  try {
+    await withReadBudget(() => deleteObRows(sql, companyCode, stale, { reason: 'sweep', via: 'sweep', by: null }));
+  } catch (err) {
+    if (!err || err.code !== 'BLOB_BUSY') throw err;
+    console.warn(`[dust-ob-injected] ${companyCode}: the list was being saved; ${stale.length} orphaned row(s) left for a later read`);
+    return { rows: remaining, removed: [] };
+  }
   console.warn(`[dust-ob-injected] swept ${stale.length} orphaned injected row(s) for ${companyCode}: ${stale.join(', ')}`);
   return { rows: remaining, removed: stale };
 }

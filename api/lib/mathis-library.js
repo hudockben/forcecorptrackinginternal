@@ -84,6 +84,9 @@ const crypto = require('crypto');
 const auth   = require('./auth');
 const mctx   = require('./mathis-context');
 const engine = require('./mathis-data/engine');
+// A plan set's review (./plan-review.js): only its signature's SQL text is
+// used at load; the rest of it is loaded when first used.
+const planReview = require('./plan-review');
 
 const { FIELD_ONLY, safeText } = mctx;
 const { TIER_RANK } = engine;
@@ -167,6 +170,20 @@ const CLEAR_UNAVAILABLE = 'Folders can\'t be cleared out just now.';
 // api/lib/equipment-rename.js refuses) when what it deleted is not exactly
 // what it counted: the whole statement, every delete in it, is undone.
 const CLEAR_REFUSAL    = 'mathis-library: a folder changed while it was being cleared out';
+
+// The trash (deleteDoc, restoreDoc, trashList, purgeTrash). A finished file
+// deleted is kept TRASH_KEEP_DAYS days, then the sweep deletes it for good;
+// each run of the sweep deletes at most TRASH_PURGE_BATCH files and
+// TRASH_PURGE_BYTES of them (always at least one), under a statement time
+// limit of TRASH_PURGE_TIMEOUT_MS, so one run stays well inside the cron's
+// 60 seconds; what is left goes on the next run.
+const TRASH_KEEP_DAYS        = 30;
+const TRASH_PURGE_BATCH      = 200;
+const TRASH_PURGE_BYTES      = 200 * 1048576;
+const TRASH_PURGE_TIMEOUT_MS = 20000;
+const DAY_MS                 = 86400000;
+const NOT_IN_TRASH     = 'No such file in the trash.';
+const RESTORE_GONE     = 'This file was in a folder that has changed or gone, so it cannot be put back.';
 
 // The folder upload (folder-upload.js on the page). `have` answers for at most
 // HAVE_MAX files at once, and looks at no more than HAVE_PER_HASH readable
@@ -402,6 +419,8 @@ function F(strings, ...values) {
   return out;
 }
 const run = (sql, f) => sql(f.strings, ...f.values);
+/** Fixed SQL text written in this server's own files (never a value) as a fragment. */
+const raw = text => ({ strings: [String(text)], values: [], [FRAG]: true });
 
 // ── Who may do what ───────────────────────────────────────────────────────
 
@@ -433,12 +452,19 @@ function libraryScope(authz) {
     if (!best || TIER_RANK[t] > TIER_RANK[best]) best = t;
   }
   if (!best) return null;
+  // The divisions this login is an ADMIN of (the raw level, not the tier,
+  // which folds level 3 and admin together), among those it holds here, so
+  // levelFor's fallback to the login's own role never answers for a
+  // division it does not hold. Only the trash reads it (mayRestore).
+  const adminDivisions = Object.keys(tiers).filter(d => auth.levelFor(authz, d) === 'admin');
   return {
     companyCode: String(authz.companyCode).toUpperCase(),
     userId,
     tiers,
     best,
     companyAdmin: isCompanyAdmin(authz),
+    adminDivisions,
+    isPlatformAdmin: Boolean(authz.isPlatformAdmin),
   };
 }
 
@@ -503,12 +529,22 @@ function folderReadable(s, id) {
   return Boolean(f && f.readable) && id != null && f.readable.has(Number(id));
 }
 
-/** The document's own half of the read rule: its company, an unfinished upload its owner's alone, its filing. */
+/**
+ * The document's own half of the read rule: its company, not in the trash,
+ * an unfinished upload its owner's alone, its filing.
+ */
 function ownHalfReadable(s, doc) {
   if (!s || !doc) return false;
   if (String(doc.company_code || '').toUpperCase() !== s.companyCode) return false;
+  // In the trash: nobody reads it (readableFilter's twin clause). Only put
+  // back (restoreDoc) and the trash list (trashList) reach such a row.
+  if (doc.deleted_at != null) return false;
   const own = Number(doc.owner_id) === s.userId;
   if (doc.status === 'uploading' && !own) return false;
+  // A plan set (and its sheets, its review) only for level 1 and above
+  // somewhere: a private set's owner who is now sales-only no longer reads
+  // it, as sales reads no plan set anywhere. readableFilter's twin clause.
+  if (doc.kind === PLAN_KIND && !planCanAdd(s)) return false;
   return filingReadable(s, doc);
 }
 
@@ -565,23 +601,30 @@ function readableNow(s, doc) {
  * the company levels they reach, their id for their own documents, and the
  * folders they may read (worked out by readableFolderSet: none at all when
  * the scope carries no folders, so a document in any folder is refused).
- * The company is the first condition, always.
+ * The company is the first condition, always. `alias` names another alias
+ * of mathis_library_docs in the same statement (a plan set that replaces
+ * the one being read, for search): the same rule, word for word. A row in
+ * the trash (deleted_at set) is never let through.
  */
-function readableFilter(s) {
+function readableFilter(s, alias = 'd') {
+  if (!/^[a-z]{1,8}$/.test(alias)) throw new Error('readableFilter takes a table alias');
+  const a = raw(alias);
   const divsAt = need => Object.keys(s.tiers).filter(d => atLeast(s.tiers[d], need));
   const companyLevels = LEVELS.filter(l => atLeast(s.best, l));
   const folderIds = s.folders && s.folders.readable ? [...s.folders.readable] : [];
-  return F`d.company_code = ${s.companyCode}
-    AND (d.status <> 'uploading' OR d.owner_id = ${s.userId})
+  return F`${a}.company_code = ${s.companyCode}
+    AND ${a}.deleted_at IS NULL
+    AND (${a}.status <> 'uploading' OR ${a}.owner_id = ${s.userId})
     AND (
-         (d.visibility = 'private' AND d.owner_id = ${s.userId})
-      OR (d.visibility = 'division' AND (
-              (d.min_level = 'sales' AND d.division = ANY(${divsAt('sales')}))
-           OR (d.min_level = 'basic' AND d.division = ANY(${divsAt('basic')}))
-           OR (d.min_level = 'full'  AND d.division = ANY(${divsAt('full')}))))
-      OR (d.visibility = 'company' AND d.min_level = ANY(${companyLevels}))
+         (${a}.visibility = 'private' AND ${a}.owner_id = ${s.userId})
+      OR (${a}.visibility = 'division' AND (
+              (${a}.min_level = 'sales' AND ${a}.division = ANY(${divsAt('sales')}))
+           OR (${a}.min_level = 'basic' AND ${a}.division = ANY(${divsAt('basic')}))
+           OR (${a}.min_level = 'full'  AND ${a}.division = ANY(${divsAt('full')}))))
+      OR (${a}.visibility = 'company' AND ${a}.min_level = ANY(${companyLevels}))
     )
-    AND (d.folder_id IS NULL OR d.folder_id = ANY(${folderIds}::bigint[]))`;
+    AND (${a}.kind IS DISTINCT FROM ${PLAN_KIND} OR ${planCanAdd(s)}::boolean)
+    AND (${a}.folder_id IS NULL OR ${a}.folder_id = ANY(${folderIds}::bigint[]))`;
 }
 
 /**
@@ -935,10 +978,15 @@ function pageLabel(contentType) {
 // filing of each set split from that same upload (so metaFor can name only
 // those this login may read), and its reading (the plan reader's counts, a
 // pause's reason code and day, and whether the company's reader is on), as
-// JSON text. No money: what reading costs is kept on the server alone.
+// JSON text; and its review's state (./plan-review.js: [status, out of
+// date, why it waits, written before], the out-of-date flag worked out here
+// from the sheets' signatures), and the job it is linked to ([division, job
+// id] or null: for the server's own checks, never put in the meta, since a
+// job is shown only to logins that see that division's jobs). No money:
+// what reading and the review cost is kept on the server alone.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
-  d.text_chars, d.ocr, d.note, d.error, d.error_code, d.created_at, d.updated_at,
+  d.text_chars, d.ocr, d.note, d.error, d.error_code, d.created_at, d.updated_at, d.deleted_at,
   EXISTS (SELECT 1 FROM mathis_library_parts p
           WHERE p.doc_id = d.id AND p.company_code = d.company_code AND p.part_no = 0) AS has_original,
   CASE WHEN d.kind = 'plans' THEN (
@@ -959,6 +1007,11 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
               ps.paused_reason, ps.paused_day::text, ps.started_at IS NOT NULL,
               coalesce((SELECT r.enabled FROM mathis_plan_reader r WHERE r.company_code = d.company_code), FALSE))
             FROM mathis_plan_sheets sh WHERE sh.doc_id = d.id AND sh.company_code = d.company_code),
+        'review', (SELECT json_build_array(rv.status,
+              rv.covered_hash IS NOT NULL AND rv.covered_hash IS DISTINCT FROM ${raw(planReview.setHashSql('d.id', 'd.company_code'))},
+              rv.wait_reason, rv.sections IS NOT NULL)
+            FROM mathis_plan_reviews rv WHERE rv.doc_id = d.id AND rv.company_code = d.company_code AND rv.kind = 'review'),
+        'link', CASE WHEN ps.job_id IS NULL THEN NULL ELSE json_build_array(ps.job_division, ps.job_id) END,
         'siblings', CASE WHEN ps.split_from IS NULL THEN '[]'::json ELSE (
           SELECT coalesce(json_agg(json_build_array(o.id, o.owner_id, o.status, o.visibility, o.division, o.min_level, o.folder_id) ORDER BY op.split_index, o.id), '[]'::json)
             FROM mathis_plan_sets op
@@ -966,7 +1019,8 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
            WHERE op.company_code = d.company_code AND op.split_from = ps.split_from AND op.doc_id <> d.id) END
       )::text
       FROM mathis_plan_sets ps WHERE ps.doc_id = d.id AND ps.company_code = d.company_code)
-  END AS plan_info`;
+  END AS plan_info,
+  d.made_from_tier, d.made_keys`;
 
 const FINISHED = new Set(['ready', 'no_text', 'failed']);
 
@@ -1021,6 +1075,34 @@ const PLAN_PAUSED = {
 };
 const PLAN_READER_OFF = 'Reading sheets as pictures isn\'t turned on yet.';
 const PLAN_NEEDS_LEVEL3 = 'Reading the drawn notes needs a level 3 in the division this set is filed to.';
+
+/**
+ * A set's review for the page, from plan_info's review array: { state
+ * (none | waiting | writing | ready | failed), stale (sheets changed since
+ * it was written), written (a review was written before: it can be shown
+ * while the next one waits, is written or failed), canWrite (this login may
+ * press "Write review" or "Rewrite review" and it would do something: who
+ * may start the reading, the reader on, a sheet read, none waiting to be
+ * read, and the review not waiting, being written or up to date),
+ * waitReason (a sentence or null) }. Never an amount.
+ */
+function planReviewFor(row, s, o, reading) {
+  const a = Array.isArray(o.review) ? o.review : null;
+  const states = ['waiting', 'writing', 'ready', 'failed'];
+  const state = a && states.includes(a[0]) ? a[0] : 'none';
+  const stale = Boolean(a && a[1]);
+  const why = a && typeof a[2] === 'string' ? a[2] : null;
+  const atSetLimit = state === 'waiting' && why === 'set_limit';
+  const acts = state === 'none' || state === 'failed' || atSetLimit || (state === 'ready' && stale);
+  return {
+    state,
+    stale,
+    written: state === 'ready' || Boolean(a && a[3]),
+    canWrite: Boolean(reading.canManageReading && reading.readerOn && reading.read > 0
+      && reading.queued + reading.reading === 0 && acts),
+    waitReason: state === 'waiting' && why ? (planReview.WAIT[why] || null) : null,
+  };
+}
 
 /**
  * A set's reading for the page, from plan_info's reading array: { state
@@ -1090,23 +1172,58 @@ function planMetaFor(row, s) {
     splitSiblings: siblings,
     textOnly: reading.read === 0,
     reading,
+    review: planReviewFor(row, s, o, reading),
   };
+}
+
+/** The job a plan set row is linked to, as its plan_info read it: { division, id } or null. */
+function planLinkOf(row) {
+  if (!isPlanRow(row)) return null;
+  let info = null;
+  try { info = typeof row.plan_info === 'string' ? JSON.parse(row.plan_info) : row.plan_info; } catch { info = null; }
+  const l = info && Array.isArray(info.link) ? info.link : null;
+  if (!l || l[0] == null || l[1] == null) return null;
+  return { division: String(l[0]), id: String(l[1]) };
 }
 
 /** Whether a note carries the library's own drawing warning. */
 const noteSaysDrawing = note => String(note || '').split('\n').includes(SYSTEM_NOTE + DRAWING_NOTE);
 
+// The sides a picture's refusal names (./doc-ocr.js: "This picture is 1500 ×
+// 12000 pixels; …", and "This picture is 4.2 MB (9000 × 9000 pixels), …").
+const PICTURE_SIDES = /\b(\d{1,9}) \u00d7 (\d{1,9}) pixels\b/;
+
+/**
+ * Whether a picture refused as too large to read may read from temporary
+ * smaller copies (./doc-ocr.js, ./picture-pieces.js): the sides its sentence
+ * names are within what the copies cover (picturePieces.layoutFor: at most
+ * 64 million pixels, drawn in at most 10 pieces). A sentence that names no
+ * sides (one written before they were, or a header the reader could not
+ * read) is not known to be past them, so it may be tried; its next refusal
+ * names the sides when the header gives them. The copies' rules are read
+ * only here, for such a picture, so a listing does not load them.
+ */
+function pictureFromCopies(row) {
+  if (!row || row.kind !== 'image' || row.error_code !== 'too_big_to_read') return false;
+  const m = PICTURE_SIDES.exec(String(row.error || ''));
+  if (!m) return true;
+  try { return Boolean(require('./picture-pieces').layoutFor(Number(m[1]), Number(m[2]))); }
+  catch (_) { return false; }
+}
+
 /**
  * Whether reading a document again could help, and this login may ask: it
  * did not read (no_text or failed), its original is kept, it is not a plan
- * set, the reason may pass (the scan reader busy or too slow, or not known),
- * and this login may manage it. A scan too long or a picture too large reads
- * the same way every time, so it is never offered.
+ * set, the reason may pass (the scan reader busy or too slow, or not known,
+ * or a picture too large that smaller copies may read: pictureFromCopies),
+ * and this login may manage it. A scan too long, a picture past what the
+ * copies cover, or a file with no text or that the reader refused reads the
+ * same way every time, so it is never offered (and rereadDocument refuses it).
  */
 function rereadable(s, row) {
   const code = row.error_code || null;
   return Boolean(s) && (row.status === 'no_text' || row.status === 'failed') && Boolean(row.has_original)
-    && !isPlanRow(row) && (code === null || UNREAD_PASSING.has(code)) && manageableBy(s, row);
+    && !isPlanRow(row) && (code === null || UNREAD_PASSING.has(code) || pictureFromCopies(row)) && manageableBy(s, row);
 }
 
 /** One document as the page and Mathis see it. BIGINTs arrive as strings. */
@@ -1220,6 +1337,42 @@ function recheck(s, rows) {
  */
 const confirmNow = (s, rows) => rows.filter(r => readableNow(s, r));
 
+/*
+ * docs8 D: a file Mathis made (made_keys, or made_from_tier alone) is opened
+ * and listed only by a reader who meets its keys now, its maker included
+ * (./mathis-made-audience.js readsMade); one with no keys recorded only by
+ * its maker. Every other row passes untouched, and with no made row among
+ * them no statement is run. R is the login reading; without one, no made
+ * row is let through. The read rule above (readableBy, readableFilter) is
+ * unchanged: this runs after it.
+ */
+const madeAudience = () => require('./mathis-made-audience');
+const isMadeRow = r => Boolean(r) && (r.made_keys != null || r.made_from_tier != null);
+async function madeSeen(sql, R, rows) {
+  const list = rows || [];
+  if (!list.some(isMadeRow)) return list;
+  const ok = R ? await madeAudience().readsMade(sql, R, list) : new Set();
+  return list.filter(r => !isMadeRow(r) || ok.has(Number(r.id)));
+}
+/** One row through madeSeen: the row, or null. */
+async function madeRow(sql, R, row) {
+  return row ? (await madeSeen(sql, R, [row]))[0] || null : null;
+}
+/** A made file's keys, as stored: for the reads that record them (Mathis's read tool, an attachment). */
+const madeKeysOf = row => (row && row.made_keys != null ? madeAudience().keysOf(row.made_keys) || [] : null);
+/**
+ * docs8 D (D2): a filing of a made file (its own and every folder above
+ * `folderId`) its keys refuse, whoever asks: 403 'filing'.
+ */
+async function madeFilingCheck(sql, s, authz, keys, filing, folderId) {
+  const chain = folderId == null ? [] : chainOf(s, folderId);
+  const filings = [filing].concat(chain.map(f => ({ visibility: f.visibility, division: f.division || null, minLevel: f.min_level })));
+  const v = await madeAudience().meetsTarget(sql, keys, { companyCode: s.companyCode, filings }, { asker: authz });
+  if (!v.ok) throw new LibraryError(403, madeAudience().madeRefused(v.why), 'filing');
+}
+// Text search leaves made files out (D-8): they are found by their names.
+const NOT_MADE = F` AND d.made_from_tier IS NULL AND d.made_keys IS NULL`;
+
 /** One document this caller may read, by id, or null — the same null either way. */
 async function readableRow(sql, s, id) {
   const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
@@ -1227,10 +1380,62 @@ async function readableRow(sql, s, id) {
   return confirmNow(s, recheck(s, rows || []))[0] || null;
 }
 
-/** One of this caller's OWN documents, whatever its state, or null. Its folder chain comes with it (readableNow). */
+/**
+ * The documents among `ids` this caller may read, in ONE statement: the same
+ * filter, recheck and folder chain as readableRow, for many ids at once (the
+ * turn ledger's live check, ./mathis-share.js). The scope must carry its
+ * folders (withFolders); without them a document in a folder is not
+ * readable. → rows, by id.
+ */
+async function readableRows(sql, s, ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  if (!s || !list.length) return [];
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE d.id = ANY(${list}::bigint[]) AND ${readableFilter(s)}
+    ORDER BY d.id`);
+  return confirmNow(s, recheck(s, rows || []));
+}
+
+/**
+ * The documents and folders among the ids given that are gone for this
+ * caller, in their company, in one statement: a deleted folder, or a
+ * document deleted for good, has no row. A document in the trash is gone
+ * too — unless this caller may put it back (mayRestore): for them it is
+ * neither gone nor readable (held) until it is put back or purged. A scope
+ * of { companyCode } alone may put nothing back, so for it a trashed
+ * document is gone. One that exists but this caller may not read is NOT
+ * gone. Only which ids exist (and, for a trashed one, who may put it back)
+ * is read, never a name. → { docs: [ids], folders: [ids] }
+ */
+async function goneIds(sql, s, { docs = [], folders = [] } = {}) {
+  const clean = v => [...new Set((Array.isArray(v) ? v : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+  const d = clean(docs), f = clean(folders);
+  if (!s || (!d.length && !f.length)) return { docs: [], folders: [] };
+  const rows = await run(sql, F`SELECT 'doc' AS kind, d.id, d.company_code, d.deleted_at, d.owner_id,
+      d.trashed_visibility, d.trashed_division, d.trashed_min_level, d.trashed_owner_id,
+      d.trashed_own_visibility, d.trashed_own_division, d.trashed_own_min_level FROM mathis_library_docs d
+    WHERE d.id = ANY(${d}::bigint[]) AND d.company_code = ${s.companyCode}
+    UNION ALL
+    SELECT 'folder' AS kind, f.id, f.company_code, NULL::timestamptz, NULL::integer, NULL::text, NULL::text, NULL::text, NULL::integer,
+      NULL::text, NULL::text, NULL::text FROM mathis_library_folders f
+    WHERE f.id = ANY(${f}::bigint[]) AND f.company_code = ${s.companyCode}`);
+  const there = { doc: new Set(), folder: new Set() };
+  const now = Date.now();
+  for (const r of rows || []) {
+    if (!there[r.kind]) continue;
+    if (r.kind === 'doc' && r.deleted_at != null && !mayRestore(s, r, now)) continue;
+    there[r.kind].add(Number(r.id));
+  }
+  return { docs: d.filter(id => !there.doc.has(id)), folders: f.filter(id => !there.folder.has(id)) };
+}
+
+/**
+ * One of this caller's OWN documents, whatever its state, or null; one in
+ * the trash is null, as if gone. Its folder chain comes with it (readableNow).
+ */
 async function ownRow(sql, s, id) {
   const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
-    WHERE d.id = ${id} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}`);
+    WHERE d.id = ${id} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId} AND d.deleted_at IS NULL`);
   return (rows && rows[0]) || null;
 }
 
@@ -1253,20 +1458,20 @@ async function ownRowReadable(sql, s, row) {
  * older ones were left out: the page must not call a folder empty that only
  * holds files older than the newest LIST_LIMIT.
  */
-async function docsFor(sql, s, cut) {
+async function docsFor(sql, s, cut, R) {
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE ${readableFilter(s)}
     ORDER BY d.created_at DESC, d.id DESC
     LIMIT ${LIST_LIMIT + 1}`)) || [];
   if (cut) cut.truncated = rows.length > LIST_LIMIT;
-  return confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))).map(r => metaFor(r, s));
+  return (await madeSeen(sql, R, confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))))).map(r => metaFor(r, s));
 }
 
 /** Every document this caller may read, newest first. [] for no library. */
 async function documentsFor(c, authz) {
   const s = await folderScope(c, authz);
   if (!s) return [];
-  return docsFor(sqlOf(c), s);
+  return docsFor(sqlOf(c), s, null, authz);
 }
 
 /**
@@ -1322,7 +1527,7 @@ async function listing(c, authz) {
   const s = await withFolders(sql, requireScope(authz));
   const cut = {};
   const out = {
-    documents: await docsFor(sql, s, cut),
+    documents: await docsFor(sql, s, cut, authz),
     targets: targetsFor(s),
     limits: limits(s),
     folders: await foldersFor(sql, s),
@@ -1350,7 +1555,7 @@ async function folderListing(c, authz, which) {
     if (!folderId) throw new LibraryError(400, 'folder must be a folder id, or top for the top of the library.');
     if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
   }
-  const got = await docRowsIn(sql, s, folderId, LIST_LIMIT);
+  const got = await docRowsIn(sql, s, folderId, LIST_LIMIT, null, authz);
   const out = {
     folder: folderId,
     documents: got.rows.map(r => metaFor(r, s)),
@@ -1373,7 +1578,7 @@ async function folderListing(c, authz, which) {
  * drawer's folder listing (folderListing) and Mathis's (browseLibrary) both
  * read here.
  */
-async function docRowsIn(sql, s, folderId, max, seek = null) {
+async function docRowsIn(sql, s, folderId, max, seek = null, R = null) {
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, ${SEEK_CREATED} AS seek_at FROM mathis_library_docs d
     WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
       ${seek ? F`AND (d.created_at, d.id) < (${seek[0]}::timestamptz, ${seek[1]}::bigint)` : F``}
@@ -1382,7 +1587,7 @@ async function docRowsIn(sql, s, folderId, max, seek = null) {
   const page = rows.slice(0, max);
   const end = page[page.length - 1];
   return {
-    rows: confirmNow(s, recheck(s, page)),
+    rows: await madeSeen(sql, R, confirmNow(s, recheck(s, page))),
     truncated: rows.length > max,
     last: rows.length > max && end ? [String(end.seek_at), Number(end.id)] : null,
   };
@@ -1404,8 +1609,12 @@ async function getDocument(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
-  return row ? metaFor(row, s) : null;
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
+  if (!row) return null;
+  const meta = metaFor(row, s);
+  // docs8 D: a saved made file's keys, for an attachment's read (never sent: not enumerable).
+  if (row.made_keys != null) Object.defineProperty(meta, 'madeKeys', { value: madeKeysOf(row), enumerable: false });
+  return meta;
 }
 
 // ── Filing into the vault (PR 1F) ─────────────────────────────────────────
@@ -1476,7 +1685,7 @@ async function folderPathOf(sql, s, id) {
 
 /** What the runner needs about one row: its metadata, its filing and its folders' filings, and made_from_tier. */
 async function sourceOf(sql, s, row) {
-  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
+  const extra = await run(sql, F`SELECT d.made_from_tier, d.made_keys, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
     LEFT JOIN mathis_library_folders f ON f.id = d.folder_id AND f.company_code = d.company_code
     WHERE d.id = ${Number(row.id)} AND d.company_code = ${s.companyCode}`);
   const tier = extra && extra[0] ? extra[0].made_from_tier : null;
@@ -1491,6 +1700,8 @@ async function sourceOf(sql, s, row) {
     division: row.division || null,
     minLevel: row.min_level,
     madeFromTier: LEVELS.includes(tier) ? tier : (tier == null ? null : 'full'),
+    // docs8 D: what a made file was made from (null for every upload), as read with made_from_tier.
+    madeKeys: extra && extra[0] ? madeKeysOf(extra[0]) : null,
     chain,
     folderName: folder && folderReadable(s, folder.id) ? folderName : null,
     // The folder's place from the top ("Jobs 2026", "Receipts"), so two
@@ -1513,7 +1724,7 @@ async function fileSource(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   return row ? sourceOf(sql, s, row) : null;
 }
 
@@ -1542,7 +1753,7 @@ async function findSources(c, authz, text, { onlyIds } = {}) {
            OR lower(regexp_replace(d.filename, '[.][^.]*$', '')) = ${want})
     ORDER BY d.created_at DESC, d.id DESC
     LIMIT 20`)) || [];
-  const kept = confirmNow(s, recheck(s, rows));
+  const kept = await madeSeen(sql, authz, confirmNow(s, recheck(s, rows)));
   const out = [];
   for (const r of kept) out.push(await sourceOf(sql, s, r));
   return out;
@@ -1607,7 +1818,7 @@ async function folderSources(c, authz, name, { max = 10, folderId = null } = {})
       AND d.status IN ('ready', 'no_text', 'failed')
     ORDER BY d.created_at ASC, d.id ASC
     LIMIT ${Math.max(1, Math.min(50, Number(max) || 10)) + 1}`)) || [];
-  const kept = confirmNow(s, recheck(s, rows));
+  const kept = await madeSeen(sql, authz, confirmNow(s, recheck(s, rows)));
   const sources = [];
   for (const r of kept) sources.push(await sourceOf(sql, s, r));
   return { folders, sources };
@@ -1625,7 +1836,7 @@ async function headText(c, authz, id) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) return null;
   if (isPlanRow(row) || !FINISHED.has(row.status)) return { id: docId, text: '' };
   // Read well past HEAD_CHARS, so a text shorter than it after spaces are made one is the
@@ -1679,7 +1890,7 @@ async function textPages(c, authz, id, from) {
   const start = toChunkNo(from);
   if (start == null) throw new LibraryError(400, 'from must be a chunk number.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
   if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
@@ -1860,6 +2071,161 @@ async function startUpload(c, authz, body) {
   return { id: Number(rows[0].id), partBytes: PART_BYTES, partCount };
 }
 
+// ── Saving a file Mathis made (docs8 D) ────────────────────────────────────
+
+const MADE_PREVIEW = 'Files are saved from the live site only. You can still download this one.';
+const MADE_UNTRACKED = 'This file was made from earlier answers whose sources were not recorded, so it cannot be saved. '
+  + 'You can download it until it expires, or ask me to make it again in a new conversation.';
+const MADE_EXPIRED = 'This draft has expired (drafts are kept 24 hours). Ask me to make it again.';
+const madeAlready = title => `Already saved as "${safeText(title, TITLE_MAX) || 'a file'}".`;
+
+/**
+ * The library document a save took this id for, if it is there and this
+ * login's (in the trash or not: the save landed either way). → the row with
+ * its chain, or null.
+ */
+async function savedRow(sql, s, docId) {
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}`);
+  return (rows || [])[0] || null;
+}
+
+/** One of this login's saved made files with these bytes (a second card for the same draft): its title, or null. */
+async function savedSame(sql, s, sha) {
+  if (!/^[0-9a-f]{64}$/.test(String(sha || ''))) return null;
+  const rows = await sql`SELECT title FROM mathis_library_docs
+    WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId} AND sha256 = ${sha}
+      AND made_keys IS NOT NULL AND deleted_at IS NULL
+    ORDER BY id DESC LIMIT 1`;
+  return rows[0] ? rows[0].title : null;
+}
+
+/**
+ * Save a file Mathis made (a draft, ./doc-make.js) into its maker's library,
+ * as a finished document: its bytes and text copied from the draft, never
+ * read again, and the draft deleted, all in ONE transaction behind this
+ * login's upload lock. `docId` is the id the caller took first (nextval) and
+ * stored with its request, so a retry finds the document it made and never
+ * makes a second. `target` is a filing ({ visibility, division, minLevel },
+ * checked by resolveTarget and by the draft's keys: every reader of it and of
+ * every folder above it must meet them); opts: { folderId, title, sha256 }.
+ * → { document, landed? } or a LibraryError with words:
+ *   409 'preview'   on a preview deploy (no file is saved there)
+ *   409 'untracked' a draft made from answers whose sources were not recorded
+ *   403 'filing'    a filing its keys (or the library's rule) refuse
+ *   409 'already'   the draft saved already, by another card
+ *   409 'expired'   the draft gone (expired, not theirs, or no longer open to them)
+ */
+async function saveMade(c, authz, draftId, target, docId, opts = {}) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  if (!require('./mathis-share').tracksHere()) throw new LibraryError(409, MADE_PREVIEW, 'preview');
+  const id = toId(draftId);
+  const newId = toId(docId);
+  if (!id || !newId) throw new LibraryError(400, 'A draft and a document id are required.');
+  const s = await withFolders(sql, s0);
+  // Sent again after it landed: that document, never a second.
+  const done = await savedRow(sql, s, newId);
+  if (done) return { document: done.deleted_at == null ? metaFor(done, s) : null, landed: true };
+
+  const want = String(opts.sha256 || '').toLowerCase();
+  const gone = async () => {
+    const title = await savedSame(sql, s, want);
+    return title != null ? new LibraryError(409, madeAlready(title), 'already') : new LibraryError(409, MADE_EXPIRED, 'expired');
+  };
+  const draft = await require('./doc-make').draftForSave(sql, authz, id);
+  if (!draft || (want && String(draft.sha256).toLowerCase() !== want)) throw await gone();
+  if (draft.keys_tracked !== true) throw new LibraryError(409, MADE_UNTRACKED, 'untracked');
+
+  const filing = resolveTarget(s, target || {}, 'document');
+  const folderId = folderIdFrom(opts.folderId, 'folderId');
+  let pin = [];
+  if (folderId != null) {
+    if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    const folder = s.folders.byId.get(folderId);
+    if (!within(filing, folder)) throw notWithin('file', folder, s);
+    pin = chainOf(s, folderId);
+  }
+  await madeFilingCheck(sql, s, authz, draft.made_keys, filing, folderId);
+
+  const size = Number(draft.size_bytes);
+  if (!Number.isSafeInteger(size) || size <= 0) throw await gone();
+  if (size > MAX_BYTES) {
+    throw new LibraryError(413, `That file is ${(size / 1048576).toFixed(1)} MB. The library takes files of up to ${MAX_BYTES / 1048576} MB.`);
+  }
+  const filename = cleanFilename(draft.filename);
+  const type = typeFromName(filename);
+  if (!filename || filename.length > FILENAME_MAX || type.error) throw new LibraryError(415, type.error || 'This file cannot be added to the library.');
+  let title = cleanTitle(opts.title != null && String(opts.title).trim() ? opts.title : draft.title);
+  if (!title) title = cleanTitle(filename.replace(/\.[A-Za-z0-9]{1,10}$/, '')) || filename;
+  if (title.length > TITLE_MAX) throw new LibraryError(400, `The title is too long (${TITLE_MAX} characters at most).`);
+
+  // Its text, cut as an upload's is (no reader runs: the draft's own words).
+  const capped = capPages(normalisePages([{ page: null, text: String(draft.text || '') }]), MAX_TEXT_CHARS);
+  const chunks = normaliseChunks(_deps.docText().chunkPages(capped.pages, { size: CHUNK_CHARS }));
+  const status = chunks.length ? 'ready' : 'no_text';
+  const textChars = chunks.length ? textLength(capped.pages) : 0;
+  const co = s.companyCode;
+  // The statements after the insert run only while both the document (this
+  // transaction's) and the draft are there: a retry after the draft has gone
+  // copies nothing again, and one whose draft expired first writes nothing.
+  const landedHere = F`EXISTS (SELECT 1 FROM mathis_library_docs nd
+    WHERE nd.id = ${newId} AND nd.company_code = ${co} AND nd.owner_id = ${s.userId} AND nd.deleted_at IS NULL)
+    AND EXISTS (SELECT 1 FROM mathis_made_drafts nm WHERE nm.id = ${id} AND nm.company_code = ${co} AND nm.owner_id = ${s.userId})`;
+  const steps = [
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-library-uploads:${co}:${s.userId}`})) IS NULL AS n`,
+    run(sql, F`INSERT INTO mathis_library_docs
+        (id, company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
+         content_type, kind, size_bytes, sha256, part_count, status, pages, text_chars, folder_id,
+         made_from_tier, made_keys)
+      SELECT ${newId}, md.company_code, md.owner_id, ${safeText(authz.username, 60) || null}, ${filing.visibility},
+             ${filing.division}, ${filing.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
+             md.size_bytes, md.sha256, md.part_count, ${status}, md.pages, ${textChars}, ${folderId},
+             md.made_from_tier, md.made_keys
+        FROM mathis_made_drafts md
+       WHERE md.id = ${id} AND md.company_code = ${co} AND md.owner_id = ${s.userId} AND md.expires_at > NOW()
+         AND md.sha256 = ${draft.sha256} AND md.keys_tracked = TRUE
+         AND ${pinned(s, pin)}
+      RETURNING id`),
+    run(sql, F`INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes)
+      SELECT ${newId}, ${co}, p.part_no, p.bytes FROM mathis_made_draft_parts p
+       WHERE p.draft_id = ${id} AND p.company_code = ${co} AND ${landedHere}`),
+  ];
+  for (let i = 0; i < chunks.length; i += CHUNK_BATCH) {
+    const batch = chunks.slice(i, i + CHUNK_BATCH);
+    steps.push(run(sql, F`INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
+      SELECT ${newId}, ${co}, t.n, t.p, t.b
+        FROM unnest(${batch.map(x => x.chunkNo)}::int[], ${batch.map(x => x.page)}::int[], ${batch.map(x => x.body)}::text[]) AS t(n, p, b)
+       WHERE ${landedHere}`));
+  }
+  steps.push(run(sql, F`DELETE FROM mathis_made_drafts
+    WHERE id = ${id} AND company_code = ${co} AND owner_id = ${s.userId} AND ${landedHere}`));
+  let ins;
+  try {
+    [, ins] = await sql.transaction(steps, { isolationLevel: 'ReadCommitted' });
+  } catch (err) {
+    // The same id twice at once (two Confirms): one lands, the other finds it.
+    if (isUniqueError(err)) {
+      const again = await savedRow(sql, s, newId);
+      if (again) return { document: again.deleted_at == null ? metaFor(again, s) : null, landed: true };
+      throw await gone();
+    }
+    if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
+    throw err;
+  }
+  if (!ins || !ins.length) {
+    const again = await savedRow(sql, s, newId);
+    if (again) return { document: again.deleted_at == null ? metaFor(again, s) : null, landed: true };
+    // The draft is still there: the folder changed under it.
+    if (await require('./doc-make').draftForSave(sql, authz, id)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
+    throw await gone();
+  }
+  const row = await savedRow(sql, s, newId);
+  console.info(`[mathis-library] company ${co}: user ${s.userId} saved a file Mathis made as document ${newId}.`);
+  return { document: row ? metaFor(row, s) : null };
+}
+
 /** A start's own reference: 32 lowercase hexadecimal characters, else none (ignored, as from an older page). */
 const uploadRefFrom = v => (typeof v === 'string' && /^[0-9a-f]{32}$/.test(v) ? v : null);
 
@@ -1877,7 +2243,7 @@ async function startedByRef(sql, s, ref, want) {
       d.folder_id, d.visibility, d.division, d.min_level
     FROM mathis_library_docs d
     WHERE d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId} AND d.upload_ref = ${ref}
-      AND d.created_at >= NOW() - INTERVAL '24 hours'`);
+      AND d.created_at >= NOW() - INTERVAL '24 hours' AND d.deleted_at IS NULL`);
   const r = (rows || [])[0];
   if (!r) return null;
   const same = r.status === 'uploading' && !isPlanRow(r) && r.filename === want.filename
@@ -1938,7 +2304,7 @@ async function putPart(c, authz, id, partNo, data) {
     SELECT d.id, d.company_code, ${k}, decode(${data}, 'base64')
     FROM mathis_library_docs d
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}
-      AND d.status = 'uploading' AND d.part_count > ${k}
+      AND d.status = 'uploading' AND d.part_count > ${k} AND d.deleted_at IS NULL
     FOR SHARE OF d
     ON CONFLICT (doc_id, part_no) DO UPDATE SET bytes = EXCLUDED.bytes
     RETURNING part_no, octet_length(bytes) AS n`;
@@ -2092,7 +2458,9 @@ async function settle(sql, s, doc, f) {
       updated_at = NOW()
     WHERE d.id = ${doc.id} AND d.company_code = ${s.companyCode} AND d.status = 'processing'
     RETURNING ${DOC_COLS}`);
-  return rows[0] ? metaFor(rows[0], s) : null;
+  // Moved to the trash while it was being read: its reading is finished all
+  // the same (so a file put back is whole), but nobody reads it now.
+  return rows[0] && rows[0].deleted_at == null ? metaFor(rows[0], s) : null;
 }
 
 async function writeChunks(sql, s, docId, chunks) {
@@ -2251,7 +2619,7 @@ async function finishUpload(c, authz, id) {
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, error_code = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}
-      AND d.kind IS DISTINCT FROM ${PLAN_KIND}
+      AND d.kind IS DISTINCT FROM ${PLAN_KIND} AND d.deleted_at IS NULL
       AND (d.status = 'uploading'
            OR (d.status = 'processing' AND d.updated_at < NOW() - INTERVAL '10 minutes'))
     RETURNING ${DOC_COLS}`);
@@ -2278,9 +2646,10 @@ async function readClaimed(sql, s, row, started) {
     console.error(`[mathis-library] reading document ${docId} failed:`, err && err.message);
     const settled = await settle(sql, s, row, { status: 'failed', error: GENERIC_FAIL }).catch(() => null);
     if (settled) return settled;
-    // Deleted while it was being read: it stays deleted, and the answer is "no such document".
+    // Deleted (or moved to the trash) while it was being read: it stays
+    // so, and the answer is "no such document".
     const still = await run(sql, F`SELECT d.id FROM mathis_library_docs d
-      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}`).catch(() => undefined);
+      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.deleted_at IS NULL`).catch(() => undefined);
     if (Array.isArray(still) && !still.length) return null;
     throw err;
   }
@@ -2288,9 +2657,15 @@ async function readClaimed(sql, s, row, started) {
 
 /**
  * Read a document's kept original again — after a scan reader that was busy,
- * say. For somebody who may manage it, and only for a document whose text
- * could not be read ('no_text' or 'failed') whose original is still kept.
- * Two at once read it once: the second finds it no longer in that state.
+ * say, or a picture too large to read as uploaded, now from smaller copies.
+ * For somebody who may manage it, and only for a document whose text could
+ * not be read ('no_text' or 'failed') whose original is still kept, and only
+ * where the library offers it (rereadable): anything else is refused (409)
+ * without a read. Two at once read it once: the second finds it no longer in
+ * that state. The claim matches the row exactly as it was checked (its status,
+ * code and sentence), so a request that checked it before another read
+ * settled it (a picture's sides recorded past what copies cover, say) does
+ * not read it again: it gets the document as it stands.
  */
 async function rereadDocument(c, authz, id) {
   const s0 = requireScope(authz);
@@ -2298,22 +2673,29 @@ async function rereadDocument(c, authz, id) {
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not have it read again.');
   if (isPlanRow(row)) throw new LibraryError(409, PLANS_READ_ELSEWHERE);
+  // Read already (in another tab, say), or being read now: said so.
+  if (row.status === 'ready') throw new LibraryError(409, 'This document has already been read.');
+  if (row.status === 'processing') throw new LibraryError(409, 'This document is being read now.');
   if (row.status !== 'no_text' && row.status !== 'failed') {
     throw new LibraryError(409, 'Only a document whose text could not be read can be read again.');
   }
   if (!row.has_original) throw new LibraryError(409, 'The original of this document is not kept. Upload the file again.');
+  // Only where the library offers Read again (rereadable): a read that would
+  // give the same answer is not run.
+  if (!rereadable(s, row)) throw new LibraryError(409, 'Reading this document again would give the same result. The original is kept.');
   const started = Date.now();
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, error_code = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.status = ${row.status}
-      AND d.kind IS DISTINCT FROM ${PLAN_KIND}
+      AND d.error_code IS NOT DISTINCT FROM ${row.error_code == null ? null : row.error_code} AND d.error IS NOT DISTINCT FROM ${row.error == null ? null : row.error}
+      AND d.kind IS DISTINCT FROM ${PLAN_KIND} AND d.deleted_at IS NULL
     RETURNING ${DOC_COLS}`);
   if (!claimed.length) {
-    const now = await readableRow(sql, s, docId);
+    const now = await madeRow(sql, authz, await readableRow(sql, s, docId));
     if (!now) throw new LibraryError(404, 'No such document.');
     return metaFor(now, s);
   }
@@ -2336,6 +2718,7 @@ async function unfinishedUploads(c, authz) {
       floor(extract(epoch FROM (NOW() - d.created_at)) / 60)::int AS minutes
     FROM mathis_library_docs d
     WHERE d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId} AND d.status = 'uploading'
+      AND d.deleted_at IS NULL
     ORDER BY d.created_at, d.id
     LIMIT ${UNFINISHED_MAX}`);
   return {
@@ -2494,7 +2877,8 @@ async function haveFiles(c, authz, body) {
     WHERE d.company_code = ${s.companyCode}
     ORDER BY d.sha256, ${rank}`);
   const bySha = new Map();
-  for (const r of confirmNow(s, recheck(s, rows || []))) {
+  // docs8 D (SV): a made file whose records this login is not shown now is no copy: never named, never present.
+  for (const r of await madeSeen(sql, authz, confirmNow(s, recheck(s, rows || [])))) {
     const k = String(r.sha256 || '').toLowerCase();
     if (!bySha.has(k)) bySha.set(k, []);
     bySha.get(k).push(r);
@@ -2516,7 +2900,7 @@ async function readPart(c, authz, id, partNo) {
   const k = toPartNo(partNo);
   if (k == null) throw new LibraryError(400, 'part must be a part number.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
   if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
@@ -2555,7 +2939,10 @@ async function updateDoc(c, authz, id, patch) {
   const moving = p.folderId !== undefined;
   const dest = moving ? folderIdFrom(p.folderId, 'folderId') : null;
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  // docs8 D (SV): a file Mathis made whose records this login is not shown
+  // now answers as no document at all, as every read of it does: never
+  // renamed, moved or re-filed by them, and its details never sent back.
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not change it.');
 
@@ -2583,6 +2970,23 @@ async function updateDoc(c, authz, id, patch) {
     if (isPlanRow(row) && target.minLevel === 'sales') throw new LibraryError(400, PLAN_NOT_SALES);
     refiled = true;
   }
+  // A plan set linked to a job (./mathis-plans.js planFilingProblem) is
+  // filed only to that job's division at level 1 or 3, or kept private:
+  // re-filed anywhere else it is refused here (in words that name the
+  // division only to who sees its jobs), whatever drawer asks, and the
+  // UPDATE below pins the link read with the row, so a link made in another
+  // tab between this check and the write stops it (409).
+  const link = isPlanRow(row) ? planLinkOf(row) : null;
+  if (refiled && link) {
+    const problem = require('./mathis-plans').filingRefusal(authz,
+      { visibility: target.visibility, division: target.division, min_level: target.minLevel }, link);
+    if (problem) throw new LibraryError(409, problem);
+  }
+  const linkPin = refiled && isPlanRow(row)
+    ? F` AND NOT EXISTS (SELECT 1 FROM mathis_plan_sets lp WHERE lp.doc_id = d.id AND lp.company_code = d.company_code
+            AND (lp.job_division IS DISTINCT FROM ${link ? link.division : null}::text
+                 OR lp.job_id IS DISTINCT FROM ${link ? link.id : null}::text))`
+    : raw('');
 
   const from = row.folder_id == null ? null : Number(row.folder_id);
   const to = moving ? dest : from;
@@ -2597,6 +3001,9 @@ async function updateDoc(c, authz, id, patch) {
       && !refiled && !canFileAt(s, row, row.owner_id)) {
     throw new LibraryError(403, MOVE_OUT);
   }
+  // docs8 D (D2): a file Mathis made, re-filed or moved, only where its keys
+  // let every reader in (its new filing and every folder above it).
+  if (row.made_keys != null && (refiled || to !== from)) await madeFilingCheck(sql, s, authz, row.made_keys, target, to);
   // Pinned: the chain it goes into, and the chain it is in now. Every
   // decision above was made from the tree as read; if the folder it sits in
   // (or one above) has been re-filed or moved since, nothing is written.
@@ -2611,8 +3018,8 @@ async function updateDoc(c, authz, id, patch) {
       WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
         AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
         AND d.division IS NOT DISTINCT FROM ${row.division || null} AND d.min_level = ${row.min_level}
-        AND d.folder_id IS NOT DISTINCT FROM ${from}
-        AND ${pinned(s, pin)}
+        AND d.folder_id IS NOT DISTINCT FROM ${from} AND d.deleted_at IS NULL
+        AND ${pinned(s, pin)}${linkPin}
       RETURNING ${DOC_COLS}`);
   } catch (err) {
     if (to !== from && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
@@ -2624,10 +3031,20 @@ async function updateDoc(c, authz, id, patch) {
 }
 
 /**
- * Delete a document, its original and its text (the parts and chunks cascade).
- * { ifUploading: true } (DELETE ?ifUploading=1, the folder upload taking back
- * an upload it started) deletes it only while it is still unfinished: one
- * finished in the meantime is kept, and the answer is 409 not_uploading.
+ * Delete a document. A finished one goes to the TRASH (moveToTrash): kept
+ * TRASH_KEEP_DAYS days, then purged; it reads as gone everywhere at once,
+ * and the admins who manage it (its owner, for a private one) can put it
+ * back meanwhile (restoreDoc) → { ok, id, trashed: true, keepDays }.
+ *
+ * A plan set, and any upload still unfinished, is deleted at once with its
+ * original and its text (the parts and chunks cascade), as before → { ok,
+ * id }. Which way is decided from the row as read and pinned in the
+ * statement, so a row that changes state in between is a 409, never the
+ * other way. { ifUploading: true } (DELETE ?ifUploading=1, the folder
+ * upload taking back an upload it started) deletes it only while it is
+ * still unfinished: one finished in the meantime is kept, and the answer is
+ * 409 not_uploading. A plain DELETE of one's own unfinished upload (the old
+ * widget's abandonUpload) still deletes it at once and frees its place.
  */
 async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
   const s0 = requireScope(authz);
@@ -2635,7 +3052,8 @@ async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const s = await withFolders(sql, s0);
-  let row = await readableRow(sql, s, docId);
+  // docs8 D (SV): a made file whose records this login is not shown now is no document to them.
+  let row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   // Taking back one's own unfinished upload: its owner's alone, whatever its
   // folder (as finish has it), so one in a folder narrowed past its owner
   // since the start can still be taken back. Nothing is read by it.
@@ -2647,8 +3065,12 @@ async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!ownUnfinished && !manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not delete it.');
   if (ifUploading && row.status !== 'uploading') throw new LibraryError(409, NOT_UPLOADING, 'not_uploading');
-  // The folder it sits in, and every one above, pinned as read: re-filed or
-  // moved since, and nothing is deleted.
+  if (!ifUploading && row.status !== 'uploading' && !isPlanRow(row)) return moveToTrash(sql, s, authz, row);
+  // At once: an unfinished upload (its status pinned), or a plan set with
+  // every sheet under it (its kind pinned; the database keeps a plan set
+  // out of the trash). The folder it sits in, and every one above, pinned
+  // as read: re-filed or moved since, and nothing is deleted.
+  const which = row.status === 'uploading' ? F` AND d.status = 'uploading'` : F` AND d.kind = ${PLAN_KIND}`;
   let rows;
   try {
     rows = await run(sql, F`DELETE FROM mathis_library_docs d
@@ -2656,7 +3078,8 @@ async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
         AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
         AND d.division IS NOT DISTINCT FROM ${row.division || null}
         AND d.folder_id IS NOT DISTINCT FROM ${row.folder_id == null ? null : Number(row.folder_id)}
-        AND ${pinned(s, chainOf(s, row.folder_id))}${ifUploading ? F` AND d.status = 'uploading'` : F``}
+        AND d.deleted_at IS NULL
+        AND ${pinned(s, chainOf(s, row.folder_id))}${which}
       RETURNING d.id`);
   } catch (err) {
     if (isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
@@ -2666,12 +3089,434 @@ async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
     if (ifUploading) {
       // Finished (claimed by its finish) between the read and the delete: kept.
       const now = await run(sql, F`SELECT d.status FROM mathis_library_docs d
-        WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}`);
+        WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.deleted_at IS NULL`);
       if (now[0] && now[0].status !== 'uploading') throw new LibraryError(409, NOT_UPLOADING, 'not_uploading');
     }
     throw new LibraryError(409, DOC_CHANGED);
   }
   return { ok: true, id: docId };
+}
+
+// ── The trash ─────────────────────────────────────────────────────────────
+//
+// Delete moves a finished file to the trash (moveToTrash): deleted_at is
+// set, and every reader here leaves the row out (the read rule's twins,
+// readableBy and readableFilter, and each statement that reads past them).
+// Who may put it back (mayRestore) is decided by the NARROWEST filing it had
+// when it was trashed — its own and every folder's above it together
+// (narrowestFiling), kept in trashed_* — never by its live filing:
+//   a division file  an admin of that division (the raw level 'admin' while
+//                    holding it), or a platform admin — and, for a company
+//                    file that sat in that division's folder, only one who
+//                    is a company admin too (who manages the file);
+//   a company file   a company admin;
+//   a private file   only that person: the file's owner, or the owner of
+//                    the private folder it sat in.
+// And only someone who could read it at that filing (a private one: at the
+// file's own filing), as the pages would show it to them. Always within
+// TRASH_KEEP_DAYS. A level 3 who trashed a division file cannot put it
+// back. Put back never widens (noWider): back into its folder only while
+// that is no wider than the recorded filing, or no folder on the way up
+// has changed since; else to the top at exactly the recorded filing.
+//
+// While in the trash a file's live filing is private to its uploader, so a
+// build still running the library code from before the trash (a preview of
+// an older branch on the same database, or a rollback) shows it to nobody
+// else. Its own filing is kept in trashed_own_*, for a put back into its
+// folder.
+
+const LIVE_VISIBILITY = new Set(['private', 'division', 'company']);
+
+/**
+ * The narrowest filing of a document with its folders — its own filing and
+ * every folder's above it (folderChain: rows with owner_id, visibility,
+ * division and min_level, nearest first) — as ONE filing: { visibility,
+ * division, minLevel, ownerId } (ownerId for a private one, else null).
+ *   - any private filing → private, to the owner of the nearest one (the
+ *     document itself first, then the nearest folder up);
+ *   - else division filings that name more than one division → private to
+ *     the document's owner, since no single filing holds "Turf and Paving";
+ *     then also mixed: true and filings (every filing on the chain), for
+ *     noWider;
+ *   - else that division if any filing is a division one, otherwise the
+ *     company; at the narrowest min_level on the chain. A division one also
+ *     carries divisionLevel, the narrowest min_level among its DIVISION
+ *     filings alone: a company filing above it narrows only the login's best
+ *     level, never their level in the division (a Turf level 1 who is level 3
+ *     in Paving reads a Turf level 1 file in a company level 3 folder), so
+ *     minLevel alone understates who reads it (noWider needs divisionLevel).
+ * A filing it does not know is read as private to the document's owner,
+ * and a level it does not know as 'full': never wider by accident.
+ */
+function narrowestFiling(row, folderChain) {
+  const all = [row].concat(Array.isArray(folderChain) ? folderChain : []);
+  const lvl = f => f.min_level || f.minLevel;
+  const owner = Number(row.owner_id != null ? row.owner_id : row.ownerId);
+  const onlyOwner = (o = {}) => ({ visibility: 'private', division: null, minLevel: 'basic', ownerId: owner, ...o });
+  if (all.some(f => !f || !LIVE_VISIBILITY.has(f.visibility))) return onlyOwner();
+  const priv = all.find(f => f.visibility === 'private');
+  if (priv) return onlyOwner({ ownerId: Number(priv.owner_id != null ? priv.owner_id : priv.ownerId) });
+  const divs = [...new Set(all.filter(f => f.visibility === 'division').map(f => f.division || null))];
+  if (divs.length > 1 || divs.includes(null)) {
+    return onlyOwner({ mixed: true, filings: all.map(f => ({ visibility: f.visibility, division: f.division || null, minLevel: lvl(f) })) });
+  }
+  let minLevel = 'sales', divisionLevel = 'sales';
+  for (const f of all) {
+    const l = TIER_RANK[lvl(f)] ? lvl(f) : 'full';
+    if (TIER_RANK[l] > TIER_RANK[minLevel]) minLevel = l;
+    if (f.visibility === 'division' && TIER_RANK[l] > TIER_RANK[divisionLevel]) divisionLevel = l;
+  }
+  return divs.length
+    ? { visibility: 'division', division: divs[0], minLevel, ownerId: null, divisionLevel }
+    : { visibility: 'company', division: null, minLevel, ownerId: null };
+}
+
+/** A trashed row's recorded filing (trashed_*), as narrowestFiling gives one. */
+const recordedFiling = row => ({
+  visibility: row.trashed_visibility,
+  division: row.trashed_division || null,
+  minLevel: row.trashed_min_level,
+  ownerId: row.trashed_owner_id == null ? null : Number(row.trashed_owner_id),
+});
+
+/**
+ * Whether this login may put a trashed row back (and see it in the trash,
+ * and have it read as held rather than gone in the turn ledger): THE ONE
+ * PLACE this is decided, from the filing recorded when it was trashed
+ * (trashed_*), never from its live filing, and only within TRASH_KEEP_DAYS
+ * of deleted_at (by `now`, a time in ms: the clock, unless a test moves it).
+ *   - private: only trashed_owner_id, and only while they could read the
+ *     file at its own filing (trashed_own_*; a private one: its owner);
+ *   - division: an admin of it or a platform admin, holding it at the
+ *     recorded level (an admin holds it at 'full'); for a company file that
+ *     sat in that division's folder, only one who is a company admin too,
+ *     as only a company admin manages a company file;
+ *   - company: a company admin whose best level reaches the recorded one
+ *     ("Match the pages": not one below it, who never saw the file).
+ * A scope with no user or admin standing ({ companyCode } alone) may put
+ * nothing back. restorableFilter is its SQL twin; keep them together.
+ */
+function mayRestore(s, row, now = Date.now()) {
+  if (!s || !row || row.deleted_at == null) return false;
+  if (row.company_code != null && String(row.company_code).toUpperCase() !== s.companyCode) return false;
+  const at = new Date(row.deleted_at).getTime();
+  if (!Number.isFinite(at) || now - at >= TRASH_KEEP_DAYS * DAY_MS) return false;
+  switch (row.trashed_visibility) {
+    case 'private':
+      return Number.isSafeInteger(s.userId) && row.trashed_owner_id != null && Number(row.trashed_owner_id) === s.userId
+        && Boolean(s.tiers) && filingReadable(s, { visibility: row.trashed_own_visibility, division: row.trashed_own_division || null,
+          min_level: row.trashed_own_min_level, owner_id: row.owner_id });
+    case 'division':
+      return Boolean(row.trashed_division)
+        && (s.isPlatformAdmin === true || (Array.isArray(s.adminDivisions) && s.adminDivisions.includes(row.trashed_division)))
+        && atLeast(s.tiers && s.tiers[row.trashed_division], row.trashed_min_level)
+        && (row.trashed_own_visibility !== 'company' || s.companyAdmin === true);
+    case 'company':
+      return s.companyAdmin === true && atLeast(s.best, row.trashed_min_level);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Whether a filing `result` (as narrowestFiling gives one) is no wider than
+ * the `recorded` one, for trashed row `row`: nobody could read the file at
+ * `result` whom `recorded` would not let in —
+ *   - two divisions at once (mixed): read only by those every filing on the
+ *     chain lets in, so no wider when one of those filings alone is;
+ *   - private to the document's owner: always, as the uploader regains only
+ *     their own upload — except for a file Mathis made (made_from_tier set),
+ *     which goes back private only where it was recorded private to them;
+ *   - private to someone else: only where it was recorded private to that
+ *     same person;
+ *   - a division one against a recorded division one: at its divisionLevel
+ *     (its division filings alone; a company filing above them lets in a
+ *     login with that level anywhere, so it never narrows the division's);
+ *   - otherwise within() the recorded filing, which must not be private.
+ */
+function noWider(result, recorded, row) {
+  if (!result || !recorded || !row) return false;
+  const docOwner = Number(row.owner_id);
+  if (result.mixed) {
+    if (recorded.visibility === 'private') return false;
+    return (result.filings || []).some(f => f.visibility !== 'private' && within(f, recorded));
+  }
+  if (result.visibility === 'private') {
+    const recordedPrivateTo = who => recorded.visibility === 'private' && recorded.ownerId != null && Number(recorded.ownerId) === Number(who);
+    if (Number(result.ownerId) === docOwner) return row.made_from_tier == null || recordedPrivateTo(docOwner);
+    return recordedPrivateTo(result.ownerId);
+  }
+  if (recorded.visibility === 'private') return false;
+  if (result.visibility === 'division' && recorded.visibility === 'division' && result.divisionLevel) {
+    return within({ visibility: 'division', division: result.division, minLevel: result.divisionLevel }, recorded);
+  }
+  return within(result, recorded);
+}
+
+/**
+ * Move a finished document (manageable by this login, as read with its
+ * chain) to the trash, in one statement pinned on the row and its chain as
+ * read. → { ok, id, trashed: true, keepDays }. Changed in between (re-filed,
+ * moved, finished, trashed): 409, and nothing.
+ */
+async function moveToTrash(sql, s, authz, row) {
+  const docId = Number(row.id);
+  const from = row.folder_id == null ? null : Number(row.folder_id);
+  const chain = chainOf(s, from);
+  const rec = narrowestFiling(row, chain);
+  let rows;
+  try {
+    rows = await run(sql, F`UPDATE mathis_library_docs d SET
+        deleted_at = NOW(), deleted_by = ${s.userId}, deleted_by_name = ${safeText(authz && authz.username, 60) || null},
+        trashed_own_visibility = d.visibility, trashed_own_division = d.division, trashed_own_min_level = d.min_level,
+        trashed_visibility = ${rec.visibility}, trashed_division = ${rec.division}, trashed_min_level = ${rec.minLevel},
+        trashed_owner_id = ${rec.visibility === 'private' ? rec.ownerId : null},
+        visibility = 'private', division = NULL, updated_at = NOW()
+      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
+        AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
+        AND d.division IS NOT DISTINCT FROM ${row.division || null} AND d.min_level = ${row.min_level}
+        AND d.folder_id IS NOT DISTINCT FROM ${from}
+        AND d.deleted_at IS NULL AND d.status <> 'uploading' AND d.kind IS DISTINCT FROM ${PLAN_KIND}
+        AND ${pinned(s, chain)}
+      RETURNING d.id`);
+  } catch (err) {
+    if (isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, DOC_CHANGED);
+  return { ok: true, id: docId, trashed: true, keepDays: TRASH_KEEP_DAYS };
+}
+
+// What the trash reads of a row: who may put it back and where it goes.
+// deleted_mark is deleted_at as text, exact to the microsecond, to pin it.
+const TRASH_COLS = F`d.id, d.company_code, d.owner_id, d.folder_id, d.kind, d.status, d.title, d.filename, d.size_bytes,
+  d.made_from_tier, d.made_keys, d.deleted_at, d.deleted_at::text AS deleted_mark, d.deleted_by_name,
+  d.trashed_own_visibility, d.trashed_own_division, d.trashed_own_min_level,
+  d.trashed_visibility, d.trashed_division, d.trashed_min_level, d.trashed_owner_id`;
+
+/**
+ * The SQL twin of mayRestore's who (the time is in the statement itself):
+ * for the trash list, so a company's long trash is not cut short before
+ * this login's rows. mayRestore checks every row it lets through again.
+ * Levels go in as lists worked out here: the levels a login reaches with its
+ * best level, and "division:level" for each level it reaches in a division
+ * (only an admin's divisions, or every one a platform admin holds, to put a
+ * division file back).
+ */
+function restorableFilter(s) {
+  const reach = t => Object.keys(TIER_RANK).filter(l => atLeast(t, l));
+  const tiers = s.tiers || {};
+  const reads = Object.keys(tiers).flatMap(d => reach(tiers[d]).map(l => `${d}:${l}`));
+  const admins = Object.keys(tiers).filter(d => s.isPlatformAdmin === true || (Array.isArray(s.adminDivisions) && s.adminDivisions.includes(d)));
+  const restores = admins.flatMap(d => reach(tiers[d]).map(l => `${d}:${l}`));
+  const best = reach(s.best);
+  return F`d.company_code = ${s.companyCode} AND d.deleted_at IS NOT NULL
+    AND d.deleted_at > NOW() - make_interval(days => ${TRASH_KEEP_DAYS})
+    AND ((d.trashed_visibility = 'private' AND d.trashed_owner_id = ${s.userId}
+          AND ((d.trashed_own_visibility = 'private' AND d.owner_id = ${s.userId})
+            OR (d.trashed_own_visibility = 'division' AND (d.trashed_own_division || ':' || d.trashed_own_min_level) = ANY(${reads}::text[]))
+            OR (d.trashed_own_visibility = 'company' AND d.trashed_own_min_level = ANY(${best}::text[]))))
+      OR (d.trashed_visibility = 'division' AND (d.trashed_division || ':' || d.trashed_min_level) = ANY(${restores}::text[])
+          AND (d.trashed_own_visibility IS DISTINCT FROM 'company' OR ${s.companyAdmin === true}::boolean))
+      OR (d.trashed_visibility = 'company' AND ${s.companyAdmin === true}::boolean AND d.trashed_min_level = ANY(${best}::text[])))`;
+}
+
+/**
+ * A trash entry's words for who reads the file once put back (the Trash
+ * view's "Who can read it when put back"), in the page's words. Put back
+ * gives the recorded filing exactly at the top of the library. Back into its
+ * folder, it goes back as it was: its own filing, read only by those who can
+ * open the folder too. The recorded filing, one filing standing for a whole
+ * chain, folds that into something narrower where the chain names two
+ * divisions (recorded as private to its owner) or a division file sits under
+ * a company folder at a higher level (recorded at the folder's level). So
+ * where the folder is still there for this login and the chain folds, the
+ * words are its own filing "and only those who can open its folder"; never
+ * narrower than what Put back can give. `s` carries its folders
+ * (withFolders); without them, the recorded words.
+ */
+function trashAccess(s, row, rec) {
+  const recorded = accessWords({ visibility: rec.visibility, division: rec.division, min_level: rec.minLevel, owner_id: rec.ownerId }, s);
+  const from = row.folder_id == null ? null : Number(row.folder_id);
+  if (from == null || !s || !s.folders || !folderReadable(s, from)) return recorded;
+  const own = { visibility: row.trashed_own_visibility, division: row.trashed_own_division || null,
+    min_level: row.trashed_own_min_level, owner_id: Number(row.owner_id) };
+  if (own.visibility !== 'division' && own.visibility !== 'company') return recorded;
+  const back = narrowestFiling(own, chainOf(s, from));
+  const folds = Boolean(back.mixed) || (back.visibility === 'division' && Boolean(back.divisionLevel) && back.divisionLevel !== back.minLevel);
+  return folds ? accessWords(own, s) + ', and only those who can open its folder' : recorded;
+}
+
+/**
+ * What this login may put back, newest first (GET ?trash=1): { trash: [{ id,
+ * title, filename, sizeBytes, deletedAt, deletedBy, purgeAt, access }],
+ * keepDays }. access: who reads it once put back, in the page's words
+ * (trashAccess: the recorded filing, or where that folds a folder chain into
+ * something narrower, its own filing within its folder). Only rows
+ * mayRestore allows; nothing about any other row of the trash. Reads only.
+ */
+async function trashList(c, authz) {
+  const s = requireScope(authz);
+  const sql = sqlOf(c);
+  const rows = await run(sql, F`SELECT ${TRASH_COLS} FROM mathis_library_docs d
+    WHERE ${restorableFilter(s)}
+    ORDER BY d.deleted_at DESC, d.id DESC
+    LIMIT ${LIST_LIMIT}`);
+  const now = Date.now();
+  // docs8 D (SV): a made file whose records this login is not shown now is
+  // not theirs to see in the trash either (no title), nor to put back.
+  const mine = await madeSeen(sql, authz, (rows || []).filter(r => mayRestore(s, r, now)));
+  // Nor one that can never go back: a made file recorded as private only
+  // because of the folder it sat in (restoreDoc never puts it at the top),
+  // whose folder is gone or no longer this login's to read.
+  const stuck = r => r.made_from_tier != null && r.trashed_visibility === 'private' && r.trashed_own_visibility !== 'private';
+  const madeTree = mine.some(stuck) ? await withFolders(sql, s) : null;
+  const back = madeTree ? mine.filter(r => !stuck(r) || (r.folder_id != null && folderReadable(madeTree, r.folder_id))) : mine;
+  // The folders, only where a listed entry sat in one (its words, trashAccess).
+  const sf = madeTree || (back.some(r => r.folder_id != null) ? await withFolders(sql, s) : s);
+  return {
+    trash: back.map(r => {
+      const rec = recordedFiling(r);
+      return {
+        id: Number(r.id),
+        title: r.title,
+        filename: r.filename,
+        sizeBytes: num(r.size_bytes),
+        deletedAt: iso(r.deleted_at),
+        deletedBy: r.deleted_by_name || null,
+        purgeAt: iso(new Date(new Date(r.deleted_at).getTime() + TRASH_KEEP_DAYS * DAY_MS)),
+        access: trashAccess(sf, r, rec),
+      };
+    }),
+    keepDays: TRASH_KEEP_DAYS,
+  };
+}
+
+/**
+ * Put a trashed document back (POST { action: 'restore', id }) → { document }.
+ * Only a row this login may put back (mayRestore); any other id, in the
+ * trash or not, is 404 "No such file in the trash." — never why.
+ *   - Back into its folder, at its own filing (trashed_own_*), while it is
+ *     still there, this login can read it, and the filing it then has with
+ *     its folders is no wider than the recorded one (noWider) — or no folder
+ *     on the way up has changed at all since it was trashed (so it is put
+ *     back exactly as it was, read by exactly those who read it then: the
+ *     recorded filing, one filing standing for a whole chain, can be
+ *     narrower than that).
+ *   - Otherwise to the top of the library at exactly the recorded filing, if
+ *     this login could file it there (else the library's own refusal). A
+ *     recorded filing private to someone other than its owner (another
+ *     person's private folder, changed or gone), or a file Mathis made that
+ *     was private only because of where it sat, cannot go to the top: 409.
+ * One statement, pinned on deleted_at as read (and, into the folder, on its
+ * chain): changed in between, 409 and nothing.
+ */
+async function restoreDoc(c, authz, id) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const s = await withFolders(sql, s0);
+  const found = await run(sql, F`SELECT ${TRASH_COLS} FROM mathis_library_docs d
+    WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.deleted_at IS NOT NULL`);
+  const row = (found || [])[0];
+  if (!row || !mayRestore(s, row)) throw new LibraryError(404, NOT_IN_TRASH);
+  // docs8 D (SV): a made file whose records this login is not shown now: as none in the trash.
+  if (isMadeRow(row) && !(await madeRow(sql, authz, row))) throw new LibraryError(404, NOT_IN_TRASH);
+  const recorded = recordedFiling(row);
+  const own = { visibility: row.trashed_own_visibility, division: row.trashed_own_division || null,
+    min_level: row.trashed_own_min_level, owner_id: Number(row.owner_id) };
+  const ownOk = LIVE_VISIBILITY.has(own.visibility) && Boolean(TIER_RANK[own.min_level])
+    && (own.visibility === 'division') === Boolean(own.division);
+  const from = row.folder_id == null ? null : Number(row.folder_id);
+
+  let target = null, into = null, pin = [];
+  if (from != null && ownOk && folderReadable(s, from)) {
+    const chain = chainOf(s, from);
+    const result = narrowestFiling(own, chain);
+    let back = noWider(result, recorded, row);
+    if (!back && chain.length) {
+      // Not provably no wider (two divisions at once, recorded as private to
+      // the owner; or a division file under a company folder, recorded as
+      // the division at the folder's level): back into the folder only
+      // exactly as it was, with no folder on the way up changed (updated_at:
+      // every rename, re-filing and move sets it) since it was trashed. The
+      // pin below holds them.
+      const fresh = await run(sql, F`SELECT count(*)::int AS n FROM mathis_library_folders f
+        WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${chain.map(f => f.id)}::bigint[])
+          AND f.updated_at <= ${row.deleted_mark}::timestamptz`);
+      back = Number(fresh[0] && fresh[0].n) === chain.length;
+    }
+    if (back) {
+      target = { visibility: own.visibility, division: own.division, minLevel: own.min_level };
+      into = from;
+      pin = chain;
+    }
+  }
+  if (!target) {
+    if (recorded.visibility === 'private') {
+      if (recorded.ownerId == null || recorded.ownerId !== Number(row.owner_id)) throw new LibraryError(409, RESTORE_GONE);
+      if (row.made_from_tier != null && own.visibility !== 'private') throw new LibraryError(409, RESTORE_GONE);
+      target = { visibility: 'private', division: null, minLevel: 'basic' };
+    } else {
+      target = resolveTarget(s, { visibility: recorded.visibility, division: recorded.division, minLevel: recorded.minLevel });
+      if (!noWider({ ...target, ownerId: null }, recorded, row)) throw new LibraryError(409, RESTORE_GONE);
+    }
+  }
+  // docs8 D (D2): a file Mathis made goes back only where its keys let every reader in.
+  if (row.made_keys != null) await madeFilingCheck(sql, s, authz, row.made_keys, target, into);
+
+  let rows;
+  try {
+    rows = await run(sql, F`UPDATE mathis_library_docs d SET
+        visibility = ${target.visibility}, division = ${target.division}, min_level = ${target.minLevel},
+        folder_id = ${into}, deleted_at = NULL, deleted_by = NULL, deleted_by_name = NULL,
+        trashed_own_visibility = NULL, trashed_own_division = NULL, trashed_own_min_level = NULL,
+        trashed_visibility = NULL, trashed_division = NULL, trashed_min_level = NULL, trashed_owner_id = NULL,
+        updated_at = NOW()
+      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
+        AND d.deleted_at = ${row.deleted_mark}::timestamptz
+        AND d.folder_id IS NOT DISTINCT FROM ${from}
+        AND ${pinned(s, pin)}
+      RETURNING ${DOC_COLS}, ${DOC_CHAIN}`);
+  } catch (err) {
+    if (isForeignKeyError(err) || isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, DOC_CHANGED);
+  console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} put document ${docId} back from the trash`
+    + (into != null ? ` into folder ${into}.` : ' at the top of the library.'));
+  return { document: metaFor(rows[0], s) };
+}
+
+/**
+ * The sweep's part (api/cron/mathis-actions-sweep.js): delete for good what
+ * has been in the trash more than TRASH_KEEP_DAYS days, oldest first, at
+ * most TRASH_PURGE_BATCH files and TRASH_PURGE_BYTES of them a run (always
+ * at least one), in one transaction under a statement time limit of
+ * TRASH_PURGE_TIMEOUT_MS. The parts and text go with each (they cascade).
+ * Every company's, as the sweep is the server's own. → { purged, bytes }.
+ */
+async function purgeTrash(c) {
+  const sql = sqlOf(c);
+  const results = await sql.transaction([
+    sql`SELECT set_config('statement_timeout', ${String(TRASH_PURGE_TIMEOUT_MS)}, true) AS t`,
+    sql`WITH cand AS (
+          SELECT d.id, d.deleted_at, d.size_bytes FROM mathis_library_docs d
+           WHERE d.deleted_at IS NOT NULL AND d.deleted_at < NOW() - make_interval(days => ${TRASH_KEEP_DAYS})
+           ORDER BY d.deleted_at, d.id
+           LIMIT ${TRASH_PURGE_BATCH}),
+        ranked AS (
+          SELECT cand.id, row_number() OVER (ORDER BY cand.deleted_at, cand.id) AS n,
+                 sum(cand.size_bytes) OVER (ORDER BY cand.deleted_at, cand.id) AS running
+            FROM cand)
+      DELETE FROM mathis_library_docs d USING ranked r
+       WHERE d.id = r.id AND (r.n = 1 OR r.running <= ${TRASH_PURGE_BYTES})
+         AND d.deleted_at IS NOT NULL AND d.deleted_at < NOW() - make_interval(days => ${TRASH_KEEP_DAYS})
+      RETURNING d.id, d.company_code, d.size_bytes`,
+  ]);
+  const gone = (results && results[1]) || [];
+  return { purged: gone.length, bytes: gone.reduce((n, r) => n + (Number(r.size_bytes) || 0), 0) };
 }
 
 // ── Folders: making, changing, moving and deleting ────────────────────────
@@ -2821,6 +3666,8 @@ async function updateFolder(c, authz, body) {
     const parent = s.folders.byId.get(to);
     if (!within(target, parent)) throw notWithin('folder', parent, s);
   }
+  // docs8 D (SV): every file Mathis made inside it keeps to its records at the new place.
+  if (refiled || to !== from) await madeFolderCheck(sql, s, authz, id, target, to);
   // Pinned: the chain it goes into and, on a move, the chain it leaves — a
   // parent narrowed since the tree was read (and something put inside this
   // folder under that narrowing) is never widened again by a stale move out.
@@ -2851,17 +3698,77 @@ async function updateFolder(c, authz, body) {
   return folderMetaFor(rows[0], s);
 }
 
-/** Whether anything at all is in a folder — readable by this login or not. */
+const FOLDER_MADE_REFUSED = 'This folder holds a file Mathis made from records that some of those readers are not shown, '
+  + 'so the folder cannot be shared or moved that way. Nothing was changed.';
+/**
+ * docs8 D (SV): a folder re-filed (`target`) or moved (under `to`, null the
+ * top) takes every file Mathis made inside it — in it or in any folder under
+ * it, whoever's, out of the trash — to a new chain of filings: its own, the
+ * folders between it and this one, this one at `target`, and every folder
+ * above `to`. Each must still let in only readers its keys meet (the drawer's
+ * own rule, madeFilingCheck, for a file with keys recorded, as updateDoc), or
+ * nothing changes: 403 'filing', in words that name no file. One statement;
+ * the trash is left out (put back runs the same check where it goes).
+ */
+async function madeFolderCheck(sql, s, authz, folderId, target, to) {
+  const kids = new Map();
+  for (const f of s.folders.byId.values()) {
+    if (f.parent_id == null) continue;
+    if (!kids.has(f.parent_id)) kids.set(f.parent_id, []);
+    kids.get(f.parent_id).push(f.id);
+  }
+  const under = [];
+  const seen = new Set();
+  for (let level = [Number(folderId)]; level.length;) {
+    const next = [];
+    for (const x of level) {
+      if (seen.has(x)) continue;
+      seen.add(x);
+      under.push(x);
+      for (const k of kids.get(x) || []) next.push(k);
+    }
+    level = next;
+  }
+  const rows = await run(sql, F`SELECT d.id, d.visibility, d.division, d.min_level, d.folder_id, d.made_keys
+    FROM mathis_library_docs d
+    WHERE d.company_code = ${s.companyCode} AND d.folder_id = ANY(${under}::bigint[]) AND d.deleted_at IS NULL
+      AND d.made_keys IS NOT NULL`);
+  if (!rows || !rows.length) return;
+  const filingOf = f => ({ visibility: f.visibility, division: f.division || null, minLevel: f.min_level || f.minLevel });
+  const tail = [filingOf(target)].concat(chainOf(s, to).map(filingOf));
+  for (const r of rows) {
+    const between = [];
+    for (let cur = Number(r.folder_id); cur !== Number(folderId);) {
+      const f = s.folders.byId.get(cur);
+      if (!f) break;
+      between.push(filingOf(f));
+      cur = f.parent_id;
+    }
+    const filings = [filingOf(r)].concat(between, tail);
+    const v = await madeAudience().meetsTarget(sql, r.made_keys, { companyCode: s.companyCode, filings }, { asker: authz });
+    if (!v.ok) throw new LibraryError(403, FOLDER_MADE_REFUSED, 'filing');
+  }
+}
+
+/**
+ * Whether anything at all is in a folder — readable by this login or not —
+ * apart from files in the trash (deleteFolder takes those out of it).
+ */
 async function folderInUse(sql, s, id) {
   const r = await run(sql, F`SELECT
-      (SELECT count(*) FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${id})::int
+      (SELECT count(*) FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${id}
+          AND d.deleted_at IS NULL)::int
     + (SELECT count(*) FROM mathis_library_folders k WHERE k.company_code = ${s.companyCode} AND k.parent_id = ${id})::int AS n`);
   return Number(r[0] && r[0].n) > 0;
 }
 
 /**
  * Delete an empty folder → { ok, id }. Empty means nothing in it at all,
- * whoever may read it; the refusal never says what or how much.
+ * whoever may read it, but files in the trash; the refusal never says what
+ * or how much. Files in the trash in it are taken out of it (folder_id
+ * NULL) by the same statement, and stay in the trash: their live filing is
+ * already private to their uploader, and the filing recorded when each was
+ * trashed (trashed_*) keeps a put back as narrow as the folder made it.
  */
 async function deleteFolder(c, authz, id) {
   const s0 = requireScope(authz);
@@ -2875,17 +3782,29 @@ async function deleteFolder(c, authz, id) {
   const f = s.folders.byId.get(folderId);
   if (!folderManageable(s, f)) throw new LibraryError(403, 'You can see this folder but not delete it.');
   if (await folderInUse(sql, s, folderId)) throw new LibraryError(409, FOLDER_NOT_EMPTY);
+  // The folder and the trashed files in it in ONE statement: the foreign key
+  // (NO ACTION) is checked at its end, after the files have let go. A file
+  // put in (or put back into) the folder meanwhile is not let go, so the
+  // foreign key refuses and nothing changes (409).
   let rows;
   try {
-    rows = await run(sql, F`DELETE FROM mathis_library_folders f
-      WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
-        AND f.owner_id = ${f.owner_id} AND f.visibility = ${f.visibility}
-        AND f.division IS NOT DISTINCT FROM ${f.division} AND f.min_level = ${f.min_level}
-        AND f.parent_id IS NOT DISTINCT FROM ${f.parent_id}
-        AND NOT EXISTS (SELECT 1 FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${folderId})
-        AND NOT EXISTS (SELECT 1 FROM mathis_library_folders k WHERE k.company_code = ${s.companyCode} AND k.parent_id = ${folderId})
-        AND ${pinned(s, chainOf(s, f.parent_id))}
-      RETURNING f.id`);
+    rows = await run(sql, F`WITH gone AS (
+        DELETE FROM mathis_library_folders f
+         WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
+           AND f.owner_id = ${f.owner_id} AND f.visibility = ${f.visibility}
+           AND f.division IS NOT DISTINCT FROM ${f.division} AND f.min_level = ${f.min_level}
+           AND f.parent_id IS NOT DISTINCT FROM ${f.parent_id}
+           AND NOT EXISTS (SELECT 1 FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${folderId}
+                             AND d.deleted_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM mathis_library_folders k WHERE k.company_code = ${s.companyCode} AND k.parent_id = ${folderId})
+           AND ${pinned(s, chainOf(s, f.parent_id))}
+        RETURNING f.id),
+      let_go AS (
+        UPDATE mathis_library_docs d SET folder_id = NULL
+          FROM gone
+         WHERE d.company_code = ${s.companyCode} AND d.folder_id = gone.id AND d.deleted_at IS NOT NULL
+        RETURNING d.id)
+      SELECT gone.id, (SELECT count(*) FROM let_go)::int AS let_go FROM gone`);
   } catch (err) {
     // Something was put in it at the same moment: the foreign key refused.
     if (isForeignKeyError(err)) throw new LibraryError(409, FOLDER_NOT_EMPTY);
@@ -2942,7 +3861,8 @@ const tallyFolder = r => ({
 /**
  * Everything under folder `folderId`, of any owner and any state, read in ONE
  * statement with the folder's own chain: { folder: { id, name }, files,
- * folders, hidden }. files: the documents in it or in any folder under it;
+ * folders, hidden, trashed }. files: the documents in it or in any folder
+ * under it, those in the trash too (trashed: how many of them);
  * folders: the folders under it (itself not counted); hidden: how many of
  * those this login could not read under the read rule as that statement saw
  * it (an unfinished upload of somebody else's, a private item of somebody
@@ -2954,7 +3874,7 @@ const tallyFolder = r => ({
  * Documents come back grouped by folder and filing, never one by one, so a
  * folder of thousands of files is a few rows; none of them leaves this file.
  */
-async function clearTally(sql, s, folderId) {
+async function clearTally(sql, s, folderId, authz = null) {
   const rows = await run(sql, F`WITH RECURSIVE tree(id, parent_id, owner_id, visibility, division, min_level) AS (
         SELECT f.id, f.parent_id, f.owner_id, f.visibility, f.division, f.min_level
           FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
@@ -2964,18 +3884,18 @@ async function clearTally(sql, s, folderId) {
          WHERE k.company_code = ${s.companyCode})
     SELECT 'root' AS kind, f.id, f.parent_id AS up, f.owner_id, 0 AS mine, NULL::text AS status,
            f.visibility, f.division, f.min_level, f.name, ${folderChainOf('f.id', 'f.company_code')} AS chain, 1::bigint AS n,
-           ${membersDigest(s, folderId)} AS members
+           ${membersDigest(s, folderId)} AS members, FALSE AS trashed
       FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
     UNION ALL
-    SELECT 'folder', t.id, t.parent_id, t.owner_id, 0, NULL, t.visibility, t.division, t.min_level, NULL, NULL, 1, NULL
+    SELECT 'folder', t.id, t.parent_id, t.owner_id, 0, NULL, t.visibility, t.division, t.min_level, NULL, NULL, 1, NULL, FALSE
       FROM tree t WHERE t.id <> ${folderId}
     UNION ALL
-    SELECT 'docs', NULL, x.folder_id, NULL, x.mine, x.status, x.visibility, x.division, x.min_level, NULL, NULL, count(*), NULL
+    SELECT 'docs', NULL, x.folder_id, NULL, x.mine, x.status, x.visibility, x.division, x.min_level, NULL, NULL, count(*), NULL, x.trashed
       FROM (SELECT d.folder_id, CASE WHEN d.owner_id = ${s.userId} THEN 1 ELSE 0 END AS mine, d.status,
-                   d.visibility, d.division, d.min_level
+                   d.visibility, d.division, d.min_level, d.deleted_at IS NOT NULL AS trashed
               FROM mathis_library_docs d
              WHERE d.company_code = ${s.companyCode} AND d.folder_id IN (SELECT id FROM tree)) x
-     GROUP BY x.folder_id, x.mine, x.status, x.visibility, x.division, x.min_level`);
+     GROUP BY x.folder_id, x.mine, x.status, x.visibility, x.division, x.min_level, x.trashed`);
   const root = (rows || []).find(r => r.kind === 'root');
   if (!root || !chainReadable(s, root.chain, folderId)) throw new LibraryError(404, NO_FOLDER);
   // The folder itself is readable (its chain, just checked), so the tree
@@ -2984,7 +3904,7 @@ async function clearTally(sql, s, folderId) {
   const byId = new Map([[folderId, { ...tallyFolder(root), parent_id: null }]]);
   for (const r of rows) if (r.kind === 'folder') byId.set(Number(r.id), tallyFolder(r));
   const sv = { ...s, folders: { byId, readable: readableFolderSet(s, byId) } };
-  let files = 0, folders = 0, hidden = 0;
+  let files = 0, folders = 0, hidden = 0, trashed = 0;
   for (const r of rows) {
     if (r.kind === 'folder') {
       folders++;
@@ -2992,6 +3912,11 @@ async function clearTally(sql, s, folderId) {
     } else if (r.kind === 'docs') {
       const n = Number(r.n);
       files += n;
+      // In the trash: counted among the files (the clear-out deletes them
+      // too, and old pages send back the count they were given), and apart
+      // as trashed, never as hidden: its live filing says nothing of who
+      // could read it.
+      if (r.trashed === true || r.trashed === 't') { trashed += n; continue; }
       const doc = {
         company_code: s.companyCode, owner_id: Number(r.mine) === 1 ? s.userId : 0, status: r.status,
         visibility: r.visibility, division: r.division || null, min_level: r.min_level, folder_id: Number(r.up),
@@ -2999,7 +3924,20 @@ async function clearTally(sql, s, folderId) {
       if (!readableBy(sv, doc)) hidden += n;
     }
   }
-  return { folder: { id: folderId, name: root.name }, files, folders, hidden, members: String(root.members) };
+  // docs8 D (SV): a file Mathis made that this login may read by its filing
+  // but whose records they are not shown now is hidden from them too, as it
+  // is from their listings: counted as hidden, never as one they can see.
+  if (authz && files > trashed) {
+    const made = await run(sql, F`SELECT d.id, d.owner_id, d.status, d.visibility, d.division, d.min_level, d.folder_id,
+        d.made_keys, d.made_from_tier
+      FROM mathis_library_docs d
+      WHERE d.company_code = ${s.companyCode} AND d.folder_id = ANY(${[...byId.keys()]}::bigint[]) AND d.deleted_at IS NULL
+        AND (d.made_keys IS NOT NULL OR d.made_from_tier IS NOT NULL)`);
+    const seen = (made || []).filter(r => readableBy(sv, { company_code: s.companyCode, owner_id: Number(r.owner_id), status: r.status,
+      visibility: r.visibility, division: r.division || null, min_level: r.min_level, folder_id: Number(r.folder_id) }));
+    if (seen.length) hidden += seen.length - (await madeSeen(sql, authz, seen)).length;
+  }
+  return { folder: { id: folderId, name: root.name }, files, folders, hidden, trashed, members: String(root.members) };
 }
 
 /**
@@ -3063,7 +4001,7 @@ async function clearScope(sql, s0, folderId) {
 
 /**
  * What clearing out a folder would delete: { folder: { id, name }, files,
- * folders, hidden, token } (clearTally), token the sealed digest of exactly
+ * folders, hidden, trashed, token } (clearTally), token the sealed digest of exactly
  * those rows, for this login and this folder, to send back with the clear.
  * For a company admin who can read the folder; 403 for anyone else who can;
  * 404, as for no folder, for anyone who cannot. Reads only.
@@ -3074,9 +4012,9 @@ async function clearCheck(c, authz, id) {
   const folderId = toId(id);
   if (!folderId) throw new LibraryError(400, 'id is required.');
   const s = await clearScope(sql, s0, folderId);
-  const t = await clearTally(sql, s, folderId);
+  const t = await clearTally(sql, s, folderId, authz);
   const token = sealClear({ c: s.companyCode, u: s.userId, f: folderId, h: t.members });
-  return { folder: t.folder, files: t.files, folders: t.folders, hidden: t.hidden, token };
+  return { folder: t.folder, files: t.files, folders: t.folders, hidden: t.hidden, trashed: t.trashed, token };
 }
 
 const isClearRefusal = err => Boolean(err) && String(err.message || '').includes(CLEAR_REFUSAL);
@@ -3122,7 +4060,7 @@ async function clearFolder(c, authz, body) {
   const sealed = openClear(b.token);
   if (!sealed) throw new LibraryError(400, CLEAR_NO_TOKEN);
   if (sealed.c !== s.companyCode || sealed.u !== s.userId || sealed.f !== folderId) throw new LibraryError(409, CLEAR_CHANGED);
-  const now = await clearTally(sql, s, folderId);
+  const now = await clearTally(sql, s, folderId, authz);
   if (now.files !== files || now.folders !== folders || (hiddenSent != null && now.hidden !== hiddenSent)
       || now.members !== sealed.h) {
     throw new LibraryError(409, CLEAR_CHANGED);
@@ -3219,6 +4157,117 @@ function snippetOf(v) {
   return s.length > SNIPPET_CHARS ? s.slice(0, SNIPPET_CHARS - 1) + '…' : s;
 }
 
+// ── A plan set's passages as anyone is shown them ───────────────────────
+// A plan set's passages are stored as read, so search finds a sheet by
+// what is written on it. What is shown of one (a search snippet, the set's
+// text) leaves out prices, contacts and the names beside them, as the
+// sheet's own "View what was read" does (./plan-review.js sheetWords). A
+// sheet's passages were cut with no overlap (doc-text.js chunkPages), so a
+// name, a price or a table's header can sit across a cut: the sheet is
+// cleaned whole, from all its stored passages in order, and each passage is
+// shown as its own part of the cleaned whole (sheetWordsAt follows where each
+// one starts). What a cut split goes to the passage after it. Every passage
+// after a sheet's first opens with its "continued" header line, which is
+// put back, cleaned. A cut inside a line (chunkPages cuts a line longer than
+// a passage at a space) is joined back with a space, a cut between lines
+// with a line break; where it could be either, a space. The index and the
+// review (no page) are cleaned a passage at a time. Works on both chunk
+// numberings (by chunk order on the page).
+
+/**
+ * One sheet's stored passages ([{ chunk_no, body }], all of one page, in
+ * chunk order) as shown → Map(chunk_no → text).
+ */
+function planPassages(rows) {
+  const out = new Map();
+  const parts = (rows || []).map((r, i) => {
+    const lines = String(r.body == null ? '' : r.body).split('\n');
+    const header = i > 0 && lines.length > 1 ? lines.shift() : null;
+    return { chunkNo: Number(r.chunk_no), header, body: lines.join('\n') };
+  });
+  if (!parts.length) return out;
+  // The room chunkPages left for a passage's text: a line longer than it was cut at a space.
+  const cont = parts.find(x => x.header != null);
+  const room = cont ? CHUNK_CHARS - cont.header.length - 1 : CHUNK_CHARS;
+  let whole = '';
+  const starts = [];
+  parts.forEach((x, i) => {
+    if (i) {
+      const prev = parts[i - 1].body;
+      const last = prev.slice(prev.lastIndexOf('\n') + 1);
+      const first = x.body.split('\n', 1)[0];
+      whole += last.length + 1 + first.length > room ? ' ' : '\n';
+      starts.push(whole.length);
+    }
+    whole += x.body;
+  });
+  const { text, pos } = planReview.sheetWordsAt(whole, starts);
+  const at = [0, ...pos, text.length];
+  parts.forEach((x, i) => {
+    const own = text.slice(at[i], Math.max(at[i], at[i + 1])).replace(/\s+$/, '');
+    out.set(x.chunkNo, x.header == null ? own : `${planReview.sheetWords(x.header)}\n${own}`);
+  });
+  return out;
+}
+
+/**
+ * Plan-set passages as shown (planPassages): hits [{ doc_id, chunk_no, page,
+ * body }] → their cleaned texts, in order. Every passage of each sheet hit
+ * is read in one statement; none for a hit with no page (the index, the
+ * review), which is cleaned alone.
+ */
+async function planShown(sql, s, hits) {
+  const pages = new Map();
+  for (const h of hits) if (h.page != null) pages.set(`${Number(h.doc_id)}|${Number(h.page)}`, [Number(h.doc_id), Number(h.page)]);
+  const shown = new Map();
+  if (pages.size) {
+    const list = [...pages.values()];
+    const rows = await sql`SELECT c.doc_id, c.chunk_no, c.page, c.body FROM mathis_library_chunks c
+      JOIN unnest(${list.map(x => x[0])}::bigint[], ${list.map(x => x[1])}::int[]) AS w(d, p) ON c.doc_id = w.d AND c.page = w.p
+      WHERE c.company_code = ${s.companyCode}
+      ORDER BY c.doc_id, c.page, c.chunk_no`;
+    const byPage = new Map();
+    for (const r of rows || []) {
+      const k = `${Number(r.doc_id)}|${Number(r.page)}`;
+      if (!byPage.has(k)) byPage.set(k, []);
+      byPage.get(k).push(r);
+    }
+    for (const [k, list2] of byPage) {
+      const doc = k.split('|')[0];
+      for (const [no, t] of planPassages(list2)) shown.set(`${doc}|${no}`, t);
+    }
+  }
+  return hits.map(h => {
+    const k = `${Number(h.doc_id)}|${Number(h.chunk_no)}`;
+    return h.page != null && shown.has(k) ? shown.get(k) : planReview.sheetWords(String(h.body == null ? '' : h.body));
+  });
+}
+
+/**
+ * Plan-set hits as shown: { snippet, hit } each, in order. The snippet is cut
+ * from the cleaned passage (planShown), never from the stored one: ranked
+ * hits (words null) by ts_headline over it, with the options every other
+ * document's snippet has; the fallback's by windowAround with its own words.
+ * hit is whether the cleaned passage still matches the search, so a search
+ * never finds a sheet by a price or a name it does not show. Two statements
+ * at most; none for no hits.
+ */
+async function planSnippets(sql, s, hits, q, words) {
+  if (!hits.length) return [];
+  const cleaned = await planShown(sql, s, hits);
+  if (words) {
+    return cleaned.map(t => ({ snippet: windowAround(t, words), hit: words.some(w => t.toLowerCase().includes(w)) }));
+  }
+  const heads = await sql`SELECT t.i::int AS i, ts_headline('english', t.b, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
+      (to_tsvector('english', t.b) @@ websearch_to_tsquery('english', ${q})) AS hit
+    FROM unnest(${cleaned}::text[]) WITH ORDINALITY AS t(b, i)`;
+  const byI = new Map((heads || []).map(x => [Number(x.i), x]));
+  return cleaned.map((t, k) => {
+    const x = byI.get(k + 1);
+    return { snippet: snippetOf(x ? x.snippet : ''), hit: Boolean(x && truthy(x.hit)) };
+  });
+}
+
 function resultOf(r, snippet) {
   const out = {
     documentId: Number(r.doc_id),
@@ -3272,11 +4321,46 @@ async function searchLibrary(c, authz, query, { limit, names = false } = {}) {
   const s = await withFolders(sql, s0);
   const passages = await searchPassages(sql, s, q, n);
   if (!names || passages.results.length) return { ...out, ...passages };
-  const named = await namesFor(sql, s, q, []);
+  const named = await namesFor(sql, s, q, [], authz);
   const res = { ...out, ...passages, names: named.documents };
   // More are named like it than NAMES_IN_SEARCH: said, never left out silently.
   if (named.truncated) res.namesTruncated = true;
   return res;
+}
+
+const SUPERSEDED_MAX = 500;     // plan sets left out of one search, at most
+const SUPERSEDED_LOOP = 100;    // steps followed down a chain of revisions, looking for a loop
+
+/**
+ * The plan sets that a newer, finished set replaces (./plan-diff.js
+ * plan_replaces), where this login can read that newer set: search leaves
+ * them out, since the newer set says what they said. Each newer set's row
+ * and folder chain are read in one statement and kept only where the read
+ * rule holds over both (recheck, confirmNow), so a deleted, unfinished or
+ * unreadable newer set hides nothing, and nothing is hidden that the login
+ * could not find in the newer set. Sets that replace one another in a loop
+ * (two that name each other, or a longer ring made by two people tying
+ * revisions at the same moment) hide none of the loop. → [the older sets'
+ * ids].
+ */
+async function supersededFor(sql, s) {
+  if (!planCanAdd(s)) return [];
+  const rows = await run(sql, F`SELECT n.id, n.company_code, n.owner_id, n.status, n.visibility, n.division, n.min_level,
+      n.folder_id, n.kind, ${folderChainOf('n.folder_id', 'n.company_code')} AS folder_chain, nps.replaces_doc_id AS old_id
+    FROM mathis_plan_sets nps
+    JOIN mathis_library_docs n ON n.id = nps.doc_id AND n.company_code = nps.company_code
+    WHERE nps.company_code = ${s.companyCode} AND nps.replaces_doc_id IS NOT NULL AND nps.stage = 'ready'
+      AND n.status = 'ready' AND n.kind = ${PLAN_KIND}
+      AND NOT EXISTS (WITH RECURSIVE ch(id, n) AS (
+                          SELECT nps.replaces_doc_id, 0
+                          UNION ALL
+                          SELECT bk.replaces_doc_id, ch.n + 1 FROM mathis_plan_sets bk JOIN ch ON bk.doc_id = ch.id
+                          WHERE bk.company_code = nps.company_code AND bk.replaces_doc_id IS NOT NULL AND ch.n < ${SUPERSEDED_LOOP}::int)
+                        SELECT 1 FROM ch WHERE ch.id = nps.doc_id)
+      AND ${readableFilter(s, 'n')}
+    ORDER BY n.id
+    LIMIT ${SUPERSEDED_MAX}`);
+  return [...new Set(confirmNow(s, recheck(s, rows)).map(r => Number(r.old_id)))];
 }
 
 /** searchLibrary's passages: { matchedBy, results }, by the rules above. */
@@ -3286,10 +4370,15 @@ async function searchPassages(sql, s, q, n) {
   // the list does — and over its folder chain as the same statement read it
   // (confirmNow): what reaches Mathis has passed all three.
   const rechecked = rows => confirmNow(s, recheck(s, (rows || []).map(r => Object.assign(r, { id: r.doc_id }))));
+  // A plan set replaced by a newer one this login reads is left out (D30);
+  // with none, the statements below are exactly what they were.
+  const hidden = await supersededFor(sql, s);
+  const notReplaced = hidden.length ? F` AND NOT (d.id = ANY(${hidden}::bigint[]))` : raw('');
 
   const ranked = rechecked(await run(sql, F`SELECT r.doc_id, r.chunk_no, r.page, r.title, r.kind, r.content_type, r.ocr,
            r.division, r.visibility, r.rank, r.company_code, r.owner_id, r.status, r.min_level, r.folder_id,
            ts_headline('english', r.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
+           CASE WHEN r.kind = ${PLAN_KIND} THEN r.body END AS body,
            ${folderChainOf('r.folder_id', 'r.company_code')} AS folder_chain
     FROM (
       SELECT p.*, row_number() OVER (PARTITION BY p.doc_id ORDER BY p.rank DESC, p.chunk_no) AS nth
@@ -3297,14 +4386,15 @@ async function searchPassages(sql, s, q, n) {
         SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr, d.division,
                d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id,
                d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
-               row_number() OVER (PARTITION BY c.doc_id, c.page
+               row_number() OVER (PARTITION BY c.doc_id, c.page,
+                                    (c.page IS NULL AND c.chunk_no >= ${planReview.REVIEW_FIRST}::int AND c.chunk_no < ${planReview.REVIEW_END}::int)
                                   ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth_sheet
         FROM mathis_library_chunks c
         JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
         WHERE c.company_code = ${s.companyCode}
           AND c.tsv @@ websearch_to_tsquery('english', ${q})
           AND d.status = 'ready'
-          AND ${readableFilter(s)}
+          AND ${readableFilter(s)}${notReplaced}${NOT_MADE}
       ) p
       WHERE p.kind IS DISTINCT FROM ${PLAN_KIND} OR p.nth_sheet <= ${PLAN_SEARCH_PER_SHEET}::int
     ) r
@@ -3312,7 +4402,14 @@ async function searchPassages(sql, s, q, n) {
     ORDER BY r.rank DESC, r.created_at DESC, r.doc_id DESC, r.chunk_no
     LIMIT ${n}`));
   if (ranked.length) {
-    return { ...out, matchedBy: 'text', results: ranked.map(r => resultOf(r, snippetOf(r.snippet))) };
+    // A plan set's snippet is cut from its cleaned passage, and a passage
+    // that matched only by what is left out of it is no hit (planSnippets).
+    const plans = ranked.filter(isPlanRow);
+    const got = await planSnippets(sql, s, plans, q, null);
+    const planOf = new Map(plans.map((r, i) => [r, got[i]]));
+    const results = ranked.filter(r => !planOf.has(r) || planOf.get(r).hit)
+      .map(r => resultOf(r, planOf.has(r) ? planOf.get(r).snippet : snippetOf(r.snippet)));
+    if (results.length) return { ...out, matchedBy: 'text', results };
   }
 
   const words = fallbackWords(q);
@@ -3324,7 +4421,7 @@ async function searchPassages(sql, s, q, n) {
     WHERE c.company_code = ${s.companyCode}
       AND d.status = 'ready'
       AND c.body ILIKE ANY(${words.map(w => '%' + likeEscape(w) + '%')})
-      AND ${readableFilter(s)}
+      AND ${readableFilter(s)}${notReplaced}${NOT_MADE}
     ORDER BY d.created_at DESC, c.doc_id DESC, c.chunk_no
     LIMIT ${n * 4}`));
   const scored = rows.map((r, i) => {
@@ -3332,20 +4429,28 @@ async function searchPassages(sql, s, q, n) {
     return { r, i, hits: words.filter(w => lc.includes(w)).length };
   });
   scored.sort((a, b) => b.hits - a.hits || a.i - b.i);
+  // A plan set's snippet is cut from its cleaned passage, and a passage that
+  // holds the words only in what is left out of it is no hit (planSnippets).
+  const plans = scored.map(x => x.r).filter(isPlanRow);
+  const got = await planSnippets(sql, s, plans, q, words);
+  const planOf = new Map(plans.map((r, i) => [r, got[i]]));
   const perDoc = new Map();
   const perSheet = new Map();
   const results = [];
   for (const { r } of scored) {
     const k = String(r.doc_id);
     const plan = r.kind === PLAN_KIND;
+    if (plan && !(planOf.get(r) || {}).hit) continue;
     if ((perDoc.get(k) || 0) >= (plan ? PLAN_SEARCH_PER_SET : SEARCH_PER_DOC)) continue;
     if (plan) {
-      const ks = `${k}:${r.page == null ? '' : r.page}`;
+      // A sheet, the index, or the review (chunks 500..999, no page): a slot each.
+      const review = r.page == null && Number(r.chunk_no) >= planReview.REVIEW_FIRST && Number(r.chunk_no) < planReview.REVIEW_END;
+      const ks = `${k}:${r.page == null ? '' : r.page}:${review ? 'review' : ''}`;
       if ((perSheet.get(ks) || 0) >= PLAN_SEARCH_PER_SHEET) continue;
       perSheet.set(ks, (perSheet.get(ks) || 0) + 1);
     }
     perDoc.set(k, (perDoc.get(k) || 0) + 1);
-    results.push(resultOf(r, windowAround(r.body, words)));
+    results.push(resultOf(r, plan ? planOf.get(r).snippet : windowAround(r.body, words)));
     if (results.length >= n) break;
   }
   return { ...out, matchedBy: results.length ? 'words' : null, results };
@@ -3405,7 +4510,7 @@ async function folderRowsNamed(sql, s, pats, order, max) {
  * (a fragment over d) stands in for `pats` where the name match is more
  * than every word (search_library's names, nameQuery).
  */
-async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
+async function docRowsNamed(sql, s, pats, order, max, { notIds, match, R = null } = {}) {
   if (!match && !pats.length) return [];
   const skip = Array.isArray(notIds) ? notIds.map(Number).filter(Number.isSafeInteger) : [];
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
@@ -3414,7 +4519,7 @@ async function docRowsNamed(sql, s, pats, order, max, { notIds, match } = {}) {
       ${skip.length ? F`AND NOT (d.id = ANY(${skip}::bigint[]))` : F``}
     ORDER BY ${order}
     LIMIT ${max + 1}`)) || [];
-  return confirmNow(s, recheck(s, rows));
+  return madeSeen(sql, R, confirmNow(s, recheck(s, rows)));
 }
 
 /** The readable folder a document row sits in, or null (the top, or a folder this login may not read: never named). */
@@ -3492,7 +4597,7 @@ async function findInLibrary(c, authz, query) {
     FIND_FOLDERS, 'folders');
 
   // Documents, by title or file name (each word in one or the other).
-  const docRows = keep(await docRowsNamed(sql, s, pats, F`(d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC`, FIND_DOCS),
+  const docRows = keep(await docRowsNamed(sql, s, pats, F`(d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC`, FIND_DOCS, { R: authz }),
     FIND_DOCS, 'documents');
   const named = docRows.map(r => Number(r.id));
 
@@ -3503,9 +4608,10 @@ async function findInLibrary(c, authz, query) {
   // passage is made for it.
   const ranked = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.named AS hit_named,
          CASE WHEN b.named THEN NULL
-              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text
+              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text,
+         b.chunk_no AS hit_chunk, CASE WHEN d.kind = ${PLAN_KIND} AND NOT b.named THEN b.body END AS hit_body
     FROM (
-      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named
+      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named, x.chunk_no
       FROM (
         SELECT c.doc_id, c.chunk_no, c.page, c.body, d.created_at, (d.id = ANY(${named}::bigint[])) AS named,
                ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
@@ -3516,7 +4622,7 @@ async function findInLibrary(c, authz, query) {
         WHERE c.company_code = ${s.companyCode}
           AND c.tsv @@ websearch_to_tsquery('english', ${q})
           AND d.status = 'ready'
-          AND ${readableFilter(s)}
+          AND ${readableFilter(s)}${NOT_MADE}
       ) x
       WHERE x.nth = 1
       ORDER BY x.named, x.rank DESC, x.created_at DESC, x.doc_id DESC
@@ -3541,19 +4647,20 @@ async function findInLibrary(c, authz, query) {
     // that step whole), so the passages are read one document at a time,
     // newest first, only until enough are found, whatever the planner
     // thinks of a small library.
-    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count,
+             b.chunk_no AS hit_chunk
       FROM (
-        SELECT k.id, k.created_at, p.page, p.body, p.hits
+        SELECT k.id, k.created_at, p.page, p.body, p.hits, p.chunk_no
         FROM (
           SELECT d.id, d.company_code, d.created_at FROM mathis_library_docs d
-          WHERE ${readableFilter(s)}
+          WHERE ${readableFilter(s)}${NOT_MADE}
             AND d.status = 'ready'
             AND NOT (d.id = ANY(${named}::bigint[]))
           ORDER BY d.created_at DESC, d.id DESC
           OFFSET 0
         ) k
         CROSS JOIN LATERAL (
-          SELECT c.page, c.body, h.hits
+          SELECT c.page, c.body, h.hits, c.chunk_no
           FROM mathis_library_chunks c
           CROSS JOIN LATERAL (SELECT count(*)::int AS hits FROM unnest(${wpats}::text[]) AS w(p) WHERE c.body ILIKE w.p) h
           WHERE c.doc_id = k.id AND c.company_code = k.company_code
@@ -3571,7 +4678,21 @@ async function findInLibrary(c, authz, query) {
     insideRows = confirmNow(s, recheck(s, rows)).sort((x, y) => Number(y.hit_count) - Number(x.hit_count));
     snippet = r => windowAround(r.hit_text, words);
   }
-  insideRows = keep(insideRows, FIND_INSIDE, 'inside');
+  // A plan set's snippet is cut from its cleaned passage (planSnippets),
+  // never from the stored one, and a set whose passage matched only by what
+  // is left out of it is no hit. Read in turn until there are enough.
+  const planSnip = new Map();
+  const shownRows = [];
+  for (let i = 0; i < insideRows.length && shownRows.length <= FIND_INSIDE;) {
+    const batch = insideRows.slice(i, i + FIND_INSIDE + 1 - shownRows.length);
+    i += batch.length;
+    const plans = batch.filter(isPlanRow);
+    const got = await planSnippets(sql, s, plans.map(r => ({ doc_id: r.id, chunk_no: r.hit_chunk, page: r.hit_page,
+      body: words.length ? r.hit_text : r.hit_body })), q, words.length ? words : null);
+    plans.forEach((r, k) => planSnip.set(r, got[k]));
+    for (const r of batch) if (!planSnip.has(r) || planSnip.get(r).hit) shownRows.push(r);
+  }
+  insideRows = keep(shownRows, FIND_INSIDE, 'inside');
 
   // Places: every folder on every path named in one statement, and only
   // folders this login may read (pathFrom). Each is read with its chain in
@@ -3590,7 +4711,7 @@ async function findInLibrary(c, authz, query) {
   out.inside = insideRows.map(r => ({
     ...metaFor(r, s),
     path: pathOf(folderOf(r)),
-    match: { snippet: snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
+    match: { snippet: planSnip.has(r) ? planSnip.get(r).snippet : snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
   }));
   return out;
 }
@@ -3832,7 +4953,7 @@ async function browseLibrary(c, authz, { folder = null, limit, after } = {}) {
   const folderPage = rawFolders.slice(0, max);
   const folderEnd = folderPage[folderPage.length - 1];
   const docs = seek.d === 0 ? { rows: [], truncated: false, last: null }
-    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null);
+    : await docRowsIn(sql, s, folderId, max, Array.isArray(seek.d) ? seek.d : null, authz);
   const places = new Set(folderId == null ? [] : [folderId]);
   const pathOf = await placePaths(sql, s, places);
   return {
@@ -3868,7 +4989,7 @@ async function findLibraryByName(c, authz, query, { what = 'both', limit } = {})
   const folderRows = what === 'files' ? []
     : await folderRowsNamed(sql, s, pats, F`${nameRank('f', q, stems)}, lower(f.name), f.id`, max);
   const docRows = what === 'folders' ? []
-    : await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, max);
+    : await docRowsNamed(sql, s, pats, F`${nameRank('d', q, stems)}, d.created_at DESC, d.id DESC`, max, { R: authz });
   const places = new Set();
   folderRows.slice(0, max).forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
   docRows.slice(0, max).forEach(r => { const f = placeOfDoc(s, r); if (f != null) places.add(f); });
@@ -3891,7 +5012,7 @@ async function findLibraryByName(c, authz, query, { what = 'both', limit } = {})
  * named like it than are listed. The passages themselves are never touched
  * by this.
  */
-async function namesFor(sql, s, q, skipIds) {
+async function namesFor(sql, s, q, skipIds, R = null) {
   const groups = nameQuery(q);
   if (!groups.length) return { documents: [], truncated: false };
   const hay = F`(d.title || ' ' || d.filename)`;
@@ -3901,7 +5022,7 @@ async function namesFor(sql, s, q, skipIds) {
     match = match ? F`${match} OR ${one}` : one;
   }
   const got = await docRowsNamed(sql, s, [], F`${nameRank('d', q, groups[0].stems)}, d.created_at DESC, d.id DESC`, NAMES_IN_SEARCH,
-    { notIds: skipIds, match: F`(${match})` });
+    { notIds: skipIds, match: F`(${match})`, R });
   const rows = got.slice(0, NAMES_IN_SEARCH);
   if (!rows.length) return { documents: [], truncated: false };
   const places = new Set();
@@ -3922,11 +5043,13 @@ async function readDocument(c, authz, id, { fromChunk, maxChars } = {}) {
   if (!s0 || !docId) return null;
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  const row = await madeRow(sql, authz, await readableRow(sql, s, docId));
   if (!row) return null;
   const from = Math.max(0, Math.floor(Number(fromChunk)) || 0);
   const cap = Math.min(READ_MAX, Math.max(READ_MIN, Math.floor(Number(maxChars)) || READ_DEFAULT));
   const base = { notice: NOTICE, document: metaFor(row, s), fromChunk: from };
+  // docs8 D: what a saved made file was made from, for the read's keys (never in the digest).
+  if (row.made_keys != null) base.madeKeys = madeKeysOf(row);
   if (row.status !== 'ready') {
     return { ...base, text: '', nextChunk: null, unavailable: safeText(row.error || `This document is ${row.status}.`, 400) };
   }
@@ -3937,15 +5060,32 @@ async function readDocument(c, authz, id, { fromChunk, maxChars } = {}) {
   let lastPage;
   let at = from;
   let nextChunk = null;
+  // A plan set's passages are given cleaned, each sheet's cleaned whole
+  // (planPassages): every passage of the sheets a batch reaches is read for
+  // that in one statement, once a sheet.
+  const plan = isPlanRow(row);
+  const sheetsShown = new Map();
+  const shownOf = r => {
+    const got = r.page == null ? null : (sheetsShown.get(Number(r.page)) || new Map()).get(Number(r.chunk_no));
+    return got == null ? planReview.sheetWords(String(r.body == null ? '' : r.body)) : got;
+  };
   for (;;) {
     const rows = await sql`SELECT chunk_no, page, body FROM mathis_library_chunks
       WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND chunk_no >= ${at}
+        AND EXISTS (SELECT 1 FROM mathis_library_docs d
+                     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.deleted_at IS NULL)
       ORDER BY chunk_no LIMIT ${batch}`;
+    const need = plan ? [...new Set(rows.filter(r => r.page != null).map(r => Number(r.page)))].filter(pg => !sheetsShown.has(pg)) : [];
+    if (need.length) {
+      const all = await sql`SELECT chunk_no, page, body FROM mathis_library_chunks
+        WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND page = ANY(${need}::int[]) ORDER BY page, chunk_no`;
+      for (const pg of need) sheetsShown.set(pg, planPassages((all || []).filter(r => Number(r.page) === pg)));
+    }
     let stopped = false;
     for (const r of rows) {
       const page = num(r.page);
       const marker = page != null && page !== lastPage ? `${text ? '\n\n' : ''}[${label} ${page}]\n` : (text ? '\n\n' : '');
-      const piece = marker + cleanText(r.body);
+      const piece = marker + cleanText(plan ? shownOf(r) : r.body);
       if (text && text.length + piece.length > cap) { nextChunk = Number(r.chunk_no); stopped = true; break; }
       text += piece;
       lastPage = page;
@@ -3967,6 +5107,7 @@ async function textForAttachment(c, authz, id, maxChars) {
     truncated: r.nextChunk != null,
     nextChunk: r.nextChunk,
     unavailable: r.unavailable,
+    ...(r.madeKeys ? { madeKeys: r.madeKeys } : {}),
   };
 }
 
@@ -3974,19 +5115,28 @@ module.exports = {
   // limits and words
   MAX_BYTES, PART_BYTES, MAX_PARTS, MAX_TEXT_CHARS, CHUNK_CHARS, OCR_MAX_PAGES, MAX_OPEN_UPLOADS, LIST_LIMIT,
   NOTICE, NO_LIBRARY, DIVISION_NAMES,
+  // who-can-read in the page's words (the chat's "where files can go" line, docs8 A)
+  LEVEL_WORDS,
   LibraryError,
   // who may do what
   libraryScope, hasLibrary, canRead, canManage, uploadTargets, readableFilter, readableBy, manageableBy,
   // the endpoint
   listing, getDocument, startUpload, putPart, finishUpload, rereadDocument, readPart, updateDoc, deleteDoc, limits,
   createFolder, updateFolder, deleteFolder, clearCheck, clearFolder,
+  // the trash: put back, the trash list, the sweep's purge, and its rule
+  restoreDoc, trashList, purgeTrash, narrowestFiling, mayRestore, noWider,
+  TRASH_KEEP_DAYS, TRASH_PURGE_BATCH, TRASH_PURGE_BYTES, TRASH_PURGE_TIMEOUT_MS, NOT_IN_TRASH, RESTORE_GONE,
   // the folder upload
   haveFiles, folderListing, unfinishedUploads, HAVE_MAX, HAVE_PER_HASH,
   // folders: the rule
   FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
   withFolders, folderScope, folderReadable, folderManageable,
+  // the turn ledger's live checks (./mathis-share.js)
+  readableRows, goneIds,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
+  // a file Mathis made, saved (docs8 D)
+  saveMade, MADE_PREVIEW, MADE_UNTRACKED, MADE_EXPIRED,
   // the drawer's search box
   findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
   // Mathis browses the tree and finds by name (browse_files, find_files; api/lib/mathis-browse.js)
@@ -4003,19 +5153,21 @@ module.exports = {
   canReadPlans, planReaderEnvOn, nyDay, readMinutes, PLAN_PAUSED, PLAN_READER_OFF, PLAN_NEEDS_LEVEL3,
   _deps,
   _plans: {
-    F, run, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
+    F, run, raw, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
     folderIdFrom, cleanTitle, cleanNote, cleanText, cleanFilename, userNoteOf, readError, toId, isStrictBase64, base64Bytes, isForeignKeyError,
-    isConflictError, DOC_COLS, DOC_CHAIN, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
+    isConflictError, DOC_COLS, DOC_CHAIN, folderChainOf, planLinkOf, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
     manageableBy, readableFilter, recheck, confirmNow, canFileAt, isPlanRow,
     SYSTEM_NOTE, NOTE_MAX, TITLE_MAX, PART_BYTES, MAX_OPEN_UPLOADS, CHUNK_CHARS, CHUNK_BATCH, NO_FOLDER, FOLDER_CHANGED,
     DOC_CHANGED, openUploads, underOpenLimit, insertUnderLimit, tooManyOpen,
   },
+  // docs8 D: the made-file rule's pieces (./mathis-made-audience.js, the save card)
+  _made: { chainReadable, madeSeen, madeRow, madeKeysOf, madeFilingCheck, isMadeRow, savedRow },
   _test: {
     F, run, typeFromName, familyOf, isStrictBase64, base64Bytes, capPages, normaliseChunks, normalisePages,
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
-    findWords, stemOf, nameStems, nameQuery,
+    findWords, stemOf, nameStems, nameQuery, readableRow, planPassages,
   },
 };

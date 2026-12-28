@@ -28,8 +28,9 @@
  *      missing. The system prompt's CHANGES section alone is taken as it
  *      reads today: the change cards that came after m15 rewrite it for every
  *      widget, older ones included, and the preview never touched it. So are
- *      the words on a job's invoices (what a job billed its owner) and the
- *      rule to answer in plain words: told to every widget's model alike,
+ *      the words on a job's invoices (what a job billed its owner), the
+ *      rule to answer in plain words and the asker's level line (per
+ *      division since step 6, PR 6.1): told to every widget's model alike,
  *      put into m15's own text where m15's words stand, each found once.
  *   6. A documents table's links carry the file's size (sizeBytes) for the
  *      widget's "small enough to show without a tap"; the model's copy has no
@@ -192,9 +193,12 @@ let oldApi = null, oldTools = null;
     console.error(`\nThe landed m15 (${M15}) is not in this repository's history: fetch the branch that holds it (claude/eager-wright-heoo1x).`);
     process.exit(1);
   }
-  const nowChanges = (require('fs').readFileSync(root('api/ai/mathis.js'), 'utf8').match(CHANGES_RE) || [])[0];
+  // Today's section as the model is told it: api/ai/mathis.js builds PR 4's
+  // clauses from the kinds registered, so it is read from the prompt the
+  // module sends, not from its source (a backslash kept as one in m15's text).
+  const nowChanges = ((askApi.SYSTEM.match(CHANGES_RE) || [])[0] || '').replace(/\\/g, '\\\\') || null;
   if (!CHANGES_RE.test(apiSrc) || !nowChanges || /`|\$\{/.test(nowChanges)) {
-    console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s and today\'s api/ai/mathis.js.');
+    console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s api/ai/mathis.js and today\'s prompt.');
     process.exit(1);
   }
   // What every widget's model is told about a job's invoices, and the rule to
@@ -224,6 +228,13 @@ let oldApi = null, oldTools = null;
     ['8. If a tool returns an error, tell the user what it said.', '8. If a tool returns an error, tell the user what it means, in plain words.'],
     ['\n\nA caveat only when the answer would be wrong',
       nowPart(nowApi, /\n\nWrite in plain words, as the pages name things\.[^\n]*/, 'api/ai/mathis.js') + '\n\nA caveat only when the answer would be wrong'],
+    // The asker's level (step 6, PR 6.1): the level the pages set in each
+    // division, never the sign-in's one role, told to every widget alike.
+    // Today's levelLine, read from today's file, goes in above m15's handler
+    // and stands where m15 said `Their permission level is ${authz.role}.`.
+    ['\nmodule.exports = async (req, res) => {',
+      nowPart(nowApi, /\nfunction levelLine\(authz, division, scope\) \{\n[\s\S]*?\n\}\n/, 'api/ai/mathis.js') + '\nmodule.exports = async (req, res) => {'],
+    ['`Their permission level is ${authz.role}.`', 'levelLine(authz, division, scope)'],
   ];
   const EVERY_WIDGET_TOOLS = [
     ["\n      + (catalog.some(d => d.key === 'documents')",
@@ -237,6 +248,16 @@ let oldApi = null, oldTools = null;
       nowPart(nowToolsSrc, /its employee roster and, from level 1 up[^\n]*?; the digest says which\./, 'api/lib/mathis-tools.js')],
     ['each with its own purchase orders, machines, crew and files and nothing of the rest of the division.',
       nowPart(nowToolsSrc, /each with its own purchase orders, machines, crew and files[^\n.]*?the rest of the division\./, 'api/lib/mathis-tools.js')],
+    // Written help at the login's level (step 6, PR 6.1): get_help's topics
+    // and words follow the level, for every widget alike. m15's own calls
+    // (topicsFor(division), helpFor(division, t)) would reach today's shared
+    // mathis-help.js, whose calls now take the login first, and come back
+    // empty; today's lines, read from today's file, stand where m15's do.
+    ['\n  const topics = help.topicsFor(division);',
+      nowPart(nowToolsSrc, /\n  \/\/ Written help at this login's level[\s\S]*?\n  const topics = help\.topicsFor\(authz, division, \{ tab: helpTab \}\);/, 'api/lib/mathis-tools.js')],
+    ['not for figures. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: \'\n'
+      + '        + topics.map(t => `${t} (${help.helpFor(division, t).about})`).join(\'; \') + \'.\',',
+      nowPart(nowToolsSrc, /not for figures\. It is written for this user\\'s level[^\n]*\n {8}\+ topics\.map\(t => `\$\{t\} \(\$\{help\.aboutOf\([^\n]*/, 'api/lib/mathis-tools.js')],
   ];
   oldTools = compileAs(edit(toolsSrc, EVERY_WIDGET_TOOLS, 'api/lib/mathis-tools.js'), root('api/lib/mathis-tools.m15.js'));
   oldTools.outsideCode = () => 'f1f2f3f4f5f6f7f8';
@@ -316,6 +337,18 @@ console.log('\nThe render claim');
     tools_.rendersFrom(['Preview', 'query', 'preview']).join());
   assert('  the console\'s full claim (six) fits under the cap on claims',
     tools_.rendersFrom(NEW_CONSOLE).length === NEW_CONSOLE.length, tools_.rendersFrom(NEW_CONSOLE).join());
+  // The widget's own lists (mathis.js RENDERS and rendersNow), read from its
+  // source: every claim the console and a panel send is kept, 'browse' and
+  // 'plans' included (nine from the console: a cap of eight cut the ninth).
+  {
+    const w = require('fs').readFileSync(require('path').join(__dirname, '..', 'mathis.js'), 'utf8');
+    const base = JSON.parse((/var RENDERS = (\[[^\]]*\]);/.exec(w) || [, '[]'])[1].replace(/'/g, '"'));
+    const body = (/function rendersNow\(\) \{([\s\S]*?)\n  \}/.exec(w) || [, ''])[1];
+    const lists = [...body.matchAll(/RENDERS\.concat\((\[[^\]]*\])\)/g)].map(m => base.concat(JSON.parse(m[1].replace(/'/g, '"'))));
+    assert('  the console\'s and the panels\' full claims, read from mathis.js, pass rendersFrom whole (browse and plans in each)',
+      lists.length === 3 && lists.every(l => tools_.rendersFrom(l).join() === l.join() && l.includes('browse') && l.includes('plans')),
+      JSON.stringify(lists.map(l => [l.join(), tools_.rendersFrom(l).join()])));
+  }
   assert('  no tool needs it', !Object.values(tools_.RENDER_FOR_TOOL).includes('preview'));
   assert('showFor calls a show "file" read an answer (it is drawn)',
     tools_.showFor('query_data', { show: 'file' }) === 'answer' && tools_.showFor('read_library_document', { show: 'file' }) === 'answer');
@@ -386,6 +419,19 @@ for (const [who, renders, division] of [['the m15 console', OLD_CONSOLE, 'all'],
   while (at < before.length && before[at] === now[at]) at++;
   assert(`${who}: the model call (tools, system prompt, context) is byte for byte m15's`,
     before.length > 1000 && before === now, `differs at ${at}: m15 «${before.slice(at - 60, at + 120)}» now «${now.slice(at - 60, at + 120)}»`);
+  // The one line put in from today's file: the login signs in as level2 but
+  // holds level 3 in Paving, so it is told level 3 (a list on the console,
+  // the one division on a Paving panel), never the sign-in's role.
+  const said = told();
+  const level = division === 'all' ? 'Their permission levels, set per division: Paving: level 3.'
+    : 'Their permission level in Paving is level 3; levels are set per division.';
+  assert(`  ${who}: told its level in Paving (level 3), not the sign-in's role (level2)`,
+    said.split(level).length === 2 && !said.includes('Their permission level is ') && !/\blevel2\b/.test(said),
+    said.slice(Math.max(0, said.indexOf('Their permission level') - 20), said.indexOf('Their permission level') + 120));
+  // And the help lines put in: on a job page it is offered get_help, as at
+  // its level; the console (no page) is not.
+  assert(`  ${who}: ${division === 'all' ? 'not offered get_help (no page)' : 'offered get_help on the Paving page'}`,
+    offered().includes('get_help') === (division !== 'all'), offered().join());
 }
 
 // ── 4. present: 'file' ────────────────────────────────────────────────────

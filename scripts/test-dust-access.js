@@ -334,8 +334,10 @@ async function narrowRead() {
       && !(body.lists && (body.lists.companies || []).some(c => c && ('v1_rate' in c || 'men' in c || 'locations' in c || 'id' in c))),
       JSON.stringify(body.lists));
     const full = dustRes.body || {};
-    assert('dust level1: 200 with all of it (employee rates, equipment, cost codes, company men, profit margin)',
-      dustRes.statusCode === 200 && full.lists && full.lists.employee_rates && full.lists.employee_rates['A. Ruiz'] === 38
+    // Employee pay rates are level 3 and admin only (api/lib/dust-money.js):
+    // not sent to level 1, and the answer says so.
+    assert('dust level1: 200 with all of it but the pay rates (equipment, cost codes, company men, profit margin)',
+      dustRes.statusCode === 200 && full.lists && !('employee_rates' in full.lists) && full.moneyHidden === true
       && (full.lists.equipment || []).length === 1 && (full.lists.cost_codes || []).length === 1
       && full.lists.companies.some(c => c && c.name === 'Kiewit' && (c.men || []).length === 1 && Number(c.v1_rate) === 120)
       && full.settings.profit_margin === 22,

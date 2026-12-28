@@ -224,7 +224,8 @@ async function main(chromium) {
     notes: Array.from({ length: 40 }, (x, i) => ({ label: `${i + 1}.`, text: `PROVIDE 4 INCH TOPSOIL AND SEED ALL DISTURBED AREAS, ITEM ${i + 1} OF SHEET ${seq}.`,
       verbatim: true, standard_boilerplate: false, where: { x: 30, y: 2 + i * 0.2, w: 5, h: 0.2, place: 'upper right' } })),
     stated_quantities: [{ item: 'TOPSOIL', as_written: '1,200 SY', where: { x: 10, y: 12, w: 2, h: 0.3, place: 'middle' }, sure: true }],
-    callouts: [{ text: HOSTILE, where: { x: 18, y: 9, w: 3, h: 0.3, place: 'middle' } }],
+    callouts: [{ text: HOSTILE, where: { x: 18, y: 9, w: 3, h: 0.3, place: 'middle' } },
+      { text: 'BID ITEM 7 @ 4,500.00, CONTACT CASEY SAMPLE AT [contact removed]', where: { x: 20, y: 9, w: 3, h: 0.3, place: 'middle' } }],
   });
   let JPEG = null;
   async function land(docId, seq, { preview = true, zoomNext = false, verbatim = false, jpeg = null } = {}) {
@@ -617,6 +618,10 @@ async function main(chromium) {
     ok('  as text, never markup (the callout\'s <img> stays words)', R.kids === 0 && R.text.includes(HOSTILE) && !R.pwned && R.ws === 'pre-wrap');
     ok('  in a box that scrolls, reached by the keyboard, named by its heading', R.scrolls && R.tab === 0 && R.role === 'region' && R.named, JSON.stringify(R));
     ok('  when it was read', /^Read [A-Z][a-z]{2} \d{1,2}, \d{4}/.test(R.note), R.note);
+    ok('  prices and contact names left out by the server, and said once, last in the note (not again at the end of the text)',
+      /Prices and contact names are left out\.$/.test(R.note) && !R.text.includes('Prices and contact names are left out.') && !/4,500\.00|CASEY SAMPLE/.test(R.text)
+        && R.text.includes('BID ITEM 7 @ [price left out], CONTACT [name removed] AT [contact removed]'),
+      JSON.stringify({ note: R.note, at: R.text.slice(R.text.indexOf('BID ITEM 7') - 5, R.text.indexOf('BID ITEM 7') + 90), tail: R.text.slice(-80) }));
     // A poll with the panel open keeps it and the focus.
     await p.focus(row(A.id) + ' .lib-sheets li[data-seq="1"] .lib-rec-t');
     await land(A.id, 4);
@@ -634,6 +639,18 @@ async function main(chromium) {
       return !li.querySelector('.lib-rec') && document.activeElement === v && v.getAttribute('aria-expanded') === 'false'
         && !document.querySelector(r + ' .lib-sheetsf').hidden && document.body.classList.contains('library');
     }, row(A.id)));
+    // An older server's answer (no leftOut): today's note, the text as sent.
+    const OLDER = 'AN OLDER SERVER\'S READING, SHOWN AS SENT';
+    S.faults.push({ when: e => e.method === 'GET' && /[?&]sheet=1(&|$)/.test(e.url) && !/preview=1/.test(e.url), status: 200,
+      json: { notice: 'stand-in', sheet: { seq: 1, page: 1, number: 'C-101', title: null }, read: true, text: OLDER, verbatim: false, cut: false, readAt: '2026-12-01T15:00:00.000Z' } });
+    await p.focus(row(A.id) + ' .lib-sheets li[data-seq="1"] [data-spart="view"]');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(([r, t]) => ((document.querySelector(r + ' .lib-sheets li[data-seq="1"] .lib-rec-t') || {}).textContent || '') === t, [row(A.id), OLDER]);
+    const O = await p.evaluate(r => ({ note: document.querySelector(r + ' .lib-sheets li[data-seq="1"] .lib-rec .lib-s').textContent,
+      text: document.querySelector(r + ' .lib-sheets li[data-seq="1"] .lib-rec-t').textContent }), row(A.id));
+    ok('  an answer without leftOut (an older server): the note as before, the text as sent', /^Read Dec 1, 2026/.test(O.note) && !/left out/.test(O.note) && O.text === OLDER,
+      JSON.stringify(O));
+    await p.keyboard.press('Escape');
     ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
   });
 

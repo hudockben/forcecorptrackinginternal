@@ -305,9 +305,15 @@ async function syncPurchaseOrders(sql, companyCode, value) {
 // Delete-then-reinsert so removed items propagate and no duplicates accumulate.
 // Frontend inventory entries use rubber_type/bags_produced; map to table columns.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncInventory(sql, companyCode, value) {
+// With `version` (the version of fct_inventory this list was written at):
+// every statement holds only while the blob is still at that version, so a
+// sync overtaken by a later write does nothing and the later write's own
+// sync leaves the mirror whole (api/lib/linked-entries.js). Without it, as
+// it always was.
+async function syncInventory(sql, companyCode, value, version) {
   const list = Array.isArray(value) ? value
     : (value && Array.isArray(value.items) ? value.items : []);
+  if (version) return syncInventoryAt(sql, companyCode, list, String(version));
 
   // Wipe stale rows before reinserting so deletes and edits are reflected.
   await sql`DELETE FROM inventory_items WHERE company_code = ${companyCode}`;
@@ -342,6 +348,50 @@ async function syncInventory(sql, companyCode, value) {
   }
 
   return { inventory_items };
+}
+/**
+ * The mirror on a list's version: each statement holds to it, so a sync a
+ * later write overtook does nothing. With the driver's transactions (the
+ * deploy's), the delete and the inserts run as one transaction under a lock
+ * per company's inventory: two syncs of the same version, run at once, each
+ * replace the rows whole, one after the other, rather than both adding
+ * theirs to rows the other deleted. Without them (a shim), one at a time.
+ */
+async function syncInventoryAt(sql, companyCode, list, version) {
+  const blob = `${companyCode}:fct_inventory`;
+  const items = list.filter(Boolean).map(item => ({
+    project_id: item.project_id || item.projectId || null,
+    infill_type: item.rubber_type || item.infill_type || item.infillType || item.type || 'Unknown',
+    location: item.location || null,
+    quantity: safeFloat(item.bags_produced ?? item.quantity) ?? 0,
+    unit: item.unit || null,
+    unit_cost: safeFloat(item.unit_cost ?? item.unitCost) ?? null,
+    notes: item.notes || null,
+    date_added: safeDate(item.date || item.date_added || item.dateAdded),
+  }));
+  // Built only where run: a shim's query runs as it is made.
+  const lock = () => sql`SELECT pg_advisory_xact_lock(hashtext(${'inventory-items:' + companyCode}))`;
+  const wipe = () => sql`
+    DELETE FROM inventory_items WHERE company_code = ${companyCode}
+       AND EXISTS (SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)`;
+  const fill = () => sql`
+    INSERT INTO inventory_items (
+      company_code, project_id, infill_type, location,
+      quantity, unit, unit_cost, notes, date_added, updated_at
+    )
+    SELECT ${companyCode}::text, r.project_id, r.infill_type, r.location, r.quantity, r.unit, r.unit_cost, r.notes, r.date_added, NOW()
+      FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb)
+           AS r(project_id text, infill_type text, location text, quantity numeric, unit text, unit_cost numeric, notes text, date_added date)
+     WHERE EXISTS (SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)
+    RETURNING 1
+  `;
+  if (typeof sql.transaction === 'function') {
+    const out = await sql.transaction([lock(), wipe(), fill()]);
+    return { inventory_items: Array.isArray(out) && Array.isArray(out[2]) ? out[2].length : 0 };
+  }
+  await wipe();
+  const rows = await fill();
+  return { inventory_items: rows.length };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -816,15 +866,19 @@ async function syncQuarryLists(sql, companyCode, value) {
 // row so SQL reports can read them directly. Recomputed from base fields
 // to avoid drift if the UI ever sends stale derived values.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncQuarryDaily(sql, companyCode, value) {
+async function syncQuarryDaily(sql, companyCode, value, version = null) {
   const list = Array.isArray(value) ? value : [];
+  // With the version an injection or a remover wrote (lib/injected-stores.js),
+  // every statement does nothing once a later write has moved the blob on.
+  const scoped = `${companyCode}:fct_quarry_daily`;
 
   const ids = list.map(r => r && r.id).filter(Boolean);
   // Defense in depth: if an empty list slips through, refuse to wipe the
   // mirror table. The blob is the source of truth — leave this intact so
   // recovery is possible if the blob itself was corrupted.
   if (ids.length === 0) return { quarry_daily_entries: 0 };
-  await sql`DELETE FROM quarry_daily_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})`;
+  await sql`DELETE FROM quarry_daily_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})
+    AND (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))`;
 
   let quarry_daily_entries = 0;
   for (const r of list) {
@@ -846,7 +900,7 @@ async function syncQuarryDaily(sql, companyCode, value) {
         employee_id, employee_name, equipment_id, equipment_name,
         task_id, task_name, hours, rate, fuel_gallons, ppg,
         labor_cost, fuel_cost, total_cost, updated_at
-      ) VALUES (
+      ) SELECT
         ${r.id}, ${companyCode}, ${safeDate(r.date)},
         ${r.locationId || null}, ${r.locationName || null},
         ${r.employeeId || null}, ${r.employeeName || null},
@@ -855,7 +909,7 @@ async function syncQuarryDaily(sql, companyCode, value) {
         ${hours}, ${rate}, ${fuelGallons}, ${ppg},
         ${laborCost}, ${fuelCost}, ${totalCost},
         NOW()
-      )
+       WHERE (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))
       ON CONFLICT (company_code, id) DO UPDATE SET
         date           = EXCLUDED.date,
         location_id    = EXCLUDED.location_id,
@@ -886,13 +940,17 @@ async function syncQuarryDaily(sql, companyCode, value) {
 // Stored computed fields: total_payroll, total_fuel, estimated_tons,
 // tons_per_hour, total_cost, cost_per_ton.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncQuarryCrushing(sql, companyCode, value) {
+async function syncQuarryCrushing(sql, companyCode, value, version = null) {
   const list = Array.isArray(value) ? value : [];
+  // With the version an injection or a remover wrote (lib/injected-stores.js),
+  // every statement does nothing once a later write has moved the blob on.
+  const scoped = `${companyCode}:fct_quarry_crushing`;
 
   const ids = list.map(r => r && r.id).filter(Boolean);
   // Defense in depth — see syncQuarryDaily.
   if (ids.length === 0) return { quarry_crushing_entries: 0 };
-  await sql`DELETE FROM quarry_crushing_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})`;
+  await sql`DELETE FROM quarry_crushing_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})
+    AND (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))`;
 
   let quarry_crushing_entries = 0;
   for (const r of list) {
@@ -931,7 +989,7 @@ async function syncQuarryCrushing(sql, companyCode, value) {
         fuel_gallons, fuel_cost, loads_to_crusher, tons_per_load, comments,
         total_payroll, total_fuel, estimated_tons, tons_per_hour,
         total_cost, cost_per_ton, updated_at
-      ) VALUES (
+      ) SELECT
         ${r.id}, ${companyCode}, ${safeDate(r.date)},
         ${r.locationId || null}, ${r.locationName || null},
         ${r.employeeId || null}, ${r.employeeName || null},
@@ -941,7 +999,7 @@ async function syncQuarryCrushing(sql, companyCode, value) {
         ${r.comments || null},
         ${totalPayroll}, ${totalFuel}, ${estimatedTons}, ${tonsPerHour},
         ${totalCost}, ${costPerTon}, NOW()
-      )
+       WHERE (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))
       ON CONFLICT (company_code, id) DO UPDATE SET
         date             = EXCLUDED.date,
         location_id      = EXCLUDED.location_id,
@@ -976,13 +1034,17 @@ async function syncQuarryCrushing(sql, companyCode, value) {
 // QUARRY SALES  (fct_quarry_sales → quarry_sales_entries)
 // Stored computed field: total = tons * price_per_ton.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncQuarrySales(sql, companyCode, value) {
+async function syncQuarrySales(sql, companyCode, value, version = null) {
   const list = Array.isArray(value) ? value : [];
+  // With the version an injection or a remover wrote (lib/injected-stores.js),
+  // every statement does nothing once a later write has moved the blob on.
+  const scoped = `${companyCode}:fct_quarry_sales`;
 
   const ids = list.map(r => r && r.id).filter(Boolean);
   // Defense in depth — see syncQuarryDaily.
   if (ids.length === 0) return { quarry_sales_entries: 0 };
-  await sql`DELETE FROM quarry_sales_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})`;
+  await sql`DELETE FROM quarry_sales_entries WHERE company_code = ${companyCode} AND id <> ALL(${ids})
+    AND (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))`;
 
   let quarry_sales_entries = 0;
   for (const r of list) {
@@ -998,7 +1060,7 @@ async function syncQuarrySales(sql, companyCode, value) {
         employee_id, employee_name, customer_id, customer_name,
         product_id, product_name, tons, price_per_ton, payment, total,
         updated_at
-      ) VALUES (
+      ) SELECT
         ${r.id}, ${companyCode}, ${safeDate(r.date)},
         ${r.locationId || null}, ${r.locationName || null},
         ${r.employeeId || null}, ${r.employeeName || null},
@@ -1006,7 +1068,7 @@ async function syncQuarrySales(sql, companyCode, value) {
         ${r.productId  || null}, ${r.productName  || null},
         ${tons}, ${pricePerTon}, ${r.payment || null}, ${total},
         NOW()
-      )
+       WHERE (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))
       ON CONFLICT (company_code, id) DO UPDATE SET
         date           = EXCLUDED.date,
         location_id    = EXCLUDED.location_id,
@@ -1034,7 +1096,10 @@ async function syncQuarrySales(sql, companyCode, value) {
 // Given a bare key (no company prefix) and its value, runs the right sync(s).
 // Returns a stats object (may be empty if the key doesn't map to any table).
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncForKey(sql, companyCode, key, value) {
+// `version`, where given, is the version `value` was written at: the
+// inventory's sync (syncInventory) and the quarry syncs (syncQuarryDaily,
+// syncQuarryCrushing, syncQuarrySales) take it.
+async function syncForKey(sql, companyCode, key, value, version) {
   if (!value) return {};
 
   // Individual project blob: fct_project_{uuid}
@@ -1056,7 +1121,7 @@ async function syncForKey(sql, companyCode, key, value) {
   }
 
   if (key === 'fct_inventory') {
-    return syncInventory(sql, companyCode, value);
+    return syncInventory(sql, companyCode, value, version);
   }
 
   if (key === 'fct_cost_rows') {
@@ -1084,15 +1149,15 @@ async function syncForKey(sql, companyCode, key, value) {
   }
 
   if (key === 'fct_quarry_daily') {
-    return syncQuarryDaily(sql, companyCode, value);
+    return syncQuarryDaily(sql, companyCode, value, version);
   }
 
   if (key === 'fct_quarry_crushing') {
-    return syncQuarryCrushing(sql, companyCode, value);
+    return syncQuarryCrushing(sql, companyCode, value, version);
   }
 
   if (key === 'fct_quarry_sales') {
-    return syncQuarrySales(sql, companyCode, value);
+    return syncQuarrySales(sql, companyCode, value, version);
   }
 
   return {};

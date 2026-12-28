@@ -5,16 +5,40 @@
  *   GET                 the caller's own Mathis-page conversations, newest first;
  *                       each says whether the caller pinned it, and every
  *                       pinned one is listed even when older than the newest 60
- *   GET    ?id=N        one of them: the words of each turn
+ *   GET    ?id=N        one of them: the words of each turn (an answer that
+ *                       used something the caller can no longer open reads
+ *                       share.WITHHELD_TEXT, with withheld: true)
  *   DELETE ?id=N        forget one of them
  *   POST   { action: 'pin' | 'unpin', id }
  *                       pin or unpin one of them for the caller (idempotent;
- *                       at most PIN_LIMIT pinned)
+ *                       at most PIN_LIMIT pinned), or one shared with them
+ *
+ * Sharing one of them with people in the company (../lib/mathis-share.js
+ * explains who sees what; every call below answers the one NOT_AVAILABLE
+ * 404 for anything the caller may not open or change):
+ *   POST   { action: 'share' | 'update' | 'advance' | 'unshare', id, ... }
+ *                       the owner's: share it, change who can read it,
+ *                       Share the rest, stop sharing it
+ *   POST   { action: 'hide' | 'seen', id[, endId] }
+ *                       the reader's: remove it from their list, mark it read
+ *   GET    ?shared=N    one conversation shared with the caller, as they may
+ *                       see it now
+ *   GET    ?shared=count
+ *                       how many shared with them by name are New
+ *   GET    ?people=1&q= names in the company, for the share form
+ *   GET    ?shareTargets=1
+ *                       where the caller may share (as the library files)
+ *   GET                 also lists the conversations shared with the caller
+ *                       (sharedWithMe, sharedUnseen) and, on the caller's
+ *                       own shared ones, who can read them (share)
  *   GET    ?catalog=1   what this login can ask about, and at which level
  *                       (per division, and per dataset as bestTier)
  *   GET    ?pulse=1     a few live figures per division this login holds, at
  *                       its own level there, for the page's site plan — every
  *                       one read through the data engine as this login
+ *   GET    ?briefing=1[&division=]
+ *                       "This morning": what is waiting for this login, at its
+ *                       own level (../lib/mathis-briefing.js), as { briefing }
  *
  * The questions themselves still go to /api/ai/mathis with division 'all'.
  *
@@ -45,6 +69,12 @@ const { requireAuth, payrollAccess } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const tools_ = require('../lib/mathis-tools');
 const data   = require('../lib/mathis-data');
+// The turn ledger read back: an answer that drew on something the owner has
+// since lost is held back from them (sharing, PR 3).
+const share  = require('../lib/mathis-share');
+// The pulse's helpers (moved, unchanged) and the morning list built on them.
+const pulseLib = require('../lib/mathis-pulse');
+const briefing = require('../lib/mathis-briefing');
 
 const LIST_LIMIT     = 60;    // conversations in the sidebar
 const MESSAGE_LIMIT  = 200;   // turns replayed when one is opened
@@ -145,12 +175,31 @@ function titleOf(first) {
 //
 // Which conversations a caller can open, for a pin: their own from this page
 // (company, user and division 'all' — exactly the list's rule, so only a
-// conversation the drawer lists can be pinned). A conversation shared with
-// them joins this rule when sharing does: each statement below (and the
-// list's `pins`) checks it with the same three columns, the one place in
-// each statement to widen.
+// conversation the drawer lists can be pinned), or one shared with them
+// whose share they are in the audience of, of which they can see a question
+// and answer now (sharedWith, and share.openableShared before the statement),
+// and that they have not removed from their list. The count against
+// PIN_LIMIT leaves out shared ones they cannot open now or removed from
+// their list (share.pinsNotCounted, read before the statement: one pinned
+// meanwhile from another tab is counted). On a preview the shared half is
+// off: own conversations only.
 
-const MARK_ACTIONS = new Set(['pin', 'unpin']);
+const MARK_ACTIONS = new Set(['pin', 'unpin', 'hide', 'seen']);
+const SHARE_ACTIONS = new Set(share.SHARE_ACTIONS);
+
+/**
+ * A conversation shared with the caller, as SQL over a mathis_threads alias:
+ * from the Mathis page, its share row there, the caller in its audience.
+ * FALSE when `on` is false.
+ */
+function sharedWith(authz, alias, on) {
+  const { F } = share._share;
+  if (!on) return F`FALSE`;
+  return F`(${alias}.division = 'all' AND EXISTS (
+      SELECT 1 FROM mathis_thread_shares sh
+      WHERE sh.thread_id = ${alias}.id AND sh.company_code = ${alias}.company_code AND sh.owner_id = ${alias}.user_id
+        AND ${share.audienceSql(authz)}))`;
+}
 
 /** A body's JSON object; {} for none; null for anything that is not one. */
 function bodyOf(req) {
@@ -183,21 +232,29 @@ function bodyIdFrom(raw) {
  * insertUnderLimit in api/lib/mathis-library.js). Pinning one already pinned
  * keeps its first pinned_at and does not count itself.
  */
-async function pinThread(sql, authz, id) {
+async function pinThread(sql, authz, id, shared = false) {
   const c = authz.companyCode, u = authz.userId;
+  const { F, runF } = share._share;
+  const skip = share.sharingHere() ? await share.pinsNotCounted(sql, authz) : [];
   const [, rows] = await sql.transaction([
     sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-pins:${c}:${u}`})) IS NULL AS n`,
-    sql`
+    runF(sql, F`
       WITH t AS (
         SELECT id FROM mathis_threads
-        WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+        WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+                              OR (${sharedWith(authz, F`mathis_threads`, shared)} AND NOT EXISTS (
+                                    SELECT 1 FROM mathis_thread_marks h
+                                    WHERE h.thread_id = mathis_threads.id AND h.user_id = ${u} AND h.company_code = ${c}
+                                      AND h.hidden_at IS NOT NULL)))
       ), n AS (
         SELECT COUNT(*)::int AS pins
         FROM mathis_thread_marks k
         JOIN mathis_threads o ON o.id = k.thread_id
         WHERE k.company_code = ${c} AND k.user_id = ${u} AND k.pinned_at IS NOT NULL
           AND k.thread_id <> ${id}
-          AND o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all'
+          AND ((o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all')
+               OR (${sharedWith(authz, F`o`, share.sharingHere())} AND k.hidden_at IS NULL
+                   AND NOT (k.thread_id = ANY(${skip}::bigint[]))))
       ), put AS (
         INSERT INTO mathis_thread_marks (user_id, thread_id, company_code, pinned_at)
         SELECT ${u}::int, t.id, ${c}::text, NOW() FROM t, n WHERE n.pins < ${PIN_LIMIT}::int
@@ -206,7 +263,7 @@ async function pinThread(sql, authz, id) {
         RETURNING thread_id
       )
       SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM put)::int AS pinned
-    `,
+    `),
   ], { isolationLevel: 'ReadCommitted' });
   const r = (rows && rows[0]) || {};
   if (!Number(r.found)) return 'gone';
@@ -218,12 +275,14 @@ async function pinThread(sql, authz, id) {
  * not pinned) or 'gone'. Only pinned_at is cleared: the mark row stays for
  * whatever else it will hold for this person.
  */
-async function unpinThread(sql, authz, id) {
+async function unpinThread(sql, authz, id, shared = false) {
   const c = authz.companyCode, u = authz.userId;
-  const rows = await sql`
+  const { F, runF } = share._share;
+  const rows = await runF(sql, F`
     WITH t AS (
       SELECT id FROM mathis_threads
-      WHERE id = ${id} AND company_code = ${c} AND user_id = ${u} AND division = 'all'
+      WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+                            OR ${sharedWith(authz, F`mathis_threads`, shared)})
     ), off AS (
       UPDATE mathis_thread_marks k SET pinned_at = NULL
       FROM t
@@ -231,7 +290,7 @@ async function unpinThread(sql, authz, id) {
       RETURNING k.thread_id
     )
     SELECT (SELECT COUNT(*) FROM t)::int AS found, (SELECT COUNT(*) FROM off)::int AS unpinned
-  `;
+  `);
   return Number(((rows && rows[0]) || {}).found) ? 'unpinned' : 'gone';
 }
 
@@ -309,133 +368,19 @@ function levelsFor(authz, scope) {
  *     day — two logins share one only when they would read exactly the same.
  */
 
-const PULSE = {
-  TTL_MS: 60 * 1000,
-  MAX_CALLS: 40,
-  CALL_MS: 8000,
-  DEADLINE_MS: 20000,
-  CACHE_MAX: 200,
-  WINDOW_DAYS: 14,        // behind-bid pace, activity and the last entry look this far back
-  GROUP_LIMIT: 200,       // the engine's grouped-row ceiling
-  IN_VALUES: 50,          // the engine's ceiling on one `in` filter
-};
+// The pulse's limits and helpers live in ../lib/mathis-pulse.js (moved
+// unchanged, so the morning list reads through exactly the same ones):
+// PULSE, the bounded runner, readable, the grouped and per-day reads, the
+// figure labels and the cache key.
+const {
+  PULSE, ACTIVE_STATUSES, lcv, plural, addDays, readable, covered, pulseRunner, groupedOverJobs,
+  countByDay, sumDays, countDays, lastDay, LABEL, ONE, countWords, figure, pulseKey,
+} = pulseLib;
+
 // The day the pulse counts by. Tests replace now; nothing else should.
 const pulseClock = { now: () => Date.now() };
 
-// The job pages' Active Jobs ticker (TICKER_STATUSES on all four pages).
-const ACTIVE_STATUSES = ['In Progress', 'Awarded'];
 const IN_PROGRESS = 'in progress';
-
-// An engine answer that refuses for access, as opposed to one that failed.
-const REFUSED = /not available at this user's access level|Not at this user's access level|not available to this user|None of the divisions that filter names|no dataset called/i;
-const TIMED_OUT = Symbol('timed out');
-
-const lcv = v => String(v == null ? '' : v).trim().toLowerCase();
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-function addDays(iso, n) {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-}
-
-/**
- * Does this login read every one of `fields` of a dataset — in division d,
- * or (d null) in at least one division it reaches? The engine's own reach
- * and field tests, so this answers exactly as a query would.
- */
-function readable(authz, key, d, fields) {
-  const ds = data.registry.get(key);
-  if (!ds) return false;
-  const reach = data.engine.reachOf(ds, authz);
-  const where = d == null ? [...reach.keys()] : (reach.has(d) ? [d] : []);
-  return where.some(x => fields.every(f => ds.fields[f] && data.engine.fieldOpen(ds, authz, x, reach.get(x), f)));
-}
-
-/** Did a division-scoped read actually cover division d (not left out)? */
-function covered(digest, key, d) {
-  const ds = data.registry.get(key);
-  const label = ds && ds.divisionLabel ? ds.divisionLabel(d) : d;
-  return Array.isArray(digest.divisions) && digest.divisions.includes(label)
-    && !(digest.excludedDivisions || []).some(e => e && e.division === label);
-}
-
-/**
- * One engine call, bounded. → { digest } | { refused: true } | { failed: true }.
- * A digest with anything unreadable, or cut at its row ceiling, is a failed
- * read here: a part-count is not the count.
- */
-function pulseRunner(c, deadline) {
-  let calls = 0;
-  const run = async input => {
-    const left = deadline - Date.now();
-    if (calls >= PULSE.MAX_CALLS || left <= 0) return { failed: true };
-    calls++;
-    let timer = null;
-    try {
-      const out = await Promise.race([
-        Promise.resolve().then(() => data.runQuery(c, input)),
-        new Promise(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), Math.min(PULSE.CALL_MS, left)); }),
-      ]);
-      if (out === TIMED_OUT) {
-        console.error(`[mathis-module] pulse read of ${input.dataset} timed out`);
-        return { failed: true };
-      }
-      if (!out || out.error) return out && REFUSED.test(out.error) ? { refused: true } : { failed: true };
-      const g = out.digest;
-      if (!g || (Array.isArray(g.unreadable) && g.unreadable.length) || g.loadCapped) return { failed: true };
-      return { digest: g };
-    } catch (err) {
-      console.error(`[mathis-module] pulse read of ${input.dataset} failed:`, err.message);
-      return { failed: true };
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  };
-  run.calls = () => calls;
-  return run;
-}
-
-/**
- * A grouped read over a list of jobs, all of it: `job in` chunks of the
- * engine's ceiling, and a chunk whose groups run past the row ceiling split
- * in two until each fits. → { rows } | { refused } | { failed }.
- */
-async function groupedOverJobs(run, base, jobs) {
-  const rows = [];
-  const one = async list => {
-    const r = await run(Object.assign({}, base, { filters: base.filters.concat([{ field: 'job', op: 'in', value: list }]) }));
-    if (!r.digest) return r;
-    if (!r.digest.truncated) { rows.push(...r.digest.rows); return { ok: true }; }
-    if (list.length < 2) return { failed: true };
-    const mid = Math.ceil(list.length / 2);
-    const a = await one(list.slice(0, mid));
-    return a.ok ? one(list.slice(mid)) : a;
-  };
-  for (let i = 0; i < jobs.length; i += PULSE.IN_VALUES) {
-    const r = await one(jobs.slice(i, i + PULSE.IN_VALUES));
-    if (!r.ok) return r;
-  }
-  return { rows };
-}
-
-/** A dated dataset's rows counted per day over [from, to]. → { days: Map } | { refused } | { failed }. */
-async function countByDay(run, key, from, to, filters) {
-  const ds = data.registry.get(key);
-  const f = ds.dateField;
-  const r = await run({ dataset: key, filters: filters || [], date_from: from, date_to: to,
-    group_by: [`${f}:day`], metrics: [{ fn: 'count' }], limit: PULSE.GROUP_LIMIT });
-  if (!r.digest) return r;
-  if (r.digest.truncated) return { failed: true };
-  const days = new Map();
-  for (const row of r.digest.rows) {
-    const day = row[`${f}_day`];
-    if (day) days.set(day, (days.get(day) || 0) + (Number(row.count) || 0));
-  }
-  return { days };
-}
-const sumDays = (days, a, b) => { let n = 0; for (const [k, v] of days) if (k >= a && k <= b) n += v; return n; };
-const countDays = (days, a, b) => { let n = 0; for (const [k, v] of days) if (k >= a && k <= b && v > 0) n++; return n; };
-const lastDay = (days, to) => { let m = null; for (const [k, v] of days) if (v > 0 && k <= to && (!m || k > m)) m = k; return m; };
 
 /** One division's answer, and what became of each figure it tried. */
 function pulseEntry(d, level) {
@@ -452,52 +397,6 @@ const JOB_FIGURES = {
   basic: ['behindBid', 'dailiesMissing', 'activeJobs'],
   sales: ['activeJobs', 'posAwaiting'],
 };
-const LABEL = {
-  overBudget:     ['Jobs trending over budget', 'over budget'],
-  costVsBudget:   ['Cost to date vs bid budget', 'of budget'],
-  behindBid:      ['Jobs behind bid production', 'behind bid'],
-  dailiesMissing: ['Dailies missing today', 'dailies missing'],
-  activeJobs:     ['Active jobs', 'active jobs'],
-  posAwaiting:    ['POs awaiting delivery', 'POs awaiting'],
-};
-// A count of one reads singular on the map's figure line and in its
-// description: "1 PO awaiting", not "1 POs awaiting". Every count word of
-// LABEL and of the department figures below has its one-form here; a figure
-// that is not a count (a percent) or reads the same either way has none.
-// With "of" (1/4 dailies missing) the words follow the whole.
-const ONE = {
-  'Jobs trending over budget':   'Job trending over budget',
-  'Jobs behind bid production':  'Job behind bid production',
-  'Dailies missing today':       'Daily missing today',
-  'dailies missing':             'daily missing',
-  'Active jobs':                 'Active job',
-  'active jobs':                 'active job',
-  'POs awaiting delivery':       'PO awaiting delivery',
-  'POs awaiting':                'PO awaiting',
-  'Loads sold this week':        'Load sold this week',
-  'loads this week':             'load this week',
-  'Production days this week':   'Production day this week',
-  'production days':             'production day',
-  'Billing entries this month':  'Billing entry this month',
-  'billing entries':             'billing entry',
-  'Hauls this week':             'Haul this week',
-  'hauls this week':             'haul this week',
-  'Trucks on jobs today':        'Truck on jobs today',
-  'trucks on jobs':              'truck on jobs',
-  'Deliveries this week':        'Delivery this week',
-  'deliveries':                  'delivery',
-  'Timesheet entries this week': 'Timesheet entry this week',
-  'timesheet entries':           'timesheet entry',
-  'Bookings this week':          'Booking this week',
-  'bookings this week':          'booking this week',
-  'Schedule tasks past their end date': 'Schedule task past its end date',
-  'tasks past due':              'task past due',
-  'Fill-ups this week':          'Fill-up this week',
-  'fill-ups':                    'fill-up',
-};
-const countWords = (words, value, of) => (Number(of != null ? of : value) === 1 && ONE[words]) || words;
-const figure = (key, value, extra) => Object.assign({ key, label: countWords(LABEL[key][0], value, extra && extra.of),
-  short: countWords(LABEL[key][1], value, extra && extra.of), value }, extra || {});
 
 /** A job division's figures at this login's level there. */
 async function jobPulse(run, authz, d, level, days) {
@@ -711,7 +610,13 @@ async function departmentPulse(run, authz, d, level, days) {
         { label: 'Open intercompany billing' }),
       recent(),
     ]);
-    if (open) {
+    // Some counted entries' status was not shown at this login's level (a
+    // Trucking level 3 reading entries Dust Control sent), or could not be
+    // read: a count of the rest is not the whole, so neither the figure nor
+    // the aged warning is shown. Not a failure: nothing failed to read.
+    const partial = open && ((Array.isArray(open.heldFigures) && open.heldFigures.length)
+      || (Array.isArray(open.unreadFigures) && open.unreadFigures.length));
+    if (open && !partial) {
       if (open.truncated) e.fail('Open intercompany billing');
       else {
         let n = 0, aged = 0;
@@ -823,25 +728,10 @@ async function buildPulse(c, authz, scope, today) {
   };
 }
 
-// The answers kept, by everything the engine's reach depends on.
+// The answers kept, by everything the engine's reach depends on (pulseKey:
+// the company, the office's day, and every input the engine's reach is
+// worked out from — never the user alone).
 const pulseCache = new Map();
-
-/**
- * The cache key: the company, the office's day, and every input the engine's
- * reach is worked out from — never the user alone, so two logins share an
- * answer only when they would read exactly the same figures.
- */
-function pulseKey(authz, today) {
-  const dr = authz.divisionRoles && typeof authz.divisionRoles === 'object'
-    ? Object.keys(authz.divisionRoles).sort().map(k => [k, String(authz.divisionRoles[k])])
-    : null;
-  const pay = payrollAccess(authz);
-  return JSON.stringify([
-    String(authz.companyCode), today, String(authz.role || ''), Boolean(authz.isPlatformAdmin), dr,
-    (Array.isArray(authz.allowedDivisions) ? authz.allowedDivisions.map(String) : []).sort(),
-    [pay.canCode, pay.canApprove, pay.isCoder],
-  ]);
-}
 
 function prunePulseCache(now) {
   for (const [k, v] of pulseCache) if (v.body && now - v.at >= PULSE.TTL_MS) pulseCache.delete(k);
@@ -876,9 +766,13 @@ module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  // POST is the pin and unpin only. The catalog and the site plan's figures
+  // POST is the marks and sharing only. The catalog and the site plan's figures
   // are reads, GET only, as they were before pins made POST a method here.
   if (req.method === 'POST' && req.query && (req.query.pulse || req.query.catalog)) {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+  // The morning list is a read too: GET only, whatever else the method could mean here.
+  if (req.method !== 'GET' && req.query && req.query.briefing) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
@@ -933,25 +827,75 @@ module.exports = async (req, res) => {
     }
   }
 
+  // ── This morning ──────────────────────────────────────────────────────────
+  // What is waiting for this login, at its own level (../lib/mathis-briefing.js):
+  // engine lines judged by readable() with this login's authz, digest lines
+  // only through the chat's own gates, no model call. `division` is a request
+  // resolved against this login's scope, never a permission. The reply has
+  // its own field, `briefing`: an older server answers ?briefing=1 with the
+  // conversation list, which the widget then draws nothing from.
+  if (req.method === 'GET' && req.query && req.query.briefing) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const c = { sql: neon(process.env.DATABASE_URL), companyCode: authz.companyCode, authz, division: null };
+      const out = await briefing.briefingFor(c, authz, scope, {
+        division: typeof req.query.division === 'string' ? req.query.division : undefined,
+        fresh: req.query.fresh === '1',
+      });
+      return res.status(200).json({ briefing: out });
+    } catch (err) {
+      console.error('[mathis-module] briefing failed:', err.message);
+      return res.status(503).json({ error: 'The morning list could not be read just now.' });
+    }
+  }
+
   const sql = neon(process.env.DATABASE_URL);
 
-  // ── Pin or unpin one conversation ─────────────────────────────────────────
+  // ── Pin, unpin, remove from my list, mark read; share ─────────────────────
   // Checked when written: the caller must be able to open it at that moment.
   // Anything they cannot open is the one NOT_AVAILABLE answer.
   if (req.method === 'POST') {
     const b = bodyOf(req);
     if (!b) return res.status(400).json({ error: 'The request body must be a JSON object.' });
-    if (!MARK_ACTIONS.has(b.action)) return res.status(400).json({ error: 'Unknown action.' });
+    if (!MARK_ACTIONS.has(b.action) && !SHARE_ACTIONS.has(b.action)) return res.status(400).json({ error: 'Unknown action.' });
     const tid = bodyIdFrom(b.id);
     if (!tid) return res.status(400).json({ error: 'id is required' });
+    if (SHARE_ACTIONS.has(b.action)) {
+      try {
+        const out = await share.shareAction(sql, authz, b, tid);
+        if (out.status === 404) return res.status(404).json({ error: NOT_AVAILABLE });
+        if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+        return res.status(200).json(out.body);
+      } catch (err) {
+        console.error('[mathis-module] ' + b.action + ' failed:', err.message);
+        return res.status(503).json({ error: 'Could not change sharing just now.' });
+      }
+    }
+    // seen: up to the end the server shows them now, or the lower end the
+    // page says it showed (endId, optional).
+    const endId = b.action === 'seen' && b.endId != null ? bodyIdFrom(b.endId) : null;
+    if (b.action === 'seen' && b.endId != null && !endId) return res.status(400).json({ error: 'endId must be a message id' });
     try {
-      const out = b.action === 'pin' ? await pinThread(sql, authz, tid) : await unpinThread(sql, authz, tid);
+      if (b.action === 'hide') {
+        if (!(await share.hideShared(sql, authz, tid))) return res.status(404).json({ error: NOT_AVAILABLE });
+        return res.status(200).json({ ok: true, id: tid, hidden: true, pinned: false });
+      }
+      if (b.action === 'seen') {
+        const seen = await share.markSeen(sql, authz, tid, endId);
+        if (seen == null) return res.status(404).json({ error: NOT_AVAILABLE });
+        return res.status(200).json({ ok: true, id: tid, seenThrough: seen });
+      }
+      const act = b.action === 'pin' ? pinThread : unpinThread;
+      let out = await act(sql, authz, tid);
+      // Not one of the caller's own: one shared with them, if they can open it now.
+      if (out === 'gone' && share.sharingHere() && await share.openableShared(sql, authz, tid)) out = await act(sql, authz, tid, true);
       if (out === 'gone') return res.status(404).json({ error: NOT_AVAILABLE });
       if (out === 'full') return res.status(409).json({ error: PIN_FULL });
       return res.status(200).json({ ok: true, id: tid, pinned: out === 'pinned' });
     } catch (err) {
       console.error('[mathis-module] ' + b.action + ' failed:', err.message);
-      return res.status(503).json({ error: b.action === 'pin' ? 'Could not pin that just now.' : 'Could not unpin that just now.' });
+      return res.status(503).json({ error: b.action === 'pin' ? 'Could not pin that just now.'
+        : b.action === 'unpin' ? 'Could not unpin that just now.' : 'Could not change that just now.' });
     }
   }
 
@@ -962,18 +906,87 @@ module.exports = async (req, res) => {
     if (!id) return res.status(400).json({ error: 'id is required' });
     try {
       // Ownership is part of the WHERE: a thread that is not theirs is
-      // indistinguishable from one that does not exist.
-      const gone = await sql`
-        DELETE FROM mathis_threads
-        WHERE id = ${id} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
-        RETURNING id
-      `;
+      // indistinguishable from one that does not exist. A shared one also
+      // writes one audit row that its share ended (ids and counts, no
+      // words), in the same statement; its share and people go with it.
+      // Behind the owner's sharing lock (share.ownerLock): a Share in flight
+      // finishes first, so the share it wrote is the one audited as ended.
+      const [, gone] = await sql.transaction([share.ownerLock(sql, authz.companyCode, authz.userId), sql`
+        WITH sh AS (
+          SELECT s.id, s.thread_id, s.visibility, s.division, s.min_level, s.through_turn,
+                 (SELECT COUNT(*)::int FROM mathis_thread_people p WHERE p.share_id = s.id) AS people
+          FROM mathis_thread_shares s
+          WHERE s.thread_id = ${id} AND s.company_code = ${authz.companyCode} AND s.owner_id = ${authz.userId}
+        ), gone AS (
+          DELETE FROM mathis_threads
+          WHERE id = ${id} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
+          RETURNING id
+        ), aud AS (
+          INSERT INTO mathis_share_audit (company_code, thread_id, actor_id, action, detail)
+          SELECT ${authz.companyCode}, sh.thread_id, ${authz.userId}, 'forgotten',
+                 jsonb_build_object('shareId', sh.id, 'visibility', sh.visibility, 'division', sh.division,
+                                    'minLevel', sh.min_level, 'throughTurn', sh.through_turn, 'people', sh.people)
+          FROM sh, gone
+        )
+        SELECT id FROM gone
+      `], { isolationLevel: 'ReadCommitted' });
       if (!gone.length) return res.status(404).json({ error: 'Conversation not found.' });
       return res.status(200).json({ ok: true, id });
     } catch (err) {
       console.error('[mathis-module] delete failed:', err.message);
       return res.status(503).json({ error: 'Could not delete that just now.' });
     }
+  }
+
+  // ── A conversation shared with the caller ─────────────────────────────────
+  // Read in two phases (../lib/mathis-share.js readShared, contentFor): the
+  // keys first, the words only of what this caller is cleared for now.
+  if (req.method === 'GET' && req.query && req.query.shared != null && req.query.shared !== '') {
+    if (req.query.shared === 'count') {
+      try {
+        return res.status(200).json({ conversations: share.sharingHere() ? await share.sharedCount(sql, authz) : 0 });
+      } catch (err) {
+        console.error('[mathis-module] shared count failed:', err.message);
+        return res.status(503).json({ error: 'Could not read that just now.' });
+      }
+    }
+    const sid = bodyIdFrom(String(req.query.shared));
+    if (!sid) return res.status(400).json({ error: 'id is required' });
+    try {
+      const v = await share.readSharedThread(sql, authz, sid);
+      if (!v) return res.status(404).json({ error: NOT_AVAILABLE });
+      return res.status(200).json(Object.assign({
+        thread: { id: v.threadId, title: titleOf((v.messages.find(m => m.role === 'user') || {}).content), owner: v.owner, sharedAt: v.sharedAt },
+        messages: v.messages.map(m => ({ role: m.role, content: m.content, createdAt: m.createdAt })),
+        cut: v.cut,
+        pinned: v.pinned,
+        endId: v.endId,
+      }, v.truncated ? { truncated: true } : {},
+      // A follow-up may be asked under it (PR 6): the reader's own new
+      // conversation, at their own level. Never on a preview, and never to
+      // a login the question endpoint answers no question for at all (no
+      // division it may ask about: it would refuse every one).
+      share.sharingHere() && scope.length ? { followUp: true } : {}));
+    } catch (err) {
+      console.error('[mathis-module] shared read failed:', err.message);
+      return res.status(503).json({ error: 'Could not read that conversation just now.' });
+    }
+  }
+
+  // ── Names for the share form ──────────────────────────────────────────────
+  if (req.method === 'GET' && req.query && req.query.people) {
+    try {
+      const out = await share.peopleSearch(sql, authz, req.query.q);
+      return out.status === 200 ? res.status(200).json(out.body) : res.status(out.status).json({ error: out.error });
+    } catch (err) {
+      console.error('[mathis-module] name search failed:', err.message);
+      return res.status(503).json({ error: 'Could not search names just now.' });
+    }
+  }
+
+  // ── Where the caller may share ────────────────────────────────────────────
+  if (req.method === 'GET' && req.query && req.query.shareTargets) {
+    return res.status(200).json(Object.assign(share.shareTargets(authz), { sharing: share.sharingHere() }));
   }
 
   // ── One conversation's words ──────────────────────────────────────────────
@@ -989,7 +1002,7 @@ module.exports = async (req, res) => {
       // so this statement can never return another user's words even if the
       // one above were removed.
       const msgs = await sql`
-        SELECT m.role, m.content, m.created_at
+        SELECT m.id, m.role, m.content, m.created_at, m.turn_no
         FROM mathis_messages m
         JOIN mathis_threads t ON t.id = m.thread_id
         WHERE m.thread_id = ${id}
@@ -997,16 +1010,51 @@ module.exports = async (req, res) => {
         ORDER BY m.id DESC
         LIMIT ${MESSAGE_LIMIT}
       `;
+      // Each answer judged by what it drew on, against this login's access
+      // now (../lib/mathis-share.js ownerVerdict): one more statement, the
+      // keys of the whole conversation and never a word of it, joined back to
+      // the owner check like the two above, plus the library's batched checks
+      // when an answer quoted a document. Questions are always shown. A check
+      // that cannot be made is the same 503 as a failed read, never "lost".
+      const verdict = msgs.some(m => m.role === 'assistant') ? await share.ownerVerdict(sql, authz, id) : null;
+      const states = msgs.map(m => (verdict && m.role === 'assistant' ? share.answerState(verdict, m.id) : 'shown'));
+      if (states.includes('unchecked')) throw new Error('an answer was not in the keys read');
+      // Its turn count (what Share sends back) and, when it is shared, who
+      // can read it and how far: one more statement joined back to the owner
+      // check, never a word. If it fails the conversation still opens,
+      // without them, and a Share pressed then is refused and reloads.
+      let mine = null;
+      try {
+        mine = await share.ownShareRead(sql, authz, id);
+      } catch (err) {
+        console.error('[mathis-module] share read failed:', err.message);
+      }
+      // A follow-up (PR 6) links to the conversation it follows only while
+      // this reader can still open it. Left out when that cannot be read.
+      let seedLink = null;
+      if (mine && mine.seedThreadId) {
+        try {
+          if (await share.openableShared(sql, authz, mine.seedThreadId)) seedLink = { id: mine.seedThreadId };
+        } catch (err) {
+          console.error('[mathis-module] follow-up link failed:', err.message);
+        }
+      }
       const t = own[0];
-      return res.status(200).json({
+      const window = msgs.slice().reverse();
+      return res.status(200).json(Object.assign({
         thread: { id: Number(t.id), division: t.division, createdAt: t.created_at, updatedAt: t.updated_at },
-        messages: msgs.reverse().map(m => ({
-          role: m.role === 'user' ? 'user' : 'assistant',
-          content: String(m.content == null ? '' : m.content),
-          createdAt: m.created_at,
-        })),
+        messages: msgs.map((m, i) => (states[i] === 'withheld'
+          ? { role: 'assistant', content: share.WITHHELD_TEXT, createdAt: m.created_at, withheld: true }
+          : {
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content: String(m.content == null ? '' : m.content),
+            createdAt: m.created_at,
+          })).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,
-      });
+      }, mine ? { turns: mine.turns } : {}, mine && mine.share ? {
+        share: share.ownShareView(mine.share, window, mine.turns, msgs.length >= MESSAGE_LIMIT),
+        pinned: mine.share.pinned === true,
+      } : {}, seedLink ? { seed: seedLink } : {}));
     } catch (err) {
       console.error('[mathis-module] thread read failed:', err.message);
       return res.status(503).json({ error: 'Could not read that conversation just now.' });
@@ -1057,21 +1105,37 @@ module.exports = async (req, res) => {
         AND (t.id IN (SELECT id FROM newest) OR p.id IS NOT NULL)
       ORDER BY t.updated_at DESC, t.id DESC
     `;
-    return res.status(200).json({
-      threads: rows
-        // A thread whose first turn failed has no words; there is nothing to
-        // reopen and nothing to name it by.
-        .filter(r => Number(r.questions) > 0)
-        .map(r => ({
-          id: Number(r.id),
-          title: titleOf(r.first_question),
-          questions: Number(r.questions),
-          updatedAt: r.updated_at,
-          // Always a boolean: its presence is how the page knows this server
-          // keeps pins.
-          pinned: r.pinned === true,
-        })),
-    });
+    const threads = rows
+      // A thread whose first turn failed has no words; there is nothing to
+      // reopen and nothing to name it by.
+      .filter(r => Number(r.questions) > 0)
+      .map(r => ({
+        id: Number(r.id),
+        title: titleOf(r.first_question),
+        questions: Number(r.questions),
+        updatedAt: r.updated_at,
+        // Always a boolean: its presence is how the page knows this server
+        // keeps pins.
+        pinned: r.pinned === true,
+      }));
+    // Sharing, beside the list and never in it: who can read each of the
+    // caller's own shared ones (one statement, the owner's own rows), and
+    // the conversations shared with them (../lib/mathis-share.js
+    // sharedList). If any of it cannot be read, the list answers as it did
+    // before sharing and the page shows no sharing.
+    const out = { threads };
+    try {
+      const mine = await share.ownShares(sql, authz, threads.map(t => t.id));
+      const theirs = share.sharingHere() ? await share.sharedList(sql, authz) : { list: [], unseen: 0 };
+      for (const t of threads) if (mine.has(t.id)) t.share = mine.get(t.id);
+      out.sharedWithMe = theirs.list.map(x => ({
+        id: x.id, title: titleOf(x.firstQuestion), owner: x.owner, sharedAt: x.sharedAt, pinned: x.pinned, isNew: x.isNew,
+      }));
+      out.sharedUnseen = theirs.unseen;
+    } catch (err) {
+      console.error('[mathis-module] sharing read failed:', err.message);
+    }
+    return res.status(200).json(out);
   } catch (err) {
     console.error('[mathis-module] list failed:', err.message);
     return res.status(503).json({ error: 'Could not read your conversations just now.' });
@@ -1092,3 +1156,5 @@ module.exports.FIGURE_ONE    = ONE;
 module.exports.SHORT         = SHORT;
 // The pulse's limits, clock and kept answers. Tests change them; nothing else should.
 module.exports.pulse = { PULSE, clock: pulseClock, cache: pulseCache, keyFor: pulseKey, readable, ACTIVE_STATUSES };
+// The morning list's limits, clock and kept parts. Tests change them; nothing else should.
+module.exports.briefing = briefing;

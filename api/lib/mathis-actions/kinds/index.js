@@ -61,7 +61,20 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales'),
   require('./lists'),
   require('./crm'),
-  require('./templates')];
+  require('./templates'),
+  require('./sched-bookings'),
+  require('./jobs'),
+  require('./bid-lines'),
+  require('./invoices'),
+  require('./conschedule'),
+  require('./fin-settings'),
+  // docs8 B: a chat file filed in the library, and the report logo from one
+  // (places, offered by placeToolsFor), after every other module's.
+  require('./library'), require('./reports').LOGO,
+  // docs8 D: a file Mathis made, saved in the library (offered by makeToolsFor).
+  require('./library-save'),
+  // docs8 E: people tagged on a library file (offered by tagToolsFor).
+  require('./tags')];
 
 const KINDS = {};
 const TOOLS = [];

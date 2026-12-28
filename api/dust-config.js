@@ -9,12 +9,18 @@
  *
  * Source of truth: dust_settings, dust_equipment, dust_companies,
  *   dust_company_locations, dust_company_personnel, dropdown_lists tables.
- * On first GET, if the normalized tables are empty, migrates from legacy
- *   app_data JSON blobs (dust_settings / dust_lists).
+ * On first GET, if the normalized tables are empty, migrates from the
+ *   company's own app_data JSON blobs (<company>:dust_settings / dust_lists),
+ *   never from the bare keys saved before companies were separated
+ *   (lib/own-records.js).
  */
 
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+// Pay rates and the rates of customers billed through Intercompany, below
+// level 3 in Dust Control: not sent, and kept on a save.
+const DM = require('./lib/dust-money');
+const { readOwn, dropOldDustItems, dropOldDustMargin, heldByOthers, idsHeldByOthers, ownerSaveRefusal } = require('./lib/own-records');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -83,14 +89,30 @@ module.exports = async (req, res) => {
       // rate, nothing else. A caller without dust access gets only those:
       // not the employee rates, cost codes, equipment and customer contacts
       // that /api/data refuses them as dust_lists.
-      const answer = (settings, lists) => res.json(canDust ? { settings, lists } : {
-        settings: { ub_rate: settings.ub_rate },
-        lists: {
-          companies: (Array.isArray(lists.companies) ? lists.companies : [])
-            .filter(co => co && typeof co === 'object')
-            .map(co => ({ name: co.name, ub_rate: co.ub_rate ?? null })),
-        },
-      });
+      // Below level 3 in Dust Control a dust login is sent no employee pay
+      // rates, and each customer enrolled for Dust in Intercompany without
+      // its default rates, marked (api/lib/dust-money.js configForCaller);
+      // the answer says moneyHidden. Not kept by the browser, at any level.
+      const answer = async (settings, lists) => {
+        DM.noStore(res);
+        if (!canDust) {
+          return res.json({
+            settings: { ub_rate: settings.ub_rate },
+            lists: {
+              companies: (Array.isArray(lists.companies) ? lists.companies : [])
+                .filter(co => co && typeof co === 'object')
+                .map(co => ({ name: co.name, ub_rate: co.ub_rate ?? null })),
+            },
+          });
+        }
+        try {
+          const shown = await DM.configForCaller(sql, payload, lists);
+          return res.json(Object.assign({ settings, lists: shown.lists }, shown.moneyHidden ? { moneyHidden: true } : {}));
+        } catch (err) {
+          console.error('[dust-config]', err.message);
+          return res.status(500).json({ error: 'Database error', detail: err.message });
+        }
+      };
 
       const [settingsRows, equipRows, empRows, matRows, stateRows, muRows, coRows] = await Promise.all([
         sql`SELECT ub_rate FROM dust_settings WHERE company_code = ${companyCode}`,
@@ -112,27 +134,35 @@ module.exports = async (req, res) => {
             WHERE company_code = ${companyCode} ORDER BY sort_order, name`,
       ]);
 
-      // Always load blobs too so we can detect stale normalized tables.
-      // Check both scoped (FORCECORP:dust_settings) and legacy unscoped keys.
-      const [blobSettings, blobLists, blobSettingsLegacy, blobListsLegacy] = await Promise.all([
-        sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_settings'}`,
-        sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_lists'}`,
-        sql`SELECT value FROM app_data WHERE key = 'dust_settings'`,
-        sql`SELECT value FROM app_data WHERE key = 'dust_lists'`,
+      // Always load blobs too so we can detect stale normalized tables. The
+      // company's own only (FORCECORP:dust_settings): a company with none of
+      // its own gets the empty state, never the bare keys saved before
+      // companies were separated.
+      const [blobSettings, blobLists] = await Promise.all([
+        readOwn(sql, companyCode, 'dust_settings'),
+        readOwn(sql, companyCode, 'dust_lists'),
       ]);
+      // An old record only shown (lib/own-records.js): nothing is written from it.
+      const shownOnly = Boolean(blobSettings.readThrough || blobLists.readThrough);
 
       const _asObj = r => (r?.value && typeof r.value === 'object') ? r.value : null;
-      const blobSettingsVal = _asObj(blobSettings[0]) || _asObj(blobSettingsLegacy[0]) || { ub_rate: 0 };
-      const blobListsRaw    = _asObj(blobLists[0])    || _asObj(blobListsLegacy[0]);
+      const blobSettingsVal = _asObj(blobSettings[0]) || { ub_rate: 0 };
+      const blobListsRaw    = _asObj(blobLists[0]);
       const blobListsVal    = blobListsRaw || { equipment: [], employees: [], companies: [], materials: [], states: [], mu: [] };
 
       // Normalized is trustworthy if companies count matches blob companies count.
-      const blobCoCount   = (blobListsVal.companies || []).length;
+      // Ids another company's rows hold are rows the sync leaves alone (see
+      // _syncCompanies), so they are not rows these tables lack.
+      let blobCoCount     = (blobListsVal.companies || []).length;
       const normCoCount   = coRows.length;
       const hasNormalized = settingsRows.length > 0 || equipRows.length > 0
         || empRows.length > 0 || coRows.length > 0;
+      if (hasNormalized && normCoCount < blobCoCount * 0.9) {
+        blobCoCount -= await heldByOthers(sql, 'dust_companies', companyCode,
+          (blobListsVal.companies || []).map(c => c && c.id)).catch(() => 0);
+      }
       const normalizedIsTrustworthy = hasNormalized
-        && (blobCoCount === 0 || normCoCount >= blobCoCount * 0.9);
+        && (blobCoCount <= 0 || normCoCount >= blobCoCount * 0.9);
 
       if (normalizedIsTrustworthy) {
         // Load locations + personnel for each company
@@ -158,6 +188,46 @@ module.exports = async (req, res) => {
             .filter(p => p.dust_company_id === co.id)
             .map(p => ({ id: p.id, name: p.name })),
         }));
+        const equipment = equipRows.map(e => ({
+          id:           e.id,
+          name:         e.name,
+          unit_number:  e.unit_number  || '',
+          vehicle_rate: e.vehicle_rate != null ? e.vehicle_rate : null,
+        }));
+
+        // Customers and equipment in the company's own record whose ids
+        // another company's rows hold never reach these tables (the sync
+        // leaves another company's row alone). They are the company's own
+        // copies, so they are served from its record: left out, the page
+        // showed them gone, and its next save, without them, was refused as
+        // a wipe on every try.
+        const notIn = (list, rows) => {
+          const have = new Set(rows.map(r => String(r.id)));
+          return (Array.isArray(list) ? list : []).filter(x => x && typeof x === 'object' && x.id && !have.has(String(x.id)));
+        };
+        const coMissing = notIn(blobListsVal.companies, coRows);
+        const eqMissing = notIn(blobListsVal.equipment, equipRows);
+        if (coMissing.length || eqMissing.length) {
+          const [coElsewhere, eqElsewhere] = await Promise.all([
+            idsHeldByOthers(sql, 'dust_companies', companyCode, coMissing.map(c => c.id)),
+            idsHeldByOthers(sql, 'dust_equipment', companyCode, eqMissing.map(e => e.id)),
+          ]).catch(() => [new Set(), new Set()]);
+          for (const co of coMissing) {
+            if (!coElsewhere.has(String(co.id).trim())) continue;
+            companies.push({
+              id: co.id, name: co.name || '', tier: co.tier || '',
+              v1_rate: safeFloat(co.v1_rate), v2_rate: safeFloat(co.v2_rate), ub_rate: safeFloat(co.ub_rate),
+              locations: (Array.isArray(co.locations) ? co.locations : []).filter(l => l && typeof l === 'object')
+                .map(l => ({ id: l.id, name: l.name || '', state: l.state || '' })),
+              men: (Array.isArray(co.men) ? co.men : []).filter(p => p && typeof p === 'object')
+                .map(p => ({ id: p.id, name: p.name || '' })),
+            });
+          }
+          for (const e of eqMissing) {
+            if (!eqElsewhere.has(String(e.id).trim())) continue;
+            equipment.push({ id: e.id, name: e.name || '', unit_number: e.unit_number || '', vehicle_rate: e.vehicle_rate ?? null });
+          }
+        }
 
         return answer({
             ub_rate: parseFloat(settingsRows[0]?.ub_rate) || 0,
@@ -165,12 +235,7 @@ module.exports = async (req, res) => {
             // column); surface it here so the Profit Margin tab persists.
             profit_margin: blobSettingsVal.profit_margin ?? null,
           }, {
-            equipment: equipRows.map(e => ({
-              id:           e.id,
-              name:         e.name,
-              unit_number:  e.unit_number  || '',
-              vehicle_rate: e.vehicle_rate != null ? e.vehicle_rate : null,
-            })),
+            equipment,
             // Union the normalized dropdown values with the blob's copy. The
             // blob is rewritten in full on every save, so any value present
             // there but missing from the normalized table (e.g. an employee
@@ -193,12 +258,17 @@ module.exports = async (req, res) => {
           });
       }
 
-      // Normalized tables are stale or empty — use blobs and re-sync.
-      const settings = blobSettingsVal;
+      // Normalized tables are stale or empty — use blobs and re-sync. With no
+      // settings record of its own, the UB rate its table holds is its own
+      // (the named owner can be given the old lists and not the old settings):
+      // served, and synced back unchanged, rather than 0 over it.
+      const settings = (!blobSettings.length && settingsRows.length)
+        ? { ...blobSettingsVal, ub_rate: parseFloat(settingsRows[0].ub_rate) || 0 }
+        : blobSettingsVal;
       const lists    = blobListsVal;
 
-      if (settings.ub_rate || (lists.equipment || []).length > 0
-          || (lists.companies || []).length > 0) {
+      if (!shownOnly && (settings.ub_rate || (lists.equipment || []).length > 0
+          || (lists.companies || []).length > 0)) {
         _syncToTables(sql, companyCode, settings, lists).catch(err =>
           console.error('[dust-config] initial migration failed:', err.message)
         );
@@ -215,8 +285,19 @@ module.exports = async (req, res) => {
       // default to { ub_rate: 0 } and six empty lists, so a body missing one
       // half silently zeroed or emptied that half.
       const isObj    = v => !!v && typeof v === 'object' && !Array.isArray(v);
-      const settings = isObj(body.settings) ? body.settings : null;
-      const lists    = isObj(body.lists)    ? body.lists    : null;
+      let   settings = isObj(body.settings) ? body.settings : null;
+      let   lists    = isObj(body.lists)    ? body.lists    : null;
+
+      // The main workspace's records saved before companies were separated
+      // are copied to it on production (lib/own-records.js). A save of a
+      // record it holds none of its own for, from a preview, would stop that
+      // copy for good: refused, nothing written. On production the copy is
+      // made first, so what is read below is that copy.
+      const notOnPreview = await ownerSaveRefusal(sql, companyCode,
+        [settings && 'dust_settings', lists && 'dust_lists'].filter(Boolean));
+      if (notOnPreview) {
+        return res.status(409).json({ error: 'Not saved on a preview', detail: notOnPreview });
+      }
 
       // Read what is stored before writing anything. A page that saves before
       // its config has loaded (or after the load failed) sends its blank
@@ -224,14 +305,11 @@ module.exports = async (req, res) => {
       // blobs, zeroed dust_settings.ub_rate and lost employee_rates and
       // cost_codes, which live only in the blob; the per-table count > 1
       // guards further down saved the rest, but only for lists of 2 or more.
-      // The legacy unscoped blobs are read for the same reason GET reads them:
-      // a company still served from them has that data, even if no scoped
-      // row exists yet.
-      const [blobSettings, blobLists, blobSettingsLegacy, blobListsLegacy, rateRows, countRows, dropdownRows] = await Promise.all([
+      // The company's own records only: the bare keys saved before companies
+      // were separated are read through lib/own-records.js alone (above).
+      const [blobSettings, blobLists, rateRows, countRows, dropdownRows] = await Promise.all([
         sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_settings'}`,
         sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_lists'}`,
-        sql`SELECT value FROM app_data WHERE key = 'dust_settings'`,
-        sql`SELECT value FROM app_data WHERE key = 'dust_lists'`,
         sql`SELECT ub_rate FROM dust_settings WHERE company_code = ${companyCode}`,
         sql`SELECT (SELECT COUNT(*)::int FROM dust_equipment WHERE company_code = ${companyCode}) AS equipment,
                    (SELECT COUNT(*)::int FROM dust_companies WHERE company_code = ${companyCode}) AS companies`,
@@ -241,12 +319,45 @@ module.exports = async (req, res) => {
             GROUP BY list_name`,
       ]);
       const _asObj       = r => (r?.value && typeof r.value === 'object') ? r.value : null;
-      const prevSettings = _asObj(blobSettings[0]) || _asObj(blobSettingsLegacy[0]) || {};
-      const prevLists    = _asObj(blobLists[0])    || _asObj(blobListsLegacy[0])    || {};
+      const prevSettings = _asObj(blobSettings[0]) || {};
+      const prevLists    = _asObj(blobLists[0])    || {};
+
+      // A tab that loaded the records saved before companies were separated
+      // (any tab opened before this change) sends them back with every save.
+      // They are no company's to take on: left out, unless this company
+      // already holds them, before anything below sizes or writes the lists.
+      // A save that carried only those, from a company with no lists of its
+      // own, has no lists to write.
+      if (lists) {
+        const kept = await dropOldDustItems(sql, companyCode, lists);
+        lists = kept.keepLists ? null : kept.lists;
+      }
+      // The same for the profit margin a browser kept from those records and
+      // sends back by itself on load (lib/own-records.js dropOldDustMargin).
+      if (settings) settings = await dropOldDustMargin(sql, companyCode, settings, prevSettings);
       // The rate a reader sees today: the normalized row when there is one,
       // else the blob's copy (GET's own order).
       const storedRate = rateRows.length ? (parseFloat(rateRows[0].ub_rate) || 0)
                                          : (safeFloat(prevSettings.ub_rate) ?? 0);
+
+      // Below level 3 in Dust Control, or from a copy read without them: the
+      // employee pay rates as stored, and the stored rates of customers
+      // billed through Intercompany, whatever was sent; merged before the
+      // size check, so a copy without them never reads as a wipe. The
+      // company's own records only (api/lib/dust-money.js keepLists).
+      const dustBelow = !DM.seesDustMoney(payload);
+      const dustHiddenRead = body.moneyHidden === true;
+      const dustMarked = !!lists && Array.isArray(lists.companies)
+        && lists.companies.some(co => co && typeof co === 'object' && Object.prototype.hasOwnProperty.call(co, DM.HIDDEN));
+      if (lists && (dustBelow || dustHiddenRead || dustMarked)) {
+        try {
+          const [own, enrol] = await Promise.all([DM.readOwnLists(sql, companyCode), DM.readEnrolment(sql, companyCode)]);
+          Object.assign(lists, DM.keepLists(lists, own, enrol, dustBelow, dustHiddenRead));
+        } catch (err) {
+          console.error(`[dust-config] ${companyCode}: stored rates unread, save refused:`, err.message);
+          return res.status(503).json({ error: 'Try again', detail: 'The dust settings could not be checked against what is stored, so they were not saved. Try again in a moment.' });
+        }
+      }
 
       const refused = [];
       const emptied = [];
@@ -278,7 +389,7 @@ module.exports = async (req, res) => {
           key, label,
           stored:   Math.max(_size(prevLists[key]), normCount),
           incoming: _size(lists[key]),
-        }));
+        })).filter(s => !(s.key === 'employee_rates' && (dustBelow || dustHiddenRead || dustMarked)));   // the server's own (above)
 
         // A save where every list is empty is never a real edit once anything
         // is stored: deleting the last item of one list still sends the
@@ -357,11 +468,8 @@ module.exports = async (req, res) => {
         // The profit margin on the rate's terms: the page sends it only when
         // it changed it, and a save without one keeps the stored margin. The
         // writes below keep the one the blob holds at the moment of the
-        // write; a company whose settings are still only in the legacy
-        // unscoped blob (GET's fallback) has its margin copied from there.
-        if (!('profit_margin' in settings) && !_asObj(blobSettings[0]) && prevSettings.profit_margin !== undefined) {
-          storeSettings.profit_margin = prevSettings.profit_margin;
-        }
+        // write. A company with no settings of its own takes none from the
+        // bare key saved before companies were separated.
       }
 
       // Write blobs in parallel (safety net during migration window).
@@ -404,7 +512,17 @@ module.exports = async (req, res) => {
 
       // The page keeps this as its next ub_rate_base: the rate dust_settings
       // holds now, as stored, not the one this request read or sent.
-      return res.json({ ok: true, settings: { ub_rate: savedRate ?? storedRate } });
+      // marginLeftOut: the save carried a profit margin and it was not stored
+      // (api/lib/own-records.js leaves out the old shared records' margin a
+      // browser cached, for a company that holds none of its own). The page
+      // then forgets its cached copy (dust.html _dustConfigAnswer). Never
+      // for the main workspace: the old margin is its own, and a browser's
+      // copy is how it gets back, so the copy is kept even where a save
+      // leaves it out (a preview).
+      const marginLeftOut = isObj(body.settings) && Object.prototype.hasOwnProperty.call(body.settings, 'profit_margin')
+        && !(storeSettings && Object.prototype.hasOwnProperty.call(storeSettings, 'profit_margin'))
+        && !holdsOldRecords(companyCode);
+      return res.json({ ok: true, settings: { ub_rate: savedRate ?? storedRate }, ...(marginLeftOut ? { marginLeftOut: true } : {}) });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });
@@ -483,11 +601,14 @@ async function _syncEquipment(sql, companyCode, equipment) {
     // aborts the whole config sync. Clear any other row holding this name first
     // so the upsert can't collide; a row that's still wanted is re-inserted by
     // its own loop iteration. (See _syncCompanies for the full rationale.)
+    // Ids are one key across companies: a row another company holds under
+    // this id is theirs, never written (or made room for) from this record.
     await sql`
       DELETE FROM dust_equipment
       WHERE company_code = ${companyCode} AND name = ${e.name || ''} AND id <> ${e.id}
+        AND NOT EXISTS (SELECT 1 FROM dust_equipment o WHERE o.id = ${e.id} AND o.company_code <> ${companyCode})
     `;
-    await sql`
+    const written = await sql`
       INSERT INTO dust_equipment (id, company_code, name, unit_number, vehicle_rate, sort_order)
       VALUES (${e.id}, ${companyCode}, ${e.name || ''}, ${e.unit_number || null},
               ${safeFloat(e.vehicle_rate)}, ${i})
@@ -496,7 +617,12 @@ async function _syncEquipment(sql, companyCode, equipment) {
         unit_number  = EXCLUDED.unit_number,
         vehicle_rate = EXCLUDED.vehicle_rate,
         sort_order   = EXCLUDED.sort_order
+      WHERE dust_equipment.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (Array.isArray(written) && !written.length) {
+      console.warn(`[dust-config] left equipment ${e.id} out of ${companyCode}'s tables: another company's row holds that id`);
+    }
   }
 }
 
@@ -574,11 +700,16 @@ async function _syncCompanies(sql, companyCode, companies) {
     // other row holding this name first makes the upsert collision-proof. A row
     // that's still wanted keeps its id and is re-inserted by its own iteration;
     // a genuine duplicate name correctly collapses to a single row.
+    //
+    // Ids are one key across companies: a customer row another company holds
+    // under this id is theirs. It is never written, made room for, or has
+    // its well pads and company men pruned from this company's record.
     await sql`
       DELETE FROM dust_companies
       WHERE company_code = ${companyCode} AND name = ${co.name || ''} AND id <> ${co.id}
+        AND NOT EXISTS (SELECT 1 FROM dust_companies o WHERE o.id = ${co.id} AND o.company_code <> ${companyCode})
     `;
-    await sql`
+    const written = await sql`
       INSERT INTO dust_companies (id, company_code, name, tier, v1_rate, v2_rate, ub_rate, sort_order)
       VALUES (${co.id}, ${companyCode}, ${co.name || ''}, ${co.tier || ''},
               ${safeFloat(co.v1_rate)}, ${safeFloat(co.v2_rate)}, ${safeFloat(co.ub_rate)}, ${i})
@@ -589,7 +720,13 @@ async function _syncCompanies(sql, companyCode, companies) {
         v2_rate    = EXCLUDED.v2_rate,
         ub_rate    = EXCLUDED.ub_rate,
         sort_order = EXCLUDED.sort_order
+      WHERE dust_companies.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (Array.isArray(written) && !written.length) {
+      console.warn(`[dust-config] left customer ${co.id} out of ${companyCode}'s tables: another company's row holds that id`);
+      continue;
+    }
 
     // Locations — bulk-wipe protection per company.
     const locIds = (co.locations || []).map(l => l && l.id).filter(Boolean);
@@ -615,6 +752,7 @@ async function _syncCompanies(sql, companyCode, companies) {
           name       = EXCLUDED.name,
           state      = EXCLUDED.state,
           sort_order = EXCLUDED.sort_order
+        WHERE dust_company_locations.dust_company_id = EXCLUDED.dust_company_id
       `;
     }
 
@@ -641,7 +779,16 @@ async function _syncCompanies(sql, companyCode, companies) {
         ON CONFLICT (id) DO UPDATE SET
           name       = EXCLUDED.name,
           sort_order = EXCLUDED.sort_order
+        WHERE dust_company_personnel.dust_company_id = EXCLUDED.dust_company_id
       `;
     }
   }
+}
+
+// Whether `companyCode` is the main workspace, the company the old shared
+// records belong to (api/lib/own-records.js names it; before that change no
+// margin is ever left out, and no company is).
+function holdsOldRecords(companyCode) {
+  try { return require('./lib/own-records').isOldRecordsOwner(companyCode) === true; }
+  catch { return false; }
 }

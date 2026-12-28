@@ -1630,7 +1630,10 @@ async function _syncPOs(sql, companyCode, division, list, tomb) {
             SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
                    d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
             FROM d
-            ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
             RETURNING record_tombstones.record_id
           )
           SELECT row_id FROM d
@@ -1789,7 +1792,10 @@ async function _deleteDropRows(sql, { companyCode, division, dropRows, by, via }
         SELECT ${companyCode}::text, 'daily_row', gone.division, gone.row_id, gone.division, 'deleted',
                gone.po_num, gone.snap, ${by || null}::text, ${via || null}::text
         FROM gone
-        ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+        ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+          deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+          po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+          deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
         RETURNING record_tombstones.record_id
       )
       SELECT row_id FROM gone

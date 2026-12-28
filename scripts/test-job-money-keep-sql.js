@@ -946,75 +946,190 @@ async function testMathis() {
   // rows on a job); Payroll's rate refresh re-prices only the labor rows an
   // approval put on a job, as the Payroll page's own button does, for a
   // payroll approver. The Timesheet's job and supervisor lists are read only.
+  // A job's bid lines (PR 4 G4) are saved by the pages' own line save,
+  // api/bid-items.js, whose money rules hold for Mathis too (pinned below).
   // Fuel entries, Fuel Admin's vehicles and statement matches, a driver's
   // haul report and a Quarry Sales draft are their own tables; the fuel
   // employee and quarry sales lists are read only.
   const handlers = Object.keys(invoke.HANDLERS).sort();
-  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\', the timesheets\', fuel\'s, the driver\'s and Quarry Sales\' alone',
-    JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\', the timesheets\', fuel\'s, the driver\'s, Quarry Sales\' and a job\'s bid lines\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['bid-items', 'company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'driver/schedule', 'email/report-schedules', 'employees', 'equipment-utilization', 'fuel-employees', 'fuel-statement-matches', 'fuel-submissions', 'fuel-vehicles', 'po-catalog', 'procurement', 'purchase-orders', 'quarry-sales-lists', 'quarry-sales-submissions', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
   // Manage Lists' entries and the supplier list (G6: list.entry.*, supplier.*)
   // are the division's lists key, never a job's (checked below); the CRM's
   // records (PR 5 G7: crm.*) its own keys, and its pick lists Turf's lists key;
-  // construction templates and Scale of Economy entries (PR 5 G8: cs.*, soe.*)
-  // the division's templates or scale key.
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs|soe)\./;
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template or Scale of Economy one',
-    kinds.length > 0 && kinds.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day'),
-    JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
+  // construction templates and Scale of Economy entries (PR 5 G8: cs.template.*,
+  // soe.*) the division's templates or scale key. A job's own record (PR 4
+  // G2: job.*) is merged into through the data handler, whose money rules
+  // and Mathis tier table hold for it (pinned below). `cs` is the templates'
+  // alone: a Construction Schedule kind is `conschedule.*` (G6), never `cs.*`.
+  // A job's bid lines (PR 4 G4: bid.*) through the pages' line save (pinned below).
+  // A library filing (docs8 B: library.file) is the Mathis library's own
+  // table, through its own module; the report logo (branding.logo) and a
+  // Safety Center post are the branding's and the Safety Center's, as above.
+  // A tag on a library file (docs8 E: tag.*) is the library's tag table,
+  // through its own module.
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin|library|tag)\./;
+  const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record, bid line, Mathis library or library tag one',
+    kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
+  assert('  (control) a stray Construction Schedule kind named cs.row, or a cs.* kind beside the templates\', is not one of them',
+    !kindsOk(kinds.concat('cs.row')) && !kindsOk(kinds.concat('cs.header')) && kindsOk(kinds.concat('cs.template.add')));
   const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
   // Its code, that is: a comment may name the flag (invoke.js says why it is
   // never sent), so comments are taken out first, as test-job-page-tabs-sync does.
   const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
-  // The data handler saves a job as well, so where Mathis runs it is pinned:
-  // the Scheduler board's rows, by that key's name, and nowhere else.
+  const srcOf = rel => { try { return strip(fs.readFileSync(path.join(ROOT, rel), 'utf8')); } catch (err) { return ''; } };
+  // The data handler saves a job as well, so where Mathis runs it is pinned,
+  // call line by call line: one row per call shape and file, each with the
+  // keys its builder may yield. A group's new call line is a new row.
   const dataUses = src.flatMap(f => (strip(fs.readFileSync(f, 'utf8')).match(/.*['"`]data\/\[key\]['"`].*/g) || [])
     .map(l => path.relative(ROOT, f) + ': ' + l.trim()));
-  const schedSrc = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/scheduler.js'), 'utf8');
-  // G6's list kinds POST one entry's change to the division's lists key
-  // (DIVISION_LISTS_KEY), every key they send taken from it.
-  const listsSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/lists.js'), 'utf8'));
   const { DIVISION_LISTS_KEY } = require(path.join(ROOT, 'api/lib/division-lists.js'));
-  // G7's CRM kinds POST one record's change to a CRM key (crm.js KEYS), a
-  // Turf opportunity's move to the Status Changes log, and a pick list's value
-  // to Turf's lists key: every key they send taken from those.
-  const crmSrc = strip(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js'), 'utf8'));
   const CRM_KEYS = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/crm.js')).KEYS;
-  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows), a division\'s lists and the CRM\'s keys alone, never a job\'s key',
-    dataUses.filter(u => !/^api\/lib\/mathis-actions\/kinds\/templates\.js: /.test(u)).length === 5
-      && dataUses.some(u => /^api\/lib\/mathis-actions\/invoke\.js: 'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/.test(u))
-      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/scheduler\.js: .*handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/.test(u))
-      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/lists\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
-      && /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(schedSrc)
-      && /\nconst keyOf = d => DIVISION_LISTS_KEY\[d\];\n/.test(listsSrc) && (listsSrc.match(/\bkey = [^;]+;/g) || []).every(x => x === 'key = keyOf(d);')
-      && Object.values(DIVISION_LISTS_KEY).every(k => /^fct_([a-z]+_)?lists$/.test(k))
-      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/crm\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(u))
-      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/crm\.js: .*handler: 'data\/\[key\]', method: 'POST', query: \{ key: STATUS_LOG_KEY \}/.test(u))
-      && /\nconst STATUS_LOG_KEY = 'fct_crm_status_log';\n/.test(crmSrc) && /\nconst LISTS_KEY = 'fct_lists';\n/.test(crmSrc)
-      && (crmSrc.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(LISTS_KEY,')
-      && (crmSrc.match(/\bkey = [^;]+;/g) || []).every(x => ['key = KEYS[d][type];', 'key = (KEYS[d] || {})[type];', 'key = KEYS[g.division][g.type];'].includes(x))
-      && Object.values(CRM_KEYS).flatMap(o => Object.values(o)).every(k => /^fct_(paving_)?crm_(people|companies|opportunities|fields)$/.test(k)),
-    dataUses.join(' | '));
-  // G8's template and Scale of Economy kinds POST one entry's change to the
-  // division's templates or scale key, every key they send taken from those.
-  const TPL_FILE = path.join(ROOT, 'api/lib/mathis-actions/kinds/templates.js');
-  const tplSrc = fs.existsSync(TPL_FILE) ? strip(fs.readFileSync(TPL_FILE, 'utf8')) : '';
-  const T8 = tplSrc ? require(TPL_FILE) : null;
-  const tplUses = dataUses.filter(u => /^api\/lib\/mathis-actions\/kinds\/templates\.js: /.test(u));
-  assert('…and for a division\'s construction templates or Scale of Economy entries, by those keys alone (G8)',
-    Boolean(T8) && tplUses.length === 1 && /^api\/lib\/mathis-actions\/kinds\/templates\.js: return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/.test(tplUses[0])
-      && (tplSrc.match(/\bkey = [^;`]+;/g) || []).every(x => x === 'key = tplKeyOf(d);' || x === 'key = scaleKeyOf(d);')
-      && T8.TPL_DIVS.every(d => /^fct_([a-z]+_)?conschedule_templates$/.test(T8.tplKeyOf(d)))
-      && T8.SCALE_DIVS.every(d => /^fct_([a-z]+_)?scale_manual$/.test(T8.scaleKeyOf(d))),
-    tplUses.join(' | '));
+  const T8 = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/templates.js'));
+  // Missing on the code before PR 4 G2: its row then fails rather than the whole section.
+  const JW = (() => { try { return require(path.join(ROOT, 'api/lib/mathis-actions/kinds/job-write.js')); } catch (err) { return null; } })();
+  const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
+  const KS = 'api/lib/mathis-actions/kinds/';
+  const SEK = require(path.join(ROOT, 'api/lib/scheduler-entries.js'));
+  const DATA_CALLS = [
+    // The handler itself, registered once.
+    { file: 'api/lib/mathis-actions/invoke.js', line: /^'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/, keys: () => true },
+    // The Scheduler board's rows (PR 3 G3), by that key's name.
+    { file: KS + 'scheduler.js', line: /handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/,
+      keys: s => /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(s) },
+    // A division's Manage Lists and supplier list (PR 5 G6): one entry's change
+    // POSTed to the division's lists key, every key taken from it.
+    { file: KS + 'lists.js', line: /^return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/,
+      keys: s => /\nconst keyOf = d => DIVISION_LISTS_KEY\[d\];\n/.test(s) && (s.match(/\bkey = [^;]+;/g) || []).every(x => x === 'key = keyOf(d);')
+        && Object.values(DIVISION_LISTS_KEY).every(k => /^fct_([a-z]+_)?lists$/.test(k)) },
+    // The CRM (PR 5 G7): a record's change to a CRM key, a pick list's value
+    // to Turf's lists key, and a Turf opportunity's move to the Status Changes log.
+    { file: KS + 'crm.js', line: /^return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/,
+      keys: s => /\nconst LISTS_KEY = 'fct_lists';\n/.test(s)
+        && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(LISTS_KEY,')
+        && (s.match(/\bkey = [^;]+;/g) || []).every(x => ['key = KEYS[d][type];', 'key = (KEYS[d] || {})[type];', 'key = KEYS[g.division][g.type];'].includes(x))
+        && Object.values(CRM_KEYS).flatMap(o => Object.values(o)).every(k => /^fct_(paving_)?crm_(people|companies|opportunities|fields)$/.test(k)) },
+    { file: KS + 'crm.js', line: /handler: 'data\/\[key\]', method: 'POST', query: \{ key: STATUS_LOG_KEY \}/,
+      keys: s => /\nconst STATUS_LOG_KEY = 'fct_crm_status_log';\n/.test(s) },
+    // Construction templates and Scale of Economy entries (PR 5 G8): one
+    // entry's change POSTed to the division's templates or scale key.
+    { file: KS + 'templates.js', line: /^return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/,
+      keys: s => (s.match(/\bkey = [^;`]+;/g) || []).every(x => x === 'key = tplKeyOf(d);' || x === 'key = scaleKeyOf(d);')
+        && T8.TPL_DIVS.every(d => /^fct_([a-z]+_)?conschedule_templates$/.test(T8.tplKeyOf(d)))
+        && T8.SCALE_DIVS.every(d => /^fct_([a-z]+_)?scale_manual$/.test(T8.scaleKeyOf(d))) },
+    // The crew Scheduler's bookings, site times, notes and crews (PR 7E G3):
+    // one booking, time, note or crew op POSTed to the Scheduler's bookings or
+    // crews key (scheduler-entries.js), never a job's.
+    { file: KS + 'sched-bookings.js', line: /^const call = \(key, body\) => \(\{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}, body \}\);$/,
+      keys: s => /\nconst ASSIGN_KEY = SE\.ASSIGN_KEY;\nconst CREWS_KEY = SE\.CREWS_KEY;\n/.test(s)
+        && (s.match(/(?<![.\w])call\([^,)]*,/g) || []).every(x => x === 'call(ASSIGN_KEY,' || x === 'call(CREWS_KEY,')
+        && SEK.ASSIGN_KEY === 'fct_scheduler_assignments' && SEK.CREWS_KEY === 'fct_scheduler_crews' },
+    // A job's own record (PR 4 G2): a merge on the version read, asking for
+    // the version written, into a job record key alone (jobKeyOf), whatever
+    // the division or id. The one call ./job-write.js makes...
+    { file: KS + 'job-write.js', line: /^const call = \{ handler: 'data\/\[key\]', method: 'PATCH', query: \{ key, versions: '1' \}, body: \{ fields, baseVersion: at\.base \} \};$/,
+      keys: s => /\nconst jobKeyOf = \(d, id\) => `\$\{PREFIX\[d\]\}project_\$\{id\}`;\n/.test(s)
+        && Boolean(JW) && JW.JOB_DIVISIONS.length === 4 && JW.JOB_DIVISIONS.every(d => ['j1', 'a-2_b', String(Date.now())].every(id => JV.isJobRecordKey(JW.jobKeyOf(d, id)))) },
+    // ...and the copy the job kinds' cards record of it, keyed the same way.
+    { file: KS + 'jobs.js', line: /^const callOf = \(key, fields\) => \(\{ handler: 'data\/\[key\]', method: 'PATCH', query: \{ key, versions: '1' \}, body: \{ fields \} \}\);$/,
+      // Every key it declares is a job record's; every write's key is the
+      // card's own (keyParts reads the request's key, set from those).
+      keys: s => (s.match(/\bconst key = [^;]+;/g) || []).length > 0 && (s.match(/\bconst key = [^;]+;/g) || []).every(x => x === 'const key = W.jobKeyOf(d, job.id);')
+        && (s.match(/\bconst \{ key \} = [^;]+;/g) || []).every(x => x === 'const { key } = keyParts(item);')
+        && /\nconst keyParts = item => \{\n\s+const req = item\.request \|\| \{\};\n\s+return \{ key: txt\(req\.key\)/.test(s)
+        && (s.match(/\bW\.patchJob\([^)]*\)/g) || []).every(x => /^W\.patchJob\(ctx, key, /.test(x))
+        && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,') },
+    // PR 4 G3: a job's invoices, Turf's combined invoices and contract by
+    // year, the same merge, each key a job record's (jobKeyOf), each call
+    // built from one (callOf) and run as built.
+    { file: KS + 'invoices.js', line: /^const callOf = \(key, fields\) => \(\{ handler: 'data\/\[key\]', method: 'PATCH', query: \{ key, versions: '1' \}, body: \{ fields \} \}\);$/,
+      keys: s => (s.match(/\bconst key = [^;]+;/g) || []).length > 0
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => /^const key = W\.jobKeyOf\((?:d|TURF), (?:job\.id|st\.projId|r\.job\.id|id)\);$/.test(x))
+        && /\nconst keyParts = item => \{\n\s+const req = item\.request \|\| \{\};\n\s+return \{ key: txt\(req\.key\)/.test(s)
+        && (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,' || x === 'callOf(w.key,')
+        && (s.match(/\bC\.runCall\([^)]*/g) || []).every(x => /^C\.runCall\(ctx, call\b/.test(x)) },
+    // A job's Construction Schedule (PR 4 G6): the tab's whole save on the
+    // version read, asking for the version written, into a schedule key alone
+    // (scheduleKeyOf), whatever the division or id...
+    { file: KS + 'conschedule.js', line: /^const call = \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \};$/,
+      keys: s => /\nconst keyFor = s => W\.scheduleKeyOf\(s\.d, s\.job\.id\);\n/.test(s) && /\nconst baseRequest = s => \(\{ key: keyFor\(s\), /.test(s)
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => x === 'const key = keyFor(s);' || x === 'const key = item.request.key;')
+        && Boolean(JW) && ['turf', 'kiewit', 'mansio'].every(d => ['j1', 'a-2_b', String(Date.now())].every(id => JV.isScheduleKey(JW.scheduleKeyOf(d, id)))) },
+    // ...and the copy its cards record of it, keyed the same way.
+    { file: KS + 'conschedule.js', line: /^const callOf = \(key, what\) => \(\{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ change: what \} \}\);$/,
+      keys: s => (s.match(/\bcallOf\([^,]+,/g) || []).every(x => x === 'callOf(key,') },
+    // A new job (PR 4 G5): the record made under a new job record key
+    // (jobKeyOf, the same rule as G2's row above), sent with the create knob
+    // and nothing else...
+    { file: KS + 'jobs.js', line: /^request: \{ key, id, number: num, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value \} \} \} \}\],$/,
+      keys: s => (s.match(/\bC\.runCall\([^)]*\{ mathis: [^)]*\)/g) || []).join() === 'C.runCall(ctx, call, { mathis: { create: true } })' && require(path.join(ROOT, 'api/lib/mathis-knobs.js')).KNOBS.includes('create') },
+    // ...and a Turf job's archive or restore: the record read, its archive
+    // fields set, a whole save on the version read, into the same key.
+    { file: KS + 'jobs.js', line: /^request: \{ key, id: job\.id, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \},$/,
+      keys: s => /\nfunction archivePolicy\(authz, d\) \{\n[^]*?if \(d !== 'turf'\) return \{ ok: false/.test(s) },
+    { file: KS + 'jobs.js', line: /^const call = \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \};$/,
+      keys: s => /const \{ key, id \} = keyParts\(item\);\n\s+const at = await W\.baseFor\(ctx, key, current\);/.test(s) },
+    // A division's bonus figures (PR 4 G5): the Financials tab's whole save
+    // of them on the version read, into the division's bonus key alone.
+    { file: KS + 'fin-settings.js', line: /^request: \{ key, call: \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value: after \} \} \} \}\],$/,
+      keys: s => /\nconst keyOf = d => `\$\{W\.PREFIX\[d\]\}fin_settings`;\n/.test(s)
+        && (s.match(/\bconst key = [^;]+;/g) || []).every(x => x === 'const key = keyOf(d);' || x === 'const key = keyOfItem(item);')
+        && Boolean(JW) && JW.JOB_DIVISIONS.every(d => JV.isBonusKey(`${JW.PREFIX[d]}fin_settings`)) },
+    { file: KS + 'fin-settings.js', line: /^const a = await C\.runCall\(ctx, \{ handler: 'data\/\[key\]', method: 'PUT', query: \{ key, versions: '1' \}, body: \{ value, baseVersion: at\.base \} \}\);$/,
+      keys: s => /\n\s+const key = keyOfItem\(item\);\n\s+const at = await W\.baseFor\(ctx, key, current\);/.test(s) },
+  ];
+  // Every use is exactly one row's line in that row's file, each row has its
+  // one line, and each row's keys hold.
+  function callsOk(uses, readSrc) {
+    const files = DATA_CALLS.map(r => r.file);
+    const matched = uses.map(u => DATA_CALLS.filter(r => u.startsWith(r.file + ': ') && r.line.test(u.slice(r.file.length + 2))));
+    const bad = uses.filter((u, i) => matched[i].length !== 1 || !files.some(f => u.startsWith(f + ': ')));
+    const counts = DATA_CALLS.map(r => matched.filter(m => m.includes(r)).length);
+    const keysBad = DATA_CALLS.filter(r => !r.keys(readSrc(r.file)));
+    return { ok: !bad.length && counts.every(n => n === 1) && !keysBad.length, bad, counts, keysBad: keysBad.map(r => r.file) };
+  }
+  const calls = callsOk(dataUses, srcOf);
+  assert('the data handler is run for the Scheduler board\'s rows, a division\'s lists, the CRM\'s keys, the templates and Scale of Economy keys, the Scheduler\'s bookings and crews keys, and a job\'s own record alone, each by its one call line and its own keys',
+    calls.ok, JSON.stringify(calls) + ' | ' + dataUses.join(' | '));
+  // The table stays red for what it is there to catch.
+  const jobsFile = KS + 'jobs.js';
+  const withJobsSrc = text => rel => (rel === jobsFile ? text : srcOf(rel));
+  assert('  (control) a job kind that merges into a key that is not a job record\'s is refused by it',
+    !callsOk(dataUses, withJobsSrc(srcOf(jobsFile).replace('const key = W.jobKeyOf(d, job.id);', "const key = 'fct_scheduler_rows';"))).ok
+      && !callsOk(dataUses.concat(`${jobsFile}: request: { call: { handler: 'data/[key]', method: 'PATCH', query: { key: 'fct_scheduler_rows' }, body: { fields } } },`), srcOf).ok
+      && !callsOk(dataUses.concat(`${KS}conschedule.js: return { handler: 'data/[key]', method: 'PUT', query: { key } };`), srcOf).ok);
+  const invFile = KS + 'invoices.js';
+  assert('  (control) an invoice kind that merges into a key that is not a job record\'s is refused by it',
+    !callsOk(dataUses, rel => (rel === invFile ? srcOf(invFile).replace('const key = W.jobKeyOf(TURF, id);', "const key = 'fct_scheduler_rows';") : srcOf(rel))).ok
+      && !callsOk(dataUses, rel => (rel === invFile ? srcOf(invFile).replace('callOf(key, send)', 'callOf(ROWS_KEY, send)') : srcOf(rel))).ok);
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',
     /costFree/.test(strip("body: JSON.stringify({ value, costFree: true }), // costFree")) && !/costFree/.test(strip('// never sends `costFree`\n/* costFree */ const a = 1;')));
+  // A job's bid lines (PR 4 G4): the line save is registered once, and its one
+  // call line puts one line, by its id, into a job record key, on the version
+  // read, asking for the version written, with `add` and `after` only for an
+  // insert. The knobs (bidLine, markComplete) ride beside it, never in it.
+  const BID_CALLS = [
+    { file: 'api/lib/mathis-actions/invoke.js', line: /^'bid-items':\s+\(\) => require\('\.\.\/\.\.\/bid-items'\),$/ },
+    { file: KS + 'bid-lines.js', line: /^const lineCall = \(key, jobId, bidItem, baseVersion, add, after\) => \(\{ handler: 'bid-items', method: 'PUT', query: \{ id: txt\(bidItem && bidItem\.id\), projectId: jobId, projectKey: key, versions: '1' \}, body: Object\.assign\(\{ bidItem, baseVersion, ts: Date\.now\(\) \}, add \? \{ add: true \} : \{\}, after !== undefined \? \{ after \} : \{\}\) \}\);$/ },
+  ];
+  const bidUses = src.flatMap(f => (strip(fs.readFileSync(f, 'utf8')).match(/.*['"`]bid-items['"`].*/g) || []).map(l => path.relative(ROOT, f) + ': ' + l.trim()));
+  const bidOk = uses => uses.length === BID_CALLS.length && BID_CALLS.every(r => uses.filter(u => u.startsWith(r.file + ': ') && r.line.test(u.slice(r.file.length + 2))).length === 1);
+  const BL = (() => { try { return require(path.join(ROOT, KS + 'bid-lines.js')); } catch (err) { return null; } })();
+  assert('the bid line save is run by its one call line, each card\'s key a job record\'s (the job write\'s jobKeyOf)', bidOk(bidUses)
+    && /\bconst key = W\.jobKeyOf\(/.test(srcOf(KS + 'bid-lines.js')) && (srcOf(KS + 'bid-lines.js').match(/\bconst key = [^;]+;/g) || []).every(x => /^const key = W\.jobKeyOf\(/.test(x) || x === 'const key = txt(req.key);')
+    && Boolean(BL) && BL._test.lineCall('k', 'j', { id: 'l1' }, 'v').body.add === undefined && !('after' in BL._test.lineCall('k', 'j', { id: 'l1' }, 'v').body), bidUses.join(' | '));
+  assert('  (control) a second call line, or one that drops the version, is refused by it',
+    !bidOk(bidUses.concat(`${KS}invoices.js: return { handler: 'bid-items', method: 'PUT', query: {} };`))
+      && !bidOk(bidUses.map(u => u.replace("projectKey: key, versions: '1' }", 'projectKey: key }'))));
   // Were one to save a bid line or a job: run through invoke as Mathis runs a
   // handler (the confirming login's token, the current build, the body as
   // built), a level 2's price change is refused with the sentence, and a
   // level 3's goes through.
+  const hadBid = invoke.HANDLERS['bid-items'];
   invoke.HANDLERS['bid-items'] = () => H.bid;
   invoke.HANDLERS['data'] = () => H.data;
   try {
@@ -1028,14 +1143,17 @@ async function testMathis() {
     cur.bidItems[0].unit_cost = 432.17;
     v = await versionNow(job.key);
     r = await quiet(() => invoke.invoke('data', { method: 'PUT', query: { key: job.key }, body: { value: cur, baseVersion: v }, authorization: 'Bearer ' + U.T_L2.token }));
-    assert('…a level 2\'s job save with a new price: 409, nothing changed', r.status === 409 && r.body.error === 'Reload'
+    // (PR 4 G5: a marked whole save of a job record is an archive or a
+    // restore of a Turf job at level 3 and admin, so a level 2's is refused
+    // there, before the money rule's 409 Reload.)
+    assert('…a level 2\'s job save with a new price: refused (403), nothing changed', r.status === 403 && r.body.error === 'Refused'
       && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
     v = await versionNow(job.key);
     r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
       body: { bidItem: line('mt', 432.17), ts: Date.now(), baseVersion: v }, authorization: 'Bearer ' + U.T_L3.token }));
     assert('…a level 3\'s: 200, as before', r.status === 200 && (await lineAt(job.key, 'mt')).unit_cost === 432.17, JSON.stringify(r));
   } finally {
-    delete invoke.HANDLERS['bid-items'];
+    if (hadBid) invoke.HANDLERS['bid-items'] = hadBid; else delete invoke.HANDLERS['bid-items'];
     delete invoke.HANDLERS['data'];
   }
 }

@@ -28,7 +28,12 @@
  *     with the line saying why, in plain words with its size; the question
  *     is answered (not "could not answer"), the model is handed no picture,
  *     only the note of its size; under the question "Attached: … (file
- *     only)"; several dropped together say it on that file's own line;
+ *     only)"; several dropped together say it on that file's own line.
+ *     Where the library's answer says this login may have it read again
+ *     (canReread), the line points to Read again in the Library, as the
+ *     floating panel's does (the owner's yes, 2026-12-26); one whose answer
+ *     says canReread false, and a 9,000 x 9,000 one (past what the copies
+ *     cover), keep "but cannot read it";
  *   - one exactly 8,000 px wide goes as before: a plain chip, no line, the
  *     model handed it byte for byte;
  *   - the Mathis page's Library drawer: such a picture attached from the
@@ -40,7 +45,17 @@
  *     the line is the library's own words, never that it is too big;
  *   - a job page's floating panel (tracker.html), which files nothing: the
  *     same drop and pick are stored byte for byte, put no chip on, and the
- *     line says why as a refusal; a question after carries nothing;
+ *     line says why as a refusal; a question after carries nothing. Where
+ *     the library's answer says this login may have it read again
+ *     (canReread: the reader refused it for its size when no smaller copies
+ *     could be made), the line points to Read again in the Library on the
+ *     Mathis page (the owner's "Use recommendations", 2026-12-25); a
+ *     9,000 x 9,000 one (past what the copies cover, canReread false), one
+ *     whose answer says canReread false, and one whose answer does not say
+ *     (no canReread at all), are told to attach a smaller copy, as before.
+ *     One whose sides the page cannot read (its header's check sum wrong)
+ *     but the library's reader refuses for them is pointed to Read again
+ *     too, in a line that names no size;
  *   - one the library could read text from (a reader that returns text):
  *     a plain chip, the line says Mathis reads its text instead, and the
  *     model is handed that text, not the picture; on the panel, and on the
@@ -50,6 +65,26 @@
  *     load): on the Mathis page the question is answered and the model gets
  *     the note, not the picture; on the panel the question is refused with
  *     the server's sentence, before the model is asked.
+ *   - read from smaller copies (the owner, 2026-12-23): since that change the
+ *     library's reader reads such a picture from temporary smaller copies
+ *     made in the server's Chromium (api/lib/picture-pieces.js). The
+ *     sections above run as when none can be made (the reader's Chromium
+ *     does not start), which keeps every line they check. With Chromium:
+ *     a 9,000 x 400 PNG dropped on the Mathis page and a 1,500 x 12,000 PNG
+ *     picked on a job page's panel are stored byte for byte and get their
+ *     text read (the reader handed only copies within its limits, four and
+ *     five of them, never the picture); each is a plain chip with the line
+ *     saying Mathis reads its text instead; the question hands the model
+ *     that text, not the picture; nothing but the text is stored.
+ *   - Read again in the Library drawer (the owner, 2026-12-23): a 1,500 x
+ *     12,000 picture refused when no copies could be made is offered Read
+ *     again as the real listing gives it, with the line "Too large to read
+ *     as uploaded. Use Read again to read it from smaller copies. The
+ *     original is kept."; Read again reads it from five copies (ready, its
+ *     chip no longer "file only"); a 9,000 x 9,000 one (past what the copies
+ *     cover) keeps its own sentence and no Read again. A Read again whose
+ *     copies cannot be made just then says so in the drawer's line (not
+ *     "Use Read again" over again), and the row keeps its Read again.
  *
  * The stand-in model answers 400, as the API does, for any picture past
  * 8,000 px a side that it is handed; it knows the pictures by fingerprint
@@ -74,6 +109,9 @@ const ROOT = path.resolve(__dirname, '..');
 const CHROME = [process.env.PW_CHROMIUM, process.env.CHROME_EXECUTABLE_PATH, '/opt/pw-browsers/chromium', '/opt/pw-browsers/chromium-1194/chrome-linux/chrome']
   .find(p => p && fs.existsSync(p));
 if (!CHROME) { console.log('no Chrome/Chromium on this box — skipping'); process.exit(0); }
+// The library's reader makes a big picture's copies in the server's own
+// Chromium (api/lib/pdf.js launchBrowser): the same binary.
+if (!process.env.CHROME_EXECUTABLE_PATH) process.env.CHROME_EXECUTABLE_PATH = CHROME;
 
 const { Pool } = require('pg');
 const URL_ = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
@@ -113,7 +151,13 @@ async function until(fn, timeout = 6000) {
 const LIMIT_WORDS = '8,000 pixels wide or tall at most';
 const head = sides => `This picture is ${sides} pixels: too big for Mathis to look at (${LIMIT_WORDS})`;
 const FILE_LINE = sides => `${head(sides)}, and no text could be read from it. Mathis can file it onto an order or into Documents, but cannot read it.`;
+// The Mathis page's own line for a picture the library says this login may have read again.
+const FILE_AGAIN_LINE = sides => `${head(sides)}, and no text could be read from it. Mathis can file it onto an order or into Documents. Open it in the Library and use Read again to read it.`;
 const PANEL_LINE = sides => `${head(sides)}, and no text could be read from it. It is kept in your library, but it cannot go with a question. Attach a smaller copy instead.`;
+// The same refusal for a picture the library says this login may have read again.
+const PANEL_AGAIN_LINE = sides => `${head(sides)}, and no text could be read from it. It is kept in your library. Open it in the Library on the Mathis page and use Read again to read it.`;
+// …for one whose size in pixels the page could not read.
+const PANEL_AGAIN_NO_SIZE = `This picture is too big for Mathis to look at (${LIMIT_WORDS}), and no text could be read from it. It is kept in your library. Open it in the Library on the Mathis page and use Read again to read it.`;
 const TEXT_LINE = sides => `${head(sides)}, so Mathis reads the text in it instead.`;
 const SERVER_409 = (title, sides) => `"${title}" is ${sides} pixels: too big for Mathis to look at (${LIMIT_WORDS}), and no text could be read from it, so the question was not sent. It is still in your library. Attach a smaller copy instead.`;
 const MODEL_NOTE = sides => `This picture is ${sides} pixels: too big to be shown to you (${LIMIT_WORDS})`;
@@ -199,6 +243,16 @@ function png(w, h, salt) {
   SIDES.set(sha(b), [w, h]);
   return b;
 }
+// The same PNG with its header's check sum (the IHDR's CRC) made wrong: the
+// page's reader of a picture's sides (mathis.js pictureSize) gives no size
+// for it, while the library's scan reader (doc-ocr.js imageSize) still reads
+// w x h from it.
+function badSumPng(w, h, salt) {
+  const b = Buffer.from(png(w, h, salt));
+  b[29] ^= 0xff;
+  SIDES.set(sha(b), [w, h]);
+  return b;
+}
 // A progressive JPEG's header (SOF2), w x h, and a little scan.
 function jpeg(w, h, salt) {
   const seg = (m, p) => Buffer.concat([Buffer.from([0xff, m, (p.length + 2) >> 8, (p.length + 2) & 255]), Buffer.from(p)]);
@@ -267,6 +321,12 @@ OCR._deps.env = { ANTHROPIC_API_KEY: 'sk-ant-test-stub' };
 const READER = { text: false };
 const TEXT_READER = { ocrDocument: async () => ({ pages: [{ page: 1, text: 'Sample gate ticket zqlbigtok, 18 tons.' }] }) };
 LIB._deps.docOcr = () => (READER.text ? TEXT_READER : OCR);
+// Whether the reader can make a big picture's smaller copies: not in the
+// sections written before they could be made (its Chromium does not start,
+// so it refuses such a picture as it always did); yes in "Read from smaller
+// copies" (the server's real Chromium).
+const NO_CHROME = async () => { throw new Error('the reader\'s Chromium does not start in this section'); };
+OCR._deps.launch = NO_CHROME;
 
 // ── The company ─────────────────────────────────────────────────────────────
 const CO = 'BIGPIC';
@@ -315,7 +375,7 @@ async function stored(filename) {
 }
 
 // ── The server ──────────────────────────────────────────────────────────────
-const st = { calls: [], oldWidget: null, damage: false };
+const st = { calls: [], oldWidget: null, damage: false, noReread: false, rereadUnsaid: false };
 const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.mjs': 'text/javascript' };
 function readBody(req) {
   return new Promise(resolve => {
@@ -367,6 +427,19 @@ const server = http.createServer(async (req, res) => {
     if (!h) return send(200, stub(p));
     res.status = c => { res.statusCode = c; return res; };
     res.json = o => {
+      // A finish answer that says this login may not have it read again
+      // (st.noReread), whatever the library found: the line must follow it.
+      if (st.noReread && p === '/api/ai/mathis-library' && body && body.action === 'finish' && o && o.document) {
+        o = Object.assign({}, o, { document: Object.assign({}, o.document, { canReread: false }) });
+      }
+      // A finish answer that does not say (no canReread at all, st.rereadUnsaid):
+      // only an answer that says yes may point to Read again.
+      if (st.rereadUnsaid && p === '/api/ai/mathis-library' && body && body.action === 'finish' && o && o.document) {
+        const doc = Object.assign({}, o.document);
+        call.unsaid = 'canReread' in doc;
+        delete doc.canReread;
+        o = Object.assign({}, o, { document: doc });
+      }
       call.status = res.statusCode;
       if (!res.headersSent) res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(o));
@@ -565,7 +638,12 @@ async function sectionConsole() {
     sd && sd.sha === sha(gate) && sd.doc.status === 'no_text' && sd.doc.error_code === 'too_big_to_read', sd && sd.doc);
   ok('  never drawn or decoded on the page (its size is read from its bytes)', d.decodes.length === 0, d.decodes);
   ok('  it goes on as a "file only" chip', d.chips.length === 1 && d.chips[0].title === 'Sample gate photo' && d.chips[0].tags.join() === 'file only', d.chips);
-  ok('  and the line says why, in plain words with its size (not as a refusal)', d.line && !d.line.err && d.line.text === FILE_LINE('9,000 \u00d7 40'), d.line);
+  // What the library says of it to this login now (its own answer, as the page reads it).
+  const offered = id => page.evaluate(i => window.Mathis.library.get(i).then(x => x.canReread), id).catch(e => 'threw: ' + e.message);
+  ok('  (setup) no smaller copies could be made, and the library offers this login Read again (canReread)',
+    sd && (await offered(sd.doc.id)) === true, sd && sd.doc);
+  ok('* and the line says why, in plain words with its size (not as a refusal), and points to Read again in the Library',
+    d.line && !d.line.err && d.line.text === FILE_AGAIN_LINE('9,000 \u00d7 40'), d.line);
   const a = await ask(page, 'What does this sample gate photo show?');
   ok('the question is answered (not "' + NO_ANSWER + '")', a.status === 200 && a.errs.length === 0 && a.attachments && a.attachments.length === 1
     && Number(a.attachments[0]) === Number(sd && sd.doc.id), [a.status, a.errs, a.attachments]);
@@ -580,8 +658,8 @@ async function sectionConsole() {
   const sp = await stored('Sample tall photo.jpg');
   ok('a 600 x 9,000 progressive JPEG PICKED with the paperclip: stored byte for byte, never decoded here',
     p.up.length === 1 && sp && sp.sha === sha(tall) && sp.doc.error_code === 'too_big_to_read' && p.decodes.length === 0, [p.up, sp && sp.doc, p.decodes]);
-  ok('  a "file only" chip, and the line with its size', p.chips.length === 1 && p.chips[0].tags.join() === 'file only'
-    && p.line && !p.line.err && p.line.text === FILE_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
+  ok('* a "file only" chip, and the line with its size, pointing to Read again', p.chips.length === 1 && p.chips[0].tags.join() === 'file only'
+    && p.line && !p.line.err && p.line.text === FILE_AGAIN_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
   const a2 = await ask(page, 'Read this sample photo.');
   ok('  the question is answered; no picture to the model, the note of its size', a2.status === 200 && a2.errs.length === 0 && a2.images.length === 0
     && a2.words.includes(MODEL_NOTE('600 \u00d7 9,000')) && a2.note === 'Attached: Sample tall photo (file only)', [a2.status, a2.errs, a2.note]);
@@ -606,9 +684,24 @@ async function sectionConsole() {
   await until(async () => starts().length >= s0 + 2 && !(await page.evaluate(() => window.Mathis.library.uploading())), 30000);
   await sleep(400);
   const bc = await chipInfo(page), bl = await line(page);
-  ok('dropped together with a note: both go on, the picture "file only", and its own line names it and says why',
+  ok('* dropped together with a note: both go on, the picture "file only", and its own line names it and says why, pointing to Read again',
     bc.length === 2 && bc.some(c => c.title === 'Sample batch photo' && c.tags.join() === 'file only') && bc.some(c => c.title === 'Sample gate note' && !c.tags.length)
-      && bl && !bl.err && bl.text === '\u201cSample batch photo.png\u201d: ' + FILE_LINE('9,000 \u00d7 40'), [bc, bl]);
+      && bl && !bl.err && bl.text === '\u201cSample batch photo.png\u201d: ' + FILE_AGAIN_LINE('9,000 \u00d7 40'), [bc, bl]);
+  await clearChips(page);
+
+  // The library's answer decides it, never the page: the same kind of
+  // picture whose finish answer says canReread false keeps the line it had.
+  st.noReread = true;
+  let n;
+  try {
+    const gate2 = png(9000, 40, 'console gate no reread');
+    await make(page, 'gate2', gate2, 'Sample gate photo two.png', 'image/png');
+    n = await put(page, 'drop', 'gate2');
+  } finally { st.noReread = false; }
+  const sn = await stored('Sample gate photo two.png');
+  ok('a 9,000 x 40 PNG whose finish answer says canReread false: a "file only" chip, and the line says Mathis cannot read it, never Read again',
+    sn && sn.doc.error_code === 'too_big_to_read' && n.chips.length === 1 && n.chips[0].tags.join() === 'file only'
+      && n.line && !n.line.err && n.line.text === FILE_LINE('9,000 \u00d7 40') && !/Read again/.test(n.line.text), [n.chips, n.line]);
   await clearChips(page);
 
   // Past the reader's byte limit (3,750,000) but under the one for going as
@@ -706,15 +799,74 @@ async function sectionPanel() {
   const sd = await stored('Sample panel gate.png');
   ok('a job page\'s floating panel: a 9,000 x 40 PNG DROPPED is stored byte for byte, never decoded here',
     d.r.prevented && d.up.length === 1 && sd && sd.sha === sha(gate) && d.decodes.length === 0, [d.up, d.decodes]);
-  ok('  no chip (the panel files nothing), and the line says why, as a refusal', d.chips.length === 0 && d.line && d.line.err
-    && d.line.text === PANEL_LINE('9,000 \u00d7 40'), [d.chips, d.line]);
+  // What the library says of it to this login now (its own answer, as the page reads it).
+  const offered = id => page.evaluate(i => window.Mathis.library.get(i).then(x => x.canReread), id).catch(e => 'threw: ' + e.message);
+  ok('  (setup) refused for its size when no smaller copies could be made, and the library offers this login Read again (canReread)',
+    sd && sd.doc.status === 'no_text' && sd.doc.error_code === 'too_big_to_read' && (await offered(sd.doc.id)) === true, sd && sd.doc);
+  ok('* no chip (the panel files nothing), and the line says why, as a refusal, and points to Read again in the Library on the Mathis page',
+    d.chips.length === 0 && d.line && d.line.err && d.line.text === PANEL_AGAIN_LINE('9,000 \u00d7 40'), [d.chips, d.line]);
 
   const tall = jpeg(600, 9000, 'panel tall');
   await make(page, 'tall', tall, 'Sample panel tall.jpg', 'image/jpeg');
   const p = await put(page, 'pick', 'tall');
   const sp = await stored('Sample panel tall.jpg');
-  ok('  a 600 x 9,000 JPEG PICKED: stored byte for byte, no chip, the line with its size', p.up.length === 1 && sp && sp.sha === sha(tall)
-    && p.decodes.length === 0 && p.chips.length === 0 && p.line && p.line.err && p.line.text === PANEL_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
+  ok('* a 600 x 9,000 JPEG PICKED: stored byte for byte, no chip, the line with its size, pointing to Read again', p.up.length === 1 && sp && sp.sha === sha(tall)
+    && p.decodes.length === 0 && p.chips.length === 0 && p.line && p.line.err && p.line.text === PANEL_AGAIN_LINE('600 \u00d7 9,000'), [p.chips, p.line]);
+
+  // Past what the smaller copies cover (81 million pixels): the library
+  // offers no Read again, so the line says to attach a smaller copy.
+  const huge = png(9000, 9000, 'panel huge');
+  await make(page, 'huge', huge, 'Sample panel aerial.png', 'image/png');
+  const h = await put(page, 'drop', 'huge');
+  const sh = await stored('Sample panel aerial.png');
+  ok('a 9,000 x 9,000 PNG DROPPED on the panel (past what smaller copies cover): stored byte for byte, refused for its size, never offered Read again',
+    h.up.length === 1 && sh && sh.sha === sha(huge) && sh.doc.status === 'no_text' && sh.doc.error_code === 'too_big_to_read' && (await offered(sh.doc.id)) === false,
+    sh && sh.doc);
+  ok('  no chip, and the line says to attach a smaller copy, never Read again', h.chips.length === 0 && h.line && h.line.err
+    && h.line.text === PANEL_LINE('9,000 \u00d7 9,000') && !/Read again/.test(h.line.text), [h.chips, h.line]);
+  // The library's answer decides it, never the page: the same kind of
+  // picture whose finish answer says canReread false is told to attach a
+  // smaller copy.
+  st.noReread = true;
+  let n;
+  try {
+    const gate2 = png(9000, 40, 'panel gate no reread');
+    await make(page, 'gate2', gate2, 'Sample panel gate two.png', 'image/png');
+    n = await put(page, 'drop', 'gate2');
+  } finally { st.noReread = false; }
+  const sn = await stored('Sample panel gate two.png');
+  ok('a 9,000 x 40 PNG whose finish answer says canReread false: the line says to attach a smaller copy, never Read again',
+    sn && sn.doc.error_code === 'too_big_to_read' && n.chips.length === 0 && n.line && n.line.err
+      && n.line.text === PANEL_LINE('9,000 \u00d7 40') && !/Read again/.test(n.line.text), [n.chips, n.line]);
+  // A finish answer that does not say whether this login may have it read
+  // again (no canReread at all): told to attach a smaller copy. Only a yes
+  // points to Read again.
+  st.rereadUnsaid = true;
+  let un;
+  const unsaidAt = st.calls.length;
+  try {
+    const gate3 = png(9000, 40, 'panel gate unsaid');
+    await make(page, 'gate3', gate3, 'Sample panel gate three.png', 'image/png');
+    un = await put(page, 'drop', 'gate3');
+  } finally { st.rereadUnsaid = false; }
+  const su = await stored('Sample panel gate three.png');
+  ok('  (setup) its finish answer went without canReread (the library itself would offer Read again)',
+    st.calls.slice(unsaidAt).some(c => c.unsaid === true) && su && su.doc.error_code === 'too_big_to_read' && (await offered(su.doc.id)) === true,
+    su && su.doc);
+  ok('* a 9,000 x 40 PNG whose finish answer does not say (no canReread): the line says to attach a smaller copy, never Read again',
+    un.chips.length === 0 && un.line && un.line.err && un.line.text === PANEL_LINE('9,000 \u00d7 40') && !/Read again/.test(un.line.text), [un.chips, un.line]);
+  // One whose sides the page cannot read (its header's check sum wrong), that
+  // the library's reader reads as 9,000 x 40 and refuses for them: the line
+  // names no size, and points to Read again where the library offers it.
+  const blind = badSumPng(9000, 40, 'panel gate blind');
+  await make(page, 'blind', blind, 'Sample panel gate four.png', 'image/png');
+  const bl = await put(page, 'drop', 'blind');
+  const sb = await stored('Sample panel gate four.png');
+  ok('  (setup) a 9,000 x 40 PNG whose header\'s check sum is wrong: stored byte for byte, refused for its sides (the reader read them), and the library offers Read again',
+    bl.up.length === 1 && sb && sb.sha === sha(blind) && sb.doc.status === 'no_text' && sb.doc.error_code === 'too_big_to_read'
+      && /\b9000 \u00d7 40 pixels\b/.test(String(sb.doc.error)) && (await offered(sb.doc.id)) === true, sb && sb.doc);
+  ok('* its size unknown to the page: no chip, and the line says it is too big, with no size, and points to Read again',
+    bl.chips.length === 0 && bl.decodes.length === 0 && bl.line && bl.line.err && bl.line.text === PANEL_AGAIN_NO_SIZE, [bl.chips, bl.line]);
   const a = await ask(page, 'How many sample jobs are in progress?');
   ok('  a question asked after carries nothing, and is answered', a.status === 200 && !(Array.isArray(a.attachments) && a.attachments.length)
     && a.errs.length === 0 && a.images.length === 0, [a.status, a.attachments, a.errs]);
@@ -736,6 +888,157 @@ async function sectionPanel() {
   } finally { READER.text = false; }
   ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
   await ctx.close();
+}
+
+// What the reader handed the model since read[] held n requests: each
+// request's pictures, by their sizes read from their own bytes.
+const PICS = require(path.join(ROOT, 'api/lib/picture-size.js'));
+const { resizedSize } = require(path.join(ROOT, 'api/lib/plan-render.js'));
+const readSince = n => read.slice(n).map(b => imagesIn(b).map(i => ({ data: i.source.data, size: PICS.pictureSize(Buffer.from(i.source.data, 'base64')) })));
+const keptSharp = sz => Boolean(sz) && sz.width <= 8000 && sz.height <= 8000 && resizedSize(sz.width, sz.height).join() === [sz.width, sz.height].join();
+const chunksOf = async id => (await q('SELECT body FROM mathis_library_chunks WHERE doc_id = $1 ORDER BY chunk_no', [id])).map(r => r.body);
+
+async function sectionCopies() {
+  OCR._deps.launch = null;   // the server's real Chromium
+  try {
+    // The Mathis page: a 9,000 x 400 PNG DROPPED.
+    const ctx = await newContext();
+    const page = await openConsole(ctx, 'pat.s');
+    const docs0 = Number((await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE company_code = $1', [CO]))[0].n);
+    const yard = png(9000, 400, 'copies yard');
+    await make(page, 'yard', yard, 'Sample yard ticket.png', 'image/png');
+    const r0 = read.length;
+    const d = await put(page, 'drop', 'yard');
+    const sd = await stored('Sample yard ticket.png');
+    const got = readSince(r0);
+    ok('the Mathis page: a 9,000 x 400 PNG DROPPED is stored byte for byte, and its text is read (ready, read from a scan)',
+      d.r.prevented && d.up.length === 1 && sd && sd.sha === sha(yard) && sd.doc.status === 'ready' && !sd.doc.error_code, [d.up.length, sd && sd.doc]);
+    ok('  the reader was handed four copies, each within its limits, never the picture itself',
+      got.length === 1 && got[0].length === 4 && got[0].every(x => keptSharp(x.size) && x.data !== yard.toString('base64')), got.map(g => g.map(x => x.size)));
+    ok('  never drawn or decoded on the page', d.decodes.length === 0, d.decodes);
+    ok('  a plain chip, and the line says Mathis reads the text in it instead (not a refusal)',
+      d.chips.length === 1 && d.chips[0].title === 'Sample yard ticket' && d.chips[0].tags.length === 0 && d.line && !d.line.err
+        && d.line.text === TEXT_LINE('9,000 \u00d7 400'), [d.chips, d.line]);
+    const a = await ask(page, 'What does this sample yard ticket say?');
+    ok('  the question is answered, and the model is handed the text read from it, not the picture',
+      a.status === 200 && a.errs.length === 0 && a.images.length === 0 && a.words.includes('zqlpictok')
+        && a.words.includes(MODEL_NOTE('9,000 \u00d7 400') + ', so the text read from it is here instead') && a.note === 'Attached: Sample yard ticket',
+      [a.status, a.errs, a.images.length, a.note]);
+    const ch = sd ? await chunksOf(sd.doc.id) : [];
+    const docs1 = Number((await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE company_code = $1', [CO]))[0].n);
+    ok('  only its text is stored: its one document, its text, and no copy kept anywhere',
+      docs1 === docs0 + 1 && ch.length >= 1 && ch.join('\n').includes('zqlpictok') && ch.every(b => !/[A-Za-z0-9+/]{200,}/.test(b)), [docs0, docs1, ch.length]);
+    ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+    await ctx.close();
+
+    // A job page's floating panel: a 1,500 x 12,000 PNG PICKED (a long screenshot).
+    const ctx2 = await newContext();
+    const page2 = await openTracker(ctx2, 'pat.s');
+    const long = png(1500, 12000, 'copies long');
+    await make(page2, 'long', long, 'Sample long screenshot.png', 'image/png');
+    const r1 = read.length;
+    const p = await put(page2, 'pick', 'long');
+    const sp = await stored('Sample long screenshot.png');
+    const got2 = readSince(r1);
+    ok('a job page\'s panel: a 1,500 x 12,000 PNG PICKED is stored byte for byte, and its text is read',
+      p.up.length === 1 && sp && sp.sha === sha(long) && sp.doc.status === 'ready', [p.up.length, sp && sp.doc]);
+    ok('  the reader was handed five copies top to bottom, each within its limits, never the picture itself',
+      got2.length === 1 && got2[0].length === 5 && got2[0].every(x => keptSharp(x.size) && x.size.width === 1500 && x.data !== long.toString('base64')), got2.map(g => g.map(x => x.size)));
+    ok('  a plain chip, and the line says Mathis reads the text in it instead (not a refusal)',
+      p.chips.length === 1 && p.chips[0].tags.length === 0 && p.line && !p.line.err && p.line.text === TEXT_LINE('1,500 \u00d7 12,000'), [p.chips, p.line]);
+    const a2 = await ask(page2, 'What does this sample screenshot say?');
+    ok('  the question is answered, and the model is handed the text read from it, not the picture',
+      a2.status === 200 && a2.errs.length === 0 && a2.images.length === 0 && a2.words.includes('zqlpictok')
+        && a2.words.includes(MODEL_NOTE('1,500 \u00d7 12,000') + ', so the text read from it is here instead'), [a2.status, a2.errs, a2.images.length]);
+    ok('no error from the widget on the page', widgetErrors(page2).length === 0, widgetErrors(page2));
+    await ctx2.close();
+  } finally { OCR._deps.launch = NO_CHROME; }
+}
+
+// Read again in the Library drawer (the owner's "use recommendations",
+// 2026-12-23): a picture refused as too large to read because its smaller
+// copies could not be made then is offered Read again, as the real listing
+// gives it, with a line saying so; Read again then reads it from smaller
+// copies. One past what the copies cover is not offered.
+const AGAIN_LINE = 'Too large to read as uploaded. Use Read again to read it from smaller copies. The original is kept.';
+async function sectionReadAgain() {
+  const ctx = await newContext();
+  const page = await openConsole(ctx, 'pat.s');
+  try {
+    await page.click('#openLibrary');
+    await page.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false');
+    // Dropped while the reader's Chromium does not start: no copies, refused for its size.
+    const shot = png(1500, 12000, 'again long');
+    await make(page, 'again', shot, 'Sample site screenshot.png', 'image/png');
+    const past = png(9000, 9000, 'again past');
+    await make(page, 'past', past, 'Sample site aerial.png', 'image/png');
+    const l0 = libLists().length;
+    const d = await put(page, 'drop', 'again');
+    const pl = (await put(page, 'drop', 'past')).line;
+    const sa = await stored('Sample site screenshot.png'), sp = await stored('Sample site aerial.png');
+    ok('(setup) a 1,500 x 12,000 and a 9,000 x 9,000 PNG dropped while no smaller copies could be made: both refused as too large to read, stored byte for byte',
+      sa && sa.sha === sha(shot) && sa.doc.status === 'no_text' && sa.doc.error_code === 'too_big_to_read'
+        && sp && sp.sha === sha(past) && sp.doc.status === 'no_text' && sp.doc.error_code === 'too_big_to_read', [sa && sa.doc, sp && sp.doc]);
+    ok('  the screenshot is a "file only" chip', d.chips.some(c => c.title === 'Sample site screenshot' && c.tags.join() === 'file only'), d.chips);
+    ok('* and the chat box\'s line points to Read again in the Library (the library offers it)',
+      d.line && !d.line.err && d.line.text === FILE_AGAIN_LINE('1,500 \u00d7 12,000'), d.line);
+    ok('  the 9,000 x 9,000 one\'s line (past what the copies cover) says Mathis cannot read it, never Read again',
+      pl && !pl.err && pl.text === FILE_LINE('9,000 \u00d7 9,000') && !/Read again/.test(pl.text), pl);
+    const rowOf = title => page.evaluate(t => {
+      const li = Array.from(document.querySelectorAll('#libList > li.lib-i')).find(x => x.querySelector('.lib-t') && x.querySelector('.lib-t').textContent === t);
+      if (!li) return null;
+      // Its status line (the row's own message line, empty here, has the same class).
+      const st = Array.from(li.querySelectorAll('.lib-s.err')).map(e => e.textContent).filter(Boolean)[0] || null;
+      return { again: Array.from(li.querySelectorAll('.lib-acts .btn')).some(b => b.textContent === 'Read again'), status: st };
+    }, title);
+    await until(async () => libLists().length > l0 && (await rowOf('Sample site screenshot')) && (await rowOf('Sample site aerial')), 15000);
+    const ra = await rowOf('Sample site screenshot'), rp = await rowOf('Sample site aerial');
+    ok('the Library drawer offers Read again for the screenshot (within what smaller copies cover), with the line "' + AGAIN_LINE + '"',
+      ra && ra.again === true && ra.status === AGAIN_LINE, ra);
+    ok('  not for the 9,000 x 9,000 picture (81 million pixels, past what the copies cover): its own sentence, no Read again',
+      rp && rp.again === false && rp.status === sp.doc.error && /9000 \u00d7 9000 pixels/.test(rp.status || ''), rp);
+    // Read again while the reader's Chromium still does not start: the
+    // drawer's line says the copies could not be made just now, not "Use
+    // Read again" over again; the row keeps its line and its Read again.
+    await page.evaluate(() => { document.getElementById('libLine').textContent = ''; });
+    await page.click('#libList > li.lib-i:has(.lib-t:text-is("Sample site screenshot")) .lib-acts .btn:text-is("Read again")');
+    await page.waitForFunction(() => document.getElementById('libLine').textContent.length > 0, null, { timeout: 90000 });
+    const failedLine = await page.evaluate(() => ({ text: document.getElementById('libLine').textContent, cls: document.getElementById('libLine').className }));
+    await until(async () => { const r = await rowOf('Sample site screenshot'); return r && r.again; }, 15000);
+    const still = await rowOf('Sample site screenshot');
+    const sf = await stored('Sample site screenshot.png');
+    ok('* a Read again whose smaller copies cannot be made just then: the drawer\'s line says so (not "Use Read again" again), the original kept',
+      failedLine.text === '\u201cSample site screenshot\u201d: Its smaller copies could not be made just now, so it was not read. Try Read again later. The original is kept.'
+        && /\berr\b/.test(failedLine.cls), failedLine);
+    ok('  the row keeps its line and its Read again; the document as it was',
+      still && still.again === true && still.status === AGAIN_LINE && sf && sf.doc.status === 'no_text' && sf.doc.error_code === 'too_big_to_read' && sf.sha === sha(shot),
+      [still, sf && sf.doc]);
+    await page.evaluate(() => { document.getElementById('libLine').textContent = ''; });
+    // Read again, now that the reader's Chromium starts: read from smaller copies.
+    OCR._deps.launch = null;
+    const r0 = read.length;
+    await page.click('#libList > li.lib-i:has(.lib-t:text-is("Sample site screenshot")) .lib-acts .btn:text-is("Read again")');
+    await page.waitForFunction(() => /again\./.test(document.getElementById('libLine').textContent), null, { timeout: 90000 });
+    await until(async () => { const r = await rowOf('Sample site screenshot'); return r && !r.again && r.status === null; }, 15000);
+    const after = await stored('Sample site screenshot.png');
+    const got = readSince(r0);
+    const ch = after ? await chunksOf(after.doc.id) : [];
+    const rr = await rowOf('Sample site screenshot');
+    ok('  Read again reads it from smaller copies: ready, its text kept, the original unchanged; the row has no Read again now',
+      after && after.doc.status === 'ready' && !after.doc.error_code && after.sha === sha(shot) && ch.join('\n').includes('zqlpictok') && rr && !rr.again && rr.status === null,
+      [after && after.doc, rr, ch.length]);
+    ok('  the reader was handed five copies, each within its limits, never the picture itself',
+      got.length === 1 && got[0].length === 5 && got[0].every(x => keptSharp(x.size) && x.data !== shot.toString('base64')), got.map(g => g.map(x => x.size)));
+    await sleep(300);
+    const chips = await chipInfo(page);
+    ok('  and its chip in the chat box is no longer "file only"', chips.some(c => c.title === 'Sample site screenshot' && c.tags.length === 0), chips);
+    const drawer = await page.evaluate(() => document.getElementById('libList').textContent);
+    ok('  no amount of money in the drawer', !/\$\s?\d/.test(drawer));
+    ok('no error from the widget on the page', widgetErrors(page).length === 0, widgetErrors(page));
+  } finally {
+    OCR._deps.launch = NO_CHROME;
+    await ctx.close();
+  }
 }
 
 async function sectionOldTabs() {
@@ -793,6 +1096,8 @@ async function sectionOldTabs() {
     ['The Mathis page, and its Library drawer', sectionConsole],
     ['A job page\'s floating panel', sectionPanel],
     ['Pages opened before the change', sectionOldTabs],
+    ['Read from smaller copies', sectionCopies],
+    ['Read again in the Library drawer', sectionReadAgain],
   ];
   for (const [name, fn] of sections) {
     if (ONLY && !name.toLowerCase().includes(ONLY)) continue;

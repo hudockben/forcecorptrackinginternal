@@ -120,16 +120,14 @@ async function truckingJobs(sql, companyCode) {
   // dropdown_lists table is only a fire-and-forget mirror that can lag (or be
   // dropped entirely) in a serverless request. Reading the mirror here made the
   // picker drift out of sync with the managed customer list — showing far fewer
-  // customers than the division actually has. Read the blob (scoped key first,
-  // then the legacy unscoped key — same resolution api/truck-division.js uses)
-  // so the picker mirrors exactly what "Manage lists" shows.
-  const [scopedRows, legacyRows] = await Promise.all([
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`,
-  ]);
+  // customers than the division actually has. Read the company's own blob
+  // (same resolution api/truck-division.js uses; never the bare key saved
+  // before companies were separated, another company's customers:
+  // lib/own-records.js) so the picker mirrors exactly what "Manage lists" shows.
+  const { readOwn } = require('./lib/own-records');
+  const scopedRows = await readOwn(sql, companyCode, 'fct_truck_division_lists');
   const scoped = (scopedRows[0]?.value && typeof scopedRows[0].value === 'object') ? scopedRows[0].value : null;
-  const legacy = (legacyRows[0]?.value && typeof legacyRows[0].value === 'object') ? legacyRows[0].value : null;
-  const lists  = scoped || legacy || null;
+  const lists  = scoped || null;
 
   let customers = (lists && Array.isArray(lists.customers)) ? lists.customers : null;
 

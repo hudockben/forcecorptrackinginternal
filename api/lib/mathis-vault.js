@@ -60,6 +60,7 @@
 const auth = require('./auth');
 const mctx = require('./mathis-context');
 const gate = require('./vault-gate');
+const share = require('./mathis-share');
 
 const TOOL_NAME = 'read_job_document';
 const STEP_LABEL = 'Reading a job document';
@@ -598,41 +599,45 @@ async function run(c, input) {
   const i = (input && typeof input === 'object') ? input : {};
   const authz = c && c.authz;
   const division = auth.normalizeDivision(typeof i.division === 'string' ? i.division : '');
+  // Beside every return, the keys of what it drew on (../mathis-share.js
+  // vaultKeys): the division asked for before the gate, the file from it on.
+  const usedAt = (stage, s) => share.safeKeys(() => share.vaultKeys(stage, Object.assign({ authz, division }, s)), authz ? authz.userId : undefined);
   if (!authz || !division || i.division !== division || !divisionsFor(authz, [division]).length) {
-    return { error: NO_DIVISION };
+    return { error: NO_DIVISION, used: usedAt('division', {}) };
   }
   const id = toId(i.document_id);
-  if (!id) return { error: NOT_FOUND };
+  if (!id) return { error: NOT_FOUND, used: usedAt('before-gate', {}) };
   const range = parsePages(i.pages);
-  if (range && range.error) return { error: range.error };
+  if (range && range.error) return { error: range.error, used: usedAt('before-gate', {}) };
 
   const sql = c.sql;
   const companyCode = authz.companyCode;
   // The Download button's own check, with the roles re-read this turn; the
   // trash stays shut whatever the level.
   const decision = await gate.check(sql, authz, { division, companyCode, id, poId: null, deleted: 'refuse' });
-  if (!decision.ok) return { error: decision.status === 403 ? NO_DIVISION : NOT_FOUND };
+  const fileKeys = () => usedAt('file', { id });
+  if (!decision.ok) return { error: decision.status === 403 ? NO_DIVISION : NOT_FOUND, used: fileKeys() };
   const doc = decision.doc;
 
   const started = _deps.now();
   const deadline = Number.isFinite(Number(c.deadlineAt)) ? Number(c.deadlineAt) : started + DEFAULT_BUDGET_MS;
   const left = deadline - started;
-  if (left < 2000) return { error: 'There is no time left in this question to read a file. Answer from what you have, and say the file was not read.' };
+  if (left < 2000) return { error: 'There is no time left in this question to read a file. Answer from what you have, and say the file was not read.', used: fileKeys() };
 
   const TIMED_OUT = { timedOut: true };
   const entry = await within(entryFor(companyCode, doc, deadline), left, TIMED_OUT);
   if (entry === TIMED_OUT) {
     // The read goes on, and what it finds is kept: asking again picks it up.
-    return { error: 'Reading that file took longer than this question allows. Say it is still being read and that asking again in a minute should show it — do not guess what it says.' };
+    return { error: 'Reading that file took longer than this question allows. Say it is still being read and that asking again in a minute should show it — do not guess what it says.', used: fileKeys() };
   }
-  if (entry.error) return { error: entry.error };
+  if (entry.error) return { error: entry.error, used: fileKeys() };
 
   const out = digestFor(doc, division, entry, range);
   if (out.beyond) {
     const unit = out.beyond.unit;
-    return { error: `That file has ${out.beyond.total} ${plural(out.beyond.total, unit)}; ask for ${unit === 'part' ? 'parts' : `${unit}s`} from 1 to ${out.beyond.total}.` };
+    return { error: `That file has ${out.beyond.total} ${plural(out.beyond.total, unit)}; ask for ${unit === 'part' ? 'parts' : `${unit}s`} from 1 to ${out.beyond.total}.`, used: fileKeys() };
   }
-  return out;
+  return { ...out, used: fileKeys() };
 }
 
 module.exports = {

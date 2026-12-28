@@ -381,10 +381,12 @@ async function dbSection() {
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
       // The folder upload's create_ref and its index follow these (2 more
-      // statements, at the very end: scripts/test-mathis-library-have-sql.js).
+      // statements: scripts/test-mathis-library-have-sql.js), and the
+      // library's trash after them (scripts/test-mathis-library-trash.js).
       const mine = all.filter(s => /mathis_library_folders|mathis_library_docs[^;]*folder_id/.test(s) && !/\bcreate_ref\b/.test(s));
+      const refAt = all.findIndex(s => /^ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT$/.test(s));
       assert('the folders section: 4 statements at the end of neon-schema.sql (the table, its index, the documents\' folder_id, its index), then the folder upload\'s 2',
-        mine.length === 4 && all.indexOf(mine[0]) === all.length - 6
+        mine.length === 4 && refAt > 0 && all.indexOf(mine[0]) === refAt - 4
           && /^CREATE TABLE IF NOT EXISTS mathis_library_folders/.test(mine[0]) && /^CREATE INDEX IF NOT EXISTS \w+\s+ON mathis_library_folders \(company_code, parent_id\)/.test(mine[1])
           && /^ALTER TABLE mathis_library_docs\s+ADD COLUMN IF NOT EXISTS folder_id BIGINT REFERENCES mathis_library_folders\(id\)$/.test(mine[2])
           && /^CREATE INDEX IF NOT EXISTS \w+\s+ON mathis_library_docs \(company_code, folder_id\)/.test(mine[3]), mine.map(s => s.slice(0, 60)).join(' | '));
@@ -1110,12 +1112,14 @@ async function dbSection() {
         const F = await putFolder({ owner: A.id, name: 'Turf shelf 2', visibility: 'division', division: 'turf', min_level: 'basic' });
         const S = await putDoc({ owner: A.id, visibility: 'division', division: 'turf', min_level: 'basic', folder: F, title: 'On the shelf' });
         const { out: res, holding } = await holdWhile(
-          text => (method === 'PATCH' ? /^\s*UPDATE mathis_library_docs d SET\s+title/ : /^\s*DELETE FROM mathis_library_docs/).test(text),
+          // DELETE: a finished file's write is the move to the trash (lane D0).
+          text => (method === 'PATCH' ? /^\s*UPDATE mathis_library_docs d SET\s+title/
+            : /^\s*(DELETE FROM mathis_library_docs|UPDATE mathis_library_docs d SET\s+deleted_at = NOW\(\))/).test(text),
           () => call({ method, token: C.token, query: { id: String(S) }, body: method === 'PATCH' ? { folderId: null } : {} }),
           async () => { ok(await post(A.token, { action: 'folder_update', id: F, minLevel: 'full' })); });
-        const [row] = await q('SELECT folder_id FROM mathis_library_docs WHERE id = $1', [S]);
+        const [row] = await q('SELECT folder_id, deleted_at FROM mathis_library_docs WHERE id = $1', [S]);
         assert(`${method} of a document whose folder was re-filed between the read and the write: 409, nothing written`,
-          holding && res.statusCode === 409 && res.body.error === DOC_CHANGED && row && Number(row.folder_id) === F,
+          holding && res.statusCode === 409 && res.body.error === DOC_CHANGED && row && Number(row.folder_id) === F && row.deleted_at === null,
           `held ${holding}; ${show(res)}; now ${row ? 'in ' + row.folder_id : 'DELETED'}`);
       }
 
@@ -1435,8 +1439,9 @@ async function dbSection() {
       const helpers = typeof lib._test.sealClear === 'function' && typeof lib._test.openClear === 'function';
       const seal = o => (helpers ? lib._test.sealClear(o) : 'no-sealClear');
       const digestOf = t => (helpers && lib._test.openClear(t) ? lib._test.openClear(t).h : 'no-openClear');
-      const checkOk = (r, want) => r.statusCode === 200 && TOKEN.test(r.body.token) && counted(r) === JSON.stringify(want)
-        && JSON.stringify(Object.keys(r.body)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'token']);
+      // trashed: how many of the files are in the trash (lane D0), 0 unless said.
+      const checkOk = (r, want) => r.statusCode === 200 && TOKEN.test(r.body.token) && counted(r) === JSON.stringify({ ...want, trashed: want.trashed || 0 })
+        && JSON.stringify(Object.keys(r.body)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'trashed', 'token']);
       const COS = [CO, CO2, CO3];
 
       // Everything of the three companies, as rows, so a clear-out can be
@@ -1660,8 +1665,14 @@ async function dbSection() {
       assert('a folder (with a file in it) moved into it: 409, nothing deleted', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged && await alive(x.t) === WHOLE, `${show(x.info)} ${show(x.res)}`);
       x = await between('doc moved out', t => call({ method: 'PATCH', token: U.plat.token, query: { id: String(t.D1) }, body: { folderId: null } }));
       assert('a document moved out of it: 409, nothing deleted (the counts are the confirm)', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged, `${show(x.info)} ${show(x.res)}`);
-      x = await between('doc deleted', t => call({ method: 'DELETE', token: U.l3.token, query: { id: String(t.D1) } }));
-      assert('a document deleted from it: 409, nothing more deleted', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged, `${show(x.info)} ${show(x.res)}`);
+      x = await between('doc deleted', t => q('DELETE FROM mathis_library_docs WHERE id = $1 RETURNING id', [t.D1]));
+      assert('a document deleted for good from it (the trash purged meanwhile): 409, nothing more deleted', x.info.length === 1 && x.res.statusCode === 409 && x.unchanged, show(x.res));
+      // Lane D0: a document moved to the trash is still one of the rows the
+      // check counted (and its digest names), so the clear-out takes it too.
+      x = await between('doc trashed', t => call({ method: 'DELETE', token: U.l3.token, query: { id: String(t.D1) } }));
+      assert('a document moved to the trash from it meanwhile: still one of the files counted, so the clear-out goes through and takes it too',
+        x.info.statusCode === 200 && x.info.body.trashed === true && x.res.statusCode === 200 && x.res.body.files === x.c0.body.files && await alive(x.t) === NONE,
+        `${show(x.info)} ${show(x.res)}`);
       x = await between('narrowed out of reach', t => q("UPDATE mathis_library_folders SET min_level = 'full' WHERE id = $1", [t.R]));
       assert('the folder narrowed past the admin: 404 "No such folder.", nothing deleted', x.res.statusCode === 404 && x.res.body.error === 'No such folder.' && x.unchanged && await alive(x.t) === WHOLE, show(x.res));
       x = await between('subfolder narrowed, hidden sent', t => q("UPDATE mathis_library_folders SET visibility = 'private' WHERE id = $1", [t.S1]), { more: c0 => ({ hidden: c0.body.hidden }) });
@@ -1911,7 +1922,7 @@ async function dbSection() {
       const shapes = answers.filter(a => {
         const b = a.body || {};
         if (a.statusCode === 200 && 'hidden' in b) {
-          return JSON.stringify(Object.keys(b)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'token']) && JSON.stringify(Object.keys(b.folder)) === JSON.stringify(['id', 'name'])
+          return JSON.stringify(Object.keys(b)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'trashed', 'token']) && JSON.stringify(Object.keys(b.folder)) === JSON.stringify(['id', 'name'])
             && TOKEN.test(b.token);
         }
         if (a.statusCode === 200) return JSON.stringify(Object.keys(b)) === JSON.stringify(['ok', 'id', 'files', 'folders']);
@@ -1922,7 +1933,7 @@ async function dbSection() {
         answers.filter(a => !shapes.includes(a)).slice(0, 3).map(show).join(' | '));
       assert(`…and each of the ${tokens.length} checks' tokens is its own: none ever repeats`, tokens.length > 20 && new Set(tokens).size === tokens.length);
       assert(`each of the ${logged.length} clear-outs that went through logged one line, and none named anything hidden`,
-        logged.length === 11 && logged.every(l => /^\[mathis-library\] company LFA: user \d+ cleared out folder \d+, deleting \d+ file\(s\) and \d+ subfolder\(s\) under it; \d+ of those were hidden from them\.$/.test(l)),
+        logged.length === 12 && logged.every(l => /^\[mathis-library\] company LFA: user \d+ cleared out folder \d+, deleting \d+ file\(s\) and \d+ subfolder\(s\) under it; \d+ of those were hidden from them\.$/.test(l)),
         logged.join(' | '));
     });
     console.info = realInfo;
@@ -1974,7 +1985,7 @@ async function dbSection() {
       const cl = await post(c3adm.token, { action: 'folder_clear', id: Number(spare2), files: ck.body.files, folders: ck.body.folders, token: ck.body.token }).finally(() => { console.info = infoWas; });
       const [{ n: gone2 }] = await q('SELECT count(*)::int AS n FROM mathis_library_folders WHERE id = $1', [spare2]);
       assert(`…and so does clearing one out (it reads the whole tree too): a company admin's check and clear-out work past ${lib.FOLDER_LOAD_MAX} folders`,
-        ck.statusCode === 200 && JSON.stringify({ ...ck.body, token: undefined }) === JSON.stringify({ folder: { id: Number(spare2), name: 'overflow to clear' }, files: 1, folders: 0, hidden: 1 })
+        ck.statusCode === 200 && JSON.stringify({ ...ck.body, token: undefined }) === JSON.stringify({ folder: { id: Number(spare2), name: 'overflow to clear' }, files: 1, folders: 0, hidden: 1, trashed: 0 })
           && typeof ck.body.token === 'string'
           && cl.statusCode === 200 && cl.body.ok === true && gone2 === 0, `${show(ck)} ${show(cl)}`);
       await q('DELETE FROM mathis_library_docs WHERE folder_id = $1', [spare2]);   // left only if that failed

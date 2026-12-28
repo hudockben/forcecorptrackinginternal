@@ -345,7 +345,9 @@ async function testFull() {
     const list = edit(edit(BASE(), 'e1', { rate: '' }), 'e2', { rate: '999', truck_type: 'Excavator 5' });
     const r = await save(U[who], list);
     assert(`${who}: 200, { ok: true } and nothing else`, r.statusCode === 200 && JSON.stringify(r.body) === '{"ok":true}', show(r));
-    assert(`${who}: the list stored is the list sent (a blank stays blank)`, same(await tab('turf'), list), JSON.stringify(await tab('turf')));
+    // The stamps of each write (_t, _l: api/lib/blob-entries.js) aside.
+    const stored = (await tab('turf')).map(e => Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith('_'))));
+    assert(`${who}: the list stored is the list sent (a blank stays blank)`, same(stored, list), JSON.stringify(stored));
   }
   await fresh();
   const noRate = BASE().map(e => { const { rate, ...rest } = e; return rest; });
@@ -374,11 +376,14 @@ async function testFull() {
 // ── Reads ────────────────────────────────────────────────────────────────
 async function testReads() {
   console.log('\n[with no list stored, the entries are kept by the table]');
+  // In the four job divisions a stored list of none is the list (its last
+  // ticket removed), never the table behind it: a ticket the table still
+  // holds is a new ticket to a save, priced as one (linked-entries.js listOf).
   await put('fct_trucking:turf', []);
   await q(`DELETE FROM trucking_entries WHERE company_code = $1 AND division = 'turf'`, [CO]);
   await q(`INSERT INTO trucking_entries (id, company_code, division, truck_type, rate, hours, status) VALUES ('t1', $1, 'turf', 'Dump Truck 7', 100, 8, 'pending')`, [CO]);
   let r = await save(U.T_SALES, [E('t1', { rate: '999' })]);
-  assert('an empty list stored, the table holding 100: sales\' 999 not taken', r.statusCode === 200 && parseFloat((await entryOf('turf', 't1')).rate) === 100, show(r) + ' ' + JSON.stringify(await tab('turf')));
+  assert('an empty list stored, the table still holding 100: sales\' 999 not taken, the ticket priced as a new one (the list\'s 88)', r.statusCode === 200 && parseFloat((await entryOf('turf', 't1')).rate) === 88, show(r) + ' ' + JSON.stringify(await tab('turf')));
   await q(`DELETE FROM app_data WHERE key = $1`, [CO + ':fct_trucking:turf']);
   await q(`UPDATE trucking_entries SET rate = 100 WHERE company_code = $1 AND id = 't1'`, [CO]);
   r = await save(U.T_L2, [E('t1', { rate: '' })]);
@@ -393,11 +398,11 @@ async function testReads() {
   r = await save(U.T_SALES, edit(BASE(), 'e1', { rate: '999' }), 'turf', { force: '1' });
   hook = null;
   assert('the stored list unread under ?force=1: 503, nothing saved', r.statusCode === 503 && JSON.stringify(await tab('turf')) === before, show(r));
-  await put('fct_trucking:turf', []);
+  await q(`DELETE FROM app_data WHERE key = $1`, [CO + ':fct_trucking:turf']);
   hook = async text => { if (/FROM trucking_entries/.test(text) && /^\s*SELECT \*/.test(text)) throw new Error('connection lost (test)'); };
   r = await save(U.T_SALES, BASE());
   hook = null;
-  assert('the table unread behind an empty list: 503, nothing saved', r.statusCode === 503 && JSON.stringify(await tab('turf')) === '[]', show(r));
+  assert('the table unread with no list stored: 503, nothing saved', r.statusCode === 503 && (await tab('turf')) === undefined, show(r));
 }
 
 // ── Linked Daily Tracking rows ───────────────────────────────────────────

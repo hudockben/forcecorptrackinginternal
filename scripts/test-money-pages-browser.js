@@ -141,6 +141,10 @@ const PAGES = {
   P: { name: 'Paving', file: 'paving.html', division: 'paving', pre: 'fct_paving_' },
   K: { name: 'Kiewit', file: 'kiewit-pinetree.html', division: 'kiewit', pre: 'fct_kiewit_' },
 };
+// Build 10's pages (PR 6 G5) save a trucking ticket one op at a time (POST
+// /api/trucking, the TICKET OPS block), not the whole list: their truck type
+// pick is a `set` of that ticket.
+const opsOn = X => fs.readFileSync(path.join(ROOT, PAGES[X].file), 'utf8').includes('/* ══ TICKET OPS: begin');
 const keysOf = X => {
   const p = PAGES[X].pre;
   return { job: p + 'project_', index: p + 'projects_index', lists: p + 'lists', inventory: p + 'inventory', scale: p + 'scale_manual',
@@ -481,11 +485,13 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       const tab = await openTab(4, X + '2', X);
       const boot = tab.log.slice();
       const read = re => boot.filter(e => e.m === 'GET' && e.kind === 'data' && (re.test(e.key) || String(e.keys).split(',').some(x => re.test(x))));
-      // Build 8 on every page: its job saves carry versions (build 5), its
+      // Build 10 on every page: its job saves carry versions (build 5), its
       // lists are changed one entry at a time (build 6), the CRM's records
-      // too (build 7), and the templates, Scale of Economy entries and unit
-      // settings (build 8).
-      assert('the page is build 8', await tab.page.evaluate(() => FCT_PAGE_REV) === '8');
+      // too (build 7), the templates, Scale of Economy entries and unit
+      // settings (build 8), other people's daily entries are read and one
+      // is deleted in one call (build 9), a trucking ticket is saved at a
+      // time (build 10), and an inventory entry (build 11).
+      assert('the page is build 11', await tab.page.evaluate(() => FCT_PAGE_REV) === '11');
       assert('no read of the inventory, the Scale of Economy entries or the financial settings',
         read(/inventory$|scale_manual$|fin_settings$/).length === 0, JSON.stringify(read(/inventory$|scale_manual$|fin_settings$/).map(e => e.key)));
       const copy = await tab.page.evaluate(() => JSON.parse(localStorage.getItem(PROJECTS_KEY) || '[]'));
@@ -533,10 +539,17 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
         && same(job.bidItems, JOB_RECORD().bidItems) && job['contract-years'].years[0].bid === '6000', JSON.stringify(job).slice(0, 400));
       assert('pin: the job list\'s stamp moved, so other pages read again', pinWrites.some(e => e.m === 'PUT' && e.key === k.index), JSON.stringify(pinWrites.map(shapeOf)));
       if (s.truck) {
-        const sentTR = (s.truck.sent.find(e => e.kind === 'trucking' && e.m === 'PUT') || {}).body || {};
-        const mineSent = (sentTR.truckingEntries || []).find(t => t.id === s.truck.r.id) || {};
         assert('Trucking: a truck type picked clears the entry\'s rate, on screen too', s.truck.r.atPick.rate === '' && s.truck.r.atPick.shown === '', JSON.stringify(s.truck.r.atPick));
-        assert('  and the save goes without one', mineSent.truck_type === 'Tri-Axle 12' && mineSent.rate === '', JSON.stringify(mineSent));
+        if (opsOn(X)) {
+          // One `set` of that ticket naming the type alone: no rate, no whole list.
+          const sets = s.truck.sent.filter(e => e.kind === 'trucking' && e.m === 'POST' && e.body && e.body.op === 'set' && e.body.id === s.truck.r.id);
+          assert('  and the change goes as one set of the type, without a rate', sets.length === 1 && JSON.stringify(sets[0].body.fields) === '{"truck_type":"Tri-Axle 12"}'
+            && !s.truck.sent.some(e => e.kind === 'trucking' && e.m === 'PUT'), JSON.stringify(s.truck.sent.filter(e => e.kind === 'trucking').map(e => [e.m, e.body])));
+        } else {
+          const sentTR = (s.truck.sent.find(e => e.kind === 'trucking' && e.m === 'PUT') || {}).body || {};
+          const mineSent = (sentTR.truckingEntries || []).find(t => t.id === s.truck.r.id) || {};
+          assert('  and the save goes without one', mineSent.truck_type === 'Tri-Axle 12' && mineSent.rate === '', JSON.stringify(mineSent));
+        }
         const stored = ((await getKey(k.trucking)) || []).find(t => t.id === s.truck.r.id) || {};
         assert('  the server filled the list\'s rate, 95', stored.rate === '95', JSON.stringify(stored));
         assert('  and the answer put it on the entry, the screen and the browser\'s copy', s.truck.after.rate === '95' && s.truck.after.shown === '95' && s.truck.after.local === '95',
@@ -587,6 +600,15 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
         JSON.stringify({ 3: reads(3), 4: reads(4) }));
       for (const name of Object.keys(runs[4].steps).filter(n => runs[4].steps[n] && runs[4].steps[n].sent)) {
         const a = shapes(runs[3].steps[name].sent), b = shapes(runs[4].steps[name].sent);
+        if (name === 'truck' && opsOn(X)) {
+          // Build 10: one `set` of the ticket with the type and the list's
+          // rate, in place of build 3's whole list (and its row's PUT).
+          const tr = runs[4].steps.truck.sent.filter(e => e.kind === 'trucking' && e.m !== 'GET');
+          assert('truck: one set of the ticket, the type with the list\'s rate, no whole list', tr.length === 1 && tr[0].m === 'POST' && tr[0].body.op === 'set'
+            && JSON.stringify(tr[0].body.fields) === '{"truck_type":"Tri-Axle 12","rate":"95"}' && JSON.stringify(a).includes('PUT trucking'),
+            JSON.stringify({ 3: a, 4: tr.map(e => [e.m, e.body]) }));
+          continue;
+        }
         assert(`${name}: the same requests as build 3's`, a.length > 0 && JSON.stringify(a) === JSON.stringify(b), JSON.stringify({ 3: a, 4: b }));
       }
       const rows = rowsSent(runs[4].steps.edit.sent);

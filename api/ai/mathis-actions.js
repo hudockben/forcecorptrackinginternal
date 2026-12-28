@@ -35,16 +35,23 @@ function todayFrom(v) {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
 
-// The boxes the user ticked on a card (PR 1F): only the names a card asks for.
+// The boxes the user ticked on a card (PR 1F): only the names a card asks for
+// ('again': book an invoice already on an order again, lane G).
 function acksFrom(v) {
-  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'audience'))] : [];
+  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'audience' || x === 'again'))] : [];
 }
 
 // What the console that sent this can draw (m13 sends ['files'], m18 also
-// 'multi'): a file card, or a card of several records, is confirmed,
-// cancelled or taken back only from one that can show it.
+// 'multi', and a console with the library, Safety Center and logo cards also
+// 'places', and one with the cards that make an order and attach its file
+// 'po-file'): a file card, a card of several records, a card for one of those
+// places or an order with its file is confirmed, cancelled or taken back only
+// from one that can show it.
 function capsFrom(v) {
-  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi'))] : [];
+  // docs8 D: 'make', a console that draws a made file's cards (saving it, and its Undo).
+  // docs8 E: 'tags', a console that draws the tag cards.
+  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi' || x === 'places' || x === 'po-file' || x === 'make'
+    || x === 'tags'))] : [];
 }
 
 // Which file of a filing card an undo is for: its number on the card.
@@ -86,7 +93,7 @@ module.exports = async (req, res) => {
       else if (op === 'cancel') out = await execute.cancel(c, { id, thread: body.thread, caps: capsFrom(body.caps) });
       else if (op === 'undo') {
         out = await execute.undo(c, { id, thread: body.thread, today: todayFrom(body.today),
-          seq: seqFrom(body.seq), mode: body.mode === 'trash' || body.mode === 'unlink' ? body.mode : null, caps: capsFrom(body.caps) });
+          seq: seqFrom(body.seq), mode: ['trash', 'unlink', 'order'].includes(body.mode) ? body.mode : null, caps: capsFrom(body.caps) });
       }
       else out = { status: 400, body: { error: 'op must be confirm, cancel or undo' } };
     }

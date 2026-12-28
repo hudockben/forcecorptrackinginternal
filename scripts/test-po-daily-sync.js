@@ -60,13 +60,19 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
   console.log('\n[api/daily-rows.js hands row writes to the order sync]');
   {
     let SQL = null, syncCalls = [], syncImpl = null;
+    // A caller who may set job money and delete a job's or a code's rows
+    // (level 3 in Turf): the rows' money as sent. The real auth module, so
+    // levelFor and the rest answer as they do; only the sign-in is stood in.
+    const L3 = { companyCode: 'FCT', role: 'level3', divisionRoles: { turf: 'level3' } };
+    let PAYLOAD = L3;
+    const realAuth = require(path.resolve(__dirname, '..', 'api', 'lib', 'auth.js'));
     const orig = Module._load;
     Module._load = function (request) {
       if (request === '@neondatabase/serverless') return { neon: () => SQL };
-      // A caller who may set job money (level 3): the rows' money as sent.
-      if (request === './lib/auth') return { requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }), mayPriceBid: () => true };
+      if (request === './lib/auth') return Object.assign({}, realAuth, { requireDivision: () => ({ payload: PAYLOAD, division: 'turf' }), mayPriceBid: () => true });
       if (request === './lib/po-sync') {
-        return { syncRowsToOrders: async (sql, args) => { syncCalls.push(args); return syncImpl ? syncImpl(args) : { ok: true, orders: [] }; } };
+        return { syncRowsToOrders: async (sql, args) => { syncCalls.push(args); return syncImpl ? syncImpl(args) : { ok: true, orders: [] }; },
+          logRejects: async () => 0 };
       }
       return orig.apply(this, arguments);
     };
@@ -85,7 +91,7 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
           const r = rowsById[String(vals[0])];
           return Promise.resolve(r ? [r] : []);
         }
-        if (/^DELETE FROM daily_tracking/.test(q) && /RETURNING/.test(q)) return Promise.resolve(returning);
+        if (/^(WITH d AS \( )?DELETE FROM daily_tracking/.test(q) && /RETURNING/.test(q)) return Promise.resolve(returning);
         return Promise.resolve([]);
       };
       sql.log = log;
@@ -156,6 +162,13 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     r = await call({ method: 'DELETE', query: { projectId: 'p1' } }, makeSql({}, [{ row_id: 'w', po_num: 'PO-3' }]));
     assert('a page that is out of date deletes no more than a row at a time, and no order is touched',
       r.statusCode === 409 && r.body.error === 'Reload' && syncCalls.length === 0, JSON.stringify(r.body));
+    // A job's or a code's rows go only for level 3 and admin in the division.
+    PAYLOAD = { companyCode: 'FCT', role: 'level2', divisionRoles: { turf: 'level2' } };
+    const l2sql = makeSql({}, [{ row_id: 'w', po_num: 'PO-3' }]);
+    r = await call({ method: 'DELETE', query: { projectId: 'p1' }, headers: current }, l2sql);
+    assert('a level 2\'s bulk delete is refused (403), nothing deleted and no order touched',
+      r.statusCode === 403 && syncCalls.length === 0 && !l2sql.log.some(q => /DELETE FROM daily_tracking/.test(q)), JSON.stringify(r.body));
+    PAYLOAD = L3;
   }
 
   // ══ 2. The division pages ═════════════════════════════════════════════════

@@ -365,4 +365,6 @@ const BUILDERS = {
   propose_safety_document_restore: buildRestore,
 };
 
-module.exports = { DIVISION, TOOLS, KINDS, BUILDERS, supervisorPolicy, cardTier, _test: { docPrint, weekText, isoDate } };
+module.exports = { DIVISION, TOOLS, KINDS, BUILDERS, supervisorPolicy, cardTier, _test: { docPrint, weekText, isoDate },
+  // docs8 B: a document posted from chat is undone through this archive card.
+  readDocs, buildArchive, docPrint, weekText };

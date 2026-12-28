@@ -108,7 +108,15 @@ function newPage(state) {
     // cases turn on that, so they pass through untouched.
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     tdDivPut() { sandbox.saves++; },
-    saveTruckLists() { sandbox.saves++; },
+    // The lists save, answered as the server answers it (true: taken). A
+    // merge marks the boards for saving only once it is (_schedAfterLists).
+    // `state.listsSaved` holds the answer back, to see the order.
+    saveTruckLists() { sandbox.saves++; return state.listsSaved || Promise.resolve(true); },
+    _divSaveSeq: 0,
+    // The login's reach on the dispatch boards (schedReach in the Scheduler
+    // tab's code): level 3 unless a case says otherwise.
+    schedReach: () => state.reach || 'any',
+    schedCanChange: d => (state.reach || 'any') === 'any' || ((state.reach === 'from') && d >= (state.officeDay || '2026-08-20')),
     renderListsPanel() {}, renderTrackingTab() {}, renderScheduler() {},
     // The pooled "EES" line updateField repaints over a Customer box. These
     // cases are about rates and rosters, and there are no cells here to paint.
@@ -118,6 +126,7 @@ function newPage(state) {
     // A merge reaches past the lists: payroll owns some rows, a sign-in points
     // at a driver by name, and the board names the same people and companies.
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     driverLoginMap: state.logins || {}, loginSaves: 0,
     saveDriverLogins() { sandbox.loginSaves++; },
     schedAssignments: state.sched || {},
@@ -162,9 +171,13 @@ function renderPanel(state, drive) {
     driverLoginMap: {}, driverLoginUsers: [], _driverLoginsLoaded: true,
     loadDriverLogins: () => Promise.resolve(),
     renderTrackingTab() {}, renderScheduler() {}, schedIsActive: () => false,
-    schedSave() {}, calcHours: () => null, tdDivPut() {}, saveTruckLists() {},
+    schedSave() {}, calcHours: () => null, tdDivPut() {}, saveTruckLists() { return Promise.resolve(true); },
+    _divSaveSeq: 0,
+    schedReach: () => state.reach || 'any',
+    schedCanChange: d => (state.reach || 'any') === 'any' || ((state.reach === 'from') && d >= (state.officeDay || '2026-08-20')),
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
     document: {
       getElementById: id => (id === 'lists-panel-body' ? body
         : id === 'lists-tabs' ? tabs
@@ -614,7 +627,8 @@ const freshLists = () => ({
     assert('the board is renamed too',
       p.schedAssignments['2026-08-20'][0].driver === 'Barr, Michael',
       JSON.stringify(p.schedAssignments));
-    assert('and marked for saving', p.schedDirty > 0, String(p.schedDirty));
+    await new Promise(r => setImmediate(r));
+    assert('and marked for saving once the lists save is answered', p.schedDirty > 0, String(p.schedDirty));
     assert('another dispatcher\'s assignment is left alone',
       p.schedAssignments['2026-08-20'][1].driver === 'Smith, John');
 
@@ -623,6 +637,126 @@ const freshLists = () => ({
       JSON.stringify(p.driverLoginMap));
     assert('and the board with it',
       p.schedAssignments['2026-08-20'][0].driver === 'barrmike', JSON.stringify(p.schedAssignments));
+  }
+
+  console.log('\n[a merge below level 3: the lists save first, then the boards and the sign-ins]');
+  {
+    // The server takes a merge's rename on a haul outside a level 1 or 2
+    // login's reach only once the stored lists record it — so the boards are
+    // saved after the lists save is answered, never beside it, and the
+    // driver's sign-in with them: moved while the hauls kept the old name, it
+    // showed the driver none of them.
+    let answer;
+    const held = new Promise(r => { answer = r; });
+    const p = newPage({
+      entries: [{ id: 'a', driver: 'driverx' }],
+      lists: (() => { const l = freshLists(); l.drivers = ['Driver Ten', 'driverx']; return l; })(),
+      logins: { drv_user: 'driverx' },
+      sched: { '2026-08-18': [{ id: 's1', driver: 'driverx' }], '2026-08-24': [{ id: 's2', driver: 'driverx' }] },
+      schedLoaded: true, reach: 'none', listsSaved: held,
+    });
+    await p.mergeIntoName('drivers', 'driverx', 'Driver Ten');
+    assert('level 1: the board is renamed on the page', p.schedAssignments['2026-08-18'][0].driver === 'Driver Ten'
+      && p.schedAssignments['2026-08-24'][0].driver === 'Driver Ten', JSON.stringify(p.schedAssignments));
+    assert('level 1: the lists record the old name as renamed into the new one (what the server checks)',
+      p.divTruckLists.renamed && p.divTruckLists.renamed.drivers && p.divTruckLists.renamed.drivers.driverx === 'Driver Ten',
+      JSON.stringify(p.divTruckLists.renamed));
+    await new Promise(r => setImmediate(r));
+    assert('level 1: not marked for saving while the lists save is out', p.schedDirty === 0, String(p.schedDirty));
+    assert('level 1: the sign-in is not sent while the lists save is out', p.loginSaves === 0, String(p.loginSaves));
+    assert('level 1: the boards\' own saves wait meanwhile', p._schedRenameWaiting('trucking') === true);
+    const out = p._schedWithoutWaiting('trucking', p.schedAssignments);
+    assert('level 1: a close meanwhile sends the board with the rename taken back out',
+      out['2026-08-18'][0].driver === 'driverx' && out['2026-08-24'][0].driver === 'driverx'
+      && p.schedAssignments['2026-08-18'][0].driver === 'Driver Ten', JSON.stringify(out));
+    answer(true);
+    await new Promise(r => setImmediate(r));
+    assert('level 1: marked for saving once the server took the lists', p.schedDirty === 1, String(p.schedDirty));
+    assert('level 1: and the sign-in sent then', p.loginSaves === 1 && p.driverLoginMap.drv_user === 'Driver Ten', `${p.loginSaves} ${JSON.stringify(p.driverLoginMap)}`);
+    assert('level 1: and the waiting is over', p._schedRenameWaiting('trucking') === false);
+    assert('level 1: a close now sends the board as it is', p._schedWithoutWaiting('trucking', p.schedAssignments) === p.schedAssignments);
+    // Undo would put the old name back on hauls while the new one stays on
+    // the list: below level 3 the server takes that only on hauls in reach.
+    p.undoListChange();
+    assert('level 1: Undo of the merge is not taken (hauls outside the level\'s reach)',
+      p.schedAssignments['2026-08-18'][0].driver === 'Driver Ten' && p._listsUndo && p._listsUndo.kind === 'merge',
+      JSON.stringify(p.schedAssignments));
+  }
+  {
+    // What the panel says after such a merge: no Undo, and why.
+    const undo = { kind: 'merge', key: 'drivers', field: 'driver', from: 'driverx', to: 'Driver Ten', ids: ['a'], locked: 0,
+                   rateMoved: false, logins: [], sched: [{ board: 'trucking', d: '2026-08-18', id: 's1' }] };
+    const seed = page => vm.runInContext('_listsUndo = ' + JSON.stringify(undo), page);
+    const lists = () => { const l = freshLists(); l.drivers = ['Driver Ten']; return l; };
+    const low = renderPanel({ entries: [{ id: 'a', driver: 'Driver Ten' }], lists: lists(), reach: 'none' }, seed);
+    assert('level 1: the merge\'s note offers no Undo', /Merged <strong>driverx<\/strong>/.test(low.html) && !/undoListChange\(\)/.test(low.html),
+      (low.html.match(/<div class="lists-undo">[\s\S]*?<\/div>/) || ['no note'])[0]);
+    assert('…and says why, plainly', /Undo needs a level 3 login: some of these hauls are outside what your level changes\./.test(low.html));
+    const two = renderPanel({ entries: [{ id: 'a', driver: 'Driver Ten' }], lists: lists(), reach: 'from', officeDay: '2026-08-20' }, seed);
+    assert('level 2, a haul before the office\'s day: no Undo either', !/undoListChange\(\)/.test(two.html));
+    const three = renderPanel({ entries: [{ id: 'a', driver: 'Driver Ten' }], lists: lists(), reach: 'any' }, seed);
+    assert('level 3: Undo offered, as before', /undoListChange\(\)/.test(three.html) && !/Undo needs a level 3 login/.test(three.html));
+  }
+  {
+    // A lists save the server did not take: the hauls and the sign-in go back
+    // to the old name (the lists may still land later — a close sends a lost
+    // save again — and then every haul and sign-in is on the old name, which
+    // the driver's phone still finds). Nothing is left waiting.
+    const p = newPage({
+      entries: [{ id: 'a', driver: 'driverx' }],
+      lists: (() => { const l = freshLists(); l.drivers = ['Driver Ten', 'driverx']; return l; })(),
+      logins: { drv_user: 'driverx' },
+      sched: { '2026-08-18': [{ id: 's1', driver: 'driverx' }], '2026-08-24': [{ id: 's2', driver: 'driverx' }] },
+      schedLoaded: true, reach: 'from', officeDay: '2026-08-20', listsSaved: Promise.resolve(false),
+    });
+    await p.mergeIntoName('drivers', 'driverx', 'Driver Ten');
+    await new Promise(r => setImmediate(r));
+    assert('level 2, the lists save failed: no board marked for saving', p.schedDirty === 0, String(p.schedDirty));
+    assert('…no sign-in sent, and the sign-in back on the old name', p.loginSaves === 0 && p.driverLoginMap.drv_user === 'driverx',
+      `${p.loginSaves} ${JSON.stringify(p.driverLoginMap)}`);
+    assert('…every haul back on the old name', p.schedAssignments['2026-08-18'][0].driver === 'driverx'
+      && p.schedAssignments['2026-08-24'][0].driver === 'driverx', JSON.stringify(p.schedAssignments));
+    assert('…nothing left waiting', p._schedRenameWaiting('trucking') === false);
+    assert('…and the panel says so', /^Not renamed on the boards: the lists did not save, so the hauls and sign-ins keep driverx\./.test(p._listsNote), p._listsNote);
+    p.undoListChange();
+    assert('…its Undo puts the name back on the list', p.divTruckLists.drivers.includes('driverx') && p._listsUndo === null,
+      JSON.stringify(p.divTruckLists.drivers));
+  }
+  {
+    // Level 3 and admin: as before levels — the boards marked and the sign-in
+    // sent at once, whatever the lists save answers, so a close carries them.
+    let answer;
+    const held = new Promise(r => { answer = r; });
+    const p = newPage({
+      entries: [{ id: 'a', driver: 'driverx' }],
+      lists: (() => { const l = freshLists(); l.drivers = ['Driver Ten', 'driverx']; return l; })(),
+      logins: { drv_user: 'driverx' },
+      sched: { '2026-08-18': [{ id: 's1', driver: 'driverx' }] },
+      schedLoaded: true, reach: 'any', listsSaved: held,
+    });
+    await p.mergeIntoName('drivers', 'driverx', 'Driver Ten');
+    assert('level 3: marked for saving at once, the lists save still out', p.schedDirty === 1, String(p.schedDirty));
+    assert('level 3: the sign-in sent at once', p.loginSaves === 1 && p.driverLoginMap.drv_user === 'Driver Ten', String(p.loginSaves));
+    assert('level 3: nothing waits', p._schedRenameWaiting('trucking') === false);
+    answer(false);
+    await new Promise(r => setImmediate(r));
+    assert('level 3: a lists save that failed puts nothing back', p.schedAssignments['2026-08-18'][0].driver === 'Driver Ten'
+      && p.driverLoginMap.drv_user === 'Driver Ten', JSON.stringify(p.schedAssignments));
+  }
+  {
+    // A unit rename, and an Undo of a merge, keep the lists' record right.
+    const p = newPage({
+      entries: [{ id: 'a', driver: 'driverx' }],
+      lists: (() => { const l = freshLists(); l.drivers = ['Driver Ten', 'driverx']; return l; })(),
+      sched: { '2026-08-24': [{ id: 's2', driver: 'driverx' }] },
+      schedLoaded: true, reach: 'from', officeDay: '2026-08-20',
+    });
+    await p.mergeIntoName('drivers', 'driverx', 'Driver Ten');
+    await new Promise(r => setImmediate(r));
+    p.undoListChange();
+    assert('level 2: Undo of a merge whose hauls are all from the office\'s day on is taken',
+      p.schedAssignments['2026-08-24'][0].driver === 'driverx', JSON.stringify(p.schedAssignments));
+    assert('…and the lists forget the merge\'s record', !(p.divTruckLists.renamed.drivers || {}).driverx, JSON.stringify(p.divTruckLists.renamed));
   }
 
   console.log('\n[a board that was never loaded]');
@@ -966,6 +1100,7 @@ const freshLists = () => ({
       drivers: [], customers: [], units: [],
       removed: { drivers: [], customers: ['Kovalchick'], units: [], materials: [] },
       rates:   { Kinkead: '121' },
+      renamed: { drivers: { 'Barr, Mike': 'Barr, Michael' }, customers: {}, units: {} },
     };
     CURRENT_SQL = (strings, ...values) => {
       const q = strings.join(' ').replace(/\s+/g, ' ').trim();
@@ -1004,6 +1139,11 @@ const freshLists = () => ({
       // and every new row would go back to having its fee typed in by hand.
       assert('and the rates with them',
         !!(lists.rates && lists.rates.Kinkead === '121'), JSON.stringify(lists.rates));
+      // The Manage Lists renames: what lets a level 1 or 2 save carry a merge
+      // onto hauls outside its reach. Dropped here, the page's next lists
+      // save would wipe them.
+      assert('and the renames with them',
+        !!(lists.renamed && lists.renamed.drivers && lists.renamed.drivers['Barr, Mike'] === 'Barr, Michael'), JSON.stringify(lists.renamed));
 
     }
   }

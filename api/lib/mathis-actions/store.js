@@ -44,11 +44,13 @@ const OPEN = ['proposed', 'needs'];
 // (req.mathis.rowSeed): an interrupted one may have left rows behind, which
 // Cancel and the sweep take off (PLAN 1.7: "an orphan row charges the job").
 const RELEASE_KINDS = ['po.create', 'po.create.from_daily', 'po.restore', 'po.edit', 'po.delivery', 'po.move',
-  'po.delivery.delete', 'po.delivery.restore'];
+  'po.delivery.delete', 'po.delivery.restore',
+  // A card that makes the order (or delivery) and attaches its file: its PO item raises the rows.
+  'po.create.files', 'po.delivery.files'];
 
 // The file kinds whose interrupted cards may hold stored bytes no document
 // claims yet (PR 1F): Cancel and the sweep drop them (./files.js).
-const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post', 'po.create.files', 'po.delivery.files'];
 
 const LIMITS = {
   // D12: files filed per user, on top of the card limits below.
@@ -191,16 +193,18 @@ async function closeNeeds(sql, { companyCode, userId, threadId, exceptId }) {
 
 /**
  * Older open cards this one replaces: a create of the same kind in the same
- * thread, or any card targeting the same record.
+ * thread (or of one of `kinds`, a family of creates), or any card targeting
+ * the same record.
  */
-async function supersede(sql, { companyCode, userId, threadId, kind, recordId, recordIds, isCreate, exceptId }) {
+async function supersede(sql, { companyCode, userId, threadId, kind, kinds, recordId, recordIds, isCreate, exceptId }) {
   // Every record the new card names (G6: a card of several records), or the one.
   const ids = (Array.isArray(recordIds) && recordIds.length ? recordIds : [recordId]).map(x => String(x == null ? '' : x)).filter(Boolean);
+  const sameKinds = Array.isArray(kinds) && kinds.length ? kinds.map(String) : [String(kind)];
   const r = await sql`
     UPDATE mathis_actions a SET status = 'superseded', finished_at = NOW()
     WHERE a.company_code = ${companyCode} AND a.user_id = ${userId} AND a.thread_id = ${threadId}
       AND a.status = 'proposed' AND a.id <> ${exceptId}
-      AND ((${Boolean(isCreate)} AND a.kind = ${kind})
+      AND ((${Boolean(isCreate)} AND a.kind = ANY(${sameKinds}::text[]))
            OR EXISTS (SELECT 1 FROM mathis_action_items i
                       WHERE i.action_id = a.id AND i.record_id = ANY(${ids.length ? ids : ['']}::text[])))
     RETURNING a.id, a.division

@@ -29,7 +29,7 @@ const auth = require('../auth');
 const ctx = require('../mathis-context');
 
 const PO_STORABLE = auth.PO_SOURCE_DIVISIONS.concat([auth.PO_GENERAL_DIVISION]);
-const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash'];
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash', 'safety.document.post'];
 const STATUSES = ['pending', 'approved', 'closed'];
 const MAX_EDIT_MARKS = 50;
 
@@ -149,6 +149,13 @@ function fileAllowed(authz, kind, division, opts) {
       ? 'Your own upload can be moved to the trash for 24 hours after it was filed, and that time is up. An administrator can still remove it.'
       : 'Only an administrator, or its uploader within 24 hours, can move a file to the trash.' };
   }
+  if (kind === 'safety.document.post') {
+    // docs8 B: the Safety Center's own rule (api/safety-documents.js POST),
+    // in its own words: a supervisor (its admin, or level 3 by a safety grant).
+    if (division !== 'safety') return { ok: false, reason: 'A safety document is posted to the Safety Center.' };
+    if (!require('../safety').safetyCapabilities(authz).canManage) return { ok: false, reason: 'Only a safety supervisor can post a document' };
+    return { ok: true, via: 'own' };
+  }
   return { ok: false, reason: 'Mathis cannot make that kind of change.' };
 }
 
@@ -206,6 +213,7 @@ function seesProcurement(authz, division) {
  * opts.target: the division a move goes to.
  */
 function allowed(authz, kind, division, opts) {
+  if (COMPOSITE_PARTS[kind]) return compositeAllowed(authz, kind, division, opts);
   if (FILE_KINDS.includes(kind)) return fileAllowed(authz, kind, division, opts);
   const need = NEED[kind];
   if (!need) return { ok: false, reason: 'Mathis cannot make that kind of change.' };
@@ -244,6 +252,25 @@ function allowed(authz, kind, division, opts) {
   return { ok: true };
 }
 
+// Lane G: a card that makes an order (or a delivery) and attaches its file
+// needs both halves: the order's own rule (NEED, never skipped) and the
+// file's (fileAllowed), on the roles read for this request.
+const COMPOSITE_PARTS = {
+  'po.create.files': ['po.create', 'po.attach'],
+  'po.delivery.files': ['po.delivery', 'po.delivery.attach'],
+};
+
+/** May this login make the order (or delivery) and attach its file? { ok, reason, via }. */
+function compositeAllowed(authz, kind, division, opts) {
+  const parts = COMPOSITE_PARTS[kind];
+  if (!parts) return { ok: false, reason: 'Mathis cannot make that kind of change.' };
+  const order = allowed(authz, parts[0], division, opts);
+  if (!order.ok) return order;
+  const file = fileAllowed(authz, parts[1], division, opts);
+  if (!file.ok) return file;
+  return { ok: true, via: file.via };
+}
+
 /** A status as the page stores it, or null when the page has no such status. */
 function statusValue(v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
@@ -266,6 +293,8 @@ function divisionLabel(d) {
   if (d === 'fuel_admin') return 'Fuel Admin';
   if (d === 'driver') return 'the driver page';
   if (d === 'quarry_sales') return 'Quarry Sales';
+  // A file in one's own Mathis library (docs8 B): no division's.
+  if (d === 'library') return 'your Mathis library';
   return DIVISION_LABEL[d] || String(d || '');
 }
 
@@ -303,6 +332,7 @@ module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
   allowed, statusValue, divisionLabel,
+  COMPOSITE_PARTS, compositeAllowed,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,
 };

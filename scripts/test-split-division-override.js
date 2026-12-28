@@ -92,7 +92,7 @@ const LISTS_BLOB = {
  * is what the roster/driver lookups do on a company that has not filled them
  * in — the injectors are all written to survive that.
  */
-function makeSql() {
+function mapSql() {
   const store = new Map(Object.entries(LISTS_BLOB).map(([k, v]) => [k, v]));
   const inserts = [];   // daily_tracking INSERTs, values in column order
   const dustRows = [];  // dust_control_entries INSERTs
@@ -140,6 +140,21 @@ function makeSql() {
     return Array.isArray(v) ? v : [];
   };
   return sql;
+}
+
+// The injections run on the test database (PR 7A G2): they write each tab's
+// list through a compare-and-set the stand-in above cannot answer. Its store
+// and its dust rows are made live copies of app_data and dust_control_entries
+// there (scripts/lib/blob-db-sql.js), so sql.blob and sql.dustRows read as
+// they did; daily_tracking and the rosters stay on it.
+const { dbStore, appDataMap, rowsList } = require('./lib/blob-db-sql');
+function makeSql() {
+  const raw = mapSql();
+  const { sql } = dbStore({ sql: raw, store: { appData: raw.store, dustRows: raw.dustRows } }, {
+    co: 'FCT',
+    maps: { appData: appDataMap(), dustRows: rowsList('dust_control_entries', r => ({ id: r.id, values: r })) },
+  });
+  return Object.assign(sql, { store: raw.store, inserts: raw.inserts, dustRows: raw.dustRows, log: raw.log, blob: raw.blob });
 }
 
 const ENTRY = {

@@ -362,6 +362,42 @@ if (jobInv) {
     assert(`${d} (${PAGES[d]}): _invAmount, _invCents, _invDate, _invLines, _invTotal and _invByYear agree with the port on every case`,
       amt && cents && dates && cards, J({ amt, cents, dates, cards }));
   }
+  // The two a change to the lines goes through (PR 4 G3: Mathis's invoice
+  // cards, kinds/invoices.js), lifted from every page and run beside the port
+  // on copies of the same jobs: the list each makes its own (a job keyed in
+  // before lines takes its figure in as the first line), and Invoiced to Date
+  // after a line is added, changed and taken off.
+  assert('api/lib/job-invoices.js exports the pages\' _invOwn and _invSync', typeof jobInv._invOwn === 'function' && typeof jobInv._invSync === 'function');
+  if (typeof jobInv._invOwn === 'function' && typeof jobInv._invSync === 'function') {
+    const OWN = ['_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync'];
+    const copy = v => (v == null ? v : JSON.parse(JSON.stringify(v)));
+    for (const [d, src] of Object.entries(SRC)) {
+      let page;
+      try { page = liftFns(src, OWN, "const INV_LEGACY_ID = 'invoiced-to-date';"); } catch (e) { assert(`${d}: _invOwn and _invSync lift from ${PAGES[d]}`, false, e.message); continue; }
+      const bad = [];
+      CARDS.filter(p => p && typeof p === 'object').forEach(p => {
+        const a = copy(p), b = copy(p);
+        const la = page._invOwn(a), lb = jobInv._invOwn(b);
+        la.push({ id: 'new1', date: '', amount: '250.5', number: 'N-1', note: '' });
+        lb.push({ id: 'new1', date: '', amount: '250.5', number: 'N-1', note: '' });
+        page._invSync(a); jobInv._invSync(b);
+        const s1 = J(a) === J(b);
+        const at = la.findIndex(l => l && typeof l === 'object');
+        if (at >= 0 && at < la.length - 1) { la[at].amount = '1.005'; lb[at].amount = '1.005'; }
+        la.splice(la.length - 1, 1); lb.splice(lb.length - 1, 1);
+        page._invSync(a); jobInv._invSync(b);
+        if (!s1 || J(a) !== J(b) || page._invOwn(a) !== a.invoices || jobInv._invOwn(b) !== b.invoices) bad.push(p.id);
+      });
+      assert(`${d} (${PAGES[d]}): _invOwn and _invSync make the same record as the port on every job`, !bad.length, J(bad));
+    }
+    const legacy = { id: 'lg', invoiced: '5000.50' };
+    jobInv._invOwn(legacy);
+    assert('  a job keyed in before lines takes its figure in as one line, id invoiced-to-date, its figure as typed',
+      J(legacy.invoices) === J([{ id: 'invoiced-to-date', date: '', amount: '5000.50', number: '', note: '' }]), J(legacy));
+    jobInv._invSync(legacy);
+    assert('  …and Invoiced to Date then reads its total (5000.5), as the page writes it', legacy.invoiced === '5000.5', J(legacy));
+  }
+
   // The awkward lines, as the pages read them.
   assert('  a year-0025 date and 2026-02-30 read as the page reads them (no date; a date)',
     jobInv._invDate({ date: '0025-12-15' }) === '' && jobInv._invDate({ date: '2026-02-30' }) === '2026-02-30');

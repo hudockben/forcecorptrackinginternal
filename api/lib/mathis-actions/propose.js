@@ -23,6 +23,10 @@ const rowKinds = require('./kinds');
 const MAX_CHAIN = 26;
 const CHAIN_CHARS = 12000;
 
+// The answer a file question's button sends ("file #12"), and the inputs that name files.
+const FILE_ANSWER = /^\s*file\s*#\s*\d{1,15}\s*$/i;
+const FILE_KEYS = new Set(['file', 'files', 'document', 'attach']);
+
 /** The typed words an open question carries into its answer's turn. */
 function chainOf(open) {
   const all = [].concat(Array.isArray(open.card._chain) ? open.card._chain : [], [String(open.source_text || '')]).filter(Boolean).map(String);
@@ -39,6 +43,28 @@ function chainOf(open) {
 }
 
 /**
+ * The model's input for this call, with what the request asked for besides
+ * the file filled in where the model left it out, when this message is a
+ * file question's button ("file #<id>", as "Which of the files you sent
+ * earlier?" sends it) answering a question this tool asked: the button says
+ * only which file, so who, division, folder and the order's details stand as
+ * the request gave them. Never over what the model sent, never a file, and
+ * the model's own input object is not changed; every value is still checked
+ * against the user's typed words by the builder, as on the request's turn.
+ * A question saved before this (no `_input`) is answered as before.
+ */
+function withRequestInput(open, toolName, raw, message) {
+  const kept = open && open.card && open.card._tool === toolName ? open.card._input : null;
+  if (!kept || typeof kept !== 'object' || Array.isArray(kept) || !FILE_ANSWER.test(String(message || ''))) return raw;
+  const filled = Object.assign({}, raw);
+  for (const [k, v] of Object.entries(kept)) {
+    if (FILE_KEYS.has(k)) continue;
+    if (filled[k] == null || filled[k] === '') filled[k] = v;
+  }
+  return filled;
+}
+
+/**
  * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds, seenLibraryIds, multi }
  *   seenLibraryIds  library document ids a library tool showed on this turn
  *                   (a filing card may name only those, PR 1F)
@@ -49,8 +75,11 @@ async function propose(ctx, toolName, input) {
   const tool = registry.BY_NAME.get(toolName);
   if (!tool) return { error: 'There is no such tool.' };
   if (!ctx.threadId || !ctx.turnId) return { error: 'Changes can only be prepared in your own conversation in the Mathis console.' };
-  const inp = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const bad = registry.checkInput(toolName, inp, ctx.authz);
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  // The answers of an open question count as typed words of this request.
+  const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
+  const inp = withRequestInput(open, toolName, raw, ctx.message);
+  const bad = registry.checkInput(toolName, inp, ctx.authz, ctx.caps);
   if (bad) return { error: `The request was not in the right shape: ${bad}` };
   const { sql, authz } = ctx;
   const co = authz.companyCode;
@@ -67,12 +96,14 @@ async function propose(ctx, toolName, input) {
   if (limit) return { error: limit };
 
   const actionId = store.newActionId();
-  // The answers of an open question count as typed words of this request.
-  const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
   const chain = open ? chainOf(open) : [];
+  // The words of this same tool's questions in a row (the request the first
+  // was asked of and the answers since): a card tells its own question's
+  // words from another kind's (kinds/jobs.js atConfirm).
+  const ownChain = open && open.card._tool === toolName ? chainOf({ card: { _chain: open.card._ownChain }, source_text: open.source_text }) : [];
   const b = new preview.Build({
     sql, authz, authorization: ctx.authorization, threadId: ctx.threadId, turnId: ctx.turnId, actionId,
-    message: ctx.message, chain, today: ctx.today, attachments: ctx.attachments || [],
+    message: ctx.message, chain, ownChain, today: ctx.today, attachments: ctx.attachments || [],
     // A filing question's answer turn files what the question was asked about
     // (the files on that turn, and the files it offered as choices).
     seenLibraryIds: Array.isArray(ctx.seenLibraryIds) ? ctx.seenLibraryIds : [],
@@ -80,10 +111,29 @@ async function propose(ctx, toolName, input) {
     carriedSeen: open && Array.isArray(open.card._seen) ? open.card._seen : [],
     // G6: the console draws a card of several records (it claims 'multi').
     multi: Boolean(ctx.multi),
+    // docs8 B: the console files into the library, the Safety Center and the
+    // report logo (it claims 'places').
+    places: Boolean(ctx.places),
+    // docs8 D: a pressed Save… button's draft (the chat handler checked it is a live draft of this login here).
+    saveDraft: ctx.saveDraft || null,
+    // docs8 E: a plan set was read earlier on this turn (a tag card's note loses its amounts).
+    planTurn: ctx.planTurn === true,
   });
+  // Lane G: the order (or delivery) and the document it was read from, on
+  // one card, for a console that draws it ('po-file').
+  const composite = require('./composite');
+  const both = composite.wanted(ctx, toolName, inp);
   let out;
   try {
-    out = await preview.BUILDERS[toolName](b, inp);
+    // A login that may not make the order is refused before any question about its file.
+    const first = both ? composite.levelFirst(b, toolName, inp) : null;
+    const prep = both && !first ? await composite.prepare(b, ctx, inp) : (first ? { stop: first } : null);
+    if (prep && prep.stop) out = prep.stop.needs ? Object.assign(prep.stop, { kind: tool.kind, stash: require('./files').stashOf(b, prep.stop.seen) }) : prep.stop;
+    else {
+      out = await preview.BUILDERS[toolName](b, inp);
+      if (both) out = await composite.wrap(b, ctx, toolName, inp, out, prep);
+      else if (out && !out.needs && !out.refused && !out.error) await composite.plainAlready(b, out);
+    }
   } catch (err) {
     console.error('[mathis-actions] preview failed:', err.message);
     return { error: 'The card could not be prepared just now. Try again.' };
@@ -103,7 +153,10 @@ async function propose(ctx, toolName, input) {
     card.expiresAt = new Date(Date.now() + store.NEEDS_TTL_MS).toISOString();
     card.needs = Object.assign({}, out.needs, { expiresAt: card.expiresAt });
     card._chain = chain;
+    card._ownChain = ownChain;
     card._tool = toolName;
+    // The request's input, for the answer to a file question (above).
+    card._input = inp;
     // Server-only keys a builder keeps for the answer's turn (files.js: _attached, _seen).
     for (const [k, v] of Object.entries(out.stash || {})) if (k.startsWith('_')) card[k] = v;
     const saved = await store.saveForTurn(sql, {
@@ -138,6 +191,7 @@ async function propose(ctx, toolName, input) {
   // Kept with the item so a stale confirm can build the card again.
   out.items.forEach(it => {
     it.request.input = inp; it.request.tool = toolName; it.request.chain = chain; it.request.today = ctx.today;
+    if (ownChain.length) it.request.ownChain = ownChain;
     if (ctx.multi) it.request.multiOk = true;
   });
   const saved = await store.saveForTurn(sql, {
@@ -159,9 +213,11 @@ async function afterNewCard(sql, authz, row, out) {
   const co = authz.companyCode;
   // A create card replaces the thread's earlier unconfirmed card of its kind
   // (the purchase-order creates, and a row kind's create, PR 3).
-  const isCreate = ['po.create', 'po.create.from_daily'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
+  const isCreate = ['po.create', 'po.create.from_daily', 'po.create.files'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
+  // A new order with its file and one without are one purchase: each replaces the other.
+  const PO_CREATES = ['po.create', 'po.create.files'];
   const gone = await store.supersede(sql, {
-    companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind,
+    companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind, kinds: PO_CREATES.includes(out.kind) ? PO_CREATES : null,
     recordId: out.items[0] && out.items[0].recordId, recordIds: (out.items || []).map(i => i.recordId), isCreate, exceptId: row.id,
   });
   for (const g of gone) {
@@ -174,4 +230,4 @@ async function afterNewCard(sql, authz, row, out) {
       source_text: row.source_text, undo_of: row.undo_of || null } });
 }
 
-module.exports = { propose, afterNewCard, chainOf, MAX_CHAIN };
+module.exports = { propose, afterNewCard, chainOf, withRequestInput, MAX_CHAIN };

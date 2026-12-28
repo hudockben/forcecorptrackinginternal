@@ -52,6 +52,9 @@ const { PAYMENT_OPTIONS } = require('./lib/quarry-sales-options');
 const {
   QUARRY_SALES_BLOB, salesRowId, salesRowIdPrefix,
 } = require('./lib/quarry-sales-injected');
+// The sale goes into Sales Tracking through a compare-and-set and comes out by
+// one locked statement with its tombstone (lib/injected-stores.js).
+const { injectBlob, removeFromBlob, stampInjected, withWaitBudget } = require('./lib/injected-stores');
 
 const VALID_STATUSES = ['draft', 'submitted'];
 
@@ -331,22 +334,10 @@ function dbToEntry(r) {
 }
 
 // ── The Sales Tracking blob ────────────────────────────────────────────────
-// Injection is a read-modify-write on fct_quarry_sales — the same shape
-// api/timesheet-entries.js uses for the Daily and Crushing blobs.
-
-async function readBlobArray(sql, companyCode, blobKey) {
-  const rows = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:${blobKey}`}`;
-  const v = rows.length ? rows[0].value : null;
-  return Array.isArray(v) ? v : [];
-}
-
-async function writeBlobArray(sql, companyCode, blobKey, arr) {
-  await sql`
-    INSERT INTO app_data (key, value, updated_at)
-    VALUES (${`${companyCode}:${blobKey}`}, ${JSON.stringify(arr)}, NOW())
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-  `;
-}
+// Injection is a compare-and-set on fct_quarry_sales — the same shape
+// api/timesheet-entries.js uses for the Daily and Crushing blobs: the change
+// is redone on each fresh read, so an office save that lands in between is
+// kept (lib/injected-stores.js).
 
 /**
  * Post a submitted sale into Sales Tracking, and mirror it to the normalized
@@ -395,33 +386,35 @@ async function injectSalesRow(sql, companyCode, sub) {
   const prefix = salesRowIdPrefix(sub.id);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
 
-  const arr   = await readBlobArray(sql, companyCode, QUARRY_SALES_BLOB);
-  const prior = arr.find(isMine);
+  let row;
+  const done = await injectBlob(sql, companyCode, QUARRY_SALES_BLOB, arr => {
+    const prior = arr.find(isMine);
 
-  const row = {
-    id:            salesRowId(sub.id),
-    date:          safeDate(sub.work_date) || '',
-    locationId:    sub.location_id   || '',
-    locationName:  sub.location_name || '',
-    employeeId:    sub.employee_id   || '',
-    employeeName:  sub.employee_name || '',
-    customerId:    sub.customer_id   || '',
-    customerName:  sub.customer_name || '',
-    productId:     sub.product_id    || '',
-    productName:   sub.product_name  || '',
-    tons:          sub.tons === null || sub.tons === undefined ? '' : Number(sub.tons),
-    payment:       sub.payment || '',
-    pricePerTon:   priced(prior, sub),
-  };
+    row = {
+      id:            salesRowId(sub.id),
+      date:          safeDate(sub.work_date) || '',
+      locationId:    sub.location_id   || '',
+      locationName:  sub.location_name || '',
+      employeeId:    sub.employee_id   || '',
+      employeeName:  sub.employee_name || '',
+      customerId:    sub.customer_id   || '',
+      customerName:  sub.customer_name || '',
+      productId:     sub.product_id    || '',
+      productName:   sub.product_name  || '',
+      tons:          sub.tons === null || sub.tons === undefined ? '' : Number(sub.tons),
+      payment:       sub.payment || '',
+      pricePerTon:   priced(prior, sub),
+    };
 
-  const next = arr.filter(r => !isMine(r));
-  // Newest first, matching what "+ Add Row" does in the tab. Sales Tracking
-  // sorts on the date now so this no longer decides where the row appears,
-  // but a stored list whose order contradicts the tab's is a trap for the
-  // next thing to read it.
-  next.unshift(row);
-  await writeBlobArray(sql, companyCode, QUARRY_SALES_BLOB, next);
-  await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, next);
+    const next = arr.filter(r => !isMine(r));
+    // Newest first, matching what "+ Add Row" does in the tab. Sales Tracking
+    // sorts on the date now so this no longer decides where the row appears,
+    // but a stored list whose order contradicts the tab's is a trap for the
+    // next thing to read it.
+    next.unshift(stampInjected(row));
+    return { value: next, lifts: [row.id] };
+  });
+  await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, done.value, done.version);
   return row;
 }
 
@@ -433,25 +426,28 @@ async function injectSalesRow(sql, companyCode, sub) {
  * mirror row — so the removed ids are deleted from the normalized table
  * explicitly, the same way removeQuarryRows does on the timesheet side.
  */
-async function removeSalesRow(sql, companyCode, submissionId) {
+async function removeSalesRow(sql, companyCode, submissionId, tomb) {
   const prefix = salesRowIdPrefix(submissionId);
-  const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
 
-  const arr = await readBlobArray(sql, companyCode, QUARRY_SALES_BLOB);
-  const removed = arr.filter(isMine);
+  // One statement: the rows are found in, and taken out of, the blob as it is
+  // locked, with a quarry_sale tombstone each when the caller names a reason.
+  const { removed, version, value } = await removeFromBlob(sql, companyCode, QUARRY_SALES_BLOB, { prefix, tomb });
   if (!removed.length) return 0;
 
-  const remaining = arr.filter(r => !isMine(r));
-  await writeBlobArray(sql, companyCode, QUARRY_SALES_BLOB, remaining);
+  const remaining = Array.isArray(value) ? value : [];
+  // Only the ids the blob as stored now no longer holds.
+  const scoped = `${companyCode}:${QUARRY_SALES_BLOB}`;
   await sql`
     DELETE FROM quarry_sales_entries
     WHERE company_code = ${companyCode} AND id = ANY(${removed.map(r => String(r.id))})
+      AND NOT EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                       WHERE a.key = ${scoped} AND t->>'id' = quarry_sales_entries.id)
   `;
-  if (remaining.length) await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, remaining);
+  if (remaining.length) await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, remaining, version);
   return removed.length;
 }
 
-module.exports = async (req, res) => {
+const handleSales = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -745,17 +741,27 @@ module.exports = async (req, res) => {
         return res.status(403).json({ error: 'This sale is in Sales Tracking — only the quarry office can remove it.' });
       }
 
-      const removed = await removeSalesRow(sql, companyCode, id);
+      const removed = await removeSalesRow(sql, companyCode, id, { reason: 'qsales-deleted', via: 'qsales-delete', by: payload.username || null });
       await sql`DELETE FROM quarry_sales_submissions WHERE id = ${id} AND company_code = ${companyCode}`;
       return res.json({ ok: true, removed_rows: removed });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });
   } catch (err) {
+    // Sales Tracking's list held by another writer for the whole wait:
+    // nothing was changed, said in plain words.
+    if (err && (err.code === 'BLOB_BUSY' || err.code === 'BLOB_NOT_SAVED')) {
+      console.warn('[quarry-sales-submissions] Sales Tracking stayed busy:', err.message);
+      return res.status(503).json({ error: 'Nothing was changed: someone was saving Sales Tracking. Try again in a moment.', detail: err.message });
+    }
     console.error('[quarry-sales-submissions]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });
   }
 };
+
+// One wait budget (eight seconds) for the request's write into Sales
+// Tracking, as payroll has (lib/injected-stores.js withWaitBudget).
+module.exports = (req, res) => withWaitBudget(() => handleSales(req, res));
 
 // Exposed for scripts/test-quarry-sales-submissions.js, which exercises the
 // parsing and completeness rules directly rather than through a fake request.

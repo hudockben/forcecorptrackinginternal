@@ -518,7 +518,11 @@ async function cleanUp() {
           i4.code === 200 && i4.body.listKept === true && idx4._ts === 2500 && same(idx4.ids, ['j1']), JSON.stringify(i4) + ' ' + JSON.stringify(idx4));
         const i5 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3000 }, B('5'));
         const idx5 = await stored('fct_projects_index');
-        assert('level 2: (control) build 5\'s is stored', i5.code === 200 && same(idx5.ids, ['j1', 'j9']) && idx5._ts === 3000, JSON.stringify(idx5));
+        // Below level 3 a current page's save of the index keeps the lists
+        // too (no page below level 3 makes, deletes or archives a job:
+        // scripts/test-job-archive-levels-sql.js); taken, never refused.
+        assert('level 2: (control) build 5\'s is taken, the stamp moved, its lists as stored as below level 3 on any build',
+          i5.code === 200 && same(idx5.ids, ['j1']) && idx5._ts === 3000, JSON.stringify(idx5));
 
         await fresh();
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
@@ -563,6 +567,12 @@ async function cleanUp() {
         assert('Turf level 3: (control) and a bid line with its price', l5.code === 200 && line && Number(line.unit_cost) === 2.5, JSON.stringify(l5) + ' ' + JSON.stringify(line));
         const t2 = await putFrom('fct_project_j1', noted(job, 'level 3, build 2'), B('2'));
         assert('Turf level 3: a page of build 2 is still refused', isReload(t2), JSON.stringify(t2));
+        const ti4 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 3500 }, B('4'));
+        assert('Turf level 3: its save of the index from build 4 moves the stamp alone',
+          ti4.code === 200 && ti4.body.listKept === true && same((await stored('fct_projects_index')).ids, ['j1']), JSON.stringify(await stored('fct_projects_index')));
+        const ti5 = await put('fct_projects_index', { ids: ['j1', 'j9'], _ts: 4000 }, B('5'));
+        const tidx5 = await stored('fct_projects_index');
+        assert('Turf level 3: (control) its save of the index from build 5 is stored', ti5.code === 200 && same(tidx5.ids, ['j1', 'j9']) && tidx5._ts === 4000, JSON.stringify(tidx5));
         const pv3 = await putFrom('fct_paving_project_p1', noted(pjob, 'from build 3'), BP('3'));
         assert('the same person at level 2 in Paving: build 3 refused there', isReload(pv3) && same(await stored('fct_paving_project_p1'), pjob), JSON.stringify(pv3));
       });
@@ -596,6 +606,8 @@ async function cleanUp() {
     console.log('\n[daily entries from builds 2 to 5: one at a time as before; a whole job\'s only from build 5]');
     {
       await cleanUp();
+      // A deleted daily entry is tombstoned, and a tombstone names its company.
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
       await seed('fct_project_j1', JOB('j1', 'Job one'));
       await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
       const B = rev => ({ referer: SITE + '/tracker.html', 'x-fct-page-rev': rev });
@@ -945,6 +957,8 @@ async function cleanUp() {
 
     console.log('\n[what an out-of-date job page reads]');
     await cleanUp();
+    // A deleted daily entry is tombstoned, and a tombstone names its company.
+    await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
     const live = JOB('live', 'On the list');
     const arch = JOB('arch', 'Archived', { archived: true, archivedAt: '2026-12-03T23:40:00.000Z', archivedBy: 'office' });
     const back = JOB('back', 'Restored', { archived: false, archivedAt: '2026-12-03T23:41:00.000Z', restoredAt: '2026-12-04T01:00:00.000Z' });
@@ -1361,6 +1375,8 @@ async function cleanUp() {
     console.log('\n[every refusal is logged: what was refused, and whose tab it was]');
     {
       await cleanUp();
+      // A deleted daily entry is tombstoned, and a tombstone names its company.
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
       const job = JOB('j1', 'Job one');
       await seed('fct_project_j1', job);
       await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });

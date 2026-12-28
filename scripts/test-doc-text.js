@@ -1324,12 +1324,20 @@ async function testOcr() {
     assert('…and no client was made', FAKE.constructed.length === 0 && FAKE.calls.length === 0);
     e = await caught(ocrDocument({ buffer: PDF_12, kind: 'pdf' }));
     assert('without a page list, the count is read from the PDF (12 → refused)', e && e.reason === 'too_many_pages' && /12 pages/.test(e.message) && FAKE.calls.length === 0, e && e.message);
-    e = await caught(ocrDocument({ buffer: Buffer.concat([makePng(10, 10), Buffer.alloc(4 * 1024 * 1024)]), kind: 'image', contentType: 'image/png' }));
-    assert('a picture over 3.75 MB → too_large, "save a smaller copy"', e && e.reason === 'too_large' && /smaller copy/.test(e.message) && FAKE.calls.length === 0, e && e.message);
-    for (const [label, buf, type] of [['PNG', makePng(9000, 100), 'image/png'], ['JPEG', makeJpeg(100, 8001), 'image/jpeg'], ['GIF', makeGif(8500, 10), 'image/gif'], ['WEBP', makeWebp(10, 9999), 'image/webp']]) {
-      e = await caught(ocrDocument({ buffer: buf, kind: 'image', contentType: type }));
-      assert(`a ${label} over 8000 px on a side → too_large, with its size`, e && e.reason === 'too_large' && /pixels/.test(e.message) && FAKE.calls.length === 0, e && e.message);
-    }
+    // A picture past the API's limits is read from temporary smaller copies
+    // made in Chromium (scripts/test-doc-ocr-big-picture.js holds that).
+    // When none can be made — here, Chromium does not start — it is refused
+    // as it always was, before anything is spent.
+    const launchWas = docOcr._deps.launch;
+    docOcr._deps.launch = async () => { throw new Error('no Chromium in this section'); };
+    try {
+      e = await caught(ocrDocument({ buffer: Buffer.concat([makePng(10, 10), Buffer.alloc(4 * 1024 * 1024)]), kind: 'image', contentType: 'image/png' }));
+      assert('a picture over 3.75 MB with no smaller copy to be had → too_large, "save a smaller copy"', e && e.reason === 'too_large' && /smaller copy/.test(e.message) && FAKE.calls.length === 0, e && e.message);
+      for (const [label, buf, type] of [['PNG', makePng(9000, 100), 'image/png'], ['JPEG', makeJpeg(100, 8001), 'image/jpeg'], ['GIF', makeGif(8500, 10), 'image/gif'], ['WEBP', makeWebp(10, 9999), 'image/webp']]) {
+        e = await caught(ocrDocument({ buffer: buf, kind: 'image', contentType: type }));
+        assert(`a ${label} over 8000 px on a side with no smaller copy to be had → too_large, with its size`, e && e.reason === 'too_large' && /pixels/.test(e.message) && FAKE.calls.length === 0, e && e.message);
+      }
+    } finally { docOcr._deps.launch = launchWas; }
     assert('picture sizes are read from the headers', JSON.stringify(docOcr._internal.imageSize(makeJpeg(640, 480), 'image/jpeg')) === '{"width":640,"height":480}' && JSON.stringify(docOcr._internal.imageSize(makeWebp(3000, 2000), 'image/webp')) === '{"width":3000,"height":2000}');
     e = await caught(ocrDocument({ buffer: Buffer.from('%PDF-1.4 broken'), kind: 'pdf' }));
     assert('a PDF that cannot be opened to count its pages → unsupported, a sentence', e && e.reason === 'unsupported' && /PDF/.test(e.message) && FAKE.calls.length === 0, e && `${e.reason}: ${e.message}`);

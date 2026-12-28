@@ -512,18 +512,32 @@ function keepSalesHidden(sent, stored) {
   return out;
 }
 
+// A job's Field Type and Scope of Work (F0) are named whatever their value,
+// wherever a copy other than the sales level's own sends them, and never where
+// that copy does: weighed against the stored one, the answer would tell a
+// sales login whether a value it guessed (it reads Manage Lists' Field Types
+// and Scope of Work) is the job's, one save a guess. The sales level's own
+// copy (readAsSales) is read without them since F0; one that still carries
+// them is from a tab opened before, which has no such box. A tab opened at
+// level 1 or 2 whose login is sales since sends them on every save, and is
+// told each time that the card was kept: true, and nothing is lost. (The
+// other keys are weighed as before: the owner's to change.)
+const KEPT_WHEN_SENT = Object.freeze(['field-type', 'scope-of-work']);
 /**
  * The keys of SALES_HIDDEN_JOB_KEYS that `sent` carries other than as
  * `stored` holds them, in that list's order: what a sales save would have
  * changed of them, which keepSalesHidden keeps as stored. Blank, null and
  * left out count as the same. `sent` as keepBid gives it back: each year of
  * its split by year with its bid budget as stored, which a copy read below
- * level 3 holds none of. None where either is not a record.
+ * level 3 holds none of. None where either is not a record. KEPT_WHEN_SENT's
+ * keys by what was sent alone, never by the stored value.
  */
 function salesKeysChanged(sent, stored) {
   if (!isObj(sent) || !isObj(stored)) return [];
   const norm = v => (v === undefined || v === null || v === '' ? null : v);
-  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(stored[k])));
+  const own = readAsSales(sent);
+  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k)
+    && (KEPT_WHEN_SENT.includes(k) ? !own : stable(norm(sent[k])) !== stable(norm(stored[k]))));
 }
 
 // ── A bid line read by the sales level ──────────────────────────────────
@@ -670,6 +684,59 @@ function salesKeptDetail(kept) {
   if (!card) return SALES_KEPT_DETAIL;
   return card === kept.length ? SALES_KEPT_CARD_DETAIL : SALES_KEPT_BOTH_DETAIL;
 }
+
+// ── A job's Field Type and Scope of Work below level 2 ─────────────────
+// Owner's answer of 2026-12-25: level 2, level 3 and admin change them, on
+// the job card (perm.canEdit, Turf and Paving) and through the server; level
+// 1 reads them and changes neither. A whole save of a stored record by a
+// login below level 2 (not the sales level, nor a copy read by it: those keep
+// them by keepSalesHidden above) keeps both as stored, whatever it sends, and
+// the rest of it lands: never refused as a whole, so a tab opened before the
+// page drew the boxes read-only keeps saving. A box it sent other than as
+// stored is named in the answer (`kept`), with picksKeptDetail's line, which
+// the job pages show as a notice, and its stored value handed back
+// (cardPicksStored), which the pages put back in place of the pick. Level 1
+// reads both, so naming them tells it nothing it is not shown. A job with no
+// record is made as sent (a level 1 page gives a job it loads without one its
+// record, from its own copy). A stored record that is not one (the old merge
+// fault's list, read as no job) holds neither. A partial update naming either
+// below level 2 is refused (PICKS_MERGE_REFUSAL).
+const CARD_PICK_KEYS = Object.freeze(['field-type', 'scope-of-work']);
+// The stored record as one that holds the boxes: anything else holds neither.
+const picksOf = stored => (isObj(stored) ? stored : {});
+/** The record `sent` with CARD_PICK_KEYS as `stored` holds them (absent where it does not, or where it is not a record); `sent` as it is where it is not a record. */
+function keepCardPicks(sent, stored) {
+  if (!isObj(sent)) return sent;
+  const from = picksOf(stored);
+  const out = Object.assign({}, sent);
+  for (const k of CARD_PICK_KEYS) {
+    if (has(from, k)) out[k] = from[k];
+    else delete out[k];
+  }
+  return out;
+}
+/** The keys of CARD_PICK_KEYS `sent` carries other than as `stored` holds them (blank, null and absent the same). */
+function cardPicksChanged(sent, stored) {
+  if (!isObj(sent)) return [];
+  const from = picksOf(stored);
+  const norm = v => (v === undefined || v === null || v === '' ? null : v);
+  return CARD_PICK_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(from[k])));
+}
+/** The stored values of the boxes `named` (those cardPicksChanged named), where the record holds them: what the page puts back. */
+function cardPicksStored(stored, named) {
+  const from = picksOf(stored), out = {};
+  for (const k of named) if (CARD_PICK_KEYS.includes(k) && has(from, k)) out[k] = from[k];
+  return out;
+}
+/** The line a save is told with: the boxes it named, and that anything else in it was saved. */
+function picksKeptDetail(named) {
+  const ft = named.includes('field-type'), sw = named.includes('scope-of-work');
+  const what = ft && sw ? 'Field Type or Scope of Work, so they were kept as they were'
+    : sw ? 'Scope of Work, so it was kept as it was' : 'Field Type, so it was kept as it was';
+  return `Your level in this division cannot change a job's ${what}. Anything else you changed was saved.`;
+}
+const PICKS_KEPT_DETAIL = picksKeptDetail(CARD_PICK_KEYS);
+const PICKS_MERGE_REFUSAL = 'Your level in this division cannot change a job\'s Field Type or Scope of Work.';
 // 'Reload' is what the pages show as not kept (apiPut, _doBidItemPut), so the
 // banner says to make the change again; 'Refused' as kept on the page.
 const REFUSALS = Object.freeze({
@@ -717,6 +784,13 @@ const REFUSALS = Object.freeze({
     status: 409, error: 'Reload',
     detail: 'Others were saving the cost rows at the same moment, so this change was not saved. Reload the page, then make the change again.',
   }),
+  // A bid line added (api/bid-items.js `add`, which Mathis sends) with a price
+  // by a login that may not price lines: refused, never added without it.
+  // ('insert-priced' speaks of a job with no record.)
+  'add-priced': Object.freeze({
+    status: 403, error: 'Refused',
+    detail: 'Only level 3 or admin can add a line with a price, so it was not added.',
+  }),
 });
 
 const logText = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
@@ -742,4 +816,5 @@ module.exports = {
   keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
   hasNetChangeOrder, readsPmHidden, keepSchedulePm, withoutPmMarker,
   SALES_KEPT_DETAIL, SALES_KEPT_CARD_DETAIL, SALES_KEPT_BOTH_DETAIL, salesKeptDetail, REFUSALS, refuseMoney,
+  CARD_PICK_KEYS, keepCardPicks, cardPicksChanged, cardPicksStored, picksKeptDetail, PICKS_KEPT_DETAIL, PICKS_MERGE_REFUSAL,
 };

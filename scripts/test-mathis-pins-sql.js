@@ -211,7 +211,7 @@ function mkRes() {
       const anon = await call({ method: 'POST', body: { action: 'pin', id: 1 } });
       assert('a pin with no sign-in is 401', anon.statusCode === 401, anon.statusCode);
       const t0 = await mkThread(U.owner, CO);
-      for (const [label, body] of [['no action', { id: t0 }], ['an unknown action', { action: 'share', id: t0 }], ['a body that is not an object', '"pin"']]) {
+      for (const [label, body] of [['no action', { id: t0 }], ['an unknown action', { action: 'publish', id: t0 }], ['a body that is not an object', '"pin"']]) {
         const r = await call({ method: 'POST', token: U.owner.token, body });
         assert(`${label} is 400, and nothing is marked`, r.statusCode === 400 && (await marks(U.owner.id)).length === 0, JSON.stringify([r.statusCode, r.body]));
       }

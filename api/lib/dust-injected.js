@@ -199,18 +199,39 @@ function findStaleDustRows(rows, entriesById) {
  * go with it; that is the intended trade, since the work they billed for is no
  * longer approved.
  */
-async function deleteDustRows(sql, companyCode, rowIds) {
+async function deleteDustRows(sql, companyCode, rowIds, tomb) {
   const ids = [...new Set((rowIds || []).map(v => String(v || '')).filter(Boolean))];
   if (!ids.length) return 0;
+  // With `tomb` ({ reason, by, via }: an un-approve, a resplit, an entry
+  // delete, a sweep) each row deleted is tombstoned in the same statement
+  // (kind dust_row, scope the table, snapshot the row as it was); without it
+  // (the approve's rollback, a re-approval pruning a leg) none is. The dust
+  // tracking insert lifts it again (api/timesheet-entries.js).
+  const reason = tomb && tomb.reason ? String(tomb.reason) : null;
   await sql`
-    DELETE FROM dust_control_entries
-     WHERE company_code = ${companyCode} AND id = ANY(${ids}::text[])
+    WITH d AS (
+      DELETE FROM dust_control_entries
+       WHERE company_code = ${companyCode} AND id = ANY(${ids}::text[])
+      RETURNING *
+    ), t AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_at, deleted_by, via)
+      SELECT ${companyCode}, 'dust_row', 'dust_control_entries', d.id, 'dust', ${reason}::text,
+             to_jsonb(d), date_trunc('milliseconds', clock_timestamp()),
+             ${tomb && tomb.by != null ? String(tomb.by) : null}::text, ${reason ? String(tomb.via || 'remover') : null}::text
+        FROM d
+       WHERE ${reason}::text IS NOT NULL
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE
+        SET deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via,
+            snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason, division = EXCLUDED.division
+      RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM d)::int AS deleted, (SELECT count(*) FROM t)::int AS tombstoned
   `;
   // Non-fatal. Throwing here would fail an un-approve after the row is already
   // gone, and the retry would find nothing to remove and return early — so the
   // billing entry would be stranded by the very error meant to protect it.
   try {
-    await removeIcBillingEntries(sql, companyCode, IC_SOURCE_DUST, ids);
+    await removeIcBillingEntries(sql, companyCode, IC_SOURCE_DUST, ids, tomb);
   } catch (err) {
     console.error('[dust-injected] removing IC billing entries failed:', err.message);
   }
@@ -251,7 +272,11 @@ async function sweepInjectedDustRows(sql, companyCode, rows) {
   const staleSet  = new Set(stale);
   const remaining = list.filter(r => !(r && typeof r === 'object' && staleSet.has(String(r.id))));
 
-  await deleteDustRows(sql, companyCode, stale);
+  // A sweep is a remover with no caller: its removals are tombstoned. The
+  // billing entries' removal waits at most a second on another writer's lease
+  // (deleteDustRows reports it and goes on; a later read's sweep finishes it).
+  const { withReadBudget } = require('./injected-stores');
+  await withReadBudget(() => deleteDustRows(sql, companyCode, stale, { reason: 'sweep', via: 'sweep', by: null }));
   console.warn(`[dust-injected] swept ${stale.length} orphaned injected row(s) for ${companyCode}: ${stale.join(', ')}`);
   return { rows: remaining, removed: stale };
 }

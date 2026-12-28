@@ -1007,7 +1007,7 @@ for (const page of PAGES) {
       .test(poll), poll);
   const invPoll = extractFunction(src, '_pollInventory');
   assert('…and so does the inventory poll',
-    /if \(_isEditing\(\)\) return;[\s\S]*const _invBefore = inventoryEntries;\n    inventoryEntries = incoming;\n[\s\S]*_bidMatListChanged\(_invBefore, incoming\);/
+    /if \((?:!force && )?_isEditing\(\)\) return;[\s\S]*const _invBefore = inventoryEntries;\n    inventoryEntries = incoming;\n[\s\S]*_bidMatListChanged\(_invBefore, incoming\);/
       .test(invPoll), invPoll);
 }
 

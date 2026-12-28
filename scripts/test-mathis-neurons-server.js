@@ -492,9 +492,33 @@ console.log('\n══════════ departments ═══════�
   assert('quarry: loads sold this week, with last week to the same weekday', JSON.stringify(v('quarry', 'loadsWeek')) === '[3,1]', JSON.stringify(v('quarry', 'loadsWeek')));
   assert('  and production days', JSON.stringify(v('quarry', 'prodDays')) === '[2,1]', JSON.stringify(v('quarry', 'prodDays')));
   assert('dust: billing entries this month', fig(entry(res, 'dust'), 'billingMonth').value === 3);
-  assert('intercompany: open billing (not invoiced or awaiting payment)', fig(entry(res, 'intercompany'), 'openBilling').value === 3);
+  // Decision 9 (PR 7C): an entry's status is level 3 and admin only, so at
+  // Intercompany level 2 there is no open-billing figure and no aged warning,
+  // and the card still answers (its pace and newest entry).
+  assert('intercompany level 2: no open billing figure, no aged warning, nothing unreadable',
+    !fig(entry(res, 'intercompany'), 'openBilling') && entry(res, 'intercompany').attention.length === 0
+      && entry(res, 'intercompany').unreadable.length === 0 && entry(res, 'intercompany').activity, JSON.stringify(entry(res, 'intercompany')));
+  const ic3 = await pulse({ intercompany: 'level3' });
+  assert('intercompany level 3: open billing (not invoiced or awaiting payment)', fig(entry(ic3, 'intercompany'), 'openBilling').value === 3,
+    JSON.stringify(entry(ic3, 'intercompany')));
   assert('  with what is aged as attention',
-    JSON.stringify(entry(res, 'intercompany').attention) === '["1 intercompany invoice unpaid over 30 days"]', JSON.stringify(entry(res, 'intercompany').attention));
+    JSON.stringify(entry(ic3, 'intercompany').attention) === '["1 intercompany invoice unpaid over 30 days"]', JSON.stringify(entry(ic3, 'intercompany').attention));
+  // Intercompany level 1 with Trucking level 3: the status of an entry Dust
+  // Control sent is not shown (the loader holds it, with heldFigures), so a
+  // count of the rest is not the whole: neither figure nor warning, and not
+  // a failure. With nothing held, the figure is there.
+  const mixed = { intercompany: 'level1', trucking: 'level3' };
+  loadHook = (key, opts) => (key === 'intercompany_billing' && (opts.fields || []).includes('ic_status')
+    ? { rows: FIX.intercompany_billing.map(r => Object.assign({}, r, r.date === '2026-12-11' ? { ic_status: null, aged: null } : {})),
+      heldFigures: ['IC status, on 1 entry sent from Dust Control: not shown at this login\'s level'] } : undefined);
+  const mh = await pulse(mixed);
+  loadHook = null;
+  assert('intercompany level 1 + trucking level 3, one dust entry held: no open billing, no warning, no failure',
+    mh.statusCode === 200 && !fig(entry(mh, 'intercompany'), 'openBilling') && entry(mh, 'intercompany').attention.length === 0
+      && entry(mh, 'intercompany').unreadable.length === 0, JSON.stringify(entry(mh, 'intercompany')));
+  const mt = await pulse(mixed);
+  assert('  the same login, nothing held: open billing shown', fig(entry(mt, 'intercompany'), 'openBilling') && fig(entry(mt, 'intercompany'), 'openBilling').value === 3,
+    JSON.stringify(entry(mt, 'intercompany')));
   assert('trucking: hauls this week', JSON.stringify(v('trucking', 'haulsWeek')) === '[2,1]', JSON.stringify(v('trucking', 'haulsWeek')));
   assert('  and no trucks-on-jobs figure where this login reads no job trucks (omitted, not 0)',
     !fig(entry(res, 'trucking'), 'trucksOnJobs') && !entry(res, 'trucking').unreadable.length);

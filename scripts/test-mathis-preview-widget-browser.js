@@ -473,7 +473,7 @@ async function main() {
     await section('W1 [' + where + '] the widget claims previews; the reader is fetched only when a file is previewed', async () => {
       const p = await open(where);
       if (where === 'module') {
-        ok('the Mathis page loads widget m21 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m21$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
+        ok('the Mathis page loads widget m29 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m29$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
         ok('  and the page never loads the reader itself (no script or link for it)',
           !/<(script|link)\b[^>]*mathis-preview/i.test(String(src('mathis.html'))));
       }
@@ -485,7 +485,7 @@ async function main() {
       ok('  nor with an answer that offers Preview', S.assets.length === 0 && await p.evaluate(() => typeof window.MathisPreview === 'undefined'), S.assets);
       await p.click('#mathis-log .mathis-src li >> nth=0 >> button:text-is("Preview")');
       await p.waitForSelector('.mpv-root', { timeout: 8000 });
-      ok('  but once a file is previewed, by its own versioned URL, once', S.assets.length === 1 && /^\/mathis-preview\.js\?v=v1$/.test(S.assets[0]), S.assets);
+      ok('  but once a file is previewed, by its own versioned URL, once', S.assets.length === 1 && /^\/mathis-preview\.js\?v=v2$/.test(S.assets[0]), S.assets);
       await p.keyboard.press('Escape');
       await readerGone(p);
       ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));

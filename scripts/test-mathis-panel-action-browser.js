@@ -191,7 +191,19 @@ const IDS = {}, TOKENS = {};
 // the page reads its lists, its CRM, its construction templates and its
 // Scale of Economy again once a change to them is recorded; nothing records
 // one yet (Mathis's list, CRM, template and scale changes come later).
-const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale'];
+const TRACKER_LISTENS = ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding', 'lists', 'crm', 'cs-template', 'scale',
+  // 'job' (PR 4 G2): a job record Mathis changed reads the jobs again.
+  'job',
+  // 'conschedule' (PR 4 G6): a Construction Schedule Mathis changed reads the open one again.
+  'conschedule',
+  // 'daily' (PR 6 G3): a daily entry changed elsewhere reads the job's daily rows again.
+  'daily',
+  // 'trucking' (PR 6 G5): a trucking ticket changed elsewhere reads the Trucking tab's list again.
+  'trucking',
+  // 'inventory' (PR 6 G7): an inventory entry changed elsewhere reads the Infill Inventory tab's list again.
+  'inventory',
+  // 'fin-settings' (PR 4 G5): the bonus figures Mathis changed are read again by the Financials tab.
+  'fin-settings'];
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);

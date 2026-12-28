@@ -52,6 +52,8 @@ function makeSql() {
     statements.push({ text, values });
     const o = dbOpts;
     if (o.fail && o.fail.test(text)) return Promise.reject(new Error('connection lost'));
+    // A statement that never answers (sharing PR 5: the done frame's count).
+    if (o.hang && o.hang.test(text)) return new Promise(() => {});
     if (/FROM\s+users u\s+JOIN\s+companies c/.test(text)) {
       if (o.userMissing) return Promise.resolve([]);
       return Promise.resolve([{
@@ -62,15 +64,27 @@ function makeSql() {
     }
     // Pins (mathis_thread_marks): the lock, the pin, the unpin.
     if (/pg_advisory_xact_lock/.test(text)) return Promise.resolve([{ n: false }]);
-    if (/INSERT INTO mathis_thread_marks/.test(text)) {
+    if (/INSERT INTO mathis_thread_marks/.test(text) && /pinned_at/.test(text)) {
       return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, pinned: o.pinOpenable && !o.pinsFull ? 1 : 0 }]);
     }
-    if (/UPDATE mathis_thread_marks/.test(text)) {
+    if (/UPDATE mathis_thread_marks/.test(text) && /SET pinned_at = NULL/.test(text)) {
       return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, unpinned: o.pinOpenable ? 1 : 0 }]);
     }
     if (/DELETE FROM mathis_threads/.test(text)) {
       return Promise.resolve(o.deleteHits ? [{ id: values[0] }] : []);
     }
+    // Sharing (PR 4): its statements are told apart by its tables and
+    // answered from their own fixtures, never from the own-thread ones.
+    if (/mathis_thread_shares|mathis_thread_people/.test(text)) {
+      if (/SELECT t\.turns/.test(text)) return Promise.resolve(o.ownShare || [{ turns: o.turns === undefined ? 2 : o.turns, share_id: null }]);
+      if (/AS has_unshared/.test(text)) return Promise.resolve((o.ownShares || []).slice());
+      if (/AS first_question/.test(text)) return Promise.resolve((o.sharedTitles || []).slice());
+      if (/AS owner_name/.test(text)) return Promise.resolve((o.sharedWords || []).slice());
+      if (/mathis_turn_sources/.test(text)) return Promise.resolve((o.sharedKeys || []).slice());
+      return Promise.resolve((o.shareWrite || []).slice());
+    }
+    if (/people_lookups/.test(text)) return Promise.resolve(o.lookupsFull ? [] : [{ people_lookups: 1 }]);
+    if (/SELECT id, username FROM users/.test(text)) return Promise.resolve((o.people || []).slice());
     if (/SELECT id, division, created_at, updated_at FROM mathis_threads/.test(text)) {
       return Promise.resolve(o.owned
         ? [{ id: String(values[0]), division: 'all', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-02T10:00:00Z' }]
@@ -89,7 +103,9 @@ function makeSql() {
     // The question endpoint's own statements (api/ai/mathis.js).
     if (/INSERT INTO mathis_usage/.test(text)) return Promise.resolve([{ turns: 1 }]);
     if (/INSERT INTO mathis_threads/.test(text)) return Promise.resolve([{ id: String(o.newThreadId || 501) }]);
-    if (/SELECT role, content FROM mathis_messages/.test(text)) return Promise.resolve((o.history || []).slice());
+    // The replay read; it also reads each message's id since the turn ledger
+    // (sharing, PR 2), which records the earlier answers a turn was given.
+    if (/SELECT (id, )?role, content FROM mathis_messages/.test(text)) return Promise.resolve((o.history || []).slice());
     return Promise.resolve([]);
   };
 }
@@ -181,7 +197,11 @@ async function call(fn, { method = 'GET', query = {}, body, token = tokenFor(), 
   try { await fn(req, res); } finally { console.error = realError; }
   return res;
 }
-const threadStatements = () => statements.filter(s => /mathis_threads|mathis_messages/.test(s.text));
+// The caller's own conversations: sharing's statements (which name the
+// shares or the people on them) are counted apart, by shareStatements.
+const threadStatements = () => statements.filter(s => /mathis_threads|mathis_messages/.test(s.text)
+  && !/mathis_thread_shares|mathis_thread_people/.test(s.text));
+const shareStatements = () => statements.filter(s => /mathis_thread_shares|mathis_thread_people/.test(s.text));
 const scopedToCaller = s => /company_code/.test(s.text) && /user_id/.test(s.text)
   && s.values.includes(COMPANY) && s.values.includes(USER_ID);
 
@@ -246,6 +266,9 @@ console.log('\n══════════ the list of conversations ══�
     t.length === 2 && t.every(x => x.pinned === false), JSON.stringify(t));
   assert('  and the fields an older page reads are exactly as they were',
     t.every(x => Object.keys(x).sort().join() === 'id,pinned,questions,title,updatedAt'), JSON.stringify(t[0]));
+  assert('  with sharing beside them, never in them: sharedWithMe and sharedUnseen (none here)',
+    Array.isArray(res.body.sharedWithMe) && res.body.sharedWithMe.length === 0 && res.body.sharedUnseen === 0
+      && Object.keys(res.body).sort().join() === 'sharedUnseen,sharedWithMe,threads', JSON.stringify(Object.keys(res.body)));
   assert('  the pinned ones are read in the same statement, the caller\'s own marks only, bounded by the pin limit',
     st[0] && /mathis_thread_marks k/.test(st[0].text) && /k\.user_id/.test(st[0].text) && /k\.company_code/.test(st[0].text)
       && /pinned_at IS NOT NULL/.test(st[0].text) && st[0].values.includes(handler.PIN_LIMIT)
@@ -281,10 +304,23 @@ console.log('\n══════════ reading one conversation ═══
     m[1] && m[1].content === '<img src=x onerror=alert(1)>');
   assert('  with no table in sight: only words are kept', m.every(x => Object.keys(x).sort().join() === 'content,createdAt,role'));
   const st = threadStatements();
-  assert('both statements carry the caller\'s company and user id',
-    st.length === 2 && st.every(scopedToCaller), JSON.stringify(st.map(s => s.values)));
+  // Three since sharing PR 3: the owner check, the window of words, and the
+  // keys of what each answer drew on (never a word of content), so an answer
+  // the owner can no longer open is held back from them. Four since PR 4:
+  // the conversation's turn count and its share, if any.
+  const own4 = statements.filter(s => /mathis_threads|mathis_messages/.test(s.text));
+  assert('all four statements (owner check, words, keys, share) carry the caller\'s company and user id',
+    own4.length === 4 && own4.every(scopedToCaller) && st.length === 3, JSON.stringify(own4.map(s => s.values)));
+  assert('  the fourth reads the turn count and the share, joined to the owner check, never a word',
+    own4[3] && /SELECT t\.turns/.test(own4[3].text) && /mathis_thread_shares/.test(own4[3].text) && /t\.user_id = \?/.test(own4[3].text)
+      && !/\bcontent\b/.test(own4[3].text), own4[3] && own4[3].text);
+  assert('  an unshared conversation: turns added, and nothing else new',
+    res.body && res.body.turns === 2 && Object.keys(res.body).sort().join() === 'messages,olderNotShown,thread,turns', JSON.stringify(Object.keys(res.body || {})));
   assert('  the messages are joined back to the owner check, not read by thread id alone',
     st[1] && /JOIN mathis_threads t/.test(st[1].text) && /t\.user_id/.test(st[1].text));
+  assert('  …and so are the keys, which read no content',
+    st[2] && /mathis_turn_sources/.test(st[2].text) && /JOIN mathis_threads t/.test(st[2].text) && /t\.user_id/.test(st[2].text)
+      && !/content/.test(st[2].text), st[2] && st[2].text);
   assert('olderNotShown is false for a short conversation', res.body && res.body.olderNotShown === false);
 
   const many = Array.from({ length: handler.MESSAGE_LIMIT }, (_, i) => ({ role: 'user', content: 'q' + i, created_at: null }));
@@ -321,6 +357,11 @@ console.log('\n══════════ deleting one ═══════
   assert('  because ownership is in the DELETE\'s own WHERE', st.length === 1 && scopedToCaller(st[0]));
   const mine = await call(handler, { method: 'DELETE', query: { id: '12' }, db: { deleteHits: true } });
   assert('the caller\'s own goes', mine.statusCode === 200 && mine.body.ok === true && mine.body.id === 12);
+  const lockAt = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.text));
+  const delAt = statements.findIndex(s => /DELETE FROM mathis_threads/.test(s.text));
+  assert('  in one transaction, behind the owner\'s sharing lock (a Share in flight finishes first)',
+    lockAt >= 0 && lockAt === delAt - 1 && statements[lockAt].values[0] === `mathis-shares:${COMPANY}:${USER_ID}`
+      && statements.some(s => s.text === 'TRANSACTION' && s.values[0] === 'ReadCommitted'), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
   assert('  and nothing but a mathis_threads row is ever deleted',
     statements.filter(s => /DELETE/.test(s.text)).every(s => /DELETE FROM mathis_threads/.test(s.text)));
   const broken = await call(handler, { method: 'DELETE', query: { id: '12' }, db: { fail: /DELETE FROM mathis_threads/ } });
@@ -350,6 +391,10 @@ console.log('\n══════════ pinning one ═══════�
     put && scopedToCaller(put) && /division = 'all'/.test(put.text) && /FROM mathis_threads\s+WHERE id = \?/.test(put.text) && put.values.includes(12));
   assert('  counts only the caller\'s other pins they can open, against the limit',
     put && /k\.thread_id <> \?/.test(put.text) && /o\.user_id = \?/.test(put.text) && /n\.pins < \?/.test(put.text) && put.values.includes(handler.PIN_LIMIT));
+  const pinsRead = statements.findIndex(s => /mathis_thread_shares/.test(s.text) && /k\.pinned_at IS NOT NULL/.test(s.text) && /mathis_turn_sources/.test(s.text));
+  assert('  leaving out shared pins they cannot open now (read first, keys only) or removed from their list',
+    put && pinsRead >= 0 && pinsRead < lock && /k\.hidden_at IS NULL\s+AND NOT \(k\.thread_id = ANY\(\?::bigint\[\]\)\)/.test(put.text)
+      && /h\.hidden_at IS NOT NULL/.test(put.text), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
   assert('  and pinning one already pinned keeps it (ON CONFLICT keeps the first pinned time)',
     put && /ON CONFLICT \(user_id, thread_id\)\s+DO UPDATE SET pinned_at = COALESCE\(mathis_thread_marks\.pinned_at/.test(put.text));
   const asStr = await call(handler, { method: 'POST', body: JSON.stringify({ action: 'pin', id: '12' }), db: { pinOpenable: true } });
@@ -373,7 +418,7 @@ console.log('\n══════════ pinning one ═══════�
   }
   assert('  byte for byte the same for both', bodies.size === 1);
 
-  for (const [label, body] of [['no action', { id: 12 }], ['an unknown action', { action: 'share', id: 12 }], ['a body that is not JSON', '{pin'], ['a list', [1]]]) {
+  for (const [label, body] of [['no action', { id: 12 }], ['an unknown action', { action: 'publish', id: 12 }], ['a body that is not JSON', '{pin'], ['a list', [1]]]) {
     const r = await call(handler, { method: 'POST', body, db: { pinOpenable: true } });
     assert(`${label} is 400, and nothing is read or written`, r.statusCode === 400 && !threadStatements().length && !statements.some(s => /mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
   }
@@ -387,6 +432,117 @@ console.log('\n══════════ pinning one ═══════�
   assert('a pin that could not be written says so (503), never that it was', broken.statusCode === 503 && !(broken.body && broken.body.ok), JSON.stringify(broken.body));
   const broken2 = await call(handler, { method: 'POST', body: { action: 'unpin', id: 12 }, db: { pinOpenable: true, fail: /mathis_thread_marks/ } });
   assert('  and so does an unpin', broken2.statusCode === 503 && !(broken2.body && broken2.body.ok));
+}
+
+// ── 4c. Sharing (PR 4) ────────────────────────────────────────────────────
+console.log('\n══════════ sharing ══════════');
+{
+  const NOT_AVAILABLE = JSON.stringify({ error: 'This conversation isn\'t available.' });
+  // Another person's conversation shared with the caller by name: its share
+  // and the keys of its one pair (tracked, nothing to clear), as phase 1
+  // reads them; then its words, as phase 2 does.
+  const shareCols = { share_id: '5', thread_id: '40', company_code: COMPANY, owner_id: 9, visibility: 'people', division: null,
+    min_level: 'basic', through_turn: 1, through_message_id: '402', version: 1, shared_at: '2026-12-10T10:00:00Z',
+    seen_through_id: null, pinned: false, hidden: false, named: true };
+  const keyRows = [
+    Object.assign({}, shareCols, { id: '401', role: 'user', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+    Object.assign({}, shareCols, { id: '402', role: 'assistant', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+  ];
+  const wordRows = [
+    { id: '401', role: 'user', content: 'Sample shared question', created_at: '2026-12-10T09:00:00Z', owner_name: 'sample-owner', shared_at: shareCols.shared_at },
+    { id: '402', role: 'assistant', content: 'Sample shared answer', created_at: '2026-12-10T09:01:00Z', owner_name: 'sample-owner', shared_at: shareCols.shared_at },
+  ];
+  const ownRow = { id: '12', updated_at: '2026-12-10T15:00:00Z', first_question: 'Sample own question', questions: '1', pinned: false };
+  const ownShare = { thread_id: '12', share_id: '3', version: 2, visibility: 'division', division: 'paving', min_level: 'basic',
+    has_unshared: true, people: [{ id: 8, name: 'sample-person' }] };
+
+  const res = await call(handler, { db: { threads: [ownRow], ownShares: [ownShare], sharedKeys: keyRows,
+    sharedTitles: [{ share_id: '5', first_question: 'Sample shared question', owner_name: 'sample-owner' }] } });
+  const b = res.body || {};
+  assert('the list: the caller\'s own shared row carries who can read it',
+    res.statusCode === 200 && b.threads.length === 1 && JSON.stringify(b.threads[0].share) === JSON.stringify({ shareId: 3, version: 2,
+      visibility: 'division', division: 'paving', minLevel: 'basic', people: [{ id: 8, name: 'sample-person' }], hasUnshared: true }), JSON.stringify(b));
+  assert('  and the one shared with them is beside the list, never in it, New and counted (named)',
+    JSON.stringify(b.sharedWithMe) === JSON.stringify([{ id: 40, title: 'Sample shared question', owner: 'sample-owner', sharedAt: shareCols.shared_at,
+      pinned: false, isNew: true }]) && b.sharedUnseen === 1 && !b.threads.some(t => t.id === 40), JSON.stringify(b));
+  const own = threadStatements();
+  assert('  the caller\'s own list is still exactly one statement, scoped to them', own.length === 1 && scopedToCaller(own[0]), JSON.stringify(own.map(s => s.text.slice(0, 40))));
+  const none = { text: '', values: [] };
+  const sh = shareStatements().concat([none, none, none]).slice(0, Math.max(3, shareStatements().length));
+  const byOwner = s => /sh\.owner_id = \?/.test(s.text) && s.values.includes(USER_ID);
+  const byAudience = s => /mathis_thread_people ap/.test(s.text) && /sh\.owner_id <> \?/.test(s.text) && s.values.includes(USER_ID);
+  assert('  every sharing statement binds the caller\'s company, and is scoped by owner (their own shares) or by audience (shared with them)',
+    shareStatements().length === 3 && sh.every(s => s.values.includes(COMPANY) && /company_code = \?/.test(s.text) && (byOwner(s) || byAudience(s)))
+      && sh.filter(byOwner).length === 1, JSON.stringify(sh.map(s => s.text.slice(0, 50))));
+  assert('  the reads of others\' conversations read words only after their keys, and the audience again with them',
+    /mathis_turn_sources/.test(sh[1].text) && !/\bcontent\b/.test(sh[1].text) && /first_question/.test(sh[2].text) && byAudience(sh[2]),
+    JSON.stringify(sh.map(s => s.text.slice(0, 50))));
+
+  const broken = await call(handler, { db: { threads: [ownRow], ownShares: [ownShare], fail: /mathis_thread_shares/ } });
+  assert('when sharing cannot be read the list still answers, as it did before sharing',
+    broken.statusCode === 200 && broken.body.threads.length === 1 && !('share' in broken.body.threads[0])
+      && Object.keys(broken.body).join() === 'threads', JSON.stringify(broken.body));
+
+  const one = await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: wordRows } });
+  assert('GET ?shared=N: the conversation as the caller may see it, and that a follow-up may be asked under it (sharing PR 6)',
+    one.statusCode === 200 && JSON.stringify(one.body) === JSON.stringify({
+      thread: { id: 40, title: 'Sample shared question', owner: 'sample-owner', sharedAt: shareCols.shared_at },
+      messages: [{ role: 'user', content: 'Sample shared question', createdAt: wordRows[0].created_at },
+        { role: 'assistant', content: 'Sample shared answer', createdAt: wordRows[1].created_at }],
+      cut: false, pinned: false, endId: 402, followUp: true }), JSON.stringify(one.body));
+  const two = shareStatements().concat([none, none]);
+  assert('  in two statements: keys, then words with the audience repeated',
+    shareStatements().length === 2 && byAudience(two[0]) && byAudience(two[1]) && /m\.content/.test(two[1].text));
+  const notShared = await call(handler, { query: { shared: '41' }, db: {} });
+  assert('  one not shared with them: the one 404, and no words read', notShared.statusCode === 404 && JSON.stringify(notShared.body) === NOT_AVAILABLE
+    && !statements.some(s => /\bcontent\b/.test(s.text)), JSON.stringify(notShared.body));
+  const cnt = await call(handler, { query: { shared: 'count' }, db: { sharedKeys: keyRows } });
+  assert('GET ?shared=count: { conversations }, from the keys alone', cnt.statusCode === 200 && JSON.stringify(cnt.body) === '{"conversations":1}'
+    && !statements.some(s => /\bcontent\b/.test(s.text)), JSON.stringify(cnt.body));
+
+  for (const action of ['hide', 'seen']) {
+    const r = await call(handler, { method: 'POST', body: { action, id: 41, endId: 9 }, db: {} });
+    assert(`${action} on one not shared with them: the one 404, no mark written`, r.statusCode === 404 && JSON.stringify(r.body) === NOT_AVAILABLE
+      && !statements.some(s => /INSERT INTO mathis_thread_marks|UPDATE mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
+  }
+  const write = [{ found: 1, turns: 2, existing: 0, people_ok: 0, target_ok: true, changes: 0, people_after: 0, widening: true,
+    share_id: '5', version: 1, visibility: 'people', division: null, min_level: 'basic', people: [] }];
+  const made = await call(handler, { method: 'POST', body: { action: 'share', id: 12, turns: 2, visibility: 'people' }, db: { shareWrite: write } });
+  const tx = statements.findIndex(s => s.text === 'TRANSACTION');
+  const lock = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.text));
+  assert('POST share: 200 with the share, written in one READ COMMITTED transaction behind a lock on the owner\'s shares',
+    made.statusCode === 200 && JSON.stringify(made.body) === JSON.stringify({ ok: true, id: 12, share: { shareId: 5, version: 1, visibility: 'people',
+      division: null, minLevel: 'basic', people: [] } }) && tx >= 0 && statements[tx].values[0] === 'ReadCommitted' && lock === tx - 2
+      && statements[lock].values.includes(`mathis-shares:${COMPANY}:${USER_ID}`), JSON.stringify(made.body));
+  assert('  the write checks the conversation is the caller\'s own from this page in the same statement',
+    tx > 0 && statements[tx - 1] && scopedToCaller(statements[tx - 1]) && /division = 'all'/.test(statements[tx - 1].text) && /INSERT INTO mathis_thread_shares/.test(statements[tx - 1].text));
+  const notOwn = await call(handler, { method: 'POST', body: { action: 'share', id: 13, turns: 2, visibility: 'people' }, db: { shareWrite: [{ found: 0 }] } });
+  assert('  not the caller\'s own: the one 404', notOwn.statusCode === 404 && JSON.stringify(notOwn.body) === NOT_AVAILABLE);
+
+  const ownShareRow = [{ turns: 3, share_id: '3', version: 2, visibility: 'people', division: null, min_level: 'basic',
+    through_turn: 1, through_message_id: '402', pinned: true, people: [{ id: 8, name: 'sample-person' }] }];
+  const opened = await call(handler, { query: { id: '12' }, db: { owned: true, ownShare: ownShareRow, messages: [
+    { id: '403', role: 'user', content: 'Sample later question', created_at: '2026-12-11T10:00:00Z', turn_no: 2 },
+    { id: '402', role: 'assistant', content: 'Sample answer', created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+  ] } });
+  assert('GET ?id of the caller\'s own shared conversation: turns, the share (shared through its second message, a later one not yet), pinned',
+    opened.statusCode === 200 && opened.body.turns === 3 && opened.body.pinned === true && JSON.stringify(opened.body.share) === JSON.stringify({
+      shareId: 3, version: 2, visibility: 'people', division: null, minLevel: 'basic', people: [{ id: 8, name: 'sample-person' }],
+      sharedThrough: 1, sharedBeforeWindow: false, hasUnshared: true }), JSON.stringify(opened.body));
+  assert('  its words unchanged', opened.body.messages.map(m => m.content).join('|') === 'Sample question|Sample answer|Sample later question');
+  const shareFails = await call(handler, { query: { id: '12' }, db: { owned: true, fail: /mathis_thread_shares/, messages: [
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 }] } });
+  assert('  if the share cannot be read the conversation still opens, without it', shareFails.statusCode === 200 && !('share' in shareFails.body)
+    && !('turns' in shareFails.body) && shareFails.body.messages.length === 1, JSON.stringify(shareFails.body));
+
+  const shortQ = await call(handler, { query: { people: '1', q: 'ab' } });
+  const people = await call(handler, { query: { people: '1', q: 'sam' }, db: { people: [{ id: 8, username: 'sample-person' }] } });
+  assert('GET ?people: at least 3 letters; then { people: [{ id, name }] }', shortQ.statusCode === 400 && people.statusCode === 200
+    && JSON.stringify(people.body) === '{"people":[{"id":8,"name":"sample-person"}]}', JSON.stringify([shortQ.body, people.body]));
+  const tg = await call(handler, { query: { shareTargets: '1' } });
+  assert('GET ?shareTargets: where the caller may share, as the library files', tg.statusCode === 200 && tg.body.canShareCompany === false
+    && tg.body.targets.length === 1 && tg.body.targets[0].division === 'paving' && tg.body.sharing === true, JSON.stringify(tg.body));
 }
 
 // ── 5. What this login can read ───────────────────────────────────────────
@@ -594,7 +750,8 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('  with no note telling the model it is missing',
     !/query_data is not available here/.test(JSON.stringify(modelCalls[0] && modelCalls[0].messages)));
 
-  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(8).fill('nope').concat('query'), null]) {
+  // Past the cap on claims (16 since plan sets added the console's ninth), a claim is not read.
+  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(16).fill('nope').concat('query'), null]) {
     await askCall({ message: 'hello', division: 'paving', renders: junk });
     assert(`a renders of ${JSON.stringify(junk).slice(0, 40)} unlocks nothing`, !offered().includes('query_data'), offered().join());
   }
@@ -732,6 +889,9 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('an attached title replayed from history sits inside a fence with this request\'s code, even for an older widget',
     Boolean(code) && first.role === 'user' && /^What does it say\?\n/.test(text) && open > 0 && open < at && at < close
       && !text.includes('<<<END OUTSIDE MATERIAL 0000>>>') && !/\[Attached:/.test(text), text.slice(0, 200));
+  assert('  and the earlier conversation was replayed to the model (the replay read was answered)',
+    modelCalls[0] && modelCalls[0].messages.length === 3 && modelCalls[0].messages[1].role === 'assistant'
+      && modelCalls[0].messages[1].content === 'It says 6 in.', JSON.stringify(modelCalls[0] && modelCalls[0].messages.map(m => m.role)));
 }
 {
   // REGRESSION (page-widget-endpoint-2, the server's half). A conversation
@@ -767,9 +927,19 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('  while it is still answered in personal mode, with its own records only',
     r.body.division === null && !offered().includes('get_division_figures') && !offered().includes('query_data')
       && offered().includes('get_my_records'), `${r.body.division} ${offered().join()}`);
+  // The question and the answer are written in one statement (the turn
+  // ledger, sharing PR 2): each message's division is the value bound right
+  // after its content, and both are null (personal), never 'all'.
   const msgs = statements.filter(s => /INSERT INTO mathis_messages/.test(s.text));
+  const bindAfter = (s, marker, nth) => {
+    const at = s.text.indexOf(marker);
+    return at < 0 ? undefined : s.values[s.text.slice(0, at).split('?').length - 1 + nth];
+  };
+  const qDiv = msgs[0] && bindAfter(msgs[0], "'user', ", 1);
+  const aDiv = msgs[0] && bindAfter(msgs[0], "'assistant', ", 1);
   assert('  and each message keeps the scope that produced it — personal, not the whole company',
-    msgs.length === 2 && msgs.every(s => s.values.includes(null) && !s.values.includes('all')), JSON.stringify(msgs.map(s => s.values)));
+    msgs.length === 1 && bindAfter(msgs[0], "'user', ", 0) === 'my hours this week' && qDiv === null && aDiv === null
+      && !msgs[0].values.includes('all'), JSON.stringify(msgs.map(s => s.values)));
 
   await askCall({ message: 'my hours', division: 'paving' },
     { token: tokenFor({ divisionRoles: FIELD }), db: { divisionRoles: FIELD } });
@@ -817,7 +987,11 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
         db: { threadOwned: true } });
     } finally { askApi.clock.now = realNow; modelScript = null; onModelCall = null; }
     return { r, calls: modelCalls.slice(), endMs: now - start,
-      saved: statements.filter(s => /INSERT INTO mathis_messages/.test(s.text)).length === 2 };
+      // One statement carries the question and the answer (the turn ledger).
+      saved: (() => {
+        const w = statements.filter(s => /INSERT INTO mathis_messages/.test(s.text));
+        return w.length === 1 && /'user'/.test(w[0].text) && /'assistant'/.test(w[0].text) && w[0].values.includes('a long one');
+      })() };
   }
   const tool = n => ({ name: 'no_such_tool_' + n, input: {} });
   const resultsIn = c => JSON.stringify((c && c.messages) || []);
@@ -1011,11 +1185,29 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // panel of every older copy (m16 and m17 among them) claims nothing. m20:
   // the floating panel is taller and brings a change card that lands into
   // view, and a file's Open in a new tab is a noopener tab (fileTab); it
-  // claims what m19 did.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, by its own URL (v=m21)',
-    /<script src="mathis\.js\?v=m21" defer><\/script>/.test(pageHtml) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // claims what m19 did. m22: a plan set's review (planReview,
+  // planWriteReview) and plans answers in the chat (claimed as 'plans').
+  // m23: a set linked to a job, compared with its bid and with an older
+  // revision (planCompare, planDiffGet...), the table claimed as 'compare'.
+  // m24: sharing (openShared, the paused prompt, openThread's divider,
+  // sharedUnseen passed to onTurn). m25: held marks (a dash for a figure
+  // this login's level does not show says "Not shown at your level").
+  // docs8 B, m26: the console also claims 'places' (the library's folders,
+  // the Safety Center, the report logo) and, lane G, 'po-file' (an order and
+  // its file on one card), and sends both in its caps. docs8 F1, still m26
+  // here: the console also claims 'make' (a file Mathis made as a card, its
+  // save card) and sends it in its caps; the panel's are as before. docs8
+  // F2, still m26 here: the console also claims 'tags' (the tag cards,
+  // Shared with me) and sends it in its caps; the panel's are as before.
+  // docs8 F3, m27: the library's trash (library.trash, for the drawer's
+  // Trash view). m28: a picture too large to read points to Read again,
+  // refused in the floating panel or gone on as "file only" in the console.
+  // m29: "This morning" (renderBriefing, from ?briefing=1).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, and the morning card, by its own URL (v=m29)',
+    /<script src="mathis\.js\?v=m29" defer><\/script>/.test(pageHtml) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+      && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
-      && /payload\.caps = inConsole\(\) \? \['files', 'multi'\] : \['multi'\]/.test(widget)
+      && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)
       && /function hostListens\(\)/.test(widget) && /o\.listens = hostListens\(\)/.test(widget)
       && /\['partial', 'refused', 'cancelled'\]\.indexOf\(st\) >= 0 && card\.result && card\.result\.touched/.test(widget)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
@@ -1072,6 +1264,141 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   const fnCfg = vercel.functions && vercel.functions['api/ai/mathis-module.js'];
   assert('the endpoint is deployed with the library files it requires',
     fnCfg && fnCfg.includeFiles === 'api/**', JSON.stringify(fnCfg));
+}
+
+// ── 7b. Sharing on the page (PR 5) ────────────────────────────────────────
+console.log('\n══════════ sharing on the page ══════════');
+{
+  // The page's own functions, lifted out of it and run here.
+  function fnSource(name) {
+    const at = pageScript.indexOf('function ' + name + '(');
+    if (at < 0) return null;
+    let i = pageScript.indexOf('{', at), depth = 0;
+    for (; i < pageScript.length; i++) { if (pageScript[i] === '{') depth++; else if (pageScript[i] === '}' && --depth === 0) break; }
+    return pageScript.slice(at, i + 1);
+  }
+  const names = ['badgeText', 'rowLabel', 'turnsAfter', 'shareChanges'];
+  const missing = names.filter(n => !fnSource(n));
+  assert('the page has its sharing helpers (badge text, row labels, turns counter, delta builder)', !missing.length, missing.join());
+  if (!missing.length) {
+    // eslint-disable-next-line no-new-func
+    const f = new Function(names.map(fnSource).join('\n') + '\nreturn { ' + names.join(', ') + ' };')();
+    assert('the badge: nothing at 0 or unknown, the count up to 9, then "9+"',
+      [0, -1, null, undefined, NaN, 'x', 1, 9, 10, 250].map(f.badgeText).join('|') === '||||||1|9|9+|9+');
+    assert('row labels: "Shared" on one\'s own shared one, nothing on one not shared, "from <username>" and New on one shared with you',
+      JSON.stringify([f.rowLabel({ share: { shareId: 1 } }, false), f.rowLabel({}, false), f.rowLabel({ owner: 'sh-morgan', isNew: true }, true),
+        f.rowLabel({ owner: 'sh-quinn', isNew: false }, true), f.rowLabel({ isNew: true, share: {} }, false)])
+        === JSON.stringify([{ tag: 'Shared', isNew: false }, { tag: '', isNew: false }, { tag: 'from sh-morgan', isNew: true },
+          { tag: 'from sh-quinn', isNew: false }, { tag: 'Shared', isNew: false }]));
+    assert('the turns counter: one more where known; 1 for a conversation begun in this tab; unknown otherwise; unchanged when no answer came',
+      [f.turnsAfter(3, true, false), f.turnsAfter(undefined, true, true), f.turnsAfter(undefined, true, false), f.turnsAfter(3, false, false),
+        f.turnsAfter(undefined, false, true)].map(String).join() === '4,1,undefined,3,undefined');
+    const cur = { shareId: 71, version: 3, visibility: 'division', division: 'turf', minLevel: 'basic', people: [{ id: 501, name: 'sh-alex' }, { id: 502, name: 'sh-blake' }] };
+    const same = { visibility: 'division', division: 'turf', minLevel: 'basic', people: [502, 501] };
+    assert('the delta builder: nothing changed sends nothing', f.shareChanges(cur, same) === null);
+    assert('  a new share: the choice, the level (not for people only) and the people',
+      JSON.stringify(f.shareChanges(null, { visibility: 'division', division: 'turf', minLevel: 'full', people: [501, 501, 'x', 0] }))
+        === JSON.stringify({ action: 'share', visibility: 'division', division: 'turf', minLevel: 'full', addPeople: [501] })
+      && JSON.stringify(f.shareChanges(null, { visibility: 'people', division: null, minLevel: null, people: [503] }))
+        === JSON.stringify({ action: 'share', visibility: 'people', addPeople: [503] })
+      && JSON.stringify(f.shareChanges(null, { visibility: 'company', division: null, minLevel: 'sales', people: [] }))
+        === JSON.stringify({ action: 'share', visibility: 'company', minLevel: 'sales', addPeople: [] }));
+    assert('  a change: only what changed, with shareId and version',
+      JSON.stringify(f.shareChanges(cur, Object.assign({}, same, { people: [501, 503] })))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, addPeople: [503], removePeople: [502] })
+      && JSON.stringify(f.shareChanges(cur, Object.assign({}, same, { minLevel: 'full' })))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, minLevel: 'full' })
+      && JSON.stringify(f.shareChanges(cur, { visibility: 'division', division: 'paving', minLevel: 'basic', people: [501, 502] }))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, visibility: 'division', division: 'paving', minLevel: 'basic' })
+      && JSON.stringify(f.shareChanges(cur, { visibility: 'people', division: null, minLevel: null, people: [501] }))
+        === JSON.stringify({ action: 'update', shareId: 71, version: 3, visibility: 'people', removePeople: [502] }));
+  }
+  // The page draws all of it only where the server's list says it shares
+  // AND the widget can show a shared conversation.
+  assert('sharing is on only with sharedWithMe in the list and openShared in the widget',
+    /shareOn = Array\.isArray\(j\.sharedWithMe\) && Boolean\(window\.Mathis\) && typeof window\.Mathis\.openShared === 'function'/.test(pageScript));
+  assert('  and the map is still handed only one\'s own conversations', /m\.setThreads\(threads, /.test(pageScript) && !/setThreads\([^)]*sharedRows/.test(pageScript));
+  assert('the widget\'s onTurn passes the done frame\'s sharedUnseen and whether an answer came',
+    /api\.onTurn\(state\.threadId, turnDone\.sharedUnseen, turnDone\.answered\)/.test(widget)
+      && /if \(typeof payload\.sharedUnseen === 'number' && isFinite\(payload\.sharedUnseen\)\) turnDone\.sharedUnseen = payload\.sharedUnseen;/.test(widget));
+}
+{
+  // The done frame's sharedUnseen (sharing PR 5): only for a Mathis page
+  // turn ('all'), from the count's keys alone, left out when it cannot be
+  // had in time. A share that named this caller, with its one pair's keys.
+  const cols = { share_id: '5', thread_id: '40', company_code: COMPANY, owner_id: 9, visibility: 'people', division: null,
+    min_level: 'basic', through_turn: 1, through_message_id: '402', version: 1, shared_at: '2026-12-10T10:00:00Z',
+    seen_through_id: null, pinned: false, hidden: false, named: true };
+  const keyRows = [
+    Object.assign({}, cols, { id: '401', role: 'user', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+    Object.assign({}, cols, { id: '402', role: 'assistant', turn_no: 1, sources_recorded: true, ref: 'ver', source_key: 'ver:1', fields: null, parts: null }),
+  ];
+  const shareReads = () => statements.filter(s => /mathis_thread_shares/.test(s.text));
+  const all = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } });
+  assert('a Mathis page turn\'s done frame carries sharedUnseen: the New conversations shared with this person by name',
+    all.statusCode === 200 && all.body.ok && all.body.sharedUnseen === 1, JSON.stringify(all.body && all.body.sharedUnseen));
+  assert('  read from the keys alone: no message words in any sharing statement, scoped to the caller',
+    shareReads().length >= 1 && shareReads().every(s => !/\bcontent\b/.test(s.text) && s.values.includes(COMPANY) && s.values.includes(USER_ID)),
+    JSON.stringify(shareReads().map(s => s.text.slice(0, 60))));
+  const none = await askCall({ message: 'hello', division: 'all' }, { db: {} });
+  assert('  0 when nothing shared with them is New', none.body.sharedUnseen === 0, JSON.stringify(none.body.sharedUnseen));
+  const div = await askCall({ message: 'hello', division: 'paving' }, { db: { sharedKeys: keyRows } });
+  assert('a division panel\'s turn carries none, and reads nothing shared', div.statusCode === 200 && div.body.ok && !('sharedUnseen' in div.body)
+    && !shareReads().length, JSON.stringify(Object.keys(div.body || {})));
+  const failing = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows, fail: /mathis_thread_shares/ } });
+  assert('a count that fails is left out; the answer is not lost', failing.statusCode === 200 && failing.body.ok && !('sharedUnseen' in failing.body)
+    && /Hello there/.test(failing.body.answer || ''), JSON.stringify(failing.body && Object.keys(failing.body)));
+  const t0 = Date.now();
+  const hung = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows, hang: /mathis_thread_shares/ } });
+  const took = Date.now() - t0;
+  assert('a count that hangs is left out, and the done frame still comes within the bound (' + askApi.SHARED_COUNT_MS + ' ms)',
+    hung.statusCode === 200 && hung.body.ok && !('sharedUnseen' in hung.body) && took >= askApi.SHARED_COUNT_MS - 50 && took < askApi.SHARED_COUNT_MS + 1500,
+    took + ' ms');
+  // Short of time: not read at all.
+  const realNow = askApi.clock.now;
+  let now = 9000000;
+  askApi.clock.now = () => now;
+  let late;
+  try {
+    modelCalls.length = 0;
+    onModelCall = () => { now += askApi.WALL_BUDGET_MS + 1000; };
+    late = await call(askApi, { method: 'POST', body: { message: 'hello', division: 'all' }, db: { sharedKeys: keyRows } });
+  } finally { askApi.clock.now = realNow; onModelCall = null; }
+  assert('a turn short of time does not read the count at all', late.statusCode === 200 && late.body.ok && !('sharedUnseen' in late.body) && !shareReads().length,
+    JSON.stringify([late.statusCode, Object.keys(late.body || {}), shareReads().length]));
+  const realEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  let preview;
+  try { preview = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } }); }
+  finally { if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv; }
+  assert('on a preview deploy, where nothing is shared: 0, and nothing shared is read', preview.body.sharedUnseen === 0 && !shareReads().length,
+    JSON.stringify([preview.body.sharedUnseen, shareReads().length]));
+  // The bound is the plan's 1.5 s, whatever the constant says: a hung count
+  // held the frame for about that and no longer.
+  assert('  the bound is 1.5 s, and the hung count held the frame no longer than that',
+    askApi.SHARED_COUNT_MS === 1500 && took >= 1450 && took < 3000, askApi.SHARED_COUNT_MS + ' ms, took ' + took + ' ms');
+  // What the count gives is taken only as a whole number of 0 or more, and
+  // on a preview the count is not even asked for.
+  const shareLib = require(root('api/lib/mathis-share.js'));
+  const realCount = shareLib.sharedCount;
+  let asked = 0;
+  try {
+    shareLib.sharedCount = function () { asked++; return realCount.apply(this, arguments); };
+    process.env.VERCEL_ENV = 'preview';
+    const pv = await askCall({ message: 'hello', division: 'all' }, { db: { sharedKeys: keyRows } });
+    if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv;
+    assert('  on a preview the count is not asked for at all', pv.body.sharedUnseen === 0 && asked === 0, JSON.stringify([pv.body.sharedUnseen, asked]));
+    const odd = [];
+    for (const bad of [1.5, -1, '2', NaN, null, Number.MAX_SAFE_INTEGER + 2]) {
+      shareLib.sharedCount = async () => bad;
+      const r = await askCall({ message: 'hello', division: 'all' }, { db: {} });
+      if (!(r.statusCode === 200 && r.body.ok && !('sharedUnseen' in r.body))) odd.push([String(bad), r.body && r.body.sharedUnseen]);
+    }
+    assert('  a count that is not a whole number of 0 or more is left out of the done frame', odd.length === 0, JSON.stringify(odd));
+  } finally {
+    shareLib.sharedCount = realCount;
+    if (realEnv === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = realEnv;
+  }
 }
 
 // ── 8. The way in, from divisions.html ────────────────────────────────────

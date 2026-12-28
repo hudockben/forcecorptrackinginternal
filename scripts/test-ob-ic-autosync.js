@@ -53,12 +53,23 @@ const harness = new Function(`
   const user = { username: 'tester' };
   let _suppressed = new Set();
   function icIsSuppressed(source, sourceId) { return _suppressed.has(source + '|' + sourceId); }
+  // Money this login is not shown (below level 3 in Dust Control): off
+  // unless a case turns it on (run's sixth argument).
+  let dustMoneyHidden = false;
+  let _icDustNames = new Set();
+  const dustLists = { companies: [] };
+  const IC_PRICED_OB = ['price_per_unit', 'material_total', 'trucking_rate', 'trucking_total', 'total'];
+  ${extractFn('_moneyName')}
+  ${extractFn('_companyMoneyHidden')}
+  ${extractFn('rowMoneyHidden')}
+  ${extractFn('_keepIcPriced')}
   ${extractFn('round2')}
   ${extractFn('obCalc')}
   ${extractFn('_icObEntrySig')}
   ${extractFn('_reconcileObBilling')}
-  return function run(rows, deleted, entries, coByName, suppressed) {
+  return function run(rows, deleted, entries, coByName, suppressed, moneyHidden) {
     _suppressed = new Set(suppressed || []);
+    dustMoneyHidden = !!moneyHidden;
     obRows = rows;
     obDeletedIds.clear();
     (deleted || []).forEach(id => obDeletedIds.add(id));
@@ -107,6 +118,24 @@ console.log('[create]');
   assert('sent_at stamped', typeof mine[0].sent_at === 'string' && mine[0].sent_at.length > 0);
   assert('sent_at reported to UI', res.sentNow.length === 1 && res.sentNow[0].id === 'ob-1');
   assert('foreign entry untouched', entries.some(x => x.id === 'tr-entry' && x.total === 1200));
+}
+
+console.log('\n[a row whose money this login is not shown — the server prices its entry]');
+{
+  const entries = [foreign()];
+  harness([obRow()], [], entries, CO);
+  const stored = JSON.parse(JSON.stringify(obEntries(entries)[0]));
+  // Read without its prices (marked), its quantity edited.
+  const held = obRow({ price_per_unit: undefined, trucking_rate: undefined, _money_hidden: true, gallons_bags: '120' });
+  delete held.price_per_unit; delete held.trucking_rate;
+  harness([held], [], entries, CO, [], true);
+  const mine = obEntries(entries);
+  assert('its entry is not voided or removed', mine.length === 1 && !mine[0].voided);
+  assert('its money as stored', mine[0].total === stored.total && mine[0].price_per_unit === stored.price_per_unit
+    && mine[0].material_total === stored.material_total && mine[0].trucking_rate === stored.trucking_rate);
+  const fresh = [foreign()];
+  harness([Object.assign({}, held, { id: 'ob-9' })], [], fresh, CO, [], true);
+  assert('a new one waits for level 3 to price the row', obEntries(fresh).length === 0);
 }
 
 console.log('\n[idempotent — no churn on an unchanged row]');
@@ -443,6 +472,15 @@ function buildRuntime() {
     let _icConflictRetries = 0;
     function _persistObDeletedIds() {}
     function _dequeueObDeletes(ids) { (ids || []).forEach(id => obDeletedIds.delete(id)); }
+    // Money this login is not shown: none here (a level 3 tab).
+    let dustMoneyHidden = false;
+    let _icDustNames = new Set();
+    const dustLists = { companies: [] };
+    ${extractFn('_moneyName')}
+    ${extractFn('_companyMoneyHidden')}
+    ${extractFn('rowMoneyHidden')}
+    ${extractFn('_keepIcPriced')}
+    ${extractFn('_noteIcDustNames')}
 
     ${extractFn('round2')}
     ${extractFn('obCalc')}

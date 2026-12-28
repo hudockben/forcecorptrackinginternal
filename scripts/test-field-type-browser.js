@@ -39,6 +39,14 @@
  *
  * The lists endpoint is the server's own rules (scripts/lib/list-stub.js over
  * api/lib/list-entries.js), with its level check (levelRefusal) in front.
+ *
+ * Who changes the two boxes (the owner's answer of 2026-12-25, Q38): level 2,
+ * level 3 and admin. In Turf and in Paving, at level 1 both boxes show the
+ * job's own value and are read-only, drawn as the card's other read-only box
+ * (Working Days Logged); a change forced on either, or updateProjectField
+ * called for either, sends no save and leaves the job's copy as it was; the
+ * rest of the card still saves. At level 2 and level 3 both are open and a
+ * pick is saved. (Before: open at level 1, and the pick saved.)
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -77,18 +85,20 @@ const PAGES = {
 };
 const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] };
 const L2 = { id: 9, username: 'foreman', role: 'level2', companyCode: 'FCT', allowedDivisions: ['turf'], divisionRoles: { turf: 'level2' } };
+// One login a level, each division its own (Q38's checks).
+const AT = (id, division, level) => ({ id, username: `${division}.${level}`, role: level, companyCode: 'FCT', allowedDivisions: [division], divisionRoles: { [division]: level } });
 // The CRM's own pick lists were filled long ago (its marker), so what a page
 // sends here is this change's alone. project_field_types: the sports the
 // one-day version added on a live company's first level 3 page load.
 const BASE_LISTS = { employees: [], equipment: [], suppliers: [], field_types: FIELD_TYPES.slice(), job_classes: [], infill_types: [], cost_codes: [],
   project_field_types: SPORTS.slice(), _crm_lists_seeded: true };
-const JOB = { id: 'fr', 'project-name': 'Franklin Regional Multi', 'job-number': '26049', status: 'In Progress', sqft: '114600',
-  'contract-value': '2152200.70', bidItems: [] };
+const JOB = { id: 'fr', 'project-name': 'Moonbeam Meadow Fields', 'job-number': '26-901', status: 'In Progress', sqft: '100000',
+  'contract-value': '2000000.00', bidItems: [] };
 
-async function openPage(browser, division, user, lists) {
+async function openPage(browser, division, user, lists, jobExtra) {
   const P = PAGES[division];
   const S = listServer(P.listsKey, lists);
-  const store = { index: { ids: [JOB.id], _ts: 1000 }, blobs: { [P.prefix + JOB.id]: clone(JOB) }, puts: [], wholeListSaves: 0, refused: [] };
+  const store = { index: { ids: [JOB.id], _ts: 1000 }, blobs: { [P.prefix + JOB.id]: Object.assign(clone(JOB), jobExtra || {}) }, puts: [], wholeListSaves: 0, refused: [] };
   const ctx  = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [];
@@ -197,8 +207,8 @@ async function addType(page, name) {
       await until(() => (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Football');
       ok('picking Football saves it on the job', (store.blobs[P.prefix + JOB.id] || {})['field-type'] === 'Football',
         JSON.stringify(store.blobs[P.prefix + JOB.id]));
-      ok('…its other details kept, and the lists untouched', (store.blobs[P.prefix + JOB.id] || {})['contract-value'] === '2152200.70'
-        && (store.blobs[P.prefix + JOB.id] || {}).sqft === '114600' && S.posts.length === 0);
+      ok('…its other details kept, and the lists untouched', (store.blobs[P.prefix + JOB.id] || {})['contract-value'] === '2000000.00'
+        && (store.blobs[P.prefix + JOB.id] || {}).sqft === '100000' && S.posts.length === 0);
 
       await openManage(page);
       const tabs = await page.evaluate(() => [...document.querySelectorAll('#modal-tabs .modal-tab-btn')].map(b => b.textContent.trim()));
@@ -343,7 +353,7 @@ async function addType(page, name) {
       await until(() => (store.blobs[P.prefix + JOB.id] || {})['scope-of-work'] === 'Tear Out & Replace');
       const saved = store.blobs[P.prefix + JOB.id] || {};
       ok('picking Tear Out & Replace saves it on the job as scope-of-work, not in the free-text scope',
-        saved['scope-of-work'] === 'Tear Out & Replace' && !('scope' in saved) && saved['contract-value'] === '2152200.70', JSON.stringify(saved));
+        saved['scope-of-work'] === 'Tear Out & Replace' && !('scope' in saved) && saved['contract-value'] === '2000000.00', JSON.stringify(saved));
 
       await openScopeTab(page);
       const tabs = await page.evaluate(() => [...document.querySelectorAll('#modal-tabs .modal-tab-btn')].map(b => b.textContent.trim()));
@@ -410,6 +420,65 @@ async function addType(page, name) {
       ok('the first scope added makes the list', same(o.S.value.scope_of_work, ['Full Conversion']), JSON.stringify(o.S.value));
       ok('no page error', o.errors.length === 0, o.errors.join(' | '));
       await o.ctx.close();
+    }
+
+    // ── Who changes the two boxes (Q38): level 2 and up ──
+    const PICKED = { 'field-type': 'Soccer', 'scope-of-work': 'Full Conversion' };
+    const SCOPES = ['Tear Out & Replace', 'Full Conversion'];
+    const look = (page, s) => page.evaluate(s => {
+      const el = document.querySelector(s);
+      const wdl = [...document.querySelectorAll('.info-field')].find(f => (f.querySelector('label') || {}).textContent === 'Working Days Logged');
+      const ro = wdl && wdl.querySelector('input');
+      const cs = el ? getComputedStyle(el) : null, rs = ro ? getComputedStyle(ro) : null;
+      return { disabled: el ? el.disabled : null, value: el ? el.value : null, color: cs && cs.color, cursor: cs && cs.cursor,
+        roColor: rs && rs.color, roCursor: rs && rs.cursor, roDisabled: ro ? ro.disabled : null };
+    }, s);
+    let uid = 40;
+    for (const division of ['turf', 'paving']) {
+      const P = PAGES[division];
+      for (const level of ['level1', 'level2', 'level3']) {
+        const name = `${division === 'turf' ? 'Turf' : 'Paving'}, ${level.replace('level', 'level ')}`;
+        console.log(`\n══════════ ${name}: who changes the Field Type and Scope of Work ══════════`);
+        const o = await openPage(browser, division, AT(uid++, division, level), { ...clone(BASE_LISTS), scope_of_work: SCOPES.slice() }, PICKED);
+        const { page, store } = o;
+        await sleep(600);
+        await quiet(page);
+        const job = () => store.blobs[P.prefix + JOB.id] || {};
+        const putsBefore = store.puts.length;
+        if (level === 'level1') {
+          for (const [s, key, other] of [[sel, 'field-type', 'Football'], [swSel, 'scope-of-work', 'Tear Out & Replace']]) {
+            const l = await look(page, s);
+            ok(`${key}: read-only, showing the job's ${PICKED[key]} (before: open)`, l.disabled === true && l.value === PICKED[key], JSON.stringify(l));
+            ok(`${key}: drawn as the card's other read-only box, Working Days Logged`, l.roDisabled === true && l.color === l.roColor && l.cursor === l.roCursor,
+              JSON.stringify(l));
+            // A change forced on it (the box enabled by hand), then the handler called outright.
+            await page.evaluate(([s, v]) => { const el = document.querySelector(s); el.disabled = false; el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); }, [s, other]);
+            await page.evaluate(([id, k, v]) => updateProjectField(id, k, v), [JOB.id, key, other]);
+            await quiet(page);
+            await sleep(500);
+            const copy = await page.evaluate(([id, k]) => getProj(id)[k], [JOB.id, key]);
+            ok(`${key}: a change forced on it sends no save, and the page's copy keeps ${PICKED[key]} (before: saved)`, store.puts.length === putsBefore
+              && job()[key] === PICKED[key] && copy === PICKED[key], JSON.stringify({ puts: store.puts.length - putsBefore, stored: job()[key], copy }));
+          }
+          // The rest of the card is level 1's as before (a wider question, not this change).
+          await page.evaluate(id => updateProjectField(id, 'notes', 'level 1 note'), JOB.id);
+          await quiet(page);
+          await until(() => job().notes === 'level 1 note');
+          ok('the card\'s other boxes still save at level 1 (as before), and the two boxes are as they were (before: the forced picks saved)', job().notes === 'level 1 note'
+            && job()['field-type'] === PICKED['field-type'] && job()['scope-of-work'] === PICKED['scope-of-work'], JSON.stringify(job()));
+        } else {
+          for (const [s, key, other] of [[sel, 'field-type', 'Football'], [swSel, 'scope-of-work', 'Tear Out & Replace']]) {
+            const l = await look(page, s);
+            ok(`(guard) ${key}: open, showing the job's ${PICKED[key]}`, l.disabled === false && l.value === PICKED[key], JSON.stringify(l));
+            await page.selectOption(s, other);
+            await quiet(page);
+            await until(() => job()[key] === other);
+            ok(`(guard) ${key}: ${other} picked is saved on the job`, job()[key] === other, JSON.stringify(job()));
+          }
+        }
+        ok('no page error', o.errors.length === 0, o.errors.join(' | '));
+        await o.ctx.close();
+      }
     }
   } catch (err) {
     failed++;

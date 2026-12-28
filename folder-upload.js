@@ -66,7 +66,7 @@
     waitForMs: 120000,        // for up to this long
     staleMinutes: 30,         // unfinished uploads older than this are offered for deletion
     takeBackMs: 5000,         // each take-back DELETE
-    ocrImageBytes: 3750000,   // pictures over this are kept but not read (doc-ocr)
+    ocrImageBytes: 3750000,   // pictures over this are read from a smaller copy (doc-ocr), counted in the scan
     failuresInRow: 3,         // files in a row out of retries stop the run
   };
   const DEFAULT_TYPES = ['pdf', 'docx', 'xlsx', 'pptx', 'csv', 'txt', 'md', 'jpg', 'jpeg', 'png', 'webp', 'gif'];
@@ -872,11 +872,12 @@
       blocks.push({ id: 'hidden', cls: 's', text: parts.join(' and ') + (hidden.length === 1 ? ' is' : ' are') + ' skipped.', names: hidden.map(labelOf) });
     }
     if (scanned.pictures) {
-      let t = plural(scanned.pictures, 'picture') + (scanned.pictures === 1 ? ' will be' : ' will be') + ' read by the scan reader, which takes longer (scanned PDFs too).';
-      if (scanned.bigPictures) {
-        t += ' ' + num(scanned.bigPictures) + ' of them ' + (scanned.bigPictures === 1 ? 'is' : 'are') + ' over 3.75 MB and will be kept but not read: save smaller copies to have them read.';
-      }
-      blocks.push({ id: 'pictures', cls: scanned.bigPictures ? 'warn' : 's', text: t });
+      // A picture over 3.75 MB (or 8,000 pixels on a side) is read too, from
+      // a smaller copy the server makes for that read (api/lib/doc-ocr.js);
+      // one it cannot read is named after the upload ('bigpictures-reread'
+      // with Read again where the library offers it, else 'bigpictures').
+      const t = plural(scanned.pictures, 'picture') + (scanned.pictures === 1 ? ' will be' : ' will be') + ' read by the scan reader, which takes longer (scanned PDFs too).';
+      blocks.push({ id: 'pictures', cls: 's', text: t });
     }
     const heic = scanned.skipped.filter(x => x.reason === 'heic');
     if (heic.length) blocks.push({ id: 'heic', cls: 'warn', text: 'HEIC photos are not taken (' + num(heic.length) + '): export them as JPG.', names: heic.map(labelOf) });
@@ -1817,9 +1818,19 @@
       out.push({ id: 'longscans', cls: 'warn', text: plural(bigPdf.length, 'scanned PDF') + (bigPdf.length === 1 ? ' has' : ' have') + ' more than 10 pages, so ' +
         (bigPdf.length === 1 ? 'its' : 'their') + ' text was not read. If ' + (bigPdf.length === 1 ? 'it is a plan' : 'they are plans') + ', add ' + (bigPdf.length === 1 ? 'it' : 'them') + ' as a plan set to have every sheet read.', names: bigPdf.map(x => x.label) });
     }
-    if (bigPic.length) {
-      out.push({ id: 'bigpictures', cls: 'warn', text: plural(bigPic.length, 'picture') + (bigPic.length === 1 ? ' is' : ' are') +
-        ' too large to read (over 3.75 MB, or 8,000 pixels on a side). Save smaller copies and upload those.', names: bigPic.map(x => x.label) });
+    // Pictures too large to read as uploaded: those the library offers Read
+    // again for (canReread: smaller copies may read them) say so with the
+    // button; the rest are past what the copies cover, or not this login's
+    // to read again.
+    const picAgain = bigPic.filter(x => x.doc.canReread === true);
+    const picPast = bigPic.filter(x => !picAgain.includes(x));
+    if (picAgain.length) {
+      out.push({ id: 'bigpictures-reread', cls: 'warn', text: plural(picAgain.length, 'picture') + ' could not be read as uploaded. Use Read again to read ' +
+        (picAgain.length === 1 ? 'it' : 'them') + ' from smaller copies.', names: picAgain.map(x => x.label), action: 'reread', ids: picAgain.map(x => Number(x.doc.id)) });
+    }
+    if (picPast.length) {
+      out.push({ id: 'bigpictures', cls: 'warn', text: picPast.length === 1 ? '1 picture is too large to read. Save a smaller copy and upload that.'
+        : plural(picPast.length, 'picture') + ' are too large to read. Save smaller copies and upload those.', names: picPast.map(x => x.label) });
     }
     const other = unread.filter(x => !busy.includes(x) && !bigPdf.includes(x) && !bigPic.includes(x));
     if (other.length) {

@@ -1193,6 +1193,30 @@ function optionalDecl(src, name) {
   return end < 0 ? '' : src.slice(start, start + end + 1);
 }
 
+// The page's merge of a read of the daily rows (_drApplyFeed, its DAILY
+// ROWS FEED block, build 9), which the row loader and a job's Reload merge
+// through, with stand-ins for what it reads of the page that the harness
+// does not declare itself (`have`, the names it does): no write of any row
+// owed, none deleted here, a level that sees job money, no Daily Tracking
+// view open. '' on a page from before it.
+function feedBlockOf(src, have = []) {
+  const a = src.indexOf('/* ══ DAILY ROWS FEED: begin'), b = src.indexOf('/* ══ DAILY ROWS FEED: end');
+  if (a < 0 || b < a) return '';
+  const stand = {
+    perm: 'const perm = { canSeeJobCost: true };',
+    _drSavePending: 'const _drSavePending = {};',
+    _drRowWrites: 'const _drRowWrites = {};',
+    _deletedRowIds: 'const _deletedRowIds = new Set();',
+    _walRead: 'const _walRead = () => ({});',
+    _aggCacheRowCount: 'let _aggCacheRowCount = 0;',
+    _projSubAggCacheRowCount: 'let _projSubAggCacheRowCount = 0;',
+    dailyViewProjId: 'let dailyViewProjId = null;',
+    renderDailyTable: 'const renderDailyTable = () => {};',
+    _drJobs: 'const _drJobs = () => projectsList;',
+  };
+  return Object.keys(stand).filter(n => !have.includes(n)).map(n => stand[n]).join('\n') + '\n' + src.slice(a, b);
+}
+
 // Each helper is lifted on its own. One the page lacks throws its reason when
 // a check reaches for it, so only the checks that need it fail: on the page
 // from before the own-date rule, which has no _homeMonthOf, the checks of
@@ -1342,6 +1366,7 @@ function rowLoader(file, { autoReport = false } = {}) {
     const logout = () => world.log.push('logged out');
     const _localDateStr = () => world.since90;
     const _drIsInjectedRow = () => false;
+    ${feedBlockOf(src, src.includes('function _drJobs(') ? ['_drJobs'] : [])}
     const drPostBulk = async () => { world.log.push('moved embedded rows'); };
     const fetch = async () => { world.log.push('saved a job'); return { ok: true, status: 200, json: async () => ({}) }; };
     const _projBlob = p => p;
@@ -2064,7 +2089,8 @@ async function reloadRun(file, answer, { waiting = true, others = [], flags = [f
     const renderDailyTable = () => log.push('table drawn');
     const apiGet = async () => { log.push('read the old blob'); return null; };
     const drPostBulk = () => log.push('posted');
-    const _drRowHasPendingWrite = () => false, _drIsInjectedRow = () => false;
+    const _drIsInjectedRow = () => false;
+    ${feedBlockOf(src, ['dailyViewProjId', '_aggCacheRowCount', '_projSubAggCacheRowCount', 'renderDailyTable']) || 'const _drRowHasPendingWrite = () => false;'}
     const console = { warn: () => log.push('warned'), log: () => {} };
     ${optionalFunction(src, '_mergeReloadedRows')}
     ${declaredFunction(src, 'reloadDailyRows')}
@@ -2186,6 +2212,7 @@ function pagedLoader(file) {
     const logout = () => world.log.push('logged out');
     const _localDateStr = () => world.since90;
     const _drIsInjectedRow = () => false;
+    ${feedBlockOf(src, src.includes('function _drJobs(') ? ['_drJobs'] : [])}
     const drPostBulk = async () => { world.log.push('moved embedded rows'); };
     const _projBlob = p => p;
     const _redrawJobFigures = () => world.log.push('redrew');

@@ -9,7 +9,8 @@ process.env.TZ = 'Europe/Berlin';
  * api/quarry-sales-submissions.js and the two pages either side of it.
  *
  * Run: node scripts/test-quarry-sales-submissions.js
- * No DB or server required — the neon driver, the auth module and the
+ * The sale's way into Sales Tracking and back out runs on a test database
+ * (PG_TEST_URL); otherwise the neon driver, the auth module and the
  * normalized-table sync are stubbed at require time, and the sql mock records
  * each statement so a WHERE clause and its bound values can be asserted. The
  * form itself is loaded in jsdom and driven the way the scale house drives it,
@@ -162,7 +163,7 @@ const AMOUNT_CASES = [
 
 // A tagged-template sql mock. `store` is the app_data table; anything else a
 // test needs to answer is handled by the per-test `extra` function.
-function makeSql(store, extra) {
+function mapSql(store, extra) {
   const calls = [];
   const sql = (strings, ...values) => {
     const q = Array.isArray(strings) ? strings.join('?') : String(strings);
@@ -180,6 +181,28 @@ function makeSql(store, extra) {
       return Promise.resolve([]);
     }
     return Promise.resolve([]);
+  };
+  sql.calls = calls;
+  return sql;
+}
+
+// The sale goes into Sales Tracking, and comes back out, on the test database
+// (PR 7A G2): through a compare-and-set and one locked statement, which the
+// stand-in above cannot answer. `store` is made the live copy of app_data there
+// (scripts/lib/blob-db-sql.js); `extra` still answers first, and sql.calls
+// still holds every statement sent.
+const { dbStore, appDataMap } = require('./lib/blob-db-sql');
+function makeSql(store, extra) {
+  const calls = [];
+  const { sql: routed } = dbStore({ sql: mapSql(store), store: { appData: store } }, { co: 'FCT', maps: { appData: appDataMap() } });
+  const sql = (strings, ...values) => {
+    const q = Array.isArray(strings) ? strings.join('?') : String(strings);
+    calls.push({ q, values });
+    if (extra) {
+      const r = extra(q, values);
+      if (r !== undefined) return Promise.resolve(r);
+    }
+    return routed(strings, ...values);
   };
   sql.calls = calls;
   return sql;

@@ -63,6 +63,7 @@ async function run(browser, cfg) {
   const page = await browser.newPage({ viewport: { width: 1474, height: 889 } });
   const errors = [];
   const sent = [];   // the rows each daily-row write carried
+  const stored = ROWS.map(r => ({ ...r }));   // this page's server copy of the rows
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   await page.addInitScript(division => {
@@ -78,9 +79,15 @@ async function run(browser, cfg) {
     const m   = req.method();
     const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
     if (p === '/api/daily-rows') {
-      if (m === 'GET') return json({ rows: ROWS.map(r => ({ ...r })), hasMore: false });
+      if (m === 'GET') return json({ rows: stored.map(r => ({ ...r })), hasMore: false });
       const body = JSON.parse(req.postData() || '{}');
-      [].concat(body.row || [], body.rows || []).forEach(r => sent.push({ method: m, id: r.id, date: r.date }));
+      [].concat(body.row || [], body.rows || []).forEach(r => {
+        sent.push({ method: m, id: r.id, date: r.date });
+        // Stored, as the server does: a read of the rows after it brings the
+        // row as written (the pages merge each read of the jobs' rows).
+        const at = stored.findIndex(x => x.id === r.id);
+        if (m === 'PUT' && at >= 0) stored[at] = { ...stored[at], ...r, _projectId: stored[at]._projectId };
+      });
       return json({ ok: true });
     }
     if (p === '/api/data/_batch') {

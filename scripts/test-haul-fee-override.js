@@ -75,7 +75,7 @@ const CO = 'ACME', KEY = `${CO}:${TRUCK_DIVISION_BLOB}`;
  * the blob but not into the mirror is a row billed at one
  * number and reported at another.
  */
-function mockSql(store, mirror = new Map()) {
+function mapSql(store, mirror = new Map()) {
   const sql = (strings, ...values) => {
     const q = strings.join(' ').replace(/\s+/g, ' ').trim();
     if (q.startsWith('SELECT value FROM app_data')) {
@@ -96,6 +96,24 @@ function mockSql(store, mirror = new Map()) {
     }
     return Promise.resolve([]);
   };
+  sql.mirror = mirror;
+  return sql;
+}
+
+// The approve's injection runs on the test database (PR 7A G2): it writes
+// Truck Tracking through a compare-and-set the stand-in above cannot answer.
+// `store` and `mirror` are made live copies of app_data and
+// truck_division_entries there (scripts/lib/blob-db-sql.js), so they read as
+// they did.
+const { dbStore, appDataMap, rowsMap } = require('./lib/blob-db-sql');
+function mockSql(store, mirror = new Map()) {
+  const { sql } = dbStore({ sql: mapSql(store, mirror), store: { appData: store, mirror } }, {
+    co: CO,
+    maps: {
+      appData: appDataMap(),
+      mirror: rowsMap('truck_division_entries', ['id', 'total_hours', 'haul_fee', 'haul_fee_override', 'haul_fee_payroll', 'customer']),
+    },
+  });
   sql.mirror = mirror;
   return sql;
 }
@@ -129,6 +147,8 @@ function newPage(entries) {
     saves: 0,
     schedSave() { sandbox.saves++; },
     isPayrollRowId: id => String(id || '').startsWith('tst-'),
+    haulLogEditable: () => true,   // a level that changes the haul log (trucking.html)
+    _divEntriesLoaded: true, _divReadStatus: 200,   // the division read (a 403 draws the no-access line)
     customerRate: () => '',
     calcHours: () => null,
     cbHtml: (id, field, cur) => `<input data-cb="${field}" value="${cur}">`,

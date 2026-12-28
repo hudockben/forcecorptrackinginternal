@@ -40,6 +40,7 @@ const { currentAccess, isSalesIn } = require('./auth');
 const { MAX_HTML_BYTES, isValidEmail, normalizeAttachments, sanitizeReportHtml } = require('./email');
 const { launchBrowser } = require('./pdf');
 const { deliverReport } = require('./report-delivery');
+const { withoutHiddenLines } = require('./report-strips');
 const { SCHEDULABLE, DIVISIONS, PAY_RANGES, JOBS_MODES, mayUseDivision, periodsFor, yearChoice } = require('./report-catalog');
 const T = require('./report-schedule-time');
 const CR = require('./custom-report-runs');
@@ -1290,7 +1291,10 @@ async function runSchedule(sql, sched, ctx = {}) {
             recipients:  to,
             subject:     subj,
             note:        sched.note || '',
-            html:        it.html,
+            // What a sales login's email leaves out, taken out here too
+            // (./report-strips.js): the page built it as the schedule's login,
+            // and this holds even if that build is an old one.
+            html:        withoutHiddenLines(sched.report_type, it.html, () => isSalesIn(acct, def.division)),
             attachments: att.attachments,
             summary:     it.summary,
             attachPdf:   sched.attach_pdf !== false,

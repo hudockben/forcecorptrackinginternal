@@ -118,7 +118,12 @@
     return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   };
 
-  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false };
+  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false,
+                /* A conversation shared with this person, shown read-only
+                 * (openShared): { id, followUp, hint }, or null. With
+                 * followUp the prompt asks a follow-up: the reader's own
+                 * new conversation (sent with seedFrom, never a threadId). */
+                shared: null };
 
   /* window.Mathis, once built. Declared here so rememberThread can reach the
    * page's callback; null until then. */
@@ -165,12 +170,17 @@
   }
   /* Conversations the page has deleted in this tab. Never remembered again. */
   var droppedThreads = [];
+  /* What the last question's done frame said (send, finish). */
+  var turnDone = { answered: false, sharedUnseen: undefined };
 
   // ── Styles ───────────────────────────────────────────────────────────────
   // Theme variables with fallbacks: these pages define --bg/--text/--border,
   // but a page that does not still has to render legibly rather than
   // transparently.
   var CSS = [
+    // Lifted over a page's own sticky Submit while one shows (liftOverSubmit):
+    // it sat on the right end of Daily Entry's Submit. Clear of a phone's
+    // home bar too (the touch-screen rule below).
     '#mathis-launch{position:fixed;right:18px;bottom:18px;z-index:' + Z + ';width:52px;height:52px;border-radius:50%;',
     'border:1px solid var(--border,#2a2a35);background:var(--green,#22c55e);color:#08130c;font:600 15px/1 system-ui,sans-serif;',
     'cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}',
@@ -187,6 +197,10 @@
     'line-height:1;cursor:pointer;padding:0}',
     '.mathis-nudge-x:hover{color:var(--text,#e0e0e0)}',
     '@media(prefers-reduced-motion:reduce){#mathis-nudge{transition:none}}',
+    // A phone's home bar (the safe area) under the launcher and its nudge.
+    // Only on a touch screen, where that bar is: a desktop page keeps its
+    // launcher exactly as it was, down to the pixel.
+    '@media (pointer:coarse){#mathis-launch{bottom:calc(18px + env(safe-area-inset-bottom, 0px))}#mathis-nudge{bottom:calc(82px + env(safe-area-inset-bottom, 0px))}}',
     '#mathis-panel{position:fixed;right:18px;bottom:80px;z-index:' + (Z + 1) + ';width:400px;max-width:calc(100vw - 36px);',
     // Tall enough for a change card with the answer's line above it where the
     // window has the room (m20), and never past the window: 560px where a
@@ -291,6 +305,35 @@
     'color:var(--muted,#8b8b9a);font:13.5px/1.4 system-ui,-apple-system,sans-serif;cursor:pointer}',
     '.mathis-sug:last-child{border-bottom:1px solid var(--border,#2a2a35)}',
     '.mathis-sug:hover,.mathis-sug:focus-visible{color:var(--text,#e0e0e0);outline:none}',
+    // "This morning" (renderBriefing): the Mathis page's card above the
+    // starting questions, and the floating window's (morningInWindow). Green
+    // and slate only; every word on it is set as text.
+    '.mathis-brief{margin:4px 0 8px;border:1px solid var(--border,#2a2a35);border-radius:10px;padding:9px 12px;',
+    'background:var(--surface,#111118);text-align:left;font:12.5px/1.45 system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0)}',
+    '.mathis-hello .mathis-brief{margin:18px auto 0;max-width:520px}',
+    '.mathis-brief-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}',
+    '.mathis-brief-head b{font-weight:600;color:var(--text,#e0e0e0)}',
+    '.mathis-brief-asof{font-size:11px;color:var(--muted,#8b8b9a)}',
+    '.mathis-brief-link{background:none;border:none;padding:0;margin:0 0 0 auto;font:inherit;font-size:11.5px;',
+    'color:var(--green,#22c55e);cursor:pointer;text-decoration:underline;text-underline-offset:2px}',
+    '.mathis-brief-sum{display:block;flex:1 1 auto;min-width:0;background:none;border:none;padding:0;margin:0;text-align:left;',
+    'font:inherit;color:inherit;cursor:pointer}',
+    '.mathis-brief-sum:focus-visible,.mathis-brief-ask:focus-visible,.mathis-brief-link:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:2px}',
+    '.mathis-brief-sec{margin-top:8px}',
+    '.mathis-brief-sec h3{font:600 11px/1.3 system-ui,-apple-system,sans-serif;letter-spacing:.04em;text-transform:uppercase;',
+    'color:var(--muted,#8b8b9a);margin:0 0 3px}',
+    '.mathis-brief-sec ul{list-style:none;margin:0;padding:0}',
+    '.mathis-brief-sec li{display:flex;align-items:flex-start;gap:8px;padding:3px 0;border-top:1px solid var(--border,#2a2a35)}',
+    '.mathis-brief-sec li:first-child{border-top:none}',
+    '.mathis-brief-txt{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}',
+    '.mathis-brief-ask{flex:0 0 auto;background:none;border:1px solid var(--border,#2a2a35);border-radius:6px;padding:1px 8px;',
+    'font:inherit;font-size:11.5px;color:var(--green,#22c55e);cursor:pointer}',
+    '.mathis-brief-ask:hover{border-color:var(--green,#22c55e)}',
+    '.mathis-brief-unread{margin-top:6px;font-size:11.5px;color:var(--muted,#8b8b9a);overflow-wrap:anywhere}',
+    '.mathis-brief-none{margin-top:6px;color:var(--muted,#8b8b9a)}',
+    // A read that failed says so (renderBriefing's notice, briefFailCard).
+    '.mathis-brief-note{font-size:11px;color:var(--muted,#8b8b9a)}',
+    '.mathis-brief.shut .mathis-brief-body{display:none}',
     '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
     // What the next question is about, right by the prompt because it travels
     // with what is typed there. One line that never wraps (it scrolls), and
@@ -415,6 +458,33 @@
     '@media (pointer:coarse){.mathis-browse-open{min-height:40px}.mathis-browse-morebtn{min-height:40px;padding:0 14px}}',
     '@media(prefers-reduced-motion:reduce){.mathis-browse-open .mathis-src-t:after{transition:none}}',
     '@media(forced-colors:active){.mathis-browse-open:focus-visible,.mathis-browse-morebtn:focus-visible{outline:2px solid CanvasText}}',
+    // A plan set's review, a sheet, the sets (renderPlans): each part folded,
+    // its items with the sheets they came from, each sheet opening its preview.
+    '.mathis-plans-part{margin-top:7px}',
+    '.mathis-plans-part>summary{cursor:pointer;font:600 12px system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0)}',
+    '.mathis-plans-part>.mathis-note{margin:4px 0 0}',
+    '.mathis-plans-ref{background:none;border:none;padding:0 2px;margin:0;cursor:pointer;font:600 11px system-ui,-apple-system,sans-serif;',
+    'color:#22c55e;text-decoration:underline;text-underline-offset:2px}',
+    '.mathis-embed .mathis-plans-ref{color:#15803d}',
+    '.mathis-embed .mathis-plans-ref:hover{color:#16a34a}',
+    '@media (pointer:coarse){.mathis-plans-ref{min-height:32px;padding:0 6px}}',
+    // A set against its bid (renderPlans compare): a plain table, quantities
+    // only, in four columns as the library drawer has them. A figure never
+    // breaks inside itself; a long word wraps in its own cell; only figures
+    // too long for a narrow panel together make it scroll sideways.
+    '.mathis-plans-cmp{overflow-x:auto;margin-top:7px}',
+    '.mathis-plans-cmp table{border-collapse:collapse;width:100%;font:12px system-ui,-apple-system,sans-serif}',
+    '.mathis-plans-cmp th{text-align:left;font-weight:600;padding:4px 5px;border-bottom:1px solid var(--border,#2a2a35);vertical-align:bottom}',
+    '.mathis-plans-cmp th:first-child{width:34%}',
+    '.mathis-plans-cmp td{padding:4px 5px;border-bottom:1px solid var(--border,#2a2a35);vertical-align:top;overflow-wrap:anywhere}',
+    '.mathis-plans-cmp th.n,.mathis-plans-cmp td.n{text-align:right}',
+    '.mathis-plans-cmp .mathis-plans-fig,.mathis-plans-cmp .mathis-plans-ref{white-space:nowrap}',
+    '.mathis-plans-cmp .mathis-plans-fig{font-variant-numeric:tabular-nums}',
+    '.mathis-plans-cmp .mathis-plans-sub{display:block;font-size:11px;opacity:.72}',
+    '.mathis-plans-cmp .mathis-plans-desc{display:block;min-width:4.6em}',
+    '.mathis-plans-cmp td>div{min-width:4.6em}',
+    '.mathis-embed .mathis-plans-cmp th,.mathis-embed .mathis-plans-cmp td{border-color:#e2e8f0;color:#334155}',
+    '.mathis-embed .mathis-plans-cmp .mathis-plans-sub{opacity:1;color:#64748b}',
     // m16: a file shown right under the answer (mathis-preview.js draws into
     // it), and its buttons at full strength; on a touch screen every button
     // under a source or a preview is big enough for a thumb.
@@ -457,6 +527,9 @@
     '.mathis-card-v s{color:#646c79}.mathis-card-v .arr{color:#646c79;margin:0 6px}.mathis-card-v .chg{font-weight:600}',
     '.mathis-card-new{margin-left:6px;font:600 11.5px/1.5 system-ui,-apple-system,sans-serif;padding:1px 6px;border-radius:5px;background:#e8f7ee;color:#15803d}',
     '.mathis-card-src{margin-top:2px;font-size:11.5px;color:#5b6572}',
+    // docs8 F2: a tag card's people, one chip each (tagChips; not the scope row's .mathis-chip).
+    '.mathis-tag-chips{display:flex;flex-wrap:wrap;gap:4px 6px}',
+    '.mathis-tag-chip{display:inline-block;max-width:100%;padding:1px 9px;border:1px solid #bbf7d0;border-radius:999px;background:#f0fdf4;color:#15803d;font:500 13px/1.6 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}',
     '.mathis-card-sec{margin-top:12px}',
     '.mathis-card-sec .h{font:600 13px/1.4 system-ui,-apple-system,sans-serif;color:#38414d}',
     '.mathis-card-sec ul{list-style:none;margin:4px 0 0;padding:0}',
@@ -582,6 +655,7 @@
    * drives the same functions through window.Mathis.library, so there is one
    * upload path and one download path, not two. */
   var LIB_URL = '/api/ai/mathis-library';
+  var MODULE_URL = '/api/ai/mathis-module';
   var MAX_ATTACH = 3;                       // mirrors MAX_ATTACHMENTS in api/lib/mathis-tools.js
   var FULL_WORDS = 'You can attach up to ' + MAX_ATTACH + ' documents to one question.';
   var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
@@ -599,6 +673,10 @@
   var attachState = { items: [], uploading: false, line: '', lineErr: false, lineParts: null, pasteMissed: false };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
+  /* docs8 F1: the draft a pressed Save… asks to save (nextSave, until send()
+   * takes it), and the one going with the question being asked (turnSave,
+   * both of its tries). Never a title: only the draft's number. */
+  var nextSave = null, turnSave = null;
   /* What that question is about (focusBody(), both of its tries): read once
    * when it is sent, so a choice made on the map while it is being answered
    * changes the NEXT question, never the second try of this one. */
@@ -689,7 +767,7 @@
   function canAttach() { return !isPersonalPage(); }
   function drawClip() {
     if (!clipBtn || !input) return;
-    var on = libOffer.state === true;
+    var on = libOffer.state === true && !state.shared;
     clipBtn.hidden = !on;
     input.classList.toggle('can-clip', on);
   }
@@ -958,8 +1036,10 @@
    * small previews under an answer; everything it reads comes through the
    * functions handed to it here (previewHost), the same requests Download
    * and Open make, and it never sees the sign-in token. Accepted only at
-   * api 1 or later: a later copy keeps api 1's contract. */
-  var PREVIEW_JS = '/mathis-preview.js?v=v1';
+   * api 1 or later: a later copy keeps api 1's contract. v2 (docs8 F1): a
+   * host may say where its file is from (fromWords: a file Mathis made is
+   * "not saved yet", never "from the library"). */
+  var PREVIEW_JS = '/mathis-preview.js?v=v2';
   var previewJs = null;
   function loadPreview() {
     var m = window.MathisPreview;
@@ -1224,12 +1304,24 @@
   }
   function thousands(n) { return String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
   /* Why: how: 'text' (it goes as its read text), 'file' (as "file only"),
-   * 'refused' (it cannot go with a question here). */
-  function tooBigLine(px, how) {
+   * 'refused' (it cannot go with a question here). A refused picture the
+   * library says this login may have read again (doc.canReread, from the
+   * server) is pointed to Read again, which is in the Library on the Mathis
+   * page (the owner's "Use recommendations", 2026-12-25); any other, to a
+   * smaller copy. One gone on as "file only" on the Mathis page itself is
+   * pointed to its Library's Read again the same way (the owner's yes,
+   * 2026-12-26); any other keeps the line it had. */
+  function tooBigLine(px, how, doc) {
     var head = 'This picture is ' + (px && px.width ? thousands(px.width) + ' \u00d7 ' + thousands(px.height) + ' pixels: too big' : 'too big') +
       ' for Mathis to look at (' + MAX_SIDE_WORDS + ')';
     if (how === 'text') return head + ', so Mathis reads the text in it instead.';
-    if (how === 'file') return head + ', and no text could be read from it. Mathis can file it onto an order or into Documents, but cannot read it.';
+    if (how === 'file') {
+      return head + ', and no text could be read from it. Mathis can file it onto an order or into Documents' +
+        (doc && doc.canReread === true ? '. Open it in the Library and use Read again to read it.' : ', but cannot read it.');
+    }
+    if (doc && doc.canReread === true) {
+      return head + ', and no text could be read from it. It is kept in your library. Open it in the Library on the Mathis page and use Read again to read it.';
+    }
     return head + ', and no text could be read from it. It is kept in your library, but it cannot go with a question. Attach a smaller copy instead.';
   }
 
@@ -1408,7 +1500,7 @@
         if (attachable(doc) && big) {
           // A picture too big to look at: as its read text, or (in the
           // console) as "file only", and the line says why. Not a refusal.
-          var why = tooBigLine(big, readable(doc) ? 'text' : 'file');
+          var why = tooBigLine(big, readable(doc) ? 'text' : 'file', doc);
           setUp(why, false);
           if (addAttachment(doc, fit && fit.smaller)) {
             keepLocal(doc, sent);
@@ -1429,7 +1521,7 @@
           }
           return { err: attachState.lineErr ? attachState.line : '' };
         }
-        var kept = big ? tooBigLine(big, 'refused') : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+        var kept = big ? tooBigLine(big, 'refused', doc) : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' It is kept in your library, but it cannot go with a question.';
         setUp(kept, true);
         return { err: kept };
@@ -1487,7 +1579,7 @@
     var parts = attachState.lineParts || (attachState.line ? [{ text: attachState.line, id: 0 }] : []);
     sayLines(parts.concat([{ text: PASTE_MISSED, id: 0 }]), true);
   }
-  function attachOffered() { return Boolean(clipBtn) && canAttach() && libOffer.state === true; }
+  function attachOffered() { return Boolean(clipBtn) && canAttach() && libOffer.state === true && !state.shared; }
   function takesFilesNow() { return attachOffered() && !attachState.uploading; }
   function carriesFiles(e) {
     var dt = e && e.dataTransfer;
@@ -1806,6 +1898,63 @@
     next();
   }
 
+  /* A page's own sticky Submit (Daily Entry's .mob-submit-btn) runs the width
+   * of a phone along its bottom edge, where the launcher sits. While one
+   * shows where the launcher sits, the launcher (and its nudge) lift above
+   * it by a bottom margin; when it goes, they drop back. Only where the two
+   * really meet: a Submit that sits wholly above the launcher's own place
+   * (scrolled up the screen with a list under it, or just above it) leaves
+   * the launcher at the foot of the screen, off the form. Read on scroll,
+   * resize and click, and twice a second for a form drawn later; it writes
+   * only when the lift changes. */
+  var submitLift = -1;
+  function liftOverSubmit() {
+    var launch = document.getElementById('mathis-launch');
+    if (!launch) return;
+    var lift = 0;
+    try {
+      // Nothing is read from the layout on a page with no such button.
+      var subs = document.querySelectorAll('.mob-submit-btn');
+      var vh = subs.length ? (window.innerHeight || document.documentElement.clientHeight || 0) : 0;
+      var lr = subs.length ? launch.getBoundingClientRect() : null;
+      // The launcher's own place, dropped back: its bottom and its top.
+      var base = lr ? lr.bottom + (parseFloat(launch.style.marginBottom) || 0) : 0;
+      var top0 = lr ? base - lr.height : 0;
+      for (var i = 0; i < subs.length; i++) {
+        var el = subs[i];
+        if (!el.offsetParent && getComputedStyle(el).position !== 'fixed') continue;
+        var r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.bottom <= 0 || r.top >= vh) continue;
+        if (r.right <= lr.left || r.left >= lr.right) continue;
+        // Would the launcher, dropped back, overlap it? Not when Submit
+        // starts below it (8 px clear), nor when Submit ends above it.
+        if (base <= r.top - 8) continue;
+        if (r.bottom <= top0) continue;
+        lift = Math.max(lift, Math.ceil(base - r.top + 10));
+      }
+    } catch (e) { lift = 0; }
+    if (lift === submitLift) return;
+    submitLift = lift;
+    launch.style.marginBottom = lift ? lift + 'px' : '';
+    var n = document.getElementById('mathis-nudge');
+    if (n) n.style.marginBottom = lift ? lift + 'px' : '';
+  }
+  function watchSubmit() {
+    var queued = false;
+    var later = function () {
+      if (queued) return;
+      queued = true;
+      setTimeout(function () { queued = false; liftOverSubmit(); }, 60);
+    };
+    try {
+      window.addEventListener('scroll', later, { capture: true, passive: true });
+      window.addEventListener('resize', later);
+      document.addEventListener('click', later, true);
+    } catch (e) {}
+    setInterval(liftOverSubmit, 500);
+    liftOverSubmit();
+  }
+
   function build() {
     var style = document.createElement('style');
     style.textContent = CSS;
@@ -1825,6 +1974,7 @@
       btn.textContent = 'M';
       btn.onclick = toggle;
       document.body.appendChild(btn);
+      watchSubmit();
     }
 
     panel = document.createElement('div');
@@ -1935,6 +2085,10 @@
       /* Called after the paperclip has uploaded something, so a page showing
        * the library can re-read it. */
       onLibrary: null,
+      /* docs8 F2: called after every answer with the count of files shared
+       * with this login it has not opened yet (a number), or null when the
+       * answer did not carry one. The Mathis page draws its dot from it. */
+      onTagged: null,
       /* The library, for the page around the panel. The same upload and
        * download the paperclip and the sources list use. */
       library: {
@@ -1942,6 +2096,69 @@
         upload: function (file, opts, onProgress) { return libUpload(file, opts, onProgress); },
         download: function (id) { return libDownload(id); },
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
+        /* Put a file back from the trash: POST { action: 'restore', id } →
+         * Promise<{ document }>; a refusal rejects with the endpoint's own
+         * sentence. The drawer's Trash view's Put back (m27). */
+        restore: function (id) { return libFetch('POST', '', { action: 'restore', id: Number(id) }); },
+        /* Shared with me (docs8 F2): files someone tagged this login on that
+         * it can open now, newest first. A tag never opens a file: each is
+         * listed only while the library's own rule lets this login read it.
+         *   tagged() → Promise<{ tagged: [{ id, document, sharedBy, note,
+         *     sharedAt, seen }], unseen }>
+         *   taggedCount() → Promise<number>: the unseen ones, the same rows
+         *   tagStatus(id) → Promise<{ tags: [{ username, status: 'Opened' |
+         *     'Not yet' }] }>: the people this login tagged on a file it
+         *     manages; anyone else gets an empty list
+         *   tagStatuses() → Promise<{ files: [{ id, tags }] }>: the same for
+         *     every file this login tagged people on, in one read
+         *   markSeen(id), untag(id) ("Remove from my list"), untagUndo(id)
+         *     → Promise<{ ok, id }>; a refusal rejects with the server's sentence.
+         * The page offers Shared with me only where these are here. */
+        tagged: function () {
+          return libFetch('GET', '?tagged=1').then(function (j) {
+            if (!j || !Array.isArray(j.tagged)) throw new Error('Shared with me isn\u2019t available just now.');
+            return j;
+          });
+        },
+        taggedCount: function () {
+          return libFetch('GET', '?tagged=count').then(function (j) {
+            var n = j && Number(j.unseen);
+            if (!j || !isFinite(n) || n < 0) {
+              // older: an answer that is not a count (a server from before Shared with me sends its listing).
+              var e = new Error('Shared with me isn\u2019t available just now.');
+              e.older = true;
+              throw e;
+            }
+            return Math.floor(n);
+          });
+        },
+        tagStatus: function (id) {
+          return libFetch('GET', '?tags=' + encodeURIComponent(id)).then(function (j) { return { tags: listOf(j && j.tags) }; });
+        },
+        tagStatuses: function () {
+          return libFetch('GET', '?tags=mine').then(function (j) { return { files: listOf(j && j.files) }; });
+        },
+        markSeen: function (id) { return libFetch('POST', '', { action: 'tag_seen', id: Number(id) }); },
+        untag: function (id) { return libFetch('POST', '', { action: 'untag', id: Number(id) }); },
+        untagUndo: function (id) { return libFetch('POST', '', { action: 'untag_undo', id: Number(id) }); },
+        /* The trash (m27): GET ?trash=1 → Promise<{ trash: [{ id, title,
+         * filename, sizeBytes, deletedAt, deletedBy, purgeAt, access }],
+         * keepDays }>, only what this login may put back, newest first. The
+         * drawer offers its Trash view only where this is here. An answer
+         * without the list (an older server answers ?trash=1 with the
+         * library's listing) is refused here (code 'no_trash'), never drawn
+         * as an empty trash. */
+        trash: function () {
+          return libFetch('GET', '?trash=1').then(function (j) {
+            if (!j || !Array.isArray(j.trash)) {
+              var err = new Error('The trash isn\u2019t available just now.');
+              err.status = 0;
+              err.code = 'no_trash';
+              throw err;
+            }
+            return j;
+          });
+        },
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },
@@ -2078,6 +2295,87 @@
         },
         planSheetRecord: function (id, seq) { return planSheetRecordOf(id, seq); },
         planSheetPreview: function (id, seq) { return planSheetPreviewOf(id, seq); },
+        /* A plan set's review. The page shows it, and offers "Write review",
+         * only where these are here: an older cached copy has neither.
+         *   planReview(id) → Promise<{ state: 'none'|'waiting'|'writing'|
+         *     'ready'|'failed', stale, changedSheets, sections: { parts:
+         *     [{ key, title, lead?, note?, items: [{ text, refs: [{ seq,
+         *     page, sheet, title }], kind?, group? }] }] } | null, writtenAt,
+         *     waitReason, error }>. Never an amount.
+         *   planWriteReview(id) → Promise<{ ok, queued, document }>: "Write
+         *     review" / "Rewrite review" (a level 3 of the set's division). */
+        planReview: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&review=1').then(function (j) {
+            if (!j || !j.review) throw new Error('The review did not come back. Try again.');
+            return j.review;
+          });
+        },
+        planWriteReview: function (id) {
+          return libFetch('POST', '', { action: 'plan_review', id: Number(id) });
+        },
+        /* A set linked to a job and compared with its bid, and two
+         * revisions compared (plan review step 4). The page shows those
+         * panels only where these are here: an older cached copy has none.
+         *   planJobs(division) → Promise<{ division, jobs: [{ id, name,
+         *     number }] } | { division, unreadable: true }>: the jobs this
+         *     login may link a set to.
+         *   planLink(id, { division, id }, was) → Promise<{ ok, linked, matching, document }>
+         *   planUnlink(id, was) → Promise<{ ok, document }>
+         *     was: the comparison's linkTag, the link the page showed; a
+         *     link changed since is refused (409), nothing changed.
+         *   planCompare(id) → Promise<{ link, linkState, linkTag, canLink,
+         *     linkDivisions, bid, note, match, rows, scope, notInBid,
+         *     orphans, unmatchedLines }>: quantities only.
+         *   planMatch(id) → Promise<{ ok, queued }>: "Match to bid" (a level 3).
+         *   planMatchSet(id, sheet, item, bidItem) / planUnmatch(id, sheet,
+         *     item) → Promise<{ ok }>: a level 3 corrects one item.
+         *   planReplaces(id, olderId | null) → Promise<{ ok, replaces }>
+         *   planDiff(id) → Promise<{ ok, queued }>: "Compare revisions".
+         *   planDiffGet(id) → Promise<{ replaces, canChoose, suggestions,
+         *     state, stale, sections, writtenAt, waitReason, error, canStart }>.
+         * Never an amount. */
+        planJobs: function (division) {
+          return libFetch('GET', '?plan_jobs=1&division=' + encodeURIComponent(String(division || '')));
+        },
+        planLink: function (id, job, was) {
+          var j = job && typeof job === 'object' ? job : {};
+          var b = { action: 'plan_link', id: Number(id), job: { division: String(j.division || ''), id: String(j.id == null ? '' : j.id) } };
+          if (typeof was === 'string') b.was = was;
+          return libFetch('POST', '', b);
+        },
+        planUnlink: function (id, was) {
+          var b = { action: 'plan_unlink', id: Number(id) };
+          if (typeof was === 'string') b.was = was;
+          return libFetch('POST', '', b);
+        },
+        planCompare: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&compare=1').then(function (j) {
+            if (!j || !j.compare) throw new Error('The comparison did not come back. Try again.');
+            return j.compare;
+          });
+        },
+        planMatch: function (id) {
+          return libFetch('POST', '', { action: 'plan_match', id: Number(id) });
+        },
+        planMatchSet: function (id, sheet, item, bidItem) {
+          return libFetch('POST', '', { action: 'plan_match_set', id: Number(id), sheet: Number(sheet), item: String(item || ''),
+            bidItem: bidItem == null ? null : bidItem });
+        },
+        planUnmatch: function (id, sheet, item) {
+          return libFetch('POST', '', { action: 'plan_unmatch', id: Number(id), sheet: Number(sheet), item: String(item || '') });
+        },
+        planReplaces: function (id, older) {
+          return libFetch('POST', '', { action: 'plan_replaces', id: Number(id), older: older == null ? null : Number(older) });
+        },
+        planDiff: function (id) {
+          return libFetch('POST', '', { action: 'plan_diff', id: Number(id) });
+        },
+        planDiffGet: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&diff=1').then(function (j) {
+            if (!j || !j.diff) throw new Error('The comparison of the revisions did not come back. Try again.');
+            return j.diff;
+          });
+        },
         /* Preview (m16). The page offers Preview only where these are here:
          * an older cached copy has none, and its drawer is as before.
          *   previewable(doc) → true where the reader can show this document.
@@ -2139,7 +2437,7 @@
       },
       threadId: function () { return state.threadId; },
       ask: function (q) {
-        if (state.busy || attachState.uploading || !q) return false;
+        if (state.busy || state.shared || attachState.uploading || !q) return false;
         if (!state.open) toggle();
         input.value = String(q).slice(0, MAX_CHARS);
         send();
@@ -2148,6 +2446,7 @@
       newThread: function () {
         if (state.busy) return false;
         if (!state.open) toggle();
+        setShared(null);
         forgetThread();
         dropCards();
         clearLog();
@@ -2228,18 +2527,36 @@
       /* Replays an earlier conversation's words. Only words: the server keeps
        * the text of each turn and never its tables, because a table from last
        * Tuesday shown as if it were today's is a wrong figure. Rendered with
-       * textContent, like every other reply. */
-      openThread: function (id, messages) {
+       * textContent, like every other reply.
+       *
+       * opts (m24, the Mathis page, only for a conversation of its own that
+       * is shared and has more since): { dividerAt, beforeWindow,
+       * onShareRest } draws "Shared up to here · Share the rest" after
+       * message dividerAt (-1: above the first), or "Shared up to an earlier
+       * point · Share the rest" above the first with beforeWindow; Share
+       * the rest calls onShareRest(button). Without opts, exactly as before.
+       * opts.onOpenSeed (a follow-up whose shared conversation this person
+       * can still open): a muted "Follows a shared conversation · Open it"
+       * above the first message; Open it calls onOpenSeed(). */
+      openThread: function (id, messages, opts) {
         id = Number(id);
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
         if (!state.open) toggle();
         dropCards();
         clearLog();
+        setShared(null);
         rememberThread(id);
+        var o = opts && typeof opts === 'object' ? opts : null;
+        if (o && typeof o.onOpenSeed === 'function') seedLine(o.onOpenSeed);
+        var at = o && o.dividerAt != null && isFinite(Number(o.dividerAt)) ? Number(o.dividerAt) : null;
+        if (o && o.beforeWindow) sharedMark('Shared up to an earlier point', o.onShareRest);
+        else if (o && at === -1) sharedMark('Shared up to here', o.onShareRest);
         var replayed = [];
-        (messages || []).forEach(function (m) {
-          if (!m || typeof m.content !== 'string') return;
-          replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
+        (messages || []).forEach(function (m, i) {
+          if (m && typeof m.content === 'string') {
+            replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
+          }
+          if (o && !o.beforeWindow && at === i) sharedMark('Shared up to here', o.onShareRest);
         });
         // Tables are not stored: yesterday's figures shown as today's would
         // be wrong ones.
@@ -2249,8 +2566,166 @@
         loadThreadCards(id, replayed, tablesNote);
         input.focus();
         return true;
+      },
+      /* The id of the shared conversation on screen (openShared), or null. */
+      sharedId: function () { return state.shared ? state.shared.id : null; },
+      /* A conversation another person shared with this one (m24, the Mathis
+       * page): view { id, header, messages: [{ role, content }], cut,
+       * truncated } as the server cleared it for them now, drawn read-only
+       * as text; or { id, unavailable: true } for one they can no longer
+       * open. Nothing under it: no feedback, file, change card or Share. The
+       * conversation this tab had open is let go of (forgetThread), so
+       * nothing typed can go to it, and the prompt is paused until New or
+       * another conversation is opened. True when drawn. */
+      openShared: function (view) {
+        if (state.busy || !view || !inConsole()) return false;
+        if (!state.open) toggle();
+        dropCards();
+        clearLog();
+        forgetThread();
+        // view.followUp (the server said a follow-up may be asked under it):
+        // the prompt stays on, and what is typed starts a new conversation.
+        setShared({ id: Number(view.id) || null, followUp: view.followUp === true && !view.unavailable,
+          hint: typeof view.followUpHint === 'string' ? view.followUpHint.slice(0, 120) : '' });
+        if (view.unavailable) {
+          add('it', 'This conversation isn\'t available.').classList.add('mathis-note');
+          return true;
+        }
+        seedPart = sharedViewEls(view);
+        seedPart.forEach(function (el) { log.appendChild(el); });
+        log.scrollTop = log.scrollHeight;
+        readerAt.top = log.scrollTop;
+        return true;
+      },
+      /* The shared conversation's words still above a follow-up of this
+       * person's own (sharing PR 6, the Mathis page), drawn again as the
+       * server clears them for this person now: view as for openShared, or
+       * { unavailable: true } for "This conversation isn't available." in
+       * their place. Only those words change; the follow-up's own turns
+       * under them stay exactly as they are. True when done. */
+      redrawSeed: function (view) {
+        if (state.busy || state.shared || !view || !log || !seedPart.length || seedPart[0].parentNode !== log) return false;
+        var anchor = seedPart[seedPart.length - 1].nextSibling;
+        var fromFoot = log.scrollHeight - log.scrollTop;
+        var fresh;
+        if (view.unavailable) {
+          var gone = document.createElement('div');
+          gone.className = 'mathis-msg it mathis-note';
+          gone.textContent = 'This conversation isn\'t available.';
+          fresh = [gone];
+        } else fresh = sharedViewEls(view);
+        fresh.forEach(function (el) { log.insertBefore(el, anchor); });
+        seedPart.forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); });
+        seedPart = view.unavailable ? [] : fresh;
+        // What the reader was looking at (the follow-up, under these words)
+        // stays where it was.
+        log.scrollTop = Math.max(0, log.scrollHeight - fromFoot);
+        readerAt.top = log.scrollTop;
+        return true;
       }
     };
+  }
+
+  /* A shared view's elements, in order, not yet on the page: the header,
+   * the questions and answers as text, where the view stops, and the
+   * tables note (openShared, redrawSeed). */
+  function sharedViewEls(view) {
+    var out = [];
+    function line(cls, text) {
+      var el = document.createElement('div');
+      el.className = cls;
+      el.textContent = text;
+      out.push(el);
+      return el;
+    }
+    if (view.header) line('mathis-msg it mathis-note mathis-shared-head', String(view.header));
+    (Array.isArray(view.messages) ? view.messages : []).forEach(function (m) {
+      if (!m || typeof m.content !== 'string') return;
+      line('mathis-msg ' + (m.role === 'user' ? 'me' : 'it'), m.content);
+    });
+    if (view.truncated) line('mathis-msg it mathis-note mathis-shared-cut', 'Only the first 200 questions and answers are shown here.');
+    if (view.cut) {
+      var cut = line('mathis-msg it mathis-note mathis-shared-cut', 'The rest of this conversation isn\'t shown to you.');
+      var why = document.createElement('details');
+      var sum = document.createElement('summary');
+      sum.textContent = 'Why?';
+      var para = document.createElement('p');
+      para.textContent = SHARED_WHY;
+      why.appendChild(sum);
+      why.appendChild(para);
+      cut.appendChild(why);
+    }
+    line('mathis-msg it mathis-note', 'Tables from earlier answers aren\'t kept.');
+    return out;
+  }
+  /* The elements openShared drew for the shared view, while they are still
+   * on screen (above a follow-up's turns, PR 6); none once the log is
+   * cleared. */
+  var seedPart = [];
+
+  /* ── A conversation shared with this person (m24) ──────────────────────
+   * Read-only while it is shown: the prompt, Ask and the paperclip are
+   * paused, so nothing can be sent while it is on screen. New, or opening
+   * a conversation, lets go of it. */
+  var SHARED_WHY = 'Each person sees a shared conversation up to the first answer that used something their own ' +
+    'access doesn\'t open, or that Mathis gave before it kept track of what it read. Later answers can repeat ' +
+    'earlier ones, so nothing after that point is shown.';
+  var promptWords = null;
+  var FOLLOW_UP_HINT = 'Ask a follow-up \u2014 it starts a new conversation of your own.';
+  function setShared(v) {
+    var was = Boolean(state.shared);
+    state.shared = v || null;
+    var on = Boolean(state.shared);
+    // Paused unless the server said a follow-up may be asked under it.
+    var paused = on && !state.shared.followUp;
+    if (panel) panel.classList.toggle('mathis-readonly', paused);
+    if (input) {
+      if (on && !was) promptWords = input.placeholder;
+      input.disabled = paused;
+      if (paused) input.placeholder = 'Read-only \u2014 press New to ask a question of your own.';
+      else if (on) input.placeholder = state.shared.hint || FOLLOW_UP_HINT;
+      else if (was && promptWords != null) { input.placeholder = promptWords; promptWords = null; }
+    }
+    if (sendBtn) sendBtn.disabled = paused || state.busy;
+    drawClip();
+  }
+  /* A follow-up of the reader's own: where it came from, muted, and a way
+   * back to it (the page's onOpenSeed). */
+  function seedLine(onOpen) {
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-note mathis-seed-line';
+    el.appendChild(document.createTextNode('Follows a shared conversation \u00b7 '));
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-seed-open';
+    b.textContent = 'Open it';
+    b.onclick = function () { if (!state.busy) { try { onOpen(); } catch (e) {} } };
+    el.appendChild(b);
+    log.appendChild(el);
+    return el;
+  }
+  /* The owner's own: where what is shared ends, and Share the rest. */
+  function sharedMark(words, onRest) {
+    var el = document.createElement('div');
+    el.className = 'mathis-shared-mark';
+    el.setAttribute('role', 'note');
+    var t = document.createElement('span');
+    t.textContent = words;
+    el.appendChild(t);
+    if (typeof onRest === 'function') {
+      el.appendChild(document.createTextNode(' \u00b7 '));
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-shared-rest';
+      b.textContent = 'Share the rest';
+      b.onclick = function () {
+        if (state.busy || b.disabled) return;
+        try { onRest(b); } catch (e) { setTimeout(function () { throw e; }); }
+      };
+      el.appendChild(b);
+    }
+    log.appendChild(el);
+    return el;
   }
 
   /* The one time Mathis speaks first.
@@ -2317,6 +2792,7 @@
 
     nudgeEl = document.createElement('div');
     nudgeEl.id = 'mathis-nudge';
+    if (submitLift > 0) nudgeEl.style.marginBottom = submitLift + 'px';
     // status, not alert: announced when the reader gets to it, never stealing
     // focus from the page somebody came here to read.
     nudgeEl.setAttribute('role', 'status');
@@ -2372,8 +2848,156 @@
         }
       }
       probeLibrary();
+      morningInWindow();
       input.focus();
     }
+  }
+
+  /* ── This morning, in the floating window (owner question 1, answer A) ──
+   * ONE function and its one call (toggle, above): delete both, and the
+   * window has no card, no button and no switch; the Mathis page's card
+   * (consoleBriefing) is untouched. Nothing here is shared with anything else.
+   *
+   * On the first open of the office's day for this division, the card for
+   * this division and the person's own lines is drawn under the greeting,
+   * collapsed to one line (tap to open). localStorage remembers that it was
+   * shown — keyed by company, user, division and day, a '1' and never a
+   * figure — and later that day a small "This morning" button in the head
+   * opens it again. "Hide on this device" (keyed by company and user, so it
+   * holds on this device only) stops it drawing by itself; the button still
+   * opens it, to turn it back on. */
+  var morning = { tried: {}, held: {}, last: {}, btn: null };
+  var MORNING_KEEP_MS = 5 * 60 * 1000;   // a reply kept while the window was shut, as long as the server keeps it
+  function morningInWindow() {
+    if (state.embedded || !panel || !log) return;
+    var d = division();
+    if (!d || d === 'all') return;
+    var who = null;
+    try {
+      var part = token().split('.')[1] || '';
+      var json = atob(part.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((part.length + 3) % 4));
+      var claims = JSON.parse(json);
+      if (claims && claims.companyCode != null && claims.userId != null) who = String(claims.companyCode) + '_' + String(claims.userId);
+    } catch (e) { who = null; }
+    if (!who) return;
+    var day = '';
+    try {
+      day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    } catch (e) { day = new Date().toISOString().slice(0, 10); }
+    var prefix = 'fct_mathis_brief_' + who + '_';
+    var markKey = prefix + d + '_' + day;
+    var offKey = 'fct_mathis_brief_off_' + who;
+    var get = function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } };
+    var set = function (k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} };
+
+    if (!document.getElementById('mathis-brief-win-css')) {
+      var css = document.createElement('style');
+      css.id = 'mathis-brief-win-css';
+      css.textContent = '.mathis-brief-btn{font-size:11px;background:none;border:1px solid var(--border,#2a2a35);border-radius:5px;' +
+        'padding:1px 6px;color:var(--green,#22c55e);cursor:pointer}' +
+        '.mathis-brief-btn:hover,.mathis-brief-btn:focus-visible{border-color:var(--green,#22c55e);outline:none}' +
+        // The switch, put back to a plain checkbox and plain words under the
+        // window: the field pages style every input (full width, 48 px tall,
+        // no checkbox look) and every label (capitals, spaced out).
+        '#mathis-panel .mathis-brief-off{display:flex;align-items:center;gap:6px;width:auto;margin:8px 0 0;padding:0;' +
+        'font:400 11.5px/1.4 system-ui,-apple-system,sans-serif;color:var(--muted,#8b8b9a);text-transform:none;letter-spacing:normal;cursor:pointer}' +
+        '#mathis-panel .mathis-brief-off input[type=checkbox]{-webkit-appearance:checkbox;appearance:auto;flex:0 0 auto;' +
+        'width:auto;min-width:0;height:auto;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;' +
+        'accent-color:var(--green,#22c55e)}' +
+        '#mathis-panel .mathis-log>.mathis-brief{margin:2px 0 6px}';
+      document.head.appendChild(css);
+    }
+    var tryKey = d + '_' + day;
+    var draw = function (b, collapsed, notice) {
+      morning.last[tryKey] = b;
+      var old = log.querySelector('.mathis-brief');
+      if (old) old.parentNode.removeChild(old);
+      var off = document.createElement('label');
+      off.className = 'mathis-brief-off';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = get(offKey) === '1';
+      box.onchange = function () { set(offKey, box.checked ? '1' : null); };
+      off.appendChild(box);
+      off.appendChild(document.createTextNode('Hide on this device'));
+      var card = renderBriefing(b, {
+        collapsed: collapsed,
+        notice: notice,
+        // A Refresh that fails keeps the card and says so.
+        onRefresh: function () {
+          briefFetch(d, true).then(function (nb) {
+            if (division() !== d) return;
+            if (isBrief(nb)) draw(nb, false); else draw(b, false, 'Could not refresh just now');
+          });
+        },
+        extra: off
+      });
+      log.appendChild(card);
+      log.scrollTop = log.scrollHeight;
+      // Seen today: this day's mark, and every older day's taken away.
+      set(markKey, '1');
+      try {
+        for (var i = localStorage.length - 1; i >= 0; i--) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf(prefix) === 0 && k.slice(-day.length - 1) !== '_' + day) localStorage.removeItem(k);
+        }
+      } catch (e) {}
+      showBtn();
+    };
+    // The "This morning" button: read it and draw it open. One that fails
+    // says so: on the card drawn before, or on a short card with Try again.
+    var open = function () {
+      if (morning.tried[tryKey] === 'asking') return;
+      morning.tried[tryKey] = 'asking';
+      briefFetch(d, false).then(function (b) {
+        if (isBrief(b)) morning.tried[tryKey] = 'ok';
+        else delete morning.tried[tryKey];
+        if (division() !== d || !state.open) return;
+        if (isBrief(b)) { draw(b, false); return; }
+        if (morning.last[tryKey]) { draw(morning.last[tryKey], false, 'Could not refresh just now'); return; }
+        var old = log.querySelector('.mathis-brief');
+        if (old) old.parentNode.removeChild(old);
+        log.appendChild(briefFailCard(open));
+        log.scrollTop = log.scrollHeight;
+      });
+    };
+    var showBtn = function () {
+      if (!morning.btn) {
+        var head = panel.querySelector('.mathis-head');
+        var x = head && head.querySelector('.mathis-x');
+        if (!head || !x) return;
+        morning.btn = document.createElement('button');
+        morning.btn.type = 'button';
+        morning.btn.className = 'mathis-brief-btn';
+        morning.btn.textContent = 'This morning';
+        morning.btn.title = 'What is waiting for you this morning';
+        head.insertBefore(morning.btn, head.querySelector('.mathis-full') || x);
+      }
+      morning.btn.onclick = open;
+      morning.btn.hidden = false;
+    };
+    if (morning.btn) morning.btn.hidden = true;
+    if (get(markKey) === '1' || get(offKey) === '1') { showBtn(); return; }
+    // A reply that came back after the window was shut: drawn at this open
+    // while the server would still give the same, else asked for again.
+    var held = morning.held[tryKey];
+    if (held) {
+      delete morning.held[tryKey];
+      if (Date.now() - held.at < MORNING_KEEP_MS) { morning.tried[tryKey] = 'ok'; draw(held.b, true); return; }
+    }
+    // Asked once per page load per division and day while it answers: an
+    // older server that does not know ?briefing=1 is not asked again at
+    // every open. A read that failed is asked again at the next open.
+    if (morning.tried[tryKey]) return;
+    morning.tried[tryKey] = 'asking';
+    briefFetch(d, false).then(function (b) {
+      if (b === 'old') { morning.tried[tryKey] = 'old'; return; }
+      delete morning.tried[tryKey];
+      if (!isBrief(b)) return;
+      if (!state.open || division() !== d) { morning.held[tryKey] = { b: b, at: Date.now() }; return; }
+      morning.tried[tryKey] = 'ok';
+      draw(b, true);
+    });
   }
 
   function greet() {
@@ -2455,11 +3079,15 @@
     if (focus.library) items.unshift({ key: '', name: 'Documents', short: 'Docs', color: '#f3dfb8', library: true });
     var names = items.map(function (d) { return d.name; }).join(', ');
     var n = focus.divisions.length;
-    input.placeholder = !items.length
+    var prompt = !items.length
       ? (isWholeCompany() ? 'Ask anything — jobs, production, crews, equipment…' : 'Ask about this division…')
       : (!narrow && names.length <= 44) || items.length === 1 ? 'Ask about ' + (narrow ? items[0].short : names) + '…'
       : n >= 2 ? 'Ask about these ' + n + ' divisions' + (focus.library ? ' and your documents' : '') + '…'
       : 'Ask about ' + items.map(function (d) { return d.short; }).join(', ') + '…';
+    // Under a shared conversation the prompt keeps saying it is read-only;
+    // this is what it says again once that is let go of (setShared).
+    if (state.shared) promptWords = prompt;
+    else input.placeholder = prompt;
     if (!focus.shown) { if (hadKey && input) input.focus(); return; }
     // On a phone with chips the row's own label gives way, so Change stays
     // in view; the group keeps its name for a screen reader.
@@ -2553,6 +3181,12 @@
     p.textContent = helloNote || 'Answers come from the company\u2019s own records, at your access level.';
     el.appendChild(h);
     el.appendChild(p);
+    // "This morning", above the starting questions: every division this
+    // login holds and its own lines (consoleBriefing).
+    var slot = document.createElement('div');
+    slot.className = 'mathis-brief-slot';
+    el.appendChild(slot);
+    consoleBriefing(slot, false);
     if (suggestions.length) {
       var list = document.createElement('div');
       list.className = 'mathis-sugs';
@@ -2571,6 +3205,228 @@
   function clearHello() {
     var el = log && log.querySelector('.mathis-hello');
     if (el) el.parentNode.removeChild(el);
+  }
+
+  /* ── This morning ─────────────────────────────────────────────────────
+   * What is waiting for this login at its own level, from GET
+   * /api/ai/mathis-module?briefing=1 (api/lib/mathis-briefing.js): no model
+   * call. Drawn only from a reply that has its own `briefing` field: an
+   * older server answers ?briefing=1 with the conversation list, and then
+   * nothing is drawn. Every word on the card (a division's name, a line, an
+   * Ask prompt, what could not be read) is set as text, never as markup.
+   *
+   * briefFetch → the briefing; 'old' for an older server's answer (a 200
+   * with no `briefing` field: not asked again that page load); null for a
+   * read that failed (an error status, the network, a reply that is not the
+   * list): asked again, never taken for an older server. */
+  function isBrief(b) { return Boolean(b) && typeof b === 'object'; }
+  function briefFetch(div, fresh) {
+    var qs = '?briefing=1' + (div ? '&division=' + encodeURIComponent(div) : '') + (fresh ? '&fresh=1' : '');
+    var p;
+    try { p = fetch(MODULE_URL + qs, { headers: { Authorization: 'Bearer ' + token() } }); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      if (!r.ok) return null;
+      return r.json().then(function (j) {
+        if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+        if (!('briefing' in j)) return 'old';
+        var b = j.briefing;
+        return b && typeof b === 'object' && Array.isArray(b.sections) && b.own && Array.isArray(b.own.lines) ? b : null;
+      }, function () { return null; });
+    }, function () { return null; });
+  }
+  /* "6:52", the office's clock (as the briefing's day is the office's). */
+  function briefTime(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '';
+    try {
+      return t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })
+        .replace(/\s*[AP]M$/i, '');
+    } catch (e) { return t.getHours() + ':' + ('0' + t.getMinutes()).slice(-2); }
+  }
+  /* An Ask button fills the prompt with the line's question; the person sends it. */
+  function briefAsk(q) {
+    if (!input || state.shared) return;
+    input.value = String(q).slice(0, MAX_CHARS);
+    try { input.dispatchEvent(new Event('input')); } catch (e) {}
+    input.focus();
+  }
+  function briefLines(b) {
+    var n = (b.own.lines || []).length;
+    (b.sections || []).forEach(function (s) { n += (s.lines || []).length; });
+    return n;
+  }
+  /* The card, as an element. opts: { title, collapsed, onRefresh, notice (a
+   * short line beside Refresh: a refresh that failed), extra (an element put
+   * at its foot: the window's off switch) }. */
+  function renderBriefing(b, opts) {
+    opts = opts || {};
+    var card = document.createElement('div');
+    card.className = 'mathis-brief' + (opts.collapsed ? ' shut' : '');
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', 'This morning');
+    var head = document.createElement('div');
+    head.className = 'mathis-brief-head';
+    var sum = document.createElement('button');
+    sum.type = 'button';
+    sum.className = 'mathis-brief-sum';
+    var t = document.createElement('b');
+    t.textContent = 'This morning' + (opts.title ? ', ' + opts.title : '');
+    sum.appendChild(t);
+    var at = briefTime(b.asOf);
+    if (at) {
+      var asof = document.createElement('span');
+      asof.className = 'mathis-brief-asof';
+      asof.textContent = ' \u00b7 as of ' + at;
+      sum.appendChild(asof);
+    }
+    var hint = document.createElement('span');
+    hint.className = 'mathis-brief-asof mathis-brief-more';
+    sum.appendChild(hint);
+    var drawHint = function () {
+      var shut = card.classList.contains('shut');
+      var n = briefLines(b);
+      hint.textContent = shut ? (n ? ' \u00b7 tap to see what is waiting' : ' \u00b7 nothing waiting') : '';
+      sum.setAttribute('aria-expanded', shut ? 'false' : 'true');
+    };
+    sum.onclick = function () { card.classList.toggle('shut'); drawHint(); };
+    head.appendChild(sum);
+    if (opts.notice) {
+      var note = document.createElement('span');
+      note.className = 'mathis-brief-note';
+      note.setAttribute('role', 'status');
+      note.textContent = String(opts.notice);
+      head.appendChild(note);
+    }
+    if (opts.onRefresh) {
+      var re = document.createElement('button');
+      re.type = 'button';
+      re.className = 'mathis-brief-link';
+      re.textContent = 'Refresh';
+      re.onclick = function () { re.disabled = true; re.textContent = 'Refreshing\u2026'; opts.onRefresh(); };
+      head.appendChild(re);
+    }
+    card.appendChild(head);
+
+    var body = document.createElement('div');
+    body.className = 'mathis-brief-body';
+    var section = function (name, lines, unreadable, tooMuch) {
+      if (!(lines && lines.length) && !(unreadable && unreadable.length) && !(tooMuch && tooMuch.length)) return;
+      var sec = document.createElement('div');
+      sec.className = 'mathis-brief-sec';
+      var h = document.createElement('h3');
+      h.textContent = String(name || '');
+      sec.appendChild(h);
+      if (lines && lines.length) {
+        var ul = document.createElement('ul');
+        lines.forEach(function (l) {
+          if (!l || typeof l.text !== 'string') return;
+          var li = document.createElement('li');
+          var tx = document.createElement('span');
+          tx.className = 'mathis-brief-txt';
+          tx.textContent = l.text;
+          li.appendChild(tx);
+          if (typeof l.ask === 'string' && l.ask) {
+            var ask = document.createElement('button');
+            ask.type = 'button';
+            ask.className = 'mathis-brief-ask';
+            ask.textContent = 'Ask';
+            ask.setAttribute('aria-label', 'Ask: ' + l.ask);
+            ask.title = l.ask;
+            ask.onclick = function () { briefAsk(l.ask); };
+            li.appendChild(ask);
+          }
+          ul.appendChild(li);
+        });
+        sec.appendChild(ul);
+      }
+      if (unreadable && unreadable.length) {
+        var un = document.createElement('div');
+        un.className = 'mathis-brief-unread';
+        un.textContent = 'Could not be read just now: ' + unreadable.map(String).join(', ') + '.';
+        sec.appendChild(un);
+      }
+      // Ran out of reads here: asking again would read the same, so not "just now".
+      if (tooMuch && tooMuch.length) {
+        var tm = document.createElement('div');
+        tm.className = 'mathis-brief-unread';
+        tm.textContent = 'Too much to read here at once: ' + tooMuch.map(String).join(', ') + '.';
+        sec.appendChild(tm);
+      }
+      body.appendChild(sec);
+    };
+    (b.sections || []).forEach(function (s) { section(s && s.name, s && s.lines, s && s.unreadable, s && Array.isArray(s.tooMuch) ? s.tooMuch : null); });
+    section('Yours', b.own.lines, b.own.unreadable);
+    if (!body.childNodes.length) {
+      var none = document.createElement('div');
+      none.className = 'mathis-brief-none';
+      none.textContent = 'Nothing waiting on you this morning.';
+      body.appendChild(none);
+    }
+    if (opts.extra) body.appendChild(opts.extra);
+    card.appendChild(body);
+    drawHint();
+    return card;
+  }
+
+  /* A short card for a read that failed with nothing drawn before: "This
+   * morning · Could not be read just now." and Try again. */
+  function briefFailCard(onRetry) {
+    var card = document.createElement('div');
+    card.className = 'mathis-brief mathis-brief-failed';
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', 'This morning');
+    var head = document.createElement('div');
+    head.className = 'mathis-brief-head';
+    var t = document.createElement('b');
+    t.textContent = 'This morning';
+    head.appendChild(t);
+    var note = document.createElement('span');
+    note.className = 'mathis-brief-note';
+    note.setAttribute('role', 'status');
+    note.textContent = 'Could not be read just now.';
+    head.appendChild(note);
+    if (onRetry) {
+      var re = document.createElement('button');
+      re.type = 'button';
+      re.className = 'mathis-brief-link';
+      re.textContent = 'Try again';
+      re.onclick = function () { re.disabled = true; re.textContent = 'Trying\u2026'; onRetry(); };
+      head.appendChild(re);
+    }
+    card.appendChild(head);
+    return card;
+  }
+
+  /* The Mathis page's card: read once per page load (the starting questions
+   * redraw the empty conversation, and that must not read again); Refresh
+   * reads afresh. Into `slot` when it arrives, if the slot is still shown.
+   * Only an older server's answer stops it for the page load; a read that
+   * failed says so (with Try again), and the next redraw asks again. */
+  var consoleBrief = { body: null, pending: null, gone: false };
+  function consoleBriefing(slot, fresh) {
+    if (!state.embedded || consoleBrief.gone) return;
+    var draw = function (b, notice) {
+      consoleBrief.body = b;
+      if (!slot.parentNode) return;
+      slot.textContent = '';
+      slot.appendChild(renderBriefing(b, {
+        notice: notice,
+        onRefresh: function () { consoleBriefing(slot, true); }
+      }));
+    };
+    if (consoleBrief.body && !fresh) { draw(consoleBrief.body); return; }
+    if (!consoleBrief.pending || fresh) {
+      consoleBrief.pending = briefFetch('', fresh).then(function (b) { consoleBrief.pending = null; return b; });
+    }
+    consoleBrief.pending.then(function (b) {
+      if (isBrief(b)) { draw(b); return; }
+      // A Refresh that fails keeps the card that was drawn, and says so.
+      if (consoleBrief.body) { draw(consoleBrief.body, fresh ? 'Could not refresh just now' : ''); return; }
+      if (b === 'old') { consoleBrief.gone = true; return; }
+      if (!slot.parentNode) return;
+      slot.textContent = '';
+      slot.appendChild(briefFailCard(function () { consoleBriefing(slot, false); }));
+    });
   }
 
   function add(kind, text) {
@@ -2640,6 +3496,20 @@
 
   var CELL_UNKNOWN = '<td class="n unk" title="No value on file. This is unknown, not zero.">—</td>';
 
+  /* A figure left blank because this login's level does not show it, where
+   * the server says so (the digest's heldMarks: which cells, never what is
+   * in them). Never worked out here from the login's level: an answer
+   * without the mark (an older server, an older answer) draws the dash
+   * above, as it always has. */
+  var CELL_HELD = '<td class="n unk held" title="Not shown at your level">—</td>';
+  var CELL_HELD_TEXT = '<td class="unk held" title="Not shown at your level">—</td>';
+  function heldMarksOf(d) {
+    var m = d && d.heldMarks;
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
+  }
+  function inList(list, k) { return Array.isArray(list) && list.indexOf(k) !== -1; }
+  function heldMoney(v, held) { return held && (v === null || v === undefined) ? CELL_HELD : money(v); }
+
   /* A division whose record could not be read has no figures at all, and a
    * table of its usual rows would be a column of dashes or, worse, zeros. One
    * row says what happened; the note under it says it is not zero. */
@@ -2691,7 +3561,7 @@
     var head = headers.map(function (h, i) {
       return '<th' + (i ? ' style="text-align:right"' : '') + '>' + esc(h) + '</th>';
     }).join('');
-    var body = capped.rows.map(function (r) { return '<tr>' + cells(r) + '</tr>'; }).join('');
+    var body = capped.rows.map(function (r, i) { return '<tr>' + cells(r, i) + '</tr>'; }).join('');
     var note = capped.truncated
       ? '<div class="mathis-note">' + esc('Top ' + capped.rows.length + ' of ' + capped.total + ' ' + (label || 'rows') + '.') + '</div>'
       : '';
@@ -2865,7 +3735,9 @@
       query:            renderQuery,
       library:          renderLibrary,
       // m21: a folder's listing, or folders and files found by name.
-      browse:           renderBrowse
+      browse:           renderBrowse,
+      // The plan sets, a sheet's reading, a set's review (plan tools).
+      plans:            renderPlans
     };
     var fn = by[digest.kind];
     if (fn) fn(digest);
@@ -2886,20 +3758,35 @@
       var unread = (v === null || v === undefined) && from.some(function (p) { return parts.indexOf(p) !== -1; });
       return unread ? CELL_UNREAD : cell;
     };
+    /* Below Quarry level 3 the digest holds every figure with labor in it
+     * and lists them in payHeld (quarryDigest). Such a figure is not shown
+     * at this level, which is what Mathis's answer says too: drawn as every
+     * held cell is ("Not shown at your level"), never the dash that means
+     * nothing on file, ahead of "could not be read" (the level alone holds
+     * it), and never drawn even if a value came. The note under the table
+     * says which figures and who sees them. */
+    var held = listOf(d.payHeld);
+    var pay = function (field, v, from, cell) {
+      return held.indexOf(field) !== -1 ? CELL_HELD : fed(v, from, cell);
+    };
     var html = kv([
       ['Sales',               money(t.totalSales)],
       ['Tons sold',           num(t.tonsSold)],
       ['Tons on hand',        fed(inv.onHand, [PILE, CRUSH, LOSS], num(inv.onHand))],
       ['Avg price / ton',     money(be.avgPricePerTon)],
-      ['Variable cost / ton', fed(be.varCostPerTon, [CRUSH], money(be.varCostPerTon))],
-      ['Contribution / ton',  fed(be.contributionPerTon, [CRUSH, ROYALTY, PRODUCTS], money(be.contributionPerTon))],
-      ['Break-even tons',     fed(be.breakEvenTons, [CRUSH, ROYALTY, PRODUCTS, FIXED], num(be.breakEvenTons))]
+      ['Variable cost / ton', pay('varCostPerTon', be.varCostPerTon, [CRUSH], money(be.varCostPerTon))],
+      ['Contribution / ton',  pay('contributionPerTon', be.contributionPerTon, [CRUSH, ROYALTY, PRODUCTS], money(be.contributionPerTon))],
+      ['Break-even tons',     pay('breakEvenTons', be.breakEvenTons, [CRUSH, ROYALTY, PRODUCTS, FIXED], num(be.breakEvenTons))]
     ]);
     html += breakdown(['Pit', 'Sales', 'Tons sold', 'Crush cost'], d.locations, function (r) {
-      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + fed(r.crushCost, [CRUSH], money(r.crushCost));
+      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + pay('crushCost', r.crushCost, [CRUSH], money(r.crushCost));
     }, 'pits');
     var notes = ['Contribution per ton — this is not profit on a job.'];
-    if (be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
+    if (held.length) {
+      notes.push('Figures with labor in them (variable cost, contribution and break-even, and each pit\'s crush cost) ' +
+        'are not shown at your level: level 3 or admin in Quarry shows them. Not zero.');
+    }
+    if (held.indexOf('status') === -1 && be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
     if (d.stockAlert && d.stockAlert.note) notes.push(d.stockAlert.pit + ': ' + d.stockAlert.note);
     if (parts.length) {
       notes.push('Could not read ' + parts.join(', ') + ' just now, so the figures built from ' +
@@ -2910,13 +3797,22 @@
 
   function renderDust(d) {
     var r = d.revenue || {}, i = d.invoices || {}, pm = d.productMargin || {};
+    var hm = heldMarksOf(d);
+    var held = function (path) { return inList(hm.paths, path); };
     // What could not be read, and so which rows are unknown rather than
     // drawn: a book's own revenue; Tracking's gallons and invoice buckets; and
     // everything priced from Tracking when a UB rate could not be read.
     var books = listOf(d.unavailableBooks), rates = listOf(d.unavailableRates);
     var bookGone = function (b) { return books.indexOf(b) !== -1; };
-    var priced = !bookGone('Tracking') && !rates.length;
     var batchGone = listOf(d.unavailableParts).indexOf('the Product Cost batch') !== -1;
+    // Below level 3, which lines are billed through Intercompany could not be
+    // read (dustDigest names the lists in unavailableParts): every dollar
+    // figure is left out on that guess, so each says it could not be read,
+    // never the dash that means nothing on file.
+    var icPart = listOf(d.unavailableParts).filter(function (p) {
+      return typeof p === 'string' && p.indexOf('the intercompany lists') === 0;
+    })[0] || null;
+    var priced = !bookGone('Tracking') && !rates.length && !icPart;
     var or = function (known, cell) { return known ? cell : CELL_UNREAD; };
     var html = kv([
       ['Cost to make / gal',  or(!batchGone, money(pm.costToMakePerGal))],
@@ -2926,23 +3822,25 @@
         : pm.marginPct === null || pm.marginPct === undefined
         ? '<td class="n unk" title="The batch has not been entered on the Product Cost page. Unknown, not break-even.">—</td>'
         : '<td class="n ' + (pm.marginPct < 0 ? 'neg' : 'pos') + '">' + esc(pm.marginPct.toFixed(1)) + '%</td>'],
-      ['Revenue — Tracking',      or(priced, money(r.tracking))],
-      ['Revenue — Other Billing', or(!bookGone('Other Billing'), money(r.other))],
-      ['Revenue — EES Other',     or(!bookGone('EES Other'), money(r.ees))],
-      ['Revenue — total',         or(!rates.length, money(r.total))],
+      ['Revenue — Tracking',      or(priced, heldMoney(r.tracking, held('revenue.tracking')))],
+      ['Revenue — Other Billing', or(!bookGone('Other Billing') && !icPart, heldMoney(r.other, held('revenue.other')))],
+      ['Revenue — EES Other',     or(!bookGone('EES Other') && !icPart, heldMoney(r.ees, held('revenue.ees')))],
+      ['Revenue — total',         or(!rates.length && !icPart, heldMoney(r.total, held('revenue.total')))],
       ['Gallons',                 or(!bookGone('Tracking'), num(d.gallonsYtd))],
-      ['Overdue invoices',        or(priced, money(i.overdue && i.overdue.amount))],
-      ['Outstanding invoices',    or(priced, money(i.outstanding && i.outstanding.amount))]
+      ['Overdue invoices',        or(priced, heldMoney(i.overdue && i.overdue.amount, held('invoices.overdue.amount')))],
+      ['Outstanding invoices',    or(priced, heldMoney(i.outstanding && i.outstanding.amount, held('invoices.outstanding.amount')))]
     ]);
-    html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x) {
+    html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x, n) {
       // A customer's revenue is priced with the UB rates: with one unread it
       // could not be worked out, which is not a customer with nothing on file.
-      return text(x.name) + or(!(rates.length && (x.revenue === null || x.revenue === undefined)), money(x.revenue)) +
-        num(x.jobs, 0);
+      // Nor is it where the intercompany lists could not be read.
+      return text(x.name) + or(!((rates.length || icPart) && (x.revenue === null || x.revenue === undefined)),
+        heldMoney(x.revenue, inList(hm.customers, n))) + num(x.jobs, 0);
     }, 'customers');
     var notes = [];
     if (pm.unavailable) {
-      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch' : 'what Tracking charged') +
+      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch'
+        : icPart && !bookGone('Tracking') && !rates.length ? 'which lines are billed through Intercompany' : 'what Tracking charged') +
         ' just now, so the margin is not shown. Unavailable, not break-even.');
     } else if (pm.ready) {
       notes.push('Margin is per sprayed gallon, charged on the ' + (pm.chargeBasis || 'invoice') +
@@ -2956,7 +3854,12 @@
     }
     if (rates.length) {
       notes.push('Could not read ' + rates.join(', ') +
-        ', so the amounts priced with them are not shown rather than priced at a default rate. Other Billing, EES Other, jobs and gallons are unaffected.');
+        ', so the amounts priced with them are not shown rather than priced at a default rate.' +
+        (icPart ? '' : ' Other Billing, EES Other, jobs and gallons are unaffected.'));
+    }
+    if (icPart) {
+      notes.push('Could not read ' + icPart + ' just now, so no dollar figure is shown: which lines are intercompany money ' +
+        'is not guessed at. Unavailable, not zero.' + (bookGone('Tracking') ? '' : ' Jobs and gallons are unaffected.') + ' Ask again in a moment.');
     }
     post(html, notes);
   }
@@ -3054,8 +3957,19 @@
       minimumFractionDigits: 2, maximumFractionDigits: 4 });
   }
 
-  function qCell(type, v) {
+  /* A blank the server says could not be read on any row (the digest's
+   * unreadMarks, with unreadFigures naming what): "could not be read", never
+   * the dash that means nothing on file. Class unread, so the note on what a
+   * dash means is not drawn for it. */
+  var Q_CELL_UNREAD = '<td class="n unk unread" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+  var Q_CELL_UNREAD_TEXT = '<td class="unk unread" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+
+  function qCell(type, v, held, unread) {
     if (v === null || v === undefined || v === '') {
+      // Not shown at this login's level, where the server marked it.
+      if (held) return type === 'text' || type === 'date' ? CELL_HELD_TEXT : CELL_HELD;
+      // Could not be read on any row, where the server says so.
+      if (unread) return type === 'text' || type === 'date' ? Q_CELL_UNREAD_TEXT : Q_CELL_UNREAD;
       // Marked unk like a blank figure, so the note on what a dash means is
       // shown when, and only when, the table draws one.
       return type === 'text' || type === 'date' ? '<td class="unk">—</td>' : CELL_UNKNOWN;
@@ -3532,8 +4446,9 @@
    * loaded, so it counts as the person's own. Says why in `line` where it
    * cannot open. Resolves with the reader's own { ok, error }. */
   var pvEntry = Math.floor(Math.random() * 1e6) * 1000 + 500;
-  function openPreview(spec, btn, line, digest) {
-    var host = previewHost(digest);
+  function openPreview(spec, btn, line, digest, withHost) {
+    // docs8 F1: a file Mathis made brings its own host (madeHost): its draft's requests.
+    var host = withHost || previewHost(digest);
     var o = {};
     for (var k in spec) if (Object.prototype.hasOwnProperty.call(spec, k)) o[k] = spec[k];
     if (btn) o.opener = btn;
@@ -3682,6 +4597,7 @@
     var m = window.MathisPreview;
     if (m && m.api >= 1 && typeof m.close === 'function') { try { m.close({ inline: true }); } catch (e) {} }
     if (log) log.innerHTML = '';
+    seedPart = [];
   }
   /* The first file of this answer that Mathis was asked to show is drawn
    * under it; a later one is its caption row (rule 1.2). */
@@ -3718,6 +4634,18 @@
     var cols = d.columns || [];
     var rows = (d.rows || []).slice();
     var grouped = Boolean(d.query && d.query.group_by);
+    // The cells the server marked as not shown at this login's level: a list
+    // parallel to d.rows (by the row's own index, whatever order the table is
+    // sorted into), and the totals' keys. Anything that does not line up is
+    // ignored.
+    var hm = heldMarksOf(d);
+    var rowMarks = Array.isArray(hm.rows) && hm.rows.length === rows.length ? hm.rows : null;
+    var heldAt = function (i, k) { return Boolean(rowMarks && inList(rowMarks[i], k)); };
+    // The columns whose figure could not be read on any row (unreadMarks),
+    // only where the digest also says what could not be read.
+    var um = d.unreadMarks && typeof d.unreadMarks === 'object' && !Array.isArray(d.unreadMarks) ? d.unreadMarks : {};
+    var unreadFigures = listOf(d.unreadFigures).filter(function (x) { return typeof x === 'string' && x; });
+    var unreadCol = function (k) { return unreadFigures.length > 0 && inList(um.columns, k); };
 
     // Files that open: a list parallel to the rows, on one column, only on a
     // plain list. Anything that does not line up is ignored, never guessed at.
@@ -3791,7 +4719,7 @@
       var body = order.map(function (i) {
         var r = rows[i];
         return '<tr>' + cols.map(function (c) {
-          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key]);
+          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key], heldAt(i, c.key), unreadCol(c.key));
         }).join('') + '</tr>';
       }).join('');
       var foot = '';
@@ -3799,7 +4727,7 @@
         foot = '<tfoot><tr>' + cols.map(function (c, i) {
           // A price is never totalled, whatever the digest carries for it.
           if (c.type !== 'price' && Object.prototype.hasOwnProperty.call(d.totals, c.key)) {
-            return qCell(c.type, d.totals[c.key]);
+            return qCell(c.type, d.totals[c.key], inList(hm.totals, c.key), unreadCol(c.key));
           }
           return i === 0 ? '<td>' + esc(d.truncated ? 'All ' + d.groupCount + ' groups' : 'All') + '</td>' : '<td></td>';
         }).join('') + '</tr></tfoot>';
@@ -3853,6 +4781,12 @@
     if ((d.unreadable || []).length) {
       warn.push('Could not be read just now: ' + d.unreadable.join(', ') + '. Their rows are missing, not zero.');
     }
+    // A figure that could not be read on rows that ARE here (the digest's
+    // unreadFigures, which the model is told too): said, never left to a
+    // dash that reads as nothing on file.
+    if (unreadFigures.length) {
+      warn.push('Figures that could not be read: ' + unreadFigures.join('; ') + '. Unknown, not zero. Ask again in a moment.');
+    }
     if (d.loadCapped) warn.push('The read stopped at its row limit, so these totals are a floor. Narrow the dates to get the whole figure.');
     // Part of what was asked that this record does not keep at all (days
     // before today on a board that starts today): not a zero, not a failure.
@@ -3898,7 +4832,10 @@
     if (d.query && (d.query.date_from || d.query.date_to)) {
       line.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
     }
-    if (wrap.querySelector('td.unk')) line.push('A dash is not recorded — unknown, not zero.');
+    // Only for a dash that is not one the server marked as not shown at this
+    // login's level, or as could not be read: those say so on their own, and
+    // the lines above say why.
+    if (wrap.querySelector('td.unk:not(.held):not(.unread)')) line.push('A dash is not recorded — unknown, not zero.');
     if (line.length) {
       var n = document.createElement('div');
       n.className = 'mathis-note';
@@ -3980,6 +4917,317 @@
       var a = actsOf();
       if (msg.parentNode === a) a.insertBefore(b, msg); else { a.appendChild(b); a.appendChild(msg); }
     });
+  }
+
+  /* A plan tool's answer ('plans' digest): the sets this login may read, one
+   * sheet (which, and whether it was read from its pictures; its text stays
+   * with the model and the drawer), or a set's review, each part folded, each
+   * item with the sheets it came from, a sheet opening its preview. Every
+   * title, sheet and item is text from the drawings: textContent only. Never
+   * an amount (the server sends none). */
+  function planSeqButton(setId, setTitle, ref, msg, d) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-plans-ref';
+    var label = ref && ref.sheet ? String(ref.sheet) : 'page ' + Number(ref && ref.page);
+    b.textContent = label;
+    b.setAttribute('aria-label', 'Preview sheet ' + label + ' of ' + (setTitle || 'the plan set'));
+    b.onclick = function () {
+      openPreview({ from: 'library', id: Number(setId), title: String(setTitle || ''), kind: 'plans', seq: Number(ref.seq) }, b, msg, d);
+    };
+    return b;
+  }
+  function planReviewWords(rv) {
+    var st = rv && rv.state;
+    if (st === 'ready') return rv.stale ? 'out of date' : 'written';
+    if (st === 'writing') return 'being written';
+    if (st === 'waiting') return 'waiting';
+    if (st === 'failed') return 'could not be written';
+    return 'not written';
+  }
+  function renderPlans(d) {
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-src mathis-plans';
+    var cap = document.createElement('div');
+    cap.className = 'mathis-q-cap';
+    var b = document.createElement('b');
+    var note = document.createElement('span');
+    note.className = 'mathis-note';
+    cap.appendChild(b);
+    cap.appendChild(note);
+    el.appendChild(cap);
+    var msg = document.createElement('div');
+    msg.className = 'mathis-note';
+    var set = d.set || {};
+    var setId = Number(set.id), setTitle = str(set.title);
+    var line = function (text) {
+      var x = document.createElement('div');
+      x.className = 'mathis-note';
+      x.textContent = text;
+      el.appendChild(x);
+      return x;
+    };
+    if (d.mode === 'sets') {
+      var sets = listOf(d.sets);
+      b.textContent = 'Plan sets';
+      note.textContent = sets.length ? sets.length + (sets.length === 1 ? ' set' : ' sets') : '';
+      if (!sets.length) line('No plan set that you can open.');
+      var ol = document.createElement('ol');
+      ol.className = 'mathis-src-list';
+      sets.forEach(function (x) {
+        if (!x) return;
+        var li = document.createElement('li');
+        var t = document.createElement('div');
+        t.className = 'mathis-src-t';
+        t.textContent = str(x.title) || 'Plan set';
+        li.appendChild(t);
+        var w = document.createElement('div');
+        w.className = 'mathis-note';
+        var n = Number(x.sheetCount) || 0, r = Number(x.read) || 0;
+        w.textContent = n + (n === 1 ? ' sheet' : ' sheets') + ' \u00b7 ' + r + ' read from their pictures \u00b7 review ' + planReviewWords(x.review);
+        li.appendChild(w);
+        ol.appendChild(li);
+      });
+      if (ol.children.length) el.appendChild(ol);
+      if (d.truncated) line('Only the most recently changed sets are listed.');
+    } else if (d.mode === 'sheet') {
+      b.textContent = 'Plan sheet';
+      note.textContent = setTitle;
+      if (d.found && d.sheet) {
+        var sh = d.sheet;
+        var t2 = document.createElement('div');
+        t2.className = 'mathis-src-t';
+        t2.textContent = (sh.number ? 'Sheet ' + str(sh.number) : 'Page ' + Number(sh.page)) + (sh.title ? ' \u2014 ' + str(sh.title) : '');
+        el.appendChild(t2);
+        line(d.read ? (d.verbatim ? 'Read word for word from its pictures.' : 'Read from its pictures.')
+          : 'Not read from its pictures: only its title block and text were read.');
+        if (d.read || d.preview) {
+          var acts = document.createElement('div');
+          acts.className = 'mathis-acts';
+          var pb = document.createElement('button');
+          pb.type = 'button';
+          pb.className = 'mathis-act';
+          pb.textContent = d.preview ? 'Preview sheet' : 'Sheet text';
+          pb.onclick = function () {
+            openPreview({ from: 'library', id: setId, title: setTitle, kind: 'plans', seq: Number(sh.seq) }, pb, msg, d);
+          };
+          acts.appendChild(pb);
+          acts.appendChild(msg);
+          el.appendChild(acts);
+        }
+      } else if (listOf(d.matches).length) {
+        line('More than one sheet has that number:');
+        var ml = document.createElement('ol');
+        ml.className = 'mathis-src-list';
+        listOf(d.matches).forEach(function (m) {
+          var li = document.createElement('li');
+          li.appendChild(planSeqButton(setId, setTitle, { seq: m.seq, page: m.page, sheet: m.number ? str(m.number) + ' (page ' + Number(m.page) + ')' : null }, msg, d));
+          if (m.title) li.appendChild(document.createTextNode(' ' + str(m.title)));
+          ml.appendChild(li);
+        });
+        el.appendChild(ml);
+        el.appendChild(msg);
+      } else {
+        line('No sheet of this set has that number.');
+      }
+    } else if (d.mode === 'review') {
+      var rv = d.review || {};
+      b.textContent = 'Plan review';
+      note.textContent = setTitle;
+      if (rv.state === 'ready' && rv.writtenAt) line('Written ' + str(rv.writtenAt).slice(0, 10) + '.');
+      var changed = listOf(rv.changedSheets);
+      if (rv.stale) line(changed.length + (changed.length === 1 ? ' sheet has' : ' sheets have') + ' changed since this review was written'
+        + (changed.length ? ': ' + changed.join(', ') : '') + '.');
+      if (!rv.sections) {
+        line(rv.state === 'failed' ? str(rv.error) || 'The review could not be written.'
+          : rv.state === 'waiting' || rv.state === 'writing' ? (str(rv.waitReason) || 'The review will be written when reading is done.')
+          : 'This set has no review yet.');
+      }
+      var parts = rv.sections && Array.isArray(rv.sections.parts) ? rv.sections.parts : [];
+      parts.forEach(function (p, i) {
+        if (!p) return;
+        var det = document.createElement('details');
+        det.className = 'mathis-plans-part';
+        if (parts.length === 1 || i === 0) det.open = true;
+        var sm = document.createElement('summary');
+        var items = listOf(p.items);
+        sm.textContent = str(p.title) + (items.length ? ' (' + items.length + ')' : '');
+        det.appendChild(sm);
+        [p.lead, p.note].forEach(function (x) {
+          if (!x) return;
+          var n = document.createElement('div');
+          n.className = 'mathis-note';
+          n.textContent = str(x);
+          det.appendChild(n);
+        });
+        var ul = document.createElement('ul');
+        ul.className = 'mathis-src-list';
+        var group = null;
+        items.forEach(function (it) {
+          if (!it) return;
+          if (it.group && it.group !== group) {
+            group = it.group;
+            var gh = document.createElement('li');
+            gh.className = 'mathis-src-t';
+            gh.textContent = str(group);
+            ul.appendChild(gh);
+          }
+          var li = document.createElement('li');
+          var tx = document.createElement('span');
+          tx.className = 'mathis-src-s';
+          tx.textContent = str(it.text);
+          li.appendChild(tx);
+          var refs = listOf(it.refs);
+          if (refs.length && isFinite(setId) && setId > 0) {
+            var where = document.createElement('div');
+            where.className = 'mathis-note';
+            where.appendChild(document.createTextNode(refs.length === 1 ? 'Sheet ' : 'Sheets '));
+            refs.forEach(function (r) { if (r && isFinite(Number(r.seq))) where.appendChild(planSeqButton(setId, setTitle, r, msg, d)); });
+            li.appendChild(where);
+          }
+          ul.appendChild(li);
+        });
+        if (ul.children.length) det.appendChild(ul);
+        el.appendChild(det);
+      });
+      el.appendChild(msg);
+    } else if (d.mode === 'compare') {
+      // The set against its linked job's bid: quantities only, as written on
+      // the sheets and as the bid lists them with change orders.
+      var cmp = d.compare || {};
+      b.textContent = 'Plan and bid';
+      note.textContent = setTitle;
+      if (cmp.link && cmp.link.name) {
+        line('Linked to ' + str(cmp.link.name) + (cmp.link.number ? ' (#' + str(cmp.link.number) + ')' : '') + ', ' + str(cmp.link.divisionName) + '.');
+      } else if (!cmp.link) {
+        line('This set is not linked to a job.');
+      }
+      if (cmp.note) line(str(cmp.note));
+      if (cmp.bid) {
+        var mrows = listOf(cmp.rows).filter(function (r) { return r && (listOf(r.statements).length || listOf(r.specs).length); });
+        if (cmp.match && cmp.match.state !== 'ready') {
+          line(cmp.match.state === 'none' ? 'The plan has not been matched to the bid yet.'
+            : cmp.match.state === 'failed' ? (str(cmp.match.error) || 'The plan could not be matched to the bid.')
+            : (str(cmp.match.waitReason) || 'The plan is being matched to the bid.'));
+        }
+        if (cmp.match && cmp.match.stale) line('The sheets or the bid changed since the plan was matched to it.');
+        if (mrows.length) el.appendChild(planCompareTable(mrows, setId, setTitle, msg, d));
+        var nib = listOf(cmp.notInBid);
+        if (nib.length) {
+          var nh = document.createElement('div');
+          nh.className = 'mathis-src-t';
+          nh.textContent = 'On the plans, not in the bid';
+          el.appendChild(nh);
+          var nl = document.createElement('ul');
+          nl.className = 'mathis-src-list';
+          nib.forEach(function (x) {
+            var li = document.createElement('li');
+            li.textContent = str(x.item) + (x.asWritten ? ' \u2014 ' + str(x.asWritten) : '') + ' ';
+            if (isFinite(setId) && setId > 0) li.appendChild(planSeqButton(setId, setTitle, { seq: x.seq, sheet: x.sheet }, msg, d));
+            nl.appendChild(li);
+          });
+          el.appendChild(nl);
+        }
+        if (listOf(cmp.orphans).length) line(listOf(cmp.orphans).length + ' correction(s) whose plan item was not found after the sheets were read again.');
+        el.appendChild(msg);
+      }
+    } else {
+      return;
+    }
+    place(el);
+  }
+
+  /* The comparison's rows, as the library drawer draws them: the bid line
+   * with its code above it, the bid quantity with change orders and its
+   * unit, what the sheets say (each with its sheet; a quantity's own name
+   * only where the bid line's words do not already hold it), and the
+   * difference with its percent below it where exactly one statement in the
+   * same unit gives one, else "check". Text only; never an amount. */
+  function planQty(n) {
+    if (n == null || !isFinite(Number(n))) return '\u2014';
+    return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  // Text with each figure in it kept whole on one line; the words around it wrap.
+  function planFigs(el, text) {
+    String(text).split(/([-+\u2212]?\d[\d,]*(?:\.\d+)?%?)/).forEach(function (part, i) {
+      if (!part) return;
+      if (i % 2) {
+        var f = document.createElement('span');
+        f.className = 'mathis-plans-fig';
+        f.textContent = part;
+        el.appendChild(f);
+      } else el.appendChild(document.createTextNode(part));
+    });
+    return el;
+  }
+  function planNamed(line, item) {
+    var words = function (v) { return String(v || '').toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean); };
+    var have = {};
+    words(line).forEach(function (w) { have[w] = true; });
+    var want = words(item);
+    return want.length > 0 && want.every(function (w) { return have[w]; });
+  }
+  function planSub(el, text) {
+    var x = document.createElement('span');
+    x.className = 'mathis-plans-sub';
+    planFigs(x, text);
+    el.appendChild(x);
+    return x;
+  }
+  function planCompareTable(rows, setId, setTitle, msg, d) {
+    var wrap = document.createElement('div');
+    wrap.className = 'mathis-plans-cmp';
+    var tb = document.createElement('table');
+    var head = document.createElement('tr');
+    [['Bid line'], ['Bid qty', 'n'], ['On the plans'], ['Difference', 'n']].forEach(function (h) {
+      var th = document.createElement('th');
+      th.textContent = h[0];
+      if (h[1]) th.className = h[1];
+      head.appendChild(th);
+    });
+    var thead = document.createElement('thead');
+    thead.appendChild(head);
+    tb.appendChild(thead);
+    var body = document.createElement('tbody');
+    rows.forEach(function (r) {
+      var tr = document.createElement('tr');
+      var c1 = document.createElement('td');
+      var code = [r.costCode, r.subCode].filter(Boolean).map(str).join(' / ');
+      if (code) planSub(c1, code);
+      var desc = document.createElement('span');
+      desc.className = 'mathis-plans-desc';
+      c1.appendChild(planFigs(desc, str(r.description)));
+      var c2 = document.createElement('td');
+      c2.className = 'n';
+      planFigs(c2, planQty(r.bidQuantity) + (r.unit ? ' ' + str(r.unit) : ''));
+      var c3 = document.createElement('td');
+      listOf(r.statements).concat(listOf(r.specs)).forEach(function (x) {
+        var dv = document.createElement('div');
+        if (x.kind !== 'spec') {
+          if (x.item) dv.title = str(x.item);
+          if (x.item && !planNamed(r.description, x.item)) planSub(dv, str(x.item));
+          planFigs(dv, (x.asWritten ? str(x.asWritten) : 'not written') + ' ');
+        } else {
+          planFigs(dv, str(x.item) + (x.asWritten ? ': ' + str(x.asWritten) : '') + ' ');
+        }
+        if (isFinite(setId) && setId > 0) dv.appendChild(planSeqButton(setId, setTitle, { seq: x.seq, sheet: x.sheet }, msg, d));
+        c3.appendChild(dv);
+      });
+      var c4 = document.createElement('td');
+      c4.className = 'n';
+      if (r.difference != null) {
+        planFigs(c4, (r.difference > 0 ? '+' : '') + planQty(r.difference));
+        if (r.percent != null) planSub(c4, '(' + (r.percent > 0 ? '+' : '') + r.percent + '%)');
+      } else if (r.check) {
+        c4.textContent = 'check';
+        c4.title = 'Check by hand: the plans do not give one figure in the bid line\'s unit.';
+      }
+      [c1, c2, c3, c4].forEach(function (c) { tr.appendChild(c); });
+      body.appendChild(tr);
+    });
+    tb.appendChild(body);
+    wrap.appendChild(tb);
+    return wrap;
   }
 
   /* A library search or read: the sources the answer may lean on. Every
@@ -4713,17 +5961,19 @@
   function renderIc(d) {
     if (d.error) { postUnreadable('Billing entries', 'intercompany billing record'); return; }
     var b = d.billed || {};
+    // Every money figure held at this login's level, where the server says so.
+    var all = heldMarksOf(d).all === true;
     var html = kv([
-      ['Billed — total',    money(b.total)],
-      ['Billed — trucking', money(b.truck)],
-      ['Billed — dust',     money(b.dust)],
+      ['Billed — total',    heldMoney(b.total, all)],
+      ['Billed — trucking', heldMoney(b.truck, all)],
+      ['Billed — dust',     heldMoney(b.dust, all)],
       ['Hours',             num(d.totalHours)],
-      ['Not invoiced',      money(d.notInvoiced && d.notInvoiced.amount)],
-      ['Awaiting payment',  money(d.awaitingPayment && d.awaitingPayment.amount)],
-      ['Aged',              money(d.aged && d.aged.amount)]
+      ['Not invoiced',      heldMoney(d.notInvoiced && d.notInvoiced.amount, all)],
+      ['Awaiting payment',  heldMoney(d.awaitingPayment && d.awaitingPayment.amount, all)],
+      ['Aged',              heldMoney(d.aged && d.aged.amount, all)]
     ]);
     html += breakdown(['Company', 'Billed'], d.companies, function (x) {
-      return text(x.name) + money(x.amount);
+      return text(x.name) + heldMoney(x.amount, all);
     }, 'companies');
     var notes = ['Intercompany billing — what one division bills another, not customer revenue.'];
     if (d.duplicatesCollapsed) notes.push(d.duplicatesCollapsed + ' duplicate entries were collapsed.');
@@ -4774,6 +6024,10 @@
   function renderExecutive(d) {
     var parts = d.divisions || [];
     if (!parts.length) return;
+    var hs = heldMarksOf(d).slices;
+    var heldIn = function (division, k) {
+      return Boolean(hs) && typeof hs === 'object' && Object.prototype.hasOwnProperty.call(hs, division) && inList(hs[division], k);
+    };
     var body = parts.map(function (p) {
       var sl = p.slice || {};
       if (sl.available === false) {
@@ -4788,14 +6042,16 @@
         return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>contract value (In Progress jobs)</td>' +
                money(sl.contract) + '</tr>';
       }
-      var head = sl.projectedProfit !== undefined ? sl.projectedProfit
-               : sl.contributionPerTon !== undefined ? sl.contributionPerTon
-               : sl.revenue !== undefined ? sl.revenue
-               : sl.billed !== undefined ? sl.billed
-               : sl.totalHours !== undefined ? sl.totalHours
-               : sl.behind !== undefined ? sl.behind
-               : null;
-      var cell = (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
+      // A blank headline the server marked as not shown at this login's
+      // level (heldMarks.slices: a job division where it is sales, the
+      // intercompany section below Intercompany level 3, the quarry below
+      // Quarry level 3) says so; any other blank is the dash for nothing on
+      // file.
+      var headKey = ['projectedProfit', 'contributionPerTon', 'revenue', 'billed', 'totalHours', 'behind']
+        .filter(function (k) { return sl[k] !== undefined; })[0];
+      var head = headKey ? sl[headKey] : null;
+      var cell = headKey && heldIn(p.division, headKey) && (head === null || head === undefined) ? CELL_HELD
+        : (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
       return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
     }).join('');
     var html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
@@ -5148,16 +6404,23 @@
      * the job money — the job pages open Cost Tracking and Financials only at
      * level 3. Three columns of dashes would read as costs nobody entered. */
     var basic = d.view === 'basic';
+    /* Sales (Turf, Paving) is sent each job's identity and none of its money:
+     * where the server says so, the money columns are left out, as level 1
+     * and 2 leave out theirs, rather than drawn as four columns of blanks. */
+    var heldCols = heldMarksOf(d).columns;
+    var noMoney = !basic && ['contract', 'actualCost', 'projectedFinalCost', 'projectedProfit']
+      .every(function (k) { return inList(heldCols, k); });
     if (rows.length) {
       html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
-        (basic ? '<th>Job</th><th>Contract</th>'
+        (noMoney ? '<th>Job</th>'
+         : basic ? '<th>Job</th><th>Contract</th>'
                : '<th>Job</th><th>Contract</th><th>Spent</th><th>Proj. cost</th><th>Proj. profit</th>') +
         '</tr></thead><tbody>';
       rows.forEach(function (r) {
         html += '<tr><td>' + esc(r.name) +
           (r.jobNumber ? '<br><span class="mathis-note">' + esc(r.jobNumber) + '</span>' : '') + '</td>' +
-          moneyCell(r.contract) + (basic ? '' : moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
-          moneyCell(r.projectedProfit, true)) + '</tr>';
+          (noMoney ? '' : moneyCell(r.contract) + (basic ? '' : moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
+          moneyCell(r.projectedProfit, true))) + '</tr>';
       });
       html += '</tbody></table></div>';
 
@@ -5167,11 +6430,13 @@
       if (d.truncated) {
         tableNotes.push('Showing the ' + rows.length + ' most recent of ' + d.totalProjects + ' jobs.');
       }
-      if (rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
+      if (!noMoney && rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
         tableNotes.push('A dash means no contract value is on file — unknown, not zero.');
       }
       if (tableNotes.length) html += '<div class="mathis-note">' + esc(tableNotes.join(' ')) + '</div>';
-      html += aboutHtml([basic
+      html += aboutHtml([noMoney
+        ? 'Contract, cost and profit are not included at your access level.'
+        : basic
         ? 'Cost and profit are not included at your access level — the job page shows them at level 3.'
         : 'Projected profit is contract minus projected final cost.']);
     }
@@ -5308,9 +6573,18 @@
   // (renderBrowse), and a library search's files found by name alone
   // (renderLibrary's names), in the console and the panel alike. The RENDERS
   // list itself is kept as it was for an older page that reads it.
+  // 'plans': the plan sets, a sheet's reading and a set's review (renderPlans),
+  // in the console and the panel alike. 'compare' (m23): a plan set against
+  // its job's bid, drawn as a table (renderPlans' compare mode); a widget
+  // that claims 'plans' alone is not offered plan_compare. 'places' (docs8 B):
+  // the console draws the cards that file a chat file in the library's
+  // folders, the Safety Center or the report logo.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse']);
-    return canAct() ? RENDERS.concat(['action', 'multi', 'browse']) : RENDERS.concat(['browse']);
+    // 'po-file' (lane G): a card that makes an order and attaches its file.
+    // 'make' (docs8 F1): a file Mathis made, as a card (drawMade), and its save card.
+    // 'tags' (docs8 F2): the cards that tag people on a library file (tagChips), and the page's Shared with me.
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse', 'plans', 'compare', 'places', 'po-file', 'make', 'tags']);
+    return canAct() ? RENDERS.concat(['action', 'multi', 'browse', 'plans', 'compare']) : RENDERS.concat(['browse', 'plans', 'compare']);
   }
   function newTurnId() {
     var s = '';
@@ -5342,8 +6616,12 @@
       // This console draws file cards (m13) and cards of several records
       // (m18): the server refuses such a card's confirm, cancel and undo
       // from a tab that does not say so. The floating panel (m19) draws
-      // cards of several records, never file cards.
-      payload.caps = inConsole() ? ['files', 'multi'] : ['multi'];
+      // cards of several records, never file cards. The console draws the
+      // library, Safety Center and logo cards too (docs8 B: 'places'), and
+      // the cards that make an order and attach its file (lane G: 'po-file'),
+      // and the card that saves a file Mathis made, with its Undo (docs8 F1: 'make'),
+      // and the cards that tag people on a library file, with theirs (docs8 F2: 'tags').
+      payload.caps = inConsole() ? ['files', 'multi', 'places', 'po-file', 'make', 'tags'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -5430,6 +6708,26 @@
     b.setAttribute('data-k', key);
     b.onclick = onClick;
     return b;
+  }
+
+  /* docs8 F2: a tag card's people (tag.add, tag.remove), one chip a person,
+   * where the server sent them one by one (the row's chips: the same names
+   * as its words). Any other row, or a card without chips, is left as drawn.
+   * Every name is text. */
+  var TAG_CARD_KINDS = { 'tag.add': true, 'tag.remove': true };
+  function tagChips(c, r, v) {
+    if (!TAG_CARD_KINDS[c && c.kind] || r.key !== 'people' || Object.prototype.hasOwnProperty.call(r, 'before')) return;
+    var list = listOf(r.chips).map(str).filter(Boolean);
+    if (!list.length) return;
+    while (v.firstChild) v.removeChild(v.firstChild);
+    var box = node('span', 'mathis-tag-chips');
+    box.setAttribute('role', 'list');
+    list.forEach(function (name) {
+      var chip = node('span', 'mathis-tag-chip', name);
+      chip.setAttribute('role', 'listitem');
+      box.appendChild(chip);
+    });
+    v.appendChild(box);
   }
 
   /* Drawn again, whole, on every change of state, in its own element; the
@@ -5523,6 +6821,7 @@
           if (r.badge) v.appendChild(node('span', 'mathis-card-new', str(r.badge)));
         }
         if (r.source) v.appendChild(node('div', 'mathis-card-src', str(r.source)));
+        tagChips(c, r, v);
         row.appendChild(v);
         b.appendChild(row);
       });
@@ -5559,6 +6858,9 @@
       // Who gains access, ticked before Confirm does anything (m13).
       if (needsAck(c)) {
         paintAck(e, box, busy, function () { yes.disabled = Boolean(e.busy) || !ackOk(e) || (c.danger && !typedOk(c, e.typed)); });
+      }
+      if (needsAgain(c)) {
+        paintAgain(e, box, busy, function () { yes.disabled = Boolean(e.busy) || !ackOk(e) || (c.danger && !typedOk(c, e.typed)); });
       }
       if (c.danger && typedWant(c)) {
         // The record's number, typed, before Delete does anything.
@@ -5612,7 +6914,7 @@
         var u = r.undo && typeof r.undo === 'object' ? r.undo : null;
         if (undoLive(e)) {
           var urow = node('div', 'mathis-card-undo');
-          var ub = cbtn(e.busy === 'undo' ? 'Working\u2026' : 'Undo', '', 'undo', function () { undoCard(e); });
+          var ub = cbtn(e.busy === 'undo' ? 'Working\u2026' : (isPoFile(c) ? poUndoLabel(c) : 'Undo'), '', 'undo', function () { undoCard(e); });
           ub.disabled = busy;
           urow.appendChild(ub);
           if (u.note) urow.appendChild(node('span', 'mathis-card-un', str(u.note)));
@@ -5655,6 +6957,10 @@
           paintAck(e, res, busy, function () { again.disabled = Boolean(e.busy) || !ackOk(e); });
           again.disabled = busy || !ackOk(e);
         }
+        if (needsAgain(c)) {
+          paintAgain(e, res, busy, function () { again.disabled = Boolean(e.busy) || !ackOk(e); });
+          again.disabled = busy || !ackOk(e);
+        }
         ig.appendChild(again);
         ig.appendChild(stop);
         res.appendChild(ig);
@@ -5666,6 +6972,23 @@
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || (isFiling(c) ? 'Some of the files were filed and some were not.' : 'Part of this change is still saved.')));
         listOf(r && r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
         if (isFiling(c) && r) paintFileResult(e, res, busy);
+        // Lane G: the order stands; its file can be attached again, and the
+        // order's own Undo is offered as on a done card.
+        if (isPoFile(c) && r && r.again && r.again.message) {
+          var ag = node('div', 'mathis-card-go');
+          var agb = cbtn('Attach the file again', 'pri', 'attach-again', function () { askAgain(e, str(r.again.message)); });
+          agb.disabled = busy;
+          ag.appendChild(agb);
+          res.appendChild(ag);
+        }
+        if (isPoFile(c) && undoLive(e)) {
+          var orow = node('div', 'mathis-card-undo');
+          var ob2 = cbtn(e.busy === 'undo' ? 'Working\u2026' : poUndoLabel(c), '', 'undo', function () { undoCard(e); });
+          ob2.disabled = busy;
+          orow.appendChild(ob2);
+          if (r.undo.note) orow.appendChild(node('span', 'mathis-card-un', str(r.undo.note)));
+          res.appendChild(orow);
+        }
         var ru = !isFiling(c) && r && r.undo && typeof r.undo === 'object' ? r.undo : null;
         if (ru && ru.retry && ru.offered && !(ru.until && isPast(ru.until))) {
           var rrow = node('div', 'mathis-card-undo');
@@ -5780,10 +7103,48 @@
    * and a picture's thumbnail are read now, from the library, as this login
    * (the asker: the console shows only the asker's own cards), and are never
    * part of the card. */
-  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true };
+  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true, 'safety.document.post': true, 'po.create.files': true, 'po.delivery.files': true };
   function isFiling(c) { return Boolean(c && FILING[c.kind] && Array.isArray(c.files)); }
+  // Lane G: a card that makes the order (or a delivery) and attaches its file.
+  var PO_FILE = { 'po.create.files': true, 'po.delivery.files': true };
+  function isPoFile(c) { return Boolean(c && PO_FILE[c.kind]); }
+  // Its Undo takes back what it made: the new order, or the new delivery.
+  function poUndoLabel(c) { return c && c.kind === 'po.delivery.files' ? 'Undo delivery' : 'Undo order'; }
   function needsAck(c) { return Boolean(c && c.ack && typeof c.ack === 'object' && c.ack.key === 'audience'); }
-  function ackOk(e) { return !needsAck(e.card) || Boolean(e.acked); }
+  // An invoice already on an order: "Book it again anyway", ticked before Confirm.
+  function needsAgain(c) { return Boolean(c && c.again && typeof c.again === 'object' && c.again.key === 'again'); }
+  function ackOk(e) { return (!needsAck(e.card) || Boolean(e.acked)) && (!needsAgain(e.card) || Boolean(e.againAck)); }
+  function paintAgain(e, holder, busy, onChange) {
+    var c = e.card;
+    var row = node('div', 'mathis-card-ack');
+    var cb = node('input');
+    cb.type = 'checkbox';
+    cb.id = 'mathis-again-' + c.id;
+    cb.checked = Boolean(e.againAck);
+    cb.disabled = busy;
+    cb.setAttribute('data-k', 'again-ack');
+    cb.onchange = function () { e.againAck = cb.checked; onChange(); };
+    var lb = node('label', null, str(c.again.label) || 'Book it again anyway');
+    lb.htmlFor = cb.id;
+    row.appendChild(cb);
+    row.appendChild(lb);
+    holder.appendChild(row);
+  }
+  /* "Attach the file again" (lane G): the order stands; the next question
+   * makes a card that attaches the stored file. Sent as if typed. */
+  function askAgain(e, text) {
+    if (!text) return;
+    if (state.busy || attachState.uploading) {
+      e.err = 'Wait for the answer to finish, then try again.';
+      paintCard(e);
+      return;
+    }
+    e.err = '';
+    var draft = input.value;
+    input.value = str(text).slice(0, MAX_CHARS);
+    send();
+    if (draft && !input.value) input.value = draft;
+  }
   /* A done file card's line that only says again where the message says the
    * files went ("receipt.png is on PO-0120" under "receipt.png is on
    * PO-0120."): each file has its own row below, so it is left out. A line
@@ -6071,7 +7432,8 @@
       }
       var notes = [];
       if (shown === 'done') {
-        notes.push(tb.card.kind === 'docs.trash' ? 'Moved to the trash: see the card below.' : 'Taken off the order: see the card below.');
+        notes.push(tb.card.kind === 'docs.trash' ? 'Moved to the trash: see the card below.'
+          : tb.card.kind === 'safety.document.archive' ? 'Archived in the Safety Center: see the card below.' : 'Taken off the order: see the card below.');
       } else if (shown === 'open') {
         notes.push('See the card below.');
       } else {
@@ -6175,11 +7537,19 @@
       var t = card.result && card.result.touched;
       var docs = listOf(t && t.documentIds).map(String);
       var fresh = docs.filter(function (d) { return !(e.announcedDocs && e.announcedDocs[d]); });
+      // Lane G: the order a card made is news once, files or not (one left
+      // part done, or stopped after its order, saved it all the same).
+      var orderNews = isPoFile(card) && card.result && card.result.orderLanded && !e.announcedOrder;
       if (fresh.length) {
         e.announcedDocs = e.announcedDocs || {};
         fresh.forEach(function (d) { e.announcedDocs[d] = true; });
         e.announced = true;
+        if (orderNews) e.announcedOrder = true;
         announce(card);
+      } else if (orderNews && t) {
+        e.announcedOrder = true;
+        e.announced = true;
+        announce(t.kind === 'po' ? card : { result: { touched: listOf(t.also).filter(function (a) { return a && a.kind === 'po'; })[0] || t } });
       } else if (!t && st === 'partial' && !e.announced) {
         // A server that sends no touched list: the division re-reads.
         e.announced = true;
@@ -6199,6 +7569,8 @@
       var orig = cards[card.undoOf];
       if (!orig.undone) { orig.undone = true; paintCard(orig); }
     }
+    // docs8 F1: a save card done marks its file's own made card saved.
+    if (st === 'done' && str(card.kind) === 'library.save') madeSaved(card);
     if (st === 'executing' || st === 'releasing') startPoll(e);
     else stopPoll(e);
     paintCard(e);
@@ -6209,6 +7581,226 @@
     var e = cards[card.id];
     if (!e) e = cards[card.id] = { id: card.id, card: card, el: null, busy: false, err: '', typed: '', chosen: null };
     return e;
+  }
+
+  /* ── A file Mathis made (docs8 F1, claimed as 'make') ─────────────────
+   * The draft's card under the answer (api/lib/doc-make.js cardOf): what it
+   * is (format, title, file name, size, pages or rows), what it was made
+   * from, how many cells are not shown at this level or have no value on
+   * file (counts only, never a figure), then Preview, Download and Save….
+   * Only its maker opens it, for 24 hours, while their access still covers
+   * what it was made from (readDraft): every miss is one sentence. Nothing
+   * is kept until Save… brings the save card and that card is confirmed.
+   * Every value is set as text. Drawn in the console only (the only widget
+   * that claims 'make'); a conversation opened again does not draw it. */
+  var MADE_FORMAT = { pdf: 'PDF', xlsx: 'Excel', docx: 'Word', csv: 'CSV' };
+  // Drawn by the reader from the file itself (a Word or Excel draft has no stored text to show).
+  var MADE_PREVIEW = { pdf: true, csv: true };
+  var MADE_SAVE_ASK = 'Save the file you made';
+  // Also what an older copy of the card says once the file was saved from another tab (the draft goes when saved).
+  var MADE_GONE = 'This file can no longer be opened here. If you saved it, it is in your library; files Mathis makes are kept 24 hours unless saved: ask Mathis to make it again.';
+  var MADE_UNCHECKED = 'This file could not be checked just now. Try again.';
+  function madeId(c) {
+    var n = Number(c && c.id);
+    return isFinite(n) && n > 0 && Math.floor(n) === n ? n : 0;
+  }
+  function madeCount(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function drawMade(card) {
+    if (!inConsole() || !card || typeof card !== 'object' || !madeId(card)) return false;
+    // Drawn once: the same draft again (the JSON body after its stream) is the same card.
+    var had = log && log.querySelector('.mathis-made[data-draft="' + madeId(card) + '"]');
+    if (had) return true;
+    var fmt = str(card.format).toLowerCase();
+    var el = node('div', 'mathis-card mathis-made');
+    el.setAttribute('data-draft', String(madeId(card)));
+    var head = node('div', 'mathis-card-head');
+    head.appendChild(node('span', 'mathis-made-fmt', MADE_FORMAT[fmt] || str(card.formatLabel) || 'File'));
+    var t = node('div', 'mathis-card-title');
+    t.appendChild(node('b', null, str(card.title) || str(card.filename) || 'Untitled'));
+    head.appendChild(t);
+    el.appendChild(head);
+    var size = Number(card.size) > 0 ? fileSizeWords(card.size) : '';
+    var pages = Number(card.pages), rows = Number(card.rows);
+    var bulk = fmt === 'pdf' && pages > 0 ? madeCount(pages, 'page', 'pages')
+      : rows > 0 ? madeCount(rows, 'row', 'rows') : '';
+    el.appendChild(node('div', 'mathis-made-meta', [str(card.filename), size, bulk].filter(Boolean).join(' \u00b7 ')));
+    // What it was made from: the card's notes (doc-make.js NOTE_KEYS).
+    var from = [];
+    if (str(card.madeFrom)) from.push(str(card.madeFrom));
+    var words = listOf(card.includesWordsFrom).map(str).filter(Boolean).slice(0, 5);
+    if (words.length) from.push('Includes words from ' + words.join(', '));
+    listOf(card.leftOut).map(str).filter(Boolean).slice(0, 6).forEach(function (x) { from.push('Left out: ' + x); });
+    if (card.pricesLeftOut === true) from.push('Prices left out: this conversation read plan sets');
+    if (card.forOutside === true) from.push('For outside the company: it prints nothing about levels');
+    if (card.ownerOnly === true) from.push('It can be saved to your own library only (Only me)');
+    if (from.length) {
+      var ul = node('ul', 'mathis-made-from');
+      from.forEach(function (x) { ul.appendChild(node('li', null, x)); });
+      el.appendChild(ul);
+    }
+    var held = Number(card.held) > 0 ? Math.floor(Number(card.held)) : 0;
+    var unknown = Number(card.unknown) > 0 ? Math.floor(Number(card.unknown)) : 0;
+    var counts = [];
+    if (held) counts.push(madeCount(held, 'cell', 'cells') + ' not shown at your level');
+    if (unknown) counts.push(madeCount(unknown, 'cell', 'cells') + ' with no value on file (unknown, not zero)');
+    if (counts.length) el.appendChild(node('div', 'mathis-made-counts', counts.join(' \u00b7 ')));
+    var until = card.expiresAt ? whenText(card.expiresAt) : '';
+    el.appendChild(node('div', 'mathis-made-keep', 'Not saved yet. Only you can open it, ' + (until ? 'until ' + until : 'for 24 hours') + '.'));
+    var go = node('div', 'mathis-card-go');
+    var line = openLine();
+    var btn = function (label, k, cls, fn) {
+      var b = node('button', 'mathis-cbtn ' + cls, label);
+      b.type = 'button';
+      b.setAttribute('data-k', k);
+      b.setAttribute('aria-label', label.replace(/\u2026$/, '') + ' ' + (str(card.title) || 'the file'));
+      b.onclick = function () { fn(b); };
+      go.appendChild(b);
+      return b;
+    };
+    if (MADE_PREVIEW[fmt]) btn('Preview', 'preview', 'mathis-made-b', function (b) { madePreview(card, b, line); });
+    btn('Download', 'download', 'mathis-made-b', function (b) {
+      if (b.disabled) return;
+      b.disabled = true;
+      sayOpen(line, 'Downloading\u2026', false);
+      madeDownload(madeId(card), null).then(function () { sayOpen(line, '', false); }, function (err) {
+        sayOpen(line, (err && err.message) || 'The download did not finish.', true);
+      }).then(function () { b.disabled = false; });
+    });
+    btn('Save\u2026', 'save', 'mathis-made-save', function () { madeSave(card, line); });
+    el.appendChild(go);
+    el.appendChild(line);
+    place(el);
+    return true;
+  }
+  /* A read of the draft (GET ?draft=N, or its part &part=k): a miss (gone,
+   * past its 24 hours, or no longer covered by this login's access) is one
+   * sentence. */
+  function madeGet(id, k, signal) {
+    return libFetch('GET', '?draft=' + encodeURIComponent(id) + (k == null ? '' : '&part=' + k), undefined, signal).then(null, function (err) {
+      if (err && err.status === 404) throw new Error(MADE_GONE);
+      throw err;
+    });
+  }
+  /* The draft's head: its size, parts and fingerprint, as now. */
+  function madeHead(id, signal) {
+    return madeGet(id, null, signal).then(function (j) {
+      var d = j && j.draft;
+      if (!d || madeId(d) !== id) throw new Error(MADE_GONE);
+      return d;
+    });
+  }
+  function madePart(id, k, signal) {
+    return madeGet(id, k, signal).then(function (pt) {
+      if (!pt || typeof pt.data !== 'string' || Number(pt.part) !== k) throw new Error('Part of the download did not come back. Try again.');
+      return b64ToBytes(pt.data);
+    });
+  }
+  /* Download: the parts put together here and checked against the draft's
+   * size and SHA-256 before it is saved (saveParts, as a library file), or
+   * refused in words. Parts the reader already holds of this same file are
+   * reused, and checked with the rest. */
+  function madeDownload(id, cache) {
+    return madeHead(id).then(function (d) {
+      if (!/^[0-9a-f]{64}$/i.test(str(d.sha256)) || !(Number(d.size) >= 0)) throw new Error(MADE_UNCHECKED);
+      var doc = { sizeBytes: Number(d.size), sha256: str(d.sha256), filename: str(d.filename), title: str(d.title) };
+      var held = cache && cache.parts && cache.doc && cache.doc.sha256 === doc.sha256 &&
+        Number(cache.doc.sizeBytes) === doc.sizeBytes ? cache.parts : null;
+      var n = Number(d.partCount) || 0, parts = [], k = 0;
+      function next() {
+        if (k >= n) return Promise.resolve();
+        var have = held && held[k];
+        if (have && have.length) { parts.push(have); k++; return next(); }
+        return madePart(id, k).then(function (b) { parts.push(b); k++; return next(); });
+      }
+      return next().then(function () { return saveParts(parts, doc); });
+    });
+  }
+  /* The reader's host for a draft: the library reader's own, its requests
+   * turned to the draft's (?draft=N, then &part=k), and Download the
+   * draft's. A request for anything else (the library's stored text) is
+   * refused: a draft has none. */
+  function madeHost(card) {
+    var id = madeId(card);
+    var host = previewHost(null);
+    host.fromWords = 'not saved yet';
+    host.request = function (method, qs, payload, signal) {
+      var m = /^\?id=(\d+)(?:&part=(\d+))?$/.exec(str(qs));
+      if (method !== 'GET' || !m || Number(m[1]) !== id) return Promise.reject(new Error('This file has no text to show here. Download it to open it.'));
+      if (m[2] != null) return madeGet(id, Number(m[2]), signal);
+      return madeHead(id, signal).then(function (d) {
+        return { document: { id: id, title: str(d.title), filename: str(d.filename), kind: str(d.format).toLowerCase(),
+          sizeBytes: Number(d.size), partCount: Number(d.partCount) || 0, partBytes: 2097152, pages: d.pages,
+          status: 'ready', textChars: 0, downloadable: true, sha256: str(d.sha256) } };
+      });
+    };
+    host.libDownload = function (x, cache) { return madeDownload(id, cache); };
+    return host;
+  }
+  function madePreview(card, b, line) {
+    openPreview({ from: 'library', id: madeId(card), title: str(card.title), kind: str(card.format).toLowerCase() }, b, line, null, madeHost(card));
+  }
+  /* Save…: asks Mathis for the save card (D's library.save) with the fixed
+   * words "Save the file you made" and this draft's number in the request
+   * (saveDraft), never its title: a title is Mathis's words, and must not
+   * read as the user's (a place, a level, an order). The card asks the rest
+   * with buttons. */
+  function madeSave(card, line) {
+    if (state.busy || attachState.uploading) {
+      sayOpen(line, 'Wait for the answer to finish, then press Save\u2026 again.', true);
+      return;
+    }
+    // A question with files attached is never a save (the gate's readSave):
+    // the chips would go with it, and the file Mathis made would not be saved.
+    if (attachState.items.length) {
+      sayOpen(line, 'Send or remove the attached files first, then press Save\u2026 again.', true);
+      return;
+    }
+    sayOpen(line, '', false);
+    var typing = input.value;
+    input.value = MADE_SAVE_ASK;
+    nextSave = madeId(card);
+    send();
+    nextSave = null;
+    input.value = typing;
+  }
+
+  /* Its save card done (D's library.save carries the draft's number,
+   * card.draft): the made card says it is saved and for whom, Save… goes,
+   * and Preview and Download open the library copy (its document id, the
+   * card's touched ids): the draft itself is gone once saved. With no id
+   * sent back, they go too. Every value is set as text. */
+  function madeSaved(card) {
+    var id = madeId({ id: card && card.draft });
+    var el = id && log ? log.querySelector('.mathis-made[data-draft="' + id + '"]') : null;
+    if (!el || el.hasAttribute('data-saved')) return;
+    var t = card.result && card.result.touched;
+    var doc = madeId({ id: listOf(t && t.ids)[0] });
+    el.setAttribute('data-saved', doc ? String(doc) : '');
+    var who = '';
+    listOf(card.blocks).forEach(function (bl) {
+      listOf(bl && bl.rows).forEach(function (r) { if (r && r.key === 'who' && str(r.after)) who = str(r.after); });
+    });
+    var keep = el.querySelector('.mathis-made-keep');
+    if (keep) keep.textContent = 'Saved in your library' + (who ? ': ' + who : '') + '.';
+    var gone = function (b) { if (b && b.parentNode) b.parentNode.removeChild(b); };
+    gone(el.querySelector('[data-k="save"]'));
+    var pv = el.querySelector('[data-k="preview"]'), dl = el.querySelector('[data-k="download"]');
+    var line = el.querySelector('.mathis-open-msg');
+    if (line) sayOpen(line, '', false);
+    if (!doc || !line) { gone(pv); gone(dl); return; }
+    var tb = el.querySelector('.mathis-card-title b');
+    var title = tb ? tb.textContent : '';
+    if (pv) pv.onclick = function () { openPreview({ from: 'library', id: doc, title: title }, pv, line, null); };
+    if (dl) {
+      dl.onclick = function () {
+        if (dl.disabled) return;
+        dl.disabled = true;
+        sayOpen(line, 'Downloading\u2026', false);
+        libDownload(doc).then(function () { sayOpen(line, '', false); }, function (err) {
+          sayOpen(line, (err && err.message) || 'The download did not finish.', true);
+        }).then(function () { dl.disabled = false; });
+      };
+    }
   }
 
   /* A card from this turn's answer: under the answer's words. A retry of
@@ -6370,6 +7962,7 @@
     var payload = { op: 'confirm', id: c.id, thread: c.thread };
     if (c.danger) payload.confirmText = e.typed || '';
     if (needsAck(c)) payload.acks = ['audience'];
+    if (needsAgain(c) && e.againAck) payload.acks = (payload.acks || []).concat(['again']);
     actFetch('POST', '', payload).then(function (r) {
       e.busy = false;
       var b = r.body;
@@ -6427,7 +8020,9 @@
     e.busy = 'undo';
     e.err = '';
     paintCard(e);
-    actFetch('POST', '', { op: 'undo', id: c.id, thread: c.thread, today: localDay() }).then(function (r) {
+    var up = { op: 'undo', id: c.id, thread: c.thread, today: localDay() };
+    if (isPoFile(c)) up.mode = 'order';
+    actFetch('POST', '', up).then(function (r) {
       e.busy = false;
       var b = r.body;
       if (r.status === 200 && cardOk(b.card) && b.card.id !== e.id) {
@@ -6609,7 +8204,10 @@
    * been shown yet: falling back after half an answer has been painted would
    * print it twice. */
   function send() {
-    if (state.busy) return;
+    // A conversation shared with this person is read-only (openShared),
+    // unless a follow-up may be asked under it: that goes out as the
+    // reader's own new conversation (body: seedFrom).
+    if (state.busy || (state.shared && !state.shared.followUp)) return;
     var q = (input.value || '').trim();
     if (!q) return;
     if (!token()) { add('err', 'You are signed out. Reload the page and sign in again.'); return; }
@@ -6626,6 +8224,9 @@
     var atts = attachState.items.slice();
     turnAttach = atts.map(function (it) { return it.id; });
     turnFocus = focusBody();
+    // docs8 F1: the draft a pressed Save… sends with this question (both of its tries).
+    turnSave = nextSave;
+    nextSave = null;
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
@@ -6644,6 +8245,9 @@
     status.classList.add('mathis-note');
     var shown = { any: false };
     turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    // What this answer's done frame said, for the page (onTurn): whether
+    // one came, and sharedUnseen where the server sent it.
+    turnDone = { answered: false, sharedUnseen: undefined };
     // Sent at the foot, in view: the reader is with this answer.
     readerAt.away = false;
     // New for every question sent, kept for its retry (see body()).
@@ -6668,8 +8272,11 @@
         // A card made now may have replaced an older one on screen.
         if (turn.cards) syncCards();
         // The module page re-reads its conversation list after each answer.
+        // m24: also how many conversations shared with this person by name
+        // are New (the done frame's sharedUnseen, when sent), and whether an
+        // answer came at all (the page counts the turns it has drawn).
         if (api && typeof api.onTurn === 'function') {
-          try { api.onTurn(state.threadId); } catch (e) {}
+          try { api.onTurn(state.threadId, turnDone.sharedUnseen, turnDone.answered); } catch (e) {}
         }
       });
   }
@@ -6696,11 +8303,21 @@
    * is not a property of anything, so reading one from a list of strings means
    * eval — and eval in a widget that is dropped onto every page is a bad trade
    * for four lines saved. */
+  /* The Documents tab's job is the job only while Documents is the tab open:
+   * docsProjectId stays set after the user moves on (it is cleared only when
+   * the job is deleted), and sent from every tab it steered answers on
+   * Purchase Orders to a job picked on Documents hours before. */
+  function docsTabOpen() {
+    try {
+      var panel = document.querySelector('.tab-panel.active');
+      return Boolean(panel && panel.id === 'tab-docs');
+    } catch (e) { return false; }
+  }
   function openJobId() {
     try { if (typeof dailyViewProjId !== 'undefined' && dailyViewProjId) return dailyViewProjId; } catch (e) {}
     try { if (typeof bidViewProjId   !== 'undefined' && bidViewProjId)   return bidViewProjId;   } catch (e) {}
     try { if (typeof prodViewProjId  !== 'undefined' && prodViewProjId)  return prodViewProjId;  } catch (e) {}
-    try { if (typeof docsProjectId   !== 'undefined' && docsProjectId)   return docsProjectId;   } catch (e) {}
+    try { if (typeof docsProjectId   !== 'undefined' && docsProjectId && docsTabOpen()) return docsProjectId; } catch (e) {}
     return null;
   }
 
@@ -6738,10 +8355,12 @@
   var RENDERS = ['query', 'library', 'open', 'preview'];
 
   function body(q) {
+    // A follow-up under a shared conversation: seedFrom, and no threadId.
+    var seedFrom = state.shared && state.shared.followUp && state.shared.id ? state.shared.id : null;
     var o = {
       message: q,
       division: division() || undefined,
-      threadId: state.threadId,
+      threadId: seedFrom ? undefined : state.threadId,
       pageContext: pageContext(),
       // 'action' (change cards) in the console, and in the floating panel
       // on a page that lists what it reads again: see rendersNow.
@@ -6749,8 +8368,11 @@
       // Absent (undefined, so not sent) unless the module page's map narrowed it.
       focus: turnFocus
     };
+    if (seedFrom) o.seedFrom = seedFrom;
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
+    // docs8 F1: a pressed Save… on a file Mathis made: that draft, never its title.
+    if (turnSave) o.saveDraft = turnSave;
     // The floating panel that claims 'action' (m19) says which records the
     // page under it reads again: the server offers it only changes of those
     // kinds. The console sends none and is offered every kind.
@@ -6833,6 +8455,9 @@
         // A change card (where cards are drawn: canAct): under the answer's
         // words. It is on screen, so a failed stream after it is not retried.
         if (drawLive(data)) shown.any = true;
+      } else if (ev === 'made' && data) {
+        // docs8 F1: a file Mathis made (the console claims 'make'), as its card.
+        if (drawMade(data)) shown.any = true;
       } else if (ev === 'lookup' && data) {
         // Read only to work the answer out: kept with the turn, never drawn,
         // and not a figure on the map. Nothing is on screen for it, so it
@@ -6877,9 +8502,14 @@
     // the done frame carries the id it started with, and remembering it again
     // would send the next question to a thread that is no longer there.
     if (payload.threadId && droppedThreads.indexOf(Number(payload.threadId)) < 0) {
+      // A follow-up's first answer: the shared one is let go of, and the
+      // next question goes to the new conversation of the reader's own.
+      if (state.shared && state.shared.followUp) setShared(null);
       rememberThread(payload.threadId);
     }
     state.turnsRemaining = payload.turnsRemaining;
+    turnDone.answered = true;
+    if (typeof payload.sharedUnseen === 'number' && isFinite(payload.sharedUnseen)) turnDone.sharedUnseen = payload.sharedUnseen;
 
     if (answer) {
       shown.any = true;
@@ -6900,6 +8530,10 @@
     if (answer !== null && Array.isArray(payload.proposals)) {
       payload.proposals.forEach(function (c) { if (drawLive(c)) shown.any = true; });
     }
+    // docs8 F1: the JSON path's files Mathis made (the stream drew each as it came).
+    if (answer !== null && Array.isArray(payload.made)) {
+      payload.made.forEach(function (d) { if (drawMade(d)) shown.any = true; });
+    }
     // The server could not find the conversation this tab asked in — deleted
     // elsewhere — and answered with no history. Let go of the stale id and
     // say so, under the answer, rather than leave the earlier words on screen
@@ -6909,12 +8543,23 @@
       add('it', 'That earlier conversation is no longer kept, so I answered this as a new one ' +
                 'without what was said before.').classList.add('mathis-note');
     }
+    noteTagged(payload);
     if (payload.answerTruncated) add('err', 'That answer was cut short — try a narrower question.');
     if (typeof payload.turnsRemaining === 'number' && payload.turnsRemaining <= 5) {
       add('it', payload.turnsRemaining + ' question' +
         (payload.turnsRemaining === 1 ? '' : 's') + ' left today.')
         .classList.add('mathis-note');
     }
+  }
+
+  /* docs8 F2: the done frame's count of files shared with this login that it
+   * has not opened yet (sent only when there are some), handed to the page
+   * for its dot: a number, or null when the frame has none (the page reads
+   * the count again if its dot shows one). */
+  function noteTagged(payload) {
+    if (!api || typeof api.onTagged !== 'function') return;
+    var n = payload && Number(payload.tagged);
+    try { api.onTagged(isFinite(n) && n > 0 ? Math.floor(n) : null); } catch (e) {}
   }
 
   // Only for signed-in users: the login page has no token and no division, and

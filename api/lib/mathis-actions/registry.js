@@ -2,8 +2,9 @@
 /**
  * Every change Mathis can propose, by kind (PLAN 1.3, 1.5, 3 "registry.js").
  *
- * PR 1 holds the purchase-order kinds, all but the receipt-scan paths
- * (po.scan.*):
+ * PR 1 holds the purchase-order kinds. A receipt or invoice is read inside
+ * po.create and po.delivery (lane G: po.create.files and po.delivery.files
+ * make the order or delivery and attach the document in one Confirm):
  *   po.create, po.create.from_daily, po.edit (header, status, splits),
  *   po.move, po.delivery (add, edit, Daily Tracking line figures, divided
  *   across jobs), po.delete, po.delivery.delete, po.restore,
@@ -307,12 +308,40 @@ const FILE_REF = {
     library_id:     N('A library document id, only one shown to you on this turn: an attached file, a library search or read result, or a choice the user picked.'),
     title:          S(200, 'A library document by its title or file name, exactly as the user typed it.'),
     library_folder: S(120, 'Every file in one of the user\'s library folders, by the folder\'s name or its place ("Jobs 2026 \u203a Receipts") as the user typed it, or "folder #<id>" exactly as the user sent it back from a question.'),
-    earlier:        S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it.'),
+    earlier:        S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it, or "file #<id>" exactly as the user sent it back from a question.'),
   },
 };
 const FILES_PROP = { type: 'array', minItems: 1, maxItems: 10, items: FILE_REF, description: 'The files to file, in the order the user gave them.' };
 const NAME_PROP = S(120, 'The name to file it under, only when the user typed one (one file only).');
 const NOTE_PROP = S(500, 'A note for the file, only when the user typed one.');
+
+// Lane G: a new order, or a delivery on a named order, read from a document
+// the user gave, with that document attached in the same Confirm. Offered
+// only to a console that draws such a card (it claims 'po-file'); every other
+// console's schema stays exactly as it was.
+const PO_FILE_CAP = 'po-file';
+const ATTACH_MAX = 3;
+const PO_FILE_TOOLS = ['propose_purchase_order', 'propose_purchase_order_change'];
+const PO_FILE_REF = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    attached: FILE_REF.properties.attached,
+    library_id: FILE_REF.properties.library_id,
+    title: FILE_REF.properties.title,
+    earlier: FILE_REF.properties.earlier,
+  },
+};
+const PO_FILE_PROPS = {
+  document: Object.assign({}, PO_FILE_REF, { description: 'The document (invoice, receipt, ticket or quote) the order or delivery is read from. It is attached to the order (and the delivery) on the same card unless `attach` says otherwise.' }),
+  attach: { type: 'array', minItems: 1, maxItems: ATTACH_MAX, items: PO_FILE_REF, description: `The files to attach on the same card, when the user named others than the document (at most ${ATTACH_MAX}).` },
+  invoice_total: N('The invoice total printed on the document, tax included, exactly as printed. Never worked out. Give its document id as sources.invoice_total.'),
+};
+/** A PO tool's schema for this console: the document properties only where it claims 'po-file'. */
+function poFileSchema(t, schema, caps) {
+  if (!PO_FILE_TOOLS.includes(t.name) || !Array.isArray(caps) || !caps.includes(PO_FILE_CAP)) return schema;
+  return Object.assign({}, schema, { properties: Object.assign({}, schema.properties, PO_FILE_PROPS) });
+}
 
 const FILE_TOOLS = [
   {
@@ -321,7 +350,7 @@ const FILE_TOOLS = [
     verb: 'attach',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare attaching files the user gave you to an existing purchase order, or to one of its deliveries, for the user to confirm. The files are stored on the order\'s paperclip and in its folder in Documents. Nothing is stored until they press Confirm on the card. Name the order and the delivery only as the user typed them; never from a document. The server checks who may attach and may ask a question back.',
+    description: 'Prepare attaching files to an existing purchase order, or to one of its deliveries, for the user to confirm: files the user attached (now or earlier in this conversation) or library files they can read. If no file is attached or named, do not call this: say how to attach one (paperclip, paste or drop). The files are stored on the order\'s paperclip and in its folder in Documents. Nothing is stored until they press Confirm on the card. Name the order and the delivery only as the user typed them; never from a document. The server checks who may attach and may ask a question back.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,
@@ -342,7 +371,7 @@ const FILE_TOOLS = [
     verb: 'file',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare filing files the user gave you into a folder of a job\'s Documents tab, or of the division\'s General / Non-Job area, for the user to confirm (Turf, Paving, Kiewit Pinetree and Kiewit Mansio only). Nothing is stored until they press Confirm. Name the job and the folder only as the user typed them; the server asks which folder when they did not say. Never pick a folder yourself.',
+    description: 'Prepare filing files into a folder of a job\'s Documents tab, or of the division\'s General / Non-Job area, for the user to confirm (Turf, Paving, Kiewit Pinetree and Kiewit Mansio only): files the user attached (now or earlier in this conversation) or library files they can read. If no file is attached or named, do not call this: say how to attach one (paperclip, paste or drop). Nothing is stored until they press Confirm. Name the job and the folder only as the user typed them; the server asks which folder when they did not say. Never pick a folder yourself.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,
@@ -364,26 +393,69 @@ const FILE_TOOLS = [
   },
 ];
 
-const FILE_KINDS = new Set(['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash']);
+// ── More places for a chat file (docs8 B) ──────────────────────────────────
+// The Safety Center's post: a file kind, run by the file runner (./files.js)
+// through the Safety Center's own upload steps. Its two siblings, a library
+// filing and the report logo, are row kinds (kinds/library.js,
+// kinds/reports.js). All three are offered only to a console that claims
+// 'places' (placeToolsFor), each by its own page's gate, never by family words.
+const PLACE_FILE_TOOLS = [
+  {
+    name: 'propose_safety_document',
+    kind: 'safety.document.post',
+    verb: 'post',
+    danger: false,
+    ledger: 'only:owner',
+    places: true,
+    description: 'Prepare posting a PDF to the Safety Center as the document for one week, for the user to confirm (safety supervisors only): a file the user attached (now or earlier in this conversation) or a library PDF they can read. The title and the week come only from the user\'s typed words or their answer, never from what the file says: leave them out and the tool asks. Nothing is posted until they press Confirm.',
+    schema: () => ({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file:  require('./kinds/library').FILE_ONE_REF,
+        title: S(160, 'The title the crew will see, exactly as the user typed it.'),
+        week:  S(60, 'The week it is for, as the user typed it ("the week of 1/4", "this week", a date).'),
+      },
+      required: ['file'],
+    }),
+  },
+];
+
+const FILE_KINDS = new Set(['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash', 'safety.document.post',
+  // Lane G: an order (or a delivery) made and its document attached in one Confirm.
+  'po.create.files', 'po.delivery.files']);
 // The kinds whose confirm stores files (the runner's), and the take-back kinds
 // a done file card offers (Undo to the trash, and "Take off the order").
-const FILING_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const FILING_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'safety.document.post', 'po.create.files', 'po.delivery.files'];
 const TAKEBACK_KINDS = ['po.attach.unlink', 'docs.trash'];
 const FILE_TOOL_FOR_KIND = {
   'po.attach': 'propose_attach_to_purchase_order',
   'po.delivery.attach': 'propose_attach_to_purchase_order',
   'docs.file': 'propose_file_to_documents',
+  'safety.document.post': 'propose_safety_document',
+  'po.create.files': 'propose_purchase_order',
+  'po.delivery.files': 'propose_purchase_order_change',
 };
 
-/** Is this card the file runner's (./files.js)? A filing kind, a take-back, or (later) a PO card carrying files. */
-function isFileCard(kind, items) {
-  if (FILE_KINDS.has(kind)) return true;
-  const first = Array.isArray(items) ? items[0] : items;
-  return Boolean(first && first.request && Array.isArray(first.request.attach) && first.request.attach.length);
+/** Is this card the file runner's (./files.js)? A filing kind or a take-back, by its kind alone. */
+function isFileCard(kind) {
+  return FILE_KINDS.has(kind);
+}
+
+// The cards that make a purchase order (or a delivery on a named order) and
+// attach the document it was read from, in one Confirm. Names only here: the
+// change layer routes them by kind (execute.js's composite table), never by
+// what their items carry.
+const COMPOSITE_KINDS = ['po.create.files', 'po.delivery.files'];
+function isComposite(kind) {
+  return COMPOSITE_KINDS.includes(kind);
 }
 
 const ROW_TOOLS = rowKinds.TOOLS;
-const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS, ROW_TOOLS).map(t => [t.name, t]));
+const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS, ROW_TOOLS, PLACE_FILE_TOOLS).map(t => [t.name, t]));
+// docs8 B: the tools of the places, each offered by placeToolsFor alone.
+const PLACE_TOOLS = PLACE_FILE_TOOLS.concat(ROW_TOOLS.filter(t => t.places));
+const PLACE_KINDS = PLACE_TOOLS.map(t => t.kind);
 const DELETE_TOOLS = TOOLS.concat(ROW_TOOLS).filter(t => t.danger).map(t => t.name);
 // Which tool a needs row for a kind reopens.
 const TOOL_FOR_KIND = {
@@ -404,6 +476,8 @@ const VERB = {
   'po.move': 'move', 'po.delete': 'delete', 'po.delivery.delete': 'delete', 'po.restore': 'restore',
   'po.delivery.restore': 'restore',
   'po.attach': 'attach', 'po.delivery.attach': 'attach', 'docs.file': 'file', 'po.attach.unlink': 'unlink', 'docs.trash': 'delete',
+  'safety.document.post': 'post',
+  'po.create.files': 'create', 'po.delivery.files': 'edit',
 };
 // docs.trash is a delete card: the user types the file name (owner's rule: a
 // typed record for every delete).
@@ -444,6 +518,24 @@ for (const k of FILE_KINDS) {
   CARD_FIELDS[k] = {};
   for (const t of TIERS) CARD_FIELDS[k][t] = { rows: FILE_ROWS.slice(), sections: FILE_SECTIONS.slice(), tags: [] };
 }
+// docs8 B: a Safety Center post is read at the Safety Center's own level
+// (preview.cardAllow: level3 for a supervisor, else none), with its week.
+for (const t of TIERS) {
+  CARD_FIELDS['safety.document.post'][t] = ['level3', 'admin', 'platform'].includes(t)
+    ? { rows: FILE_ROWS.concat(['week']), sections: FILE_SECTIONS.slice(), tags: [] } : { rows: [], sections: [], tags: [] };
+}
+// Lane G's cards are purchase-order cards with a file: the order's rows at the
+// reader's tier (the supplier list stays level 3, PO line unit costs show at
+// every level), the file, the invoice total read and an invoice already
+// booked; the order's sections and the file's. Set after the loop above, or
+// they would get the file allow-list.
+const PO_FILE_ROWS = ['file', 'invoice_total', 'already'];
+for (const k of ['po.create.files', 'po.delivery.files']) {
+  CARD_FIELDS[k] = {};
+  for (const t of TIERS) {
+    CARD_FIELDS[k][t] = { rows: PO_ROWS.concat(PO_FILE_ROWS), sections: PO_SECTIONS.concat(FILE_SECTIONS), tags: TAGS[t].slice() };
+  }
+}
 
 // A row kind's list is its own (kinds/*.js cardFields): per tier, the rows
 // and sections it may carry; a tier not listed sees an empty card.
@@ -472,6 +564,9 @@ function tierSeesTag(authz, division, tier, tag) {
   if (tag === 'procurement') return policy.seesProcurement(authz, division);
   if (tag === 'vendors') return policy.seesVendors(authz, division);
   if (tag === 'daily_money') return policy.seesDailyMoney(authz, division);
+  // A line said by the reader's level (PR 4 G2: who may mark Cost Tracking
+  // rows): level 3, admin and platform; any other tier reads its `alt`.
+  if (tag === 'level3') return ['level3', 'admin', 'platform'].includes(tier);
   return (TAGS[tier] || []).includes(tag);
 }
 
@@ -486,7 +581,7 @@ function tierSeesTag(authz, division, tier, tag) {
  * moment the change lands. Absent (the console, and every older widget) it
  * narrows nothing.
  */
-function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, multi, listens } = {}) {
+function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, multi, listens, renders } = {}) {
   const want = Array.isArray(kinds) ? new Set(kinds.map(k => TOOL_FOR_KIND[k]).filter(Boolean)) : null;
   const divs = policy.writableDivisions(authz);
   const heard = Array.isArray(listens) ? new Set(listens) : null;
@@ -496,7 +591,7 @@ function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, mult
   const out = po === false || !divs.length || (heard && !heard.has('po')) ? [] : TOOLS
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
-    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
+    .map(t => ({ name: t.name, description: t.description, input_schema: poFileSchema(t, t.schema(divs), renders) }));
   return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi, listens }));
 }
 
@@ -517,6 +612,12 @@ function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi,
   const only = delKinds && typeof delKinds === 'object' ? delKinds : {};
   const out = [];
   for (const t of ROW_TOOLS) {
+    // A place's tool (docs8 B) is placeToolsFor's alone: never by family
+    // words, nor by an open question on a console that does not claim 'places'.
+    if (t.places) continue;
+    // A tool a console claims on its own (docs8 D: 'make') is its own
+    // offering line's alone (makeToolsFor).
+    if (t.own) continue;
     const kindOk = !Array.isArray(only[t.family]) || only[t.family].includes(t.kind);
     const byFamily = fam.has(t.family) && (!t.danger || (delFam.has(t.family) && kindOk));
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
@@ -570,6 +671,50 @@ function fileToolsFor(authz, { kinds } = {}) {
   return out;
 }
 
+/**
+ * docs8 B: the tools of the places a chat file can go besides orders and
+ * Documents, for a console that claims 'places' (the chat handler asks only
+ * then): each by its own page's gate, and only with a Mathis library to take
+ * the file from. `kinds` narrows to the place words typed, or an open
+ * question's kind.
+ */
+const PLACE_GATES = {
+  'library.file': () => true,
+  'safety.document.post': authz => require('../safety').safetyCapabilities(authz).canManage,
+  'branding.logo': authz => policy.companyAdmin(authz),
+};
+function placeToolsFor(authz, { kinds } = {}) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  const want = Array.isArray(kinds) ? new Set(kinds) : null;
+  return PLACE_TOOLS.filter(t => (!want || want.has(t.kind)) && PLACE_GATES[t.kind] && PLACE_GATES[t.kind](authz))
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
+}
+
+/**
+ * docs8 D: the tools a console offers on its own claim (a tool's `own`):
+ * 'make', saving a file Mathis made, only with a Mathis library to save it
+ * in. Never by family words, never in placeToolsFor. The chat handler asks
+ * only for a console that claims it, on the gate's save turn.
+ */
+function makeToolsFor(authz) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  return ROW_TOOLS.filter(t => t.own === 'make')
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
+}
+
+/**
+ * docs8 E: tagging people on a library file and taking tags off ('tags'),
+ * only with a Mathis library. Never by family words, never in placeToolsFor
+ * or makeToolsFor. The chat handler asks only for a console that claims it,
+ * on the gate's tag turn; `kinds` narrows to an open question's own kind.
+ */
+function tagToolsFor(authz, { kinds } = {}) {
+  if (!authz || !require('../mathis-library').hasLibrary(authz)) return [];
+  const want = Array.isArray(kinds) ? new Set(kinds) : null;
+  return ROW_TOOLS.filter(t => t.own === 'tags' && (!want || want.has(t.kind)))
+    .map(t => ({ name: t.name, description: t.description, input_schema: t.schema() }));
+}
+
 function isActionTool(name) {
   return BY_NAME.has(name);
 }
@@ -579,10 +724,10 @@ function isRowTool(name) {
 }
 
 /** Strict input check: unknown fields refused, strings capped. Returns an error sentence or null. */
-function checkInput(name, input, authz) {
+function checkInput(name, input, authz, caps) {
   const t = BY_NAME.get(name);
   if (!t) return 'There is no such tool.';
-  const schema = t.schema(policy.PO_STORABLE);
+  const schema = poFileSchema(t, t.schema(policy.PO_STORABLE), caps);
   return checkValue(schema, input, 'input');
 }
 
@@ -636,6 +781,12 @@ module.exports = {
   TIERS, PO_ROWS, PO_SECTIONS, TAGS, CARD_FIELDS, tierSeesTag,
   toolsFor, isActionTool, checkInput,
   FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
+  PLACE_FILE_TOOLS, PLACE_TOOLS, PLACE_KINDS, placeToolsFor,
+  COMPOSITE_KINDS, isComposite,
+  PO_FILE_CAP, ATTACH_MAX, PO_FILE_TOOLS, poFileSchema,
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
   RECORDS_KINDS, recordsOfTool,
+  makeToolsFor,
+  // docs8 E
+  tagToolsFor,
 };

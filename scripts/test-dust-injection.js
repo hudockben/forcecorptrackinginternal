@@ -23,7 +23,8 @@
  *   - the tab's own saves can neither drop a payroll row nor resurrect one,
  *   - the read-time sweep drops rows whose entry is gone, un-approved or moved.
  *
- * No DB or server required.
+ * The injections, removers and the sweep run on a test database (PG_TEST_URL),
+ * the rest on the mock (scripts/lib/blob-db-sql.js).
  */
 
 const path = require('path');
@@ -51,7 +52,7 @@ function assert(label, cond, detail) {
 // Backs the surfaces the dust helpers touch: the dust config tables, the
 // dust_control_entries table itself, app_data (the shared IC blobs), the IC
 // mirror table, and timesheet_entries (for the sweep).
-function makeSql(initial = {}) {
+function mockSql(initial = {}) {
   const store = {
     companies: (initial.companies || []).slice(),   // {id,name,v1_rate,v2_rate}
     men:       (initial.men       || []).slice(),   // {dust_company_id,name}
@@ -189,6 +190,22 @@ function makeSql(initial = {}) {
     throw new Error('Unexpected query in mock: ' + q.slice(0, 90));
   };
   return { sql, store };
+}
+
+// The approve's injections, the un-approve's removers and the read-time sweep
+// run on the test database (PR 7A G2): the rows come out in one locked
+// statement with their tombstones, which the mock above cannot answer. The
+// dust rows, the shared billing lists and their mirror read here as they did
+// from the mock (scripts/lib/blob-db-sql.js); the dust config, the rosters and
+// the timesheet entries stay on it.
+const { dbStore, appDataMap, rowsMap, icBySource } = require('./lib/blob-db-sql');
+const DCE_COLUMNS = ['id', 'date', 'start_time', 'end_time', 'company', 'company_man', 'location', 'state',
+  'vehicle1', 'v1_unit', 'v1_rate', 'vehicle2', 'v2_unit', 'v2_rate', 'gallons_ub',
+  'inv_number', 'inv_sent', 'inv_received', 'inv_status', 'cm_approval', 'inv_location'];
+function makeSql(initial = {}) {
+  return dbStore(mockSql(initial), {
+    co: CO, maps: { dce: rowsMap('dust_control_entries', DCE_COLUMNS), appData: appDataMap(), icMirror: icBySource() },
+  });
 }
 
 const CO = 'ACME';

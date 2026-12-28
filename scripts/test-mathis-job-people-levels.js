@@ -43,7 +43,10 @@ function assert(label, cond, detail) {
   if (cond) { passed++; console.log(`  ✓ ${label}`); }
   else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + String(detail).slice(0, 600) : ''}`); }
 }
-const J = x => JSON.stringify(x);
+// A tool result as the model and the browser get it: without `used`, the
+// turn ledger's record of what the call read, which api/ai/mathis.js keeps
+// and never sends (scripts/test-mathis-turn-sources.js holds it to that).
+const J = x => JSON.stringify(x && typeof x === 'object' && Array.isArray(x.used) ? Object.assign({}, x, { used: undefined }) : x);
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
 delete process.env.ANTHROPIC_API_KEY;

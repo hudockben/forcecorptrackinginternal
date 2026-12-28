@@ -19,7 +19,8 @@
  *                         admin (a Paving admin who is Turf level 2 too);
  *                         Delete Project at level 3 and admin (and by that
  *                         Paving admin)
- *   trucking.html         a trucking level 1 saves the haul log
+ *   trucking.html         a trucking level 1 saves Manage Lists; the haul
+ *                         log's rows it views (test-haul-log-levels.js)
  *   payroll.html, timesheet.html   read the truck rosters (?lists=1)
  *   dust.html             a dust user saves rows, a dust admin the settings
  *   intercompany.html     an intercompany user reads the UB rates
@@ -440,11 +441,16 @@ async function trucking() {
   const o = await openPage('trucking.html', 'TRUCK1', 'trucking',
     () => typeof divEntries !== 'undefined' && _divEntriesLoaded && divEntries.length === 3);
   try {
-    await o.page.evaluate(() => { divEntries.find(e => e.id === 'tg-e2').haul_fee = '555'; schedSave(); });
-    const saved = await until(async () => ((await getKey('fct_truck_division')) || []).some(e => e.id === 'tg-e2' && e.haul_fee === '555'));
+    // Manage Lists is at every level: a customer added there is saved.
+    await o.page.evaluate(() => {
+      openManageLists();
+      document.getElementById('lists-new-customers').value = 'Fen Gate';
+      addToList('customers');
+    });
+    const listed = await until(async () => (((await getKey('fct_truck_division_lists')) || {}).customers || []).includes('Fen Gate'));
     await until(() => answered(o.log, 'PUT', '/api/truck-division').length > 0, 5000);
     const puts = answered(o.log, 'PUT', '/api/truck-division');
-    assert('an edited haul fee is saved', saved);
+    assert('a customer added in Manage Lists is saved', listed);
     assert('  the page\'s save is answered 200', puts.length >= 1 && puts.every(e => e.status === 200), JSON.stringify(puts.map(e => [e.status, e.body])));
     const lists = await getKey('fct_truck_division_lists');
     assert('  the rosters it carries are stored with it', lists && (lists.units || []).some(u => u.name === 'Unit 7') && (lists.drivers || []).includes('Pat Reilly'), JSON.stringify(lists));
@@ -452,6 +458,16 @@ async function trucking() {
     assert('the page\'s read of the haul log is answered 200', gets.length >= 1 && gets.every(e => e.status === 200), JSON.stringify(gets.map(e => e.status)));
     assert('no alert', o.alerts.length === 0, o.alerts.join(' | '));
     noRefusals(o.log);
+    // Level 1 views the haul log: a row changed straight on the page's copy
+    // is kept as stored, and the page is told so (409, haulLog 'view').
+    const n = answered(o.log, 'PUT', '/api/truck-division').length;
+    await o.page.evaluate(() => { divEntries.find(e => e.id === 'tg-e2').haul_fee = '555'; schedSave(); });
+    await until(() => answered(o.log, 'PUT', '/api/truck-division').length > n, 5000);
+    const kept = answered(o.log, 'PUT', '/api/truck-division').slice(n);
+    assert('a haul fee changed straight on the page\'s rows is not stored (level 1 views the haul log)',
+      ((await getKey('fct_truck_division')) || []).some(e => e.id === 'tg-e2' && e.haul_fee === '850'));
+    assert('  answered 409, saved, haulLog view', kept.length === 1 && kept[0].status === 409
+      && /"haulLog":"view"/.test(JSON.stringify(kept[0].body)), JSON.stringify(kept.map(e => [e.status, e.body])));
   } finally { await o.ctx.close(); }
 }
 async function rosterReader(file, who, division, fn) {

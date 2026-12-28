@@ -26,37 +26,50 @@ function assert(label, cond, detail) {
   else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + detail : ''}`); }
 }
 
-// app_data stand-in: key → value.
-const store = new Map();
+// app_data stand-in: key → value. The injections and removers run on the test
+// database (PR 7A G2: a compare-and-set, and one locked statement, that this
+// stand-in cannot answer), so it is the stored lists' live copy there
+// (scripts/lib/blob-db-sql.js); a set or delete on it is written first.
+const { dbStore, appDataMap } = require('./lib/blob-db-sql');
+let store = new Map();
 
 const orig = Module._load;
+let db = null;
 Module._load = function (req, parent) {
   if (req === '@neondatabase/serverless') {
-    return { neon: () => (strings, ...vals) => {
-      const q = strings.join(' ').replace(/\s+/g, ' ').trim();
-      if (/^SELECT value FROM app_data/.test(q)) {
-        const k = vals[0];
-        return Promise.resolve(store.has(k) ? [{ value: store.get(k) }] : []);
-      }
-      if (/^INSERT INTO app_data/.test(q)) {
-        store.set(vals[0], JSON.parse(vals[1]));
-        return Promise.resolve([]);
-      }
-      // Mirrors clearIcSuppression's single UPDATE: rebuild the array without
-      // the matching (source, source_id), and touch nothing when none matches.
-      // Params in template order: source, source_id, key, source, source_id.
-      if (/^UPDATE app_data/.test(q) && /jsonb_array_elements/.test(q)) {
-        const [source, sourceId, key] = vals;
-        const cur = store.get(key);
-        if (!Array.isArray(cur)) return Promise.resolve([]);
-        const next = cur.filter(t => !(t && t.source === source && t.source_id === sourceId));
-        if (next.length === cur.length) return Promise.resolve([]);
-        store.set(key, next);
-        return Promise.resolve([{ cleared: 1 }]);
-      }
-      return Promise.resolve([]);
-    }};
+    return { neon: () => db.sql };
   }
+  return mockLoad.apply(this, arguments);
+};
+function mockSql() {
+  return (strings, ...vals) => {
+    const q = strings.join(' ').replace(/\s+/g, ' ').trim();
+    if (/^SELECT value FROM app_data/.test(q)) {
+      const k = vals[0];
+      return Promise.resolve(store.has(k) ? [{ value: store.get(k) }] : []);
+    }
+    if (/^INSERT INTO app_data/.test(q)) {
+      store.set(vals[0], JSON.parse(vals[1]));
+      return Promise.resolve([]);
+    }
+    // Mirrors clearIcSuppression's single UPDATE: rebuild the array without
+    // the matching (source, source_id), and touch nothing when none matches.
+    // Params in template order: source, source_id, key, source, source_id.
+    if (/^UPDATE app_data/.test(q) && /jsonb_array_elements/.test(q)) {
+      const [source, sourceId, key] = vals;
+      const cur = store.get(key);
+      if (!Array.isArray(cur)) return Promise.resolve([]);
+      const next = cur.filter(t => !(t && t.source === source && t.source_id === sourceId));
+      if (next.length === cur.length) return Promise.resolve([]);
+      store.set(key, next);
+      return Promise.resolve([{ cleared: 1 }]);
+    }
+    return Promise.resolve([]);
+  };
+}
+db = dbStore({ sql: mockSql(), store: { appData: store } }, { co: 'ACME', maps: { appData: appDataMap() } });
+store = db.store.appData;
+function mockLoad(req, parent) {
   if (req === './lib/auth' || req === '../lib/auth') {
     return {
       requireAuth: () => ({ companyCode: 'ACME', isPlatformAdmin: true }),

@@ -303,11 +303,14 @@ console.log('\n[every path that persists or compares carries our rows only]');
 {
   // And every wholesale replacement of state.assignments puts the hauls back.
   const lines = SCHED.split('\n').filter(l => /state\.assignments = [^[]/.test(l));
-  assert('every replacement of the map is accounted for', lines.length === 6, 'found ' + lines.length);
+  assert('every replacement of the map is accounted for', lines.length === 5, 'found ' + lines.length);
   lines.forEach(l => {
-    const ok = /withForeign\(/.test(l) || /_undoSnap|_undo\.pop|_redo\.pop/.test(l);
+    // Ctrl+Z and Ctrl+Y step to their snapshot through _stepTo.
+    const ok = /withForeign\(/.test(l) || /_undoSnap|_undo\.pop|_redo\.pop/.test(l) || /^function _stepTo\(snap\)/.test(l.trim());
     assert('  ' + l.trim().slice(0, 64) + '…', ok, l.trim());
   });
+  assert('Ctrl+Z and Ctrl+Y take their snapshot through _stepTo',
+    /_stepTo\(_undo\.pop\(\)\)/.test(SCHED) && /_stepTo\(_redo\.pop\(\)\)/.test(SCHED));
   // Undo carries the whole map, hauls included — it never reaches a blob.
   assert('undo snapshots the whole map', /function _undoSnap\(\) \{ return JSON\.stringify\(state\.assignments\); \}/.test(SCHED));
 }

@@ -607,14 +607,30 @@ console.log('\n══════════ the tool ════════�
   };
   const OWNER = { ees: 'dust' };
   const HARMLESS = [/\btrucking tabs?\b/gi, /\bturf product\b/gi];
+  // Decision 9 (PR 7C): Trucking and Dust Control logins read the
+  // intercompany list their pages read and send into, whose every entry
+  // came from one of the two, and dust.html names Intercompany beside the
+  // lines it sends there ("Auto-sends to Intercompany"). So those names, and
+  // only those, are that dataset's own: its about line in the schema, and its
+  // digest; and "Intercompany" in dust_billing's billed_through. Any other
+  // division named there is still a leak.
+  const OWN_NAMES = { intercompany_billing: new Set(['intercompany', 'trucking', 'dust', 'ees']), dust_billing: new Set(['intercompany']) };
+  const OWN_SCHEMA_LINE = /- intercompany_billing:.*?(?=\\n|")/g;
   const R = { renders: ['query'] };
   const leaks = [];
   let schemas = 0, digests = 0, answered = 0;
   const answeredKeys = new Set();
   const scan = (d, level, where, raw) => {
-    const text = HARMLESS.reduce((t, re) => t.replace(re, m => '·'.repeat(m.length)), raw);
+    let text = HARMLESS.reduce((t, re) => t.replace(re, m => '·'.repeat(m.length)), raw);
+    const own = OWN_NAMES[where] || new Set();
+    if (where === 'schema' && ['trucking', 'dust'].includes(d)) {
+      // The intercompany list's own line: checked for every other name below.
+      const line = (raw.match(OWN_SCHEMA_LINE) || []).join(' ');
+      text = text.replace(OWN_SCHEMA_LINE, m => '·'.repeat(m.length));
+      if (line) scan(d, level, 'intercompany_billing', line);
+    }
     for (const [other, re] of Object.entries(NAMES)) {
-      if ((OWNER[other] || other) === d) continue;
+      if ((OWNER[other] || other) === d || own.has(other)) continue;
       const m = re.exec(text);
       if (m) leaks.push(`${d}/${level} ${where} → ${other}: …${raw.slice(Math.max(0, m.index - 50), m.index + 30)}…`);
     }

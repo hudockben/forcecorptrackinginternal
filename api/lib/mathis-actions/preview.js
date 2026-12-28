@@ -62,7 +62,13 @@ class Build {
     this.username = ctx.authz.username;
     this.today = ctx.today;
     this.typed = [ctx.message].concat(Array.isArray(ctx.chain) ? ctx.chain : []).filter(Boolean).map(String);
+    // The message and the chain's words of this same tool's questions only
+    // (propose.js ownChain): never another kind's question's words.
+    this.ownTyped = [ctx.message].concat(Array.isArray(ctx.ownChain) ? ctx.ownChain : []).filter(Boolean).map(String);
     this.docs = (ctx.attachments || []).filter(a => a && typeof a.text === 'string' && a.text);
+    // Lane G (./composite.js): a picture's stored read and a document from an
+    // earlier message, read only for a card that attaches that document.
+    this.poDocs = [];
     this._lists = {};
     this._catalog = null;
   }
@@ -226,7 +232,11 @@ function cardAllow(card, authz) {
   const division = card.division;
   // A row kind's tier is the reader's level in the card's division (kinds/);
   // a purchase-order or file card's is the PO tier, as before.
-  const tier = rowKinds.isRowKind(card.kind) ? rowKinds.tierFor(card.kind, authz, division) : policy.tierFor(authz, division);
+  // docs8 B: a Safety Center post at the Safety Center's own level (its
+  // supervisors), as its page shows the documents to post.
+  const tier = card.kind === 'safety.document.post'
+    ? (authz && require('../safety').safetyCapabilities(authz).canManage ? 'level3' : 'none')
+    : rowKinds.isRowKind(card.kind) ? rowKinds.tierFor(card.kind, authz, division) : policy.tierFor(authz, division);
   return { tier, allow: (registry.CARD_FIELDS[card.kind] || {})[tier] || { rows: [], sections: [], tags: [] } };
 }
 
@@ -289,6 +299,11 @@ function filterCard(card, authz) {
     if (k.startsWith('_')) continue;
     out[k] = v;
   }
+  // The words typed for a row kind's card name the values it sets: a reader
+  // whose level now drops any of the card's rows (its owner moved down, to
+  // sales or level 1) is not shown them either, as hiddenCard shows none.
+  if (rowKinds.isRowKind(card.kind) && (Array.isArray(card.blocks) ? card.blocks : [])
+    .some(bl => (Array.isArray(bl.rows) ? bl.rows : []).some(r => r && !allow.rows.includes(r.key)))) out.request = '';
   out.blocks = (Array.isArray(card.blocks) ? card.blocks : []).map(bl => ({
     heading: txt(bl.heading),
     ...(blockSummary(bl) ? { summary: blockSummary(bl) } : {}),
@@ -298,6 +313,8 @@ function filterCard(card, authz) {
         if (r.before !== undefined) o.before = txt(r.before);
         if (r.badge) o.badge = txt(r.badge);
         if (r.source) o.source = txt(r.source);
+        // docs8 F2: a tag card's people, each on its own (the same names as `after`).
+        if (Array.isArray(r.chips) && r.chips.length) o.chips = r.chips.map(txt).filter(Boolean).slice(0, 50);
         return o;
       }),
   })).filter(bl => bl.rows.length || bl.summary);
@@ -333,6 +350,9 @@ function filterCard(card, authz) {
         ...(l.name ? { name: txt(l.name) } : {}),
       })) } : {}),
       ...(Array.isArray(r.files) ? { files: r.files.map(fileResultOut).filter(Boolean) } : {}),
+      // Lane G: a card whose order was saved, and its "Attach the file again".
+      ...(r.orderLanded ? { orderLanded: true } : {}),
+      ...(r.again && r.again.message ? { again: { message: txt(r.again.message) } } : {}),
       // retry (G6): a partial card of several records offers Retry undo.
       undo: r.undo ? { offered: Boolean(r.undo.offered), ...(r.undo.until ? { until: r.undo.until } : {}), ...(r.undo.retry ? { retry: true } : {}),
         note: txt(r.undo.note) }
@@ -356,7 +376,8 @@ function touchedOut(t) {
   if (t && t.kind === 'doc') {
     // also: the other records the change touched (a row's Detach: the
     // Procurement sheet), each its own message (m18 and later announce them).
-    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && ROW_RECORDS.includes(x.kind))
+    // Lane G: the order a card made with its file ({ kind: 'po' }).
+    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && (ROW_RECORDS.includes(x.kind) || x.kind === 'po'))
       .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
     return { kind: 'doc', divisions: list(t.divisions), ids: list(t.ids), poIds: list(t.poIds), poLineIds: list(t.poLineIds),
       projectIds: list(t.projectIds), documentIds: list(t.documentIds), ...(also.length ? { also } : {}) };
@@ -367,7 +388,10 @@ function touchedOut(t) {
   if (t && typeof t.kind === 'string' && ROW_RECORDS.includes(t.kind)) {
     const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && (ROW_RECORDS.includes(x.kind) || x.kind === 'po'))
       .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
-    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids), ...(also.length ? { also } : {}) };
+    // documentIds (docs8 B): a Safety Center post is a file card, which the
+    // console announces by its new documents.
+    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids), ...(also.length ? { also } : {}),
+      ...(Array.isArray(t.documentIds) ? { documentIds: list(t.documentIds) } : {}) };
   }
   return { kind: 'po', divisions: list(t && t.divisions), ids: list(t && t.ids) };
 }
@@ -743,6 +767,13 @@ async function locateOrder(b, input, kind) {
   if (!ref) return { error: 'Say which purchase order: its number or its description.' };
   const n = R.poNumberOf(ref);
   if (n != null ? !R.anchoredNumber(n, b.typed) : !b.inTyped(ref)) {
+    // Lane G: a PO number printed on the document the card reads is only
+    // ever offered, as a button; it is never taken from the document.
+    const fold = v => String(v == null ? '' : v).toLowerCase().replace(/[\s#:-]+/g, '');
+    if (b.poFile && n != null && fold(ref) && b.docs.some(d => fold(d.text).includes(fold(ref)))) {
+      const shown = ref.slice(0, 40);
+      return needs('po', `The file prints ${shown}. Is that the order it goes on? Pick it, or type the order's number.`, [{ label: shown, value: shown }]);
+    }
     return { error: `"${ref.slice(0, 60)}" is not how the user named the order. Use the PO number or description they typed, or ask them.` };
   }
   const readable = policy.readableDivisions(b.authz);
@@ -2130,6 +2161,8 @@ const BUILDERS = {
   // builds its cards with this module's pieces.
   propose_attach_to_purchase_order: (b, input) => require('./files').buildAttach(b, input),
   propose_file_to_documents:        (b, input) => require('./files').buildDocs(b, input),
+  // docs8 B: a PDF posted to the Safety Center (a file kind, ./files.js).
+  propose_safety_document:          (b, input) => require('./files').buildSafety(b, input),
 };
 // The row kinds' builders (PR 3, ./kinds): built with this module's pieces.
 Object.assign(BUILDERS, rowKinds.BUILDERS);
@@ -2137,6 +2170,6 @@ Object.assign(BUILDERS, rowKinds.BUILDERS);
 module.exports = {
   Build, BUILDERS, SUMMARY_FIELDS,
   buildCreate, buildFromDaily, buildChange, buildMove, buildDelete, buildDeliveryDelete, buildRestore, buildDeliveryRestore,
-  filterCard, cardHidden, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
+  filterCard, cardAllow, cardHidden, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
   divisionTyped, stripOrder, needs, divisionChoices, jobChoices, touchedOut, resolveJob, resolveCodes,
 };

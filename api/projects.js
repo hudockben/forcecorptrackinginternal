@@ -7,7 +7,9 @@
  *                                   line's change orders as their net quantity alone; a
  *                                   login without Turf access no job at all
  * PUT    /api/projects[?id=X]    — refused: no page saves the jobs table (below)
- * DELETE /api/projects?id=X      — delete project + cascade (bid_items, daily_tracking)
+ * DELETE /api/projects?id=X      — delete project + cascade (bid_items; daily_tracking in the
+ *                                   job divisions the caller may delete a job of, each row
+ *                                   tombstoned)
  *
  * Frontend uses kebab-case keys ('project-name', 'job-number', etc.).
  * This file maps the snake_case DB columns to those.
@@ -184,15 +186,47 @@ module.exports = async (req, res) => {
       // cannot delete the job's record, so the job's rows stay with it. Its
       // build is weighed in each division the caller may delete a job of.
       if (!JOB_DIVISIONS.some(d => isCurrentPage(req, payload, d))) return refuseOldPage(res, req, payload, `a delete of job ${id}`);
-      // Only from someone a job page lets delete a job (JOB_DELETE_LEVELS):
-      // the job's daily entries go with it, in every division. The page sends
-      // this beside its own deletes of the record and the entries, and does
-      // not wait on the answer.
-      if (!JOB_DIVISIONS.some(d => hasDivisionAccess(payload, d) && JOB_DELETE_LEVELS.includes(levelFor(payload, d)))) {
+      // Only from someone a job page lets delete a job (JOB_DELETE_LEVELS).
+      // The page sends this beside its own deletes of the record and the
+      // entries, and does not wait on the answer.
+      const allowed = JOB_DIVISIONS.filter(d => hasDivisionAccess(payload, d) && JOB_DELETE_LEVELS.includes(levelFor(payload, d)));
+      if (!allowed.length) {
         return res.status(403).json({ error: 'Only admin and level 3 users can delete a job.' });
       }
-      // bid_items cascade via FK; daily_tracking rows need explicit delete
-      await sql`DELETE FROM daily_tracking WHERE project_id = ${id} AND company_code = ${companyCode}`;
+      // bid_items cascade via FK; daily_tracking rows need explicit delete.
+      // The job's daily entries go with it in each job division where the
+      // caller may delete a job (`allowed`): a job page offers Delete Project
+      // only by its own division's level, and the rows of a job are in that
+      // job's own division. Each row deleted is tombstoned in the statement
+      // (a payroll row's too), so a tab still holding one cannot put it back.
+      try {
+        await sql`
+          WITH d AS (
+            DELETE FROM daily_tracking
+            WHERE project_id = ${id} AND company_code = ${companyCode} AND division = ANY(${allowed})
+            RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'job-delete'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id FROM d
+        `;
+      } catch (err) {
+        // The tombstone table not there yet (a schema not applied): the plain
+        // delete it always was. Anything else deletes nothing.
+        const msg = String((err && err.message) || '');
+        if (!(err && (err.code === '42P01' || /relation "record_tombstone/i.test(msg)))) throw err;
+        await sql`DELETE FROM daily_tracking WHERE project_id = ${id} AND company_code = ${companyCode} AND division = ANY(${allowed})`;
+      }
       await sql`DELETE FROM projects       WHERE id = ${id}          AND company_code = ${companyCode}`;
       return res.json({ ok: true });
     }

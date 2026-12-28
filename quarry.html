@@ -950,6 +950,8 @@
       text-align: right; font-variant-numeric: tabular-nums;
     }
     .cell-readonly.is-zero { color: var(--muted); }
+    /* A pay rate, or a figure with labor in it, below Quarry level 3. */
+    .pay-hidden { color: var(--muted); font-style: italic; font-size: 0.8em; white-space: nowrap; }
 
     .col-date    { width: 7.5rem; }
     .col-num     { width: 6.5rem; }
@@ -2998,6 +3000,7 @@
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_LISTS_KEY} → ${res.status}`);
       const data = await res.json();
+      notePayHidden(QUARRY_LISTS_KEY, data);
       return normalizeLists(data.value);
     }
 
@@ -3008,7 +3011,7 @@
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ value }),
+        body: payBody(QUARRY_LISTS_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_LISTS_KEY}`, init);
@@ -3016,11 +3019,12 @@
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_LISTS_KEY} → ${res.status} ${text}`);
       }
+      await notePaySaved(res);
     }
 
     // Coalesces rapid edits into a single in-flight PUT.
     function scheduleSave() {
-      savePending = quarryLists;
+      savePending = payTag(QUARRY_LISTS_KEY, quarryLists);
       if (saveInFlight) return;
       flushSave();
     }
@@ -3101,7 +3105,9 @@
       const itemsHtml = sortedItems.length
         ? `<div class="ml-list">${sortedItems.map((it) => {
             const i = items.indexOf(it);
-            const rateCell = isEmployees
+            const rateCell = isEmployees && payHidden()
+              ? `<div class="ml-rate-wrap">${payHiddenHtml()}</div>`
+              : isEmployees
               ? `<div class="ml-rate-wrap">
                    <span>$</span>
                    <input type="number" class="ml-rate-input" min="0" step="0.01"
@@ -3143,7 +3149,7 @@
             </div>`;
           }).join('')}</div>`
         : `<div class="ml-empty">No ${type.label}s yet.</div>`;
-      const rateInputHtml = isEmployees
+      const rateInputHtml = isEmployees && !payHidden()
         ? `<input type="number" id="ml-rate-${type.key}" class="ml-rate-input" min="0" step="0.01" placeholder="Rate $/hr" ${listsLoaded ? '' : 'disabled'} />`
         : '';
       panel.innerHTML = `
@@ -3182,7 +3188,9 @@
         id: Date.now() + '-' + Math.random().toString(36).slice(2, 7),
         name,
       };
-      if (key === 'employees') {
+      // Below level 3 there is no rate box; the server adds the employee
+      // without a rate, for level 3 to set.
+      if (key === 'employees' && !payHidden()) {
         const rateEl = document.getElementById('ml-rate-' + key);
         item.rate = parseRate(rateEl ? rateEl.value : null);
       }
@@ -3201,7 +3209,7 @@
     }
 
     function updateEmployeeRate(index, raw) {
-      if (!listsLoaded) return;
+      if (!listsLoaded || payHidden()) return;
       const list = quarryLists.employees;
       if (!list || !list[index]) return;
       list[index].rate = parseRate(raw);
@@ -3524,6 +3532,74 @@
       if (!Number.isFinite(n)) return '0';
       return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
     }
+
+    // ── Pay rates and labor dollars: level 3 and admin only ─────
+    // Below Quarry level 3 the server sends the employees, the Daily and
+    // Crushing rows and the benchmarks without the pay rates (and the labor
+    // benchmark), and says so (moneyHidden). Wherever a rate, or a figure with
+    // labor in it, would go, the page then says it is not shown — never a $0,
+    // and never a figure worked out from the rest. Each save says how its copy
+    // was read: without pay (moneyHidden), so the server keeps the stored
+    // rates, or with it (payShown), so a rate cleared here is cleared.
+    const PAY_HIDDEN_TEXT = 'Not shown at your level';
+    const PAY_HIDDEN_TITLE = 'Pay rates and labor dollars are shown at Quarry level 3 and admin';
+    const _payHiddenKeys = new Set();
+    const _payShownKeys = new Set();
+    function notePayHidden(key, data) {
+      if (data && data.moneyHidden === true) { _payHiddenKeys.add(key); _payShownKeys.delete(key); }
+      else { _payHiddenKeys.delete(key); _payShownKeys.add(key); }
+    }
+    function payHidden() { return _payHiddenKeys.size > 0; }
+    // How a record was last read: 'hidden', 'shown', or '' (not yet).
+    function payRead(key) { return _payHiddenKeys.has(key) ? 'hidden' : _payShownKeys.has(key) ? 'shown' : ''; }
+    // A save's copy carries how it was read from the moment the save is
+    // queued (payTag), not from when its PUT goes: a copy made from a read
+    // without pay still says moneyHidden after a read since has brought the
+    // pay (a login promoted while that save waited), so the server keeps the
+    // stored rates instead of taking that copy's blanks as cleared.
+    const _payReadOf = new WeakMap();
+    function payTag(key, copy) {
+      if (copy && typeof copy === 'object') _payReadOf.set(copy, payRead(key));
+      return copy;
+    }
+    // A PUT body: the value, and how it was read.
+    function payBody(key, value) {
+      const read = value && typeof value === 'object' && _payReadOf.has(value) ? _payReadOf.get(value) : payRead(key);
+      if (read === 'hidden') return JSON.stringify({ value, moneyHidden: true });
+      if (read === 'shown') return JSON.stringify({ value, payShown: true });
+      return JSON.stringify({ value });
+    }
+    // A save answered payKept: this login no longer sees pay (moved below
+    // level 3 while the page was open), so a rate typed here was not saved.
+    // The page stops showing pay, as a fresh read would, and says why once.
+    let _payKeptSaid = false;
+    async function notePaySaved(res) {
+      let ans = null;
+      try { ans = await res.clone().json(); } catch (_) { return; }
+      if (!ans || ans.payKept !== true) return;
+      [QUARRY_LISTS_KEY, QUARRY_DAILY_KEY, QUARRY_CRUSH_KEY, QUARRY_BENCHMARKS_KEY].forEach(k => notePayHidden(k, { moneyHidden: true }));
+      try {
+        const active = document.querySelector('.tab-btn.active');
+        const tab = active ? active.dataset.tab : '';
+        if (tab === 'daily') renderDaily(true);
+        else if (tab === 'crushing') renderCrush(true);
+        else if (tab === 'home') renderHome();
+        else if (tab === 'breakeven') renderBreakeven();
+        else if (tab === 'analytics') renderAnalytics();
+        else if (tab === 'inventory') renderInventory(true, true);
+        renderAllPanels();
+      } catch (err) { console.error('[quarry] redraw without pay failed:', err); }
+      if (!_payKeptSaid) {
+        _payKeptSaid = true;
+        alert('Pay rates are shown at Quarry level 3 and admin only, and your login is no longer at that level, so the rate you typed was not saved. The rest of your change was saved.');
+      }
+    }
+    function payHiddenHtml() {
+      return `<span class="pay-hidden" title="${PAY_HIDDEN_TITLE}">${PAY_HIDDEN_TEXT}</span>`;
+    }
+    // A figure with labor in it: the money, or the words when it is hidden.
+    function payMoney(n) { return payHidden() ? payHiddenHtml() : formatMoney(n); }
+    function payMoneyText(n) { return payHidden() ? PAY_HIDDEN_TEXT : formatMoney(n); }
 
     // ── Per-tab year filter ─────────────────────────────────────
     // Default each tab to the current year so users land on this
@@ -4009,7 +4085,7 @@
         crushRows[idx][nameField] = value;
         // Employee auto-fills hourlyRate, but only when the rate is
         // actually known on the list item — preserve any manual override.
-        if (field === 'employee' && item && item.rate !== undefined && item.rate !== null) {
+        if (field === 'employee' && item && item.rate !== undefined && item.rate !== null && !payHidden()) {
           const empRate = Number(item.rate);
           if (Number.isFinite(empRate)) crushRows[idx].hourlyRate = empRate;
         }
@@ -4022,7 +4098,8 @@
         if (oldId === newId && (dailyRows[idx][nameField] || '') === value) return;
         dailyRows[idx][idField]   = item ? item.id : '';
         dailyRows[idx][nameField] = value;
-        if (field === 'employee' && item && item.rate !== undefined && item.rate !== null) {
+        // Below level 3 the server prices the row from the list.
+        if (field === 'employee' && item && item.rate !== undefined && item.rate !== null && !payHidden()) {
           const empRate = Number(item.rate);
           if (Number.isFinite(empRate)) dailyRows[idx].rate = empRate;
         }
@@ -4475,6 +4552,15 @@
     function csvText(header, lines) {
       return '﻿' + [header, ...lines].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
     }
+    // Below Quarry level 3 a tracking CSV goes without its pay columns (a
+    // spreadsheet would read "Not shown at your level" as a figure; the
+    // importer matches columns by name, so the file still reads back). The
+    // XLSX keeps them, saying so: see qxTrackingSheet's pay.
+    function csvPayFree(header, lines, payCols) {
+      if (!payHidden()) return csvText(header, lines);
+      const keep = header.map((h, i) => (payCols.includes(h) ? -1 : i)).filter(i => i >= 0);
+      return csvText(keep.map(i => header[i]), lines.map(r => keep.map(i => r[i])));
+    }
 
     // ── XLSX, shared ──
     // Number formats. A zero reads "—" where the table shows a dash or a
@@ -4515,8 +4601,11 @@
       const head = lines.length + 3;            // title, lines, a blank row, header
       return { head, first: head + 1 };
     }
-    function qxTrackingSheet(S, { name, title, lines, cols, data, totals, selected }) {
+    function qxTrackingSheet(S, { name, title, lines, cols, data, totals, selected, pay }) {
       const { head, first } = qxTrackingLayout(lines);
+      // pay: the columns holding a pay rate or labor dollars. Below Quarry
+      // level 3 they say so, cells and totals, and hold no figure or formula.
+      const payOff = new Set(pay && payHidden() ? pay : []);
       const last = head + data.length, totRow = last + 1;
       const colStyle = cols.map(c => S.xf({ fmt: c.fmt, align: c.align, indent: c.indent }));
       // Headers wrap onto a two-line row: "Loads to Crusher" over a column
@@ -4532,14 +4621,14 @@
         [],
         cols.map((c, j) => ({ v: c.label, s: headStyle[j] })),
         ...data.map(cells => cols.map((_, j) => {
-          const c = cells[j] || { v: '' };
+          const c = payOff.has(j) ? { v: PAY_HIDDEN_TEXT } : (cells[j] || { v: '' });
           return c.s === undefined ? { ...c, s: colStyle[j] } : c;
         })),
       ];
       if (totals) {
         const t = totals({ first, last, row: totRow });
         rows.push(cols.map((c, j) => {
-          const cell = t[j];
+          const cell = payOff.has(j) ? { v: PAY_HIDDEN_TEXT } : t[j];
           if (!cell) return { s: totStyle(null) };
           return { ...cell, s: totStyle(cell.fmt === undefined ? c.fmt : cell.fmt, c.align) };
         }));
@@ -4656,8 +4745,9 @@
     const DAILY_CSV_HEADER = ['Date', 'Location', 'Employee', 'Equipment', 'Task', 'Hours', 'Rate',
                               'Labor Cost', 'Fuel / Gallons', 'PPG', 'Fuel Cost', 'Total Cost', 'Source', 'Row ID'];
     const dailySource = row => isTimesheetRow(row) ? 'Payroll timesheet' : 'Daily Tracking';
+    const DAILY_PAY_COLS = ['Rate', 'Labor Cost', 'Total Cost'];
     function buildDailyCsv(entries) {
-      return csvText(DAILY_CSV_HEADER, entries.map(({ row }) => {
+      return csvPayFree(DAILY_CSV_HEADER, entries.map(({ row }) => {
         const c = dailyCalc(row);
         return [
           row.date, row.locationName, row.employeeName, row.equipmentName, row.taskName,
@@ -4665,7 +4755,7 @@
           csvNum(row.fuelGallons), csvNum(row.ppg), csvCents(c.fuelCost), csvCents(c.totalCost),
           dailySource(row), row.id,
         ];
-      }));
+      }), DAILY_PAY_COLS);
     }
 
     // Labor Cost is Hours × Rate, Fuel Cost Gallons × PPG, Total Cost the two
@@ -4711,7 +4801,7 @@
         ];
       });
       const sheet = qxTrackingSheet(S, {
-        name: 'Daily', title: qxTitle('Daily Tracking'), lines, cols, data, selected: true,
+        name: 'Daily', title: qxTitle('Daily Tracking'), lines, cols, data, selected: true, pay: [6, 7, 11],
         totals: ({ first: a, last: b, row }) => [
           { v: 'Totals' }, , , , ,
           { f: qxSub('F', a, b), v: sum.hours },
@@ -4750,9 +4840,10 @@
       });
       return { groups, byRow };
     }
+    const CRUSH_PAY_COLS = ['Hourly Rate', 'Total Payroll', 'Total Cost', 'Cost / Ton'];
     function buildCrushCsv(entries) {
       const { byRow } = crushExportDays();
-      return csvText(CRUSH_CSV_HEADER, entries.map(({ row, originalIdx }) => {
+      return csvPayFree(CRUSH_CSV_HEADER, entries.map(({ row, originalIdx }) => {
         const c = crushCalc(row);
         const day = byRow.get(originalIdx);
         return [
@@ -4765,7 +4856,7 @@
           day.hasTons ? csvCents(day.costPerTon) : '',
           row.comments, crushSource(row), row.id,
         ];
-      }));
+      }), CRUSH_PAY_COLS);
     }
 
     // Two sheets. Entries is the table's rows, each with its own arithmetic as
@@ -4842,7 +4933,7 @@
         ];
       });
       const entriesSheet = qxTrackingSheet(S, {
-        name: 'Entries', title: qxTitle('Crushing Tracking'), lines, cols, data, selected: true,
+        name: 'Entries', title: qxTitle('Crushing Tracking'), lines, cols, data, selected: true, pay: [4, 6, 15, 16],
         totals: ({ first: a, last: b, row }) => [
           { v: 'Totals' }, , , ,
           { f: qxPer('G', 'F', row), v: sum.hours ? sum.payroll / sum.hours : 0, fmt: QX_FMT.money },
@@ -4906,7 +4997,7 @@
         ];
       });
       const daysSheet = qxTrackingSheet(S, {
-        name: 'Days', title: qxTitle('Crushing Days'), lines: dayLines, cols: dCols, data: dData,
+        name: 'Days', title: qxTitle('Crushing Days'), lines: dayLines, cols: dCols, data: dData, pay: [4, 11, 12],
         totals: ({ first: a, last: b, row }) => [
           { v: 'Totals' }, ,
           { f: qxSub('C', a, b), v: dsum.n },
@@ -5358,6 +5449,7 @@
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_CRUSH_KEY} → ${res.status}`);
       const data = await res.json();
+      notePayHidden(QUARRY_CRUSH_KEY, data);
       return normalizeCrushRows(data.value);
     }
     async function putCrush(value, opts = {}) {
@@ -5367,7 +5459,7 @@
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ value }),
+        body: payBody(QUARRY_CRUSH_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_CRUSH_KEY}`, init);
@@ -5382,9 +5474,10 @@
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_CRUSH_KEY} → ${res.status} ${text}`);
       }
+      await notePaySaved(res);
     }
     function scheduleCrushSave() {
-      crushSavePending = crushRows.map(r => ({ ...r }));
+      crushSavePending = payTag(QUARRY_CRUSH_KEY, crushRows.map(r => ({ ...r })));
       if (crushSaveInFlight) return;
       flushCrushSave();
     }
@@ -5568,9 +5661,11 @@
       return t;
     }
     function crushDayCptText(day) {
+      if (payHidden()) return PAY_HIDDEN_TEXT;
       return day.hasTons ? formatMoney(day.costPerTon) : '—';
     }
     function crushDayCptTitle(g, day) {
+      if (payHidden()) return PAY_HIDDEN_TITLE;
       const where = `${crushDayLabel(g.date)} · ${g.location || CRUSH_NO_LOCATION}`;
       if (!day.hasTons) {
         return `${where}: ${formatMoney(day.cost)} of cost and no tons crushed, so there is no cost per ton yet. `
@@ -5609,14 +5704,14 @@
         if (el) el.textContent = txt;
       };
       set('hours',         formatTons(day.hours));
-      set('payroll',       formatMoney(day.payroll));
+      set('payroll',       payMoneyText(day.payroll));
       set('fuelGallons',   formatTons(day.fuelGallons));
       set('fuel',          formatMoney(day.fuel));
       set('loads',         formatTons(day.loads));
       set('tons',          formatTons(day.tons));
       set('hoursCrushing', formatTons(day.hoursCrushing));
       set('tonsPerHour',   formatTons(day.tonsPerHour));
-      set('cost',          formatMoney(day.cost));
+      set('cost',          payMoneyText(day.cost));
       const cptTxt   = crushDayCptText(day);
       const cptTitle = crushDayCptTitle(g, day);
       const head = document.getElementById('crush-day-' + g.gid + '-costPerTon');
@@ -5709,7 +5804,7 @@
           </td>
           <td></td>
           ${cell('hours',         'col-num',   formatTons(day.hours))}
-          ${cell('payroll',       'col-total', formatMoney(day.payroll))}
+          ${cell('payroll',       'col-total', payMoney(day.payroll))}
           ${cell('fuelGallons',   'col-num',   formatTons(day.fuelGallons))}
           <td></td>
           ${cell('fuel',          'col-total', formatMoney(day.fuel))}
@@ -5718,7 +5813,7 @@
           ${basis('tons',         formatTons(day.tons))}
           ${cell('hoursCrushing', 'col-num',   formatTons(day.hoursCrushing))}
           ${cell('tonsPerHour',   'col-total', formatTons(day.tonsPerHour))}
-          ${basis('cost',         formatMoney(day.cost))}
+          ${basis('cost',         payMoney(day.cost))}
           <td class="col-total crush-day-cpt${day.hasTons ? '' : ' is-zero'}" id="crush-day-${g.gid}-costPerTon" title="${escapeHtml(cptTitle)}">${crushDayCptText(day)}</td>
           <td class="col-comments crush-day-note">${hidden ? 'Whole day · cost ÷ tons' : 'Day total · cost ÷ tons'}</td>
           <td class="col-actions"></td>
@@ -5735,6 +5830,10 @@
         const txt = money ? formatMoney(val) : formatTons(val);
         return `<div class="cell-readonly is-calc${z}" id="${id}-${i}">${txt}</div>`;
       };
+      // A rate, or dollars with labor in them: not shown below level 3.
+      const payCell = (id, val) => (payHidden()
+        ? `<div class="cell-readonly is-calc"${id ? ` id="${id}-${i}"` : ''}>${payHiddenHtml()}</div>`
+        : calcCell(id, val, true));
       const cptCell = () =>
         `<div class="cell-readonly is-calc is-day-blend${day.hasTons ? '' : ' is-zero'}" id="crush-costPerTon-${i}" title="${escapeHtml(crushDayCptTitle(g, day))}">${crushDayCptText(day)}</div>`;
       // Timesheet-injected crushing rows are Payroll-owned — read-only here.
@@ -5746,9 +5845,9 @@
             <td>${ro(row.locationName)}</td>
             <td>${ro(row.employeeName)}</td>
             <td>${ro(row.productName)}</td>
-            <td class="col-num">${ro(row.hourlyRate)}</td>
+            <td class="col-num">${payHidden() ? payCell('', 0) : ro(row.hourlyRate)}</td>
             <td class="col-num">${ro(row.hours)}</td>
-            <td class="col-total">${calcCell('crush-totalPayroll', c.totalPayroll, true)}</td>
+            <td class="col-total">${payCell('crush-totalPayroll', c.totalPayroll)}</td>
             <td class="col-num">${ro(row.fuelGallons)}</td>
             <td class="col-num">${ro(row.fuelCost)}</td>
             <td class="col-total">${calcCell('crush-totalFuel', c.totalFuel, true)}</td>
@@ -5757,7 +5856,7 @@
             <td class="col-total">${calcCell('crush-estimatedTons', c.estimatedTons, false)}</td>
             <td class="col-num">${ro(row.hoursCrushing)}</td>
             <td class="col-total">${calcCell('crush-tonsPerHour', c.tonsPerHour, false)}</td>
-            <td class="col-total">${calcCell('crush-totalCost', c.totalCost, true)}</td>
+            <td class="col-total">${payCell('crush-totalCost', c.totalCost)}</td>
             <td class="col-total">${cptCell()}</td>
             <td class="col-comments">${ro(row.comments)}</td>
             <td class="col-actions">${TS_LOCK_BADGE}</td>
@@ -5769,9 +5868,9 @@
           <td>${cbHtml('crush:' + i, 'location', row.locationName || '')}</td>
           <td>${cbHtml('crush:' + i, 'employee', row.employeeName || '')}</td>
           <td>${cbHtml('crush:' + i, 'product',  row.productName  || '')}</td>
-          <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.hourlyRate === '' ? '' : row.hourlyRate}" placeholder="0.00" oninput="updateCrushNumber(${i}, 'hourlyRate', this.value)" /></td>
+          <td class="col-num">${payHidden() ? payCell('', 0) : `<input class="cell-input" type="number" min="0" step="0.01" value="${row.hourlyRate === '' ? '' : row.hourlyRate}" placeholder="0.00" oninput="updateCrushNumber(${i}, 'hourlyRate', this.value)" />`}</td>
           <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.hours === '' ? '' : row.hours}" placeholder="0" oninput="updateCrushNumber(${i}, 'hours', this.value)" /></td>
-          <td class="col-total">${calcCell('crush-totalPayroll', c.totalPayroll, true)}</td>
+          <td class="col-total">${payCell('crush-totalPayroll', c.totalPayroll)}</td>
           <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.fuelGallons === '' ? '' : row.fuelGallons}" placeholder="0" oninput="updateCrushNumber(${i}, 'fuelGallons', this.value)" /></td>
           <td class="col-num"><input class="cell-input" type="number" min="0" step="0.001" value="${row.fuelCost === '' ? '' : row.fuelCost}" placeholder="4.50" title="Pump price per gallon — Fuel Cost is gallons × this" oninput="updateCrushNumber(${i}, 'fuelCost', this.value)" /></td>
           <td class="col-total">${calcCell('crush-totalFuel', c.totalFuel, true)}</td>
@@ -5780,7 +5879,7 @@
           <td class="col-total">${calcCell('crush-estimatedTons', c.estimatedTons, false)}</td>
           <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.hoursCrushing === '' ? '' : row.hoursCrushing}" placeholder="0" oninput="updateCrushNumber(${i}, 'hoursCrushing', this.value)" /></td>
           <td class="col-total">${calcCell('crush-tonsPerHour', c.tonsPerHour, false)}</td>
-          <td class="col-total">${calcCell('crush-totalCost', c.totalCost, true)}</td>
+          <td class="col-total">${payCell('crush-totalCost', c.totalCost)}</td>
           <td class="col-total">${cptCell()}</td>
           <td class="col-comments"><input class="cell-input" type="text" value="${escapeHtml(row.comments)}" placeholder="Notes…" oninput="updateCrushCell(${i}, 'comments', this.value)" /></td>
           <td class="col-actions"><button class="row-del-btn" title="Delete row" onclick="deleteCrushRow(${i})">✕</button></td>
@@ -5804,7 +5903,7 @@
         count++;
       });
       const avgCostPerTon = totalEstTons > 0 ? totalCost / totalEstTons : 0;
-      el.innerHTML = `Rows<strong>${count}</strong>· Hours Crushing<strong>${formatTons(totalHours)}</strong>· Est. Tons<strong>${formatTons(totalEstTons)}</strong>· Total Cost<strong>${formatMoney(totalCost)}</strong>· Avg Cost/Ton<strong>${formatMoney(avgCostPerTon)}</strong>`;
+      el.innerHTML = `Rows<strong>${count}</strong>· Hours Crushing<strong>${formatTons(totalHours)}</strong>· Est. Tons<strong>${formatTons(totalEstTons)}</strong>· Total Cost<strong>${payMoney(totalCost)}</strong>· Avg Cost/Ton<strong>${payMoney(avgCostPerTon)}</strong>`;
       refreshDeleteFilteredBtn('crushing');
       setExportEnabled('crushing', crushLoaded && crushShown.length > 0);
     }
@@ -5843,7 +5942,7 @@
       const listItem = (quarryLists.employees || []).find(it => String(it.id) === String(id));
       crushRows[index].employeeId = id;
       crushRows[index].employeeName = listItem ? listItem.name : name;
-      const empRate = listItem && listItem.rate !== undefined && listItem.rate !== null ? Number(listItem.rate) : null;
+      const empRate = listItem && listItem.rate !== undefined && listItem.rate !== null && !payHidden() ? Number(listItem.rate) : null;
       if (empRate !== null && Number.isFinite(empRate)) {
         crushRows[index].hourlyRate = empRate;
       }
@@ -5864,6 +5963,7 @@
     }
     function updateCrushNumber(index, field, raw) {
       if (!crushLoaded || !crushRows[index]) return;
+      if (field === 'hourlyRate' && payHidden()) return;
       const s = String(raw).trim();
       crushRows[index][field] = s === '' ? '' : Number(s);
       // Live-update calculated cells in this row without re-rendering inputs.
@@ -5874,11 +5974,11 @@
         elc.textContent = money ? formatMoney(val) : formatTons(val);
         elc.classList.toggle('is-zero', !val);
       };
-      setCalc('totalPayroll',   c.totalPayroll,   true);
+      if (!payHidden()) setCalc('totalPayroll', c.totalPayroll, true);
       setCalc('totalFuel',      c.totalFuel,      true);
       setCalc('estimatedTons',  c.estimatedTons,  false);
       setCalc('tonsPerHour',    c.tonsPerHour,    false);
-      setCalc('totalCost',      c.totalCost,      true);
+      if (!payHidden()) setCalc('totalCost', c.totalCost, true);
       // Cost / Ton is the day's, not the row's, so this keystroke moves it on
       // the day header and on every row of the day — see crushDayKey.
       refreshCrushDay(index);
@@ -5933,6 +6033,7 @@
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_DAILY_KEY} → ${res.status}`);
       const data = await res.json();
+      notePayHidden(QUARRY_DAILY_KEY, data);
       return normalizeDailyRows(data.value);
     }
     async function putDaily(value, opts = {}) {
@@ -5942,7 +6043,7 @@
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ value }),
+        body: payBody(QUARRY_DAILY_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_DAILY_KEY}`, init);
@@ -5957,9 +6058,10 @@
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_DAILY_KEY} → ${res.status} ${text}`);
       }
+      await notePaySaved(res);
     }
     function scheduleDailySave() {
-      dailySavePending = dailyRows.map(r => ({ ...r }));
+      dailySavePending = payTag(QUARRY_DAILY_KEY, dailyRows.map(r => ({ ...r })));
       if (dailySaveInFlight) return;
       flushDailySave();
     }
@@ -6106,6 +6208,10 @@
           const txt = money ? formatMoney(val) : formatTons(val);
           return `<div class="cell-readonly is-calc${z}" id="${id}-${i}">${txt}</div>`;
         };
+        // A rate, or dollars with labor in them: not shown below level 3.
+        const payCell = (id, val) => (payHidden()
+          ? `<div class="cell-readonly is-calc"${id ? ` id="${id}-${i}"` : ''}>${payHiddenHtml()}</div>`
+          : calcCell(id, val, true));
         // Rows injected from an approved timesheet entry (id "tsq-…") are
         // owned by Payroll — render them read-only so field edits here can't
         // silently drift from the timesheet. Edit/remove them in Payroll.
@@ -6119,12 +6225,12 @@
               <td>${ro(row.equipmentName)}</td>
               <td>${ro(row.taskName)}</td>
               <td class="col-num">${ro(row.hours)}</td>
-              <td class="col-num">${ro(row.rate)}</td>
-              <td class="col-total">${calcCell('daily-laborCost', c.laborCost, true)}</td>
+              <td class="col-num">${payHidden() ? payCell('', 0) : ro(row.rate)}</td>
+              <td class="col-total">${payCell('daily-laborCost', c.laborCost)}</td>
               <td class="col-num">${ro(row.fuelGallons)}</td>
               <td class="col-num">${ro(row.ppg)}</td>
               <td class="col-total">${calcCell('daily-fuelCost', c.fuelCost, true)}</td>
-              <td class="col-total">${calcCell('daily-totalCost', c.totalCost, true)}</td>
+              <td class="col-total">${payCell('daily-totalCost', c.totalCost)}</td>
               <td class="col-actions">${TS_LOCK_BADGE}</td>
             </tr>`;
         }
@@ -6136,12 +6242,12 @@
             <td>${cbHtml('daily:' + i, 'equipment', row.equipmentName || '')}</td>
             <td>${cbHtml('daily:' + i, 'task',      row.taskName      || '')}</td>
             <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.hours === '' ? '' : row.hours}" placeholder="0" oninput="updateDailyNumber(${i}, 'hours', this.value)" /></td>
-            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.rate === '' ? '' : row.rate}" placeholder="0.00" oninput="updateDailyNumber(${i}, 'rate', this.value)" /></td>
-            <td class="col-total">${calcCell('daily-laborCost', c.laborCost, true)}</td>
+            <td class="col-num">${payHidden() ? payCell('', 0) : `<input class="cell-input" type="number" min="0" step="0.01" value="${row.rate === '' ? '' : row.rate}" placeholder="0.00" oninput="updateDailyNumber(${i}, 'rate', this.value)" />`}</td>
+            <td class="col-total">${payCell('daily-laborCost', c.laborCost)}</td>
             <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.fuelGallons === '' ? '' : row.fuelGallons}" placeholder="0" oninput="updateDailyNumber(${i}, 'fuelGallons', this.value)" /></td>
             <td class="col-num"><input class="cell-input" type="number" min="0" step="0.001" value="${row.ppg === '' ? '' : row.ppg}" placeholder="0.00" oninput="updateDailyNumber(${i}, 'ppg', this.value)" /></td>
             <td class="col-total">${calcCell('daily-fuelCost', c.fuelCost, true)}</td>
-            <td class="col-total">${calcCell('daily-totalCost', c.totalCost, true)}</td>
+            <td class="col-total">${payCell('daily-totalCost', c.totalCost)}</td>
             <td class="col-actions"><button class="row-del-btn" title="Delete row" onclick="deleteDailyRow(${i})">✕</button></td>
           </tr>`;
       }).join('');
@@ -6162,7 +6268,7 @@
         totalCost += c.totalCost;
         count++;
       });
-      el.innerHTML = `Rows<strong>${count}</strong>· Hours<strong>${formatTons(totalHours)}</strong>· Total Cost<strong>${formatMoney(totalCost)}</strong>`;
+      el.innerHTML = `Rows<strong>${count}</strong>· Hours<strong>${formatTons(totalHours)}</strong>· Total Cost<strong>${payMoney(totalCost)}</strong>`;
       refreshDeleteFilteredBtn('daily');
       setExportEnabled('daily', dailyLoaded && dailyShown.length > 0);
     }
@@ -6205,7 +6311,7 @@
       dailyRows[index][idField] = id;
       dailyRows[index][nameField] = listItem ? listItem.name : name;
       if (kind === 'employee') {
-        const empRate = listItem && listItem.rate !== undefined && listItem.rate !== null ? Number(listItem.rate) : null;
+        const empRate = listItem && listItem.rate !== undefined && listItem.rate !== null && !payHidden() ? Number(listItem.rate) : null;
         if (empRate !== null && Number.isFinite(empRate)) {
           dailyRows[index].rate = empRate;
         }
@@ -6215,6 +6321,7 @@
     }
     function updateDailyNumber(index, field, raw) {
       if (!dailyLoaded || !dailyRows[index]) return;
+      if (field === 'rate' && payHidden()) return;
       const s = String(raw).trim();
       dailyRows[index][field] = s === '' ? '' : Number(s);
       const c = dailyCalc(dailyRows[index]);
@@ -6224,9 +6331,9 @@
         elc.textContent = money ? formatMoney(val) : formatTons(val);
         elc.classList.toggle('is-zero', !val);
       };
-      setCalc('laborCost', c.laborCost, true);
+      if (!payHidden()) setCalc('laborCost', c.laborCost, true);
       setCalc('fuelCost',  c.fuelCost,  true);
-      setCalc('totalCost', c.totalCost, true);
+      if (!payHidden()) setCalc('totalCost', c.totalCost, true);
       updateDailySummary();
       scheduleDailySave();
     }
@@ -6442,13 +6549,19 @@
     function bulkRowSig(cfg, parts) {
       const norm = s => String(s || '').trim().toLowerCase();
       const num  = v => (v === '' || v === null || v === undefined) ? '' : String(Number(v));
-      return cfg.fields.map(f => {
+      // Below level 3 a row's rate is not on the page, so it matches nothing.
+      return cfg.fields.filter(f => !bulkPayField(f)).map(f => {
         const v = parts[f.name];
         if (f.type === 'date') return String(v || '');
         if (f.type === 'num')  return num(v);
         return norm(v); // list, enum, text
       }).join('|');
     }
+
+    // A pay rate column (Daily's Rate, Crushing's Hourly Rate). Below Quarry
+    // level 3 an import neither shows nor sends one: the server prices the
+    // rows from the employee list and keeps the rates it has.
+    function bulkPayField(f) { return Boolean(f && f.fillFromEmployee) && payHidden(); }
 
     function existingRowSigParts(cfg, row) {
       const out = {};
@@ -6470,6 +6583,7 @@
     function bulkParseCells(cfg, get) {
       const out = {}, errors = [], blanks = [];
       cfg.fields.forEach(f => {
+        if (bulkPayField(f)) { out[f.name] = ''; return; }
         const cell = get(f.name);
         if (f.type === 'date') {
           const d = parseAnyDate(cell);
@@ -6570,7 +6684,7 @@
         const sig = bulkRowSig(cfg, existingRowSigParts(cfg, r));
         left.set(sig, (left.get(sig) || 0) + 1);
       });
-      const inFile = cfg.fields.filter(f => colIdx[f.name] !== undefined);
+      const inFile = cfg.fields.filter(f => colIdx[f.name] !== undefined && !bulkPayField(f));
       const keptIds = new Set();
       parsed.forEach(p => {
         if (p.errors.length) return;
@@ -6821,6 +6935,7 @@
         }
         const cells = cfg.fields.map(f => {
           const v = p[f.name];
+          if (bulkPayField(f)) return `<td>${payHiddenHtml()}</td>`;
           if (f.type === 'list') return `<td>${cellName(v, f.list)}</td>`;
           return `<td>${cellVal(v)}</td>`;
         }).join('');
@@ -6881,6 +6996,8 @@
             if (e.created) listsChanged = true;
             target[f.idKey]   = e.item ? e.item.id   : '';
             target[f.nameKey] = e.item ? e.item.name : (p[f.name] || '');
+          } else if (bulkPayField(f)) {
+            if (!(f.outKey in target)) target[f.outKey] = '';
           } else {
             let v = p[f.name];
             if (f.fillFromEmployee && (v === '' || v === undefined || v === null)) {
@@ -7083,13 +7200,17 @@
         const finalTxt = showLoss ? formatTons(e.finalScreenTons) : '—';
         // Per-ton costs need a denominator; show "—" (not "$0.00") when there's
         // no basis, matching the Performance by Location table.
-        const cpsTxt = e.tonsSold > 0 ? formatMoney(e.avgCostPerTonSold) : '—';
-        const cptTxt = e.tonsCrushed > 0 ? formatMoney(e.costPerTon) : '—';
+        // Cost has labor in it: below level 3 neither it nor the margin shows.
+        const cpsTxt = payHidden() ? payHiddenHtml() : e.tonsSold > 0 ? formatMoney(e.avgCostPerTonSold) : '—';
+        const cptTxt = payHidden() ? payHiddenHtml() : e.tonsCrushed > 0 ? formatMoney(e.costPerTon) : '—';
+        const marginBadge = payHidden()
+          ? `<div class="loc-card-badge" title="${PAY_HIDDEN_TITLE}">Margin ${payHiddenHtml()}</div>`
+          : `<div class="loc-card-badge ${badgeCls}" title="Gross margin (sales − cost)">${formatMoney(e.grossMargin)} · ${Number.isFinite(e.marginPct) ? e.marginPct.toFixed(1) : '0.0'}%</div>`;
         return `
         <div class="loc-card${isTotal ? ' is-total' : ''}"${isTotal ? ' style="border-top-color:var(--muted)"' : ''}>
           <div class="loc-card-head">
             <div class="loc-card-name">${escapeHtml(e.name)}</div>
-            <div class="loc-card-badge ${badgeCls}" title="Gross margin (sales − cost)">${formatMoney(e.grossMargin)} · ${Number.isFinite(e.marginPct) ? e.marginPct.toFixed(1) : '0.0'}%</div>
+            ${marginBadge}
           </div>
           <div class="loc-kpi-grid">
             <div class="loc-kpi">
@@ -7303,6 +7424,16 @@
       setText('homeKpiCostTonSub', haveTons
         ? `Daily ${formatMoney(dailyCost)} · Crushing ${formatMoney(crushCost)}`
         : 'Daily + crushing ÷ tons sold');
+      // Cost, margin and break-even all have labor in them.
+      const payKpi = (id, subId) => {
+        const el = document.getElementById(id);
+        if (el) { el.innerHTML = payHiddenHtml(); el.classList.remove('is-positive', 'is-negative'); }
+        setText(subId, 'Labor is level 3 and admin only');
+      };
+      if (payHidden()) {
+        payKpi('homeKpiMarginTon', 'homeKpiMarginTonSub');
+        payKpi('homeKpiCostTon', 'homeKpiCostTonSub');
+      }
 
       // Break-even reuses the Break-Even tab's engine on Home's Year filter, so
       // the two never disagree; beStatus already covers "no fixed costs entered".
@@ -7315,6 +7446,7 @@
         (be.breakEvenTons != null && be.contribution != null && be.contribution > 0 && be.monthlyFixed > 0)
           ? `Selling ${formatTons(be.avgTonsPerMonth)} t/mo · need ${formatTons(be.breakEvenTons)}`
           : beSt.label);
+      if (payHidden()) payKpi('homeKpiBreakEven', 'homeKpiBreakEvenSub');
 
       if (sub) {
         const yr = yearFilterLabel('home');
@@ -8463,8 +8595,9 @@
         : `${formatTons(t.tonsCrushed)} to crusher${t.hasLoss ? ` · ${t.lossPct.toFixed(1)}% loss` : ''}`);
       setText('invKpiSold', formatTons(t.tonsSold));
       setText('invKpiSoldSub', `Across ${t.salesCount} sale${t.salesCount === 1 ? '' : 's'}`);
-      setText('invKpiValue', formatMoney(t.value));
-      setText('invKpiValueSub', invValueSubText(t));
+      // The pile is carried at its crushing cost, labor in it.
+      setText('invKpiValue', payMoneyText(t.value));
+      setText('invKpiValueSub', payHidden() ? 'Carried at crushing cost, labor in it' : invValueSubText(t));
 
       setText('invKpiOpening', formatTons(t.opening));
       const openCount = byInv.locations.filter(e => e.opening !== 0 || e.openingAsOf).length;
@@ -8561,8 +8694,8 @@
             </div>
             <div class="loc-kpi">
               <div class="loc-kpi-label">Inventory Value</div>
-              <div class="loc-kpi-value">${invDash(formatMoney(e.value), e.produced > 0 && e.onHand > 0)}</div>
-              <div class="loc-kpi-sub">${e.produced > 0 ? formatMoney(e.costPerTon) + '/ton cost' : 'No cost basis'}</div>
+              <div class="loc-kpi-value">${payHidden() ? payHiddenHtml() : invDash(formatMoney(e.value), e.produced > 0 && e.onHand > 0)}</div>
+              <div class="loc-kpi-sub">${payHidden() ? 'Crushing cost, labor in it' : e.produced > 0 ? formatMoney(e.costPerTon) + '/ton cost' : 'No cost basis'}</div>
             </div>
             <div class="loc-kpi">
               <div class="loc-kpi-label">Days of Supply</div>
@@ -8610,8 +8743,8 @@
           <td>${formatTons(e.tonsSold)}</td>
           <td class="${e.adjustments > 0.005 ? 'pos' : e.adjustments < -0.005 ? 'neg' : ''}">${e.adjustments ? (e.adjustments > 0 ? '+' : '') + formatTons(e.adjustments) : '—'}</td>
           <td class="inv-onhand ${e.onHand < -0.005 ? 'neg' : ''}">${formatTons(e.onHand)}</td>
-          <td>${invDash(formatMoney(e.costPerTon), e.produced > 0)}</td>
-          <td>${invDash(formatMoney(e.value), e.produced > 0 && e.onHand > 0)}</td>
+          <td>${payHidden() ? payHiddenHtml() : invDash(formatMoney(e.costPerTon), e.produced > 0)}</td>
+          <td>${payHidden() ? payHiddenHtml() : invDash(formatMoney(e.value), e.produced > 0 && e.onHand > 0)}</td>
           <td>${invDash(escapeHtml(e.lastCrushed), !!e.lastCrushed)}</td>
           <td>${invDash(escapeHtml(e.lastSold), !!e.lastSold)}</td>
         </tr>`;
@@ -8978,7 +9111,7 @@
           ${kpiCard('Tons On Hand', formatTons(t.onHand), `${byInv.locations.length} location(s)`)}
           ${kpiCard('Produced to Date', formatTons(t.produced), `${formatTons(t.tonsCrushed)} tons to crusher`)}
           ${kpiCard('Sold to Date', formatTons(t.tonsSold), `Across ${t.salesCount} sales`)}
-          ${kpiCard('Inventory Value', formatMoney(t.value), escapeHtml(invValueSubText(t)))}
+          ${kpiCard('Inventory Value', escapeHtml(payMoneyText(t.value)), escapeHtml(payHidden() ? 'Carried at crushing cost, labor in it' : invValueSubText(t)))}
           ${kpiCard('Opening Balance', formatTons(t.opening), 'Entered per pit')}
           ${kpiCard('Adjustments', (t.adjustments > 0 ? '+' : '') + formatTons(t.adjustments), `Across ${t.adjCount} entries`)}
           ${kpiCard('Avg Tons Sold / Day', formatTons(t.dailyRate), `Trailing ${INV_RATE_WINDOW_DAYS} days`)}
@@ -9160,13 +9293,14 @@ ${sections}
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_BENCHMARKS_KEY} → ${res.status}`);
       const data = await res.json();
+      notePayHidden(QUARRY_BENCHMARKS_KEY, data);
       return normalizeBenchmarks(data.value);
     }
     async function putBenchmarks(value, opts = {}) {
       const init = {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ value }),
+        body: payBody(QUARRY_BENCHMARKS_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, init);
@@ -9174,9 +9308,10 @@ ${sections}
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_BENCHMARKS_KEY} → ${res.status} ${text}`);
       }
+      await notePaySaved(res);
     }
     function scheduleBenchmarksSave() {
-      benchmarksSavePending = quarryBenchmarks;
+      benchmarksSavePending = payTag(QUARRY_BENCHMARKS_KEY, quarryBenchmarks);
       if (benchmarksSaveInFlight) return;
       flushBenchmarksSave();
     }
@@ -9224,6 +9359,14 @@ ${sections}
     // for sales-only pits.
     // `tab` picks which Year filter scopes the figures — the Break-Even tab by
     // default, 'home' when the Home dashboard asks for the same numbers.
+    // Below level 3 the figures with crushing labor in them are not worked
+    // out from the rest (the page has no rates to work them from): null, and
+    // the screens say they are not shown.
+    function bePayFree(d) {
+      if (!payHidden()) return d;
+      return { ...d, varCostPerTon: null, contribution: null, breakEvenTons: null, breakEvenRevenue: null, payHidden: true };
+    }
+
     function computeBreakeven(tab) {
       const yearTab = tab || 'breakeven';
       const inYear = (r) => rowMatchesYear(yearTab, r);
@@ -9296,7 +9439,7 @@ ${sections}
         };
       };
 
-      const rows = [...locs.values()].map(finalize)
+      const rows = [...locs.values()].map(e => bePayFree(finalize(e)))
         .sort((a, b) => (b.tonsSold - a.tonsSold) || a.name.localeCompare(b.name));
 
       // Division total = a true company total: the per-pit rows added up, so
@@ -9337,11 +9480,12 @@ ${sections}
         months: tMonths, avgTonsPerMonth: T.avgTonsPerMonth,
       };
 
-      return { rows, total };
+      return { rows, total: bePayFree(total) };
     }
 
     // Status pill descriptor: are we above or below break-even?
     function beStatus(d) {
+      if (payHidden()) return { cls: 'mute', label: PAY_HIDDEN_TEXT };
       if (d.contribution == null) return { cls: 'mute', label: 'Needs data' };
       if (d.contribution <= 0)    return { cls: 'bad',  label: 'No break-even · cost ≥ price' };
       if (d.monthlyFixed <= 0)    return { cls: 'mute', label: 'Set fixed costs' };
@@ -9450,12 +9594,24 @@ ${sections}
         : unit === 'usdHr' ? `${formatMoney(lo)} – ${formatMoney(hi)} / hr`
         :                    `${formatMoney(lo)} – ${formatMoney(hi)} / ton`;
       rows.forEach(r => { if (!r.rangeTxt) r.rangeTxt = fmtR(r.lo, r.hi, r.unit); });
+      // Below level 3: crushing cost, contribution, the labor rate and the
+      // tons against break-even all have labor in them.
+      if (payHidden()) {
+        rows.forEach(r => {
+          if (!['crushing', 'contribution', 'labor', 'util'].includes(r.key)) return;
+          r.valueTxt = payHiddenHtml(); r.valueEditable = false; r.cls = 'mute'; r.verdict = PAY_HIDDEN_TEXT;
+          if (r.key === 'labor') { r.rangeEditable = false; r.rangeTxt = payHiddenHtml(); }
+        });
+      }
 
       const ftMo = laborRate * 40 * 52 / 12;  // one 40-hr/wk position
+      const fullTime = payHidden()
+        ? `<strong>one full-time person on site</strong> `
+        : `<strong>one full-time person on site at ${formatMoney(laborRate)}/hr</strong> `
+          + `(≈ ${formatMoney(ftMo)}/mo for a 40-hr/wk position)`;
       const noteHtml =
         `Your <strong>monthly fixed costs</strong> are the bills owed no matter how much you crush. Yours covers `
-        + `<strong>insurance</strong> and <strong>one full-time person on site at ${formatMoney(laborRate)}/hr</strong> `
-        + `(≈ ${formatMoney(ftMo)}/mo for a 40-hr/wk position). A complete figure usually also includes equipment loan/lease `
+        + `<strong>insurance</strong> and ${fullTime}. A complete figure usually also includes equipment loan/lease `
         + `payments, property &amp; lease, permits &amp; bonds, property taxes, utilities, and salaried/office overhead — `
         + `if any are missing, your break-even is understated. Tune any range to match your market — changes save automatically.`;
 
@@ -9505,6 +9661,7 @@ ${sections}
 
     function onBenchmarkRangeInput(input) {
       const key = input.dataset.bench, bound = input.dataset.bound;
+      if (key === 'labor' && payHidden()) return;
       if (!quarryBenchmarks.ranges || !quarryBenchmarks.ranges[key] || (bound !== 'lo' && bound !== 'hi')) return;
       const raw = String(input.value).trim();
       const n = raw === '' ? NaN : Number(raw.replace(/[^0-9.]/g, ''));
@@ -9516,6 +9673,7 @@ ${sections}
     }
 
     function onBenchmarkLaborInput(input) {
+      if (payHidden()) return;
       const raw = String(input.value).trim();
       const n = raw === '' ? NaN : Number(raw.replace(/[^0-9.]/g, ''));
       if (Number.isFinite(n) && n > 0) {
@@ -9590,6 +9748,13 @@ ${sections}
         (total.breakEvenTons != null && total.contribution != null && total.contribution > 0)
           ? `Need ${formatTons(total.breakEvenTons)} t/mo · selling ${formatTons(total.avgTonsPerMonth)} t/mo`
           : 'vs break-even');
+      if (payHidden()) {
+        ['beKpiVarCost', 'beKpiContribution', 'beKpiTons', 'beKpiRevenue', 'beKpiStatus'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) { el.innerHTML = payHiddenHtml(); el.classList.remove('is-positive', 'is-negative'); }
+        });
+        setText('beKpiStatusSub', 'Labor is level 3 and admin only');
+      }
 
       const sub = document.getElementById('beSubtitle');
       if (sub) {
@@ -9636,16 +9801,17 @@ ${sections}
         const royaltyDollarCell = cell((d.royaltyPerTon && d.royaltyPerTon > 0) ? formatMoney(d.royaltyPerTon) : dash, 'be-num');
         const beTonsTxt = (d.contribution != null && d.contribution <= 0) ? 'No B/E'
           : (d.breakEvenTons != null ? formatTons(d.breakEvenTons) : dash);
+        const payOff = payHidden() ? cell(payHiddenHtml(), 'be-num') : null;
         return `<tr class="${isTotal ? 'be-row-total' : ''}">`
           + cell(escapeHtml(d.name))
           + moneyCell(d.avgPrice)
-          + moneyCell(d.varCostPerTon)
+          + (payOff || moneyCell(d.varCostPerTon))
           + royaltyCell
           + royaltyDollarCell
-          + `<td class="be-num ${contribCls}">${d.contribution != null ? formatMoney(d.contribution) : dash}</td>`
+          + (payOff || `<td class="be-num ${contribCls}">${d.contribution != null ? formatMoney(d.contribution) : dash}</td>`)
           + fixedCell
-          + cell(beTonsTxt, 'be-num')
-          + moneyCell(d.breakEvenRevenue)
+          + (payOff || cell(beTonsTxt, 'be-num'))
+          + (payOff || moneyCell(d.breakEvenRevenue))
           + tonsCell(d.avgTonsPerMonth)
           + cell(`<span class="be-pill ${s.cls}">${escapeHtml(s.label)}</span>`)
           + '</tr>';
@@ -9742,6 +9908,8 @@ ${sections}
         const breakEvenTons = (netPrice != null && netPrice > 0) ? (m.varCost + fixedCost) / netPrice : null;
         const breakEvenRevenue = (breakEvenTons != null && avgPrice != null) ? breakEvenTons * avgPrice : null;
         const profit = m.revenue - totalCost;
+        // Below level 3 nothing with crushing labor in it (see bePayFree).
+        if (payHidden()) return { ...m, varCost: null, avgPrice, fixedCost, totalCost: null, breakEvenRevenue: null, breakEvenTons: null, profit: null, royaltyPct };
         return { ...m, avgPrice, fixedCost, totalCost, breakEvenRevenue, breakEvenTons, profit, royaltyPct };
       }).sort((a, b) => a.month.localeCompare(b.month));
 
@@ -9794,8 +9962,13 @@ ${sections}
           + `<span class="be-bar-label">${Math.round(ratio * 100)}%</span></td>`;
       };
       const statusPill = (m) => m.tonsSold <= 0 ? '<span class="be-pill mute">No sales</span>'
+        : payHidden() ? `<span class="be-pill mute">${PAY_HIDDEN_TEXT}</span>`
         : m.profit >= 0 ? '<span class="be-pill good">Profit</span>'
         : '<span class="be-pill bad">Loss</span>';
+      // Below level 3: crushing cost, total cost, break-even tons and profit
+      // all have labor in them.
+      const H = payHidden();
+      const payTd = (txt, cls) => (H ? `<td class="be-num">${payHiddenHtml()}</td>` : `<td class="be-num${cls ? ' ' + cls : ''}">${txt}</td>`);
 
       // Fixed cost is editable per pit; All Pits / No-location show the derived
       // average read-only (enter fixed costs by picking a specific pit).
@@ -9813,14 +9986,14 @@ ${sections}
           + `<td>${beMonthLabel(m.month)}</td>`
           + `<td class="be-num">${formatTons(m.tonsSold)}</td>`
           + `<td class="be-num">${formatMoney(m.revenue)}</td>`
-          + `<td class="be-num">${formatMoney(m.varCost)}</td>`
+          + payTd(formatMoney(m.varCost))
           + royaltyCellTxt(m.royaltyPct)
           + `<td class="be-num">${m.royaltyCost > 0 ? formatMoney(m.royaltyCost) : dash}</td>`
           + fixedCell
-          + `<td class="be-num">${formatMoney(m.totalCost)}</td>`
-          + `<td class="be-num">${m.breakEvenTons != null ? formatTons(m.breakEvenTons) : dash}</td>`
-          + barCell(m.tonsSold, m.breakEvenTons)
-          + `<td class="be-num ${pl}">${formatMoney(m.profit)}</td>`
+          + payTd(formatMoney(m.totalCost))
+          + payTd(m.breakEvenTons != null ? formatTons(m.breakEvenTons) : dash)
+          + (H ? payTd('') : barCell(m.tonsSold, m.breakEvenTons))
+          + payTd(formatMoney(m.profit), pl)
           + `<td>${statusPill(m)}</td>`
           + `</tr>`;
       }).join('');
@@ -9833,15 +10006,15 @@ ${sections}
         + `<td>Year Total</td>`
         + `<td class="be-num">${formatTons(tot.tonsSold)}</td>`
         + `<td class="be-num">${formatMoney(tot.revenue)}</td>`
-        + `<td class="be-num">${formatMoney(tot.varCost)}</td>`
+        + payTd(formatMoney(tot.varCost))
         + royaltyCellTxt(tot.revenue > 0 ? (tot.royaltyCost / tot.revenue) * 100 : 0)
         + `<td class="be-num">${tot.royaltyCost > 0 ? formatMoney(tot.royaltyCost) : dash}</td>`
         + `<td class="be-num">${formatMoney(tot.fixedCost)}</td>`
-        + `<td class="be-num">${formatMoney(tot.totalCost)}</td>`
-        + `<td class="be-num">${totBeTons != null ? formatTons(totBeTons) : dash}</td>`
-        + barCell(tot.tonsSold, totBeTons)
-        + `<td class="be-num ${totPl}">${formatMoney(tot.profit)}</td>`
-        + `<td>${tot.tonsSold <= 0 ? '<span class="be-pill mute">No sales</span>' : (tot.profit >= 0 ? '<span class="be-pill good">Profit</span>' : '<span class="be-pill bad">Loss</span>')}</td>`
+        + payTd(formatMoney(tot.totalCost))
+        + payTd(totBeTons != null ? formatTons(totBeTons) : dash)
+        + (H ? payTd('') : barCell(tot.tonsSold, totBeTons))
+        + payTd(formatMoney(tot.profit), totPl)
+        + `<td>${statusPill(tot)}</td>`
         + `</tr>`;
 
       body.innerHTML = html;
@@ -9989,12 +10162,12 @@ ${sections}
       }
       tbody.innerHTML = rows.map(r => {
         const margin = r.sales - r.cost;
-        const cls = margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
+        const cls = payHidden() ? '' : margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
         return `<tr>
           <td>${r.year}</td>
           <td>${formatMoney(r.sales)}</td>
-          <td>${formatMoney(r.cost)}</td>
-          <td class="${cls}">${formatMoney(margin)}</td>
+          <td>${payMoney(r.cost)}</td>
+          <td class="${cls}">${payMoney(margin)}</td>
           <td>${formatTons(r.tonsSold)}</td>
           <td>${formatTons(r.tonsCrushed)}</td>
         </tr>`;
@@ -10012,11 +10185,11 @@ ${sections}
           const parts = [r.employeeName, r.equipmentName || r.taskName].filter(Boolean);
           desc = parts.join(' · ') || '—';
           if (r.locationName) desc += ' @ ' + r.locationName;
-          amount = formatMoney(dailyCalc(r).totalCost);
+          amount = payMoney(dailyCalc(r).totalCost);
         } else if (it.kind === 'crushing') {
           desc = r.employeeName || '—';
           if (r.locationName) desc += ' @ ' + r.locationName;
-          amount = formatMoney(crushCalc(r).totalCost);
+          amount = payMoney(crushCalc(r).totalCost);
         } else {
           const parts = [r.customerName, r.productName].filter(Boolean);
           desc = parts.join(' · ') || '—';
@@ -10159,6 +10332,14 @@ ${sections}
       setText('anKpiHours',        formatTons(a.totalHours));
       setText('anKpiHoursSub',     `Daily ${formatTons(a.dailyHours)} · Crushing ${formatTons(a.crushHours)}`);
       setText('anKpiAvgCpT',       formatMoney(a.avgCostPerTon));
+      // Cost, margin and cost per ton have labor in them.
+      if (payHidden()) {
+        ['anKpiCost', 'anKpiMargin', 'anKpiMarginPct', 'anKpiAvgCpT'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) { el.innerHTML = payHiddenHtml(); el.classList.remove('is-positive', 'is-negative'); }
+        });
+        setText('anKpiCostSub', 'Labor is level 3 and admin only');
+      }
 
       setText('anKpiAvgPricePerTon', formatMoney(a.avgPricePerTon));
       setText('anKpiAvgPricePerTonSub', a.totalTonsSold > 0 ? `Across ${formatTons(a.totalTonsSold)} tons` : 'No sales yet');
@@ -10269,17 +10450,18 @@ ${sections}
         return;
       }
       let totS=0, totC=0, totTS=0, totTC=0, totH=0;
+      const H = payHidden();
       let html = months.map((mo, idx) => {
         const margin = mo.sales - mo.cost;
         const mpct = mo.sales > 0 ? (margin / mo.sales) * 100 : 0;
-        const cls = margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
+        const cls = H ? '' : margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
         totS += mo.sales; totC += mo.cost; totTS += mo.tonsSold; totTC += mo.tonsCrushed; totH += mo.hours;
         return `<tr>
           <td>${MONTH_LABELS[idx]}</td>
           <td>${formatMoney(mo.sales)}</td>
-          <td>${formatMoney(mo.cost)}</td>
-          <td class="${cls}">${formatMoney(margin)}</td>
-          <td class="${cls}">${mo.sales > 0 ? mpct.toFixed(1) + '%' : '—'}</td>
+          <td>${payMoney(mo.cost)}</td>
+          <td class="${cls}">${payMoney(margin)}</td>
+          <td class="${cls}">${H ? payHiddenHtml() : mo.sales > 0 ? mpct.toFixed(1) + '%' : '—'}</td>
           <td>${formatTons(mo.tonsSold)}</td>
           <td>${formatTons(mo.tonsCrushed)}</td>
           <td>${formatTons(mo.hours)}</td>
@@ -10287,13 +10469,13 @@ ${sections}
       }).join('');
       const totMargin = totS - totC;
       const totPct = totS > 0 ? (totMargin / totS) * 100 : 0;
-      const totCls = totMargin > 0.0001 ? 'pos' : totMargin < -0.0001 ? 'neg' : '';
+      const totCls = H ? '' : totMargin > 0.0001 ? 'pos' : totMargin < -0.0001 ? 'neg' : '';
       html += `<tr style="border-top:2px solid var(--border);font-weight:700">
         <td>Total</td>
         <td>${formatMoney(totS)}</td>
-        <td>${formatMoney(totC)}</td>
-        <td class="${totCls}">${formatMoney(totMargin)}</td>
-        <td class="${totCls}">${totS > 0 ? totPct.toFixed(1) + '%' : '—'}</td>
+        <td>${payMoney(totC)}</td>
+        <td class="${totCls}">${payMoney(totMargin)}</td>
+        <td class="${totCls}">${H ? payHiddenHtml() : totS > 0 ? totPct.toFixed(1) + '%' : '—'}</td>
         <td>${formatTons(totTS)}</td>
         <td>${formatTons(totTC)}</td>
         <td>${formatTons(totH)}</td>
@@ -10374,25 +10556,26 @@ ${sections}
     function renderLocationTable(selector, byLoc) {
       const tbody = document.querySelector(selector);
       if (!tbody) return;
-      const rows = byLoc.locations.slice().sort((x, y) => y.grossMargin - x.grossMargin);
+      // Below level 3 the margin is not shown, so it does not order the rows.
+      const rows = byLoc.locations.slice().sort((x, y) => (payHidden() ? y.totalSales - x.totalSales : y.grossMargin - x.grossMargin));
       const COLS = 11;
       if (!rows.length) {
         tbody.innerHTML = `<tr><td colspan="${COLS}" class="home-empty">No data yet.</td></tr>`;
         return;
       }
       const cell = (e, isTotal) => {
-        const cls = e.grossMargin > 0.0001 ? 'pos' : e.grossMargin < -0.0001 ? 'neg' : '';
+        const cls = payHidden() ? '' : e.grossMargin > 0.0001 ? 'pos' : e.grossMargin < -0.0001 ? 'neg' : '';
         const showLoss = e.tonsCrushed > 0 && e.hasLoss;
         const lossTxt = showLoss ? e.lossPct.toFixed(1) + '%' : '—';
         const finalTxt = showLoss ? formatTons(e.finalScreenTons) : '—';
         return `<tr${isTotal ? ' class="is-total"' : ''}>
           <td>${escapeHtml(e.name)}</td>
           <td>${formatMoney(e.totalSales)}</td>
-          <td>${formatMoney(e.totalCost)}</td>
-          <td class="${cls}">${formatMoney(e.grossMargin)}</td>
+          <td>${payMoney(e.totalCost)}</td>
+          <td class="${cls}">${payMoney(e.grossMargin)}</td>
           <td>${formatTons(e.tonsSold)}</td>
-          <td>${e.tonsSold > 0 ? formatMoney(e.avgCostPerTonSold) : '—'}</td>
-          <td>${e.tonsCrushed > 0 ? formatMoney(e.costPerTon) : '—'}</td>
+          <td>${payHidden() ? payHiddenHtml() : e.tonsSold > 0 ? formatMoney(e.avgCostPerTonSold) : '—'}</td>
+          <td>${payHidden() ? payHiddenHtml() : e.tonsCrushed > 0 ? formatMoney(e.costPerTon) : '—'}</td>
           <td>${formatTons(e.tonsCrushed)}</td>
           <td>${lossTxt}</td>
           <td>${finalTxt}</td>
@@ -10423,7 +10606,8 @@ ${sections}
         cur.count++;
         map.set(key, cur);
       });
-      const rows = [...map.values()].sort((x, y) => y.total - x.total);
+      // Below level 3 labor is not shown, so the hours order the rows.
+      const rows = [...map.values()].sort((x, y) => (payHidden() ? y.hours - x.hours : y.total - x.total));
       if (!rows.length) {
         tbody.innerHTML = `<tr><td colspan="6" class="home-empty">No daily entries yet.</td></tr>`;
         return;
@@ -10432,9 +10616,9 @@ ${sections}
         <tr>
           <td>${escapeHtml(r.name)}</td>
           <td>${formatTons(r.hours)}</td>
-          <td>${formatMoney(r.labor)}</td>
+          <td>${payMoney(r.labor)}</td>
           <td>${formatMoney(r.fuel)}</td>
-          <td>${formatMoney(r.total)}</td>
+          <td>${payMoney(r.total)}</td>
           <td>${r.count}</td>
         </tr>`).join('');
     }
@@ -10455,7 +10639,8 @@ ${sections}
         cur.count++;
         map.set(key, cur);
       });
-      const rows = [...map.values()].sort((x, y) => y.total - x.total);
+      // Below level 3 labor is not shown, so the hours order the rows.
+      const rows = [...map.values()].sort((x, y) => (payHidden() ? y.hours - x.hours : y.total - x.total));
       if (!rows.length) {
         tbody.innerHTML = `<tr><td colspan="6" class="home-empty">No daily entries yet.</td></tr>`;
         return;
@@ -10464,9 +10649,9 @@ ${sections}
         <tr>
           <td>${escapeHtml(r.name)}</td>
           <td>${formatTons(r.hours)}</td>
-          <td>${formatMoney(r.labor)}</td>
+          <td>${payMoney(r.labor)}</td>
           <td>${formatMoney(r.fuel)}</td>
-          <td>${formatMoney(r.total)}</td>
+          <td>${payMoney(r.total)}</td>
           <td>${r.count}</td>
         </tr>`).join('');
     }
@@ -10507,7 +10692,7 @@ ${sections}
           <td>${formatTons(r.dailyHours)}</td>
           <td>${formatTons(r.crushHours)}</td>
           <td>${formatTons(r.dailyHours + r.crushHours)}</td>
-          <td>${formatMoney(r.labor)}</td>
+          <td>${payMoney(r.labor)}</td>
           <td>${r.count}</td>
         </tr>`).join('');
     }
@@ -10536,8 +10721,8 @@ ${sections}
           <td>${finalTxt}</td>
           <td>${formatTons(e.crushHours)}</td>
           <td>${formatTons(tph)}</td>
-          <td>${formatMoney(e.crushCost)}</td>
-          <td>${formatMoney(e.costPerTon)}</td>
+          <td>${payMoney(e.crushCost)}</td>
+          <td>${payMoney(e.costPerTon)}</td>
         </tr>`;
       };
       let html = rows.map(e => cell(e, false)).join('');
@@ -10606,12 +10791,13 @@ ${sections}
       return k || CP_NONE_LOC;
     }
     function cpFmt(metric, v) {
+      if (CP_METRICS[metric].money && payHidden()) return PAY_HIDDEN_TEXT;
       if (v == null || !Number.isFinite(v)) return '—';
       return CP_METRICS[metric].money ? formatMoney(v) : formatTons(v);
     }
     function cpFmtUnit(metric, v) {
       const txt = cpFmt(metric, v);
-      return txt === '—' ? txt : txt + CP_METRICS[metric].unit;
+      return txt === '—' || txt === PAY_HIDDEN_TEXT ? txt : txt + CP_METRICS[metric].unit;
     }
     function cpIsDate(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
     // "2026-03-12" → "Mar 12" (no Date(): a bare ISO date parses as UTC midnight).
@@ -10829,6 +11015,8 @@ ${sections}
     function cpBuildModel(ctx, opts) {
       opts = opts || {};
       const print = !!opts.print;
+      // Cost and cost / ton have labor in them (see renderCrushProduction).
+      if (payHidden() && CP_METRICS[crushProd.metric].money) crushProd.metric = 'tons';
       const metricKey = crushProd.metric;
       const metric = CP_METRICS[metricKey];
       const byMonth = crushProd.view === 'month';
@@ -11088,8 +11276,9 @@ ${sections}
       const cpt = a.tons > 0 ? formatMoney(a.cost / a.tons) + '/ton' : 'no tons crushed';
       const tph = a.hoursCrushing > 0 ? formatTons(a.tons / a.hoursCrushing) + ' t/hr' : '— t/hr';
       const days = a.dayKeys.size;
+      const costTxt = payHidden() ? `Cost ${PAY_HIDDEN_TEXT.toLowerCase()}` : `${formatMoney(a.cost)} · ${escapeHtml(cpt)}`;
       const stats = `<div class="cp-tip-stats">${formatTons(a.tons)} tons · ${formatTons(a.loads)} loads · ${formatTons(a.hoursCrushing)} hrs crushing<br>`
-        + `${formatMoney(a.cost)} · ${escapeHtml(cpt)} · ${escapeHtml(tph)}${model.byMonth ? ` · ${days} day${days === 1 ? '' : 's'}` : ''}</div>`;
+        + `${costTxt} · ${escapeHtml(tph)}${model.byMonth ? ` · ${days} day${days === 1 ? '' : 's'}` : ''}</div>`;
       let notes = '';
       if (a.notes.length) {
         const MAX = 4;
@@ -11197,6 +11386,9 @@ ${sections}
 
     function renderCrushProduction() {
       if (!document.getElementById('cpChartWrap')) return;
+      // Cost and cost / ton have labor in them: below level 3 the chart
+      // offers the rest, and starts on tons.
+      if (payHidden() && CP_METRICS[crushProd.metric].money) crushProd.metric = 'tons';
       const ctx = cpBuildContext();
       crushProd.ctx = ctx;
       cpRenderFilters(ctx);
@@ -11215,8 +11407,9 @@ ${sections}
       });
       const metricSel = document.getElementById('cpMetric');
       if (metricSel) {
-        if (!metricSel.options.length) {
-          metricSel.innerHTML = Object.entries(CP_METRICS)
+        const offered = Object.entries(CP_METRICS).filter(([, m]) => !(m.money && payHidden()));
+        if (metricSel.options.length !== offered.length) {
+          metricSel.innerHTML = offered
             .map(([k, m]) => `<option value="${k}">${escapeHtml(m.label)}</option>`).join('');
         }
         metricSel.value = crushProd.metric;
@@ -11259,6 +11452,12 @@ ${sections}
       setText('cpKpiTphSub', `${formatTons(t.hoursCrushing)} hrs crushing`);
       setText('cpKpiDays', String(t.dayKeys.size));
       setText('cpKpiDaysSub', `${t.notedDays.size} with notes`);
+      if (payHidden()) {
+        setText('cpKpiCpt', PAY_HIDDEN_TEXT);
+        setText('cpKpiCptSub', 'Labor is level 3 and admin only');
+        setText('cpKpiCost', PAY_HIDDEN_TEXT);
+        setText('cpKpiCostSub', `Fuel ${formatMoney(t.fuel)} · labor not shown`);
+      }
     }
 
     function cpRenderChart(ctx) {
@@ -11331,7 +11530,7 @@ ${sections}
         + `<span><span class="dot"></span>Has a note &mdash; see Crushing Notes</span>`;
       return `<h2>Crushing Production &mdash; ${escapeHtml(cpChartTitle(model, ctx))}</h2>`
         + `<div class="chart-legend">${legend}</div><div class="chart">${svg}</div>`
-        + `<div class="chart-note">Cost / ton is each day’s whole cost (crew labor + fuel) ÷ that day’s tons, split across products by tons.</div>`;
+        + (payHidden() ? '' : `<div class="chart-note">Cost / ton is each day’s whole cost (crew labor + fuel) ÷ that day’s tons, split across products by tons.</div>`);
     }
 
     function cpChartTitle(model, ctx) {
@@ -11385,10 +11584,10 @@ ${sections}
           <td>${tpl}</td>
           <td>${formatTons(a.hoursCrushing)}</td>
           <td>${tph}</td>
-          <td>${formatMoney(a.labor)}</td>
+          <td>${payMoney(a.labor)}</td>
           <td>${formatMoney(a.fuel)}</td>
-          <td>${formatMoney(a.cost)}</td>
-          <td>${cpt}</td>
+          <td>${payMoney(a.cost)}</td>
+          <td>${payHidden() ? payHiddenHtml() : cpt}</td>
           <td>${cpNotesCell(ctx, a, withDate)}</td>
         </tr>`;
       };
@@ -11436,8 +11635,8 @@ ${sections}
           <td>${tpl}</td>
           <td>${formatTons(a.hoursCrushing)}</td>
           <td>${tph}</td>
-          <td>${formatMoney(a.cost)}</td>
-          <td>${cpt}</td>
+          <td>${payMoney(a.cost)}</td>
+          <td>${payHidden() ? payHiddenHtml() : cpt}</td>
           <td>${cpNotesCell(ctx, a, true)}</td>
         </tr>`;
       };
@@ -11484,7 +11683,7 @@ ${sections}
       renderCrushProduction();
     }
     function setCrushProdMetric(metric) {
-      if (CP_METRICS[metric]) crushProd.metric = metric;
+      if (CP_METRICS[metric] && !(CP_METRICS[metric].money && payHidden())) crushProd.metric = metric;
       renderCrushProduction();
     }
     function setCrushProdLocation(loc) {
@@ -11563,13 +11762,13 @@ ${sections}
       tbody.innerHTML = rows.map(r => {
         const margin = r.sales - r.cost;
         const mpct = r.sales > 0 ? (margin / r.sales) * 100 : 0;
-        const cls = margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
+        const cls = payHidden() ? '' : margin > 0.0001 ? 'pos' : margin < -0.0001 ? 'neg' : '';
         return `<tr>
           <td>${r.year}</td>
           <td>${formatMoney(r.sales)}</td>
-          <td>${formatMoney(r.cost)}</td>
-          <td class="${cls}">${formatMoney(margin)}</td>
-          <td class="${cls}">${r.sales > 0 ? mpct.toFixed(1) + '%' : '—'}</td>
+          <td>${payMoney(r.cost)}</td>
+          <td class="${cls}">${payMoney(margin)}</td>
+          <td class="${cls}">${payHidden() ? payHiddenHtml() : r.sales > 0 ? mpct.toFixed(1) + '%' : '—'}</td>
           <td>${formatTons(r.tonsSold)}</td>
           <td>${formatTons(r.tonsCrushed)}</td>
           <td>${formatTons(r.hours)}</td>
@@ -11603,13 +11802,13 @@ ${sections}
       const kpis = `
         <div class="kpi-grid">
           ${kpiCard('Net Sales', formatMoney(a.totalSales), `${formatTons(a.totalTonsSold)} tons sold · ${a.salesCount} sales`)}
-          ${kpiCard('Total Cost', formatMoney(a.totalCost), `Daily ${formatMoney(a.dailyCost)} · Crushing ${formatMoney(a.crushCost)}`)}
-          ${kpiCard('Gross Margin', formatMoney(a.grossMargin), 'Sales − Cost')}
-          ${kpiCard('Margin %', (Number.isFinite(a.marginPct) ? a.marginPct.toFixed(1) : '0.0') + '%', 'Of total sales')}
+          ${payHidden() ? kpiCard('Total Cost', PAY_HIDDEN_TEXT, 'Labor is level 3 and admin only') : kpiCard('Total Cost', formatMoney(a.totalCost), `Daily ${formatMoney(a.dailyCost)} · Crushing ${formatMoney(a.crushCost)}`)}
+          ${kpiCard('Gross Margin', payMoneyText(a.grossMargin), 'Sales − Cost')}
+          ${kpiCard('Margin %', payHidden() ? PAY_HIDDEN_TEXT : (Number.isFinite(a.marginPct) ? a.marginPct.toFixed(1) : '0.0') + '%', 'Of total sales')}
           ${kpiCard('Tons Sold', formatTons(a.totalTonsSold), `Across ${a.salesCount} sales`)}
           ${kpiCard('Tons Crushed', formatTons(a.crushTonsCrushed), `${formatTons(a.crushHours)} hrs crushing`)}
           ${kpiCard('Hours Worked', formatTons(a.totalHours), `Daily ${formatTons(a.dailyHours)} · Crushing ${formatTons(a.crushHours)}`)}
-          ${kpiCard('Avg Cost / Ton', formatMoney(a.avgCostPerTon), 'Crushing cost ÷ tons crushed')}
+          ${kpiCard('Avg Cost / Ton', payMoneyText(a.avgCostPerTon), 'Crushing cost ÷ tons crushed')}
           ${kpiCard('Avg Sale Price / Ton', formatMoney(a.avgPricePerTon), 'Sales ÷ tons sold')}
           ${kpiCard('Cash vs Credit', (Number.isFinite(a.cashPct) ? a.cashPct.toFixed(0) : '0') + '%', `Cash ${formatMoney(a.cashSales)} · Credit ${formatMoney(a.creditSales)}`)}
           ${kpiCard('Active Locations', String(a.locationCount), 'Across all entries')}
@@ -11702,16 +11901,19 @@ ${sections}
       const tons  = v => v != null ? formatTons(v)  : dash;
       const beTonsTxt = d => (d.contribution != null && d.contribution <= 0) ? 'No break-even'
         : (d.breakEvenTons != null ? tons(d.breakEvenTons) : dash);
+      // Below level 3: every figure with crushing labor in it says so.
+      const P = payHidden();
+      const hid = PAY_HIDDEN_TEXT;
 
       const kpiCard = (label, value, sub) =>
         `<div class="kpi"><div class="kpi-l">${label}</div><div class="kpi-v">${value}</div>${sub ? `<div class="kpi-s">${sub}</div>` : ''}</div>`;
       const kpis = `<div class="kpi-grid">
         ${kpiCard('Avg Price / Ton', money(total.avgPrice), 'Blended · all pits')}
-        ${kpiCard('Variable Cost / Ton', money(total.varCostPerTon), 'Crushing ÷ tons crushed')}
-        ${kpiCard('Contribution / Ton', money(total.contribution), 'Price − royalty − variable cost')}
+        ${kpiCard('Variable Cost / Ton', P ? hid : money(total.varCostPerTon), 'Crushing ÷ tons crushed')}
+        ${kpiCard('Contribution / Ton', P ? hid : money(total.contribution), 'Price − royalty − variable cost')}
         ${kpiCard('Monthly Fixed Costs', formatMoney(total.monthlyFixed), 'Total across all pits')}
-        ${kpiCard('Break-Even Tons / Mo', beTonsTxt(total), 'Tons/mo to cover all costs')}
-        ${kpiCard('Break-Even Revenue / Mo', money(total.breakEvenRevenue), 'Sales $/mo to break even')}
+        ${kpiCard('Break-Even Tons / Mo', P ? hid : beTonsTxt(total), 'Tons/mo to cover all costs')}
+        ${kpiCard('Break-Even Revenue / Mo', P ? hid : money(total.breakEvenRevenue), 'Sales $/mo to break even')}
         ${kpiCard('Avg Tons Sold / Mo', formatTons(total.avgTonsPerMonth), total.months > 0 ? `Over ${total.months} active months` : '—')}
       </div>`;
 
@@ -11722,13 +11924,13 @@ ${sections}
         `<tr${isTotal ? ' class="tot"' : ''}>
           <td>${escapeHtml(d.name)}</td>
           <td>${money(d.avgPrice)}</td>
-          <td>${money(d.varCostPerTon)}</td>
+          <td>${P ? hid : money(d.varCostPerTon)}</td>
           <td>${royaltyTxt(d, isTotal)}</td>
           <td>${d.royaltyPerTon > 0 ? money(d.royaltyPerTon) : dash}</td>
-          <td class="${d.contribution == null ? '' : (d.contribution >= 0 ? 'pos' : 'neg')}">${money(d.contribution)}</td>
+          <td class="${d.contribution == null ? '' : (d.contribution >= 0 ? 'pos' : 'neg')}">${P ? hid : money(d.contribution)}</td>
           <td>${money(d.monthlyFixed)}</td>
-          <td>${beTonsTxt(d)}</td>
-          <td>${money(d.breakEvenRevenue)}</td>
+          <td>${P ? hid : beTonsTxt(d)}</td>
+          <td>${P ? hid : money(d.breakEvenRevenue)}</td>
           <td>${tons(d.avgTonsPerMonth)}</td>
           <td>${escapeHtml(beStatus(d).label)}</td>
         </tr>`;
@@ -11752,19 +11954,19 @@ ${sections}
           }
           const ratio = (m.breakEvenTons != null && m.breakEvenTons > 0) ? (m.tonsSold / m.breakEvenTons) : null;
           const royPct = m.revenue > 0 ? (m.royaltyCost / m.revenue) * 100 : 0;
-          const status = m.tonsSold <= 0 ? 'No sales' : (m.profit >= 0 ? 'Profit' : 'Loss');
+          const status = m.tonsSold <= 0 ? 'No sales' : P ? hid : (m.profit >= 0 ? 'Profit' : 'Loss');
           return `<tr${isTotal ? ' class="tot"' : ''}>
             <td>${isTotal ? 'Year Total' : beMonthLabel(m.month)}</td>
             <td>${formatTons(m.tonsSold)}</td>
             <td>${formatMoney(m.revenue)}</td>
-            <td>${formatMoney(m.varCost)}</td>
+            <td>${P ? hid : formatMoney(m.varCost)}</td>
             <td>${royPct > 0 ? (Math.round(royPct * 100) / 100) + '%' : dash}</td>
             <td>${m.royaltyCost > 0 ? formatMoney(m.royaltyCost) : dash}</td>
             <td>${formatMoney(m.fixedCost)}</td>
-            <td>${formatMoney(m.totalCost)}</td>
-            <td>${m.breakEvenTons != null ? formatTons(m.breakEvenTons) : dash}</td>
-            <td>${ratio != null ? Math.round(ratio * 100) + '%' : dash}</td>
-            <td class="${m.profit >= 0 ? 'pos' : 'neg'}">${formatMoney(m.profit)}</td>
+            <td>${P ? hid : formatMoney(m.totalCost)}</td>
+            <td>${P ? hid : m.breakEvenTons != null ? formatTons(m.breakEvenTons) : dash}</td>
+            <td>${P ? hid : ratio != null ? Math.round(ratio * 100) + '%' : dash}</td>
+            <td class="${P ? '' : m.profit >= 0 ? 'pos' : 'neg'}">${P ? hid : formatMoney(m.profit)}</td>
             <td>${status}</td>
           </tr>`;
         };

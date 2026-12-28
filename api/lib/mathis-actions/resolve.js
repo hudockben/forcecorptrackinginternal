@@ -176,11 +176,210 @@ function dateValue(v, today) {
   return today ? nearestYear(x.m, x.d, today) : null;
 }
 
-/** Is the date (YYYY-MM-DD) written in one of the texts? */
-function anchoredDate(iso, texts, today) {
+/**
+ * Is the date (YYYY-MM-DD) written in one of the texts? With
+ * opts.weekdays (the crew Scheduler's cards only), a weekday the user typed
+ * counts too, as weekdaysIn reads it ("Monday": the next Monday after
+ * today); with opts.after as well (the last day of a run), a weekday also
+ * reads as the first such day on or after `after`. Without opts nothing
+ * changes: every other card reads dates as before.
+ */
+function anchoredDate(iso, texts, today, opts) {
   if (!iso) return false;
   const [y, m, d] = iso.split('-').map(Number);
-  return (texts || []).some(t => datesIn(t, today).some(x => x.m === m && x.d === d && (x.y == null || x.y === y)));
+  if ((texts || []).some(t => datesIn(t, today).some(x => x.m === m && x.d === d && (x.y == null || x.y === y)))) return true;
+  if (!(opts && opts.weekdays) || !isIsoDay(today)) return false;
+  const after = opts.after && isIsoDay(opts.after) ? opts.after : null;
+  return (texts || []).some(t => weekdaysIn(t, today).some(w => w.kind === 'day'
+    && (w.iso === iso || (after && onOrAfter(after, w.wd) === iso))));
+}
+
+// ── Weekday names (opt-in: the crew Scheduler's cards) ──────────────────────
+//
+// Read from the user's own typed words, relative to `today` (the card's day,
+// the office's), never from the model alone:
+//   "Monday", "Mon", "on Monday", "this Monday", "coming Monday"
+//                          the next Monday after today (on a Monday, a week
+//                          from today, "this Monday" too)
+//   "next Monday", "Monday next week"
+//                          read two ways by people: asked, the coming Monday
+//                          or the one a week later
+//   "Monday 12/28", "Mon Dec 28"
+//                          the date, the weekday its label (one that is not
+//                          that date's weekday is asked about)
+//   "every Monday", "Mondays"
+//                          not one day: asked which days
+//   "last Monday", "Monday after next", "Monday this week", "a week from
+//   Monday", "Monday week", "the first Monday in January", "the Monday after
+//   New Year's"
+//                          not read
+// "c'mon" is not Monday.
+// "Sat" and "Sun" are read only with a capital S (a lower-case "sat" or
+// "sun" is a word).
+
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const WD_SHORT = { sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, weds: 3, thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6 };
+const WD_RE = /\b(?:(sunday|monday|tuesday|wednesday|thursday|friday|saturday)(s)?|(sun|mon|tues?|weds?|thu|thurs?|fri|sat))\b\.?/gi;
+const MONTH_RE = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+// A date written right beside a weekday (its label): "Monday 12/28", "Mon, Dec 28", "Monday (2026-12-28)", "12/28 (Mon)".
+const DATE_SRC = `(\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?|${MONTH_RE}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}(?:,?\\s+\\d{4})?)`;
+const LABEL_RE = new RegExp(`^[\\s,:(]*(?:the\\s+)?${DATE_SRC}(?![\\d/])`, 'i');
+// Words after a weekday that move it off the coming one (weekdaysIn).
+const MONTH_WORD = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const SHIFT_TAIL_RE = new RegExp('^\\s+(?:weeks?\\b|fortnight\\b'
+  + '|(?:after|before)\\s+(?!(?:lunch|noon|midday|break|breakfast|dinner|work|school|\\d))'
+  + '|in\\s+(?:a|one|two|three|four|\\d+)\\s+weeks?\\b'
+  + `|(?:in|of)\\s+${MONTH_WORD}\\b)`);
+const LABEL_BEFORE_RE = new RegExp(`(?<![\\d/\\-\u2013]\\s*)${DATE_SRC}[\\s,(]*$`, 'i');
+
+function isIsoDay(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
+function weekdayOf(iso) { return new Date(`${iso}T12:00:00Z`).getUTCDay(); }
+/** The first day with weekday `wd` after `iso` (1 to 7 days on). */
+function nextWeekday(iso, wd) { return shiftIso(iso, ((wd - weekdayOf(iso) + 6) % 7) + 1); }
+/** The first day with weekday `wd` on or after `iso`. */
+function onOrAfter(iso, wd) { return shiftIso(iso, (wd - weekdayOf(iso) + 7) % 7); }
+
+/**
+ * The weekdays named in a text: [{ wd, words, kind, iso?, isos?, ok? }]
+ *   kind 'day'     one day: iso
+ *   kind 'ask'     two readings, to be asked: isos [the coming one, a week later]
+ *   kind 'label'   the weekday of a date written beside it: iso (the date), ok (they agree)
+ *   kind 'every'   a weekday every week: not one day
+ *   kind 'unread'  last week's, the one after next, this week's: not read
+ */
+function weekdaysIn(text, today) {
+  const raw = String(text == null ? '' : text);
+  if (!isIsoDay(today) || !raw) return [];
+  const low = raw.toLowerCase();
+  const out = [];
+  WD_RE.lastIndex = 0;
+  let m;
+  while ((m = WD_RE.exec(raw))) {
+    const short = m[3] ? m[3].toLowerCase() : null;
+    // "sat" and "sun" are words: the day only as "Sat" or "Sun".
+    if (short && (short === 'sat' || short === 'sun') && raw[m.index] !== 'S') continue;
+    // "c'mon" is not Monday: a short weekday right after a letter and an apostrophe is part of a word.
+    if (short && /[a-z]['\u2019]$/i.test(raw.slice(Math.max(0, m.index - 2), m.index))) continue;
+    const wd = short ? WD_SHORT[short] : WEEKDAY_NAMES.findIndex(n => n.toLowerCase() === m[1].toLowerCase());
+    const pre = low.slice(Math.max(0, m.index - 40), m.index);
+    const post = low.slice(m.index + m[0].length, m.index + m[0].length + 40);
+    const coming = nextWeekday(today, wd);
+    const said = raw.slice(m.index, m.index + m[0].length).replace(/\.$/, '');
+    const hit = (kind, extra, before, after) => out.push(Object.assign({ wd, kind, words: `${before || ''}${said}${after || ''}`.replace(/\s+/g, ' ').trim() }, extra));
+    const lead = (re) => { const x = re.exec(pre); return x ? raw.slice(m.index - x[0].length, m.index) : null; };
+    // A date beside it: the weekday is that date's label.
+    const lab = LABEL_RE.exec(post) || LABEL_BEFORE_RE.exec(pre);
+    if (lab) {
+      const found = datesIn(lab[1], today);
+      const x = found.length === 1 ? found[0] : null;
+      const iso = x ? (x.y ? isoOf(x.y, x.m, x.d) : nearestYear(x.m, x.d, today)) : null;
+      if (iso) { hit('label', { iso, ok: weekdayOf(iso) === wd }); continue; }
+    }
+    const everyLead = lead(/\b(?:every|each|all)\s+(?:other\s+)?$/);
+    if (m[2] || everyLead !== null) { hit('every', {}, everyLead || ''); continue; }
+    const pastLead = lead(/\b(?:last|past|previous|prior)\s+$/) || lead(/\bthis\s+week(?:'s)?\s+(?:on\s+)?$/) || lead(/\bweek\s+after\s+next\s+(?:on\s+)?$/);
+    if (pastLead !== null || /^\s+(?:of\s+)?(?:this|last)\s+week\b/.test(post) || /^\s+after\s+next\b/.test(post)) { hit('unread', {}, pastLead || ''); continue; }
+    // A weekday the words around it move ("a week from Monday", "Monday week",
+    // "two weeks from Friday", "Monday in two weeks", "the first Monday in
+    // January", "the Monday after New Year's", "the day before Friday"): not
+    // the coming one, so not read, and the model is told to ask. A time beside
+    // it ("Monday after lunch", "Monday before 7") leaves it the coming one.
+    const shiftLead = lead(/\b(?:(?:a|one|two|three|four|\d+)\s+)?(?:weeks?|days?|fortnight)\s+(?:from|after|before)\s+(?:this\s+|next\s+)?(?:coming\s+)?(?:on\s+)?$/)
+      || lead(/\b(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+$/);
+    if (shiftLead !== null || SHIFT_TAIL_RE.test(post)) { hit('unread', {}, shiftLead || ''); continue; }
+    const nextLead = lead(/\bnext\s+(?:week(?:'s)?\s+)?(?:on\s+)?$/);
+    const nextTail = /^\s+(?:of\s+)?next\s+week\b/.exec(post);
+    if (nextLead !== null || nextTail) {
+      hit('ask', { isos: [coming, shiftIso(coming, 7)] }, nextLead || '', nextTail ? raw.slice(m.index + m[0].length, m.index + m[0].length + nextTail[0].length) : '');
+      continue;
+    }
+    // "Monday the 28th": the day only where the next Monday is the 28th.
+    const nth = /^[\s,]*the\s+(\d{1,2})(?:st|nd|rd|th)\b/.exec(post);
+    if (nth && Number(coming.slice(8)) !== Number(nth[1])) { hit('unread', {}); continue; }
+    // "this Monday" is the next Monday after today, as "Monday" is (the
+    // owner's rule): on a Monday, a week from today.
+    const thisLead = lead(/\bthis\s+$/);
+    hit('day', { iso: coming }, thisLead || '');
+  }
+  return out;
+}
+
+/**
+ * A day the model gave, for the crew Scheduler's cards (opt-in weekdays):
+ *   { iso }             one day
+ *   { ask, words }      two readings ("next Monday"): ask [the coming one, a week later]
+ *   { every, words }    a weekday every week ("Mondays"): not one day
+ *   { unread, words }   a weekday not read ("last Monday")
+ *   null                not a day
+ * A date, today, tomorrow and yesterday read as dateValue reads them; a
+ * weekday beside a date is that date's label. With opts.after (the last day
+ * of a run), a weekday is the first such day on or after `after`.
+ */
+function dayValue(v, today, opts) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return null;
+  const plain = dateValue(s, today);
+  const ws = weekdaysIn(s, today);
+  if (!ws.length) return plain ? { iso: plain } : null;
+  // A date and weekdays: every weekday is the date's label.
+  if (datesIn(s, today).length) return plain && ws.every(w => w.kind === 'label') ? { iso: plain } : null;
+  if (ws.length !== 1) return null;
+  const w = ws[0];
+  const after = opts && opts.after && isIsoDay(opts.after) ? opts.after : null;
+  if (w.kind === 'day') return { iso: after ? onOrAfter(after, w.wd) : w.iso };
+  if (w.kind === 'ask') return { ask: w.isos, words: w.words, wd: w.wd };
+  if (w.kind === 'every') return { every: true, words: w.words, wd: w.wd };
+  return { unread: true, words: w.words, wd: w.wd };
+}
+
+/**
+ * The answer to a two-way weekday ("next Monday"): the one of `isos` the user
+ * gave as a date in another of their texts (a button's "Mon Dec 28"), or
+ * null when none or both.
+ */
+function weekdayAnswer(isos, texts, today) {
+  const others = (texts || []).filter(t => !weekdaysIn(t, today).some(w => w.kind === 'ask'));
+  const hits = (isos || []).filter(iso => anchoredDate(iso, others, today, { weekdays: true }));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * Why a day the model gave is not the user's, where their weekday leaves it
+ * open: { ask, words } (a two-way weekday of theirs reads it, unanswered) |
+ * { every, words } (they named that weekday every week) | null.
+ */
+function weekdayOpen(iso, texts, today) {
+  if (!iso) return null;
+  for (const t of texts || []) {
+    for (const w of weekdaysIn(t, today)) {
+      if (w.kind === 'ask' && w.isos.includes(iso) && !weekdayAnswer(w.isos, texts, today)) return { ask: w.isos, words: w.words, wd: w.wd };
+    }
+  }
+  for (const t of texts || []) {
+    for (const w of weekdaysIn(t, today)) if (w.kind === 'every' && w.wd === weekdayOf(iso)) return { every: true, words: w.words, wd: w.wd };
+  }
+  return null;
+}
+
+/**
+ * A date the user wrote with another weekday beside it ("Tuesday 12/28", 12/28
+ * a Monday), and nowhere else as that day: { words, iso, wd, other } (other:
+ * that weekday nearest the date), or null.
+ */
+function weekdayConflict(iso, texts, today) {
+  if (!iso) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  let bad = null, clean = false;
+  for (const t of texts || []) {
+    const ws = weekdaysIn(t, today);
+    const mis = ws.find(w => w.kind === 'label' && !w.ok && w.iso === iso);
+    if (mis) { bad = bad || mis; continue; }
+    if (ws.some(w => w.iso === iso && (w.kind === 'day' || (w.kind === 'label' && w.ok)))
+      || datesIn(t, today).some(x => x.m === m && x.d === d && (x.y == null || x.y === y))) clean = true;
+  }
+  if (!bad || clean) return null;
+  const gap = ((bad.wd - weekdayOf(iso) + 10) % 7) - 3;
+  return { words: bad.words, iso, wd: bad.wd, other: shiftIso(iso, gap) };
 }
 
 // ── Formatting ──────────────────────────────────────────────────────────────
@@ -415,6 +614,7 @@ function matchName(names, text) {
 module.exports = {
   MAX_CHOICES,
   norm, tokens, anchoredWords, codeTyped, numbersIn, anchoredNumber, datesIn, dateValue, anchoredDate, shiftIso,
+  WEEKDAY_NAMES, weekdayOf, weekdaysIn, dayValue, weekdayAnswer, weekdayOpen, weekdayConflict,
   money, qtyText, shortDate, num,
   poNumberOf, poNumberNum, mintNumber,
   loadList, loadCatalog,

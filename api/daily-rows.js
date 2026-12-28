@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision, mayPriceBid, isSalesIn, PO_JOB_DIVISIONS } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn, levelFor, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -21,6 +21,9 @@ const { dailyRowShown, dailyNoPrice, payrollHaulShown, salesDailyRowShown, sales
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows } = require('./lib/inventory-links');
 const { unlinkTruckingRows } = require('./lib/row-links');
+// The change feed, the field edit and the delete that can be undone: paths
+// nothing sends yet (see api/lib/daily-row-ops.js).
+const rowOps = require('./lib/daily-row-ops');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -47,14 +50,50 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
 
+// A row a ticket's or inventory entry's delete took a few minutes ago, with
+// its delivery (api/lib/linked-entries.js: an op's remove, or a whole save's
+// takeRemovedRows): the job page deleting the entry sends the row's own
+// delete just after its save, and finds nothing left to take off the order,
+// so the answer carries the order as it stands (its PO #, as the row named
+// it), for the page to show without the delivery at once. Undefined where
+// there is none; never fails the delete it answers.
+async function ordersOfTakenRow(sql, companyCode, division, id) {
+  try {
+    const [t] = await sql`
+      SELECT po_number FROM record_tombstones
+      WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division} AND record_id = ${String(id)}
+        AND via IN ('trucking-remove', 'inventory-remove') AND COALESCE(TRIM(po_number), '') <> ''
+        AND deleted_at > NOW() - INTERVAL '10 minutes'
+    `;
+    if (!t) return undefined;
+    const num = String(t.po_number).trim().toLowerCase();
+    const [blob] = await sql`
+      SELECT value, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at
+      FROM app_data WHERE key = ${poSync.blobKeyFor(companyCode, division)}
+    `;
+    const orders = blob && Array.isArray(blob.value)
+      ? blob.value.filter(o => o && String(o.po_number == null ? '' : o.po_number).trim().toLowerCase() === num) : [];
+    return orders.length ? { orders, ...(blob.at ? { updatedAt: blob.at } : {}) } : undefined;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not read the order of a row a delete took:', err.message);
+    return undefined;
+  }
+}
+
 // ── Deleted stays deleted ──────────────────────────────────────────────────
-// A cost row removed with its purchase order or delivery — or deleted here
-// while it named one — is tombstoned (record_tombstones, kind daily_row,
-// scope its division: "Deleted stays deleted" in api/lib/po-sync.js). A job
-// page replays its own queued writes for a week, and a tab opened before the
-// delete still holds the row: either would otherwise put it back, the job
-// charged for a delivery its order no longer has. Answered 409 { removed },
-// which every job page build answers by dropping the row.
+// Every cost row deleted, by any path, is tombstoned in the statement that
+// deletes it (record_tombstones, kind daily_row, scope its division:
+// "Deleted stays deleted" in api/lib/po-sync.js): here one row at a time or a
+// job's or a code's rows, with its job (api/projects.js), by payroll
+// (api/timesheet-entries.js removeSplitRows) and with its purchase order or
+// delivery. A job page replays its own queued writes for a week, and a tab
+// opened before the delete still holds the row: either would otherwise put it
+// back, the job charged again for work or a delivery somebody took off.
+// Answered 409 { removed }, which every job page build answers by dropping
+// the row; what that write carried is kept in the reject log
+// (record_tombstone_rejects, logRowRejects below). A delete of an id that
+// was deleted before and came back renews its tombstone (who, how, when, and
+// the row as it was this time): see ON CONFLICT in each delete below.
 
 /** The tombstones standing among `ids` in this division: Map id → row. */
 async function rowTombstones(sql, companyCode, division, ids) {
@@ -62,7 +101,7 @@ async function rowTombstones(sql, companyCode, division, ids) {
   if (!want.length) return new Map();
   try {
     const found = await sql`
-      SELECT record_id, po_number, deleted_by, deleted_at FROM record_tombstones
+      SELECT record_id, po_number, deleted_by, deleted_at, via FROM record_tombstones
       WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division}
         AND record_id = ANY(${want})
     `;
@@ -83,20 +122,72 @@ async function sweepRemoved(sql, companyCode, division, ids) {
   const want = [...new Set((ids || []).map(String).filter(id => id && !isInjectedRowId(id)))];
   if (!want.length) return new Set();
   try {
+    // The tombstone of each row deleted again is dated now, in the same
+    // statement: the row was back for a moment, and whoever read it then
+    // learns it is gone again.
     const gone = await sql`
-      DELETE FROM daily_tracking d
-      WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
-        AND  d.timesheet_entry_id IS NULL
-        AND  EXISTS (SELECT 1 FROM record_tombstones t
-                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
-                       AND t.scope = d.division AND t.record_id = d.row_id)
-      RETURNING d.row_id
+      WITH gone AS (
+        DELETE FROM daily_tracking d
+        WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
+          AND  d.timesheet_entry_id IS NULL
+          AND  EXISTS (SELECT 1 FROM record_tombstones t
+                       WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                         AND t.scope = d.division AND t.record_id = d.row_id)
+        RETURNING d.row_id, d.division
+      ), moved AS (
+        UPDATE record_tombstones rt SET deleted_at = NOW()
+        FROM   gone
+        WHERE  rt.company_code = ${companyCode} AND rt.kind = 'daily_row'
+          AND  rt.scope = gone.division AND rt.record_id = gone.row_id
+        RETURNING rt.record_id
+      )
+      SELECT row_id FROM gone
     `;
     return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
   } catch (err) {
     if (!tombTableMissing(err)) console.error('[daily-rows] could not sweep removed cost rows:', err.message);
     return new Set();
   }
+}
+
+/**
+ * The deletes that take the row itself, by a person (one row, a job's or a
+ * code's rows, the job) or by payroll taking its rows back: no order took the
+ * row, so its 409 names none, whatever PO # the row carried. Any other path's
+ * tombstone (an order's delete, a delivery's, a re-code, a release) is an
+ * order's doing, and its words name the order.
+ */
+const ROW_OWN_VIAS = new Set(['daily-delete', 'daily-delete-bulk', 'job-delete', 'daily-remove',
+  'payroll-unapprove', 'payroll-resplit', 'payroll-entry-delete']);
+// A trucking ticket's delete or job change takes its own row (api/lib/linked-entries.js).
+ROW_OWN_VIAS.add('trucking-remove');
+ROW_OWN_VIAS.add('trucking-job-change');
+// So does an inventory entry's (the same file).
+ROW_OWN_VIAS.add('inventory-remove');
+ROW_OWN_VIAS.add('inventory-job-change');
+/**
+ * A job's rows, or a code's, deleted whole: a marker (rowOps.CODE_KIND) that
+ * an Undo of a row removed before it reads, so the row does not come back into
+ * what the delete cleared. Best effort: without it an Undo is as before.
+ */
+async function markCleared(sql, payload, companyCode, division, recordId, snap) {
+  try {
+    await sql`
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_by, via)
+      VALUES (${companyCode}, ${rowOps.CODE_KIND}, ${division}, ${recordId}, ${division}, 'deleted',
+              ${JSON.stringify(snap)}::jsonb, ${(payload && payload.username) || null}, 'daily-delete-bulk')
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+        deleted_at = EXCLUDED.deleted_at, deleted_by = EXCLUDED.deleted_by, snapshot = EXCLUDED.snapshot
+    `;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not mark a bulk delete for the Undo:', err.message);
+  }
+}
+
+/** The order number a tombstone's 409 names, or '' (ROW_OWN_VIAS). */
+function removedWithOrder(t) {
+  if (!t || ROW_OWN_VIAS.has(String(t.via || ''))) return '';
+  return t.po_number ? String(t.po_number).trim() : '';
 }
 
 /**
@@ -107,7 +198,7 @@ async function sweepRemoved(sql, companyCode, division, ids) {
  * it words.
  */
 async function rowsDelivery(sql, companyCode, division, rowId, t) {
-  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const num = removedWithOrder(t);
   if (!num || rowId == null) return null;
   try {
     const hit = await sql`
@@ -129,10 +220,12 @@ async function rowsDelivery(sql, companyCode, division, rowId, t) {
  * The 409 a write of a tombstoned row gets: "removed with PO-0301" for a row
  * that went with its order, "removed with the 12/8 delivery (KC-200) on
  * PO-0301" for one that went with a delivery (`line`, rowsDelivery) — the
- * order itself is still there.
+ * order itself is still there — and "This cost row was removed" for a row a
+ * person or payroll deleted (ROW_OWN_VIAS), PO # or not.
  */
 function removedAnswer(res, t, line) {
-  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const num = removedWithOrder(t);
+  if (!num) line = null;
   const m = line ? /^\d{4}-(\d{2})-(\d{2})/.exec(String(line.date || '')) : null;
   const what = line
     ? 'the ' + (m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '') + 'delivery'
@@ -141,12 +234,57 @@ function removedAnswer(res, t, line) {
   return res.status(409).json({
     error: what ? `This cost row was removed with ${what}` : 'This cost row was removed',
     removed: true,
-    // Removed with its purchase order or delivery, not by a payroll
-    // un-approve (whose 409 also says removed): the job pages show `error`
-    // for this one, and their payroll wording for that one.
+    // Not a payroll un-approve's 409 (which also says removed): the job
+    // pages show `error` for this one, and their payroll wording for that
+    // one. ('po' from when only an order's delete left a tombstone.)
     removedWith: 'po',
   });
 }
+
+/**
+ * A copy of what a request sent, before anything here changes it (a machine
+ * renamed, who worked filled in from the stored row): the reject log keeps
+ * that and nothing else. null where it cannot be copied.
+ */
+function sentCopy(v) {
+  try { return v === undefined ? null : JSON.parse(JSON.stringify(v)); }
+  catch { return null; }
+}
+
+/**
+ * The reject log's entry for writes of deleted rows (record_tombstone_rejects,
+ * through po-sync's logRejects): what each sent, as its sender may see it.
+ * Below level 3 without the money keys and the "no price on file" flags,
+ * which that sender is not sent; the sales level without who worked either
+ * (DAILY_PEOPLE_KEYS). After the answer is decided, never in its way:
+ * nothing here throws.
+ */
+async function logRowRejects(sql, payload, companyCode, division, sent, via) {
+  try {
+    const belowL3 = !mayPriceBid(payload, division);
+    const sales = isSalesIn(payload, division);
+    const shown = row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+      const out = Object.assign({}, row);
+      if (belowL3) { for (const k of ROW_PRICE_KEYS) delete out[k]; delete out.noPrice; }
+      if (sales) for (const k of DAILY_PEOPLE_KEYS) delete out[k];
+      return out;
+    };
+    const rejects = (sent || []).filter(x => x && x.id != null && String(x.id) !== '').map(x => ({
+      kind: 'daily_row', scope: division, division, record_id: String(x.id), answer: 'deleted',
+      userId: payload && payload.userId, username: payload && payload.username, via,
+      payload: shown(x.row),
+    }));
+    if (rejects.length) await poSync.logRejects(sql, companyCode, rejects);
+  } catch (err) {
+    console.error('[daily-rows] could not keep what was sent for a deleted cost row:', err && err.message);
+  }
+}
+
+// Test hooks (scripts/test-daily-row-tombstones-sql.js); nothing in
+// production sets them. _beforeWrite runs between the PUT's read of the
+// stored row and its write.
+const hooks = { _beforeWrite: null };
 
 /**
  * A cost row an order raised is coded as its delivery's row on the order is:
@@ -420,7 +558,52 @@ function _rowToValues(r, projectId, companyCode, division) {
 
 const BATCH_SIZE = 50;
 
+/** One batch's insert, built as the driver's function form, not yet sent (insertRows' transaction). */
+function batchInsert(sql, projectId, companyCode, division, batch) {
+  const params = [];
+  const valueClauses = [];
+  batch.forEach(r => {
+    const v = _rowToValues(r, projectId, companyCode, division);
+    const offset = params.length;
+    valueClauses.push(`(${v.map((_, j) => `$${offset + j + 1}`).join(',')})`);
+    params.push(...v);
+  });
+  return sql(`
+    INSERT INTO daily_tracking (
+      row_id, project_id, company_code, division,
+      date, field_type, employee, cost_code, sub_code, job_class,
+      rate, labor_hours, equipment, equip_unit_cost, equip_hours,
+      material, supplier, po_num, units_purchased, unit_cost,
+      material_cost, quantity,
+      equip_total_override, total_cost_override, num_laborers
+    ) VALUES ${valueClauses.join(',')}
+    ON CONFLICT (row_id) DO NOTHING
+  `, params);
+}
+
 async function insertRows(sql, projectId, companyCode, division, rows) {
+  // More than one batch: all of them in one transaction, so a batch the
+  // database refuses (a text or a number past its column) leaves none of
+  // the others written, and the page that sends them all again (each alone,
+  // after a refused bulk save) finds nothing half done.
+  if (rows.length > BATCH_SIZE && typeof sql.transaction === 'function') {
+    const batches = () => {
+      const stmts = [];
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        stmts.push(batchInsert(sql, projectId, companyCode, division, rows.slice(i, i + BATCH_SIZE)));
+      }
+      return stmts;
+    };
+    // Two such saves at once that share rows in another order can each wait
+    // on the other: Postgres ends one (40P01, a deadlock) and lets the other
+    // finish. That one is sent once more, and skips the rows the other wrote.
+    try { await sql.transaction(batches()); }
+    catch (err) {
+      if (!err || err.code !== '40P01') throw err;
+      await sql.transaction(batches());
+    }
+    return;
+  }
   for (let i = 0; i < rows.length; i += BATCH_SIZE) {
     const batch = rows.slice(i, i + BATCH_SIZE);
     if (batch.length === 1) {
@@ -499,6 +682,71 @@ const carriesNoPrice = row => Boolean(row) && typeof row === 'object' && !Array.
 /** Is this write a keeper's? Per row: a level 3 tab may send a row a level 1 or 2 tab left unsent. */
 const keeperRow = (mayPrice, row, body) =>
   dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
+
+// ── A number too large for a daily entry ──────────────────────────────────
+// Answered 400 in the field edit's plain words (rowOps.TOO_LARGE_TEXT), with
+// nothing written, never the database's 500 and its text. Every job page
+// build drops a 400 from its write-ahead log (a bulk save sends its rows
+// again one by one, so only the row refused is dropped), where a 500 was
+// sent again and again for a week.
+//   - A value past its column (NUMERIC(14,4)), or a cost the server works out
+//     from one, at every level: the PUT's writes are one statement each, and
+//     an overflow (22003) is caught at that statement; the POST checks every
+//     value before its first batch, as Postgres rounds it (fitsColumn).
+//   - Below level 3, units stored as 1,000,000 or more on a row not stored
+//     yet, or changing a stored row's (rowOps.unitsHeld): a units change
+//     prices the row from the stored unit cost, which the login is not sent,
+//     and where the product stops fitting would give that price away. A
+//     resend of the stored units is not held: the pages send the whole row,
+//     and units unchanged are never multiplied. Whether they change is
+//     weighed inside the write itself, against the row as it stands then
+//     (the write changes nothing where they do), so a change landing between
+//     this save's reads and its write (a level 3's, or the same login's other
+//     save) cannot slip a units change past it, and a row deleted meanwhile
+//     is answered as deleted. A row the job's record still carries, sent with
+//     the record's own units, is not held either: its money is the record's
+//     (dailyMoney.priceNewRow), nothing is multiplied, and the pages move
+//     such rows into the table at every load (carriedAsSent).
+//   - "Below level 3" is the money rules' own test (mayPriceBid): admin and
+//     level 3 in Turf, Paving, Kiewit Pinetree and Kiewit Mansio. In any other
+//     division nobody prices a daily row, admin included, and nobody's units
+//     go past the hold there (no page writes daily rows there).
+const TOO_LARGE = Symbol('too large');
+// A text too long for its column (22001) the same way: 400, nothing written,
+// the field named as the page names its column (rowOps.tooLongField). Each
+// write is checked first over the text it writes (the same count Postgres
+// makes, so whatever saves today still saves), and a 22001 that gets past it
+// (a live column narrower than the schema) is answered in plain words too.
+const TOO_LONG = Symbol('too long');
+const overflowed = err => (err && err.code === '22003' ? TOO_LARGE
+  : err && err.code === '22001' ? TOO_LONG : Promise.reject(err));
+const tooLarge = res => res.status(400).json({ error: 'Invalid', detail: rowOps.TOO_LARGE_TEXT });
+const tooLong = (res, hit) => res.status(400).json({ error: 'Invalid', detail: rowOps.tooLongText(hit) });
+// The text each write binds: the payroll arm's three codes, and a whole row's
+// (Material too, for a hidden character: it has no length limit).
+const PAYROLL_TEXT = ['cost_code', 'sub_code', 'job_class'];
+const ROW_TEXT = ['field_type', 'employee', 'cost_code', 'sub_code', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
+/**
+ * The first of `keys` in `row` its column cannot take, as its write binds it
+ * (`|| null`): too long, or with a hidden character (rowOps.textRefused).
+ */
+const longIn = (row, keys) => {
+  const bound = {};
+  keys.forEach(k => { bound[k] = (row && row[k]) || null; });
+  return rowOps.textRefused(bound);
+};
+/** Does `n` (null for none) fit a NUMERIC(14,4) column, its text rounded as Postgres rounds it? */
+const fitsColumn = n => n == null || (Number.isFinite(n) && Math.abs(n) < 9999999999.99995);
+// The NUMERIC(14,4) columns among _rowToValues's: rate, labour hours, machine
+// price, machine hours, units, unit cost, material cost, quantity, the two
+// overrides and the crew size.
+const NUMERIC_VALUES = [10, 11, 13, 14, 18, 19, 20, 21, 22, 23, 24];
+const rowFits = r => { const v = _rowToValues(r, null, null, null); return NUMERIC_VALUES.every(i => fitsColumn(v[i])); };
+/** Is `row`, not stored yet, one its job's record carries (ctx.embedded), sent with the record's own units? */
+const carriedAsSent = (ctx, row) => {
+  const was = ctx && ctx.embedded ? ctx.embedded.get(String(row && row.id)) : undefined;
+  return Boolean(was) && parseFloatOrZero(was.units_purchased) === parseFloatOrZero(row.units_purchased);
+};
 
 /**
  * Who worked a row its job's record still carries (ctx.embedded, read by
@@ -599,9 +847,12 @@ function refusePriceRead(res, err) {
   });
 }
 
+// What api/lib/daily-row-ops.js uses of this file's own helpers.
+const OPS_KIT = Object.freeze({ dbRowToFrontend, syncOrders, ordersOfTakenRow, sweepRemoved, noPriceOf, namesPO, isInjectedRowId, refusePriceRead });
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
@@ -609,12 +860,24 @@ module.exports = async (req, res) => {
   const guard = await requireDivision(req, res);
   if (!guard) return;
   const { payload, division } = guard;
+  // A save in a division no daily entry is kept in (rowOps.DAILY_DIVISIONS:
+  // Quarry, a driver's, Payroll...), at every level: a plain 400 before
+  // anything is read or written, which every job page build drops as a save
+  // that failed, not sent again, the other rows kept. Reading and deleting
+  // are as they were.
+  if ((req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')
+      && !rowOps.DAILY_DIVISIONS.includes(division)) {
+    return res.status(400).json({ error: 'Invalid', detail: rowOps.NO_DAILY_TEXT });
+  }
   const companyCode = payload.companyCode;
   const sql = neon(process.env.DATABASE_URL);
+  const opsCtx = () => ({ req, res, sql, payload, division, companyCode, kit: OPS_KIT });
 
   try {
     // ── GET — fetch rows ───────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // The rows changed and deleted since a version (daily-row-ops.js).
+      if (req.query.changedSince !== undefined) return await rowOps.readFeed(opsCtx());
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
@@ -680,6 +943,11 @@ module.exports = async (req, res) => {
         return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT, true);
       }
 
+      // The same read with each row's version and the time of the read.
+      if (req.query.asOf === '1' || req.query.asOf === 'true') {
+        return await rowOps.readRowsAsOf(opsCtx(), { projectId, since, limitVal, offsetVal });
+      }
+
       let rows;
       if (projectId && since) {
         rows = await sql`
@@ -738,11 +1006,19 @@ module.exports = async (req, res) => {
 
     // ── POST — insert one or many rows ────────────────────────────────────
     if (req.method === 'POST') {
+      // A delete with what goes with it, and its Undo (daily-row-ops.js).
+      if (req.query.action !== undefined) return await rowOps.postAction(opsCtx());
       const { projectId, row, rows } = req.body;
       if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
       const toInsert = rows || (row ? [row] : []);
       if (!toInsert.length) return res.status(400).json({ error: 'row or rows required' });
+      // Each row as it was sent, by id, for the reject log (a row skipped
+      // below as deleted): before a machine's rename or anything else here.
+      const sentById = new Map();
+      for (const r of toInsert) {
+        if (r && r.id != null && !sentById.has(String(r.id))) sentById.set(String(r.id), sentCopy(r));
+      }
 
       // Not from a job page that is out of date (api/lib/page-rev.js), for a
       // job with no record. A job made on such a page is refused, and the
@@ -762,20 +1038,20 @@ module.exports = async (req, res) => {
       if (injected) {
         console.warn(`[daily-rows] refused ${injected} payroll-injected row(s) on POST — approve/un-approve owns these`);
       }
-      // ...nor a cost row removed with its purchase order or delivery: skipped
-      // the same way, so the rest of a replayed batch still lands.
+      // ...nor a cost row that was deleted (its tombstone stands): skipped the
+      // same way, so the rest of a replayed batch still lands.
       const tombs = await rowTombstones(sql, companyCode, division, named.map(r => r && r.id));
       const clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
       const removedIds = named.filter(r => r && r.id != null && tombs.has(String(r.id))).map(r => String(r.id));
       if (removedIds.length) {
-        console.warn(`[daily-rows] skipped ${removedIds.length} cost row(s) removed with their purchase order on POST`);
+        console.warn(`[daily-rows] skipped ${removedIds.length} deleted cost row(s) on POST`);
       }
       // A keeper's rows: their money is the server's (dailyMoney.priceNewRow).
       let toWrite = clean;
       const mayPrice = mayPriceBid(payload, division);
       const keepers = clean.filter(r => keeperRow(mayPrice, r, req.body));
+      let ctx = null;
       if (keepers.length) {
-        let ctx;
         try {
           ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: String(projectId), rows: keepers, newRows: true });
         } catch (err) { return refusePriceRead(res, err); }
@@ -785,7 +1061,30 @@ module.exports = async (req, res) => {
         const kept = new Set(keepers);
         toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
       }
-      if (toWrite.length) await insertRows(sql, projectId, companyCode, division, toWrite);
+      // A number too large for a daily entry (above): the whole request 400,
+      // before anything is written. Every value, as Postgres rounds it; below
+      // level 3 a new row's units of 1,000,000 or more. Not a row already
+      // stored, under any company (the insert adds nothing for it: its row id
+      // is taken), nor one its job's record carries with those units (its
+      // money is the record's: carriedAsSent).
+      if (!toWrite.every(rowFits)) return tooLarge(res);
+      if (!mayPrice) {
+        const big = toWrite.filter(r => rowOps.unitsHeld(parseFloatOrZero(r.units_purchased)) && !carriedAsSent(ctx, r))
+          .map(r => String(r.id));
+        if (big.length) {
+          const have = new Set((await sql`
+            SELECT row_id FROM daily_tracking WHERE row_id = ANY(${big})
+          `).map(s => String(s.row_id)));
+          if (big.some(rid => !have.has(rid))) return tooLarge(res);
+        }
+      }
+      // A text too long for its column (above): the whole request 400, before
+      // anything is written, the first row as sent with one named.
+      const longRow = toWrite.map(r => longIn(r, ROW_TEXT)).find(Boolean);
+      if (longRow) return tooLong(res, longRow);
+      const inserted = toWrite.length ? await insertRows(sql, projectId, companyCode, division, toWrite).catch(overflowed) : null;
+      if (inserted === TOO_LARGE) return tooLarge(res);
+      if (inserted === TOO_LONG) return tooLong(res, toWrite.map(r => longIn(r, ROW_TEXT)).find(Boolean));
       // A keeper's truck's row takes its entry's rate, read again now the
       // row is in: a trucking save linking it may have landed after the read
       // above, and found no row to give its rate to (settleTruckRows). So
@@ -808,6 +1107,11 @@ module.exports = async (req, res) => {
       // A keeper's rows are priced here: which of them have no price on file.
       const noPrice = await noPriceOf(sql, companyCode, division,
         landed.filter(r => keepers.includes(r)).map(r => String(r.id)));
+      // What was sent for each deleted row is kept (the reject log).
+      if (removedIds.length) {
+        await logRowRejects(sql, payload, companyCode, division,
+          [...new Set(removedIds)].map(rid => ({ id: rid, row: sentById.get(rid) })), 'daily-post');
+      }
       return res.json({ ok: true, inserted: landed.length, skipped,
         ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}) });
     }
@@ -819,6 +1123,9 @@ module.exports = async (req, res) => {
 
       const { projectId } = req.body;
       if (!req.body.row) return res.status(400).json({ error: 'row required in body' });
+      // The row as it was sent, for the reject log: before a machine's rename
+      // and before who worked is filled in from the stored row (below).
+      const sentRow = sentCopy(req.body.row);
       const [row] = await renameRecords(sql, companyCode, division, [req.body.row], 'equipment',
         projectId != null && projectId !== '' ? String(projectId) : null);
 
@@ -853,8 +1160,10 @@ module.exports = async (req, res) => {
         // Targeted update — only the whitelisted categorization fields are
         // applied. Other fields in the body are silently ignored even if
         // the client sends them, so a tampered request can't overwrite
-        // payroll-approved data.
-        await sql`
+        // payroll-approved data. A code too long for its column: 400.
+        const longCode = longIn(row, PAYROLL_TEXT);
+        if (longCode) return tooLong(res, longCode);
+        const partial = await sql`
           UPDATE daily_tracking SET
             cost_code  = ${row.cost_code || null},
             sub_code   = ${row.sub_code  || null},
@@ -864,7 +1173,9 @@ module.exports = async (req, res) => {
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
             AND timesheet_entry_id IS NOT NULL
-        `;
+        `.catch(overflowed);
+        if (partial === TOO_LARGE) return tooLarge(res);
+        if (partial === TOO_LONG) return tooLong(res, longIn(row, PAYROLL_TEXT));
         return res.json({ ok: true, partial: true });
       }
 
@@ -881,11 +1192,15 @@ module.exports = async (req, res) => {
         });
       }
 
-      // Nor a cost row removed with its purchase order or delivery since this
-      // tab read it (see "Deleted stays deleted" above): 409, the row dropped.
+      // Nor a cost row deleted since this tab read it (see "Deleted stays
+      // deleted" above): 409, the row dropped, what was sent kept.
       if (!existingDt) {
         const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-        if (t) return removedAnswer(res, t, await rowsDelivery(sql, companyCode, division, id, t));
+        if (t) {
+          const line = await rowsDelivery(sql, companyCode, division, id, t);
+          await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+          return removedAnswer(res, t, line);
+        }
       }
 
       // Nor is a row added here for a job with no record, by a page that is
@@ -893,6 +1208,14 @@ module.exports = async (req, res) => {
       if (projectId && !existingDt && !isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
+
+      // Below level 3, units of 1,000,000 or more ("A number too large for a
+      // daily entry" above): 400, nothing written, for a row not stored yet
+      // (below, once its job's record is read: one the record carries with
+      // these units is not held), and for a change of a stored row's units,
+      // which the write itself weighs (it changes nothing then). After the
+      // three refusals above, which keep their answers.
+      const heldUnits = !mayPriceBid(payload, division) && rowOps.unitsHeld(parseFloatOrZero(row.units_purchased));
 
       // Below level 3 the money is the server's (dailyMoney): a keeper's row
       // keeps what is stored, or is priced where an input that sets a price
@@ -920,6 +1243,7 @@ module.exports = async (req, res) => {
         equip_total_override: null, total_cost: null,
       };
       let cand = { candRate: null, empOnList: false, eqOnList: false, eqPrice: 0 };
+      let carriedRow = false;
       if (keep) {
         try {
           // The job a stored row is stored under (the write does not move it),
@@ -939,8 +1263,15 @@ module.exports = async (req, res) => {
           if (!existingDt) { const carried = carriedPeople(asNew, ctx); Object.assign(row, carried); Object.assign(asNew, carried); }
           fresh = dailyMoney.priceNewRow(asNew, ctx);
           cand = dailyMoney.putCandidates(row, ctx);
+          carriedRow = !existingDt && carriedAsSent(ctx, asNew);
         } catch (err) { return refusePriceRead(res, err); }
       }
+      if (heldUnits && !existingDt && !carriedRow) return tooLarge(res);
+      // A text too long for its column, over the row as the write below
+      // binds it (a machine renamed, who worked filled in, codes kept): 400,
+      // nothing written. After every refusal above, which keep their answers.
+      const longText = longIn(row, ROW_TEXT);
+      if (longText) return tooLong(res, longText);
       const truckKey = `${companyCode}:fct_trucking:${division}`;
       const { SQL_HAUL_RE: HAUL_RE, SQL_TRAVEL_RE: TRAVEL_RE, SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
       // A truck's own row (job class Trucking, no labour hours) that an entry
@@ -960,11 +1291,13 @@ module.exports = async (req, res) => {
       const followsEntry = keep || (has('equip_unit_cost') && sentNoPrice);
       const sentTruck = dailyMoney.isTruckRow(row);
 
+      if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ id: String(id), companyCode, division, existing: existingDt || null });
+
       // The keeper's test of "changed" is made in the write itself, against
       // the row as stored then: a stale copy cannot put back a price a level 3
       // set meanwhile. A truck's row is never re-priced here.
       if (projectId) {
-        await sql`
+        const upserted = await sql`
           WITH link AS (
             SELECT te->>'project_id' AS project_id, 0 AS pref,
                    round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
@@ -1055,13 +1388,20 @@ module.exports = async (req, res) => {
             updated_at      = NOW()
           WHERE daily_tracking.company_code = ${companyCode}
             AND daily_tracking.division     = ${division}
-        `;
+            AND NOT (${heldUnits}::boolean AND daily_tracking.units_purchased IS DISTINCT FROM EXCLUDED.units_purchased)
+          RETURNING daily_tracking.row_id
+        `.catch(overflowed);
+        if (upserted === TOO_LARGE) return tooLarge(res);
+        if (upserted === TOO_LONG) return tooLong(res, longIn(row, ROW_TEXT));
+        // Held units that change the stored row's, as it stands now: nothing
+        // was written.
+        if (heldUnits && !(Array.isArray(upserted) && upserted.length)) return tooLarge(res);
       } else {
         // No job sent (a row added on the phone form, edited before a reload):
         // only a stored row changes. The same money rules, the new values
         // as sent here, the stored ones as the row has them.
         const units = parseFloatOrZero(row.units_purchased);
-        await sql`
+        const changed = await sql`
           WITH link AS (
             SELECT te->>'project_id' AS project_id, 0 AS pref,
                    round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
@@ -1128,17 +1468,38 @@ module.exports = async (req, res) => {
             updated_at      = NOW()
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
-        `;
+            AND NOT (${heldUnits}::boolean AND units_purchased IS DISTINCT FROM ${units}::numeric(14,4))
+          RETURNING row_id
+        `.catch(overflowed);
+        if (changed === TOO_LARGE) return tooLarge(res);
+        if (changed === TOO_LONG) return tooLong(res, longIn(row, ROW_TEXT));
+        // The row was there when read and is not now: deleted in between, so
+        // this changed nothing. As for a write that put a row back (below):
+        // the tab is told it is gone, and what it sent is kept. Without a
+        // tombstone it goes on as it always did.
+        if (!(Array.isArray(changed) && changed.length)) {
+          const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+          if (t) {
+            const line = await rowsDelivery(sql, companyCode, division, id, t);
+            await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+            return removedAnswer(res, t, line);
+          }
+          // Held units that change the stored row's, as it stands now.
+          if (heldUnits) return tooLarge(res);
+        }
       }
-      // A delete with its order landing between the check above and this
-      // write: the row is deleted again, and the tab told it is gone. Only a
-      // row that can be one of an order's: new here, or naming a PO, or a
-      // material row.
-      if (!existingDt || namesPO(existingDt.po_num) || namesPO(row.po_num) || row.field_type === 'Material') {
+      // A delete landing between the read above and this write (the row was
+      // there when read, and this write put it back): the row is deleted
+      // again, and the tab told it is gone, what it sent kept. After every
+      // write: any row can be deleted meanwhile, by a colleague's tab, its
+      // job's or its code's delete, or its order.
+      {
         const swept = await sweepRemoved(sql, companyCode, division, [String(id)]);
         if (swept.has(String(id))) {
           const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-          return removedAnswer(res, t || null, t ? await rowsDelivery(sql, companyCode, division, id, t) : null);
+          const line = t ? await rowsDelivery(sql, companyCode, division, id, t) : null;
+          await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+          return removedAnswer(res, t || null, line);
         }
       }
       // A row that named an order before this write, or does now, may have
@@ -1173,6 +1534,15 @@ module.exports = async (req, res) => {
         try { await unlinkTruckingRows(sql, companyCode, division, ids); }
         catch (err) { console.error('[row-links] daily-rows DELETE', division, err.message); }
       };
+      // A bulk delete with its tombstones (`withTombs`), or, where the
+      // tombstone table is not there yet, the plain delete it always was.
+      // Any other failure deletes nothing: the delete and its tombstones are
+      // one statement.
+      const bulkGone = async (withTombs, plain) => {
+        try { return await withTombs(); }
+        catch (err) { if (!tombTableMissing(err)) throw err; }
+        return plain();
+      };
 
       // One row at a time is all a job page that is out of date deletes
       // (api/lib/page-rev.js). A whole job's rows go with the job, and a sub
@@ -1183,6 +1553,23 @@ module.exports = async (req, res) => {
         return refuseOldPage(res, req, payload, projectId
           ? `a delete of every daily entry of job ${projectId}`
           : `a delete of the daily entries under a sub code (${subCode})`);
+      }
+
+      // A job's or a code's rows (the three bulk deletes below) go only in a
+      // division that keeps jobs, and only for level 3 and admin there: the
+      // job pages are the only pages that send one, from Delete Project (level
+      // 3 and admin, perm.canDeleteProject) and from Cost Tracking's sub code
+      // delete (level 3 and admin), so no page sends one in trucking, dust,
+      // intercompany or quarry, nor below level 3. Each row they delete is
+      // tombstoned for good. The division first, then the level (levelFor in
+      // this division, whose access requireDivision has checked).
+      if (!id && (projectId || subCode !== undefined)) {
+        if (!(PO_JOB_DIVISIONS || []).includes(division)) {
+          return res.status(400).json({ error: 'Not a job division' });
+        }
+        if (!['admin', 'level3'].includes(levelFor(payload, division))) {
+          return res.status(403).json({ error: 'Deleting a job\'s or a code\'s rows takes level 3 or above in that division.' });
+        }
       }
 
       if (id) {
@@ -1199,10 +1586,11 @@ module.exports = async (req, res) => {
             timesheet_entry_id: String(existingDt.timesheet_entry_id),
           });
         }
-        // A row that named a purchase order is tombstoned in the statement
-        // that deletes it: it was a delivery on that order (raised by it, or
-        // recorded from Daily Tracking), and a write of it still queued in
-        // another tab must not put it back on the job and the order.
+        // The row is tombstoned in the statement that deletes it, whatever it
+        // is: a write of it still queued in another tab, or a tab that read
+        // it before the delete, must not put it back on the job (nor, for a
+        // row that named an order, on the order). A row deleted before that
+        // came back renews its tombstone.
         let deleted = false;
         let gone = [];
         try {
@@ -1217,8 +1605,10 @@ module.exports = async (req, res) => {
               SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
                      d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete'
               FROM d
-              WHERE COALESCE(TRIM(d.po_num), '') <> ''
-              ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+              ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+                deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+                po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+                deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
               RETURNING record_tombstones.record_id
             )
             SELECT row_id FROM d
@@ -1237,15 +1627,41 @@ module.exports = async (req, res) => {
         await letGoOfRows(gone);
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
-        const po = await syncOrders(sql, companyCode, division, [], [String(id)]);
+        // Taken a moment ago with its ticket or inventory entry: the order as
+        // that left it (ordersOfTakenRow).
+        const po = (await syncOrders(sql, companyCode, division, [], [String(id)]))
+          || (Array.isArray(gone) && gone.length ? undefined : await ordersOfTakenRow(sql, companyCode, division, id));
         return res.json({ ok: true, ...(po ? { po } : {}) });
       } else if (projectId) {
-        const gone = await sql`
+        // Every row of the job in this division, a payroll row's too (as
+        // before): each tombstoned in the statement (bulkGone).
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking
+            WHERE project_id = ${projectId} AND company_code = ${companyCode}
+              AND division = ${division}
+            RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking
           WHERE project_id = ${projectId} AND company_code = ${companyCode}
             AND division = ${division}
           RETURNING row_id, po_num
-        `;
+        `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.job(projectId), { project_id: String(projectId) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1259,7 +1675,31 @@ module.exports = async (req, res) => {
         // visible in cost tracking (locked + badged) and can still be
         // managed via payroll.html.
         // An archived job's rows are kept too (see archivedJobKey).
-        const gone = await sql`
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking dt
+            WHERE dt.cost_code = ${costCode} AND dt.sub_code = ${subCode}
+              AND dt.company_code = ${companyCode} AND dt.division = ${division}
+              AND dt.timesheet_entry_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM app_data a
+                              WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                                AND a.value->'archived' = 'true'::jsonb)
+            RETURNING dt.row_id, dt.division, dt.po_num, to_jsonb(dt.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking dt
           WHERE dt.cost_code = ${costCode} AND dt.sub_code = ${subCode}
             AND dt.company_code = ${companyCode} AND dt.division = ${division}
@@ -1268,7 +1708,9 @@ module.exports = async (req, res) => {
                             WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
-        `;
+        `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.code(costCode, subCode),
+          { cost_code: String(costCode), sub_code: String(subCode) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1277,7 +1719,31 @@ module.exports = async (req, res) => {
         // Same preservation rule for bulk-by-subCode (delete a sub code
         // across all cost codes). Injected rows survive, and so do the rows
         // of an archived job (archivedJobKey).
-        const gone = await sql`
+        const gone = await bulkGone(() => sql`
+          WITH d AS (
+            DELETE FROM daily_tracking dt
+            WHERE dt.sub_code = ${subCode} AND dt.company_code = ${companyCode}
+              AND dt.division = ${division}
+              AND dt.timesheet_entry_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM app_data a
+                              WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                                AND a.value->'archived' = 'true'::jsonb)
+            RETURNING dt.row_id, dt.division, dt.po_num, to_jsonb(dt.*) AS snap
+          ), t AS (
+            INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                           po_number, snapshot, deleted_by, via)
+            SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                   d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete-bulk'
+            FROM d
+            WHERE d.row_id IS NOT NULL
+            ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+              deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+              po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+              deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+            RETURNING record_tombstones.record_id
+          )
+          SELECT row_id, po_num FROM d
+        `, () => sql`
           DELETE FROM daily_tracking dt
           WHERE dt.sub_code = ${subCode} AND dt.company_code = ${companyCode}
             AND dt.division = ${division}
@@ -1286,7 +1752,8 @@ module.exports = async (req, res) => {
                             WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
-        `;
+        `);
+        await markCleared(sql, payload, companyCode, division, rowOps.codeMarkerId.sub(subCode), { sub_code: String(subCode) });
         await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
@@ -1297,10 +1764,22 @@ module.exports = async (req, res) => {
       return res.json({ ok: true });
     }
 
+    // ── PATCH — change the fields named on one row (daily-row-ops.js) ─────
+    if (req.method === 'PATCH') return await rowOps.patchRow(opsCtx());
+
     res.status(405).json({ error: 'Method not allowed' });
 
   } catch (err) {
     console.error('[daily-rows] error:', err.message);
+    const saving = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH';
+    // A save with a hidden character (a NUL) the checks above did not name
+    // (22021): a plain 400, never the database's words, as a text too long.
+    if (saving && err && err.code === '22021') return res.status(400).json({ error: 'Invalid', detail: rowOps.BAD_CHAR_TEXT });
+    // The database's own rule refused the save (23514: the live CHECK, say,
+    // left a division out that neon-schema.sql keeps): still a 500, so the
+    // pages keep the rows and send them again once it is put right, but in
+    // plain words, not the rule's name.
+    if (saving && err && err.code === '23514') return res.status(500).json({ error: 'Database error', detail: rowOps.NOT_STORED_TEXT });
     res.status(500).json({ error: 'Database error', detail: err.message });
   }
 };
@@ -1309,3 +1788,6 @@ module.exports = async (req, res) => {
 // scripts/test-trucking-payroll-view.js).
 // Not part of the HTTP contract — do not depend on these from other endpoints.
 module.exports._test = { isInjectedRowId, isPayrollTruckingRow, isTruckName };
+module.exports.hooks = hooks;
+// The order and sweep steps, for the inventory endpoint's writes (api/lib/linked-entries.js).
+module.exports.kit = OPS_KIT;

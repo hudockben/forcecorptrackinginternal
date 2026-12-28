@@ -374,6 +374,35 @@ const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS
 // PR 5 G7: the CRM (kinds/crm.js).
 ROW_ALL.push(...['person', 'company', 'opportunity', 'field'].flatMap(t => ['add', 'edit', 'delete', 'restore'].map(v => `crm.${t}.${v}`)),
   'crm.list.add', 'crm.list.delete', 'crm.list.restore');
+// PR 7E G3: the crew Scheduler's bookings, site times, notes and crews (kinds/sched-bookings.js).
+const PR7E_G3_KINDS = ['sched.booking.create-edit', 'sched.booking.delete', 'sched.booking.restore', 'sched.sitetimes.notes',
+  'sched.crews.create-edit', 'sched.crews.delete', 'sched.crews.restore'];
+ROW_ALL.push(...PR7E_G3_KINDS);
+// PR 4 G2: a job's own record (kinds/jobs.js).
+const PR4_G2_KINDS = ['job.fields', 'job.homeYear', 'job.planner'];
+ROW_ALL.push(...PR4_G2_KINDS);
+// PR 4 G4: a job's bid lines (kinds/bid-lines.js).
+const PR4_G4_KINDS = ['bid.line', 'bid.line.add', 'bid.line.remove', 'bid.co.add', 'bid.co.delete', 'bid.complete'];
+ROW_ALL.push(...PR4_G4_KINDS);
+// PR 4 G3: a job's invoices, Turf's combined invoices and contract by year (kinds/invoices.js).
+const PR4_G3_KINDS = ['job.invoice', 'job.invoice.add', 'job.invoice.delete', 'job.combo', 'job.combo.delete', 'job.contractYears'];
+ROW_ALL.push(...PR4_G3_KINDS);
+// PR 4 G6: a job's Construction Schedule (kinds/conschedule.js).
+const PR4_G6_KINDS = ['conschedule.row', 'conschedule.row.add', 'conschedule.row.delete', 'conschedule.header'];
+ROW_ALL.push(...PR4_G6_KINDS);
+// PR 4 G5: a new job, a Turf job archived or brought back (kinds/jobs.js), a division's bonus figures (kinds/fin-settings.js).
+const PR4_G5_KINDS = ['job.create', 'job.archive', 'job.restore', 'fin.bonus'];
+ROW_ALL.push(...PR4_G5_KINDS);
+// docs8 B: a file filed in one's own library (kinds/library.js) and the report
+// logo (kinds/reports.js), the two places' row kinds.
+const DOCS8B_KINDS = ['library.file', 'branding.logo'];
+ROW_ALL.push(...DOCS8B_KINDS);
+// docs8 D: a file Mathis made, saved in its maker's library, and that save's Undo (kinds/library-save.js).
+const DOCS8D_KINDS = ['library.save', 'library.trash'];
+ROW_ALL.push(...DOCS8D_KINDS);
+// docs8 E: people tagged on a library file, and tags taken off (kinds/tags.js).
+const DOCS8E_KINDS = ['tag.add', 'tag.remove'];
+ROW_ALL.push(...DOCS8E_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -393,14 +422,41 @@ for (const k of ROW_ALL) {
     .every(f => typeof K[f] === 'function'));
   ok(`${k}: the registry knows its verb and danger`, registry.VERB[k] === K.verb && registry.DANGER.has(k) === K.danger, [registry.VERB[k], registry.DANGER.has(k)]);
   // The CRM's cards (PR 5 G7) are sales's own records: sales sees them as level 3 does (D4).
-  if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
+  // A library filing (docs8 B) is one's own file in one's own library: the same card at every tier, sales included.
+  if (k === 'library.file') ok(`${k}: the same card at every tier (the file, its folder, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows) === '["file","folder","who"]', K.cardFields.sales);
+  // A saved made file (docs8 D) is one's own file in one's own library: the same card at every tier, and never a figure.
+  else if (DOCS8D_KINDS.includes(k)) ok(`${k}: the same card at every tier (the file, where, who can read it)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows.slice(0, 3)) === '["file","where","who"]', K.cardFields.sales);
+  // A tag (docs8 E) points at a file in one's own library: the same card at every tier, sales included, and never a figure.
+  else if (DOCS8E_KINDS.includes(k)) ok(`${k}: the same card at every tier (the file, the people)`, common.TIERS.every(t => JSON.stringify(K.cardFields[t]) === JSON.stringify(K.cardFields.sales))
+    && JSON.stringify(K.cardFields.sales.rows.slice(0, 2)) === '["file","people"]' && !K.danger, K.cardFields.sales);
+  else if (/^crm\./.test(k)) ok(`${k}: sales sees what level 3 sees, and level 1 and 2 nothing`, JSON.stringify(K.cardFields.sales) === JSON.stringify(K.cardFields.level3)
     && ['level1', 'level2'].every(t => !K.cardFields[t].rows.length && !K.cardFields[t].sections.length), K.cardFields.sales);
+  // A job's invoices, shares and split (PR 4 G3): not sent to sales, so not shown to it at all (the hidden card).
+  else if (PR4_G3_KINDS.includes(k)) ok(`${k}: sales sees nothing of it (the hidden card)`, K.cardFields.sales.sections.length === 0
+    && K.cardFields.sales.rows.length === 0, K.cardFields.sales);
+  // A job's own record (PR 4): sales sees its identity only, the Job and Division rows (R13).
+  else if (/^job\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
+  // A job's bid lines (PR 4 G4): the same, and nothing of a change order (sales is never sent them).
+  else if (/^bid\./.test(k)) ok(`${k}: sales sees the job's identity only, or nothing of a change order`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(/^bid\.co\./.test(k) ? [] : ['job', 'division']), K.cardFields.sales);
+  // A job's Construction Schedule (PR 4 G6): Turf's sales tab shows the schedule; its card, the job's identity only.
+  else if (/^conschedule\./.test(k)) ok(`${k}: sales sees the job's identity only (Job and Division)`, K.cardFields.sales.sections.length === 0
+    && JSON.stringify(K.cardFields.sales.rows) === JSON.stringify(['job', 'division']), K.cardFields.sales);
   else ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
     && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
 }
 for (const t of registry.ROW_TOOLS) {
   ok(`${t.name}: ledger 'only:owner', a kind that names it`, t.ledger === 'only:owner' && rowKinds.spec(t.kind) && rowKinds.spec(t.kind).tool === t.name);
-  ok(`${t.name}: refused to a widget without "action", allowed with it`,
+  // A place's tool (docs8 B) is the 'places' claim's, not 'action''s.
+  if (t.places) ok(`${t.name}: refused to a console without "places", allowed with it`,
+    tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi'])) === true && tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi', 'places'])) === false);
+  // A tool a console claims on its own (docs8 D: 'make'), not 'action''s.
+  else if (t.own) ok(`${t.name}: refused to a console without "${t.own}", allowed with it`,
+    tools_.needsUnclaimedRender(t.name, CONSOLE.concat(['files', 'multi', 'places'])) === true && tools_.needsUnclaimedRender(t.name, CONSOLE.concat([t.own])) === false);
+  else ok(`${t.name}: refused to a widget without "action", allowed with it`,
     tools_.needsUnclaimedRender(t.name, OLD) === true && tools_.needsUnclaimedRender(t.name, CONSOLE) === false);
   const s = t.schema();
   const strict = (function walk(x) {
@@ -723,7 +779,10 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
   'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
-  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale'].includes(K.records)),
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule',
+  'fin-settings',
+  // docs8 B: the library's own message; its drawer reads it once docs8 F3 lands.
+  'lib'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1632,9 +1691,10 @@ ok('a family not typed offers none of its tools', !ofG4({ timesheet: 'admin', pa
 
 section('The model\'s CHANGES paragraph names every row family with a tool (F3)');
 {
-  const src = require('fs').readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8');
-  // The paragraph and the lines under it (PR 5 G7's CRM is told in its own line).
-  const para = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(src) || [])[1] || '';
+  // The prompt as the model is sent it (PR 4's clauses are built from the
+  // kinds registered), the paragraph and the lines under it (PR 5 G7's CRM is
+  // told in its own line).
+  const para = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(require(path.join(ROOT, 'api/ai/mathis.js')).SYSTEM) || [])[1] || '';
   // Each family as the paragraph names it.
   const NAMED = {
     procurement: /a row of a job's Procurement sheet/, 'po-from-procurement': /raise one purchase order for some of its rows/,
@@ -1649,10 +1709,41 @@ section('The model\'s CHANGES paragraph names every row family with a tool (F3)'
     crm: /The CRM: a contact, a company or school, an opportunity, or a field on the Fields list is a record/,
     'schedule-template': /a division's construction schedule templates \(save a job's saved Construction Schedule as a new template, or delete one\)/,
     scale: /a division's Scale of Economy entries \(delete one\)/,
+    'scheduler-booking': /Crew bookings: a person or machine booked on a job and day, a change to a booking .*a saved crew made, changed or deleted/,
+    // PR 4 (G2-G6): each clause named once its family's kind is registered.
+    job: /a job's own record \(its Info fields, the year it counts in on the Home tab(?:, a new job)?(?:, archiving one or bringing one back)?\)/,
+    planner: /a day of a job's Projection Planner \(the Daily Production Rate view/,
+    invoice: /a job's invoices or combined invoices/, 'contract-split': /a job's contract by year \(its split\)/,
+    'bid-line': /a job's bid lines and their change orders/, bonus: /the Financials bonus figures/,
+    conschedule: /a job's Construction Schedule \(its rows and its header; applying a template is done on the Construction Schedule tab\)/,
+    // docs8 B: the library's folders and the report logo, with the Safety Center (a file kind).
+    places: /or in their library's folders, the Safety Center or the report logo, with a card/,
+    // docs8 D: a file Mathis made, saved to the library.
+    make: /A file you made in this conversation is saved to the user's library only with a card/,
+    // docs8 E: people tagged on a library file.
+    tags: /People are tagged on a file in the user's library only with a card \(propose_tag_people, propose_untag\)/,
   };
   const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
   const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
   ok(`every row family with a tool is named (${families.length} families)`, para && !missing.length, missing);
+  // PR 4's clauses are on the first line, each only once its family has a
+  // tool: a build never tells the model of a change it cannot make (before:
+  // G2 alone named G3 to G6's invoices, contract split, bid lines, bonus and
+  // Construction Schedule, and a new job, archiving and bringing one back).
+  const first = para.split('\n')[0];
+  const PR4 = ['job', 'planner', 'invoice', 'contract-split', 'bid-line', 'bonus', 'conschedule'];
+  const PR4_ANY = { job: /a job's own record/, planner: /Projection Planner/, invoice: /a job's invoices/, 'contract-split': /a job's contract by year/,
+    'bid-line': /a job's bid lines/, bonus: /bonus figures/, conschedule: /a job's Construction Schedule/ };
+  ok('the first line names each PR 4 family with a tool', PR4.filter(f => families.includes(f)).every(f => NAMED[f].test(first)), PR4.filter(f => families.includes(f) && !NAMED[f].test(first)));
+  ok('…and none without one (no change promised before its tool)', PR4.filter(f => !families.includes(f)).every(f => !PR4_ANY[f].test(first)),
+    PR4.filter(f => !families.includes(f) && PR4_ANY[f].test(first)));
+  const kindHere = k => registry.ROW_TOOLS.some(t => t.kind === k);
+  const own = (/a job's own record \(([^)]*)\)/.exec(first) || [])[1] || '';
+  ok('…the job\'s own record names a new job, archiving and bringing one back only with their kinds', [['job.create', /a new job/], ['job.archive', /archiving one/], ['job.restore', /bringing one back/]]
+    .every(([k, re]) => kindHere(k) === re.test(own)), own);
+  ok('…and the Scale of Economy clause is the last before them, its "or" moved to the last clause', /Scale of Economy entries \(delete one\)/.test(first)
+    && (first.match(/, or to /g) || []).length === 1 && !/, or to a division's Scale of Economy/.test(first) === PR4.some(f => families.includes(f)), first.slice(-700));
+  ok('…and puts no dollar figure on it', !/\$\s?\d/.test(first));
 }
 
 section('The row kinds (G4): what a tool can never carry');
@@ -2072,6 +2163,16 @@ const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fue
   'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours', 'list.entry.edit'];
 // PR 5 G7: a CRM record's change, of each type.
 MULTI_KINDS.push('crm.person.edit', 'crm.company.edit', 'crm.opportunity.edit', 'crm.field.edit');
+// PR 7E G3: one person or machine on up to 25 days, or up to 25 on one job and day.
+MULTI_KINDS.push('sched.booking.create-edit');
+// PR 4 G2: the same fields, or the same home year, on several jobs.
+MULTI_KINDS.push('job.fields', 'job.homeYear');
+// PR 4 G4: the fields of bid lines, and Mark Complete, on several lines (of one job, or several jobs by the quick edit).
+MULTI_KINDS.push('bid.line', 'bid.complete');
+// PR 4 G3: the same change to several invoices of one job.
+MULTI_KINDS.push('job.invoice');
+// PR 4 G6: the same change on several rows of one Construction Schedule.
+MULTI_KINDS.push('conschedule.row');
 ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
   === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
 for (const k of MULTI_KINDS) {
@@ -2293,7 +2394,21 @@ ok('the pages that list what they read again are the ones G1 to G5 gave a listen
 const AHEAD = { lists: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
                 crm: ['tracker.html', 'paving.html'],
                 'cs-template': ['tracker.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
-                scale: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'] };
+                scale: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                // The Scheduler reads its board again from build 1 (PR 7E G2) on 'sched-booking' and 'crew', announced by
+                // Mathis's booking and crew changes from 7E G3, and on 'dispatch', announced by the dispatch kinds of 7D G6.
+                'sched-booking': ['scheduler.html'], crew: ['scheduler.html'], dispatch: ['scheduler.html'],
+                // The job pages read other people's daily entries (the change feed) from build 9 (PR 6 G3) on 'daily',
+                // announced by Mathis's daily-entry changes from PR 6 G8: inert until then.
+                daily: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'],
+                // The Trucking tab reads its tickets again from build 10 (PR 6 G5) on 'trucking', announced by
+                // Mathis's ticket changes from PR 6 G9: inert until then. On the pages that carry the ticket ops.
+                trucking: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
+                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ TICKET OPS: begin')),
+                // The Infill Inventory tab reads its entries again from build 11 (PR 6 G7) on 'inventory', announced by
+                // Mathis's inventory changes from PR 6 G10: inert until then. On the page that carries the inventory ops (Turf).
+                inventory: ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
+                  .filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('/* ══ INVENTORY OPS: begin')) };
 const aheadOn = (n, f) => Object.prototype.hasOwnProperty.call(AHEAD, n) && AHEAD[n].includes(f);
 ok('a kind listed ahead of its sender is dropped from a panel\'s list by the server, so inert until then',
   Object.keys(AHEAD).every(k => RK.includes(k) || JSON.stringify(lf([k, 'po'])) === '["po"]'), Object.keys(AHEAD).map(k => lf([k, 'po'])));
@@ -2426,6 +2541,77 @@ for (const p of nextPhrases.map(x => x.replace(/\bWire Mesh\b/, 'Order nets for 
   const tool = del ? 'propose_procurement_row_delete' : 'propose_procurement_row_change';
   ok(`"${p}": the panel on tracker.html and the console are offered ${tool}`, /backstop/.test(p) && P(p, 'tracker.html').includes(tool) && C(p).includes(tool),
     [P(p, 'tracker.html'), C(p)]);
+}
+
+section('PR 4 G5: a new job, an archive or a restore, the bonus figures: which messages open them, and who');
+{
+  // Each check reads code G5 adds: on the code before it, each fails on its own.
+  const g5Tools = (who, m) => safe(() => C(m, who)) || [];
+  const L3 = authzOf({ turf: 'level3', paving: 'level3', kiewit: 'level3', mansio: 'level3' });
+  const opens = (m, fam) => safe(() => intent.readIntent(m).families.includes(fam));
+  for (const m of ['create a new job called Elm Park', 'add a project in Paving named Lot 4', 'make a new job for Turf called North Field',
+    'set up a new project in Kiewit Pinetree called Bridge Deck']) {
+    ok(`"${m}": opens the job family, and a level 3 is offered propose_job_create`, opens(m, 'job') && g5Tools(L3, m).includes('propose_job_create'), g5Tools(L3, m));
+  }
+  for (const [m, tool] of [['archive the Elm Park job', 'propose_job_archive'], ['unarchive job 24-118', 'propose_job_restore'],
+    ['restore the Maple project', 'propose_job_restore'], ['bring the Maple job back', 'propose_job_restore']]) {
+    ok(`"${m}": opens the job family, and a Turf level 3 is offered ${tool}`, opens(m, 'job') && g5Tools(L3, m).includes(tool), g5Tools(L3, m));
+  }
+  for (const m of ['set the bonus overhead to 8%', 'change the bonus share to 40 percent', 'set overhead to 7 on Financials', 'lower the bonus target to 12']) {
+    ok(`"${m}": opens the bonus family, and a level 3 is offered propose_bonus_figures`, opens(m, 'bonus') && g5Tools(L3, m).includes('propose_bonus_figures'), g5Tools(L3, m));
+  }
+  // Collisions: another record's words, a question, a person's bonus pay.
+  // (A turn that opens the job family for a job's field, G2's, is offered
+  // every job tool, as G2's fields and home year are offered together: the
+  // card takes only what the user typed.)
+  for (const m of ['put PO 12 on the Elm job', 'my hours on job 24-118', 'what\'s the status of job 24-118', 'is the Elm job archived?', 'show archived jobs',
+    'add a new job class called Infill', 'start the Elm job on Monday', 'make a table of archived jobs',
+    'archive the Fall Protection document', 'add a 5% bonus to my timesheet', 'what is the bonus share on Financials?']) {
+    const t = g5Tools(L3, m);
+    const there = ['propose_job_create', 'propose_job_archive', 'propose_job_restore', 'propose_bonus_figures'].every(n => registry.ROW_TOOLS.some(x => x.name === n));
+    ok(`"${m}": offers none of G5's tools (each a tool a level 3 has)`, there && !t.some(n => /^propose_(?:job_create|job_archive|job_restore|bonus_figures)$/.test(n)), t);
+  }
+  // Who: a new job, level 3 and admin in all four divisions; an archive or a restore, Turf level 3 and admin; the bonus figures, level 3 and admin.
+  const pol = (k, roles, d) => safe(() => rowKinds.spec(k).policy(authzOf(roles), d).ok);
+  for (const d of ['turf', 'paving', 'kiewit', 'mansio']) {
+    ok(`job.create in ${d}: level 3 and admin only`, pol('job.create', { [d]: 'level3' }, d) && pol('job.create', { [d]: 'admin' }, d)
+      && !pol('job.create', { [d]: 'level2' }, d) && !pol('job.create', { [d]: 'level1' }, d) && !pol('job.create', { [d]: 'sales' }, d));
+    ok(`fin.bonus in ${d}: level 3 and admin only`, pol('fin.bonus', { [d]: 'level3' }, d) && pol('fin.bonus', { [d]: 'admin' }, d)
+      && !pol('fin.bonus', { [d]: 'level2' }, d) && !pol('fin.bonus', { [d]: 'level1' }, d) && !pol('fin.bonus', { [d]: 'sales' }, d));
+  }
+  for (const k of ['job.archive', 'job.restore']) {
+    ok(`${k}: Turf level 3 and admin only; never Paving, Kiewit or Mansio`, pol(k, { turf: 'level3' }, 'turf') && pol(k, { turf: 'admin' }, 'turf')
+      && !pol(k, { turf: 'level2' }, 'turf') && !pol(k, { turf: 'sales' }, 'turf')
+      && ['paving', 'kiewit', 'mansio'].every(d => !pol(k, { [d]: 'admin' }, d)));
+  }
+  ok('a level 2 is offered none of them (each a tool a level 3 has)', ['create a new job called Elm Park', 'archive the Elm Park job', 'set the bonus overhead to 8%']
+    .every(m => g5Tools(L3, m).some(n => /job_create|job_archive|job_restore|bonus_figures/.test(n)))
+    && ['create a new job called Elm Park', 'archive the Elm Park job', 'set the bonus overhead to 8%']
+    .every(m => !g5Tools(authzOf({ turf: 'level2', paving: 'level2' }), m).some(n => /job_create|job_archive|job_restore|bonus_figures/.test(n))));
+  // Cards: sales the job's identity; the bonus figures to level 3 and admin alone.
+  const cf = k => safe(() => rowKinds.spec(k).cardFields) || {};
+  ok('job.create: level 1 and 2 see every field row, Afterwards only from level 3', ['level1', 'level2'].every(t => (cf('job.create')[t] || {}).rows
+    && cf('job.create')[t].rows.includes('contract-value') && cf('job.create')[t].sections.length === 0)
+    && ['level3', 'admin'].every(t => (cf('job.create')[t] || { sections: [] }).sections.includes('afterwards')));
+  ok('job.archive and job.restore: the State from level 1, Afterwards only from level 3', ['job.archive', 'job.restore'].every(k =>
+    ['level1', 'level2'].every(t => (cf(k)[t] || { rows: [] }).rows.includes('state') && !cf(k)[t].sections.length)
+    && (cf(k).level3 || { sections: [] }).sections.includes('afterwards')));
+  ok('fin.bonus: nothing below level 3 (the hidden card)', ['sales', 'level1', 'level2'].every(t => cf('fin.bonus')[t] && !cf('fin.bonus')[t].rows.length
+    && !cf('fin.bonus')[t].sections.length) && (cf('fin.bonus').level3 || { rows: [] }).rows.includes('overhead'));
+  ok('…and a bonus card is hidden from a reader below level 3, never from level 3', safe(() =>
+    preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'level2' })) && preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'sales' }))
+    && !preview.cardHidden({ kind: 'fin.bonus', division: 'turf' }, authzOf({ turf: 'level3' }))));
+  // Undo: none for a new job (D8: the card says how to take it off); an archive's is its restore, and back; the bonus figures set back.
+  ok('job.create: no Undo, and the note says how to take it off', safe(() => rowKinds.spec('job.create').inverse({}) === null
+    && /delete it on the Projects tab/.test(rowKinds.spec('job.create').noUndoNote({}))));
+  ok('job.archive <-> job.restore, fin.bonus -> fin.bonus', safe(() => rowKinds.spec('job.archive').inverse({}) === 'job.restore'
+    && rowKinds.spec('job.restore').inverse({}) === 'job.archive' && rowKinds.spec('fin.bonus').inverse({}) === 'fin.bonus'));
+  ok('none of them red, none multi; their records kinds job and fin-settings', safe(() => PR4_G5_KINDS.every(k => !rowKinds.spec(k).danger && !rowKinds.spec(k).multi)
+    && ['job.create', 'job.archive', 'job.restore'].every(k => rowKinds.spec(k).records === 'job') && rowKinds.spec('fin.bonus').records === 'fin-settings'));
+  ok('the create tool takes no Field Type, no Scope of Work, no bid line', safe(() => {
+    const keys = Object.keys(registry.ROW_TOOLS.find(t => t.name === 'propose_job_create').schema().properties);
+    return keys.includes('project_name') && !keys.some(k => /field_type|scope|bid|line|invoice|retention|daily/.test(k));
+  }));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

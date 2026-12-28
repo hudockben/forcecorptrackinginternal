@@ -431,8 +431,12 @@ async function main() {
   await seed();
   for (const name of ['DUST_L1', 'DUST_L2', 'DUST_L3', 'TRKS_DUST_L1']) {
     const g = await call(H.dustRows, 'GET', {}, undefined, U[name]);
-    assert(`${name}: reads the dust rows as before`,
-      g.statusCode === 200 && Array.isArray(g.body.dustRows) && g.body.dustRows.some(r => r.id === 'du1' && Number(r.v1_rate) === 140), show(g));
+    // du1's customer is billed through Intercompany: its rates are level 3
+    // only in Dust Control (api/lib/dust-money.js).
+    const sees = name === 'DUST_L3';
+    assert(`${name}: reads the dust rows as before${sees ? '' : ', without the rates of a row billed through Intercompany'}`,
+      g.statusCode === 200 && Array.isArray(g.body.dustRows) && g.body.dustRows.some(r => r.id === 'du1'
+        && (sees ? Number(r.v1_rate) === 140 : !('v1_rate' in r) && r._money_hidden === true)), show(g));
   }
 
   console.log('\n[Intercompany: a sales value there is refused everything]');
@@ -485,6 +489,10 @@ async function main() {
     assert(`${name}: reads the billing list, amounts as stored`, g.statusCode === 200 && same(g.body.value, BILLING()), show(g));
     const entry = { id: 'n-' + name, source: 'trucking', source_id: 'new-' + name, company_id: 'c1', company_name: 'EES',
       actual_date: '2026-12-18', total_hours: 4, haul_fee: 121, total: 484, sent_at: '2026-12-18T15:00:00.000Z' };
+    // The haul it bills is in the haul log as the entry has it, as a page's
+    // send is (below level 2 no entry stands that the log's row does not
+    // build: api/lib/haul-log-level.js).
+    await put('fct_truck_division', HAULS().concat([{ id: 'new-' + name, actual_date: '2026-12-18', total_hours: 4, haul_fee: 121 }]));
     const w = await call(H.data, 'PUT', { key: BILL }, { value: [entry].concat(g.body.value || []), baseUpdatedAt: g.body.updated_at }, u);
     const after = await read(BILL);
     assert(`${name}:   and sends a row into it`, w.statusCode === 200 && Array.isArray(after) && after.length === 3 && same(after[0], entry), show(w));

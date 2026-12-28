@@ -34,6 +34,8 @@ const digests = require('./mathis-digests');
 const help    = require('./mathis-help');
 const data    = require('./mathis-data');
 const library = require('./mathis-library');
+// Loaded when used: it reads the share, the library and the PDF renderer.
+const docMake = () => require('./doc-make');
 // One file of a job's Documents tab, read through the Download button's own
 // gate (./vault-gate.js). See registerVault below.
 const vault   = require('./mathis-vault');
@@ -41,8 +43,13 @@ const vault   = require('./mathis-vault');
 // find_files): the library's by its own read rule, the job Documents tabs'
 // as GET /api/documents lists them. See ./mathis-browse.js.
 const browse  = require('./mathis-browse');
+const share   = require('./mathis-share');
 // A picture's width and height, read from its own header bytes.
 const pictures = require('./picture-size');
+// The plan sets, one sheet's reading, a set's review and a set against its
+// job's bid (plan_sets, read_plan_sheet, read_plan_review, plan_compare).
+// See ./mathis-plan-tools.js.
+const planTools = require('./mathis-plan-tools');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -118,7 +125,18 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // (./mathis-browse.js), and only its search_library results carry `names`,
 // the documents found by their title or file name alone: an older widget
 // has no renderer for either, so it gets exactly what it had.
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse'];
+// 'plans': the plan sets, a sheet's reading and a set's review drawn under
+// the reply (a 'plans' digest). Only a widget that claims it is offered the
+// plan tools (./mathis-plan-tools.js). 'compare': a plan set against its
+// job's bid drawn as a table (a 'plans' digest in mode 'compare'); a widget
+// that claims 'plans' alone has no table for it, so it is not offered
+// plan_compare.
+// 'places' (docs8 B): a chat file filed into the library's folders, posted to
+// the Safety Center or made the report logo; only a console that claims it
+// is offered those tools, and only it may confirm or undo their cards.
+// 'make': a made document's card (C, api/lib/doc-make.js): only a console
+// that claims it is offered make_document (none does until F1).
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make', 'po-file'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -126,14 +144,32 @@ const RENDER_FOR_TOOL = {
   [vault.TOOL_NAME]: 'library',
   // A folder's listing, or folders and files found by name: a 'browse' digest.
   [browse.BROWSE_TOOL]: 'browse', [browse.FIND_TOOL]: 'browse',
+  // The plan sets, a sheet's reading, a set's review: a 'plans' digest; a
+  // set against its bid: the same digest, drawn by a widget that claims 'compare'.
+  [planTools.PLAN_SETS]: 'plans', [planTools.READ_SHEET]: 'plans', [planTools.READ_REVIEW]: 'plans',
+  [planTools.PLAN_COMPARE]: 'compare',
+  // A made document: its card under the reply (Preview, Download, Save).
+  make_document: 'make',
   // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
   ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
   // The filing tools (PR 1F) draw a file card: only a console that claims
   // 'files' can show its file rows, "Not included" and the audience tick box.
   ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),
+  // The places' tools (docs8 B), after the row tools' entries above, which
+  // would otherwise claim the two row kinds' tools as 'action'.
+  ...Object.fromEntries(require('./mathis-actions/registry').PLACE_TOOLS.map(t => [t.name, 'places'])),
 };
-const MAX_RENDERS = 8;
+// docs8 D: saving a file Mathis made draws its own card, for a console that
+// claims 'make' (written after the spreads above, which would claim it as 'action').
+RENDER_FOR_TOOL.propose_save_document = 'make';
+// docs8 E: tagging people on a library file (and taking tags off) draws its
+// own card, for a console that claims 'tags' (none does until F2).
+RENDER_FOR_TOOL.propose_tag_people = 'tags';
+RENDER_FOR_TOOL.propose_untag = 'tags';
+RENDER_CAPS.push('tags');
+// How many claims are read from a request's `renders` (the console sends nine).
+const MAX_RENDERS = 16;
 
 /* What a read is FOR: answering, or only finding something out.
  *
@@ -232,6 +268,10 @@ const LISTEN_LABEL = {
   'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
   lists: 'Manage Lists and the supplier list',
   'cs-template': 'the Construction Schedule templates', scale: 'the Scale of Economy entries',
+  'sched-booking': 'Scheduler bookings', crew: 'crews',
+  job: 'job records', conschedule: 'Construction Schedules', 'fin-settings': 'the Financials bonus figures',
+  // docs8 B: a file filed in the library from chat.
+  lib: 'your Mathis library',
 };
 function listensFrom(raw) {
   if (!Array.isArray(raw)) return null;
@@ -829,10 +869,17 @@ function fileOnlyStub(base, meta) {
 
 async function loadAttachments(c, authz, ids, opts) {
   const files = Boolean(opts && opts.files);
+  // Lane G: a console that makes an order from a picture claims 'po-file'.
+  // A picture sent to the model as itself then also carries its stored read
+  // text as `anchorText`, server-only: the change layer checks the figures
+  // the model read off the picture against it. It is never sent to the model.
+  const poFile = Boolean(opts && opts.poFile);
   const out = [];
+  const made = new Map();
   for (const id of ids) {
     const meta = await library.getDocument(c, authz, id);
     if (!meta) throw new AttachmentError(404, ATTACH_NOT_READABLE);
+    if (Array.isArray(meta.madeKeys)) made.set(Number(meta.id), meta.madeKeys);
     const title = ctx.safeText(meta.title, 120) || 'Untitled';
     if (meta.status === 'uploading' || meta.status === 'processing') {
       throw new AttachmentError(409, `"${title}" is still being uploaded or read. Ask again once it is ready.`);
@@ -883,7 +930,12 @@ async function loadAttachments(c, authz, ids, opts) {
         }
         continue;
       }
-      out.push({ ...base, image: { mediaType: String(meta.contentType).toLowerCase(), data: buf.toString('base64') }, truncated: false, nextChunk: null });
+      const pic = { ...base, image: { mediaType: String(meta.contentType).toLowerCase(), data: buf.toString('base64') }, truncated: false, nextChunk: null };
+      if (poFile) {
+        const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
+        if (t && String(t.text || '').trim()) pic.anchorText = String(t.text);
+      }
+      out.push(pic);
       continue;
     }
     const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
@@ -894,6 +946,19 @@ async function loadAttachments(c, authz, ids, opts) {
       throw new AttachmentError(409, `No text could be read from "${title}"${why}, so it cannot be attached. It is still in your library.`);
     }
     out.push({ ...base, text: String(t.text), truncated: Boolean(t.truncated), nextChunk: t.nextChunk == null ? null : Number(t.nextChunk) });
+  }
+  return withMadeKeys(out, made);
+}
+
+/**
+ * docs8 D: a saved made file's keys (what it was made from) on its
+ * attachment, out of sight (not enumerable: never sent to the model or the
+ * page), for the turn's ledger (api/ai/mathis.js).
+ */
+function withMadeKeys(out, made) {
+  for (const a of out) {
+    const keys = made.get(Number(a.id));
+    if (keys) Object.defineProperty(a, 'madeKeys', { value: keys, enumerable: false });
   }
   return out;
 }
@@ -992,7 +1057,7 @@ function browseReach(authz) {
  */
 /**
  * `division` is the page the user is standing on, and it decides one thing
- * only: whether get_help is offered. Help is written for the three job pages
+ * only: whether get_help is offered. Help is written for the four job pages
  * and nothing else, so a quarry foreman is not handed a tool that would
  * describe somebody else's screen to them as if it were theirs.
  */
@@ -1130,6 +1195,18 @@ function toolsFor(scope, division, authz, opts) {
   if (!needsUnclaimedRender('search_library', renders) && offersLibrary(authz)) {
     tools.push(searchLibraryTool(), readLibraryTool(renders.includes('preview')));
   }
+  // The plan tools: a widget that draws them, a login with the library at level 1 or above somewhere.
+  if (!needsUnclaimedRender(planTools.PLAN_SETS, renders) && offersLibrary(authz) && planTools.offers(authz)) {
+    tools.push(...planTools.definitions().filter(t => !needsUnclaimedRender(t.name, renders)));
+  }
+
+  // A document made from this turn's records (C): to a console that draws
+  // its card, in the user's own unshared conversation with a turn id
+  // (opts.makeTurn, the chat's), and to a login with a library, since only
+  // the library's read route opens the draft. docMake.run checks again.
+  if (!needsUnclaimedRender('make_document', renders) && opts && opts.makeTurn === true && library.hasLibrary(authz)) {
+    tools.push(docMake().definition());
+  }
 
   // One job file's text (a contract, a change order, a permit), to a widget
   // that can list its source and a login that may open files in at least one
@@ -1150,13 +1227,17 @@ function toolsFor(scope, division, authz, opts) {
     if (wheres.length) tools.push(...browse.definitions({ wheres, divisions: vd, show: showProperty() }));
   }
 
-  const topics = help.topicsFor(division);
+  // Written help at this login's level (6.1): only topics with text at it,
+  // and this_tab only for the tab the page reports when that tab is open to
+  // this login (opts.helpTab, checked with tabVisible in api/ai/mathis.js).
+  const helpTab = opts && typeof opts.helpTab === 'string' ? opts.helpTab : null;
+  const topics = help.topicsFor(authz, division, { tab: helpTab });
   if (topics.length) {
     tools.push({
       name: 'get_help',
       description:
-        'Look up what is written down about THIS page — where a control is, which permission level a thing needs, how a screen is laid out. Use it for "how do I", "where is", "who can" questions about the interface, not for figures. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: '
-        + topics.map(t => `${t} (${help.helpFor(division, t).about})`).join('; ') + '.',
+        'Look up what is written down about THIS page — where a control is, which permission level a thing needs, how a screen is laid out. Use it for "how do I", "where is", "who can" questions about the interface, not for figures. It is written for this user\'s level: it names only the controls they have, and says which level the rest take. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: '
+        + topics.map(t => `${t} (${help.aboutOf(t, authz, division, { tab: helpTab })})`).join('; ') + '.',
       input_schema: {
         type: 'object',
         properties: {
@@ -1182,6 +1263,8 @@ const AREA_STEP = {
 };
 function stepLabel(name, input) {
   if (name === 'get_help') return 'Checking how this page works';
+  // Never the title: the model wrote it.
+  if (name === 'make_document') return 'Making the file';
   // Never a title: the step is on screen before anything was read, and an id
   // the model guessed must not be turned into a name.
   if (name === 'search_library') return 'Searching the library';
@@ -1192,6 +1275,8 @@ function stepLabel(name, input) {
   // Never a folder's or a file's name: the step is on screen before anything was read.
   if (name === browse.BROWSE_TOOL) return 'Opening a folder';
   if (name === browse.FIND_TOOL) return 'Finding files by name';
+  // Never a set's title or a sheet number: on screen before anything was read.
+  if (planTools.STEP_LABEL[name]) return planTools.STEP_LABEL[name];
   if (name === 'query_data') {
     const ds = data.registry.get(String((input && input.dataset) || ''));
     return ds ? `Querying ${ds.label.toLowerCase()}` : 'Querying company records';
@@ -1225,7 +1310,7 @@ function stepLabelFor(scope, authz, name, input) {
     if (known) held.dataset = key;
   } else if (name === 'get_my_records') {
     if (typeof i.area === 'string' && personalAreas(scope || []).includes(i.area)) held.area = i.area;
-  } else if (name === vault.TOOL_NAME || name === browse.BROWSE_TOOL || name === browse.FIND_TOOL) {
+  } else if (name === vault.TOOL_NAME || name === browse.BROWSE_TOOL || name === browse.FIND_TOOL || planTools.NAMES.includes(name)) {
     // Its label names nothing the model sent.
   } else if (typeof i.division === 'string' && reachableDivisions(scope || []).includes(i.division)) {
     held.division = i.division;
@@ -1364,6 +1449,19 @@ function focusQuery(focus, input) {
 }
 
 /**
+ * A query_data result kept for make_document (C), when the chat keeps them
+ * (c.turnResults, only for a console that claims 'make'): "q1", "q2", … in
+ * the order of this turn's results, with the engine's server-only `made`.
+ * The result itself is returned untouched: the model's copy is the same.
+ */
+function keepForMaker(c, out) {
+  if (c && Array.isArray(c.turnResults) && out && out.digest && out.made && typeof out.made === 'object') {
+    c.turnResults.push({ handle: `q${c.turnResults.length + 1}`, dataset: out.digest.dataset, made: out.made, digest: out.digest });
+  }
+  return out;
+}
+
+/**
  * Run one tool call.
  *
  * Returns { digest } on success or { error } with a sentence addressed to the
@@ -1371,8 +1469,35 @@ function focusQuery(focus, input) {
  * not have, and being told so is how it learns to say that to the user instead
  * of guessing. It is never a thrown exception, because a throw would lose the
  * turn and the question with it.
+ *
+ * Beside either, `used`: the keys of what the call drew on, for the turn
+ * ledger (./mathis-share.js). The data engine, the job files and the browse
+ * tools key their own returns; every other tool is keyed here, from its
+ * input and result, by its entry in share.TOOL_KEYS. A tool with no entry
+ * gets no keys, which makes the answer its owner's only. Nothing is added
+ * to a digest or an error.
  */
 async function runTool(c, name, input) {
+  const out = await runToolCall(c, name, input);
+  if (!out || typeof out !== 'object' || Array.isArray(out.used)) return out;
+  if (!Object.prototype.hasOwnProperty.call(share.TOOL_KEYS, name)) return share.emptyOk(out) ? { ...out, used: [] } : out;
+  return { ...out, used: share.safeKeys(() => share.keysFor(name, input, out, c), c && c.authz ? c.authz.userId : undefined) };
+}
+
+/**
+ * docs8 D: a read of a saved made file, with its own keys (the doc: key, as
+ * runTool would give it) and what the file was made from: an answer that
+ * quotes it is shown later only to who still meets those. Keys that cannot
+ * be read: its reader's only.
+ */
+function withMadeUsed(c, name, input, out, madeKeys) {
+  const uid = c && c.authz ? c.authz.userId : undefined;
+  const own = share.safeKeys(() => share.keysFor(name, input, out, c), uid);
+  const extra = madeKeys.length ? madeKeys.map(k => ({ key: k.key, detail: k.detail || {} })) : [share.onlyKey(uid)];
+  return { ...out, used: own.concat(extra) };
+}
+
+async function runToolCall(c, name, input) {
   if (name === vault.TOOL_NAME) {
     // The gate (./vault-gate.js, the Download button's own) is asked on every
     // call with this turn's roles; the division enum is only a convenience.
@@ -1386,6 +1511,14 @@ async function runTool(c, name, input) {
     // model sent widens either.
     return await browse.run(c, name, input, browseReach(c.authz));
   }
+  // A set this login may not read answers exactly like one that does not exist.
+  if (planTools.NAMES.includes(name)) {
+    // A file made later in this turn drops every money column (doc-make.js).
+    if (c && c.makeTurn) c.makeTurn.planTurn = true;
+    return await planTools.run(c, name, input);
+  }
+  // A document from this turn's results (C): it keys its own returns.
+  if (name === 'make_document') return await docMake().run(c, input);
   if (name === 'search_library' || name === 'read_library_document') {
     // The library re-derives this login's levels from c.authz (re-read this
     // turn) and filters by them in the same statement that reads; a document
@@ -1412,6 +1545,10 @@ async function runTool(c, name, input) {
     if (c.previews === true && wantsFile(name, i)) opts.maxChars = library.READ_MIN || 2000;
     const r = await library.readDocument(c, c.authz, i.id, opts);
     if (!r) return { error: 'There is no library document with that id that this user can open. Say so — do not guess what it was.' };
+    // docs8 E: a file someone tagged this login on reads as seen once read.
+    await require('./mathis-tags').seenQuietly(library._plans.sqlOf(c), c.authz, r.document && r.document.id);
+    // docs8 D: a saved made file's read keys what it was made from too.
+    if (Array.isArray(r.madeKeys)) return withMadeUsed(c, name, input, { digest: readDigest(r) }, r.madeKeys);
     return { digest: readDigest(r) };
   }
 
@@ -1427,9 +1564,9 @@ async function runTool(c, name, input) {
       if (f.error) return { error: f.error };
       const out = await data.runQuery(c, f.input || {});
       if (out && out.digest && f.injected.length) out.digest.focus = f.names;
-      return out;
+      return keepForMaker(c, out);
     }
-    return await data.runQuery(c, input || {});
+    return keepForMaker(c, await data.runQuery(c, input || {}));
   }
 
   if (name === 'get_help') {
@@ -1437,14 +1574,20 @@ async function runTool(c, name, input) {
     // never anything the model passed in. There is no division argument on
     // this tool for exactly that reason: help about a page the user is not on
     // is help about a screen they cannot check.
+    // It is written at this turn's level (c.authz, the roles read again this
+    // turn); this_tab is the tab the page reported, checked again here.
     const topic = String((input && input.topic) || '');
-    const found = help.helpFor(c.division, topic);
+    const helpTab = typeof c.helpTab === 'string' ? c.helpTab : null;
+    const found = help.helpFor(c.authz, c.division, topic, { tab: helpTab });
     if (!found) {
-      return { error: help.topicsFor(c.division).length
+      return { error: help.topicsFor(c.authz, c.division, { tab: helpTab }).length
         ? `There is nothing written down under "${topic.slice(0, 40)}".`
         : 'Nothing is written down about this page. Say you can look up figures but cannot walk them through the screen.' };
     }
-    return { help: found };
+    // The model gets topic, about, text and limits. The controls the text
+    // names go beside it, for the share ledger only (share helpKeys).
+    const { uses, ...shown } = found;
+    return { help: shown, helpUses: uses };
   }
 
   if (name === 'get_my_records') {
@@ -1553,6 +1696,7 @@ module.exports = {
   libraryForModel,
   browseForModel,
   browseReach,
+  plansForModel: planTools.plansForModel,
   attachmentIdsFrom,
   loadAttachments,
   attachmentContent,

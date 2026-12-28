@@ -181,6 +181,7 @@ const {
   truckingRowId,
   truckRowLegIndex,
   removeIcBillingEntries,
+  deleteTruckMirrorRows,
   TRUCK_TAB_FIELDS,
   MAX_INJECTED_LEGS,
   maxTaskNumber,
@@ -224,6 +225,13 @@ const {
 // mirror into Intercompany as a division nothing rolls up.
 const { IC_SOURCES } = require('./lib/ic-sources');
 const IC_SOURCE_EES_OTHER = IC_SOURCES.DUST_EES_OTHER;
+// The rows this file puts into the division tabs' lists are written through a
+// compare-and-set and taken out by one locked statement each, with their
+// tombstones, under one wait budget per request (lib/injected-stores.js).
+const {
+  injectBlob, removeFromBlob, stampInjected, droppedTombs, withWaitBudget, finishBudget, withTomb, currentTomb,
+  waitTeardownFree, teardownBegun, KINDS: TOMB_KINDS, DUST_ROW_SCOPE,
+} = require('./lib/injected-stores');
 // The Safety Center's division key and its standing activities — the only jobs
 // a safety day may be filed against. See safetyJobFor.
 const { SAFETY_DIVISION, SAFETY_JOBS } = require('./lib/safety');
@@ -1505,13 +1513,52 @@ async function insertSplitRows(sql, splitRows, entry, division, companyCode, emp
 // The row_id encodes the entry id either way ("ts<entryId>-…" from
 // insertSplitRows), so matching on both makes removal self-healing.
 // The trailing dash keeps entry 42 from matching entry 421's rows.
-async function removeSplitRows(sql, companyCode, entryId) {
+//
+// With `tomb` ({ reason, via, by }: an un-approve, a resplit, an entry
+// delete), each row removed is tombstoned in the statement that removes it
+// (record_tombstones, kind daily_row, scope the row's own division: "Deleted
+// stays deleted" in api/daily-rows.js), so a job page still holding it cannot
+// put it back and anyone reading what changed learns it went. Without — the
+// approve's rollback of rows the same call just wrote — none, and the two
+// statements are as they always were. Answers how many rows there were.
+async function removeSplitRows(sql, companyCode, entryId, tomb) {
   const like = `ts${entryId}-%`;
   const [{ cnt }] = await sql`
     SELECT COUNT(*)::int AS cnt FROM daily_tracking
     WHERE company_code = ${companyCode}
       AND (timesheet_entry_id = ${entryId} OR row_id LIKE ${like})
   `;
+  if (tomb) {
+    try {
+      await sql`
+        WITH d AS (
+          DELETE FROM daily_tracking
+          WHERE company_code = ${companyCode}
+            AND (timesheet_entry_id = ${entryId} OR row_id LIKE ${like})
+          RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+        ), t AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                         po_number, snapshot, deleted_by, via)
+          SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.reason || 'deleted'}::text,
+                 d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
+          FROM d
+          WHERE d.row_id IS NOT NULL
+          ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+            deleted_at = EXCLUDED.deleted_at, snapshot = EXCLUDED.snapshot, reason = EXCLUDED.reason,
+            po_number = EXCLUDED.po_number, parent_id = EXCLUDED.parent_id,
+            deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+          RETURNING record_tombstones.record_id
+        )
+        SELECT row_id FROM d
+      `;
+      return cnt;
+    } catch (err) {
+      // The tombstone table not there yet: the plain delete below. Anything
+      // else removed nothing, and fails the caller as a failed delete did.
+      const msg = String((err && err.message) || '');
+      if (!(err && (err.code === '42P01' || /relation "record_tombstone/i.test(msg)))) throw err;
+    }
+  }
   await sql`
     DELETE FROM daily_tracking
     WHERE company_code = ${companyCode}
@@ -1796,20 +1843,52 @@ async function saveBlobBoundSplitRows(sql, companyCode, entry, rows) {
  * trucking office had already sent and mint a new task number for it. So a
  * destination the split still posts to is left for its injector to rewrite;
  * only the ones it no longer posts to are swept here.
+ *
+ * `opts.tomb` ({ reason, via, by }: an un-approve, a resplit, an entry delete)
+ * goes to every remover, so each row removed is tombstoned in the statement
+ * that removes it; without it (the approve's rollback) none is.
  */
 async function removeSplitDestinationRows(sql, companyCode, entry, opts = {}) {
   // Destinations the caller is about to re-inject, which must NOT be swept
   // first — see the note above.
   const keep = opts.keep instanceof Set ? opts.keep : new Set();
-  let removed = 0;
-  if (!keep.has('quarry'))   removed += await removeQuarryRows(sql, companyCode, entry);
-  if (!keep.has('trucking')) removed += await removeTruckingRows(sql, companyCode, entry);
-  if (!keep.has('dust')) {
-    removed += await removeDustTrackingRows(sql, companyCode, entry);
-    removed += await removeObRows(sql, companyCode, entry);
-    removed += await removeEesOtherRows(sql, companyCode, entry);
-  }
-  return removed;
+  // opts.tomb is the reason every row taken out below is tombstoned under:
+  // each remover's default inside this run (lib/injected-stores.js withTomb).
+  return withTomb(opts.tomb, async () => {
+    let removed = 0;
+    if (!keep.has('quarry'))   removed += await removeQuarryRows(sql, companyCode, entry);
+    if (!keep.has('trucking')) removed += await removeTruckingRows(sql, companyCode, entry);
+    if (!keep.has('dust')) {
+      removed += await removeDustTrackingRows(sql, companyCode, entry);
+      removed += await removeObRows(sql, companyCode, entry);
+      removed += await removeEesOtherRows(sql, companyCode, entry);
+    }
+    return removed;
+  });
+}
+
+/**
+ * The ids an entry's rows carry in the division tabs' lists (and their
+ * Intercompany billing entries' source rows): what waitTeardownFree looks for
+ * before a teardown changes anything.
+ */
+function teardownPrefixes(entry) {
+  return [quarryRowIdPrefix(entry.id), truckingRowIdPrefix(entry.id), obRowIdPrefix(entry.id),
+    eesOtherRowIdPrefix(entry.id), dustRowIdPrefix(entry.id)];
+}
+
+/**
+ * What payroll is told when a tab's list stayed busy (another writer held it
+ * for the whole wait): before the teardown began, nothing changed; after, some
+ * rows may already be out, and doing it again finishes (every remover is
+ * keyed on the entry and does nothing twice).
+ */
+function busyAnswer(req, begun) {
+  const why = 'someone was saving one of the tabs this day posted to';
+  if (!begun) return `Nothing was changed: ${why}. Try again in a moment.`;
+  if (req.method === 'DELETE') return `Delete is not finished: ${why}, so some of its rows may still be in the tabs. The entry was not deleted. Delete it again to finish.`;
+  if (req.query && req.query.action === 'unapprove') return `Un-approve is not finished: ${why}, so some of its rows may still be in the tabs. The entry is still approved. Un-approve it again to finish.`;
+  return `The edit is not finished: ${why}, so some of its rows may not be up to date. Save the edit again to finish.`;
 }
 
 /** The blob divisions a validated split is about to post to. */
@@ -1947,14 +2026,10 @@ async function readBlobArray(sql, companyCode, blobKey) {
   return Array.isArray(v) ? v : [];
 }
 
-async function writeBlobArray(sql, companyCode, blobKey, arr) {
-  const scoped = `${companyCode}:${blobKey}`;
-  await sql`
-    INSERT INTO app_data (key, value, updated_at)
-    VALUES (${scoped}, ${JSON.stringify(arr)}, NOW())
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-  `;
-}
+// The blobs are no longer written back whole from a copy read earlier: each
+// injector's change is redone on every fresh read inside injectBlob, and each
+// remover is one statement (removeFromBlob), so an office save that lands in
+// between is kept (lib/injected-stores.js).
 
 // Resolve the human location name for a quarry job. Prefer the canonical
 // quarry_locations row; fall back to the trailing text of the job_label
@@ -2065,11 +2140,15 @@ async function insertQuarryRow(sql, companyCode, entry, activity, fields) {
   const blobKey = QUARRY_ACTIVITY_KEY[activity];
   const row = await buildQuarryRow(sql, companyCode, entry, activity, fields);
   const prefix = quarryRowIdPrefix(entry.id);
-  const arr = await readBlobArray(sql, companyCode, blobKey);
-  const next = arr.filter(r => !(r && typeof r === 'object' && String(r.id || '').startsWith(prefix)));
-  next.push(row);
-  await writeBlobArray(sql, companyCode, blobKey, next);
-  await syncForKey(sql, companyCode, blobKey, next);
+  const done = await injectBlob(sql, companyCode, blobKey, arr => {
+    const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
+    const next = arr.filter(r => !isMine(r));
+    next.push(stampInjected(row));
+    // A re-edit replaces the row: the one it takes out is tombstoned under the
+    // resplit that wrote this (none on an approve).
+    return { value: next, lifts: [row.id], tombs: droppedTombs(arr.filter(r => isMine(r) && String(r.id) !== String(row.id))) };
+  });
+  await syncForKey(sql, companyCode, blobKey, done.value, done.version);
   return row;
 }
 
@@ -2101,31 +2180,51 @@ async function insertQuarryRowsForDests(sql, companyCode, entry, dests) {
   // Crushing row back, and the only way to know it is there is to look.
   for (const blobKey of Object.values(QUARRY_ACTIVITY_KEY)) {
     const add = built.get(blobKey) || [];
-    const arr = await readBlobArray(sql, companyCode, blobKey);
     const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-    const kept = arr.filter(r => !isMine(r));
-    // Nothing of ours there and nothing of ours to add: leave the blob alone
-    // rather than racing the quarry tab's own save for a no-op write.
-    if (!add.length && kept.length === arr.length) continue;
-    const next = kept.concat(add);
-    await writeBlobArray(sql, companyCode, blobKey, next);
-    await syncForKey(sql, companyCode, blobKey, next);
+    let goneIds = [];
+    const done = await injectBlob(sql, companyCode, blobKey, arr => {
+      const kept = arr.filter(r => !isMine(r));
+      // Nothing of ours there and nothing of ours to add: leave the blob alone
+      // rather than racing the quarry tab's own save for a no-op write.
+      if (!add.length && kept.length === arr.length) return { write: false };
+      const gone = arr.filter(isMine).filter(r => !add.some(a => String(a.id) === String(r.id)));
+      goneIds = gone.map(r => String(r.id));
+      // The rows a resplit no longer writes here are tombstoned with it.
+      return { value: kept.concat(add.map(stampInjected)), lifts: add.map(r => r.id), tombs: droppedTombs(gone) };
+    });
+    if (!done.landed) continue;
+    await syncForKey(sql, companyCode, blobKey, done.value, done.version);
     // syncForKey will not delete the LAST mirror row (it short-circuits on an
     // empty array), and it has no way to know about a row that left the blob
     // while others stayed. Same explicit cleanup, same reason, as
-    // removeQuarryRows.
-    const goneIds = arr.filter(isMine).map(r => String(r.id))
-      .filter(id => !add.some(r => String(r.id) === id));
-    if (goneIds.length) {
-      if (blobKey === QUARRY_ACTIVITY_KEY.daily) {
-        await sql`DELETE FROM quarry_daily_entries WHERE company_code = ${companyCode} AND id = ANY(${goneIds})`;
-      } else {
-        await sql`DELETE FROM quarry_crushing_entries WHERE company_code = ${companyCode} AND id = ANY(${goneIds})`;
-      }
-    }
+    // removeQuarryRows — and only for an id the blob as stored now no longer
+    // holds.
+    if (goneIds.length) await deleteQuarryMirrorRows(sql, companyCode, blobKey, goneIds);
     written.push(...add);
   }
   return written;
+}
+
+/**
+ * Delete quarry mirror rows that left the blob, but only those the blob as
+ * stored at this moment no longer holds: a re-injection that put one back
+ * since keeps its mirror row.
+ */
+async function deleteQuarryMirrorRows(sql, companyCode, blobKey, ids) {
+  const scoped = `${companyCode}:${blobKey}`;
+  if (blobKey === QUARRY_ACTIVITY_KEY.daily) {
+    await sql`
+      DELETE FROM quarry_daily_entries
+       WHERE company_code = ${companyCode} AND id = ANY(${ids})
+         AND NOT EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                          WHERE a.key = ${scoped} AND t->>'id' = quarry_daily_entries.id)`;
+  } else {
+    await sql`
+      DELETE FROM quarry_crushing_entries
+       WHERE company_code = ${companyCode} AND id = ANY(${ids})
+         AND NOT EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                          WHERE a.key = ${scoped} AND t->>'id' = quarry_crushing_entries.id)`;
+  }
 }
 
 /**
@@ -2152,22 +2251,18 @@ async function quarryHasInjectedRow(sql, companyCode, entry) {
  * delete the last mirror row), the removed ids are also deleted from the
  * normalized table explicitly.
  */
-async function removeQuarryRows(sql, companyCode, entry) {
+async function removeQuarryRows(sql, companyCode, entry, tomb = currentTomb()) {
   const prefix = quarryRowIdPrefix(entry.id);
   let removedTotal = 0;
-  for (const [activity, blobKey] of Object.entries(QUARRY_ACTIVITY_KEY)) {
-    const arr = await readBlobArray(sql, companyCode, blobKey);
-    const removed = arr.filter(r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix));
+  for (const blobKey of Object.values(QUARRY_ACTIVITY_KEY)) {
+    // One statement: the rows are found in, and taken out of, the blob as it
+    // is locked — with a tombstone each when the caller names a reason.
+    const { removed, version, value } = await removeFromBlob(sql, companyCode, blobKey, { prefix, tomb });
     if (!removed.length) continue;
-    const remaining = arr.filter(r => !(r && typeof r === 'object' && String(r.id || '').startsWith(prefix)));
-    await writeBlobArray(sql, companyCode, blobKey, remaining);
-    const removedIds = removed.map(r => r.id);
-    if (activity === 'daily') {
-      await sql`DELETE FROM quarry_daily_entries WHERE company_code = ${companyCode} AND id = ANY(${removedIds})`;
-    } else {
-      await sql`DELETE FROM quarry_crushing_entries WHERE company_code = ${companyCode} AND id = ANY(${removedIds})`;
-    }
-    if (remaining.length) await syncForKey(sql, companyCode, blobKey, remaining);
+    const remaining = Array.isArray(value) ? value : [];
+    const removedIds = removed.map(r => String(r.id));
+    await deleteQuarryMirrorRows(sql, companyCode, blobKey, removedIds);
+    if (remaining.length) await syncForKey(sql, companyCode, blobKey, remaining, version);
     removedTotal += removed.length;
   }
   return removedTotal;
@@ -2232,16 +2327,17 @@ const truckFee = normalizeHaulFee;
    Rates have no normalized table (dropdown_lists stores a customer as a bare
    name), so the lists blob is the only place they exist. Read exactly as
    api/truck-division.js's ?lists=1 route reads them — the company's own key
-   first, the legacy global one behind it — and normalized the same way: a rate
+   only, never the bare one saved before companies were separated (another
+   company's prices; lib/own-records.js) — and normalized the same way: a rate
    that is blank or non-numeric is not a price, and a fee filled in from one
    would read as a figure somebody is being charged. */
 async function truckCustomerRates(sql, companyCode) {
-  const [scopedRows, legacyRows] = await Promise.all([
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`,
-  ]);
+  const { readOwn } = require('./lib/own-records');
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own prices, used as on production.
+  const scopedRows = await readOwn(sql, companyCode, 'fct_truck_division_lists');
   const asObj = v => (v && typeof v === 'object' && !Array.isArray(v)) ? v : null;
-  const lists = asObj(scopedRows[0]?.value) || asObj(legacyRows[0]?.value);
+  const lists = asObj(scopedRows[0]?.value);
   const raw   = asObj(lists && lists.rates) || {};
   const rates = {};
   for (const key of Object.keys(raw)) {
@@ -2370,15 +2466,15 @@ async function matchTruckingDriver(sql, companyCode, name) {
   if (!n) return name || '';
   // Roster source of truth is the fct_truck_division_lists blob (the
   // dropdown_lists mirror can lag in serverless — same reason api/timesheet-jobs
-  // reads the blob for the customer picker). Read the blob first, fall back to
-  // the mirror for older data.
-  const [scopedRows, legacyRows] = await Promise.all([
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':fct_truck_division_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'fct_truck_division_lists'`,
-  ]);
+  // reads the blob for the customer picker). Read the company's own blob first
+  // (never the bare key saved before companies were separated:
+  // lib/own-records.js), fall back to the mirror for older data.
+  const { readOwn } = require('./lib/own-records');
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own roster, used as on production.
+  const scopedRows = await readOwn(sql, companyCode, 'fct_truck_division_lists');
   const scoped = (scopedRows[0]?.value && typeof scopedRows[0].value === 'object') ? scopedRows[0].value : null;
-  const legacy = (legacyRows[0]?.value && typeof legacyRows[0].value === 'object') ? legacyRows[0].value : null;
-  const lists  = scoped || legacy || null;
+  const lists  = scoped || null;
   let names = (lists && Array.isArray(lists.drivers))
     ? lists.drivers.map(v => String(v || '')).filter(Boolean)
     : null;
@@ -2400,7 +2496,14 @@ async function matchTruckingDriver(sql, companyCode, name) {
 // the column set + coercions used by api/truck-division.js's _syncEntries so the
 // two writers stay compatible (a later full-list PUT from trucking.html will
 // re-upsert this same row cleanly).
-async function upsertTruckDivisionEntry(sql, companyCode, e) {
+//
+// Written only while the blob as stored at this moment holds the row: an
+// un-approve that took it out since must not have its mirror row put back.
+// With `version` (the write that put the row there), only while the row is
+// still that write's (its `_t`): a later re-approval of the same day that
+// landed first upserts its own fields, and these older ones must not follow.
+async function upsertTruckDivisionEntry(sql, companyCode, e, version = null) {
+  const scoped = `${companyCode}:${TRUCK_DIVISION_BLOB}`;
   await sql`
     INSERT INTO truck_division_entries (
       id, company_code, task_number, actual_date, driver, unit,
@@ -2408,7 +2511,7 @@ async function upsertTruckDivisionEntry(sql, companyCode, e) {
       haul_fee_override, haul_fee_payroll, customer,
       description, division, notes, qb_invoice, invoiced_date,
       invoice_sent_date, invoice_status, date_paid, updated_at
-    ) VALUES (
+    ) SELECT
       ${e.id}, ${companyCode},
       ${e.task_number || null},
       ${truckDate(e.actual_date)},
@@ -2430,7 +2533,9 @@ async function upsertTruckDivisionEntry(sql, companyCode, e) {
       ${e.invoice_status || 'Unpaid'},
       ${truckDate(e.date_paid)},
       NOW()
-    )
+     WHERE EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                    WHERE a.key = ${scoped} AND t->>'id' = ${String(e.id)}
+                      AND (${version}::text IS NULL OR t->>'_t' = ${version}::text))
     ON CONFLICT (id) DO UPDATE SET
       task_number       = EXCLUDED.task_number,
       actual_date       = EXCLUDED.actual_date,
@@ -2455,6 +2560,8 @@ async function upsertTruckDivisionEntry(sql, companyCode, e) {
       invoice_status    = EXCLUDED.invoice_status,
       date_paid         = EXCLUDED.date_paid,
       updated_at        = NOW()
+    -- Ids are one key across companies: another company's row is never written.
+    WHERE truck_division_entries.company_code = EXCLUDED.company_code
   `;
 }
 
@@ -2580,229 +2687,243 @@ async function insertTruckingRows(sql, companyCode, entry, fields = {}, flags = 
   const postsHere = i => !dustLegs || legDest(dustLegs[i] || {}) === 'ob';
 
   const prefix = truckingRowIdPrefix(entry.id);
-  const arr    = await readBlobArray(sql, companyCode, TRUCK_DIVISION_BLOB);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const priorById = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
-
-  // Nothing here now and nothing here before: every haul of an all-UB dust day,
-  // which is the common case. It must not rewrite the blob — that would race
-  // the trucking tab's own save for no reason at all. Same guard, same reason,
-  // as insertObRows.
-  if (!legs.some((_, i) => postsHere(i)) && !priorById.size) return [];
-
-  const driver = await matchTruckingDriver(sql, companyCode, entry.username);
-
-  // What the day's hours have to add up to, and the two pieces that do not come
-  // from a leg's own window — the lunch break and the travel, which both land on
-  // the first leg.
-  const work      = Number(entry.computed_hours) || 0;
-  const travel    = Number(entry.travel_hours) || 0;
-  const daySpan   = computeHours(hhmm(entry.start_time), hhmm(entry.end_time));
-  // Only ever a deduction, never a top-up: an entry whose computed_hours exceeds
-  // its own clock window is telling us something we cannot allocate to a haul,
-  // and inventing hours on leg 1 to make the arithmetic close would bill for
-  // them. Whether the legs cover the day is the approver's business, and the
-  // modal's tally is where they are told.
-  const deduction = daySpan == null ? 0 : Math.max(0, _r2(daySpan - work));
-  // An unsplit day keeps billing its own stated hours, verbatim — no window
-  // arithmetic at all. One leg is not a split: it is how the approve modal
-  // spells "the whole day", so it lands here alongside bulk approve's
-  // no-legs-at-all, and both bill the figure payroll was shown on the card.
-  const split = legs.length > 1;
-  // What is left of the lunch break to take off, as the legs are walked in
-  // order. Only ever a deduction, so it starts at the day's and runs down.
-  let owed = deduction;
-
-  // Built for EVERY leg of the day and filtered afterwards, never filtered
-  // first: the lunch deduction runs down across the legs in order, so a haul's
-  // hours would otherwise change depending on whether the haul BEFORE it
-  // happened to bill off the other grid. A leg bills what it bills.
-  const allRows = legs.map((leg, i) => {
-    // An unsplit day is the day, window and all. Its row bills computed_hours +
-    // travel_hours whatever the modal sent, so taking the times from the leg
-    // would stamp a row "11:15–15:30" against nine hours — which is what a
-    // supervisor gets by splitting a day, then removing the first haul. Either
-    // both come from the leg or neither does.
-    // A leg that states its own hours (see givenHours below) is not the whole
-    // day either, so its window is its own when it has one — the "both or
-    // neither" rule above is about a day being carved up BY its windows, and
-    // these were carved up by hours instead. Without this a four-hour haul sent
-    // over from a turf day would be stamped with the driver's full 06:00–16:30.
-    const ownWindow = split || leg.hours != null;
-    const start = (ownWindow && leg.start_time !== undefined) ? leg.start_time : hhmm(entry.start_time);
-    const end   = (ownWindow && leg.end_time   !== undefined) ? leg.end_time   : hhmm(entry.end_time);
-    const span  = computeHours(start, end);
-    // Hours stated outright, which is what a row SENT here from another
-    // division's split grid carries. That grid balances against the entry's own
-    // hours to the cent before anything is written, so the figure it allocated
-    // to this haul is already the answer — deriving it a second time from a
-    // clock window would let the two disagree, and the window is the half
-    // nobody typed. Server-set only: validateTruckingLeg drops the key, so no
-    // client can put an hour figure on a leg that a window should have priced.
-    //
-    // The lunch walk below is deliberately skipped for these. `owed` exists to
-    // take the break off a day being carved into windows; a leg that states its
-    // hours has already had it taken off upstream.
-    const givenHours = leg.hours == null ? null : _r2(Number(leg.hours) || 0);
-    let hours;
-    if (givenHours != null) {
-      hours = givenHours;
-    } else if (!split) {
-      hours = _r2(work + travel);
-    } else {
-      // A leg of a split day bills its own window and nothing else. Cleared
-      // times leave it at zero rather than falling back to the day, which on a
-      // split would bill the whole day again on one haul; the modal refuses to
-      // save a haul with no hours, so this is the belt to that brace.
-      //
-      // The lunch break comes off the first haul, and anything the first haul
-      // is too short to absorb comes off the next one, and the one after that.
-      // Clamping it at the first leg instead meant a day split 05:00–05:30 /
-      // 05:30–17:30 against an hour of lunch billed 12 hours for 11.5 approved
-      // — half an hour of unpaid break invoiced at the haul fee, with nothing
-      // on screen saying the day had stopped adding up.
-      const span0 = span == null ? 0 : span;
-      const take  = Math.min(span0, owed);
-      owed = _r2(owed - take);
-      const base  = span == null ? 0 : Math.max(0, _r2(span0 - take));
-      hours = i === 0 ? _r2(base + travel) : base;
-    }
-    return {
-      // Stable per entry and leg, not stamped with Date.now() — see
-      // truckingRowId. A fresh id on every re-injection orphaned the row's
-      // Intercompany billing entry, which then got read back as a lost row and
-      // rebuilt as a duplicate of the work payroll had just corrected.
-      id:                truckingRowId(entry.id, i + 1),
-      task_number:       '',
-      actual_date:       workDate,
-      driver,
-      unit,
-      actual_start:      hhmm(start),
-      actual_end:        hhmm(end),
-      total_hours:       hours,
-      haul_fee:          leg.haul_fee !== undefined ? leg.haul_fee : dayFee,
-      customer:          leg.company !== undefined && leg.company !== ''
-        ? safeStr(leg.company, 500) || dayCustomer
-        : dayCustomer,
-      description:       safeStr(entry.truck_description, 2000) || '',
-      division,                     // entered on the payroll side
-      notes:             entry.notes || '',
-      qb_invoice:        '',
-      invoiced_date:     '',
-      invoice_sent_date: '',
-      invoice_status:    'Unpaid',
-      date_paid:         '',
-    };
-  });
-
-  // The legs this tab actually bills. The ones dropped here are pruned below
-  // like any other leg the day no longer has — same list, same Intercompany
-  // cleanup — which is what makes flipping a haul from material to UB a move
-  // rather than a duplicate.
-  const rows = allRows.filter((_, i) => postsHere(i));
-
-  // The hauls nobody priced: no fee on the leg, and none on the day either.
-  // Kept as ids rather than positions, because `rows` is `allRows` minus the
-  // legs the dust office bills off its own grid — an index into one is not an
-  // index into the other.
-  const unpricedIds = new Set(
-    allRows.filter((_, i) => (legs[i] || {}).haul_fee === undefined && !dayFeeGiven)
-           .map(r => r.id));
-
-  // Carry over the invoice columns the trucking office owns on each row. Every
-  // cost field is payroll's and is rewritten from the entry, but the office
-  // fills in the QB number and the invoiced/paid dates on the locked row — and
-  // correcting an entry's hours must not wipe the billing history off a row
-  // that has already been invoiced. Same rule as EES_OTHER_TAB_FIELDS.
-  //
-  // Matched by id AND by customer, because a leg id is positional: remove the
-  // first haul of a two-haul day and the second one is rewritten under the id
-  // the first used. Carrying on id alone then moved the first customer's QB
-  // number, invoiced date and "Paid" status onto the second customer's row —
-  // work they had never been invoiced for, marked as already settled, with the
-  // real invoiced row deleted in the same save. A slot whose occupant changed
-  // starts its invoice sub-row clean; the office fills it in as they would for
-  // any other new haul.
   const sameHaul  = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
-  for (const row of rows) {
-    const prev = priorById.get(row.id);
-    if (!prev || !sameHaul(prev.customer, row.customer)) continue;
-    for (const f of TRUCK_TAB_FIELDS) {
-      if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+  // The driver is looked up once, on the first attempt that needs it; the
+  // rows are built again from each fresh read of the blob (injectBlob), so an
+  // office save that landed in between is kept and the task numbers count its
+  // rows.
+  let driver;
+  let priorById = new Map();
+  let posted = [];
+  const done = await injectBlob(sql, companyCode, TRUCK_DIVISION_BLOB, async arr => {
+    priorById = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
+
+    // Nothing here now and nothing here before: every haul of an all-UB dust day,
+    // which is the common case. It must not rewrite the blob — that would race
+    // the trucking tab's own save for no reason at all. Same guard, same reason,
+    // as insertObRows.
+    if (!legs.some((_, i) => postsHere(i)) && !priorById.size) return { write: false };
+
+    if (driver === undefined) driver = await matchTruckingDriver(sql, companyCode, entry.username);
+
+    // What the day's hours have to add up to, and the two pieces that do not come
+    // from a leg's own window — the lunch break and the travel, which both land on
+    // the first leg.
+    const work      = Number(entry.computed_hours) || 0;
+    const travel    = Number(entry.travel_hours) || 0;
+    const daySpan   = computeHours(hhmm(entry.start_time), hhmm(entry.end_time));
+    // Only ever a deduction, never a top-up: an entry whose computed_hours exceeds
+    // its own clock window is telling us something we cannot allocate to a haul,
+    // and inventing hours on leg 1 to make the arithmetic close would bill for
+    // them. Whether the legs cover the day is the approver's business, and the
+    // modal's tally is where they are told.
+    const deduction = daySpan == null ? 0 : Math.max(0, _r2(daySpan - work));
+    // An unsplit day keeps billing its own stated hours, verbatim — no window
+    // arithmetic at all. One leg is not a split: it is how the approve modal
+    // spells "the whole day", so it lands here alongside bulk approve's
+    // no-legs-at-all, and both bill the figure payroll was shown on the card.
+    const split = legs.length > 1;
+    // What is left of the lunch break to take off, as the legs are walked in
+    // order. Only ever a deduction, so it starts at the day's and runs down.
+    let owed = deduction;
+
+    // Built for EVERY leg of the day and filtered afterwards, never filtered
+    // first: the lunch deduction runs down across the legs in order, so a haul's
+    // hours would otherwise change depending on whether the haul BEFORE it
+    // happened to bill off the other grid. A leg bills what it bills.
+    const allRows = legs.map((leg, i) => {
+      // An unsplit day is the day, window and all. Its row bills computed_hours +
+      // travel_hours whatever the modal sent, so taking the times from the leg
+      // would stamp a row "11:15–15:30" against nine hours — which is what a
+      // supervisor gets by splitting a day, then removing the first haul. Either
+      // both come from the leg or neither does.
+      // A leg that states its own hours (see givenHours below) is not the whole
+      // day either, so its window is its own when it has one — the "both or
+      // neither" rule above is about a day being carved up BY its windows, and
+      // these were carved up by hours instead. Without this a four-hour haul sent
+      // over from a turf day would be stamped with the driver's full 06:00–16:30.
+      const ownWindow = split || leg.hours != null;
+      const start = (ownWindow && leg.start_time !== undefined) ? leg.start_time : hhmm(entry.start_time);
+      const end   = (ownWindow && leg.end_time   !== undefined) ? leg.end_time   : hhmm(entry.end_time);
+      const span  = computeHours(start, end);
+      // Hours stated outright, which is what a row SENT here from another
+      // division's split grid carries. That grid balances against the entry's own
+      // hours to the cent before anything is written, so the figure it allocated
+      // to this haul is already the answer — deriving it a second time from a
+      // clock window would let the two disagree, and the window is the half
+      // nobody typed. Server-set only: validateTruckingLeg drops the key, so no
+      // client can put an hour figure on a leg that a window should have priced.
+      //
+      // The lunch walk below is deliberately skipped for these. `owed` exists to
+      // take the break off a day being carved into windows; a leg that states its
+      // hours has already had it taken off upstream.
+      const givenHours = leg.hours == null ? null : _r2(Number(leg.hours) || 0);
+      let hours;
+      if (givenHours != null) {
+        hours = givenHours;
+      } else if (!split) {
+        hours = _r2(work + travel);
+      } else {
+        // A leg of a split day bills its own window and nothing else. Cleared
+        // times leave it at zero rather than falling back to the day, which on a
+        // split would bill the whole day again on one haul; the modal refuses to
+        // save a haul with no hours, so this is the belt to that brace.
+        //
+        // The lunch break comes off the first haul, and anything the first haul
+        // is too short to absorb comes off the next one, and the one after that.
+        // Clamping it at the first leg instead meant a day split 05:00–05:30 /
+        // 05:30–17:30 against an hour of lunch billed 12 hours for 11.5 approved
+        // — half an hour of unpaid break invoiced at the haul fee, with nothing
+        // on screen saying the day had stopped adding up.
+        const span0 = span == null ? 0 : span;
+        const take  = Math.min(span0, owed);
+        owed = _r2(owed - take);
+        const base  = span == null ? 0 : Math.max(0, _r2(span0 - take));
+        hours = i === 0 ? _r2(base + travel) : base;
+      }
+      return {
+        // Stable per entry and leg, not stamped with Date.now() — see
+        // truckingRowId. A fresh id on every re-injection orphaned the row's
+        // Intercompany billing entry, which then got read back as a lost row and
+        // rebuilt as a duplicate of the work payroll had just corrected.
+        id:                truckingRowId(entry.id, i + 1),
+        task_number:       '',
+        actual_date:       workDate,
+        driver,
+        unit,
+        actual_start:      hhmm(start),
+        actual_end:        hhmm(end),
+        total_hours:       hours,
+        haul_fee:          leg.haul_fee !== undefined ? leg.haul_fee : dayFee,
+        customer:          leg.company !== undefined && leg.company !== ''
+          ? safeStr(leg.company, 500) || dayCustomer
+          : dayCustomer,
+        description:       safeStr(entry.truck_description, 2000) || '',
+        division,                     // entered on the payroll side
+        notes:             entry.notes || '',
+        qb_invoice:        '',
+        invoiced_date:     '',
+        invoice_sent_date: '',
+        invoice_status:    'Unpaid',
+        date_paid:         '',
+      };
+    });
+
+    // The legs this tab actually bills. The ones dropped here are pruned below
+    // like any other leg the day no longer has — same list, same Intercompany
+    // cleanup — which is what makes flipping a haul from material to UB a move
+    // rather than a duplicate.
+    const rows = allRows.filter((_, i) => postsHere(i));
+
+    // The hauls nobody priced: no fee on the leg, and none on the day either.
+    // Kept as ids rather than positions, because `rows` is `allRows` minus the
+    // legs the dust office bills off its own grid — an index into one is not an
+    // index into the other.
+    const unpricedIds = new Set(
+      allRows.filter((_, i) => (legs[i] || {}).haul_fee === undefined && !dayFeeGiven)
+             .map(r => r.id));
+
+    // Carry over the invoice columns the trucking office owns on each row. Every
+    // cost field is payroll's and is rewritten from the entry, but the office
+    // fills in the QB number and the invoiced/paid dates on the locked row — and
+    // correcting an entry's hours must not wipe the billing history off a row
+    // that has already been invoiced. Same rule as EES_OTHER_TAB_FIELDS.
+    //
+    // Matched by id AND by customer, because a leg id is positional: remove the
+    // first haul of a two-haul day and the second one is rewritten under the id
+    // the first used. Carrying on id alone then moved the first customer's QB
+    // number, invoiced date and "Paid" status onto the second customer's row —
+    // work they had never been invoiced for, marked as already settled, with the
+    // real invoiced row deleted in the same save. A slot whose occupant changed
+    // starts its invoice sub-row clean; the office fills it in as they would for
+    // any other new haul.
+    for (const row of rows) {
+      const prev = priorById.get(row.id);
+      if (!prev || !sameHaul(prev.customer, row.customer)) continue;
+      for (const f of TRUCK_TAB_FIELDS) {
+        if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+      }
     }
-  }
 
-  // ── A haul nobody priced bills its customer's agreed rate ──────────────
-  // The last stop for a fee, after the approve modal's own pre-fill and before
-  // the row is written. It fires only where the payload asked no fee question of
-  // anybody — bulk approve pricing a card that spans customers, or a client too
-  // old to send one — so a fee typed in the modal, a blank one deliberately
-  // cleared there, and a leg priced on its own all stand exactly as sent.
-  //
-  // Read FORWARD ONLY, onto a haul still unpriced, which is the rule the tab and
-  // the modal both apply: re-pricing a customer in Manage Lists must never
-  // silently restate a haul that has already gone out the door. A customer with
-  // no rate set is left blank, exactly as before — there is nothing to fill it
-  // from — and the fee is filled in from Edit Row, or a rate is set beside that
-  // customer's name and the next approval carries it.
-  const unpriced = rows.filter(r => unpricedIds.has(r.id) && r.haul_fee === '' && r.customer);
-  if (unpriced.length) {
-    const rates = await truckCustomerRates(sql, companyCode);
-    for (const row of unpriced) {
-      // Through the same gate a typed fee goes through, and only written when
-      // it comes back a number. The Manage Lists normalizer keeps a rate on
-      // parseFloat, which "121/hr" passes and Number() does not — and a rate
-      // this cannot read is not one to invent a figure from. The row stays
-      // blank, exactly as it would with no rate set at all.
-      const { value, error } = truckFee(truckRateFor(rates, row.customer));
-      if (!error && value !== '') row.haul_fee = value;
+    // ── A haul nobody priced bills its customer's agreed rate ──────────────
+    // The last stop for a fee, after the approve modal's own pre-fill and before
+    // the row is written. It fires only where the payload asked no fee question of
+    // anybody — bulk approve pricing a card that spans customers, or a client too
+    // old to send one — so a fee typed in the modal, a blank one deliberately
+    // cleared there, and a leg priced on its own all stand exactly as sent.
+    //
+    // Read FORWARD ONLY, onto a haul still unpriced, which is the rule the tab and
+    // the modal both apply: re-pricing a customer in Manage Lists must never
+    // silently restate a haul that has already gone out the door. A customer with
+    // no rate set is left blank, exactly as before — there is nothing to fill it
+    // from — and the fee is filled in from Edit Row, or a rate is set beside that
+    // customer's name and the next approval carries it.
+    const unpriced = rows.filter(r => unpricedIds.has(r.id) && r.haul_fee === '' && r.customer);
+    if (unpriced.length) {
+      const rates = await truckCustomerRates(sql, companyCode);
+      for (const row of unpriced) {
+        // Through the same gate a typed fee goes through, and only written when
+        // it comes back a number. The Manage Lists normalizer keeps a rate on
+        // parseFloat, which "121/hr" passes and Number() does not — and a rate
+        // this cannot read is not one to invent a figure from. The row stays
+        // blank, exactly as it would with no rate set at all.
+        const { value, error } = truckFee(truckRateFor(rates, row.customer));
+        if (!error && value !== '') row.haul_fee = value;
+      }
     }
-  }
 
-  // ── The office's backup fee has the last word ─────────────────────────
-  // Every cost column above was rewritten from the entry, this one included.
-  // But haul_fee is the one an office edit can be standing against: the tab
-  // lets an unpriced haul be priced where it is billed (TRUCK_TAB_FIELDS
-  // carries haul_fee_override across a re-approval, the same way it carries the
-  // QB number), and a correction to the day's hours must not quietly restate a
-  // fee somebody has already invoiced under.
-  //
-  // Payroll's own figure is still recorded — it goes to haul_fee_payroll, so
-  // the tab can show what the override is disagreeing with and hand the row
-  // back with one click — and an override that agrees with it is dropped. See
-  // "The backup haul fee" in lib/truck-injected.js.
-  for (const row of rows) applyHaulFeeOverride(row);
+    // ── The office's backup fee has the last word ─────────────────────────
+    // Every cost column above was rewritten from the entry, this one included.
+    // But haul_fee is the one an office edit can be standing against: the tab
+    // lets an unpriced haul be priced where it is billed (TRUCK_TAB_FIELDS
+    // carries haul_fee_override across a re-approval, the same way it carries the
+    // QB number), and a correction to the day's hours must not quietly restate a
+    // fee somebody has already invoiced under.
+    //
+    // Payroll's own figure is still recorded — it goes to haul_fee_payroll, so
+    // the tab can show what the override is disagreeing with and hand the row
+    // back with one click — and an override that agrees with it is dropped. See
+    // "The backup haul fee" in lib/truck-injected.js.
+    for (const row of rows) applyHaulFeeOverride(row);
 
-  // Number each row out of the tab's own TR-#### series, so a haul that came
-  // from a timesheet is identifiable in the Task Number column — and on the
-  // invoice and in Intercompany billing — exactly like one the office typed.
-  // Until this, an injected row carried a blank there.
-  //
-  // Minted here rather than in the page because injected-blob-guard takes every
-  // column but TRUCK_TAB_FIELDS from the server's copy of the row, so a number
-  // written by the tab would not survive its next save. Rows already in the
-  // blob, manual ones included, set the high-water mark: one series covers the
-  // division.
-  //
-  // Carried across a re-approval on the same terms as the invoice columns —
-  // same id AND same customer. Correcting a day's hours leaves the number
-  // alone, so a haul keeps the number it was invoiced under. A leg whose
-  // occupant changed (remove the first haul of a two-haul day and the second is
-  // rewritten under the first one's id) is different work and takes a fresh
-  // number, rather than inheriting one the office has already billed another
-  // customer under.
-  let nextTask = maxTaskNumber(arr);
-  for (const row of rows) {
-    const prev    = priorById.get(row.id);
-    const carried = (prev && sameHaul(prev.customer, row.customer))
-      ? String(prev.task_number || '').trim()
-      : '';
-    row.task_number = carried || formatTaskNumber(++nextTask);
-  }
+    // Number each row out of the tab's own TR-#### series, so a haul that came
+    // from a timesheet is identifiable in the Task Number column — and on the
+    // invoice and in Intercompany billing — exactly like one the office typed.
+    // Until this, an injected row carried a blank there.
+    //
+    // Minted here rather than in the page because injected-blob-guard takes every
+    // column but TRUCK_TAB_FIELDS from the server's copy of the row, so a number
+    // written by the tab would not survive its next save. Rows already in the
+    // blob, manual ones included, set the high-water mark: one series covers the
+    // division.
+    //
+    // Carried across a re-approval on the same terms as the invoice columns —
+    // same id AND same customer. Correcting a day's hours leaves the number
+    // alone, so a haul keeps the number it was invoiced under. A leg whose
+    // occupant changed (remove the first haul of a two-haul day and the second is
+    // rewritten under the first one's id) is different work and takes a fresh
+    // number, rather than inheriting one the office has already billed another
+    // customer under.
+    let nextTask = maxTaskNumber(arr);
+    for (const row of rows) {
+      const prev    = priorById.get(row.id);
+      const carried = (prev && sameHaul(prev.customer, row.customer))
+        ? String(prev.task_number || '').trim()
+        : '';
+      row.task_number = carried || formatTaskNumber(++nextTask);
+    }
 
-  const next = arr.filter(r => !isMine(r));
-  next.push(...rows);
-  await writeBlobArray(sql, companyCode, TRUCK_DIVISION_BLOB, next);
+    const next = arr.filter(r => !isMine(r));
+    next.push(...rows.map(stampInjected));
+    posted = rows;
+    // A haul a resplit dropped (two corrected to one) is tombstoned in the
+    // same write that drops it (none on an approve).
+    const written = new Set(rows.map(r => String(r.id)));
+    return { value: next, lifts: rows.map(r => r.id), tombs: droppedTombs(arr.filter(r => isMine(r) && !written.has(String(r.id)))) };
+  });
+  if (!done.landed) return [];
+  const rows = posted;
 
   // Rows under an id we did NOT just write: legs a re-edit dropped (three
   // customers corrected down to two), plus leftovers from the era of
@@ -2814,16 +2935,16 @@ async function insertTruckingRows(sql, companyCode, entry, fields = {}, flags = 
   const kept     = new Set(rows.map(r => r.id));
   const staleIds = [...priorById.keys()].filter(id => id && !kept.has(id));
   if (staleIds.length) {
-    await sql`DELETE FROM truck_division_entries WHERE company_code = ${companyCode} AND id = ANY(${staleIds})`;
+    await deleteTruckMirrorRows(sql, companyCode, staleIds);
     // Non-fatal: leaving a billing entry behind bills for a row that no longer
     // exists, but failing here would roll back an otherwise-good approval.
     try {
-      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, staleIds);
+      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, staleIds, currentTomb());
     } catch (err) {
       console.error('[timesheet-entries] clearing stale IC billing failed:', err.message);
     }
   }
-  for (const row of rows) await upsertTruckDivisionEntry(sql, companyCode, row);
+  for (const row of rows) await upsertTruckDivisionEntry(sql, companyCode, row, done.version);
 
   // APPROVING is a deliberate statement that this work counts, so it undoes an
   // earlier Intercompany removal rather than being silently overruled by it —
@@ -2894,42 +3015,50 @@ async function insertEesOtherRow(sql, companyCode, entry) {
   const customer = safeStr(entry.job_label, 500) || safeStr(entry.job_id, 500) || '';
 
   const prefix = eesOtherRowIdPrefix(entry.id);
-  const arr    = await readBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const prev   = arr.find(isMine) || null;
+  // Built again from each fresh read of the blob (injectBlob), so the dust
+  // office's rate is carried from the row as it is stored at the write.
+  const build = arr => {
+    const prev   = arr.find(isMine) || null;
 
-  const row = {
-    // Stable, not stamped with Date.now(): there is only ever one row per
-    // entry, and Intercompany keys its billing entry off this id. A fresh id on
-    // every re-injection would orphan that entry — the reconciler would drop it
-    // (losing its sent_at and any Intercompany-side invoice/payment dates) and
-    // mint a replacement. Re-injecting is now genuinely idempotent.
-    id:            `${prefix}row`,
-    actual_date:   workDate,
-    actual_start:  hhmm(entry.start_time),
-    actual_end:    hhmm(entry.end_time),
-    actual_hours:  _r2(Number(entry.computed_hours) || 0),
-    driver:        entry.username || '',
-    unit:          safeStr(entry.ees_unit, 100)      || '',
-    customer:      safeStr(entry.ees_customer, 500)  || customer,
-    location:      safeStr(entry.ees_location, 500)  || '',
-    name:          safeStr(entry.ees_name, 500)      || '',
-    job_number:    safeStr(entry.ees_job_number, 100) || '',
-    billing:       safeStr(entry.ees_billing, 50)    || 'Non-Billable',
-    activity:      entry.job_id === 'ees:washing' ? 'Washing' : 'Pre Loading',
-    rate:          '',
-    comments:      entry.notes || '',
-  };
-  // Carry over anything the dust office already filled in on the prior row.
-  if (prev) {
-    for (const f of EES_OTHER_TAB_FIELDS) {
-      if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+    const row = {
+      // Stable, not stamped with Date.now(): there is only ever one row per
+      // entry, and Intercompany keys its billing entry off this id. A fresh id on
+      // every re-injection would orphan that entry — the reconciler would drop it
+      // (losing its sent_at and any Intercompany-side invoice/payment dates) and
+      // mint a replacement. Re-injecting is now genuinely idempotent.
+      id:            `${prefix}row`,
+      actual_date:   workDate,
+      actual_start:  hhmm(entry.start_time),
+      actual_end:    hhmm(entry.end_time),
+      actual_hours:  _r2(Number(entry.computed_hours) || 0),
+      driver:        entry.username || '',
+      unit:          safeStr(entry.ees_unit, 100)      || '',
+      customer:      safeStr(entry.ees_customer, 500)  || customer,
+      location:      safeStr(entry.ees_location, 500)  || '',
+      name:          safeStr(entry.ees_name, 500)      || '',
+      job_number:    safeStr(entry.ees_job_number, 100) || '',
+      billing:       safeStr(entry.ees_billing, 50)    || 'Non-Billable',
+      activity:      entry.job_id === 'ees:washing' ? 'Washing' : 'Pre Loading',
+      rate:          '',
+      comments:      entry.notes || '',
+    };
+    // Carry over anything the dust office already filled in on the prior row.
+    if (prev) {
+      for (const f of EES_OTHER_TAB_FIELDS) {
+        if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+      }
     }
-  }
+    return row;
+  };
 
-  const next = arr.filter(r => !isMine(r));
-  next.push(row);
-  await writeBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB, next);
+  let row;
+  await injectBlob(sql, companyCode, DUST_EES_OTHER_BLOB, arr => {
+    row = build(arr);
+    const next = arr.filter(r => !isMine(r));
+    next.push(stampInjected(row));
+    return { value: next, lifts: [row.id], tombs: droppedTombs(arr.filter(r => isMine(r) && String(r.id) !== String(row.id))) };
+  });
 
   // Non-fatal: a failure here leaves the row suppressed, which the tab shows
   // as "Removed in IC" rather than hiding — whereas throwing would roll back
@@ -3034,44 +3163,53 @@ async function insertEesOtherRows(sql, companyCode, entry, legs, flags = {}) {
 
   const prefix = eesOtherRowIdPrefix(entry.id);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const arr    = await readBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB);
-  const prior  = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
+  // Built again from each fresh read of the blob (injectBlob); the roster is
+  // looked up once.
+  let driver;
+  let prior = new Map();
+  let rows = [];
+  const done = await injectBlob(sql, companyCode, DUST_EES_OTHER_BLOB, async arr => {
+    prior = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
 
-  // Nothing here now and nothing here before: every haul of an ordinary billed
-  // day, which is the common case. It must not rewrite the blob — that would
-  // race the dust tab's own save for no reason at all. Same guard, same reason,
-  // as insertObRows.
-  if (!mine.length && !prior.size) return [];
+    // Nothing here now and nothing here before: every haul of an ordinary billed
+    // day, which is the common case. It must not rewrite the blob — that would
+    // race the dust tab's own save for no reason at all. Same guard, same reason,
+    // as insertObRows.
+    if (!mine.length && !prior.size) return { write: false };
 
-  const rows = [];
-  if (mine.length) {
-    // The dust office's own roster, so the Driver column reads as a driver the
-    // tab recognises rather than a login. Same call insertObRows makes.
-    const driver = await matchDustEmployee(sql, companyCode, entry.username);
-    for (const { index, fields } of mine) {
-      const row  = buildEesHaulRow(entry, fields, index, driver);
-      // Carry over the one column the dust office owns — but only while the
-      // slot still holds the same haul. A leg id is positional, so removing the
-      // first haul of a two-haul day rewrites the second under the first one's
-      // id, and carrying on id alone would move one customer's rate onto
-      // another's row. Same rule, same reason, as the other two grids.
-      const prev = prior.get(row.id);
-      const same = prev
-        && String(prev.customer || '').trim().toLowerCase() === String(row.customer || '').trim().toLowerCase();
-      if (prev && same) {
-        for (const f of EES_OTHER_TAB_FIELDS) {
-          if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+    rows = [];
+    if (mine.length) {
+      // The dust office's own roster, so the Driver column reads as a driver the
+      // tab recognises rather than a login. Same call insertObRows makes.
+      if (driver === undefined) driver = await matchDustEmployee(sql, companyCode, entry.username);
+      for (const { index, fields } of mine) {
+        const row  = buildEesHaulRow(entry, fields, index, driver);
+        // Carry over the one column the dust office owns — but only while the
+        // slot still holds the same haul. A leg id is positional, so removing the
+        // first haul of a two-haul day rewrites the second under the first one's
+        // id, and carrying on id alone would move one customer's rate onto
+        // another's row. Same rule, same reason, as the other two grids.
+        const prev = prior.get(row.id);
+        const same = prev
+          && String(prev.customer || '').trim().toLowerCase() === String(row.customer || '').trim().toLowerCase();
+        if (prev && same) {
+          for (const f of EES_OTHER_TAB_FIELDS) {
+            if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+          }
         }
+        rows.push(row);
       }
-      rows.push(row);
     }
-  }
 
-  // One pass: everything that is not ours stays exactly where it was, and ours
-  // are appended in leg order.
+    // One pass: everything that is not ours stays exactly where it was, and ours
+    // are appended in leg order.
+    const next = arr.filter(r => !isMine(r)).concat(rows.map(stampInjected));
+    // A leg a resplit dropped is tombstoned in the same write (none on an approve).
+    const written = new Set(rows.map(r => String(r.id)));
+    return { value: next, lifts: rows.map(r => r.id), tombs: droppedTombs(arr.filter(r => isMine(r) && !written.has(String(r.id)))) };
+  });
+  if (!done.landed) return [];
   const keep = new Set(rows.map(r => r.id));
-  const next = arr.filter(r => !isMine(r)).concat(rows);
-  await writeBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB, next);
 
   // Rows this entry used to have and no longer does — a leg removed, or one
   // re-pointed at a grid that does bill. The blob write above has dropped them;
@@ -3085,7 +3223,7 @@ async function insertEesOtherRows(sql, companyCode, entry, legs, flags = {}) {
   const dropped = [...prior.keys()].filter(id => !keep.has(id));
   if (dropped.length) {
     try {
-      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_EES_OTHER, dropped);
+      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_EES_OTHER, dropped, currentTomb());
     } catch (err) {
       console.error('[timesheet-entries] removing EES IC billing entries failed:', err.message);
     }
@@ -3128,15 +3266,27 @@ async function clearIcSuppression(sql, companyCode, source, sourceId) {
   // comes back. jsonb_agg rebuilds the array inside the UPDATE, so there is no
   // window. The EXISTS guard keeps it from touching the row (or updated_at)
   // when there was nothing to clear.
+  //
+  // The same statement lifts the billing entry's own tombstone (ic_billing,
+  // keyed "<source>:<source_id>", written when an un-approve or a sweep took
+  // the entry away) on every call — an un-approve records nothing in the
+  // removed list, so the usual un-approve and re-approve writes nothing above
+  // and the lift must not wait on it.
   const scoped = `${companyCode}:${IC_REMOVED_BLOB}`;
   const rows = await sql`
+    WITH lift AS (
+      DELETE FROM record_tombstones
+       WHERE company_code = ${companyCode} AND kind = ${TOMB_KINDS.icBilling}
+         AND scope = 'fct_intercompany_billing_entries' AND record_id = ${`${source}:${sourceId}`}
+      RETURNING 1
+    )
     UPDATE app_data
        SET value = COALESCE((
              SELECT jsonb_agg(t)
                FROM jsonb_array_elements(value) AS t
               WHERE NOT (t->>'source' = ${source} AND t->>'source_id' = ${sourceId})
            ), '[]'::jsonb),
-           updated_at = NOW()
+           updated_at = GREATEST(date_trunc('milliseconds', clock_timestamp()), date_trunc('milliseconds', app_data.updated_at) + interval '1 millisecond')
      WHERE key = ${scoped}
        AND jsonb_typeof(value) = 'array'
        AND EXISTS (
@@ -3154,13 +3304,10 @@ async function clearIcSuppression(sql, companyCode, source, sourceId) {
 /**
  * Remove every EES Other row injected from this entry. Returns the count.
  */
-async function removeEesOtherRows(sql, companyCode, entry) {
+async function removeEesOtherRows(sql, companyCode, entry, tomb = currentTomb()) {
   const prefix    = eesOtherRowIdPrefix(entry.id);
-  const arr       = await readBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB);
-  const isMine    = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const removed   = arr.filter(isMine);
-  if (!removed.length) return 0;
-  await writeBlobArray(sql, companyCode, DUST_EES_OTHER_BLOB, arr.filter(r => !isMine(r)));
+  // One statement, with a tombstone per row when the caller names a reason.
+  const { removed } = await removeFromBlob(sql, companyCode, DUST_EES_OTHER_BLOB, { prefix, tomb });
   return removed.length;
 }
 
@@ -3179,23 +3326,21 @@ async function removeEesOtherRows(sql, companyCode, entry) {
  * or payment dates on the entry go with it; that is the intended trade, since
  * the work it billed for is no longer approved.
  */
-async function removeTruckingRows(sql, companyCode, entry) {
+async function removeTruckingRows(sql, companyCode, entry, tomb = currentTomb()) {
   const prefix    = truckingRowIdPrefix(entry.id);
-  const isMine    = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const arr       = await readBlobArray(sql, companyCode, TRUCK_DIVISION_BLOB);
-  const removed   = arr.filter(isMine);
+  // One statement, with a tombstone per row when the caller names a reason.
+  const { removed } = await removeFromBlob(sql, companyCode, TRUCK_DIVISION_BLOB, { prefix, tomb });
   if (!removed.length) return 0;
-  await writeBlobArray(sql, companyCode, TRUCK_DIVISION_BLOB, arr.filter(r => !isMine(r)));
   const removedIds = removed.map(r => String(r.id)).filter(Boolean);
   if (removedIds.length) {
-    await sql`DELETE FROM truck_division_entries WHERE company_code = ${companyCode} AND id = ANY(${removedIds})`;
+    await deleteTruckMirrorRows(sql, companyCode, removedIds);
     // Non-fatal. Throwing would fail the un-approve after the row is already
     // gone, and the retry would find nothing to remove and return early — so
     // the billing entry would be stranded by the very error meant to protect
     // it. Reported instead; the read-time sweep and the trucking page's own
     // reconciler both prune a billing entry whose row no longer exists.
     try {
-      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, removedIds);
+      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_TRUCKING, removedIds, tomb);
     } catch (err) {
       console.error('[timesheet-entries] removing IC billing entries failed:', err.message);
     }
@@ -3679,7 +3824,16 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
     }
   }
 
+  // The insert lifts the row's dust_row tombstone (an un-approve or a sweep
+  // wrote it), in the same statement, so a re-approval puts the row back for
+  // good (lib/injected-stores.js).
   await sql`
+    WITH lift AS (
+      DELETE FROM record_tombstones
+       WHERE company_code = ${companyCode} AND kind = ${TOMB_KINDS.dustRow}
+         AND scope = ${DUST_ROW_SCOPE} AND record_id = ${row.id}
+      RETURNING 1
+    )
     INSERT INTO dust_control_entries (
       id, company_code,
       date, start_time, end_time,
@@ -3814,7 +3968,8 @@ async function insertDustTrackingRows(sql, companyCode, entry, legs, flags = {})
     WHERE company_code = ${companyCode} AND id LIKE ${dustRowIdPrefix(entry.id) + '%'}
   `;
   const drop = prior.map(r => String(r.id)).filter(id => id && !keep.has(id));
-  if (drop.length) await deleteDustRows(sql, companyCode, drop);
+  // Tombstoned under a resplit that dropped the leg (none on an approve).
+  if (drop.length) await deleteDustRows(sql, companyCode, drop, currentTomb());
   return rows;
 }
 
@@ -3889,19 +4044,22 @@ function legHours(start, end) {
  * Read the way api/dust-config.js resolves the list: the normalized dropdown
  * rows unioned with the dust_lists blob's copy, because the blob is rewritten
  * whole on every save and holds names a past concurrent-write race dropped from
- * the table. An unmatched name is returned as it came — a driver missing from
- * the roster is an answer for Manage Lists, not grounds to post a blank.
+ * the table. The company's own blob only, never the bare key saved before
+ * companies were separated (lib/own-records.js). An unmatched name is returned
+ * as it came — a driver missing from the roster is an answer for Manage Lists,
+ * not grounds to post a blank.
  */
 async function dustRosterNames(sql, companyCode, listName, blobField) {
-  const [rows, scoped, legacy] = await Promise.all([
+  const { readOwn } = require('./lib/own-records');
+  const [rows, scoped] = await Promise.all([
     sql`SELECT value FROM dropdown_lists
         WHERE company_code = ${companyCode} AND list_name = ${listName}
         ORDER BY sort_order, value`,
-    sql`SELECT value FROM app_data WHERE key = ${companyCode + ':dust_lists'}`,
-    sql`SELECT value FROM app_data WHERE key = 'dust_lists'`,
+    readOwn(sql, companyCode, 'dust_lists'),
   ]);
+  // The main workspace on a preview is shown the old record (readThrough):
+  // its own roster, used as on production.
   const blob = (scoped[0]?.value && typeof scoped[0].value === 'object') ? scoped[0].value
-             : (legacy[0]?.value && typeof legacy[0].value === 'object') ? legacy[0].value
              : null;
   const out  = rows.map(r => String(r.value || '')).filter(Boolean);
   const seen = new Set(out);
@@ -4040,74 +4198,85 @@ async function insertObRows(sql, companyCode, entry, legs, flags = {}) {
 
   const prefix = obRowIdPrefix(entry.id);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
-  const arr    = await readBlobArray(sql, companyCode, OB_BLOB_KEY);
-  const prior  = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
+  // Built again from each fresh read of the blob (injectBlob), so an office
+  // save that landed in between is kept and the office's columns are carried
+  // from the rows as stored at the write; the roster and the customer lookups
+  // are asked once.
+  const optsCache = new Map();
+  let driver;
+  let prior = new Map();
+  let rows = [];
+  const done = await injectBlob(sql, companyCode, OB_BLOB_KEY, async arr => {
+    prior = new Map(arr.filter(isMine).map(r => [String(r.id), r]));
 
-  // Nothing here now and nothing here before: the common case for a UB-only
-  // day, and it must not rewrite the blob (that would race the tab's own save
-  // for no reason at all).
-  if (!mine.length && !prior.size) return [];
+    // Nothing here now and nothing here before: the common case for a UB-only
+    // day, and it must not rewrite the blob (that would race the tab's own save
+    // for no reason at all).
+    if (!mine.length && !prior.size) return { write: false };
 
-  const rows = [];
-  if (mine.length) {
-    // Legs on the same customer get the same answer, so the five queries behind
-    // "what does this customer imply" are asked once per distinct customer
-    // rather than once per leg — the same cache insertDustTrackingRows keeps.
-    const optsCache = new Map();
-    const driver = await matchDustEmployee(sql, companyCode, entry.username);
-    for (const { index, fields } of mine) {
-      const key = String(fields.company || '').trim().toLowerCase();
-      let opts;
-      if (optsCache.has(key)) opts = optsCache.get(key);
-      else {
-        opts = await dustOptionsForEntry(sql, companyCode, entry, fields.company);
-        optsCache.set(key, opts);
-      }
-      const row = buildObRow(entry, fields, index, opts, driver);
-      // Carry over what the dust office already put on the prior row — but only
-      // while it is the same haul. A leg id is positional, so removing the
-      // first delivery of a two-delivery day rewrites the second under the
-      // first one's id, and carrying on id alone would move one customer's
-      // invoice number and note onto another customer's row. A slot whose
-      // customer changed starts clean. Same rule, same reason, as the tracking
-      // side's sameCompany test.
-      const prev = prior.get(row.id);
-      const same = prev
-        && String(prev.customer || '').trim().toLowerCase() === String(row.customer || '').trim().toLowerCase();
-      if (prev && same) {
-        for (const f of OB_TAB_FIELDS) {
-          if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+    rows = [];
+    if (mine.length) {
+      // Legs on the same customer get the same answer, so the five queries behind
+      // "what does this customer imply" are asked once per distinct customer
+      // rather than once per leg — the same cache insertDustTrackingRows keeps.
+      if (driver === undefined) driver = await matchDustEmployee(sql, companyCode, entry.username);
+      for (const { index, fields } of mine) {
+        const key = String(fields.company || '').trim().toLowerCase();
+        let opts;
+        if (optsCache.has(key)) opts = optsCache.get(key);
+        else {
+          opts = await dustOptionsForEntry(sql, companyCode, entry, fields.company);
+          optsCache.set(key, opts);
         }
-        // Payroll stays the primary source of the trucking rate: an override the
-        // office typed in the tab stands only until payroll changes the rate.
-        // Edit Row sends the rate its box showed, so a box the approver changed
-        // — to anything, payroll's own original figure included — outranks the
-        // office's. See "The manual trucking rate override" in
-        // api/lib/dust-ob-injected.js.
-        if (obTruckingRateOverrideOutranked(prev, row.trucking_rate, fields.trucking_rate_shown)) {
-          delete row[OB_TRK_RATE_OVERRIDE];
+        const row = buildObRow(entry, fields, index, opts, driver);
+        // Carry over what the dust office already put on the prior row — but only
+        // while it is the same haul. A leg id is positional, so removing the
+        // first delivery of a two-delivery day rewrites the second under the
+        // first one's id, and carrying on id alone would move one customer's
+        // invoice number and note onto another customer's row. A slot whose
+        // customer changed starts clean. Same rule, same reason, as the tracking
+        // side's sameCompany test.
+        const prev = prior.get(row.id);
+        const same = prev
+          && String(prev.customer || '').trim().toLowerCase() === String(row.customer || '').trim().toLowerCase();
+        if (prev && same) {
+          for (const f of OB_TAB_FIELDS) {
+            if (prev[f] !== undefined && prev[f] !== null && prev[f] !== '') row[f] = prev[f];
+          }
+          // Payroll stays the primary source of the trucking rate: an override the
+          // office typed in the tab stands only until payroll changes the rate.
+          // Edit Row sends the rate its box showed, so a box the approver changed
+          // — to anything, payroll's own original figure included — outranks the
+          // office's. See "The manual trucking rate override" in
+          // api/lib/dust-ob-injected.js.
+          if (obTruckingRateOverrideOutranked(prev, row.trucking_rate, fields.trucking_rate_shown)) {
+            delete row[OB_TRK_RATE_OVERRIDE];
+          }
         }
+        // The backup price and trucking rate the office typed in the tab are
+        // among those carried fields, so settle price_per_unit and trucking_rate
+        // from them before the row is stored — the second of the two writers named
+        // in "The manual price override" (api/lib/dust-ob-injected.js). Without
+        // this a re-approval would write payroll's figure into the columns
+        // everything prices a delivery off while the override sat beside them
+        // doing nothing, and a delivery the office had already invoiced would
+        // silently change price because an unrelated correction was made
+        // upstream. Run on every row, not just the carried ones: it is idempotent,
+        // and it is what drops an override the approver has now adopted.
+        applyObOverrides(row);
+        rows.push(row);
       }
-      // The backup price and trucking rate the office typed in the tab are
-      // among those carried fields, so settle price_per_unit and trucking_rate
-      // from them before the row is stored — the second of the two writers named
-      // in "The manual price override" (api/lib/dust-ob-injected.js). Without
-      // this a re-approval would write payroll's figure into the columns
-      // everything prices a delivery off while the override sat beside them
-      // doing nothing, and a delivery the office had already invoiced would
-      // silently change price because an unrelated correction was made
-      // upstream. Run on every row, not just the carried ones: it is idempotent,
-      // and it is what drops an override the approver has now adopted.
-      applyObOverrides(row);
-      rows.push(row);
     }
-  }
 
-  // Rewrite this entry's rows in one pass: everything that is not ours is kept
-  // exactly where it was, and ours are appended in leg order.
+    // Rewrite this entry's rows in one pass: everything that is not ours is kept
+    // exactly where it was, and ours are appended in leg order.
+    const next = arr.filter(r => !isMine(r)).concat(rows.map(stampInjected));
+    // A leg a resplit dropped is tombstoned in the same write (none on an approve).
+    const written = new Set(rows.map(r => String(r.id)));
+    return { value: next, lifts: rows.map(r => r.id), tombs: droppedTombs(arr.filter(r => isMine(r) && !written.has(String(r.id)))) };
+  });
+  if (!done.landed) return [];
   const keep = new Set(rows.map(r => r.id));
-  const next = arr.filter(r => !isMine(r)).concat(rows);
-  await writeBlobArray(sql, companyCode, OB_BLOB_KEY, next);
 
   // Rows this entry used to have and no longer does — a leg removed, or one
   // re-pointed at the tracking tab. The blob write above has already dropped
@@ -4116,7 +4285,7 @@ async function insertObRows(sql, companyCode, entry, legs, flags = {}) {
   const dropped = [...prior.keys()].filter(id => !keep.has(id));
   if (dropped.length) {
     try {
-      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_OB, dropped);
+      await removeIcBillingEntries(sql, companyCode, IC_SOURCE_OB, dropped, currentTomb());
     } catch (err) {
       console.error('[timesheet-entries] removing OB IC billing entries failed:', err.message);
     }
@@ -4143,14 +4312,14 @@ async function insertObRows(sql, companyCode, entry, legs, flags = {}) {
  * Remove every Other Billing row injected from this entry, along with the
  * Intercompany billing entries they created. Returns the count removed.
  */
-async function removeObRows(sql, companyCode, entry) {
+async function removeObRows(sql, companyCode, entry, tomb = currentTomb()) {
   const prefix = obRowIdPrefix(entry.id);
   const arr    = await readBlobArray(sql, companyCode, OB_BLOB_KEY);
   const ids    = arr
     .filter(r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix))
     .map(r => String(r.id));
   if (!ids.length) return 0;
-  await deleteObRows(sql, companyCode, ids);
+  await deleteObRows(sql, companyCode, ids, tomb);
   return ids.length;
 }
 
@@ -4267,7 +4436,7 @@ async function eesSplitForEntry(sql, companyCode, entry) {
  * Remove every Dust Control Tracking row injected from this entry, along with
  * the Intercompany billing entries they created. Returns the count removed.
  */
-async function removeDustTrackingRows(sql, companyCode, entry) {
+async function removeDustTrackingRows(sql, companyCode, entry, tomb = currentTomb()) {
   const prefix = dustRowIdPrefix(entry.id);
   const rows = await sql`
     SELECT id FROM dust_control_entries
@@ -4275,7 +4444,7 @@ async function removeDustTrackingRows(sql, companyCode, entry) {
   `;
   const ids = rows.map(r => String(r.id)).filter(Boolean);
   if (!ids.length) return 0;
-  await deleteDustRows(sql, companyCode, ids);
+  await deleteDustRows(sql, companyCode, ids, tomb);
   return ids.length;
 }
 
@@ -5234,7 +5403,7 @@ function normalizeEntryBody(body, existing) {
   };
 }
 
-module.exports = async (req, res) => {
+const handlePayroll = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -5242,6 +5411,17 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+  // Below Payroll level 3, an entry in any answer here carries no price on a
+  // split row it sent to Trucking or Dust Control (api/lib/dust-haul-pay.js),
+  // and no pay rate on one it sent to the quarry (api/lib/quarry-pay.js).
+  {
+    const DH = require('./lib/dust-haul-pay');
+    const QP = require('./lib/quarry-pay');
+    if (!DH.seesHaulPrices(payload) || !QP.seesPayrollPay(payload)) {
+      const json = res.json.bind(res);
+      res.json = body => json(QP.entryAnswerForCaller(DH.entryAnswerForCaller(body, payload), payload));
+    }
+  }
 
   const { companyCode, userId, username } = payload;
   const canSubmit  = hasDivisionAccess(payload, 'timesheet');
@@ -5273,6 +5453,42 @@ module.exports = async (req, res) => {
   }
 
   const sql = neon(process.env.DATABASE_URL);
+
+  // Quarry pay rates are level 3 and admin only (api/lib/quarry-pay.js): an
+  // approver below Payroll level 3 is not sent the quarry list's rates, so
+  // the quarry rows its approval or re-split writes are priced from that list
+  // here, whatever its modal sent. Nothing is approved when it cannot be read.
+  // The same for a window that was opened there (its body says moneyHidden: a
+  // login promoted since), which showed no rate box for a row it split to the
+  // quarry and sent no rate for it.
+  if (req.method === 'POST' && (req.query.action === 'approve' || req.query.action === 'resplit') && canAdmin) {
+    const QP = require('./lib/quarry-pay');
+    if (!QP.seesPayrollPay(payload) || (req.body && req.body.moneyHidden === true)) {
+      try { await QP.priceApprovalFromList(sql, companyCode, safeInt(req.query.id), req.body); }
+      catch (err) {
+        console.error('[timesheet-entries] quarry list rate unread:', err.message);
+        return res.status(503).json({ error: 'Unavailable', detail: 'The quarry rates could not be read, so nothing was approved. Try again in a moment.' });
+      }
+    }
+  }
+  // Haul prices on the same terms (api/lib/dust-haul-pay.js): below Payroll
+  // level 3 — or from a window that was opened there — every haul fee,
+  // vehicle rate and Other Billing price in an approval or re-split is set
+  // here, from the posted hauls and the lists, whatever was sent.
+  if (req.method === 'POST' && (req.query.action === 'approve' || req.query.action === 'resplit') && canAdmin) {
+    const DH = require('./lib/dust-haul-pay');
+    if (!DH.seesHaulPrices(payload) || (req.body && req.body.moneyHidden === true)) {
+      try {
+        await DH.priceBodyForCaller(sql, companyCode, safeInt(req.query.id), req.body, {
+          needsTruckTrackingRow, needsDustTrackingRow, legDest,
+          truckingSplitForEntry, dustSplitForEntry, obSplitForEntry, dustOptionsForEntry,
+        });
+      } catch (err) {
+        console.error('[timesheet-entries] haul prices unread:', err.message);
+        return res.status(503).json({ error: 'Unavailable', detail: 'The haul prices could not be read, so nothing was approved. Try again in a moment.' });
+      }
+    }
+  }
 
   try {
     // ── GET ?action=pending_span — where the unapproved time actually is ──
@@ -6082,6 +6298,9 @@ module.exports = async (req, res) => {
           // and can retry. Without this we'd have an approved entry with
           // zero injected rows — invisible to the cost tracking tab.
           console.error('[timesheet-entries] injection failed, rolling back approval:', injErr.message);
+          // An approve that spent its wait on a busy list still has time to
+          // take back what it wrote (lib/injected-stores.js finishBudget).
+          finishBudget();
           // insertSplitRows inserts each daily_tracking row as its own
           // autocommitted statement (neon-serverless has no multi-statement
           // transaction), so a mid-loop failure can leave earlier rows behind.
@@ -6715,6 +6934,12 @@ module.exports = async (req, res) => {
       if (existing.status !== 'approved') {
         return res.status(409).json({ error: 'Resplit is only allowed on approved entries' });
       }
+      // A leg this edit drops from a tab it still posts to is tombstoned like
+      // a destination it no longer posts to (the injectors' droppedTombs, the
+      // removers' tomb), and the edit waits for the tabs' lists to be free
+      // before it changes anything, so a busy tab refuses it whole.
+      const rsTomb = { reason: 'resplit', via: 'payroll-resplit', by: payload && payload.username };
+      await waitTeardownFree(sql, companyCode, teardownPrefixes(existing));
 
       // Quarry re-edit: rewrite the injected quarry blob row. insertQuarryRow
       // deletes the prior injected row(s) for this entry before appending, so
@@ -6729,7 +6954,7 @@ module.exports = async (req, res) => {
         const { fields, error } = validateQuarryInjection(activity, req.body && req.body.quarry);
         if (error) return res.status(400).json({ error });
         try {
-          await insertQuarryRow(sql, companyCode, existing, activity, fields);
+          await withTomb(rsTomb, () => insertQuarryRow(sql, companyCode, existing, activity, fields));
         } catch (injErr) {
           console.error('[timesheet-entries] quarry resplit failed:', injErr.message);
           return res.status(500).json({
@@ -6783,7 +7008,7 @@ module.exports = async (req, res) => {
         `;
         const eesEntry = reEes || existing;
         try {
-          await insertEesOtherRow(sql, companyCode, eesEntry);
+          await withTomb(rsTomb, () => insertEesOtherRow(sql, companyCode, eesEntry));
         } catch (injErr) {
           console.error('[timesheet-entries] EES resplit failed:', injErr.message);
           // The columns landed and the row did not, so the two disagree until a
@@ -6878,7 +7103,7 @@ module.exports = async (req, res) => {
             // this edit just re-pointed from material to UB, which is the one
             // path that ever takes a Truck Tracking row back without the entry
             // itself changing.
-            await insertTruckingRows(sql, companyCode, existing, fields, { dustLegs: dustParsed.rows });
+            await withTomb(rsTomb, () => insertTruckingRows(sql, companyCode, existing, fields, { dustLegs: dustParsed.rows }));
           }
         } catch (injErr) {
           console.error('[timesheet-entries] trucking resplit failed:', injErr.message);
@@ -6906,7 +7131,7 @@ module.exports = async (req, res) => {
         // rows live in different tabs: told only "the edit failed", payroll
         // would not know that the haul fee it just corrected did land.
         try {
-          if (reDust) {
+          if (reDust) await withTomb(rsTomb, async () => {
             await insertDustTrackingRows(sql, companyCode, existing, dustParsed.rows);
             // Written second so the two calls see the same list of legs and
             // each prunes what it no longer owns: a haul the approver just
@@ -6917,7 +7142,7 @@ module.exports = async (req, res) => {
             // Third for the same reason, so a haul flipped onto — or off —
             // "Other Billing - Non Billable" moves rather than duplicating.
             await insertEesOtherRows(sql, companyCode, existing, dustParsed.rows);
-          }
+          });
         } catch (injErr) {
           console.error('[timesheet-entries] dust resplit failed:', injErr.message);
           return res.status(500).json({
@@ -6981,7 +7206,7 @@ module.exports = async (req, res) => {
       // limited multi-statement transaction support) — the delete is safe
       // to retry because it's keyed on the entry, and the insert is
       // idempotent on row_id.
-      await removeSplitRows(sql, companyCode, id);
+      await removeSplitRows(sql, companyCode, id, { reason: 'resplit', via: 'payroll-resplit', by: payload && payload.username });
       // A prior save may have routed rows into trucking, dust or quarry. Those
       // live in their own blobs, so removeSplitRows above — which only knows
       // daily_tracking — cannot see them, and re-injecting without clearing
@@ -6992,6 +7217,7 @@ module.exports = async (req, res) => {
       // while they do. Sweeping first would throw those away on every re-split.
       await removeSplitDestinationRows(sql, companyCode, existing, {
         keep: splitDestinationDivisions(existing, splitRows),
+        tomb: rsTomb,
       });
       let rsDests = [];
       try {
@@ -6999,7 +7225,7 @@ module.exports = async (req, res) => {
         // record is what keeps the destination tabs from sweeping these rows
         // away as orphans, so it must never lag behind them.
         await saveBlobBoundSplitRows(sql, companyCode, existing, splitRows);
-        rsDests = await injectSplitDestinations(sql, companyCode, existing, splitRows);
+        rsDests = await withTomb(rsTomb, () => injectSplitDestinations(sql, companyCode, existing, splitRows));
       } catch (injErr) {
         console.error('[timesheet-entries] resplit insert failed:', injErr.message);
         // split_destinations is deliberately left as written. It only ever makes
@@ -7092,9 +7318,13 @@ module.exports = async (req, res) => {
       if (existing.status !== 'approved') {
         return res.status(409).json({ error: 'Only approved entries can be un-approved' });
       }
+      // Nothing is taken out while another writer holds a list this day has
+      // rows in: a busy tab refuses the un-approve whole, before anything
+      // changes (lib/injected-stores.js waitTeardownFree).
+      await waitTeardownFree(sql, companyCode, teardownPrefixes(existing));
 
       // Counts as it deletes, so the audit log captures how much cost went away.
-      const cnt = await removeSplitRows(sql, companyCode, id);
+      const cnt = await removeSplitRows(sql, companyCode, id, { reason: 'unapproved', via: 'payroll-unapprove', by: payload && payload.username });
       // Everything below used to be gated on the entry's OWN division: a turf
       // day could only have posted into daily_tracking, so there was nothing
       // else to look for. The division override broke that assumption — a turf
@@ -7112,7 +7342,9 @@ module.exports = async (req, res) => {
       // none of them in daily_tracking. removeSplitDestinationRows clears every
       // one of them, so the tabs reflect the un-approval and the dust auto-sync
       // pulls any Intercompany entry those rows had created.
-      const removed = cnt + await removeSplitDestinationRows(sql, companyCode, existing);
+      const removed = cnt + await removeSplitDestinationRows(sql, companyCode, existing, {
+        tomb: { reason: 'unapproved', via: 'payroll-unapprove', by: payload && payload.username },
+      });
       const [updated] = await sql`
         UPDATE timesheet_entries
         SET status              = 'submitted',
@@ -7554,7 +7786,14 @@ module.exports = async (req, res) => {
       `;
       if (entryRow && entryRow.division === 'quarry') {
         const { activity, row } = await quarrySplitForEntry(sql, companyCode, entryRow);
-        return res.json({ quarry: { activity, row } });
+        // Below Payroll level 3 without its pay rate (api/lib/quarry-pay.js),
+        // and the answer says so (quarryRatesHidden), so a payroll page opened
+        // at level 3 whose login was lowered since greys its rate box too:
+        // that approver's re-split is priced from the posted rate or the list.
+        const QP = require('./lib/quarry-pay');
+        res.setHeader('Cache-Control', 'private, no-store');
+        const quarry = { activity, row: QP.splitRowForCaller(row, payload) };
+        return res.json(QP.seesPayrollPay(payload) ? { quarry } : { quarry, quarryRatesHidden: true });
       }
       // The same gate the injection uses, not `division === 'trucking'`: a dust
       // customer haul writes a Truck Tracking row too, and pre-filling only half
@@ -7592,7 +7831,9 @@ module.exports = async (req, res) => {
             options, companies,
           };
         }
-        return res.json(answer);
+        // Below Payroll level 3 without a price on it (api/lib/dust-haul-pay.js).
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.json(require('./lib/dust-haul-pay').splitForCaller(answer, payload));
       }
 
       const rows = await sql`
@@ -7651,7 +7892,17 @@ module.exports = async (req, res) => {
       // See timesheet_entries.split_destinations.
       const storedRaw = entryRow ? entryRow.split_destinations : null;
       const stored = Array.isArray(storedRaw) ? storedRaw : [];
-      return res.json({ split: daily.concat(stored) });
+      // Below Payroll level 3, a row sent to Trucking or Dust Control without
+      // its price (api/lib/dust-haul-pay.js), and one sent to the quarry
+      // without its pay rate (api/lib/quarry-pay.js), and the answer says so
+      // (quarryRatesHidden), so the window shows no rate box for it and sends
+      // none: that approver's save is priced from the list or the posted rate.
+      const QP = require('./lib/quarry-pay');
+      const shown = QP.splitDestsForCaller(require('./lib/dust-haul-pay').splitDestsForCaller(stored, payload), payload);
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(QP.seesPayrollPay(payload)
+        ? { split: daily.concat(shown) }
+        : { split: daily.concat(shown), quarryRatesHidden: true });
     }
 
     // ── PUT — update fields ───────────────────────────────────────────────
@@ -8022,8 +8273,13 @@ module.exports = async (req, res) => {
       // them on the way to deleting the only record that they exist. Every
       // remover is keyed on this entry's id, so looking where there is nothing
       // costs a few blob reads and can never match another entry's rows.
-      let removedSplitRows = await removeSplitRows(sql, companyCode, id);
-      removedSplitRows += await removeSplitDestinationRows(sql, companyCode, existing);
+      // As un-approve: a busy tab refuses the delete whole, before anything
+      // changes.
+      await waitTeardownFree(sql, companyCode, teardownPrefixes(existing));
+      let removedSplitRows = await removeSplitRows(sql, companyCode, id, { reason: 'entry-deleted', via: 'payroll-entry-delete', by: payload && payload.username });
+      removedSplitRows += await removeSplitDestinationRows(sql, companyCode, existing, {
+        tomb: { reason: 'entry-deleted', via: 'payroll-entry-delete', by: payload && payload.username },
+      });
       await sql`DELETE FROM timesheet_entries WHERE id = ${id} AND company_code = ${companyCode}`;
       await writeAudit(
         sql, companyCode, payload, id, 'DELETE',
@@ -8036,10 +8292,21 @@ module.exports = async (req, res) => {
     return res.status(405).json({ error: 'Method not allowed' });
 
   } catch (err) {
+    // A tab's list held by another writer for the whole wait: said in plain
+    // words, with whether anything had changed yet (busyAnswer).
+    if (err && err.code === 'BLOB_BUSY') {
+      console.warn('[timesheet-entries] a tab stayed busy:', err.message);
+      return res.status(503).json({ error: busyAnswer(req, teardownBegun()), detail: err.message });
+    }
     console.error('[timesheet-entries]', err.message);
     return res.status(500).json({ error: 'Database error', detail: err.message });
   }
 };
+
+// One wait budget (eight seconds) for everything a request writes into the
+// division tabs' lists: an approve that cannot land rolls back well inside the
+// function's time limit (vercel.json), answering as any failed approval does.
+module.exports = (req, res) => withWaitBudget(() => handlePayroll(req, res));
 
 // Internal helpers exposed for unit testing only (scripts/test-trucking-injection.js).
 // Not part of the HTTP contract — do not depend on these from other endpoints.
