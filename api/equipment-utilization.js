@@ -5,28 +5,29 @@
  *   GET ?division=all&year=2027     the whole company: the Executive
  *                                   division's Equipment tab, and the Usage tab
  *                                   of the Equipment page. Executive access or
- *                                   a company admin. `vehicles` adds
- *                                   Dust's vehicles (null when they could not
- *                                   be read).
+ *                                   a company admin.
  *   GET ?division=all&year=2027&machine=KEY
  *                                   → { ok, jobs }: that machine's work, job
- *                                   by job, and Trucking's by customer. The
- *                                   same access.
+ *                                   by job, and Trucking's and Dust's by
+ *                                   customer. The same access.
  *   GET ?division=paving&year=2027  one division's machines (those it is home
  *                                   to, and those that worked for it): the
  *                                   panel on its Equipment Utilization tab.
- *                                   Access to the division. Trucking too
- *                                   (?division=trucking): its hours are
- *                                   Truck Tracking's, by unit number.
+ *                                   Access to the division. Trucking and
+ *                                   Dust too (?division=trucking, dust):
+ *                                   their hours are Truck Tracking's and
+ *                                   Dust Control Tracking's, by unit number.
  *   PUT { hoursPerDay }             the company's hours per work day.
  *                                   Company admins.
  *
  * GET → { ok, year, years, today, period, hoursPerDay, costs, focus, labels,
- *         registerCount, machines, fleet, byDivision, trucking, vehicles }
+ *         registerCount, machines, fleet, byDivision, trucking, dust }
  *
  * `trucking` (the company's view and Trucking's only) says how Truck
  * Tracking's rows were matched to machines: the units no machine answers to,
- * those several do, and the hours set aside as already logged on a job.
+ * those several do, and the hours set aside as already logged on a job or on
+ * Dust's log. `dust` (the company's view and Dust's only) says the same of
+ * Dust Control Tracking's vehicles.
  *
  * Ownership cost, rate, break-even and recovery go only to those who see a
  * division's costs in full: company admins, a division's admins and level 3,
@@ -101,17 +102,8 @@ module.exports = async (req, res) => {
     const [settings, units, first] = await Promise.all([
       M.readSettings(sql, co), M.readRegister(sql, co), M.firstYear(sql, co),
     ]);
-    const { hours, trucking } = await M.readAllHours(sql, co, per, units);
+    const { hours, trucking, dust } = await M.readAllHours(sql, co, per, units);
     const report = M.buildReport({ units, hours, per, hoursPerDay: settings.hoursPerDay, focus, costs });
-    // Dust's vehicles, which stand apart from the figures above:
-    // failing to read them says so, and leaves the rest.
-    let vehicles;
-    if (focus === 'all') {
-      vehicles = await M.readVehicles(sql, co, per, settings.hoursPerDay).catch(err => {
-        console.error('[equipment-utilization] vehicles', err.message);
-        return null;
-      });
-    }
     const years = [];
     for (let y = Math.max(first || thisYear, thisYear - 9); y <= thisYear + 1; y++) years.push(y);
     if (!years.includes(year)) years.push(year);
@@ -121,7 +113,8 @@ module.exports = async (req, res) => {
       period: per, hoursPerDay: settings.hoursPerDay, canEditSettings: isCompanyAdmin(payload),
       labels: M.LABELS, registerCount: units.length,
       machines: report.machines, fleet: report.fleet, byDivision: report.byDivision,
-      trucking: focus === 'all' || focus === 'trucking' ? trucking : null, vehicles,
+      trucking: focus === 'all' || focus === 'trucking' ? trucking : null,
+      dust: focus === 'all' || focus === 'dust' ? dust : null,
     });
   } catch (err) {
     console.error('[equipment-utilization]', err.message);

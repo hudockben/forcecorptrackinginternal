@@ -57,6 +57,8 @@ const UNITS = [
 ];
 
 const TRUCK = { entries: null, manual: null };
+// Dust Control Tracking's visits and Dust's vehicle list, for the checks that seed them.
+const DUST = { visits: null, equipment: null };
 const dates = (mo, n) => Array.from({ length: n }, (_, i) => `${mo}-${String(i + 2).padStart(2, '0')}`);
 // What readHours' grouped daily-row read returns, a row per division, name and month.
 const HOUR_ROWS = [
@@ -202,6 +204,8 @@ function kindOf(text, params) {
     if (/(^|:)fct_truck_division_lists$/.test(k)) return 'truck_lists';
     return 'labor_index';
   }
+  if (/FROM dust_control_entries/.test(text)) return 'dust_visits';
+  if (/FROM dust_equipment/.test(text)) return 'dust_equipment';
   if (/FROM employees/.test(text)) return 'employees_table';
   if (/FROM quarry_employees/.test(text)) return 'quarry_employees';
   if (/FROM supplier_contacts/.test(text) && /COUNT\(\*\)/.test(text)) return 'contact_counts';
@@ -224,6 +228,8 @@ function answer(kind, text, params) {
     case 'truck_blob': return TRUCK.entries && String(params[0]) === `${CO}:fct_truck_division` ? [{ value: TRUCK.entries }] : [];
     case 'truck_lists': return [];
     case 'truck_manual': return TRUCK.manual || [];
+    case 'dust_visits': return (DUST.visits || []).filter(v => v.date >= String(params[1]) && v.date <= String(params[2])).map(v => ({ ...v }));
+    case 'dust_equipment': return (DUST.equipment || []).map(e => ({ ...e }));
     case 'equip_hours': {
       const [, , from, to] = params;
       return HOUR_ROWS.filter(r => r.month >= from.slice(0, 7) && r.month <= to.slice(0, 7)).map(r => ({ ...r }));
@@ -491,6 +497,32 @@ console.log('\nEquipment hours');
   assert('  a Turf login sees no Trucking hours and no Trucking unit', !rowsOf(t).some(x => x.division === 'trucking' || /^Unit /.test(x.machine)), JSON.stringify(rowsOf(t)));
   TRUCK.entries = null;
   TRUCK.manual = null;
+}
+{
+  // Dust Control Tracking's vehicles, by unit #: payroll's dust haul on 06-09
+  // is on both logs (6 hours each) and counts once, under Dust; a vehicle no
+  // machine answers to is listed by its name and unit #.
+  TRUCK.entries = [{ id: 'tst-9-row', unit: '7777', actual_date: '2026-06-09', total_hours: 6, haul_fee: 100 }];
+  DUST.visits = [
+    { date: '2026-06-09', start_time: '07:00', end_time: '13:00', company: 'EQT', vehicle1: 'Lowboy', v1_unit: '7777', v1_rate: 121 },
+    { date: '2026-06-12', start_time: '07:00', end_time: '09:00', company: 'EQT', vehicle1: 'Water Truck 9', v1_unit: '4410', v1_rate: 115 },
+    { date: '2026-07-01', start_time: '07:00', end_time: '09:00', company: 'EQT', vehicle1: 'Lowboy', v1_unit: '7777', v1_rate: 121 },
+  ];
+  DUST.equipment = [];
+  const r = await run(OWNER(), { dataset: 'equipment_hours', date_from: '2026-06-01', date_to: '2026-06-30',
+    columns: ['month', 'division', 'machine', 'on_register', 'home_division', 'hours', 'days'] });
+  const kd = rowsOf(r).filter(x => x.machine === 'Kenworth Tri-Axle - 7777');
+  assert('a dust haul on both logs is Dust hours on the machine whose VIN ends in the unit #, once: 6, and none under Trucking',
+    kd.length === 1 && kd[0].division === 'dust' && near(kd[0].hours, 6) && kd[0].on_register === true, r.error || JSON.stringify(rowsOf(r)));
+  const loose = rowsOf(r).find(x => x.machine === 'Water Truck 9 · Unit 4410');
+  assert('  a vehicle no machine answers to is listed by name and unit #, off the register', loose && loose.division === 'dust' && near(loose.hours, 2) && loose.on_register === false, JSON.stringify(rowsOf(r)));
+  const q = r.log.find(x => x.kind === 'dust_visits');
+  assert('  the visits are read for the window only', q && String(q.params[1]) === '2026-06-01' && String(q.params[2]) === '2026-06-30', q && q.params);
+  const t = await run(who({ turf: 'level3' }), { dataset: 'equipment_hours', date_from: '2026-06-01', date_to: '2026-06-30' });
+  assert('  a Turf login sees no Dust hours and no Dust vehicle', !rowsOf(t).some(x => x.division === 'dust' || / · Unit /.test(x.machine)), JSON.stringify(rowsOf(t)));
+  TRUCK.entries = null;
+  DUST.visits = null;
+  DUST.equipment = null;
 }
 
 // ── People ────────────────────────────────────────────────────────────────
