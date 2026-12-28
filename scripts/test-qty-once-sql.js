@@ -389,8 +389,12 @@ const LEVEL3 = { turf: 'T_L3', paving: 'P_L3', kiewit: 'K_L3', mansio: 'K_L3' };
     const inserts = apiFiles.filter(f => /INSERT INTO daily_tracking/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     assert('the table\'s other writers are payroll, Undo, tickets and inventory, and orders, as when this was written',
       J(inserts) === J(['api/daily-rows.js', 'api/lib/daily-row-ops.js', 'api/lib/linked-entries.js', 'api/lib/po-sync.js', 'api/timesheet-entries.js']), inserts);
-    const users = apiFiles.filter(f => /require\([^)]*qty-once/.test(fs.readFileSync(f, 'utf8'))).map(rel);
-    assert('  and the correction is the daily-rows POST\'s alone', J(users) === J(['api/daily-rows.js']), users);
+    const users = apiFiles.filter(f => /require\([^)]*qty-once/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
+    // The review list of days stored before the fix (qty-review.js) reads its
+    // helpers (which row the form put first) and corrects nothing itself.
+    const planners = apiFiles.filter(f => /\.plan\(|\.settle\(/.test(fs.readFileSync(f, 'utf8')) && /qty-?once|qtyOnce/i.test(fs.readFileSync(f, 'utf8'))).map(rel);
+    assert('  and the correction is the daily-rows POST\'s alone (the review list reads its helpers only)',
+      J(users) === J(['api/daily-rows.js', 'api/lib/qty-review.js']) && J(planners) === J(['api/daily-rows.js']), [users, planners]);
     const src = fs.readFileSync(path.join(ROOT, 'api/daily-rows.js'), 'utf8');
     const post0 = src.indexOf("if (req.method === 'POST') {"), put0 = src.indexOf("if (req.method === 'PUT') {"), at = src.indexOf('qtyOnce.plan(');
     assert('  inside the POST, after a remove or Undo has gone its own way', post0 > 0 && at > src.indexOf('rowOps.postAction', post0) && at < put0 && src.indexOf('qtyOnce.plan(', at + 1) < 0);

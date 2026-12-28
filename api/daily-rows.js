@@ -27,6 +27,9 @@ const rowOps = require('./lib/daily-row-ops');
 // A phone still on the old Daily Entry form copied a code block's quantity
 // onto every crew member's row: counted once (api/lib/qty-once.js).
 const qtyOnce = require('./lib/qty-once');
+// Days stored before that fix: listed for level 3 and admin, each fixed by a
+// person with a confirm, and undone within 24 hours (api/lib/qty-review.js).
+const qtyReview = require('./lib/qty-review');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -881,6 +884,8 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       // The rows changed and deleted since a version (daily-row-ops.js).
       if (req.query.changedSince !== undefined) return await rowOps.readFeed(opsCtx());
+      // The phone days that may be counted more than once (qty-review.js).
+      if (req.query.qtyReview !== undefined) return await qtyReview.list(opsCtx());
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
@@ -1009,6 +1014,8 @@ module.exports = async (req, res) => {
 
     // ── POST — insert one or many rows ────────────────────────────────────
     if (req.method === 'POST') {
+      // A phone day fixed from the review list, and its Undo (qty-review.js).
+      if (req.query.action === qtyReview.OP_FIX || req.query.action === qtyReview.OP_UNDO) return await qtyReview.action(opsCtx());
       // A delete with what goes with it, and its Undo (daily-row-ops.js).
       if (req.query.action !== undefined) return await rowOps.postAction(opsCtx());
       const { projectId, row, rows } = req.body;

@@ -1608,3 +1608,10 @@ module.exports.BAD_CHAR_TEXT = BAD_CHAR_TEXT;
 module.exports.NOT_STORED_TEXT = WORDS.notStored;
 module.exports.DAILY_DIVISIONS = DAILY_DIVISIONS;
 module.exports.NO_DAILY_TEXT = WORDS.noDaily;
+// The receipts and the 24-hour Undo, for the phone days' review list as well
+// (api/lib/qty-review.js): its fix and its Undo keep their receipt here, as
+// a field edit, a delete and its Undo do.
+module.exports.receipts = Object.freeze({
+  readReceipt, replay, settleReceipt, printOf, whoOf, uidOf, ridProblem, viaOf, receiptScope,
+  queryDivisionProblem, jobState, refused, RID_RE, RECEIPT_KIND, UNDO_HOURS,
+});

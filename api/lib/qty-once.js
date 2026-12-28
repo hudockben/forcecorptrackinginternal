@@ -292,3 +292,7 @@ async function settle(sql, { companyCode, division, projectId, fix }) {
 }
 
 module.exports = { plan, settle, oldFormBlocks, oldFormSingle, uidTime, SAME_SUBMIT_MS, HOLD_MS };
+// One submit's rows and which of them the form put first, for the review
+// list of days stored before the fix (api/lib/qty-review.js).
+module.exports.mintedBefore = mintedBefore;
+module.exports.plainRow = plainRow;
