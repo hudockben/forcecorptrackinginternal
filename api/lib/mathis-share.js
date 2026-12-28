@@ -38,6 +38,14 @@
  *                                    divisions: each of those too; a field refused
  *                                    by its payIn: that division, engineKeys)
  *   tab:<d>:bid|cost                 the Bid Items view or Cost Tracking was open
+ *                                    (written help, too: the tab a control it
+ *                                    named sits on, and a tab it named)
+ *   hn:<d>:<need>                    written help named a control that takes
+ *                                    this need in d (mathis-help needMet; a
+ *                                    control a higher level lacks only for a
+ *                                    bigger one is keyed by a need that level
+ *                                    meets, shareNeedOf): met by whoever
+ *                                    meets it now, owner or not
  *   tier:<d>:<tier>                  the asker held division d at that tier or
  *                                    above (engine tierIn): the level the
  *                                    figures whose money turns on it were read
@@ -839,11 +847,27 @@ function readLibraryKeys(c, input, out) {
   return [{ key: `doc:${id}`, doc: id, detail: { chunks, next: g.nextChunk == null ? null : Number(g.nextChunk) } }];
 }
 
-function helpKeys(c) {
+/*
+ * Written help (6.1) is written at its asker's level and names only the
+ * controls they have. A colleague reading it must have them too: the
+ * division (n:<d>), and for every control the text named, the tab it sits on
+ * and its need (tab:<d>:<tab>, hn:<d>:<need>; mathis-help keysForUses). A
+ * sentence that only says which level something takes names no control and
+ * adds nothing. If the text cannot be read back into the controls it came
+ * with, the answer is its owner's only. An error (an unknown topic) carries
+ * no help: the division alone.
+ */
+function helpKeys(c, input, out) {
   const authz = c.authz;
   const owner = authz && authz.userId;
   // On the Mathis page there is no page division: owner-only (default 5).
-  return [isDivisionKey(c.division) && heldThen(authz, c.division) ? { key: `n:${c.division}` } : onlyKey(owner)];
+  if (!(isDivisionKey(c.division) && heldThen(authz, c.division))) return [onlyKey(owner)];
+  const d = c.division;
+  const shown = out && out.help;
+  if (!shown) return [{ key: `n:${d}` }];
+  const named = helpOf().readBack(d, shown.text, out.helpUses);
+  if (!named) return [onlyKey(owner)];
+  return [{ key: `n:${d}` }].concat(helpOf().keysForUses(d, named).map(key => ({ key })));
 }
 
 function queryDataKeys(c, input, out) {
@@ -1361,6 +1385,7 @@ const vaultOf   = () => lazy.vault   || (lazy.vault   = require('./mathis-vault'
 const digestsOf = () => lazy.digests || (lazy.digests = require('./mathis-digests'));
 const cardRuleOf = () => lazy.cards   || (lazy.cards   = require('./mathis-actions/preview'));
 const cardTagsOf = () => lazy.tags    || (lazy.tags    = require('./mathis-actions/registry'));
+const helpOf    = () => lazy.help    || (lazy.help    = require('./mathis-help'));
 
 /** A name through ALIASES, following a chain of renames (a bounded walk). */
 function aliasOf(map, name) {
@@ -1496,6 +1521,15 @@ function meets(rec, R, { owner = false, live = null } = {}) {
     }
     case 'tab':
       return p.length === 3 && holds(R, p[1]) && ctx.tabVisible(R, p[1], p[2].split('|').filter(Boolean));
+    case 'hn': {
+      // Written help that named a control taking this need (helpKeys): met
+      // by a reader who holds the division and meets the need now, judged
+      // the same for the owner (no exemption), so an owner whose level drops
+      // loses an answer that named a button they no longer have. An unknown
+      // need, or a check that throws, is not met.
+      if (p.length < 3 || !isDivisionKey(p[1]) || !holds(R, p[1])) return false;
+      try { return helpOf().needMet(R, p[1], p.slice(2).join(':')) === true; } catch { return false; }
+    }
     case 'tier':
       // A level held in a division when the turn ran (the level the
       // intercompany, dust and quarry figures were read at, on their own and

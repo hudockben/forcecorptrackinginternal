@@ -178,6 +178,9 @@
   // but a page that does not still has to render legibly rather than
   // transparently.
   var CSS = [
+    // Lifted over a page's own sticky Submit while one shows (liftOverSubmit):
+    // it sat on the right end of Daily Entry's Submit. Clear of a phone's
+    // home bar too (the touch-screen rule below).
     '#mathis-launch{position:fixed;right:18px;bottom:18px;z-index:' + Z + ';width:52px;height:52px;border-radius:50%;',
     'border:1px solid var(--border,#2a2a35);background:var(--green,#22c55e);color:#08130c;font:600 15px/1 system-ui,sans-serif;',
     'cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}',
@@ -194,6 +197,10 @@
     'line-height:1;cursor:pointer;padding:0}',
     '.mathis-nudge-x:hover{color:var(--text,#e0e0e0)}',
     '@media(prefers-reduced-motion:reduce){#mathis-nudge{transition:none}}',
+    // A phone's home bar (the safe area) under the launcher and its nudge.
+    // Only on a touch screen, where that bar is: a desktop page keeps its
+    // launcher exactly as it was, down to the pixel.
+    '@media (pointer:coarse){#mathis-launch{bottom:calc(18px + env(safe-area-inset-bottom, 0px))}#mathis-nudge{bottom:calc(82px + env(safe-area-inset-bottom, 0px))}}',
     '#mathis-panel{position:fixed;right:18px;bottom:80px;z-index:' + (Z + 1) + ';width:400px;max-width:calc(100vw - 36px);',
     // Tall enough for a change card with the answer's line above it where the
     // window has the room (m20), and never past the window: 560px where a
@@ -1861,6 +1868,63 @@
     next();
   }
 
+  /* A page's own sticky Submit (Daily Entry's .mob-submit-btn) runs the width
+   * of a phone along its bottom edge, where the launcher sits. While one
+   * shows where the launcher sits, the launcher (and its nudge) lift above
+   * it by a bottom margin; when it goes, they drop back. Only where the two
+   * really meet: a Submit that sits wholly above the launcher's own place
+   * (scrolled up the screen with a list under it, or just above it) leaves
+   * the launcher at the foot of the screen, off the form. Read on scroll,
+   * resize and click, and twice a second for a form drawn later; it writes
+   * only when the lift changes. */
+  var submitLift = -1;
+  function liftOverSubmit() {
+    var launch = document.getElementById('mathis-launch');
+    if (!launch) return;
+    var lift = 0;
+    try {
+      // Nothing is read from the layout on a page with no such button.
+      var subs = document.querySelectorAll('.mob-submit-btn');
+      var vh = subs.length ? (window.innerHeight || document.documentElement.clientHeight || 0) : 0;
+      var lr = subs.length ? launch.getBoundingClientRect() : null;
+      // The launcher's own place, dropped back: its bottom and its top.
+      var base = lr ? lr.bottom + (parseFloat(launch.style.marginBottom) || 0) : 0;
+      var top0 = lr ? base - lr.height : 0;
+      for (var i = 0; i < subs.length; i++) {
+        var el = subs[i];
+        if (!el.offsetParent && getComputedStyle(el).position !== 'fixed') continue;
+        var r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.bottom <= 0 || r.top >= vh) continue;
+        if (r.right <= lr.left || r.left >= lr.right) continue;
+        // Would the launcher, dropped back, overlap it? Not when Submit
+        // starts below it (8 px clear), nor when Submit ends above it.
+        if (base <= r.top - 8) continue;
+        if (r.bottom <= top0) continue;
+        lift = Math.max(lift, Math.ceil(base - r.top + 10));
+      }
+    } catch (e) { lift = 0; }
+    if (lift === submitLift) return;
+    submitLift = lift;
+    launch.style.marginBottom = lift ? lift + 'px' : '';
+    var n = document.getElementById('mathis-nudge');
+    if (n) n.style.marginBottom = lift ? lift + 'px' : '';
+  }
+  function watchSubmit() {
+    var queued = false;
+    var later = function () {
+      if (queued) return;
+      queued = true;
+      setTimeout(function () { queued = false; liftOverSubmit(); }, 60);
+    };
+    try {
+      window.addEventListener('scroll', later, { capture: true, passive: true });
+      window.addEventListener('resize', later);
+      document.addEventListener('click', later, true);
+    } catch (e) {}
+    setInterval(liftOverSubmit, 500);
+    liftOverSubmit();
+  }
+
   function build() {
     var style = document.createElement('style');
     style.textContent = CSS;
@@ -1880,6 +1944,7 @@
       btn.textContent = 'M';
       btn.onclick = toggle;
       document.body.appendChild(btn);
+      watchSubmit();
     }
 
     panel = document.createElement('div');
@@ -2697,6 +2762,7 @@
 
     nudgeEl = document.createElement('div');
     nudgeEl.id = 'mathis-nudge';
+    if (submitLift > 0) nudgeEl.style.marginBottom = submitLift + 'px';
     // status, not alert: announced when the reader gets to it, never stealing
     // focus from the page somebody came here to read.
     nudgeEl.setAttribute('role', 'status');
@@ -7831,11 +7897,21 @@
    * is not a property of anything, so reading one from a list of strings means
    * eval — and eval in a widget that is dropped onto every page is a bad trade
    * for four lines saved. */
+  /* The Documents tab's job is the job only while Documents is the tab open:
+   * docsProjectId stays set after the user moves on (it is cleared only when
+   * the job is deleted), and sent from every tab it steered answers on
+   * Purchase Orders to a job picked on Documents hours before. */
+  function docsTabOpen() {
+    try {
+      var panel = document.querySelector('.tab-panel.active');
+      return Boolean(panel && panel.id === 'tab-docs');
+    } catch (e) { return false; }
+  }
   function openJobId() {
     try { if (typeof dailyViewProjId !== 'undefined' && dailyViewProjId) return dailyViewProjId; } catch (e) {}
     try { if (typeof bidViewProjId   !== 'undefined' && bidViewProjId)   return bidViewProjId;   } catch (e) {}
     try { if (typeof prodViewProjId  !== 'undefined' && prodViewProjId)  return prodViewProjId;  } catch (e) {}
-    try { if (typeof docsProjectId   !== 'undefined' && docsProjectId)   return docsProjectId;   } catch (e) {}
+    try { if (typeof docsProjectId   !== 'undefined' && docsProjectId && docsTabOpen()) return docsProjectId; } catch (e) {}
     return null;
   }
 

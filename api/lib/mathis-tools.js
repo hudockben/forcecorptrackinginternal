@@ -1057,7 +1057,7 @@ function browseReach(authz) {
  */
 /**
  * `division` is the page the user is standing on, and it decides one thing
- * only: whether get_help is offered. Help is written for the three job pages
+ * only: whether get_help is offered. Help is written for the four job pages
  * and nothing else, so a quarry foreman is not handed a tool that would
  * describe somebody else's screen to them as if it were theirs.
  */
@@ -1227,13 +1227,17 @@ function toolsFor(scope, division, authz, opts) {
     if (wheres.length) tools.push(...browse.definitions({ wheres, divisions: vd, show: showProperty() }));
   }
 
-  const topics = help.topicsFor(division);
+  // Written help at this login's level (6.1): only topics with text at it,
+  // and this_tab only for the tab the page reports when that tab is open to
+  // this login (opts.helpTab, checked with tabVisible in api/ai/mathis.js).
+  const helpTab = opts && typeof opts.helpTab === 'string' ? opts.helpTab : null;
+  const topics = help.topicsFor(authz, division, { tab: helpTab });
   if (topics.length) {
     tools.push({
       name: 'get_help',
       description:
-        'Look up what is written down about THIS page — where a control is, which permission level a thing needs, how a screen is laid out. Use it for "how do I", "where is", "who can" questions about the interface, not for figures. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: '
-        + topics.map(t => `${t} (${help.helpFor(division, t).about})`).join('; ') + '.',
+        'Look up what is written down about THIS page — where a control is, which permission level a thing needs, how a screen is laid out. Use it for "how do I", "where is", "who can" questions about the interface, not for figures. It is written for this user\'s level: it names only the controls they have, and says which level the rest take. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: '
+        + topics.map(t => `${t} (${help.aboutOf(t, authz, division, { tab: helpTab })})`).join('; ') + '.',
       input_schema: {
         type: 'object',
         properties: {
@@ -1570,14 +1574,20 @@ async function runToolCall(c, name, input) {
     // never anything the model passed in. There is no division argument on
     // this tool for exactly that reason: help about a page the user is not on
     // is help about a screen they cannot check.
+    // It is written at this turn's level (c.authz, the roles read again this
+    // turn); this_tab is the tab the page reported, checked again here.
     const topic = String((input && input.topic) || '');
-    const found = help.helpFor(c.division, topic);
+    const helpTab = typeof c.helpTab === 'string' ? c.helpTab : null;
+    const found = help.helpFor(c.authz, c.division, topic, { tab: helpTab });
     if (!found) {
-      return { error: help.topicsFor(c.division).length
+      return { error: help.topicsFor(c.authz, c.division, { tab: helpTab }).length
         ? `There is nothing written down under "${topic.slice(0, 40)}".`
         : 'Nothing is written down about this page. Say you can look up figures but cannot walk them through the screen.' };
     }
-    return { help: found };
+    // The model gets topic, about, text and limits. The controls the text
+    // names go beside it, for the share ledger only (share helpKeys).
+    const { uses, ...shown } = found;
+    return { help: shown, helpUses: uses };
   }
 
   if (name === 'get_my_records') {
