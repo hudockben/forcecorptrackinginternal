@@ -59,6 +59,43 @@
  *          removal of one deleted on another screen: the page's ticket ends
  *          as the server's (unlinked) without a reload; its next change puts
  *          no row back
+ * The Infill Inventory reviews' findings that the Trucking tab shared (G5b,
+ * R: failing on dc2b4d39's build 11 pages and passing after):
+ *  19  R  (TK-1) the ✕ while a set of the ticket is out, then the page left:
+ *          the remove goes as keepalive under the request id it goes with
+ *          later; a page shown again sends it under that id, made once
+ *  20  R  (TK-2) the page's own whole save after its op and another
+ *          person's later change of that field: the list read first, the
+ *          other change kept (a list save; the sub code's bulk delete)
+ *  21  R  (TK-3) the ✕, or a job change, while a Daily Tracking save of the
+ *          ticket's row is out or waiting its pause: no 409; a refused ✕
+ *          leaves the row unmarked
+ *  22  R  (TK-4) an op answered after a feed read took its row off: the row
+ *          stays off Daily Tracking
+ *  23  R  (TK-5) a read landing between a job change's write and its
+ *          answer: the ticket takes the server's new row; (guard) a change
+ *          after another screen deleted the ticket's row lets go of it
+ *  24  R  (TK-6) a change refused while the cursor is in its box: the box
+ *          back at once; leaving it sends nothing again
+ *  25  R  (TK-8) + New Entry and the ✕ (and a job pick) keep the table's
+ *          sideways scroll
+ *  26  R  (TK-10) the page left with an add out and a field typed behind
+ *          it: the ticket whole goes too; the field kept whatever lands first
+ * The G5b reviews' findings (R: failing on cadb9ab0's pages, passing after):
+ *  27  R  (F1) a ticket put back by a whole save (its set answered 404)
+ *          while the save waits for its read: the minute's read waits too;
+ *          the ticket and its change kept
+ *  28  R  (F2) that read refused (401, 403): the save goes and says so, not
+ *          asked for again for good
+ *  29  R  (F3) a Daily Tracking edit of the ticket's row typed while its ✕
+ *          or job change is out (or its pause running), the op refused: the
+ *          edit saved; nothing typed: nothing written
+ *  30  R  (F4) an op answered after a read took another person's newer
+ *          change of its row: that change kept, on the page and the server
+ *  31  R  (F5) the ✕ or a job change while the write-ahead log's replay of
+ *          the row's save is out: it waits; no 409, no "deleted" line
+ *  32  R  (F6) hours out, a job change behind them, the page left and shown
+ *          again: the old row leaves Daily Tracking with the answers
  * Item 7 of the T list (Kiewit Mansio built from Kiewit's page, build 10) and
  * the block's identity are scripts/test-ticket-ops-identity.js; item 8 (two
  * real windows) is scripts/test-ticket-ops-browser.js.
@@ -531,6 +568,12 @@ function page(who) {
     },
     // The cursor leaves the tab's boxes.
     leave() { document.activeElement = null; fire('focusout', root); },
+    // The box left as a browser does: its change event (the value changed since it took the cursor), then focusout.
+    blur(id, field) {
+      const b = box(id, field);
+      if (b) fire('change', b);
+      document.activeElement = null; fire('focusout', root);
+    },
     // A pick: the job or sub code picker (its value in data-cb-value), the driver, truck or status.
     pick(id, field, value, cbValue) {
       const t = boxFor(id, field);
@@ -550,6 +593,7 @@ function page(who) {
     },
     posts: (from = 0) => sent.slice(from).filter(s => s.method === 'POST' && /^\/api\/trucking/.test(s.url)),
     listPuts: (from = 0) => sent.slice(from).filter(s => s.method === 'PUT' && /^\/api\/trucking/.test(s.url)),
+    listReads: (from = 0) => sent.slice(from).filter(s => s.method === 'GET' && /^\/api\/trucking/.test(s.url)),
     rowWrites: (from = 0) => sent.slice(from).filter(s => s.method !== 'GET' && /^\/api\/daily-rows/.test(s.url)),
     noticeText: () => notices.map(n => n.text).join(' | '),
     missing: () => missingGlobals(logs),
@@ -582,6 +626,15 @@ async function section(title, fn) {
   console.log(`  (${passed - p0} passed, ${failed - f0} failed)`);
 }
 const fieldsOf = s => JSON.stringify(s && s.body && s.body.fields);
+// A held request's arrival, as a check: false after 6 s (a page that never sends it).
+async function came(go, what) {
+  const yes = await Promise.race([go.came.then(() => true), wait(6000).then(() => false)]);
+  ok(what, yes);
+  return yes;
+}
+// A login's level on this division changed after its page loaded ('{}': no access).
+const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb WHERE company_code = $1 AND username = $3',
+  [CO, JSON.stringify(level ? { [D]: level } : {}), PEOPLE[who][0]]);
 
 (async () => {
   await setUp();
@@ -1188,6 +1241,473 @@ const fieldsOf = s => JSON.stringify(s && s.body && s.body.fields);
     d0 = A.calls.drawn;
     await A.poll(); await A.settle();
     ok('  the next minute\'s read draws nothing and the table stays scrolled', A.calls.drawn === d0 && A.scroller.scrollLeft === 300, [A.calls.drawn - d0, A.scroller.scrollLeft]);
+  });
+
+  // ── The Infill Inventory reviews' findings, on the Trucking tab (G5b) ────
+  // Each fails on dc2b4d39's pages (build 11, G7) and passes after.
+  const dr409 = P => P.answers.filter(x => /daily-rows/.test(x.url) && x.status === 409);
+
+  await section('[19] R the ✕ while a set of the ticket is out, then the page left: the remove goes too, as keepalive, under the request id it goes with later (TK-1)', async () => {
+    let A = page('l3');
+    await A.load();
+    const setOut = (u, m, b) => trWrite(u, m) && Boolean(b) && b.op === 'set';
+    let go = A.hold(setOut, { before: true });
+    await A.type('t1', 'hours', '9'); A.leave();
+    await came(go, '(the hours sent as an op, held before the server)');
+    A.run(`deleteTR('t1')`);
+    const from = A.sent.length;
+    A.fireWin('pagehide');
+    await wait(50);
+    const rm = A.posts(from).filter(s => s.body.op === 'remove');
+    ok('the remove goes before the page is gone, as keepalive', rm.length === 1 && rm[0].keepalive && rm[0].body.id === 't1',
+      A.posts(from).map(s => [s.body.op, s.keepalive]));
+    await wait(300);
+    ok('  the ticket and its cost row deleted on the server', !(await stored('t1')) && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
+    // The page gone: its held set lands after, and nothing more is sent.
+    A.run('_trOpOff = true');
+    A.offline(() => true);
+    go(); await wait(300);
+    ok('  the set held lands after it: Gone, nothing brought back', !(await stored('t1')) && !(await rowById('lk1'))
+      && A.answers.some(x => x.sent && x.sent.op === 'set' && x.status === 409), A.answers.map(x => [x.sent && x.sent.op, x.status]));
+    // The page shown again (kept by the browser as it was left): the remove
+    // goes again under its request id, made once; no line.
+    await seed();
+    A = page('l3');
+    await A.load();
+    go = A.hold(setOut, { before: true });
+    await A.type('t1', 'hours', '9'); A.leave();
+    await came(go, '(the hours sent as an op, held before the server)');
+    A.run(`deleteTR('t1')`);
+    const f2 = A.sent.length;
+    A.fireWin('pagehide');
+    await wait(300);
+    go(); await A.settle(); await wait(100);
+    const rms = A.posts(f2).filter(s => s.body.op === 'remove');
+    ok('the page shown again: the remove sent again under the same request id, its answer the server\'s first (made once)', rms.length === 2
+      && rms[0].body.rid === rms[1].body.rid && A.answers.some(x => x.sent && x.sent.op === 'remove' && x.status === 200 && x.body && x.body.replayed),
+      A.answers.map(x => [x.sent && x.sent.op, x.status, x.body && x.body.replayed]));
+    ok('  no "deleted on another screen" line (the ✕ was this page\'s); the ticket off the list, its row off Daily Tracking; nothing owed',
+      !A.notices.length && !A.ticket('t1') && !A.row('lk1') && !A.run('_trOpsOwed()'), [A.noticeText(), A.rows(), A.run('_trOpsOwed()')]);
+    ok('  stored: deleted, with its row', !(await stored('t1')) && !(await rowById('lk1')));
+  });
+
+  await section('[20] R the page\'s own whole save after its op and another person\'s later change of that field: the other change kept (TK-2)', async () => {
+    // Every ticket carries a read marker (_l): an endpoint write before the page loads.
+    await other.set('t2', { notes: 'Stamp all' });
+    let A = page('l3');
+    await A.load();
+    ok('(the page holds _l on its tickets)', Boolean((A.ticket('t1') || {})._l), A.ticket('t1'));
+    await A.type('t1', 'hours', '9'); A.leave(); await A.settle();
+    await other.set('t1', { hours: '12' });
+    const r0 = A.sent.length;
+    A.run('saveTruckingEntries()');
+    await A.settle(); await wait(200); await A.settle();
+    ok('a whole save keeps the other person\'s hours (12), on the ticket and its row', (await stored('t1')).hours === '12' && (await rowById('lk1')).hours === 12,
+      [await stored('t1'), await rowById('lk1')]);
+    const after = A.sent.slice(r0).map(s => s.method + ' ' + s.url.replace(/\?.*$/, ''));
+    ok('  the list read again just before it, then saved once', A.listReads(r0).length === 1 && A.listPuts(r0).length === 1
+      && after.indexOf('GET /api/trucking') < after.indexOf('PUT /api/trucking'), after);
+    // Through the sub code's bulk delete in Cost Tracking (_detachLinkedRows,
+    // which saves the list whole): the save's own change taken, the other
+    // person's kept.
+    await seed();
+    await other.set('t2', { notes: 'Stamp all' });
+    A = page('l3');
+    await A.load();
+    await A.type('t1', 'hours', '9'); A.leave(); await A.settle();
+    await other.set('t1', { hours: '12' });
+    A.run(`_detachLinkedRows(id => id === 'lk3')`);
+    await A.settle(); await wait(200); await A.settle();
+    const t1 = await stored('t1'), t3 = await stored('t3');
+    ok('the bulk delete\'s whole save: TR-0001 keeps the other person\'s hours (12); TR-0003 lets go of its row (the save\'s own change)',
+      A.listPuts().length === 1 && t1.hours === '12' && (t3.tr_row_id == null || t3.tr_row_id === ''), [t1.hours, t3.tr_row_id, A.sent.map(s => s.method + ' ' + s.url)]);
+    ok('  TR-0003 otherwise as stored', t3.project_id === 'job-a' && t3.hours === '8', t3);
+    // No read marker on the page (no endpoint write before it loaded): the
+    // server dates the copy by the stored stamps, which hold every value a
+    // field has had: nothing read first.
+    await seed();
+    A = page('l3');
+    await A.load();
+    await A.type('t1', 'hours', '9'); A.leave(); await A.settle();
+    await other.set('t1', { hours: '12' });
+    const r1 = A.sent.length;
+    A.run('saveTruckingEntries()');
+    await A.settle(); await wait(200); await A.settle();
+    ok('(guard) no read marker on the page: the other hours kept too, the save sent at once (no read first)', (await stored('t1')).hours === '12'
+      && A.listReads(r1).length === 0 && A.listPuts(r1).length === 1, [(await stored('t1')).hours, A.sent.slice(r1).map(s => s.method + ' ' + s.url)]);
+    ok('no page code missing from the sandbox', !A.missing().length, A.missing());
+  });
+
+  await section('[21] R the ✕ on a ticket, or a job change, while a Daily Tracking save of its cost row is out or waiting: no 409 (TK-3)', async () => {
+    let A = page('l3');
+    await A.load();
+    const go = A.hold(rowPut('lk1'), { before: true });
+    A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+    await came(go, '(the row\'s save out, held before the server)');
+    A.run(`deleteTR('t1')`);
+    await wait(300);
+    ok('the remove waits for the row\'s save out', A.posts().length === 0, A.sent.map(s => s.method + ' ' + s.url));
+    go(); await A.settle(); await wait(200); await A.settle();
+    ok('  then goes: no 409 on the page\'s own Daily Tracking save', A.posts().filter(s => s.body.op === 'remove').length === 1 && !dr409(A).length,
+      [A.sent.map(s => s.method + ' ' + s.url), dr409(A).map(x => x.body)]);
+    ok('  the ticket and its row gone, here and on the server', !(await stored('t1')) && !(await rowById('lk1')) && !A.row('lk1'));
+    // An edit of the row still waiting its pause: not sent after the ✕.
+    await seed();
+    A = page('l3');
+    await A.load();
+    A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+    A.run(`deleteTR('t1')`);
+    await wait(1500); await A.settle(); await wait(200);
+    ok('an edit of the row waiting its pause: no write of the row after the ✕, no 409', !dr409(A).length && !A.rowWrites().length,
+      [A.rowWrites().map(s => s.method + ' ' + s.url), dr409(A).map(x => x.body)]);
+    ok('  the ticket and its row gone', !(await stored('t1')) && !(await rowById('lk1')) && !A.row('lk1'));
+    // (guard) A refused ✕: the row not left marked deleted; its next edit goes.
+    await seed();
+    A = page('l3');
+    await A.load();
+    await setLevel('l3', 'level1');
+    try {
+      A.run(`deleteTR('t1')`);
+      await A.settle(); await wait(100);
+    } finally { await setLevel('l3', 'level3'); }
+    ok('(guard) a refused ✕: the ticket back; its row not marked deleted here, no delete of it owed', Boolean(A.ticket('t1')) && !A.run(`_deletedRowIds.has('lk1')`)
+      && !A.run(`_drDelOut.has('lk1')`) && Boolean(A.row('lk1')), [A.tickets().map(t => t.id), A.run('[..._deletedRowIds]'), A.noticeText()]);
+    const f = A.sent.length, a0 = A.answers.length;
+    A.dtEdit('lk1', 'employee', 'Test Driver Later');
+    await wait(1200); await A.settle();
+    ok('  its next Daily Tracking edit goes, answered 200', A.rowWrites(f).length === 1 && A.answers.slice(a0).some(x => /daily-rows/.test(x.url) && x.status === 200),
+      [A.rowWrites(f).map(s => s.method + ' ' + s.url), A.answers.slice(a0).map(x => x.status)]);
+    // A job change deletes the old row on the server too: an edit of it still
+    // waiting its pause is not sent after it.
+    await seed();
+    A = page('l3');
+    await A.load();
+    A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+    const go3 = A.hold(trWrite);
+    A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+    await came(go3, '(the job change made, its answer held)');
+    await wait(1300);
+    go3(); await A.settle(); await wait(200); await A.settle();
+    const t = await stored('t1');
+    ok('a job change with an edit of the old row waiting its pause: no write of it after, no 409; on Job B with a new row, lk1 gone',
+      !dr409(A).length && !A.rowWrites().length && t.project_id === 'job-b' && Boolean(await rowById(t.tr_row_id)) && !(await rowById('lk1')) && !A.row('lk1'),
+      [A.rowWrites().map(s => s.method + ' ' + s.url), dr409(A).map(x => x.body), t.project_id]);
+    ok('no page code missing from the sandbox', !A.missing().length, A.missing());
+  });
+
+  await section('[22] R an op answered late, after the feed took its row off (deleted on another screen meanwhile): the row stays off this page (TK-4)', async () => {
+    const A = page('l3');
+    await A.load();
+    const go = A.hold(trWrite);
+    await A.type('t1', 'hours', '9'); A.leave();
+    await came(go, '(the set made on the server, its answer held)');
+    const rr = await other.rowRemove('lk1');
+    ok('(lk1 removed on another screen)', rr.statusCode === 200, [rr.statusCode, rr.body]);
+    await A.feed(); await A.settle(3000);
+    ok('(the feed took lk1 off this page)', !A.row('lk1'), A.rows());
+    go(); await A.settle(); await wait(100);
+    ok('lk1 not back in Daily Tracking after the late answer', !A.row('lk1'), A.rows());
+    await A.feed(); await A.settle();
+    ok('  nor after the next feed read', !A.row('lk1'), A.rows());
+    await A.poll(); await A.settle();
+    ok('  the ticket let go of it at the next read of the list, its hours (9) kept', !(A.ticket('t1') || {}).tr_row_id && A.ticket('t1').hours === '9', A.ticket('t1'));
+    const t = await stored('t1');
+    ok('  stored: unlinked, hours 9; no row', t.hours === '9' && !t.tr_row_id && !(await rowById('lk1')), t);
+  });
+
+  await section('[23] R a job change made on the server, a read of the list answered before its answer: the ticket takes the server\'s new row (TK-5)', async () => {
+    let A = page('l3');
+    await A.load();
+    const go = A.hold(trWrite);
+    A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+    await came(go, '(the job change made on the server, its answer held)');
+    await A.poll();
+    go(); await A.settle();
+    const t = await stored('t1');
+    ok('the ticket\'s row link is the server\'s new row (not lk1, deleted)', /^tr-/.test(String(t.tr_row_id)) && String((A.ticket('t1') || {}).tr_row_id) === String(t.tr_row_id),
+      [A.ticket('t1'), t.tr_row_id]);
+    ok('  the new row on Job B in Daily Tracking, lk1 off Job A', Boolean(A.row(t.tr_row_id, 'job-b')) && !A.row('lk1'), [A.rows('job-a'), A.rows('job-b')]);
+    const go2 = A.hold(trWrite);
+    await A.type('t1', 'hours', '11'); A.leave();
+    await came(go2, '(the hours sent, the answer held)');
+    ok('  the next change goes on the new row\'s copy here while it is out (11)', Number((A.row(t.tr_row_id, 'job-b') || {}).equip_hours) === 11, A.row(t.tr_row_id, 'job-b'));
+    go2(); await A.settle();
+    ok('  stored on the ticket and on the new row (11)', (await stored('t1')).hours === '11' && (await rowById(t.tr_row_id)).hours === 11,
+      [await stored('t1'), await rowById(t.tr_row_id)]);
+    // (guard, G5's open item) Another screen deletes a ticket's row; this
+    // page's feed takes it off, and the page keeps the link until its next
+    // read of the list. A change made in that window: the server lets go of
+    // the link, and the page takes that from the answer; no row comes back.
+    await seed();
+    A = page('l3');
+    await A.load();
+    await other.rowRemove('lk3');
+    await A.feed(); await A.settle();
+    ok('(the row off this page\'s Daily Tracking; the page\'s ticket still links it)', !A.row('lk3') && A.ticket('t3').tr_row_id === 'lk3', [A.rows(), A.ticket('t3')]);
+    await A.type('t3', 'hours', '7'); A.leave(); await A.settle();
+    const t3 = await stored('t3');
+    ok('(guard) a change in that window: stored (7), unlinked on the server and here; no row put back', t3.hours === '7' && t3.tr_row_id == null
+      && A.ticket('t3').tr_row_id == null && !(await rowById('lk3')) && !A.row('lk3'), [t3, A.ticket('t3'), A.rows()]);
+  });
+
+  await section('[24] R a change refused while the cursor is still in its box: the box shows what was saved at once; leaving it sends nothing again (TK-6)', async () => {
+    const A = page('l2');
+    await A.load();
+    await setLevel('l2', null);
+    try {
+      await A.type('t2', 'hours', '13');
+      await wait(1000); await A.settle(); await wait(100);
+      ok('(refused: 403; stored 8)', A.answers.some(x => x.method === 'POST' && x.status === 403) && (await stored('t2')).hours === '8', A.answers.map(x => x.status));
+      const x = A.box('t2', 'hours');
+      ok('the box, the cursor still in it, shows 8 again; the ticket 8', Boolean(x) && A.document.activeElement === x && x.value === '8' && A.ticket('t2').hours === '8',
+        [x && x.value, A.ticket('t2').hours]);
+      ok('  the line says so: not saved, back to what was last saved', /Your change to ticket TR-0002 was not saved: .* It is back to what was last saved\./.test(A.noticeText()),
+        A.noticeText());
+      A.blur('t2', 'hours');
+      await A.settle(); await wait(100);
+      ok('  the box left: nothing sent again (one set, one refusal, one line)', A.posts().length === 1
+        && A.answers.filter(y => y.method === 'POST' && y.status === 403).length === 1
+        && A.notices.filter(n => /was not saved/.test(n.text)).length === 1, [A.posts().map(s => s.body), A.noticeText()]);
+    } finally { await setLevel('l2', 'level2'); }
+  });
+
+  await section('[25] R + New Entry, a job pick and the ✕ keep the table\'s sideways scroll (TK-8)', async () => {
+    const A = page('l3');
+    await A.load();
+    const steps = [
+      ['+ New Entry', () => A.run('addTR()'), true],
+      ['a job pick', () => A.pick('t2', 'project_id', 'Test Job B', 'job-b'), false],
+      ['the ✕', () => A.run(`deleteTR('t1')`), true],
+    ];
+    for (const [what, step, draws] of steps) {
+      A.scroller.scrollLeft = 300;
+      const d0 = A.calls.drawn;
+      step();
+      await A.settle();
+      ok(`${what}: ${draws ? 'drawn, ' : ''}the table still scrolled sideways (300)`, (!draws || A.calls.drawn > d0) && A.scroller.scrollLeft === 300,
+        { drawn: A.calls.drawn - d0, scrollLeft: A.scroller.scrollLeft });
+    }
+  });
+
+  await section('[26] R the page left with an add out and a field typed behind it: the ticket goes whole too, in an add of its own; the field kept in the orders they can land in (TK-10)', async () => {
+    const ORDERS = [['set', 'second', 'first'], ['second', 'set', 'first'], ['first', 'set', 'second']];
+    for (const order of ORDERS) {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      let firstRid = null;
+      const isAdd = (u, m, b) => trWrite(u, m) && Boolean(b) && b.op === 'add';
+      const gates = {
+        first: A.hold((u, m, b) => { if (!isAdd(u, m, b)) return false; if (firstRid === null) firstRid = b.rid; return b.rid === firstRid; }, { before: true }),
+        second: A.hold((u, m, b) => isAdd(u, m, b) && firstRid !== null && b.rid !== firstRid, { before: true }),
+        set: A.hold((u, m, b) => trWrite(u, m) && Boolean(b) && b.op === 'set', { before: true }),
+      };
+      A.run('addTR()');
+      const id = A.run('truckingEntries[truckingEntries.length - 1].id');
+      await came(gates.first, `(${order.join(', ')}: the add out, held before the server)`);
+      await A.type(id, 'hours', '6');
+      A.fireWin('pagehide');
+      await came(gates.set, '  (the hours went as keepalive, held)');
+      await came(gates.second, '  (the ticket whole went as keepalive, in an add of its own, held)');
+      // The page gone: nothing more is sent.
+      A.run('_trOpOff = true');
+      A.offline(() => true);
+      for (const g of order) { gates[g](); await wait(150); }
+      await wait(300);
+      const t = await stored(id);
+      ok(`  landing ${order.join(', ')}: stored once, with hours 6`, Boolean(t) && t.hours === '6'
+        && ((await getKey(TRUCK_KEY)) || []).filter(x => x && x.id === id).length === 1, t);
+    }
+  });
+
+  // ── The G5b reviews' findings (R: failing on cadb9ab0's pages, passing after) ──
+  const isOp = op => (u, m, b) => trWrite(u, m) && Boolean(b) && b.op === op;
+
+  await section('[27] R a ticket put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read waits too; the ticket and its change kept (review F1)', async () => {
+    await other.set('t2', { notes: 'Stamp all' });
+    const A = page('l3');
+    await A.load();
+    // An answer taken here since the last read: the whole save reads the list first.
+    await A.type('t3', 'notes', 'mine'); A.leave(); await A.settle();
+    // An older tab's whole save left t1 out, with no tombstone: its set answers 404.
+    await putKey(TRUCK_KEY, ((await getKey(TRUCK_KEY)) || []).filter(t => t && t.id !== 't1'));
+    let armed = true, n = 0;
+    const go = A.hold((u, m) => armed && trRead(u, m) && n++ === 0, { before: true });
+    const r0 = A.sent.length;
+    await A.type('t1', 'hours', '9'); A.leave();
+    const held = await Promise.race([go.came.then(() => true), wait(2500).then(() => false)]);
+    armed = false;
+    ok('(the whole save held for its own read of the list)', held, A.sent.slice(r0).map(s => s.method + ' ' + s.url));
+    const reads = A.listReads().length;
+    await A.poll();
+    ok('the minute\'s read waits while that save does: not sent, t1 still on the page', A.listReads().length === reads && Boolean(A.ticket('t1')),
+      [A.listReads().length - reads, A.tickets().map(t => t.id)]);
+    if (held) go();
+    await A.settle(); await wait(300); await A.settle();
+    const t1 = await stored('t1');
+    ok('  t1 put back on the server with the hours typed (9)', Boolean(t1) && t1.hours === '9', t1);
+    await A.poll(); await A.settle();
+    ok('  the page shows t1 with 9 after the next read; no line', Boolean(A.ticket('t1')) && A.ticket('t1').hours === '9' && !A.notices.length,
+      [A.ticket('t1'), A.noticeText()]);
+  });
+
+  await section('[28] R the whole save\'s read of the list refused (signed out, or the division\'s access taken away): the save goes and says so, not waited on for good (review F2)', async () => {
+    for (const how of ['401', '403']) {
+      if (how !== '401') await seed();
+      await other.set('t2', { notes: 'Stamp all' });
+      const A = page('l3');
+      await A.load();
+      await A.type('t2', 'hours', '9'); A.leave(); await A.settle();
+      if (how === '401') A.stand((u, m) => (/^\/api\/trucking/.test(u) && (m === 'GET' || m === 'PUT')) ? { statusCode: 401, body: { error: 'Unauthorized' } } : null);
+      else await setLevel('l3', null);
+      try {
+        const r0 = A.sent.length;
+        // A Daily Tracking ✕ of t3's row: the ticket let go of by a whole save.
+        A.run(`_detachLinkedRows(id => id === 'lk3')`);
+        await wait(3000);
+        const reads = A.listReads(r0).length;
+        ok(`${how}: the list read once, then the save sent (not read again and again)`, reads === 1 && A.listPuts(r0).length === 1,
+          A.sent.slice(r0).map(s => s.method + ' ' + s.url.replace(/\?.*$/, '')));
+        ok(`  ${how}: the save error shown` + (how === '401' ? ' (sign in again)' : ''), A.calls.errors.length > 0 && (how !== '401' || A.calls.errors.some(e => e[0] === true)),
+          A.calls.errors);
+        ok(`  ${how}: nothing held any more`, !A.run('_trOpAfter.length') && !A.run('_trOpReading'), A.run('_trOpAfter.length'));
+      } finally {
+        // A page still waiting (a build that asks again for good) waits no more: it is closed.
+        A.run('_trOpAfter.splice(0); _trOpOff = true');
+        A.stand(null); await setLevel('l3', 'level3');
+      }
+    }
+  });
+
+  await section('[29] R a Daily Tracking edit of a ticket\'s row typed while its ✕ or job change is out (or with its pause running), the op refused: the edit is saved (review F3)', async () => {
+    const check = async (A, what, r0) => {
+      const r = await rowById('lk1');
+      ok(`${what}: the edit is stored`, r && r.employee === 'Test Driver Typed', [r, A.sent.slice(r0).map(s => s.method + ' ' + s.url.replace(/\?.*$/, ''))]);
+      ok(`  ${what}: the page shows what is stored; the row not marked deleted; nothing owed`, (A.row('lk1') || {}).employee === 'Test Driver Typed'
+        && !A.run(`_deletedRowIds.has('lk1')`) && !Object.keys(A.run('_drSavePending || {}')).length && !Object.keys(A.run('_walRead()')).length,
+        [A.row('lk1'), A.run(`_deletedRowIds.has('lk1')`)]);
+      ok(`  ${what}: no 409 on the row`, !A.answers.some(x => /daily-rows/.test(x.url) && x.status === 409));
+    };
+    // The ✕ out (held before the server), the edit typed, the ✕ refused (level 1).
+    {
+      const A = page('l3');
+      await A.load();
+      const go = A.hold(isOp('remove'), { before: true });
+      A.run(`deleteTR('t1')`);
+      await came(go, '(the ✕ out, held before the server)');
+      const r0 = A.sent.length;
+      A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+      await wait(1200);
+      await setLevel('l3', 'level1');
+      try { go(); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      ok('(the ✕ refused: t1 and lk1 kept)', Boolean(await stored('t1')) && Boolean(A.ticket('t1')), A.noticeText());
+      await check(A, 'the ✕ out', r0);
+    }
+    // The edit typed first, its pause running, then the ✕, refused.
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      const r0 = A.sent.length;
+      A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+      await setLevel('l3', 'level1');
+      try { A.run(`deleteTR('t1')`); await A.settle(); await wait(1200); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      await check(A, 'the edit\'s pause running', r0);
+    }
+    // A job change out, to an archived job (refused), the edit typed meanwhile.
+    {
+      await seed();
+      await putKey(PG.pre + 'project_job-c', { id: 'job-c', 'project-name': 'Test Job C', name: 'Test Job C', 'job-number': '9003', status: 'In Progress', archived: true, bidItems: BIDS });
+      try {
+        const A = page('l3');
+        await A.load();
+        const go = A.hold(isOp('set'), { before: true });
+        A.pick('t1', 'project_id', 'Test Job C', 'job-c');
+        await came(go, '(the job change out, held before the server)');
+        const r0 = A.sent.length;
+        A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+        await wait(1200);
+        go(); await A.settle(); await wait(300); await A.settle();
+        ok('(the job change refused: t1 still on Job A)', (await stored('t1')).project_id === 'job-a' && A.ticket('t1').project_id === 'job-a');
+        await check(A, 'a job change out', r0);
+      } finally { await q('DELETE FROM app_data WHERE key = $1', [CO + ':' + PG.pre + 'project_job-c']); }
+    }
+    // Nothing typed in the row: a refused ✕ writes nothing to it.
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      const r0 = A.sent.length;
+      await setLevel('l3', 'level1');
+      try { A.run(`deleteTR('t1')`); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      ok('nothing typed: the refused ✕ writes nothing to the row', !A.rowWrites(r0).length && Boolean(A.row('lk1')), A.rowWrites(r0).map(s => s.method + ' ' + s.url));
+    }
+  });
+
+  await section('[30] R an op answered after a read of the rows took another person\'s newer change of its cost row: that change stays, on the page and on the server (review F4)', async () => {
+    const A = page('l3');
+    await A.load();
+    const go = A.hold(trWrite);
+    await A.type('t1', 'hours', '9'); A.leave();
+    await came(go, '(the set made on the server, its answer held)');
+    const g = await call('GET', `/api/daily-rows?division=${D}&projectId=job-a`, null, 'l3b');
+    const row = ((g.body && g.body.rows) || []).find(r => String(r.id) === 'lk1');
+    const put = await call('PUT', `/api/daily-rows?division=${D}&id=lk1`, { row: Object.assign({}, row, { material: 'Sand' }), projectId: 'job-a' }, 'l3b');
+    ok('(another person changed lk1\'s material to Sand)', put.statusCode === 200, [put.statusCode, put.body]);
+    await A.feed(); await A.settle(3000);
+    ok('(the read took Sand)', (A.row('lk1') || {}).material === 'Sand', A.row('lk1'));
+    go(); await A.settle(); await wait(200); await A.settle();
+    ok('lk1 still shows Sand after the late answer, with the hours (9)', (A.row('lk1') || {}).material === 'Sand' && Number((A.row('lk1') || {}).equip_hours) === 9, A.row('lk1'));
+    const f0 = A.sent.length;
+    A.dtEdit('lk1', 'quantity', '4');
+    await wait(1100); await A.settle();
+    const m = (await q('SELECT material, quantity::float8 AS quantity FROM daily_tracking WHERE row_id = $1', ['lk1']))[0];
+    ok('  an edit of the row then keeps Sand on the server', m.material === 'Sand' && m.quantity === 4, [m, A.rowWrites(f0).map(s => s.body)]);
+  });
+
+  await section('[31] R the ✕, or a job change, while the write-ahead log\'s replay of the row\'s save is out: it waits; no 409, no "deleted by someone else" line (review F5)', async () => {
+    for (const what of ['the ✕', 'a job change']) {
+      if (what !== 'the ✕') await seed();
+      const A = page('l3');
+      await A.load();
+      A.run(`_walAdd('put_lk1', { method: 'PUT', rowId: 'lk1', projectId: 'job-a',
+        row: Object.assign({}, getProj('job-a').dailyRows.find(r => String(r.id) === 'lk1'), { employee: 'Test Driver Offline' }) })`);
+      const go = A.hold(rowPut('lk1'), { before: true });
+      const rp = A.run('_walReplay()');
+      await came(go, '(the replay\'s save out, held before the server)');
+      if (what === 'the ✕') A.run(`deleteTR('t1')`); else A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+      await wait(300);
+      const early = A.posts().length;
+      go(); await rp; await A.settle(); await wait(200); await A.settle();
+      ok(`${what}: sent once the replay landed, not before`, early === 0 && A.posts().length === 1, [early, A.posts().map(s => s.body)]);
+      ok(`  ${what}: no 409 on the replayed save; no line that someone else deleted it`, !dr409(A).length && !/deleted by someone else/.test(A.noticeText()),
+        [dr409(A).map(x => x.body), A.noticeText()]);
+      if (what === 'the ✕') ok('  the ticket and its row gone', !(await stored('t1')) && !(await rowById('lk1')));
+      else ok('  t1 on Job B, lk1 gone', (await stored('t1')).project_id === 'job-b' && !(await rowById('lk1')));
+    }
+  });
+
+  await section('[32] R hours out, a job change picked behind them, the page left and shown again: the old row leaves Daily Tracking with the answers, before any read (review F6)', async () => {
+    for (const order of ['job first', 'set first']) {
+      if (order !== 'job first') await seed();
+      const A = page('l3');
+      await A.load();
+      const go = A.hold(isOp('set'), { before: true });
+      await A.type('t1', 'hours', '9'); A.leave();
+      await came(go, '(the hours out, held before the server)');
+      A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+      await wait(200);
+      const g2 = order === 'set first' ? A.hold((u, m, b) => isOp('set')(u, m, b) && b.fields && ('project_id' in b.fields), { before: true }) : null;
+      A.fireWin('pagehide');
+      await wait(100);
+      if (order === 'set first') { go(); await wait(400); g2(); } else { await wait(400); go(); }
+      await A.settle(); await wait(300); await A.settle();
+      const t = await stored('t1');
+      ok(`${order}: stored: t1 on Job B with hours 9; lk1 gone`, t && t.project_id === 'job-b' && t.hours === '9' && !(await rowById('lk1')), t);
+      ok(`  ${order}: the page, before any read of the rows: lk1 off Job A, the new row on Job B; nothing owed; no line`, !A.row('lk1')
+        && Boolean(A.row(t.tr_row_id, 'job-b')) && !A.run('_trOpsOwed()') && !A.notices.length && !dr409(A).length,
+        [A.rows(), A.rows('job-b'), A.noticeText()]);
+    }
   });
 
   await wipe();

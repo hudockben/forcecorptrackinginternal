@@ -41,6 +41,24 @@
  *   [11] R  FCT_PAGE_REV '11' on all four (T7; PR 6 G7 raised it from 10); Kiewit Mansio up to date with
  *           Kiewit (T7, a guard); the feed block and the purchase-order block
  *           still the same on the pages that carry them (guards)
+ *   [12] R  the Infill Inventory reviews' fixes, on the Trucking tab too
+ *           (G5b; failing on dc2b4d39's pages): the ✕'s request id taken
+ *           when pressed and sent as the page is left (TK-1); a whole save
+ *           dated before an op answer built on a read of the list (TK-2);
+ *           the ✕ and a job change mark the cost row deleted as drDelete
+ *           does (TK-3); an answer's rows the feed took off since are left
+ *           out (TK-4); a read carrying a job change gives its new row
+ *           (TK-5); a refused change back in its box with the cursor in it
+ *           (TK-6); + New Entry and the ✕ keep the table's scroll (TK-8);
+ *           no copy on the tab (TK-9, a guard); the ticket whole sent behind
+ *           an add out as the page is left (TK-10)
+ *  13  R  the G5b reviews' fixes, each where it is made and the same on all
+ *           four pages: the minute's read waits for a held whole save (F1);
+ *           that save's read refused sends it (F2); a refused ✕ or job
+ *           change sends the Daily Tracking change its mark dropped (F3); a
+ *           later read's row not written over (F4); the log's replay writes
+ *           tracked (F5); a side answer's deleted rows taken off (F6); a
+ *           refused pick back in its picker (browsers F1)
  *
  * No database, no browser. Run: node scripts/test-ticket-ops-identity.js
  */
@@ -107,8 +125,9 @@ console.log('\n[2] it defines what the pages call; an edit waits 800 ms of quiet
     .forEach(fn => ok(`it defines ${fn}`, new RegExp(`function ${fn}\\(`).test(b)));
   ok('the pause: _TR_OP_WAIT_MS = 800', /const _TR_OP_WAIT_MS = 800;/.test(b));
   const send = fnSource(b, '_trOpSend') || '';
+  // (A ✕'s request id is taken when it is pressed: rid, G5b TK-1.)
   ok('an op is a POST to /api/trucking of its body, which carries a request id (rid)', /method:\s*'POST'/.test(send) && /\/trucking\?division=/.test(send)
-    && /body: JSON\.stringify\(out\.body\)/.test(send) && /body: Object\.assign\(\{ rid: _trOpTab \+ '\.' \+ \(\+\+_trOpN\) \}, body\)/.test(b), short(send || null));
+    && /body: JSON\.stringify\(out\.body\)/.test(send) && /body: Object\.assign\(\{ rid: rid \|\| _trOpTab \+ '\.' \+ \(\+\+_trOpN\) \}, body\)/.test(b), short(send || null));
 }
 
 console.log('\n[3] an op\'s answer moves Daily Tracking only through the feed block');
@@ -118,9 +137,13 @@ console.log('\n[3] an op\'s answer moves Daily Tracking only through the feed bl
   ok('_trOpRows hands the answer\'s rows to _drApplyFeed, at once ({ now: true })', /_drApplyFeed\(took, gone, _drNextSeq\(\), \{ now: true \}\)/.test(rows), rows.slice(0, 300));
   ok('  marks them landed (_drLanded) and the deleted ones deleted (_drMarkDeleted)', /_drLanded\(/.test(rows) && /_drMarkDeleted\(/.test(rows));
   let rest = b;
-  ['_trOpFallback', '_trOpMoveRow'].forEach(fn => { const f = fnSource(rest, fn); if (f) rest = rest.replace(f, ''); });
+  ['_trOpFallback', '_trOpMoveRow', '_trOpRowLetGo'].forEach(fn => { const f = fnSource(rest, fn); if (f) rest = rest.replace(f, ''); });
   const writes = rest.match(/drPost\w*\(|drDelete\(|drPutNow\(|_syncTRRowField\(|dailyRows\s*=[^=]|dailyRows\.(?:push|splice)\(|\/daily-rows/g) || [];
   ok('no daily-row write in the block outside _trOpFallback and _trOpMoveRow', b.length > 0 && writes.length === 0, writes);
+  // A refused ✕ or job change: the Daily Tracking change of the row its mark dropped, sent as the row's own save (review F3).
+  const letGo = fnSource(b, '_trOpRowLetGo') || '';
+  const lw = letGo.match(/drPost\w*\(|drDelete\(|drPutNow\(|_syncTRRowField\(|dailyRows\s*=[^=]|dailyRows\.(?:push|splice)\(|\/daily-rows/g) || [];
+  ok('  _trOpRowLetGo writes only the row\'s own save, through drPutNow, once', lw.length === 1 && lw[0] === 'drPutNow(', lw);
   const fb = fnSource(b, '_trOpFallback') || '';
   ok('the fallback (405, or a 404 that is not the endpoint\'s) sends today\'s whole list and row writes',
     /held\.push\(saveTruckingEntries\)/.test(fb) && /_syncTRRowField\(tr, f\)/.test(fb) && /_trOpMoveRow\(tr, q\.jobFrom\)/.test(fb), short(fb || null));
@@ -272,6 +295,76 @@ PAGES.forEach(p => {
     return [p.name, a < 0 || b < 0 ? null : s.slice(a, b)];
   }));
   ok('the purchase-order block: the same on T, P and K1', po.T && po.T === po.P && po.T === po.K1, `T ${short(po.T)}, P ${short(po.P)}, K1 ${short(po.K1)}`);
+}
+
+console.log('\n[12] R the Infill Inventory reviews\' fixes, the same way on the Trucking tab (G5b)');
+{
+  const b = block('T') || '';
+  const fn = n => fnSource(b, n) || '';
+  const rm = fn('_trOpRemove'), leave = fn('_trOpLeaveSet'), pump = fn('_trOpPump'), ans = fn('_trOpAnswer');
+  ok('TK-1: the ✕ takes its request id when it is pressed (q.removeRid), and the remove goes under it',
+    /q\.removeRid = _trOpTab \+ '\.' \+ \(\+\+_trOpN\);/.test(rm) && /rid = q\.removeRid;/.test(pump), short(rm || null));
+  ok('TK-1:   the page left: a ✕ owed behind an op out goes now, as keepalive, under that request id',
+    /if \(q\.remove\) \{/.test(leave) && /rid: q\.removeRid, op: 'remove', id/.test(leave), short(leave || null));
+  ok('TK-1:   a set answered Gone with this page\'s ✕ still owed says nothing; the remove goes next',
+    /op === 'set' && status === 409 && err === 'Gone' && q\.remove\)/.test(ans), short(ans || null));
+  const holds = fn('_trOpHolds'), whole = fn('_trOpWholeList');
+  ok('TK-2: a whole save dated before an op answer taken here waits for a read of the list (_trOpStale, _trOpRead)',
+    /_trOpStale\(\)/.test(holds) && /_trOpRead\(0\)/.test(holds) && /_trOpStale\(\)/.test(fn('_trOpSettled')), short(holds || null));
+  ok('TK-2:   and is built on that read (_trOpOnRead): the read\'s values, with this page\'s own changes on them',
+    /_trOpOnRead\(list, read\.list\)/.test(whole) && /function _trOpOnRead\(/.test(b), short(whole || null));
+  ok('TK-2:   the op answer\'s _l is still never taken (only a read of the list gives it)', /if \(k === '_l' \|\| k === 'id'/.test(fn('_trOpAdopt')));
+  ok('TK-3: the ✕ marks its cost row deleted at once (_trOpRowGoing: _drMarkDeleted, _drDeleting), as drDelete does',
+    /_trOpRowGoing\(q, tr\);/.test(rm) && /_drMarkDeleted\(row\)/.test(fn('_trOpRowGoing')) && /_drDeleting\(row\)/.test(fn('_trOpRowGoing')), short(fn('_trOpRowGoing') || null));
+  ok('TK-3:   the remove waits once for a Daily Tracking write of its row out; a job change marks its old row as it goes',
+    /_trOpRowOut\(id, q, q\.removed\.tr\)/.test(pump) && /if \(fields\.includes\('project_id'\)\) _trOpRowGoing\(q, tr\);/.test(pump), short(pump || null));
+  ok('TK-3:   refused (or not deleted by the server), the row is let go again (_trOpRowBack → _trOpRowLetGo)', /_trOpRowBack\(q, false\)/.test(fn('_trOpRefused'))
+    && /_trOpRowLetGo\(row, kept\)/.test(fn('_trOpRowBack')) && /_drDeleteDropped\(row\)/.test(fn('_trOpRowLetGo')));
+  ok('TK-4: an answer\'s rows the feed took off since the op was first sent are left out (_trOpRows sentSeq, _drLandedSeq)',
+    /function _trOpRows\(rows, deleted, sentSeq\)/.test(b) && /_drLandedSeq\[id\] > sentSeq/.test(fn('_trOpRows'))
+    && /out\.drSeq = _drNextSeq\(\)/.test(fn('_trOpSend')) && /_trOpRows\([^)]*out\.drSeq\)/.test(fn('_trOpTake')), short(fn('_trOpRows') || null));
+  ok('TK-5: a read carrying the job change out gives the new row link (_trOpBlend)', /const made = /.test(fn('_trOpBlend'))
+    && /if \(f === 'project_id' && !made\)/.test(fn('_trOpBlend')), short(fn('_trOpBlend') || null));
+  ok('TK-5:   an answer over a read that carries it takes its link where the page\'s is a row deleted here (_trOpAdopt)',
+    /del\.has\(held\) && !del\.has\(link\)/.test(fn('_trOpAdopt')), short(fn('_trOpAdopt') || null));
+  ok('TK-6: a refused change goes back in its box even with the cursor in it', /_trOpShow\(tr, k, true\)/.test(fn('_trOpPutBack'))
+    && /if \(el === document\.activeElement && !force\) return false;/.test(fn('_trOpShow')), short(fn('_trOpPutBack') || null));
+  ok('TK-10: behind an add out, the page left sends the ticket whole too, in an add of its own',
+    /if \(q\.out\.body\.op === 'add'\) \{/.test(leave) && /_trOpAddBody\(id, tr\)/.test(leave), short(leave || null));
+}
+PAGES.forEach(p => {
+  const add = bodyOf(p.name, 'addTR'), del = bodyOf(p.name, 'deleteTR');
+  ok(`${p.name}: TK-8: + New Entry and the ✕ draw the tab keeping its sideways scroll (_trDrawKept)`,
+    /_trDrawKept\(\)/.test(add) && /_trDrawKept\(\)/.test(del), short(add + del));
+  ok(`${p.name}: TK-9 (guard): the Trucking tab has no copy button (nothing for a read to move)`,
+    !/copyTR\(/.test(src[p.name]) && !/data-tab="trucking"[^>]*copy|copy-row-btn[^\n]*data-tr-id/.test(src[p.name]));
+});
+
+console.log('\n[13] R the G5b reviews\' fixes: where each is made, the same on all four pages');
+{
+  const b = block('T') || '';
+  const fn = n => fnSource(b, n) || '';
+  ok('F1: while a whole save waits for its read, the minute\'s read of the list waits (_trOpSaveHeld), and one sent before a whole save went is not taken (_trOpSaveEpoch)',
+    /function _trOpSaveHeld\(\) \{ return !_trOpOff && _trOpAfter\.length > 0; \}/.test(b) && /_trOpSaveEpoch\+\+;/.test(fn('_trOpWholeList')), short(fn('_trOpSaveHeld') || null));
+  const poll = Object.fromEntries(PAGES.map(p => [p.name, bodyOf(p.name, '_pollTrucking')]));
+  ok('F1:   _pollTrucking returns before its read while one waits, and after it when one waits or went (on all four, the same)', allSame(poll)
+    && /if \(held\(\)\) return;/.test(poll.T) && /if \(held\(\) \|\| \(typeof _trOpSaveEpoch === 'number' && _trOpSaveEpoch !== saveEpoch\)\) return;/.test(poll.T), hashes(poll));
+  ok('F2: that read refused (a 4xx but 408 or 429): the saves held go as they are (_trOpReadRefused), not asked for again',
+    /status >= 400 && status < 500 && status !== 408 && status !== 429/.test(fn('_trOpRead')) && /_trOpReadRefused = true;/.test(fn('_trOpRead'))
+    && /if \(_trOpOff \|\| _trOpReadRefused\) return false;/.test(fn('_trOpStale')), short(fn('_trOpRead') || null));
+  ok('F3: a ✕ or job change keeps what its mark drops (_trOpRowKeep: owed, or the row\'s copy), and refused sends it then (_trOpRowLetGo → drPutNow)',
+    /q\.rowKept = _trOpRowKeep\(row\);/.test(fn('_trOpRowGoing')) && /_trOpRowLetGo\(row, kept\);/.test(fn('_trOpRowBack'))
+    && /drPutNow\(r\.id, r\)/.test(fn('_trOpRowLetGo')), short(fn('_trOpRowLetGo') || null));
+  ok('F4: an answer\'s row a later read took is not put over it; the rows read again (_pollDailyRows)',
+    /if \(held\(id\)\) \{ reread = true; return false; \}/.test(fn('_trOpRows')) && /_pollDailyRows\(\)/.test(fn('_trOpRows')), short(fn('_trOpRows') || null));
+  const wal = Object.fromEntries(PAGES.map(p => [p.name, bodyOf(p.name, '_walReplay')]));
+  ok('F5: the write-ahead log\'s replay writes are tracked as the row\'s own (_drTrackWrite), on all four the same', allSame(wal)
+    && /_drTrackWrite\(entry\.rowId, sent\);\s*r = await sent;/.test(wal.T), hashes(wal));
+  ok('F6: an answer to an op sent beside the one out says which rows it deleted: they leave Daily Tracking',
+    /if \(r && r\.ok && j && Array\.isArray\(j\.deleted\) && j\.deleted\.length\) _trOpRows\(\[\], j\.deleted\);/.test(fn('_trOpSend')), short(fn('_trOpSend') || null));
+  ok('browsers F1: a refused pick goes back in its picker at once (_trOpShow with force → _trOpPickShow: the job and data-cb-value, the sub code, driver, truck, status)',
+    /if \(force\) _trOpPickShow\(root, tr, k\);/.test(fn('_trOpShow')) && /el\.dataset\.cbValue = String\(tr\.project_id\)/.test(fn('_trOpPickShow'))
+    && /_restoreSubCodeCell\('tr-subcode-cell-' \+ id/.test(fn('_trOpPickShow')), short(fn('_trOpPickShow') || null));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

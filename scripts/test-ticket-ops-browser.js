@@ -44,6 +44,18 @@
  *           silently; Turf's inventory the same (level 3)
  *   AR  R  + New Entry and the ✕: one op each, the server's number shown,
  *           the cost row on Job A and off it, no row write from the page
+ * The Infill Inventory reviews' findings the Trucking tab shared (G5b, R:
+ * failing on dc2b4d39's build 11 pages and passing after):
+ *   TK6 R  a change refused while the cursor is still in its box: the box
+ *           shows what was saved at once, and leaving it sends nothing again
+ *           (one set, one refusal; the line true)
+ *   TK8 R  + New Entry, a job pick and the ✕ keep the wide table's sideways
+ *           scroll
+ * The G5b reviews' (R: failing on cadb9ab0's pages and passing after):
+ *   TK6P R  a pick refused with the cursor still in the tab (a truck or job
+ *           picked with Tab, the status from the keyboard): the picker shows
+ *           what was saved at once, as the line says; one set, one refusal
+ *           (the picker's commit as the cursor left it sent it again)
  * T7 (Kiewit Mansio built from Kiewit's page, build 10) and the block's
  * identity are scripts/test-ticket-ops-identity.js; the requests' shapes at
  * each level, the feed block's interplay and the lost answer are
@@ -581,6 +593,110 @@ async function runPage() {
       A.ctl.reqs.slice(n).filter(r => r.m !== 'GET').map(r => r.m + ' ' + r.url));
     ok('  gone on the server with its row; off the window\'s list and Job A', !(await stored(id)) && !(await rowById(withRow.tr_row_id))
       && !(await local(A, id)) && !(await onJob(A, withRow.tr_row_id, JOB)));
+    ok('no page error', A.errors.length === 0, A.errors);
+  });
+
+  // ── The Infill Inventory reviews' findings, on the Trucking tab (G5b) ────
+  await section('TK6 R: a change refused while the cursor is still in its box: the box shows what was saved at once; leaving it sends nothing again', async wins => {
+    const A = await open(wins, 'l2');
+    const refused = () => A.ctl.resps.filter(r => r.m === 'POST' && r.url.startsWith(TRS) && r.status === 403);
+    await q(`UPDATE users SET division_roles = '{}'::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0]]);
+    try {
+      const n = A.ctl.reqs.length;
+      await type(A, 't2', 'hours', '13');
+      await until(async () => refused().length > 0, 8000);
+      await sleep(400);
+      const focused = await A.page.evaluate(() => { const el = document.activeElement; return el && el.dataset ? [el.dataset.trId, el.dataset.trField, el.value] : null; });
+      ok('(refused: 403; stored hours 8)', refused().length === 1 && (await stored('t2')).hours === '8', [refused().map(r => r.body), await stored('t2')]);
+      ok('the box, the cursor still in it, shows 8 again', JSON.stringify(focused) === '["t2","hours","8"]', focused);
+      ok('  the line: not saved, back to what was last saved', (await notices(A)).some(t => /Your change to ticket TR-0002 was not saved: .* It is back to what was last saved\./.test(t)),
+        await notices(A));
+      await leave(A);
+      await sleep(1200); await settle(A);
+      const ps = posts(A, n);
+      ok('  the box left: nothing sent again (one set, one refusal)', ps.length === 1 && refused().length === 1, ps.map(r => r.body));
+      ok('  the box and the ticket show 8', await boxValue(A, 't2', 'hours') === '8' && (await local(A, 't2')).hours === '8',
+        [await boxValue(A, 't2', 'hours'), await local(A, 't2')]);
+      ok('no page error', A.errors.length === 0, A.errors);
+    } finally {
+      await q(`UPDATE users SET division_roles = $3::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0], JSON.stringify({ [PG.div]: 'level2' })]);
+    }
+  });
+
+  await section('TK6P R: a pick refused while the cursor stays in the tab (a truck or job picked with Tab, the status from the keyboard): the picker shows what was saved at once; nothing sent again', async wins => {
+    const A = await open(wins, 'l2');
+    const refused = () => A.ctl.resps.filter(r => r.m === 'POST' && r.url.startsWith(TRS) && r.status === 403);
+    const inTab = () => A.page.evaluate(() => Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#trucking-root')));
+    const jobBox = () => A.page.evaluate(() => { const el = [...document.querySelectorAll('#trucking-root [data-tr-field="project_id"]')].find(x => x.dataset.trId === 't2'); return el ? [el.value, el.dataset.cbValue || ''] : null; });
+    await q(`UPDATE users SET division_roles = '{}'::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0]]);
+    try {
+      // The truck: typed in its picker, Tab takes the one it shows and moves on.
+      let n = A.ctl.reqs.length, r0 = refused().length;
+      const t = box(A, 't2', 'truck_type');
+      await t.click(); await t.fill(''); await t.type('12', { delay: 40 });
+      await sleep(200);
+      await A.page.keyboard.press('Tab');
+      await until(async () => refused().length > r0, 8000);
+      await sleep(400);
+      ok('the truck picked with Tab, refused: the picker, the cursor still in the tab, shows Tri-Axle 7 again', await inTab() && await boxValue(A, 't2', 'truck_type') === 'Tri-Axle 7'
+        && (await local(A, 't2')).truck_type === 'Tri-Axle 7', [await inTab(), await boxValue(A, 't2', 'truck_type')]);
+      ok('  the line: not saved, back to what was last saved', (await notices(A)).some(x => /Your change to ticket TR-0002 was not saved: .* It is back to what was last saved\./.test(x)), await notices(A));
+      await leave(A); await sleep(1200); await settle(A);
+      ok('  one set, one refusal; stored Tri-Axle 7', posts(A, n).length === 1 && refused().length === r0 + 1 && (await stored('t2')).truck_type === 'Tri-Axle 7',
+        posts(A, n).map(r => [fieldsOf(r), r.status]));
+      // The job: the same, its value in data-cb-value.
+      n = A.ctl.reqs.length; r0 = refused().length;
+      const j = box(A, 't2', 'project_id');
+      await j.click(); await j.fill(''); await j.type('Haul Job B', { delay: 30 });
+      await sleep(200);
+      await A.page.keyboard.press('Tab');
+      await until(async () => refused().length > r0, 8000);
+      await sleep(400);
+      ok('the job picked with Tab, refused: the picker, the cursor still in the tab, shows no job again', await inTab() && JSON.stringify(await jobBox()) === '["",""]'
+        && !(await local(A, 't2')).project_id, [await inTab(), await jobBox()]);
+      await leave(A); await sleep(1200); await settle(A);
+      ok('  one set, one refusal; stored with no job', posts(A, n).length === 1 && refused().length === r0 + 1 && !(await stored('t2')).project_id,
+        posts(A, n).map(r => [fieldsOf(r), r.status]));
+      // The status: the select changed from the keyboard, the cursor staying on it.
+      n = A.ctl.reqs.length; r0 = refused().length;
+      const st = A.page.locator('#trucking-root select[data-tr-id="t2"][data-tr-field="status"]');
+      await st.focus();
+      await A.page.keyboard.press('ArrowDown');
+      await until(async () => refused().length > r0, 8000);
+      await sleep(400);
+      const sv = await st.evaluate(el => [el.value, document.activeElement === el]);
+      ok('the status changed from the keyboard, refused: the select, the cursor still on it, shows pending again', JSON.stringify(sv) === '["pending",true]', sv);
+      await leave(A); await sleep(1200); await settle(A);
+      ok('  one set, one refusal; stored pending', posts(A, n).length === 1 && refused().length === r0 + 1 && (await stored('t2')).status === 'pending',
+        posts(A, n).map(r => [fieldsOf(r), r.status]));
+      ok('no page error', A.errors.length === 0, A.errors);
+    } finally {
+      await q(`UPDATE users SET division_roles = $3::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0], JSON.stringify({ [PG.div]: 'level2' })]);
+    }
+  });
+
+  await section('TK8 R: + New Entry, a job pick and the ✕ keep the wide table\'s sideways scroll', async wins => {
+    const A = await open(wins, 'l2');
+    const scrollTo = x => A.page.evaluate(v => { const d = document.querySelector('#trucking-root div[style*="overflow-x:auto"]'); d.scrollLeft = v; return d.scrollLeft; }, x);
+    const scrolled = () => A.page.evaluate(() => document.querySelector('#trucking-root div[style*="overflow-x:auto"]').scrollLeft);
+    // Pressed in the page (a click by the test would scroll the button into view first).
+    const press = sel => A.page.evaluate(s => { const b = document.querySelector(s); if (b) b.click(); return Boolean(b); }, sel);
+    const steps = [
+      ['+ New Entry', () => A.page.evaluate(() => { const b = [...document.querySelectorAll('#trucking-root button')].find(x => /New Entry/.test(x.textContent)); b.click(); })],
+      ['a job pick', () => pick(A, 't2', 'project_id', 'Haul Job B', JOB2)],
+      ['the ✕', async () => {
+        await press('#trucking-root .del-btn[data-tr-id="t2"]');
+        await A.page.waitForSelector('.del-confirm .dc-yes', { timeout: 5000 });
+        await press('.del-confirm .dc-yes');
+      }],
+    ];
+    for (const [what, step] of steps) {
+      const at = await scrollTo(300);
+      await step();
+      await sleep(400); await settle(A);
+      ok(`${what}: the table still scrolled sideways (300)`, at === 300 && await scrolled() === 300, { at, scrollLeft: await scrolled() });
+    }
+    ok('  (the ✕ was made: ticket 2 deleted)', !(await stored('t2')));
     ok('no page error', A.errors.length === 0, A.errors);
   });
 }

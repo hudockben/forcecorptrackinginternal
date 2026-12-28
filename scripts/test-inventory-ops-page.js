@@ -117,6 +117,22 @@
  *          shows what was saved at once; leaving it sends nothing again
  *  32  R  browsers F3: a job pick, + New Entry, the copy and the ✕ keep the
  *          table's sideways scroll
+ * The Trucking tab's G5b reviews' findings, as these ops had them too (R:
+ * failing on cadb9ab0's page, passing after):
+ *  33  R  F1: an entry put back by a whole save (its set answered 404) while
+ *          the save waits for its read: the minute's read waits too; the
+ *          entry and its change kept
+ *  34  R  F2: that read refused (401, 403): the save goes and says so
+ *  35  R  F3: a Daily Tracking edit of the entry's row typed while its ✕ or
+ *          job change is out (or its pause running), the op refused: saved
+ *  36  R  F4: an op answered after a read took another person's newer change
+ *          of its row: that change kept, on the page and on the server
+ *  37  R  F5: the ✕ or a job change while the write-ahead log's replay of the
+ *          row's save is out: it waits; no 409, no "deleted" line
+ *  38  R  F6: hours out, a job change behind them, the page left and shown
+ *          again: the old row leaves Daily Tracking with the answers
+ *  39  R  browsers F1: a pick refused (rubber type, job) with the cursor in
+ *          the tab: the picker shows what was saved at once
  * The block's place (T only), FCT_PAGE_REV '11' on all four pages and Kiewit
  * Mansio built are scripts/test-inventory-ops-identity.js; two real windows,
  * the Purchase Orders tab after its refresh and the tab below level 3 are
@@ -1675,6 +1691,199 @@ process.on('beforeExit', () => {
       ok(`${what}: drawn, the table still scrolled sideways (300)`, A.calls.invDrawn > d0 && A.invScroller.scrollLeft === 300,
         { drawn: A.calls.invDrawn - d0, scrollLeft: A.invScroller.scrollLeft });
       await A.settle();
+    }
+  });
+
+  // ── The G5b reviews' findings, as the inventory ops had them too (R: failing on cadb9ab0's page, passing after) ──
+  const invRead = (u, m) => m === 'GET' && u.startsWith(`/api/data/${INV_KEY}`);
+  const isOp = op => (u, m, b) => opWrite(u, m) && Boolean(b) && b.op === op;
+  const rowWrite409 = P => P.answers.filter(x => /daily-rows/.test(x.url) && x.status === 409);
+
+  await section('[33] an entry put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read waits too; the entry and its change kept (review F1)', async () => {
+    await other.set('n2', { material: 'Stamp all' });
+    const A = await open('l3');
+    // An answer taken here since the last read: the whole save reads the list first.
+    await A.type('n2', 'hours', '5'); A.leave(); await A.settle();
+    // An older tab's whole save left n1 out, with no tombstone: its set answers 404.
+    await putKey(INV_KEY, ((await getKey(INV_KEY)) || []).filter(e => e && e.id !== 'n1'));
+    let armed = true, n = 0;
+    const go = A.hold((u, m) => armed && invRead(u, m) && n++ === 0, { before: true });
+    await A.type('n1', 'hours', '9'); A.leave();
+    const held = await Promise.race([go.came.then(() => true), wait(2500).then(() => false)]);
+    armed = false;
+    ok('(the whole save held for its own read of the list)', held);
+    const reads = A.invReads().length;
+    await A.poll();
+    ok('the minute\'s read waits while that save does: not sent, n1 still on the page', A.invReads().length === reads && Boolean(A.entry('n1')),
+      [A.invReads().length - reads, A.entries().map(e => e.id)]);
+    if (held) go();
+    await A.settle(); await wait(300); await A.settle();
+    const n1 = await invStored('n1');
+    ok('  n1 put back on the server with the hours typed (9)', Boolean(n1) && n1.hours === '9', n1);
+    await A.poll(); await A.settle();
+    ok('  the page shows n1 with 9 after the next read', Boolean(A.entry('n1')) && A.entry('n1').hours === '9', A.entry('n1'));
+  });
+
+  await section('[34] the whole save\'s read of the list refused (signed out, or the access taken away): the save goes and says so, not waited on for good (review F2)', async () => {
+    for (const how of ['401', '403']) {
+      if (how !== '401') await seed();
+      await other.set('n2', { material: 'Stamp all' });
+      const A = await open('l3');
+      await A.type('n2', 'hours', '5'); A.leave(); await A.settle();
+      A.stand((u, m) => (u.startsWith(`/api/data/${INV_KEY}`) && (m === 'GET' || m === 'PUT')) ? { statusCode: Number(how), body: { error: how === '401' ? 'Unauthorized' : 'Forbidden' } } : null);
+      try {
+        const r0 = A.sent.length;
+        A.run('saveInventoryEntries()');
+        await wait(3000);
+        ok(`${how}: the list read once, then the save sent (not read again and again)`, A.invReads(r0).length === 1 && A.listPuts(r0).length === 1, shapes(A.sent.slice(r0)));
+        // (The page's own read signs a 401 out first: apiGetChecked; this harness's reads do not.)
+        ok(`  ${how}: the save error shown` + (how === '401' ? ' (sign in again)' : ''),
+          how === '401' ? A.calls.errors.some(e => e[0] === true) : A.calls.errors.length > 0, A.calls.errors);
+        ok(`  ${how}: nothing held any more`, !A.run('_invOpAfter.length') && !A.run('_invOpReading'), A.run('_invOpAfter.length'));
+      } finally {
+        // A page still waiting (a build that asks again for good) waits no more: it is closed.
+        A.run('_invOpAfter.splice(0); _invOpOff = true');
+        A.stand(null);
+      }
+    }
+  });
+
+  await section('[35] a Daily Tracking edit of an entry\'s row typed while its ✕ or job change is out (or with its pause running), the op refused: the edit is saved (review F3)', async () => {
+    const check = async (A, what) => {
+      const r = await invRow('ik1');
+      ok(`${what}: the edit is stored`, r && r.employee === 'Test Driver Typed', r);
+      ok(`  ${what}: the page shows what is stored; the row not marked deleted; nothing owed`, (A.row('ik1') || {}).employee === 'Test Driver Typed'
+        && !A.run(`_deletedRowIds.has('ik1')`) && !Object.keys(A.run('_drSavePending || {}')).length && !Object.keys(A.run('_walRead()')).length,
+        [A.row('ik1'), A.run(`_deletedRowIds.has('ik1')`)]);
+      ok(`  ${what}: no 409 on the row`, !rowWrite409(A).length);
+    };
+    {
+      const A = await open('l3');
+      const go = A.hold(isOp('remove'), { before: true });
+      A.run(`deleteINV('n1')`);
+      await came(go, '(the ✕ out, held before the server)');
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await wait(1200);
+      await setLevel('l3', 'level2');
+      try { go(); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      ok('(the ✕ refused: n1 kept)', Boolean(await invStored('n1')) && Boolean(A.entry('n1')), A.noticeText());
+      await check(A, 'the ✕ out');
+    }
+    {
+      await seed();
+      const A = await open('l3');
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await setLevel('l3', 'level2');
+      try { A.run(`deleteINV('n1')`); await A.settle(); await wait(1200); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      await check(A, 'the edit\'s pause running');
+    }
+    {
+      await seed();
+      const A = await open('l3');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('n1', 'project_id', 'job-b');
+      await came(go, '(the job change out, held before the server)');
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await wait(1200);
+      await setLevel('l3', 'level2');
+      try { go(); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      ok('(the job change refused: n1 still on Job A)', (await invStored('n1')).project_id === 'job-a' && A.entry('n1').project_id === 'job-a');
+      await check(A, 'a job change out');
+    }
+    {
+      await seed();
+      const A = await open('l3');
+      const r0 = A.sent.length;
+      await setLevel('l3', 'level2');
+      try { A.run(`deleteINV('n1')`); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      ok('nothing typed: the refused ✕ writes nothing to the row', !A.rowWrites(r0).length && Boolean(A.row('ik1')), shapes(A.rowWrites(r0)));
+    }
+  });
+
+  await section('[36] an op answered after a read of the rows took another person\'s newer change of its cost row: that change stays, on the page and on the server (review F4)', async () => {
+    const A = await open('l3');
+    const go = A.hold(opWrite);
+    await A.type('n1', 'hours', '9'); A.leave();
+    await came(go, '(the set made on the server, its answer held)');
+    const g = await call('GET', `/api/daily-rows?division=${D}&projectId=job-a`, null, 'l3b');
+    const row = ((g.body && g.body.rows) || []).find(r => String(r.id) === 'ik1');
+    const put = await call('PUT', `/api/daily-rows?division=${D}&id=ik1`, { row: Object.assign({}, row, { supplier: 'Test Supply Co' }), projectId: 'job-a' }, 'l3b');
+    ok('(another person set ik1\'s supplier)', put.statusCode === 200, [put.statusCode, put.body]);
+    await A.feed(); await A.settle(3000);
+    ok('(the read took it)', (A.row('ik1') || {}).supplier === 'Test Supply Co', A.row('ik1'));
+    go(); await A.settle(); await wait(200); await A.settle();
+    ok('ik1 still shows the supplier after the late answer, with the hours (9)', (A.row('ik1') || {}).supplier === 'Test Supply Co' && Number((A.row('ik1') || {}).labor_hours) === 9, A.row('ik1'));
+    const f0 = A.sent.length;
+    A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+    await wait(1100); await A.settle();
+    const r = await invRow('ik1');
+    ok('  an edit of the row then keeps the supplier on the server', r.supplier === 'Test Supply Co' && r.employee === 'Test Driver Typed', [r, shapes(A.rowWrites(f0))]);
+  });
+
+  await section('[37] the ✕, or a job change, while the write-ahead log\'s replay of the row\'s save is out: it waits; no 409, no "deleted by someone else" line (review F5)', async () => {
+    for (const what of ['the ✕', 'a job change']) {
+      if (what !== 'the ✕') await seed();
+      const A = await open('l3');
+      A.run(`_walAdd('put_ik1', { method: 'PUT', rowId: 'ik1', projectId: 'job-a',
+        row: Object.assign({}, getProj('job-a').dailyRows.find(r => String(r.id) === 'ik1'), { employee: 'Test Driver Offline' }) })`);
+      const go = A.hold(rowPut('ik1'), { before: true });
+      const rp = A.run('_walReplay()');
+      await came(go, '(the replay\'s save out, held before the server)');
+      if (what === 'the ✕') A.run(`deleteINV('n1')`); else A.pick('n1', 'project_id', 'job-b');
+      await wait(300);
+      const early = A.ops().length;
+      go(); await rp; await A.settle(); await wait(200); await A.settle();
+      ok(`${what}: sent once the replay landed, not before`, early === 0 && A.ops().length === 1, [early, A.ops().map(s => s.body)]);
+      ok(`  ${what}: no 409 on the replayed save; no line that someone else deleted it`, !rowWrite409(A).length && !/deleted by someone else/.test(A.noticeText()),
+        [rowWrite409(A).map(x => x.body), A.noticeText()]);
+      if (what === 'the ✕') ok('  the entry and its row gone', !(await invStored('n1')) && !(await invRow('ik1')));
+      else ok('  n1 on Job B, ik1 gone', (await invStored('n1')).project_id === 'job-b' && !(await invRow('ik1')));
+    }
+  });
+
+  await section('[38] hours out, a job change picked behind them, the page left and shown again: the old row leaves Daily Tracking with the answers, before any read (review F6)', async () => {
+    for (const order of ['job first', 'set first']) {
+      if (order !== 'job first') await seed();
+      const A = await open('l3');
+      const go = A.hold(isOp('set'), { before: true });
+      await A.type('n1', 'hours', '9'); A.leave();
+      await came(go, '(the hours out, held before the server)');
+      A.pick('n1', 'project_id', 'job-b');
+      await wait(200);
+      const g2 = order === 'set first' ? A.hold((u, m, b) => isOp('set')(u, m, b) && b.fields && ('project_id' in b.fields), { before: true }) : null;
+      A.fireWin('pagehide');
+      await wait(100);
+      if (order === 'set first') { go(); await wait(400); g2(); } else { await wait(400); go(); }
+      await A.settle(); await wait(300); await A.settle();
+      const e = await invStored('n1');
+      ok(`${order}: stored: n1 on Job B with hours 9; ik1 gone`, e && e.project_id === 'job-b' && e.hours === '9' && !(await invRow('ik1')), e);
+      ok(`  ${order}: the page, before any read of the rows: ik1 off Job A, the new row on Job B; nothing owed; no line`, !A.row('ik1')
+        && Boolean(A.row(e.inv_row_id, 'job-b')) && !A.owed() && !A.notices.length && !rowWrite409(A).length,
+        [A.rows(), A.rows('job-b'), A.noticeText()]);
+    }
+  });
+
+  await section('[39] a pick refused (the rubber type, the job) while the cursor is still in the tab: the picker shows what was saved at once, as the line says (review browsers F1)', async () => {
+    for (const [field, from, to, opts] of [['rubber_type', 'SBR', 'EPDM', ['SBR', 'EPDM']], ['project_id', 'job-a', 'job-b', ['', 'job-a', 'job-b']]]) {
+      const A = await open('l3');
+      await setLevel('l3', 'level2');
+      try {
+        const go = A.hold(isOp('set'), { before: true });
+        A.pick('n1', field, to);
+        const x = A.box('n1', field);
+        x.options = opts.map(v => ({ value: v }));
+        A.document.activeElement = x;
+        await came(go, `(the ${field} pick out, held before the server)`);
+        go(); await A.settle(); await wait(100);
+        ok(`${field}: (refused: 403; stored ${from})`, A.answers.some(y => y.method === 'POST' && y.status === 403) && (await invStored('n1'))[field] === from);
+        ok(`  ${field}: the picker, the cursor still on it, shows ${from} again; the entry ${from}`, A.document.activeElement === x && x.value === from && (A.entry('n1') || {})[field] === from,
+          [x.value, (A.entry('n1') || {})[field]]);
+        ok(`  ${field}: the line says it is back to what was last saved`, /was not saved: .* It is back to what was last saved\./.test(A.noticeText()), A.noticeText());
+        A.leave();
+        await A.settle(); await wait(100);
+        ok(`  ${field}: the tab drawn once the cursor left; nothing sent again`, A.ops().length === 1, shapes(A.writes()));
+      } finally { await setLevel('l3', 'level3'); }
+      await seed();
     }
   });
 

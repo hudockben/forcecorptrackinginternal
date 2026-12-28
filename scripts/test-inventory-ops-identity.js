@@ -63,6 +63,12 @@
  *           carrying a job change made, the copy at the end, the tab drawn
  *           keeping its scroll (each one's behaviour is the page suite's
  *           [21]-[32])
+ *   [12] R  the Trucking tab's G5b reviews' fixes, made the same way here:
+ *           the minute's read waits for a held whole save, that save's read
+ *           refused sends it, a refused ✕ or job change sends what its mark
+ *           dropped, a later read's row not written over, a side answer's
+ *           deleted rows taken off, a refused pick set in its picker (the
+ *           page suite's [33]-[39])
  *
  * No database, no browser. Run: node scripts/test-inventory-ops-identity.js
  */
@@ -149,7 +155,7 @@ console.log('\n[3] an op\'s answer moves Daily Tracking only through the feed bl
   const take = inBlock('_invOpTake');
   ok('_invOpTake hands the answer\'s row and deleted rows to _trOpRows (the feed block\'s _drLanded, _drApplyFeed), through _invOpRows',
     /_invOpRows\(j\.row && typeof j\.row === 'object' \? \[j\.row\] : \[\], j\.deleted, out\.drSeq\)/.test(take)
-    && /_trOpRows\(took, deleted\);/.test(inBlock('_invOpRows')), short(take || null));
+    && /_trOpRows\(took, deleted(, sentSeq)?\);/.test(inBlock('_invOpRows')), short(take || null));
   ok('  _invOpRows leaves out a row the feed took off this page since the op was first sent (out.drSeq, _drLandedSeq; review O-4)',
     /_drLandedSeq\[id\] > sentSeq/.test(inBlock('_invOpRows')) && /if \(later && !held\(id\)\) \{ dropped\.add\(id\); return false; \}/.test(inBlock('_invOpRows'))
     && /if \(out\.drSeq === undefined && typeof _drNextSeq === 'function'\) out\.drSeq = _drNextSeq\(\);/.test(inBlock('_invOpSend')), short(inBlock('_invOpRows') || null));
@@ -352,6 +358,24 @@ console.log('\n[11] the review\'s fixes (PR 6 G7 fix pass): where each is made')
   ok('+ New Entry, the copy, the ✕ and a job pick draw the tab keeping its sideways scroll (browsers F3)', n(bodyOf('T', 'addINV'), kept) === 1
     && n(copy, kept) === 1 && n(bodyOf('T', 'deleteINV'), kept) === 2 && change.includes(`if (field === 'project_id') { ${kept} }`)
     && drawn(bodyOf('T', 'addINV') + copy + bodyOf('T', 'deleteINV')) === 4);
+}
+
+console.log('\n[12] R the Trucking tab\'s G5b reviews\' fixes, made the same way here');
+{
+  ok('F1: while a whole save waits for its read, the minute\'s read waits (_invOpSaveHeld), and one sent before a save went is not taken (_invOpSaveEpoch)',
+    /function _invOpSaveHeld\(\) \{ return !_invOpOff && _invOpAfter\.length > 0; \}/.test(B) && /_invOpSaveEpoch\+\+;/.test(inBlock('_invOpWholeList'))
+    && /if \(held\(\)\) return;/.test(bodyOf('T', '_pollInventory')) && /_invOpSaveEpoch !== saveEpoch\)\) return;/.test(bodyOf('T', '_pollInventory')));
+  ok('F2: that read refused (a 4xx but 408 or 429): the saves held go as they are (_invOpReadRefused)',
+    /status >= 400 && status < 500 && status !== 408 && status !== 429/.test(inBlock('_invOpRead')) && /_invOpReadRefused = true;/.test(inBlock('_invOpRead'))
+    && /if \(_invOpOff \|\| _invOpReadRefused\) return false;/.test(inBlock('_invOpStale')), short(inBlock('_invOpRead') || null));
+  ok('F3: a ✕ or job change keeps what its mark drops, and refused sends it then (the ticket ops\' _trOpRowKeep, _trOpRowLetGo)',
+    /q\.rowKept = typeof _trOpRowKeep === 'function' \? _trOpRowKeep\(row\) : null;/.test(inBlock('_invOpRowGoing'))
+    && /_trOpRowLetGo\(row, kept\); return;/.test(inBlock('_invOpRowBack')));
+  ok('F4: the answer\'s rows go to _trOpRows with the op\'s sentSeq (a later read\'s row not written over)', /_trOpRows\(took, deleted, sentSeq\);/.test(inBlock('_invOpRows')));
+  ok('F6: an answer to an op sent beside the one out: the rows it deleted leave Daily Tracking',
+    /j\.deleted\.length && typeof _trOpRows === 'function'\) _trOpRows\(\[\], j\.deleted\);/.test(inBlock('_invOpSend')));
+  ok('browsers F1: a refused pick of what the summary is worked out from is set in its picker as well as drawn (_invOpShow with force)',
+    /if \(summary && !force\) return false;/.test(inBlock('_invOpShow')) && /return !summary;/.test(inBlock('_invOpShow')));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
