@@ -475,6 +475,64 @@ const SNAPSHOT = {
     assert('  the new answer records exactly the answers sent in full (inhref:4, inhref:6)', JSON.stringify(inh) === '["inhref:4","inhref:6"]', inh);
   });
 
+  await part('written help at the owner\'s old level', async () => {
+    // Step 6, PR 6.1: help written for Turf level 2 names "+ Add Delivery";
+    // its keys (the real get_help's) carry hn:turf:edit, which the owner
+    // dropped to level 1 no longer meets, so they lose the answer that named
+    // a button they no longer have. Promoted to level 3, they keep it.
+    const authz = authzAs({ turf: 'level2' }, 'level2');
+    const empty = () => Promise.resolve([]);
+    const sql = (...a) => empty(a); sql.query = empty; sql.transaction = q => Promise.all(q);
+    const out = await tools_.runTool({ sql, companyCode: COMPANY, authz, division: 'turf', helpTab: 'po', previews: true, browses: true },
+      'get_help', { topic: 'purchase_orders' });
+    const keys = keysFrom(out.used);
+    const text = out.help ? out.help.text : '';
+    assert('the real help for Turf level 2 names "+ Add Delivery" and is keyed hn:turf:edit and tab:turf:po',
+      /\+ Add Delivery/.test(text) && keys.some(k => k.key === 'hn:turf:edit') && keys.some(k => k.key === 'tab:turf:po'), keys);
+    conversation([{ q: 'How do I add a delivery?', a: 'Open the order and use + Add Delivery.', keys }]);
+    as({ turf: 'level2' }, 'level2');
+    const kept = await open();
+    assert('  shown to its owner while they are at level 2', kept.statusCode === 200 && contentOf(kept, 1) === 'Open the order and use + Add Delivery.', kept.body);
+    as({ turf: 'level1' });
+    const lost = await open();
+    assert('  dropped to level 1, the owner loses it (withheld), question kept',
+      lost.statusCode === 200 && contentOf(lost, 1) === WITHHELD && contentOf(lost, 0) === 'How do I add a delivery?', lost.body);
+    const r = await ask();
+    const h = history(r) || [];
+    assert('  …and the model is given the placeholder in its place', h.length === 2 && h[1].content === REPLAY_WITHHELD
+      && !JSON.stringify(r.call).includes('use + Add Delivery'), h);
+    as({ turf: 'level3' }, 'level3');
+    const up = await open();
+    assert('  promoted to level 3 instead, they keep it', up.statusCode === 200 && contentOf(up, 1) === 'Open the order and use + Add Delivery.', up.body);
+  });
+
+  await part('written help, the owner promoted to admin', async () => {
+    // Documents help written for Turf level 2 names the uploader's "Move to
+    // trash", which an administrator does not get (they get Delete, which
+    // does more). Promoted to Turf admin, the owner has more access, not
+    // less: they keep their answer, never "information you can no longer
+    // open".
+    const authz = authzAs({ turf: 'level2' }, 'level2');
+    const empty = () => Promise.resolve([]);
+    const sql = (...a) => empty(a); sql.query = empty; sql.transaction = q => Promise.all(q);
+    const out = await tools_.runTool({ sql, companyCode: COMPANY, authz, division: 'turf', helpTab: 'docs', previews: true, browses: true },
+      'get_help', { topic: 'documents' });
+    const keys = keysFrom(out.used);
+    const text = out.help ? out.help.text : '';
+    assert('the real documents help for Turf level 2 names "Move to trash"', /Move to trash/.test(text), text.slice(0, 200));
+    conversation([{ q: 'How do I bin my upload?', a: 'Use Move to trash on the file within 24 hours.', keys }]);
+    as({ turf: 'level2' }, 'level2');
+    const kept = await open();
+    assert('  shown to its owner at level 2', kept.statusCode === 200 && contentOf(kept, 1) === 'Use Move to trash on the file within 24 hours.', kept.body);
+    as({ turf: 'admin' }, 'admin');
+    const up = await open();
+    assert('  promoted to Turf admin, they keep it (not withheld)', up.statusCode === 200
+      && contentOf(up, 1) === 'Use Move to trash on the file within 24 hours.' && contentOf(up, 1) !== WITHHELD, up.body);
+    as({ turf: 'level1' });
+    const down = await open();
+    assert('  dropped to level 1 instead, they lose it (it named a button level 1 does not have)', down.statusCode === 200 && contentOf(down, 1) === WITHHELD, down.body);
+  });
+
   // ── 2. Unchanged owners ──────────────────────────────────────────────────
   section('owners whose access has not changed see exactly what they saw');
   const unchanged = async (label, roles, role, turns, check) => {

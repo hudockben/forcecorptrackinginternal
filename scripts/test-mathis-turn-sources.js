@@ -360,6 +360,7 @@ try { planTools = require(root('api/lib/mathis-plan-tools.js')); } catch { planT
 const library  = require(root('api/lib/mathis-library.js'));
 const digests  = require(root('api/lib/mathis-digests.js'));
 const actions_ = require(root('api/lib/mathis-actions'));
+const help_    = require(root('api/lib/mathis-help.js'));
 const askApi   = require(root('api/ai/mathis.js'));
 let SHORT = null;
 try { SHORT = require(root('api/ai/mathis-module.js')).SHORT || null; } catch { SHORT = null; }
@@ -644,6 +645,19 @@ async function askSeen(L, body, o) {
     assert('get_help on the Mathis page (no division): only:<owner>, never n:null', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), keysOf(o));
     o = await run(T3, 'get_help', { topic: 'sample' }, { c: { division: 'turf' } });
     assert('get_help on a page of a division held: n:<division>', JSON.stringify(keysOf(o)) === '["n:turf"]', keysOf(o));
+    // Written help (6.1): the division, and for each control it named its
+    // tab and its need.
+    o = await run(T3, 'get_help', { topic: 'purchase_orders' }, { c: { division: 'turf', helpTab: 'po' } });
+    assert('get_help written: n:<division>, then tab:<d>:<tab> and hn:<d>:<need> for each control named',
+      o.help && /\+ Add Delivery/.test(o.help.text) && JSON.stringify(keysOf(o)) === '["n:turf","tab:turf:po","hn:turf:edit"]', keysOf(o));
+    o = await run(T3, 'get_help', { topic: 'lists_and_rates' }, { c: { division: 'turf' } });
+    assert('  …"Manage Lists" adds hn:turf:cost', (keysOf(o) || []).includes('hn:turf:cost') && (keysOf(o) || [])[0] === 'n:turf', keysOf(o));
+    const realBack = help_.readBack;
+    help_.readBack = () => null;
+    try {
+      o = await run(T3, 'get_help', { topic: 'purchase_orders' }, { c: { division: 'turf' } });
+      assert('  help whose text cannot be read back into its controls: only:<owner>', JSON.stringify(keysOf(o)) === JSON.stringify([ONLY(T3)]), keysOf(o));
+    } finally { help_.readBack = realBack; }
     o = await run(T3, 'get_my_records', { area: 'no_such_area' });
     assert('a records area that is not one (USED_EMPTY_OK): no keys at all', /^There is no records area called/.test(o.error) && JSON.stringify(o.used) === '[]', o.used);
     o = await run(T3, 'get_my_records', { area: 'fuel' });
@@ -1037,9 +1051,26 @@ async function askSeen(L, body, o) {
   });
 
   await part('context keys', async () => {
-    const page = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { job: 'Sample Field A', tab: 'cost' } });
+    // On the Project Dashboard, where the job views open (6.1: on a tab
+    // where none can be, an older widget's job is stale and dropped).
+    const page = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { job: 'Sample Field A', tab: 'info' } });
     assert('a question asked on a job page with a job open: n:<page division> on the answer, under ref ctx',
       JSON.stringify(page.keys('a').filter(k => k.startsWith('ctx|'))) === '["ctx|n:turf"]', page.keys('a'));
+    const sys = r => (r.calls[0] ? JSON.stringify(r.calls[0]) : '');
+    assert('  …and the model is told the job is open', /with the job \\"Sample Field A\\" open/.test(sys(page)), sys(page).slice(0, 300));
+    // A widget from before 6.1 sends the job picked on Documents from every
+    // tab (docsProjectId stays set): on Purchase Orders it is dropped, with
+    // its key; on Documents it is kept.
+    const stale = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { job: 'Sample Field A', tab: 'po' } });
+    assert('an old widget\'s Documents job sent from the Purchase Orders tab: no job in the prompt, and no ctx key',
+      stale.write && !/Sample Field A/.test(sys(stale)) && /on the po tab/.test(sys(stale)) && !stale.keys('a').some(k => k.startsWith('ctx|')),
+      [sys(stale).slice(0, 300), stale.keys('a')]);
+    const docs = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { job: 'Sample Field A', tab: 'docs' } });
+    assert('  …and from the Documents tab, the job is kept (ctx|n:turf)', /with the job \\"Sample Field A\\" open/.test(sys(docs))
+      && JSON.stringify(docs.keys('a').filter(k => k.startsWith('ctx|'))) === '["ctx|n:turf"]', docs.keys('a'));
+    const cost = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { job: 'Sample Field A', tab: 'cost' } });
+    assert('  …and from Cost Tracking, where no job view opens either, it is dropped', cost.write && !/Sample Field A/.test(sys(cost))
+      && !cost.keys('a').some(k => k.startsWith('ctx|')), cost.keys('a'));
     const noJob = await askSeen(TURF, { message: 'how is this one doing?', division: 'turf', pageContext: { tab: 'cost' } });
     assert('  …and no ctx key when no job was open', noJob.write && !noJob.keys('a').some(k => k.startsWith('ctx|')), noJob.keys('a'));
     const TQ = login({ turf: 'level3', quarry: 'level1' }, { role: 'level3' });

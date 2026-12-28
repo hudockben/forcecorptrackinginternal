@@ -200,52 +200,67 @@ const EXPECTED = (() => {
       /any level but level 1/.test(words || '') && /not shown at level 1/.test(words || ''), words);
   }
 
-  // The help Mathis reads out about levels.
+  // The help Mathis reads out about levels. Since step 6.1 each level hears
+  // its own: what it opens and can do, by name, and one sentence naming the
+  // level for what it cannot, with no button or menu path.
   {
-    const lists = help.helpFor('turf', 'lists_and_rates').text;
-    assert('lists_and_rates: Manage Lists needs level 3 or admin',
-      /Manage Lists needs level ?3 or admin/.test(lists), lists);
-    assert('  and names both ways into it, the Admin menu and Daily Tracking, as hidden below level 3',
-      /Admin ▾ menu/.test(lists) && /Daily Tracking/.test(lists) && /Admin menu and the Daily Tracking button are both hidden/.test(lists), lists);
+    const L = (d, lvl) => who({ [d]: lvl }, { role: lvl });
+    const text = (d, lvl, t) => (help.helpFor(L(d, lvl), d, t) || { text: '' }).text;
+    const lists3 = text('turf', 'level3', 'lists_and_rates');
+    assert('lists_and_rates: level 3 hears of "Manage Lists", from the Admin ▾ menu and from Daily Tracking',
+      /"Manage Lists": from the Admin ▾ menu in the tab bar, or its button in a job's Daily Tracking/.test(lists3), lists3);
+    for (const lvl of ['level1', 'level2']) {
+      const lists = text('turf', lvl, 'lists_and_rates');
+      assert(`  and ${lvl} hears that editing the lists takes level 3 or admin, with neither way in named`,
+        !/Manage Lists|Admin ▾/.test(lists) && /takes level 3 or admin in Turf Management/.test(lists), lists);
+    }
     assert('  never again "the Admin menu is hidden, so level 1 or 2 cannot reach this modal" while Daily Tracking still had a way in',
-      !/Admin menu is hidden below level ?3, so a level ?1 or level ?2 user cannot reach this modal/.test(lists), lists);
+      DIVS.every(d => ['level1', 'level2', 'level3'].every(l => !/Admin menu is hidden below level ?3, so a level ?1 or level ?2 user cannot reach this modal/.test(text(d, l, 'lists_and_rates')))));
 
     for (const d of DIVS) {
-      const dt = help.helpFor(d, 'daily_tracking').text;
-      assert(`daily_tracking (${d}): rates and costs need level 3; the view itself does not`,
-        /Pay rates, unit costs and what each row cost are shown at level ?3 and admin only/.test(dt)
-          && /Every level that sees the job's card can open its Daily Tracking/.test(dt)
+      const name = ctx.JOB_PAGE_NAME[d];
+      const dt = text(d, 'level1', 'daily_tracking');
+      assert(`daily_tracking (${d}): level 1 opens Daily Tracking; its rates and costs take level 3`,
+        /use its "Daily Tracking →" button/.test(dt) && /Your level can open a job's Daily Tracking and read its rows/.test(dt)
+          && new RegExp(`Pay rates, unit costs and what each row cost take level 3 or admin in ${name}`).test(dt)
           && !/Daily Tracking view itself needs level ?3/.test(dt), dt);
-      const al = help.helpFor(d, 'access_levels').text;
-      const l1 = (al.match(/level ?1 sees [^.]*\./) || [''])[0];
-      assert(`access_levels (${d}): level 1's list names the Schedule exactly as the table opens it`,
-        /\bthe Schedule\b/.test(l1) === T[d].level1.includes('schedule') && T[d].level1.includes('schedule'), l1);
-      assert(`  and level 2 is no longer said to "add the Schedule"`, !/level ?2 adds the Schedule/.test(al), al.slice(0, 300));
-      assert('  and contract value, invoices and retention are said to stay visible below level 3, job costs not',
-        /Contract value, invoices and retention stay visible to level ?1 and level ?2/.test(al)
-          && /Below level ?3 no job page shows what a job costs/.test(al), al.slice(0, 600));
+      for (const lvl of ['level1', 'level2']) {
+        const al = text(d, lvl, 'access_levels');
+        const opens = (al.match(/Your level opens ([^.]*)\./) || ['', ''])[1];
+        const named = Object.keys(ctx.TAB_LABEL).filter(t => opens.includes(`the ${ctx.TAB_LABEL[t]} tab`));
+        const want = T[d][lvl].filter(t => help.CONTROLS['tab.' + t] && t !== 'supplier');
+        assert(`access_levels (${d} ${lvl}): the tabs it says this level opens are exactly the table's`, sameSet(named, want),
+          `said ${J(sorted(named))}, table ${J(sorted(want))}`);
+        assert(`  and the Schedule among them exactly as the table opens it`, /the Schedule tab/.test(opens) === T[d][lvl].includes('schedule') && T[d].level1.includes('schedule'), opens);
+        assert('  and contract value, invoices and retention are said to stay visible below level 3, job costs not',
+          /Contract value, invoices and retention stay visible to your level/.test(al) && /Below level 3 no job page shows what a job costs/.test(al), al.slice(0, 600));
+        assert('  and level 2 is not said to "add the Schedule"', !/level ?2 adds the Schedule/.test(al));
+      }
     }
-    const turfAL = help.helpFor('turf', 'access_levels').text;
-    const turfDT = help.helpFor('turf', 'daily_tracking').text;
-    assert('Turf: level 2 opens Bid Items without prices; quantities, dates, Plan / Day and change orders editable; pricing level 3',
-      /Bid Items, without prices/.test(turfAL) && /quantities, dates, Plan \/ Day and change orders/.test(turfAL)
-        && /pricing lines is level ?3 and admin only/.test(turfAL)
-        && /from level ?2/.test(turfDT) && /pricing a line[^.]*is level ?3 and admin only/.test(turfDT), turfAL.slice(-500));
+    const turfDT = text('turf', 'level2', 'daily_tracking');
+    assert('Turf level 2: opens Bid Items without prices; quantities, dates, Plan / Day and change orders editable; pricing level 3',
+      /"Bid Items →" on the same card opens the job's bid/.test(turfDT)
+        && /In Bid Items your level sees no prices, budgets or cost totals, and can still change quantities, start and target dates, "Plan \/ Day" and change orders/.test(turfDT)
+        && /pricing a line, and removing a line that has a price, take level 3 or admin in Turf Management/.test(turfDT), turfDT);
+    assert('  and Turf level 1 is told a bid takes level 2', /Opening a job's bid takes level 2 or above in Turf Management/.test(text('turf', 'level1', 'daily_tracking')));
     for (const d of ['paving', 'kiewit', 'mansio']) {
-      const al = help.helpFor(d, 'access_levels').text;
-      const extra = (help.JOB_TOPICS.access_levels.perDivision[d] || {}).text || '';
-      const names = EXPECTED[d].level1.filter(t => ANALYTICS.includes(t)).map(t => ctx.TAB_LABEL[t]);
-      assert(`${d}: the help names the Analytics items level 1 and 2 open, and no other`,
-        names.every(n => extra.includes(n)) && !/Labor Analytics|Scale of Economy|Sub Code Performance|Financials/.test(extra)
-          && /machine hours but no costs/.test(extra), extra);
-      assert(`  and the Home tab without job costs at level 2`, /level ?2 also gets the Home tab, without job costs/.test(al), extra);
+      for (const lvl of ['level1', 'level2']) {
+        const al = text(d, lvl, 'access_levels');
+        const names = EXPECTED[d][lvl].filter(t => ANALYTICS.includes(t)).map(t => ctx.TAB_LABEL[t]);
+        assert(`${d} ${lvl}: the help names the Analytics items level 1 and 2 open, and no other`,
+          names.length === 2 && names.every(n => al.includes(n)) && !/Labor Analytics|Scale of Economy|Sub Code Performance|Financials/.test(al)
+            && /machine hours but no costs/.test(al), al);
+        const dt = text(d, lvl, 'daily_tracking');
+        assert(`  daily_tracking: Bid Items and Daily Production Rate take level 3 or admin, neither button named`,
+          /Opening a job's bid takes level 3 or admin/.test(dt) && /Opening a job's daily production rate takes level 3 or admin/.test(dt)
+            && !/Bid Items →|Daily Production Rate →/.test(dt), dt);
+      }
+      assert(`  ${d}: the Home tab without job costs at level 2`, /The Home tab shows no job costs at your level/.test(text(d, 'level2', 'access_levels')));
+      assert(`  ${d}: level 3 hears of both buttons`, /"Bid Items →"/.test(text(d, 'level3', 'daily_tracking')) && /"Daily Production Rate →"/.test(text(d, 'level3', 'daily_tracking')));
     }
     assert('Kiewit and Mansio: the Construction Schedule is level 2, not level 1',
-      ['kiewit', 'mansio'].every(d => /Construction Schedule, which level ?1 does not see/.test(help.helpFor(d, 'access_levels').text)));
-    for (const d of ['paving', 'kiewit', 'mansio']) {
-      assert(`daily_tracking (${d}): Bid Items and Daily Production Rate are level 3 and admin`,
-        /"Bid Items →" and "Daily Production Rate →" are shown at level ?3 and admin only/.test(help.helpFor(d, 'daily_tracking').text));
-    }
+      ['kiewit', 'mansio'].every(d => new RegExp(`The construction schedule takes level 2 or above in ${ctx.JOB_PAGE_NAME[d]}`).test(text(d, 'level1', 'access_levels'))
+        && /the Construction Schedule tab/.test(text(d, 'level2', 'access_levels'))));
   }
 
   // Mathis writes run the pages' own handlers and never claim to be a
@@ -337,6 +352,17 @@ const EXPECTED = (() => {
       if (w.eval(BID_GATE[w.location.pathname.slice(1)])) out.add('bid');
       return [...out];
     };
+    // Every tab the page has, in Mathis' tab names: its tab buttons, the
+    // dropdown items, and the Bid Items view.
+    const pageHasTabs = w => {
+      const doc = w.document;
+      const out = new Set([...doc.querySelectorAll('.tab-btn[data-tab]')].map(b => b.dataset.tab));
+      for (const el of doc.querySelectorAll('[id^="analytics-item-"], [id^="schedules-item-"], [id^="admin-item-"]')) {
+        out.add(el.id.replace(/^(analytics|schedules|admin)-item-/, ''));
+      }
+      out.add('bid');
+      return [...out].filter(t => Object.prototype.hasOwnProperty.call(ctx.TAB_LABEL, t));
+    };
     // A job card draws "Bid Items →" behind this flag, and nothing else opens
     // the view (openBidView's other caller lands a copied bid back in it).
     const BID_GATE = { 'tracker.html': 'perm.canEdit', 'paving.html': 'perm.canDeleteProject',
@@ -354,8 +380,14 @@ const EXPECTED = (() => {
         const user = { userId: 5, username: 'val', companyCode: 'FCT', role: lvl, isPlatformAdmin: false,
           divisionRoles: { [d]: lvl }, allowedDivisions: [d] };
         const r = boot(PAGE[d], user, d);
-        let got;
-        try { got = pageTabs(r.dom.window); }
+        let got, flags, hasTabs;
+        try {
+          got = pageTabs(r.dom.window);
+          // The page's level flags, and every tab the page has (6.1: the help's
+          // needs are held to them).
+          flags = Object.fromEntries(Object.entries(help.PERM_FOR_NEED).map(([need, expr]) => [need, Boolean(r.dom.window.eval(expr))]));
+          hasTabs = pageHasTabs(r.dom.window);
+        }
         catch (e) { got = undefined; r.errors.push(e.message); }
         r.dom.window.close();
         const want = ctx.jobTabsFor(user, d);
@@ -363,8 +395,22 @@ const EXPECTED = (() => {
         if (got === undefined) { assert(`${tag}: the page booted and drew its perm`, false, r.errors.slice(0, 3).join(' | ')); continue; }
         if (lvl === 'level3' || lvl === 'admin') {
           assert(`(control) ${tag}: every tab, on the page and in the table`, got === null && want === null, J({ got, want: want && [...want] }));
-          continue;
         }
+        // Help (6.1): each level need is the page's own flag, and each tab
+        // need is what the page opens, at this level, on every page.
+        {
+          const off = Object.keys(flags || {}).filter(need => help.needMet(user, d, need) !== flags[need]);
+          assert(`${tag}: the help's level needs are the page's flags (${Object.values(help.PERM_FOR_NEED).join(', ')})`, off.length === 0,
+            off.map(n => `${n}: page ${flags[n]}, needMet ${help.needMet(user, d, n)}`).join('; '));
+          const opens = got === null ? help.PAGE_TABS[d] : got;
+          const tabsOff = help.PAGE_TABS[d].filter(t => help.needMet(user, d, `tab:${t}`) !== opens.includes(t));
+          assert(`  ${tag}: the help's tab needs are what the page opens`, tabsOff.length === 0, tabsOff.join(', '));
+          if (lvl === 'admin') {
+            assert(`  ${PAGE[d]}: the help's list of its tabs is the page's own`, sameSet(hasTabs, help.PAGE_TABS[d]),
+              `page only ${J(hasTabs.filter(t => !help.PAGE_TABS[d].includes(t)))}, help only ${J(help.PAGE_TABS[d].filter(t => !hasTabs.includes(t)))}`);
+          }
+        }
+        if (lvl === 'level3' || lvl === 'admin') continue;
         const w = want ? [...want] : null;
         assert(`${tag}: the page opens exactly what the table gives`, !!w && sameSet(got, w),
           `page only:  ${J(got.filter(t => !w.includes(t)))}\n      table only: ${J((w || []).filter(t => !got.includes(t)))}`);

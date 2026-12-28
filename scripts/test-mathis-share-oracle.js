@@ -32,6 +32,15 @@
  *     Dust Control, which a reader at level 3 in Intercompany meets too,
  *     since it shows every entry's money); a reader at level 2 there is not,
  *     even one at level 3 through the other of the two (the same reach).
+ *   - Written help (step 6, PR 6.1): an answer is met only by a reader who
+ *     holds its division and has every control it named (hn:<d>:<need>,
+ *     tab:<d>:<tab>): Turf level 2's naming "+ Add Delivery" is hidden from
+ *     a Turf level 1 reader and shown to level 3; Turf level 3's naming
+ *     "Manage Lists" is hidden from level 2; an unknown need is met by no
+ *     one; level 2's naming the uploader's "Move to trash" is shown to every
+ *     administrator (whose Delete covers it), never cut off at it. Swept
+ *     over every login × job division × tab × topic, with copies that drop
+ *     the need check or the control keys caught.
  *   - Mutation: copies of mathis-share.js with one rule taken out (the
  *     holder check, fieldOpen, the tier check, a digest part check, the n:
  *     check, the tab: check, the tier: check, the share floor, the records
@@ -286,6 +295,7 @@ const data    = require(root('api/lib/mathis-data'));
 const engine  = data.engine;
 const mctx    = require(root('api/lib/mathis-context.js'));
 const tools_  = require(root('api/lib/mathis-tools.js'));
+const help_   = require(root('api/lib/mathis-help.js'));
 const browse  = require(root('api/lib/mathis-browse.js'));
 const askApi  = require(root('api/ai/mathis.js'));
 const P3 = Boolean(share && typeof share.meets === 'function');
@@ -879,6 +889,112 @@ function pinsMissed(meetsFn) {
     await share.liveChecks(fakeSql, PV, files, { owner: false });
     assert('a Paving reader: Paving\'s files are asked about, never Turf\'s', asked.length === 1 && asked[0].values.includes('paving') && !asked[0].values.includes('turf'),
       asked.map(a => a.values));
+  });
+
+  section('written help: met only by a reader who has what it names');
+  await part('help', async () => {
+    const helpRun = async (L, d, topic, tab, keysFn) => {
+      const c = Object.assign(ctxOf(L), { division: d, helpTab: tab || null });
+      let out;
+      try { out = await quiet(() => tools_.runTool(c, 'get_help', { topic })); } catch (e) { out = { error: String(e) }; }
+      const raw = keysFn ? keysFn('get_help', { topic }, out, c) : (out && out.used);
+      const keys = (Array.isArray(raw) ? raw : []).map(k => (typeof k === 'string' ? { key: k, detail: {} } : { key: k.key, detail: {} }));
+      return { out, keys, text: out && out.help ? out.help.text : null, uses: (out && out.helpUses) || [] };
+    };
+    const T1 = byName('Turf level 1'), T2 = byName('Turf level 2'), T3 = byName('Turf level 3'), TA = byName('Turf admin');
+    const has = (run, k) => run.keys.some(x => x.key === k);
+    const po2 = await helpRun(T2, 'turf', 'purchase_orders', 'po');
+    assert('Turf level 2\'s help on purchase orders names "+ Add Delivery", keyed n:turf, tab:turf:po and hn:turf:edit',
+      /\+ Add Delivery/.test(po2.text || '') && ['n:turf', 'tab:turf:po', 'hn:turf:edit'].every(k => has(po2, k)), po2.keys);
+    assert('  hidden from a Turf level 1 reader, shown to Turf level 3, the Turf admin and the company admin',
+      !metAll(share.meets, po2, T1) && metAll(share.meets, po2, T3) && metAll(share.meets, po2, TA) && metAll(share.meets, po2, byName('company admin')));
+    assert('  and hidden from Turf sales, Paving level 2 and central purchasing (whose orders gate is not the page\'s level)',
+      ['Turf sales', 'Paving level 2', 'central purchasing'].every(n => !metAll(share.meets, po2, byName(n))));
+    const own1 = await helpRun(T1, 'turf', 'purchase_orders', 'po');
+    assert('  …because Turf level 1\'s own help names no such button, and says the level it takes',
+      !/\+ Add Delivery|\+ New PO/.test(own1.text || '') && /level 2 or above in Turf/.test(own1.text || ''), own1.text);
+    const tab2 = await helpRun(T2, 'turf', 'this_tab', 'po');
+    assert('the same help asked as "this tab" on Purchase Orders is keyed the same way', /\+ Add Delivery/.test(tab2.text || '')
+      && has(tab2, 'hn:turf:edit') && !metAll(share.meets, tab2, T1) && metAll(share.meets, tab2, T3));
+    const lists3 = await helpRun(T3, 'turf', 'lists_and_rates', 'supplier');
+    assert('Turf level 3\'s help on lists names "Manage Lists", keyed hn:turf:cost', /Manage Lists/.test(lists3.text || '') && has(lists3, 'hn:turf:cost'), lists3.keys);
+    assert('  hidden from Turf level 2 and level 1, shown to the Turf admin', !metAll(share.meets, lists3, T2) && !metAll(share.meets, lists3, T1)
+      && metAll(share.meets, lists3, TA));
+    const docs2 = await helpRun(T2, 'turf', 'documents', 'docs');
+    // "Move to trash" is the uploader's; an administrator gets Delete, which
+    // does more. A reader with more access is never cut off at an answer:
+    // the share key is the edit need, which every administrator meets.
+    assert('Turf level 2\'s documents help names the uploader\'s "Move to trash", keyed hn:turf:edit (never a need an administrator fails)',
+      /Move to trash/.test(docs2.text || '') && has(docs2, 'hn:turf:edit') && !docs2.keys.some(k => /own_trash/.test(k.key)), docs2.keys);
+    assert('  shown to Turf level 3, the Turf admin, the company admin and the platform admin; hidden from Turf level 1 and Turf sales',
+      ['Turf level 3', 'Turf admin', 'company admin', 'platform admin'].every(n => metAll(share.meets, docs2, byName(n)))
+        && ['Turf level 1', 'Turf sales'].every(n => !metAll(share.meets, docs2, byName(n))));
+    const bad = [];
+    for (const R of LOGINS) {
+      for (const k of ['hn:turf:bogus', 'hn:turf', 'hn:nowhere:edit', 'hn:turf:edit:extra', 'hn::edit']) {
+        if (share.meets(k, R, { owner: false }) || share.meets(k, R, { owner: true })) bad.push(`${R.name} ${k}`);
+      }
+    }
+    assert('an unknown need (hn:turf:bogus) or a malformed hn: key is met by no one, owner or not, the platform admin included', bad.length === 0, bad);
+    assert('  while a known one is judged the same for the owner (no exemption): Turf level 1 owning hn:turf:edit does not meet it',
+      !share.meets('hn:turf:edit', T1, { owner: true }) && share.meets('hn:turf:edit', T2, { owner: true }));
+
+    // Every login × job division it holds × tab (and none) × topic it is
+    // offered: a reader who meets the answer's keys holds the division and
+    // has every control the answer named (its tab and its need).
+    // A control a reader lacks only because they have a bigger one: the
+    // uploader's "Move to trash" is an administrator's Delete.
+    const COVERED_BY = { 'docs.trash': 'delete' };
+    const runs = [];
+    for (const O of LOGINS) {
+      for (const d of help_.HELP_DIVISIONS) {
+        if (!heldBy(O, d)) continue;
+        for (const tab of [null].concat(help_.PAGE_TABS[d])) {
+          for (const topic of help_.topicsFor(O, d, { tab })) runs.push({ O, d, tab, topic });
+        }
+      }
+    }
+    const sweepHelp = async (meetsFn, keysFn) => {
+      const out = { runs: 0, met: 0, unmet: 0, leaks: [], noHelp: 0 };
+      for (const x of runs) {
+        const run = await helpRun(x.O, x.d, x.topic, x.tab, keysFn);
+        if (!run.text) { out.noHelp++; continue; }
+        out.runs++;
+        for (const R of LOGINS) {
+          if (R === x.O) continue;
+          if (!metAll(meetsFn, run, R)) { out.unmet++; continue; }
+          out.met++;
+          const lacks = [];
+          if (!heldBy(R, x.d)) lacks.push(`does not hold ${x.d}`);
+          for (const k of run.uses) {
+            const c = help_.CONTROLS[k];
+            const need = help_.needOf(k, x.d);
+            const has = help_.needMet(R, x.d, need) || Boolean(COVERED_BY[k] && help_.needMet(R, x.d, COVERED_BY[k]));
+            if (!has || (c.tab && !help_.needMet(R, x.d, `tab:${c.tab}`))) lacks.push(`${k} (${need})`);
+          }
+          if (lacks.length) out.leaks.push(`${x.O.name} → ${R.name}: ${x.d} ${x.topic}${x.tab ? ' on ' + x.tab : ''}: ${lacks.slice(0, 3).join(', ')}`);
+        }
+      }
+      return out;
+    };
+    const real = await sweepHelp(share.meets);
+    assert(`every one of ${runs.length} help answers (logins × job divisions × tabs × topics) was written`, real.noHelp === 0 && real.runs === runs.length, real.noHelp);
+    assert(`no reader who meets a help answer's keys lacks a control it named, or its division (${real.met} met, ${real.unmet} not)`,
+      real.leaks.length === 0, real.leaks.slice(0, 6));
+    assert('  and the sweep is not trivial: many met, and more not', real.met > 1000 && real.unmet > real.met, [real.met, real.unmet]);
+    const noNeed = mutant('the hn: need check', ["try { return helpOf().needMet(R, p[1], p.slice(2).join(':')) === true; } catch { return false; }", 'return true;']);
+    if (noNeed.error) assert('the copy without the hn: need check was made', false, noNeed.error);
+    else {
+      const r = await sweepHelp(noNeed.meets);
+      assert(`without the hn: need check: caught (${r.leaks.length} leak(s), e.g. ${r.leaks[0] || 'none'})`, r.leaks.length > 0);
+    }
+    const noUses = mutantModule('help keys without the controls named',
+      ['return [{ key: `n:${d}` }].concat(helpOf().keysForUses(d, named).map(key => ({ key })));', 'return [{ key: `n:${d}` }];']);
+    if (noUses.error) assert('the copy without the controls\' keys was made', false, noUses.error);
+    else {
+      const r = await sweepHelp(share.meets, noUses.exports.keysFor);
+      assert(`help keys without the controls named: caught (${r.leaks.length} leak(s), e.g. ${r.leaks[0] || 'none'})`, r.leaks.length > 0);
+    }
   });
 
   section('mutation: each rule taken out is caught');

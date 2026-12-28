@@ -18,6 +18,18 @@
  *      Not on executive.html and quarry.html, whose listener reads nothing
  *      under the cursor and holds nothing back for the focus.
  *
+ *   3. (step 6, PR 6.1) On each of the four job pages, a job picked on the
+ *      Documents tab is sent with a question asked there, not with one
+ *      asked after switching to Purchase Orders (docsProjectId stays set;
+ *      the widget sent it from every tab), and again back on Documents. On
+ *      a phone (390 x 844, touch, mobile layout), on Daily Entry, the
+ *      Mathis button sits clear of the Submit Daily Entry button: lifted
+ *      while Submit is held at the foot of the screen or crosses the
+ *      button's place, and NOT lifted when Submit sits above it (in the
+ *      middle of the screen with a tall list under it, or just above it).
+ *      With a 34 px home bar (an emulated safe area) the button and its
+ *      greeting sit above it.
+ *
  * On the code before this was fixed, 1 fails on fuel, timesheet, safety,
  * scheduler, driver and quarry-sales (and at phone width on safety), and 2
  * on every page that holds a read back for the focus.
@@ -67,6 +79,7 @@ const PAGES = {
   'quarry.html':          { division: 'quarry', msg: null },
 };
 const only = process.argv.slice(2);
+const JOB_FILES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
 const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'payroll', 'scheduler', 'executive', 'fuel_admin', 'timesheet', 'fuel', 'driver',
   'quarry_sales', 'purchase_orders', 'safety'];
 const ROLES = Object.fromEntries(DIVS.map(d => [d, 'admin']));
@@ -107,8 +120,8 @@ const server = http.createServer(async (req, res) => {
   const p = u.pathname;
   if (p.startsWith('/_vercel/')) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end(''); }
   if (p.startsWith('/api/')) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') await readBody(req);
-    st.calls.push({ method: req.method, path: p, url: p + u.search, at: Date.now() });
+    const sent = req.method !== 'GET' && req.method !== 'HEAD' ? await readBody(req) : '';
+    st.calls.push({ method: req.method, path: p, url: p + u.search, at: Date.now(), body: sent });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (p === '/api/ai/mathis' && req.method === 'POST') return res.end(JSON.stringify({ answer: 'The card is ready to confirm.', threadId: 11, proposals: [deleteCard()] }));
     if (p === '/api/ai/mathis-actions') return res.end(JSON.stringify(req.method === 'GET' ? { cards: [] } : { error: 'Not here.' }));
@@ -122,8 +135,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 let browser, BASE;
-async function openPage(file, division, width) {
-  const ctx = await browser.newContext({ viewport: { width: width || 1280, height: 860 } });
+async function openPage(file, division, width, height, opts = {}) {
+  // A phone is a phone: a touch screen and a mobile layout (the page lays
+  // out wider than the screen there), not just a narrow window.
+  const ctx = await browser.newContext(Object.assign({ viewport: { width: width || 1280, height: height || 860 } },
+    opts.mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 3 } : {}));
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   page.errors = [];
@@ -234,6 +250,158 @@ const readsSince = (n, re) => st.calls.slice(n).filter(c => c.method === 'GET' &
       }
       ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
       await ctx.close();
+    }
+
+    // ── 3. (step 6, PR 6.1) the four job pages ─────────────────────────────
+    for (const file of JOB_FILES) {
+      if (only.length && !only.includes(file)) continue;
+      const division = PAGES[file].division;
+      const addJob = pg => pg.evaluate(() => { projectsList.push({ id: 'p-sample-a', 'project-name': 'Sample Field Job A', status: 'active' }); });
+
+      console.log(`\n[${file}: a job picked on Documents, then Purchase Orders, then Documents again]`);
+      {
+        const { ctx, page } = await openPage(file, division);
+        await addJob(page);
+        await page.click('.tab-btn[data-tab="docs"]');
+        await page.waitForSelector('#docs-proj', { timeout: 10000 });
+        await page.evaluate(() => {
+          const input = document.getElementById('docs-proj');
+          input.value = 'Sample Field Job A';
+          delete input.dataset.cbValue;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        ok('(setup) the job is picked on Documents', await page.evaluate(() => docsProjectId === 'p-sample-a'));
+        const sentWith = async () => {
+          const n0 = st.calls.length;
+          await page.evaluate(() => window.Mathis.ask('how is this job doing'));
+          await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 20000 });
+          const call = st.calls.slice(n0).find(c => c.method === 'POST' && c.path === '/api/ai/mathis');
+          await page.evaluate(() => { const c = document.querySelector('#mathis-panel .mathis-x'); if (c) c.click(); });
+          try { return call ? JSON.parse(call.body) : null; } catch { return null; }
+        };
+        const onDocs = await sentWith();
+        ok('asked on Documents: the job is sent, with the tab', onDocs && onDocs.pageContext && onDocs.pageContext.tab === 'docs'
+          && onDocs.pageContext.job === 'Sample Field Job A', onDocs && onDocs.pageContext);
+        await page.click('.tab-btn[data-tab="po"]');
+        await page.waitForFunction(() => activeTab === 'po', null, { timeout: 5000 }).catch(() => {});
+        await sleep(300);
+        ok('(setup) Purchase Orders is open and the Documents job is still set', await page.evaluate(() => activeTab === 'po' && docsProjectId === 'p-sample-a'));
+        const onPo = await sentWith();
+        ok('asked on Purchase Orders after it: no job is sent', onPo && onPo.pageContext && onPo.pageContext.tab === 'po' && !('job' in onPo.pageContext),
+          onPo && onPo.pageContext);
+        await page.click('.tab-btn[data-tab="docs"]');
+        await page.waitForSelector('#docs-proj', { timeout: 10000 });
+        await sleep(300);
+        const again = await sentWith();
+        ok('  back on Documents: the job is sent again', again && again.pageContext && again.pageContext.tab === 'docs'
+          && again.pageContext.job === 'Sample Field Job A', again && again.pageContext);
+        ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
+        await ctx.close();
+      }
+
+      console.log(`\n[${file} on a phone (390 x 844, touch): Daily Entry]`);
+      {
+        const ph = await openPage(file, division, 390, 844, { mobile: true });
+        const pg = ph.page;
+        await addJob(pg);
+        ok('(setup) a phone: a coarse pointer and touch', await pg.evaluate(() => matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0));
+        // (A notice of the stub's empty lists can sit over the phone's tab bar.)
+        await pg.evaluate(() => document.querySelector('.tab-btn[data-tab="mob-entry"]').click());
+        await pg.waitForSelector('.mob-submit-btn', { timeout: 10000 });
+        // Where the Mathis button and Submit are, in the page's own frame
+        // (the widget's): and where the button sits dropped back.
+        const where = async () => {
+          await sleep(750);
+          return pg.evaluate(() => {
+            const l = document.getElementById('mathis-launch'), b = document.querySelector('.mob-submit-btn');
+            if (!l || !b) return null;
+            const a = l.getBoundingClientRect(), r = b.getBoundingClientRect();
+            const vh = window.innerHeight, lift = parseFloat(l.style.marginBottom) || 0;
+            const overlap = a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+            return { overlap, lift, home: Math.round(a.top + lift), launch: [a.top, a.bottom, a.left, a.right].map(Math.round),
+              submit: [r.top, r.bottom, r.left, r.right].map(Math.round), vh,
+              submitOnScreen: r.bottom > 0 && r.top < vh, launchOnScreen: a.top >= 0 && a.bottom <= vh };
+          });
+        };
+        const scrollBy = dy => pg.evaluate(y => { window.scrollBy(0, y); window.dispatchEvent(new Event('scroll')); }, dy);
+        const first = await where();
+        ok('(setup) the Submit button and the Mathis button are both on screen', first && first.submitOnScreen && first.launchOnScreen, first);
+        ok('the Mathis button does not cover Submit Daily Entry (held at the foot of the screen, it is lifted over it)', first && !first.overlap, first);
+        // A tall list of today's entries under Submit (a stand-in), so
+        // Submit can scroll up the screen in the page's flow.
+        await pg.evaluate(() => {
+          const t = document.getElementById('mob-today-entries');
+          const s = document.createElement('div');
+          s.id = 'panel-test-tall-list';
+          s.style.cssText = 'height:1400px;background:transparent';
+          t.appendChild(s);
+        });
+        // Submit's own place in the flow is just above the next button's.
+        const submitBottomInFlow = () => pg.evaluate(() => {
+          const b = document.querySelector('.mob-submit-btn'), n = b.nextElementSibling;
+          return n.getBoundingClientRect().top - parseFloat(getComputedStyle(n).marginTop || '0');
+        });
+        // Submit mid-screen, the list under it: the button stays at the foot.
+        const mid = first.vh * 0.4;
+        await scrollBy(Math.round(await submitBottomInFlow() - mid));
+        const m = await where();
+        ok('(setup) Submit is in the middle of the screen, a tall list under it', m && m.submit[1] < m.vh * 0.6 && m.submit[1] > 0, m);
+        ok('  the Mathis button stays at the foot of the screen (not lifted over the form)', m && m.lift === 0 && m.launch[1] >= m.vh - 30 && !m.overlap, m);
+        // Submit just above the dropped-back button, not touching it.
+        const home = m.home;
+        await scrollBy(Math.round(await submitBottomInFlow() - (home - 4)));
+        const n = await where();
+        ok('(setup) Submit ends just above where the Mathis button sits', n && n.submit[1] <= n.home && n.submit[1] >= n.home - 12, n);
+        ok('  the Mathis button stays where it is: they do not meet', n && n.lift === 0 && !n.overlap, n);
+        // Submit across the button's place: lifted clear of it.
+        await scrollBy(Math.round(await submitBottomInFlow() - (home + 30)));
+        const o = await where();
+        ok('(setup) Submit crosses where the Mathis button sits', o && o.submit[0] < o.home + 52 && o.submit[1] > o.home, o);
+        ok('  the Mathis button is lifted clear of it', o && o.lift > 0 && !o.overlap && o.launch[1] <= o.submit[0], o);
+        await pg.evaluate(() => { const s = document.getElementById('panel-test-tall-list'); if (s) s.remove(); });
+        await pg.evaluate(() => { const sc = document.scrollingElement || document.documentElement; sc.scrollTop = sc.scrollHeight; window.dispatchEvent(new Event('scroll')); });
+        const end = await where();
+        ok('at the end of the form: no overlap, the Mathis button on screen', end && !end.overlap && end.launchOnScreen, end);
+        ok('  and lifted only if Submit is where it sits', end && (end.lift === 0) === !(end.submit[0] < end.home + 52 && end.submit[1] > end.home), end);
+        await pg.evaluate(() => { const sc = document.scrollingElement || document.documentElement; sc.scrollTop = 0; window.dispatchEvent(new Event('scroll')); });
+        await pg.evaluate(() => document.querySelector('.tab-btn[data-tab="docs"]').click());
+        await sleep(750);
+        const back = await pg.evaluate(() => (document.getElementById('mathis-launch') || {}).style.marginBottom || '');
+        ok('with no Submit on screen (another tab), the Mathis button drops back to its place', back === '' || back === '0px', back);
+        // The phone's home bar: a bottom safe area of 34 px.
+        let insets = null;
+        try {
+          const cdp = await ph.ctx.newCDPSession(pg);
+          await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 34 } });
+          await sleep(300);
+          insets = await pg.evaluate(() => {
+            const l = document.getElementById('mathis-launch');
+            const probe = document.createElement('div');
+            probe.style.cssText = 'position:fixed;bottom:env(safe-area-inset-bottom, 0px)';
+            document.body.appendChild(probe);
+            const env = getComputedStyle(probe).bottom;
+            probe.remove();
+            let nudge = document.getElementById('mathis-nudge');
+            const made = !nudge;
+            if (made) { nudge = document.createElement('div'); nudge.id = 'mathis-nudge'; document.body.appendChild(nudge); }
+            const nb = getComputedStyle(nudge).bottom;
+            if (made) nudge.remove();
+            return { env, launch: getComputedStyle(l).bottom, nudge: nb };
+          });
+          await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 0 } }).catch(() => {});
+        } catch (e) { insets = { error: String(e && e.message || e) }; }
+        if (insets && insets.env === '34px') {
+          ok('with a 34 px home bar, the Mathis button and its greeting sit above it (52 px and 116 px from the foot)',
+            insets.launch === '52px' && insets.nudge === '116px', insets);
+        } else {
+          console.log('  (note) this Chromium cannot emulate a safe area: ' + JSON.stringify(insets));
+          ok('on a touch screen the Mathis button and its greeting sit above the phone\'s home bar (the rule, as written)', await pg.evaluate(() =>
+            [...document.querySelectorAll('style')].some(el => el.textContent.includes('@media (pointer:coarse){#mathis-launch{bottom:calc(18px + env(safe-area-inset-bottom, 0px))}'
+              + '#mathis-nudge{bottom:calc(82px + env(safe-area-inset-bottom, 0px))}}'))));
+        }
+        ok('no page errors', !pg.errors.length, pg.errors.slice(0, 3));
+        await ph.ctx.close();
+      }
     }
 
     if (!only.length || only.includes('safety.html')) {
