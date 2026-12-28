@@ -812,6 +812,34 @@
     #mathis-module .mathis-sug { color: #444d5a; }
     #mathis-module .mathis-sug:hover { color: #0e131a; background: #f7fafe; }
     #mathis-module .mathis-sug:focus-visible { color: #0e131a; outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 6px; }
+    /* "This morning": above the starting questions, a white card with the
+       page's fine border; slate words, the app green (#15803d on white) for
+       Ask and Refresh. */
+    #mathis-module .mathis-brief { background: #fff; border-color: var(--border); color: var(--text);
+      box-shadow: 0 1px 2px rgba(16,27,44,0.04); }
+    #mathis-module .mathis-brief-head b { color: #0e131a; }
+    #mathis-module .mathis-brief-asof,
+    #mathis-module .mathis-brief-sec h3,
+    #mathis-module .mathis-brief-unread,
+    #mathis-module .mathis-brief-none { color: var(--muted); }
+    #mathis-module .mathis-brief-sec li { border-top-color: #edf0f4; }
+    #mathis-module .mathis-brief-link,
+    #mathis-module .mathis-brief-ask { color: #15803d; }
+    #mathis-module .mathis-brief-ask { border-color: #d5dbe3; background: #fff; }
+    #mathis-module .mathis-brief-ask:hover { border-color: #16a34a; background: #f0faf3; }
+    /* A long card (a level 3 login with several divisions has twenty lines
+       and more) scrolls inside itself, so the greeting keeps the room above
+       it that the site plan's office needs. A soft shade at the top or foot
+       shows there is more to scroll to. */
+    #mathis-module .mathis-hello .mathis-brief-body { max-height: max(120px, calc(100vh - 640px)); overflow-y: auto;
+      overscroll-behavior: contain; scrollbar-width: thin;
+      background: linear-gradient(#fff 30%, rgba(255,255,255,0)) top / 100% 24px no-repeat local,
+                  linear-gradient(rgba(255,255,255,0), #fff 70%) bottom / 100% 24px no-repeat local,
+                  radial-gradient(farthest-side at 50% 0, rgba(16,27,44,0.14), rgba(16,27,44,0)) top / 100% 8px no-repeat scroll,
+                  radial-gradient(farthest-side at 50% 100%, rgba(16,27,44,0.14), rgba(16,27,44,0)) bottom / 100% 8px no-repeat scroll; }
+    #mathis-module .mathis-brief-sum:focus-visible,
+    #mathis-module .mathis-brief-ask:focus-visible,
+    #mathis-module .mathis-brief-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
     /* The prompt: a white card with a fine border and a soft shadow. */
     #mathis-module #mathis-input {
       background: #fff; color: var(--text); border: 1px solid #d5dbe3;
@@ -1135,8 +1163,12 @@
        beside library.restore for its Put back; m28: a picture refused in the
        chat as too large to read, in the floating panel, or gone on as "file
        only" on this page, points to Read again in the Library where the
-       server says this login may use it). -->
-  <script src="mathis.js?v=m28" defer></script>
+       server says this login may use it; m29: "This morning" — the card
+       above the starting questions, read from GET
+       /api/ai/mathis-module?briefing=1 and drawn only from a reply that has
+       its own briefing field, every word set as text, with an Ask button per
+       line that fills the prompt). -->
+  <script src="mathis.js?v=m29" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it

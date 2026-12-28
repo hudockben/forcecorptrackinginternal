@@ -2136,13 +2136,17 @@ const SCHEDULER_LIMITS = [
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
   'crewSize counts the people the Scheduler can book. keptOffScheduler counts people still on the roster whom an admin has kept off the Scheduler\'s crew list in Manage System (office staff, crew away at school): they are not idle and not spare capacity, so never count them as either.',
   'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. Say which part could not be read.',
+  'bookedToday counts the jobs with at least one person or machine placed on the saved board for today. null means the saved board could not be read: unknown, never none.',
+  'offToday counts the people away for the WHOLE of today with the time off approved (approved and not partial), across every timeOff row, not only the 15 listed. null means the time off could not be read: unknown, never nobody off.',
   'timeOff is one row per person per DAY, and two fields on it decide what may be said. status is "approved" or "requested" — a requested day is a form a supervisor has not answered yet, so never report it as time the person is taking. partial is true when the day off leaves part of the day standing (hours says how much): that person IS working that day and IS schedulable, so never describe a partial day as being out. Only an approved, non-partial row means away for the whole day. Zero hours is an unpaid day off — away all day, and a payroll fact, not an extra kind of absence.',
 ];
 
 const SCHED_BAD = ['behind', 'at-risk'];
 
 async function schedulerDigest(c, opts = {}) {
-  const today = (opts && opts.today) || new Date().toISOString().slice(0, 10);
+  // The office's day unless the caller names one (the morning list passes
+  // its own): the server's UTC day turned over at 7 PM Eastern.
+  const today = (opts && opts.today) || officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
 
   let board;
   try {
@@ -2231,6 +2235,11 @@ async function schedulerDigest(c, opts = {}) {
     && (savedRead.value.assignments == null || isPlainObject(savedRead.value.assignments));
   const assignmentsUnread = savedRead.status !== 'empty' && !savedOk;
   const byDate = savedOk && savedRead.value.assignments ? savedRead.value.assignments : {};
+  // The jobs with anyone placed on them today, on the same saved board.
+  const crewedToday = new Set();
+  for (const a of (Array.isArray(byDate[today]) ? byDate[today] : [])) {
+    if (a && a.resource && a.jobId != null && a.jobId !== '') crewedToday.add(`${a.division}::${a.jobId}`);
+  }
   const conflicts = [];
   for (const date of Object.keys(byDate).sort()) {
     if (date < today) continue;                       // behind us is not a plan
@@ -2298,8 +2307,11 @@ async function schedulerDigest(c, opts = {}) {
     equipmentCount: equipUnread ? null : (board.equipment || []).length,
     problems: capList(problems),
     conflicts: assignmentsUnread ? null : capList(conflicts),
+    bookedToday: assignmentsUnread ? null : crewedToday.size,
     // Time off the board could not read is unknown, never nobody off.
     ...(timeOffUnread ? { timeOff: null } : { timeOff: capList(off) }),
+    // Counted over every row, not the 15 listed: a holiday week has more.
+    offToday: timeOffUnread ? null : off.filter(o => o.date === today && o.status === 'approved' && !o.partial).length,
     limits: SCHEDULER_LIMITS,
   };
 }
@@ -2878,8 +2890,11 @@ async function fuelOwnDigest(c) {
 }
 
 async function driverOwnDigest(c) {
-  const today = new Date().toISOString().slice(0, 10);
-  const to = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  // The office's day, not the server's: Vercel runs on UTC, which from 7 PM
+  // Eastern asked the board for tomorrow's hauls as "today".
+  const now = new Date();
+  const today = officeTime.localDate(now, officeTime.DEFAULT_TZ);
+  const to = officeTime.localDate(now, officeTime.DEFAULT_TZ, 14);
   let byDate = {};
   try {
     // resolveDriver maps this login to the name on the board. Using the

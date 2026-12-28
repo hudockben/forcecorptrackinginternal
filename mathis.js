@@ -305,6 +305,35 @@
     'color:var(--muted,#8b8b9a);font:13.5px/1.4 system-ui,-apple-system,sans-serif;cursor:pointer}',
     '.mathis-sug:last-child{border-bottom:1px solid var(--border,#2a2a35)}',
     '.mathis-sug:hover,.mathis-sug:focus-visible{color:var(--text,#e0e0e0);outline:none}',
+    // "This morning" (renderBriefing): the Mathis page's card above the
+    // starting questions, and the floating window's (morningInWindow). Green
+    // and slate only; every word on it is set as text.
+    '.mathis-brief{margin:4px 0 8px;border:1px solid var(--border,#2a2a35);border-radius:10px;padding:9px 12px;',
+    'background:var(--surface,#111118);text-align:left;font:12.5px/1.45 system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0)}',
+    '.mathis-hello .mathis-brief{margin:18px auto 0;max-width:520px}',
+    '.mathis-brief-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}',
+    '.mathis-brief-head b{font-weight:600;color:var(--text,#e0e0e0)}',
+    '.mathis-brief-asof{font-size:11px;color:var(--muted,#8b8b9a)}',
+    '.mathis-brief-link{background:none;border:none;padding:0;margin:0 0 0 auto;font:inherit;font-size:11.5px;',
+    'color:var(--green,#22c55e);cursor:pointer;text-decoration:underline;text-underline-offset:2px}',
+    '.mathis-brief-sum{display:block;flex:1 1 auto;min-width:0;background:none;border:none;padding:0;margin:0;text-align:left;',
+    'font:inherit;color:inherit;cursor:pointer}',
+    '.mathis-brief-sum:focus-visible,.mathis-brief-ask:focus-visible,.mathis-brief-link:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:2px}',
+    '.mathis-brief-sec{margin-top:8px}',
+    '.mathis-brief-sec h3{font:600 11px/1.3 system-ui,-apple-system,sans-serif;letter-spacing:.04em;text-transform:uppercase;',
+    'color:var(--muted,#8b8b9a);margin:0 0 3px}',
+    '.mathis-brief-sec ul{list-style:none;margin:0;padding:0}',
+    '.mathis-brief-sec li{display:flex;align-items:flex-start;gap:8px;padding:3px 0;border-top:1px solid var(--border,#2a2a35)}',
+    '.mathis-brief-sec li:first-child{border-top:none}',
+    '.mathis-brief-txt{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}',
+    '.mathis-brief-ask{flex:0 0 auto;background:none;border:1px solid var(--border,#2a2a35);border-radius:6px;padding:1px 8px;',
+    'font:inherit;font-size:11.5px;color:var(--green,#22c55e);cursor:pointer}',
+    '.mathis-brief-ask:hover{border-color:var(--green,#22c55e)}',
+    '.mathis-brief-unread{margin-top:6px;font-size:11.5px;color:var(--muted,#8b8b9a);overflow-wrap:anywhere}',
+    '.mathis-brief-none{margin-top:6px;color:var(--muted,#8b8b9a)}',
+    // A read that failed says so (renderBriefing's notice, briefFailCard).
+    '.mathis-brief-note{font-size:11px;color:var(--muted,#8b8b9a)}',
+    '.mathis-brief.shut .mathis-brief-body{display:none}',
     '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
     // What the next question is about, right by the prompt because it travels
     // with what is typed there. One line that never wraps (it scrolls), and
@@ -626,6 +655,7 @@
    * drives the same functions through window.Mathis.library, so there is one
    * upload path and one download path, not two. */
   var LIB_URL = '/api/ai/mathis-library';
+  var MODULE_URL = '/api/ai/mathis-module';
   var MAX_ATTACH = 3;                       // mirrors MAX_ATTACHMENTS in api/lib/mathis-tools.js
   var FULL_WORDS = 'You can attach up to ' + MAX_ATTACH + ' documents to one question.';
   var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
@@ -2818,8 +2848,156 @@
         }
       }
       probeLibrary();
+      morningInWindow();
       input.focus();
     }
+  }
+
+  /* ── This morning, in the floating window (owner question 1, answer A) ──
+   * ONE function and its one call (toggle, above): delete both, and the
+   * window has no card, no button and no switch; the Mathis page's card
+   * (consoleBriefing) is untouched. Nothing here is shared with anything else.
+   *
+   * On the first open of the office's day for this division, the card for
+   * this division and the person's own lines is drawn under the greeting,
+   * collapsed to one line (tap to open). localStorage remembers that it was
+   * shown — keyed by company, user, division and day, a '1' and never a
+   * figure — and later that day a small "This morning" button in the head
+   * opens it again. "Hide on this device" (keyed by company and user, so it
+   * holds on this device only) stops it drawing by itself; the button still
+   * opens it, to turn it back on. */
+  var morning = { tried: {}, held: {}, last: {}, btn: null };
+  var MORNING_KEEP_MS = 5 * 60 * 1000;   // a reply kept while the window was shut, as long as the server keeps it
+  function morningInWindow() {
+    if (state.embedded || !panel || !log) return;
+    var d = division();
+    if (!d || d === 'all') return;
+    var who = null;
+    try {
+      var part = token().split('.')[1] || '';
+      var json = atob(part.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((part.length + 3) % 4));
+      var claims = JSON.parse(json);
+      if (claims && claims.companyCode != null && claims.userId != null) who = String(claims.companyCode) + '_' + String(claims.userId);
+    } catch (e) { who = null; }
+    if (!who) return;
+    var day = '';
+    try {
+      day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    } catch (e) { day = new Date().toISOString().slice(0, 10); }
+    var prefix = 'fct_mathis_brief_' + who + '_';
+    var markKey = prefix + d + '_' + day;
+    var offKey = 'fct_mathis_brief_off_' + who;
+    var get = function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } };
+    var set = function (k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} };
+
+    if (!document.getElementById('mathis-brief-win-css')) {
+      var css = document.createElement('style');
+      css.id = 'mathis-brief-win-css';
+      css.textContent = '.mathis-brief-btn{font-size:11px;background:none;border:1px solid var(--border,#2a2a35);border-radius:5px;' +
+        'padding:1px 6px;color:var(--green,#22c55e);cursor:pointer}' +
+        '.mathis-brief-btn:hover,.mathis-brief-btn:focus-visible{border-color:var(--green,#22c55e);outline:none}' +
+        // The switch, put back to a plain checkbox and plain words under the
+        // window: the field pages style every input (full width, 48 px tall,
+        // no checkbox look) and every label (capitals, spaced out).
+        '#mathis-panel .mathis-brief-off{display:flex;align-items:center;gap:6px;width:auto;margin:8px 0 0;padding:0;' +
+        'font:400 11.5px/1.4 system-ui,-apple-system,sans-serif;color:var(--muted,#8b8b9a);text-transform:none;letter-spacing:normal;cursor:pointer}' +
+        '#mathis-panel .mathis-brief-off input[type=checkbox]{-webkit-appearance:checkbox;appearance:auto;flex:0 0 auto;' +
+        'width:auto;min-width:0;height:auto;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;' +
+        'accent-color:var(--green,#22c55e)}' +
+        '#mathis-panel .mathis-log>.mathis-brief{margin:2px 0 6px}';
+      document.head.appendChild(css);
+    }
+    var tryKey = d + '_' + day;
+    var draw = function (b, collapsed, notice) {
+      morning.last[tryKey] = b;
+      var old = log.querySelector('.mathis-brief');
+      if (old) old.parentNode.removeChild(old);
+      var off = document.createElement('label');
+      off.className = 'mathis-brief-off';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = get(offKey) === '1';
+      box.onchange = function () { set(offKey, box.checked ? '1' : null); };
+      off.appendChild(box);
+      off.appendChild(document.createTextNode('Hide on this device'));
+      var card = renderBriefing(b, {
+        collapsed: collapsed,
+        notice: notice,
+        // A Refresh that fails keeps the card and says so.
+        onRefresh: function () {
+          briefFetch(d, true).then(function (nb) {
+            if (division() !== d) return;
+            if (isBrief(nb)) draw(nb, false); else draw(b, false, 'Could not refresh just now');
+          });
+        },
+        extra: off
+      });
+      log.appendChild(card);
+      log.scrollTop = log.scrollHeight;
+      // Seen today: this day's mark, and every older day's taken away.
+      set(markKey, '1');
+      try {
+        for (var i = localStorage.length - 1; i >= 0; i--) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf(prefix) === 0 && k.slice(-day.length - 1) !== '_' + day) localStorage.removeItem(k);
+        }
+      } catch (e) {}
+      showBtn();
+    };
+    // The "This morning" button: read it and draw it open. One that fails
+    // says so: on the card drawn before, or on a short card with Try again.
+    var open = function () {
+      if (morning.tried[tryKey] === 'asking') return;
+      morning.tried[tryKey] = 'asking';
+      briefFetch(d, false).then(function (b) {
+        if (isBrief(b)) morning.tried[tryKey] = 'ok';
+        else delete morning.tried[tryKey];
+        if (division() !== d || !state.open) return;
+        if (isBrief(b)) { draw(b, false); return; }
+        if (morning.last[tryKey]) { draw(morning.last[tryKey], false, 'Could not refresh just now'); return; }
+        var old = log.querySelector('.mathis-brief');
+        if (old) old.parentNode.removeChild(old);
+        log.appendChild(briefFailCard(open));
+        log.scrollTop = log.scrollHeight;
+      });
+    };
+    var showBtn = function () {
+      if (!morning.btn) {
+        var head = panel.querySelector('.mathis-head');
+        var x = head && head.querySelector('.mathis-x');
+        if (!head || !x) return;
+        morning.btn = document.createElement('button');
+        morning.btn.type = 'button';
+        morning.btn.className = 'mathis-brief-btn';
+        morning.btn.textContent = 'This morning';
+        morning.btn.title = 'What is waiting for you this morning';
+        head.insertBefore(morning.btn, head.querySelector('.mathis-full') || x);
+      }
+      morning.btn.onclick = open;
+      morning.btn.hidden = false;
+    };
+    if (morning.btn) morning.btn.hidden = true;
+    if (get(markKey) === '1' || get(offKey) === '1') { showBtn(); return; }
+    // A reply that came back after the window was shut: drawn at this open
+    // while the server would still give the same, else asked for again.
+    var held = morning.held[tryKey];
+    if (held) {
+      delete morning.held[tryKey];
+      if (Date.now() - held.at < MORNING_KEEP_MS) { morning.tried[tryKey] = 'ok'; draw(held.b, true); return; }
+    }
+    // Asked once per page load per division and day while it answers: an
+    // older server that does not know ?briefing=1 is not asked again at
+    // every open. A read that failed is asked again at the next open.
+    if (morning.tried[tryKey]) return;
+    morning.tried[tryKey] = 'asking';
+    briefFetch(d, false).then(function (b) {
+      if (b === 'old') { morning.tried[tryKey] = 'old'; return; }
+      delete morning.tried[tryKey];
+      if (!isBrief(b)) return;
+      if (!state.open || division() !== d) { morning.held[tryKey] = { b: b, at: Date.now() }; return; }
+      morning.tried[tryKey] = 'ok';
+      draw(b, true);
+    });
   }
 
   function greet() {
@@ -3003,6 +3181,12 @@
     p.textContent = helloNote || 'Answers come from the company\u2019s own records, at your access level.';
     el.appendChild(h);
     el.appendChild(p);
+    // "This morning", above the starting questions: every division this
+    // login holds and its own lines (consoleBriefing).
+    var slot = document.createElement('div');
+    slot.className = 'mathis-brief-slot';
+    el.appendChild(slot);
+    consoleBriefing(slot, false);
     if (suggestions.length) {
       var list = document.createElement('div');
       list.className = 'mathis-sugs';
@@ -3021,6 +3205,228 @@
   function clearHello() {
     var el = log && log.querySelector('.mathis-hello');
     if (el) el.parentNode.removeChild(el);
+  }
+
+  /* ── This morning ─────────────────────────────────────────────────────
+   * What is waiting for this login at its own level, from GET
+   * /api/ai/mathis-module?briefing=1 (api/lib/mathis-briefing.js): no model
+   * call. Drawn only from a reply that has its own `briefing` field: an
+   * older server answers ?briefing=1 with the conversation list, and then
+   * nothing is drawn. Every word on the card (a division's name, a line, an
+   * Ask prompt, what could not be read) is set as text, never as markup.
+   *
+   * briefFetch → the briefing; 'old' for an older server's answer (a 200
+   * with no `briefing` field: not asked again that page load); null for a
+   * read that failed (an error status, the network, a reply that is not the
+   * list): asked again, never taken for an older server. */
+  function isBrief(b) { return Boolean(b) && typeof b === 'object'; }
+  function briefFetch(div, fresh) {
+    var qs = '?briefing=1' + (div ? '&division=' + encodeURIComponent(div) : '') + (fresh ? '&fresh=1' : '');
+    var p;
+    try { p = fetch(MODULE_URL + qs, { headers: { Authorization: 'Bearer ' + token() } }); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      if (!r.ok) return null;
+      return r.json().then(function (j) {
+        if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+        if (!('briefing' in j)) return 'old';
+        var b = j.briefing;
+        return b && typeof b === 'object' && Array.isArray(b.sections) && b.own && Array.isArray(b.own.lines) ? b : null;
+      }, function () { return null; });
+    }, function () { return null; });
+  }
+  /* "6:52", the office's clock (as the briefing's day is the office's). */
+  function briefTime(iso) {
+    var t = new Date(iso);
+    if (isNaN(t.getTime())) return '';
+    try {
+      return t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })
+        .replace(/\s*[AP]M$/i, '');
+    } catch (e) { return t.getHours() + ':' + ('0' + t.getMinutes()).slice(-2); }
+  }
+  /* An Ask button fills the prompt with the line's question; the person sends it. */
+  function briefAsk(q) {
+    if (!input || state.shared) return;
+    input.value = String(q).slice(0, MAX_CHARS);
+    try { input.dispatchEvent(new Event('input')); } catch (e) {}
+    input.focus();
+  }
+  function briefLines(b) {
+    var n = (b.own.lines || []).length;
+    (b.sections || []).forEach(function (s) { n += (s.lines || []).length; });
+    return n;
+  }
+  /* The card, as an element. opts: { title, collapsed, onRefresh, notice (a
+   * short line beside Refresh: a refresh that failed), extra (an element put
+   * at its foot: the window's off switch) }. */
+  function renderBriefing(b, opts) {
+    opts = opts || {};
+    var card = document.createElement('div');
+    card.className = 'mathis-brief' + (opts.collapsed ? ' shut' : '');
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', 'This morning');
+    var head = document.createElement('div');
+    head.className = 'mathis-brief-head';
+    var sum = document.createElement('button');
+    sum.type = 'button';
+    sum.className = 'mathis-brief-sum';
+    var t = document.createElement('b');
+    t.textContent = 'This morning' + (opts.title ? ', ' + opts.title : '');
+    sum.appendChild(t);
+    var at = briefTime(b.asOf);
+    if (at) {
+      var asof = document.createElement('span');
+      asof.className = 'mathis-brief-asof';
+      asof.textContent = ' \u00b7 as of ' + at;
+      sum.appendChild(asof);
+    }
+    var hint = document.createElement('span');
+    hint.className = 'mathis-brief-asof mathis-brief-more';
+    sum.appendChild(hint);
+    var drawHint = function () {
+      var shut = card.classList.contains('shut');
+      var n = briefLines(b);
+      hint.textContent = shut ? (n ? ' \u00b7 tap to see what is waiting' : ' \u00b7 nothing waiting') : '';
+      sum.setAttribute('aria-expanded', shut ? 'false' : 'true');
+    };
+    sum.onclick = function () { card.classList.toggle('shut'); drawHint(); };
+    head.appendChild(sum);
+    if (opts.notice) {
+      var note = document.createElement('span');
+      note.className = 'mathis-brief-note';
+      note.setAttribute('role', 'status');
+      note.textContent = String(opts.notice);
+      head.appendChild(note);
+    }
+    if (opts.onRefresh) {
+      var re = document.createElement('button');
+      re.type = 'button';
+      re.className = 'mathis-brief-link';
+      re.textContent = 'Refresh';
+      re.onclick = function () { re.disabled = true; re.textContent = 'Refreshing\u2026'; opts.onRefresh(); };
+      head.appendChild(re);
+    }
+    card.appendChild(head);
+
+    var body = document.createElement('div');
+    body.className = 'mathis-brief-body';
+    var section = function (name, lines, unreadable, tooMuch) {
+      if (!(lines && lines.length) && !(unreadable && unreadable.length) && !(tooMuch && tooMuch.length)) return;
+      var sec = document.createElement('div');
+      sec.className = 'mathis-brief-sec';
+      var h = document.createElement('h3');
+      h.textContent = String(name || '');
+      sec.appendChild(h);
+      if (lines && lines.length) {
+        var ul = document.createElement('ul');
+        lines.forEach(function (l) {
+          if (!l || typeof l.text !== 'string') return;
+          var li = document.createElement('li');
+          var tx = document.createElement('span');
+          tx.className = 'mathis-brief-txt';
+          tx.textContent = l.text;
+          li.appendChild(tx);
+          if (typeof l.ask === 'string' && l.ask) {
+            var ask = document.createElement('button');
+            ask.type = 'button';
+            ask.className = 'mathis-brief-ask';
+            ask.textContent = 'Ask';
+            ask.setAttribute('aria-label', 'Ask: ' + l.ask);
+            ask.title = l.ask;
+            ask.onclick = function () { briefAsk(l.ask); };
+            li.appendChild(ask);
+          }
+          ul.appendChild(li);
+        });
+        sec.appendChild(ul);
+      }
+      if (unreadable && unreadable.length) {
+        var un = document.createElement('div');
+        un.className = 'mathis-brief-unread';
+        un.textContent = 'Could not be read just now: ' + unreadable.map(String).join(', ') + '.';
+        sec.appendChild(un);
+      }
+      // Ran out of reads here: asking again would read the same, so not "just now".
+      if (tooMuch && tooMuch.length) {
+        var tm = document.createElement('div');
+        tm.className = 'mathis-brief-unread';
+        tm.textContent = 'Too much to read here at once: ' + tooMuch.map(String).join(', ') + '.';
+        sec.appendChild(tm);
+      }
+      body.appendChild(sec);
+    };
+    (b.sections || []).forEach(function (s) { section(s && s.name, s && s.lines, s && s.unreadable, s && Array.isArray(s.tooMuch) ? s.tooMuch : null); });
+    section('Yours', b.own.lines, b.own.unreadable);
+    if (!body.childNodes.length) {
+      var none = document.createElement('div');
+      none.className = 'mathis-brief-none';
+      none.textContent = 'Nothing waiting on you this morning.';
+      body.appendChild(none);
+    }
+    if (opts.extra) body.appendChild(opts.extra);
+    card.appendChild(body);
+    drawHint();
+    return card;
+  }
+
+  /* A short card for a read that failed with nothing drawn before: "This
+   * morning · Could not be read just now." and Try again. */
+  function briefFailCard(onRetry) {
+    var card = document.createElement('div');
+    card.className = 'mathis-brief mathis-brief-failed';
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', 'This morning');
+    var head = document.createElement('div');
+    head.className = 'mathis-brief-head';
+    var t = document.createElement('b');
+    t.textContent = 'This morning';
+    head.appendChild(t);
+    var note = document.createElement('span');
+    note.className = 'mathis-brief-note';
+    note.setAttribute('role', 'status');
+    note.textContent = 'Could not be read just now.';
+    head.appendChild(note);
+    if (onRetry) {
+      var re = document.createElement('button');
+      re.type = 'button';
+      re.className = 'mathis-brief-link';
+      re.textContent = 'Try again';
+      re.onclick = function () { re.disabled = true; re.textContent = 'Trying\u2026'; onRetry(); };
+      head.appendChild(re);
+    }
+    card.appendChild(head);
+    return card;
+  }
+
+  /* The Mathis page's card: read once per page load (the starting questions
+   * redraw the empty conversation, and that must not read again); Refresh
+   * reads afresh. Into `slot` when it arrives, if the slot is still shown.
+   * Only an older server's answer stops it for the page load; a read that
+   * failed says so (with Try again), and the next redraw asks again. */
+  var consoleBrief = { body: null, pending: null, gone: false };
+  function consoleBriefing(slot, fresh) {
+    if (!state.embedded || consoleBrief.gone) return;
+    var draw = function (b, notice) {
+      consoleBrief.body = b;
+      if (!slot.parentNode) return;
+      slot.textContent = '';
+      slot.appendChild(renderBriefing(b, {
+        notice: notice,
+        onRefresh: function () { consoleBriefing(slot, true); }
+      }));
+    };
+    if (consoleBrief.body && !fresh) { draw(consoleBrief.body); return; }
+    if (!consoleBrief.pending || fresh) {
+      consoleBrief.pending = briefFetch('', fresh).then(function (b) { consoleBrief.pending = null; return b; });
+    }
+    consoleBrief.pending.then(function (b) {
+      if (isBrief(b)) { draw(b); return; }
+      // A Refresh that fails keeps the card that was drawn, and says so.
+      if (consoleBrief.body) { draw(consoleBrief.body, fresh ? 'Could not refresh just now' : ''); return; }
+      if (b === 'old') { consoleBrief.gone = true; return; }
+      if (!slot.parentNode) return;
+      slot.textContent = '';
+      slot.appendChild(briefFailCard(function () { consoleBriefing(slot, false); }));
+    });
   }
 
   function add(kind, text) {
