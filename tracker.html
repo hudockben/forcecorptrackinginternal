@@ -4710,8 +4710,10 @@ async function _walReplay() {
           ? `${API_BASE}/daily-rows?division=${DIVISION}`
           : `${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(entry.rowId)}`;
         // As this page sends a row (_drOut): one kept by an older build of it went with its money.
+        // qtyOnce: the phone form's row, its block's quantity on one row
+        // (drPostBulk); a row an older build's form kept is sent without it.
         const body = entry.method === 'POST'
-          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row) })
+          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row), ...(entry.qtyOnce ? { qtyOnce: true } : {}) })
           : JSON.stringify({ row: _drOut(entry.row), projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
         let r;
         try {
@@ -5729,8 +5731,15 @@ function drPost(projectId, row) {
   saveProjectIndex();
 }
 
-/** Insert multiple rows at once (awaitable — used for migration and CSV import). */
-async function drPostBulk(projectId, allRows) {
+/**
+ * Insert multiple rows at once (awaitable — used for migration and CSV import).
+ * `opts.qtyOnce`: the phone form's save, each code block's quantity on one row
+ * (submitMobileEntry). Said to the server, and kept with the write-ahead log's
+ * copies so a resend says it too: the server corrects a save from an older
+ * build's form, which copied it onto every crew member's row, and leaves one
+ * that says this as sent (api/lib/qty-once.js). A server without it ignores it.
+ */
+async function drPostBulk(projectId, allRows, opts) {
   // Payroll-injected rows never travel back to the server — see _drIsInjectedRow.
   const rows = (allRows || []).filter(r => !_drIsInjectedRow(r));
   if (rows.length !== (allRows || []).length) {
@@ -5744,13 +5753,14 @@ async function drPostBulk(projectId, allRows) {
   const walIds = toSend.map(r => 'post_' + r.id);
   // As this page sends a row (_drOut).
   const sent = toSend.map(r => _drOut(r));
-  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
+  const qtyOnce = Boolean(opts && opts.qtyOnce);
+  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id, ...(qtyOnce ? { qtyOnce: true } : {}) }));
   _drSaveStart();
   try {
     const req = _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-      body: JSON.stringify({ projectId, rows: sent })
+      body: JSON.stringify({ projectId, rows: sent, ...(qtyOnce ? { qtyOnce: true } : {}) })
     });
     // A DELETE of any of these rows goes after this POST (drDelete).
     toSend.forEach(row => _drTrackWrite(row.id, req.then(() => {}, () => {})));
@@ -6363,18 +6373,20 @@ const perm = (() => {
 // Apply tab visibility
 (function () {
   if (perm.visibleTabs) {
-    // The mobile stylesheet forces Daily Entry on with !important, which
-    // beats the plain inline hide below. level1/level2 have always relied on
-    // that to enter rows from a phone; sales enters none, so it is hidden with
-    // an !important of its own.
-    if (perm.isSales) {
-      const mob = document.querySelector('.tab-btn[data-tab="mob-entry"]');
-      if (mob) mob.style.setProperty('display', 'none', 'important');
-    }
     // Hide tabs this role cannot see
     document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
       if (!perm.visibleTabs.has(btn.dataset.tab)) btn.style.display = 'none';
     });
+    // The mobile stylesheet forces Daily Entry on with !important, which
+    // beats the plain inline hide above. level1/level2 have always relied on
+    // that to enter rows from a phone; sales enters none, so it is hidden with
+    // an !important of its own. After the hide above, not before: setting
+    // style.display drops an !important already there, and the phone showed
+    // sales the tab.
+    if (perm.isSales) {
+      const mob = document.querySelector('.tab-btn[data-tab="mob-entry"]');
+      if (mob) mob.style.setProperty('display', 'none', 'important');
+    }
     // Hide admin dropdown items this role cannot see
     ['equip', 'supplier'].forEach(t => {
       const item = document.getElementById('admin-item-' + t);
@@ -38567,7 +38579,9 @@ function exportCostCSV() {
 
 let _mobLastEntry = null;
 
-function renderMobileEntryForm(successMsg) {
+// successOpts.holdMs: how long the message stays (4 s; longer when it names
+// the row that took a block's quantity, to be read).
+function renderMobileEntryForm(successMsg, successOpts) {
   const el = document.getElementById('mob-entry-root');
   if (!el) return;
 
@@ -38620,7 +38634,7 @@ function renderMobileEntryForm(successMsg) {
     </button>` : '';
 
   el.innerHTML = `
-    ${successMsg ? `<div class="mob-success-banner">&#10003; ${esc(successMsg)}</div>` : ''}
+    ${successMsg ? `<div class="mob-success-banner"></div>` : ''}
     ${repeatBtn}
 
     <div class="mob-form-card">
@@ -38691,6 +38705,9 @@ function renderMobileEntryForm(successMsg) {
       </button>` : ''}
     <div id="mob-today-entries" style="margin-top:1rem"></div>
   `;
+  // The message names crew members and machines, typed into the lists: drawn
+  // as text, never as markup.
+  if (successMsg) { const said = el.querySelector('.mob-success-banner'); if (said) said.textContent = '\u2713 ' + successMsg; }
   // Drawn afresh, so nothing is entered in it yet. The first edit marks it,
   // which stops a late load of the lists from redrawing it over that edit.
   delete el.dataset.touched;
@@ -38702,12 +38719,13 @@ function renderMobileEntryForm(successMsg) {
   }
   // Populate today's entries for the initially selected project
   setTimeout(() => renderMobTodayEntries(lastProjId), 0);
-  // Auto-dismiss success banner
+  // Auto-dismiss success banner: this one, so a later entry's message is
+  // not taken away early by an earlier one's timer.
   if (successMsg) {
+    const banner = el.querySelector('.mob-success-banner');
     setTimeout(() => {
-      const banner = el.querySelector('.mob-success-banner');
-      if (banner) { banner.style.transition = 'opacity 0.4s'; banner.style.opacity = '0'; setTimeout(() => banner.remove(), 400); }
-    }, 4000);
+      if (banner && banner.isConnected) { banner.style.transition = 'opacity 0.4s'; banner.style.opacity = '0'; setTimeout(() => banner.remove(), 400); }
+    }, (successOpts && successOpts.holdMs) || 4000);
   }
 }
 
@@ -38742,7 +38760,7 @@ function _mobCodeBlockHTML(idx, ccOpts, jobClassOpts, removable) {
       <label class="mob-form-label">Hours (per employee)</label>
       <input type="number" class="mob-input mob-hrs-inp" data-block="${idx}" placeholder="0.0" step="0.25" min="0">
       <input type="hidden" class="mob-rate-inp" data-block="${idx}" value="0">
-      <label class="mob-form-label">Quantity <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
+      <label class="mob-form-label">Quantity <span style="font-weight:400;color:var(--muted)">(whole crew, this code)</span></label>
       <input type="number" class="mob-input mob-qty-inp" data-block="${idx}" placeholder="0" step="any" min="0">
     </div>`;
 }
@@ -38991,11 +39009,14 @@ function renderMobTodayEntries(projId) {
     </div>`;
   };
 
+  // A machine's own row carries a quantity when no crew was ticked (Code
+  // Block 1's goes on its first machine's row): shown, as on a crew row.
   const fmtEquip = r => {
     const code = [r.cost_code, r.sub_code].filter(Boolean).join(' / ');
+    const qty  = r.quantity > 0 ? `${qfmt(r.quantity)} units` : '';
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:0.3rem 0;border-bottom:1px solid var(--border)">
       <span style="font-size:0.82rem;color:var(--text)">&#128663; ${esc(r.equipment)}</span>
-      <span style="font-size:0.78rem;color:var(--muted)">${[code, r.equip_hours > 0 ? r.equip_hours+'h' : ''].filter(Boolean).join(' · ')}</span>
+      <span style="font-size:0.78rem;color:var(--muted)">${[code, r.equip_hours > 0 ? r.equip_hours+'h' : '', qty].filter(Boolean).join(' · ')}</span>
     </div>`;
   };
 
@@ -39052,6 +39073,13 @@ async function submitMobileEntry() {
   if (eqNoName >= 0) { alert(`Pick the machine for Equipment ${eqNoName + 1}, or clear its hours.`); return; }
   const eqNoHours = equipBlocks.find(e => e.hours <= 0);
   if (eqNoHours) { alert(`Enter hours for ${eqNoHours.name}, or remove it.`); return; }
+  // A code block's quantity with no row to go on is said, not dropped: a block
+  // with no hours gets no rows when a crew is ticked, and with no crew only
+  // Code Block 1 gets rows (its machines'). Both were sent without a word.
+  const qtyNoHours = checkedEmps.length > 0 ? codeBlocks.findIndex(b => b.quantity && b.hours <= 0) : -1;
+  if (qtyNoHours >= 0) { alert(`Enter hours for Code Block ${qtyNoHours + 1}, or clear its quantity.`); return; }
+  const qtyNoCrew = checkedEmps.length === 0 ? codeBlocks.findIndex((b, i) => i > 0 && b.quantity) : -1;
+  if (qtyNoCrew >= 0) { alert(`With no crew ticked, Code Block ${qtyNoCrew + 1}'s quantity has no row to go on. Tick the crew, or clear it.`); return; }
 
   const proj = getProj(projId);
   if (!proj) { alert('Project not found.'); return; }
@@ -39073,11 +39101,18 @@ async function submitMobileEntry() {
   // First labor row created for each employee — the row an operator's equipment
   // merges onto, so one machine stays on the same line as its operator's time.
   const primaryRowByEmp = {};
+  // A code block's Quantity is the whole crew's, so it goes on one row, as the
+  // Daily Tracking grid keeps a day's quantity: the first ticked crew member's
+  // row for that block (the Crew list's order, A to Z), 0 on the others. With
+  // no crew ticked, Code Block 1's goes on its first machine's row (below).
+  // Every reader adds the rows up: copied onto each row, a crew of 3 putting
+  // down 100 SY was stored as 300. Block index → the row that carries it.
+  const qtyRowOfBlock = [];
 
   // One labor row per employee per code block
-  codeBlocks.forEach(b => {
+  codeBlocks.forEach((b, bi) => {
     if (b.hours <= 0 && checkedEmps.length > 0) return;
-    checkedEmps.forEach(emp => {
+    checkedEmps.forEach((emp, k) => {
       const empData = empRateMap[emp] || {};
       const row = {
         id: uid(), date, field_type: fieldType, employee: emp,
@@ -39086,9 +39121,10 @@ async function submitMobileEntry() {
         rate: empData.rate || 0, labor_hours: b.hours,
         equipment: '', equip_unit_cost: 0, equip_hours: 0,
         material: '', supplier: '', po_num: '', units_purchased: 0, unit_cost: 0, material_cost: 0,
-        quantity: b.quantity, num_laborers: 0, notes: entryNotes,
+        quantity: k === 0 ? b.quantity : 0, num_laborers: 0, notes: entryNotes,
       };
       newRows.push(row);
+      if (k === 0) qtyRowOfBlock[bi] = row;
       if (!primaryRowByEmp[emp]) primaryRowByEmp[emp] = row;
     });
   });
@@ -39106,14 +39142,18 @@ async function submitMobileEntry() {
       primary.equip_hours     = eq.hours;
       return;
     }
-    newRows.push({
+    const row = {
       id: uid(), date, field_type: fieldType, employee: eq.operator || '',
       cost_code: firstBlock.cc || '', sub_code: firstBlock.sc || '', job_class: '',
       rate: 0, labor_hours: 0,
       equipment: eq.name, equip_unit_cost: eq.uc, equip_hours: eq.hours,
       material: '', supplier: '', po_num: '', units_purchased: 0, unit_cost: 0, material_cost: 0,
       quantity: 0, num_laborers: 0, notes: entryNotes,
-    });
+    };
+    // No crew ticked: Code Block 1's quantity on its first machine's row (it
+    // was dropped). With a crew it is on a labor row already.
+    if (!checkedEmps.length && !qtyRowOfBlock[0]) { row.quantity = firstBlock.quantity || 0; qtyRowOfBlock[0] = row; }
+    newRows.push(row);
   });
 
   if (newRows.length === 0) { alert('Nothing to submit.'); return; }
@@ -39143,8 +39183,13 @@ async function submitMobileEntry() {
   // again, though drPostBulk saved it, and the labour went in twice.
   if (_projectsLoaded) saveProjectIndex();
 
-  // Sync to DB row-by-row table
-  try { await drPostBulk(projId, newRows); } catch(e) { console.warn('drPostBulk failed:', e.message); }
+  // Sync to DB row-by-row table. qtyOnce: each block's quantity is on one
+  // row, so the server leaves it as sent (an older build's copies are
+  // corrected there: api/lib/qty-once.js).
+  // A save that did not get through (no signal) is kept on the phone and
+  // sent again on its own (the write-ahead log): said so, not "added".
+  let notSent = false;
+  try { await drPostBulk(projId, newRows, { qtyOnce: true }); } catch(e) { notSent = true; console.warn('drPostBulk failed:', e.message); }
 
   // #3 — Update badge
   updateMobEntryBadge();
@@ -39154,9 +39199,20 @@ async function submitMobileEntry() {
   const equipLabel   = equipBlocks.length
     ? ' + ' + equipBlocks.map(e => `${e.name} (${e.hours}h${e.operator ? ' — ' + e.operator : ''})`).join(', ')
     : '';
-  const msg = `${newRows.length} row${newRows.length!==1?'s':''} added — ${empCount} emp · ${blockSummary}${equipLabel}`;
+  // Which row took each block's quantity, in the job's unit for that code.
+  const qtyBlocks = codeBlocks.map((b, bi) => ({ b, row: qtyRowOfBlock[bi] })).filter(x => x.row && x.b.quantity);
+  const qtySaid = qtyBlocks.map(({ b, row }) => {
+    const line = (proj.bidItems || []).find(x => x && x.cost_code === b.cc && x.sub_code === b.sc && String(x.unit || '').trim());
+    const unit = line ? String(line.unit).trim() : 'units';
+    const code = qtyBlocks.length > 1 ? ` (${[b.cc, b.sc].filter(Boolean).join(' / ')})` : '';
+    return `${qfmt(b.quantity)} ${unit}${code} on ${row.employee ? `${row.employee}'s row` : `the ${row.equipment} row`}`;
+  });
+  const msg = `${newRows.length} row${newRows.length!==1?'s':''} ${notSent ? 'kept on this phone, not sent yet (they send on their own)' : 'added'} — ${empCount} emp · ${blockSummary}${equipLabel}`
+    + qtySaid.map(s => ' · ' + s).join('');
 
-  renderMobileEntryForm(msg);
+  // A message naming the row that took a quantity, or saying the rows wait
+  // on this phone, stays 10 s, to be read.
+  renderMobileEntryForm(msg, { holdMs: qtySaid.length || notSent ? 10000 : 4000 });
 }
 
 /* ═══════════════════════════════════════════
