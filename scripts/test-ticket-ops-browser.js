@@ -56,14 +56,33 @@
  *           picked with Tab, the status from the keyboard): the picker shows
  *           what was saved at once, as the line says; one set, one refusal
  *           (the picker's commit as the cursor left it sent it again)
+ * The G5c reviews' (R: failing on 7502216b's pages, or, for a gap the earlier
+ * checks left, on the wrong fix the fix's before-and-after record names):
+ *   TKG1 R  a job change refused (no access) with Tab: the job picker shows
+ *           the saved job (its name and data-cb-value), the sub code its code
+ *   TKG2 R  a sub code picked with Tab, refused: the picker shows the saved code
+ *   TKG3 R  a job change to a job archived since the page loaded, refused:
+ *           leaving the tab keeps the ticket's codes on the server
+ *   TKG4 R  (R1) that job picked with Tab while its sub code list opens with
+ *           the cursor in it: refused, the open list offers the saved job's
+ *           codes again; Escape, Tab or a pick from it write none of the
+ *           refused job's codes
+ *   TKG5 R  a driver picked with Tab, refused: the driver picker shows the
+ *           saved driver at once
+ *   TKG6 R  a status change refused with the cursor on its select: the who and
+ *           when show the saved change at once
+ *   TKG7 R  a driver being typed as another set's answer brings another
+ *           person's driver: the typing is kept (set in place only on a
+ *           refusal); the pick then goes
  * T7 (Kiewit Mansio built from Kiewit's page, build 10) and the block's
  * identity are scripts/test-ticket-ops-identity.js; the requests' shapes at
  * each level, the feed block's interplay and the lost answer are
  * scripts/test-ticket-ops-page.js.
  *
  * Invented, round data only: company TSTOPSB, jobs "Haul Job A"/"Haul Job B",
- * "Test Driver One", trucks "Tri-Axle 12" ($95) and "Tri-Axle 7" ($88),
- * tickets TR-0001 and TR-0002, inventory INV-0007 and INV-0008.
+ * "Test Driver One" (and Two and Three in TKG5, TKG7), trucks "Tri-Axle 12"
+ * ($95) and "Tri-Axle 7" ($88), tickets TR-0001 and TR-0002, inventory
+ * INV-0007 and INV-0008.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -673,6 +692,191 @@ async function runPage() {
     } finally {
       await q(`UPDATE users SET division_roles = $3::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0], JSON.stringify({ [PG.div]: 'level2' })]);
     }
+  });
+
+  // ── The G5c reviews' (R: failing on 7502216b's pages, or on the wrong fix fix-before-after names) ──
+  const gJob = (id, name, num, bids, more = {}) => putKey(PG.pre + 'project_' + id, Object.assign({ id, 'project-name': name, name, 'job-number': num, status: 'In Progress',
+    'contract-amount': '50000', bidItems: bids }, more));
+  const gBid = (id, sub) => ({ id, cost_code: 'Haul', sub_code: sub, unit: 'TN', quantity: '100', unit_cost: '5', change_orders: [] });
+  const gBoxes = A => A.page.evaluate(() => {
+    const j = [...document.querySelectorAll('#trucking-root [data-tr-field="project_id"]')].find(x => x.dataset.trId === 't1');
+    const s = document.querySelector('#tr-subcode-cell-t1 .cb-input');
+    return { job: j ? [j.value, j.dataset.cbValue || ''] : null, sub: s ? [s.value, s.dataset.cbValue || ''] : null,
+      inTab: Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#trucking-root')),
+      inSub: Boolean(s && document.activeElement === s) };
+  });
+  // The open sub code list's choices (null: not open).
+  const gSubList = A => A.page.evaluate(() => {
+    const i = document.querySelector('#tr-subcode-cell-t1 .cb-input');
+    const m = i && i.nextElementSibling;
+    return m && !m.hidden && m.style.display !== 'none' ? [...m.querySelectorAll('.cb-opt')].map(o => o.dataset.cbVal || o.dataset.val || '') : null;
+  });
+  const gPickTab = async (A, loc, text) => { await loc.click(); await loc.fill(''); await loc.type(text, { delay: 30 }); await sleep(200); await A.page.keyboard.press('Tab'); };
+  const noAccess = () => q(`UPDATE users SET division_roles = '{}'::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0]]);
+  const access = () => q(`UPDATE users SET division_roles = $3::jsonb WHERE company_code = $1 AND username = $2`, [CO, PEOPLE.l2[0], JSON.stringify({ [PG.div]: 'level2' })]);
+  const refusedOf = A => A.ctl.resps.filter(r => r.m === 'POST' && r.url.startsWith(TRS) && r.status >= 400);
+
+  await section('TKG1 G5c: no access: t1 moved from Haul Job A to Haul Job B with Tab, refused: the job picker shows Haul Job A (job-a) and the sub code its code at once; nothing sent again', async wins => {
+    await gJob(JOB, 'Haul Job A', '9001', [gBid('b1', 'Stone'), gBid('b2', 'Gravel')]);
+    const A = await open(wins, 'l2');
+    const before = await gBoxes(A);
+    await noAccess();
+    try {
+      const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+      await gPickTab(A, box(A, 't1', 'project_id'), 'Haul Job B');
+      await until(async () => refusedOf(A).length > r0, 8000);
+      await sleep(400);
+      const b = await gBoxes(A);
+      ok('refused: the job picker, the cursor still in the tab, shows Haul Job A (job-a)', b.inTab && JSON.stringify(b.job) === '["Haul Job A","job-a"]', [b, before]);
+      ok('  the sub code picker shows its code again', JSON.stringify(b.sub) === JSON.stringify(before.sub) && Boolean(before.sub && before.sub[1]), [b.sub, before.sub]);
+      await leave(A); await sleep(1200); await settle(A);
+      const t1 = await stored('t1');
+      ok('  one set, one refusal; stored on Haul Job A with Haul / Stone', posts(A, n).length === 1 && refusedOf(A).length === r0 + 1 && t1.project_id === JOB && t1.sub_code === 'Stone',
+        [posts(A, n).map(r => [fieldsOf(r), r.status]), t1]);
+    } finally { await access(); }
+  });
+
+  await section('TKG2 G5c: no access: a sub code picked with Tab, refused: the sub code picker shows the saved code at once; nothing sent again', async wins => {
+    await gJob(JOB, 'Haul Job A', '9001', [gBid('b1', 'Stone'), gBid('b2', 'Gravel')]);
+    const A = await open(wins, 'l2');
+    const before = await gBoxes(A);
+    await noAccess();
+    try {
+      const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+      await gPickTab(A, A.page.locator('#tr-subcode-cell-t1 .cb-input'), 'Gravel');
+      await until(async () => refusedOf(A).length > r0, 8000);
+      await sleep(400);
+      const b = await gBoxes(A);
+      ok('refused: the sub code picker, the cursor still in the tab, shows the saved code', b.inTab && JSON.stringify(b.sub) === JSON.stringify(before.sub), [b, before]);
+      await leave(A); await sleep(1200); await settle(A);
+      const t1 = await stored('t1');
+      ok('  one set, one refusal; stored Haul / Stone', posts(A, n).length === 1 && refusedOf(A).length === r0 + 1 && t1.sub_code === 'Stone', [posts(A, n).map(r => [fieldsOf(r), r.status]), t1]);
+    } finally { await access(); }
+  });
+
+  await section('TKG3 G5c: level 2 with access: t1 moved to Haul Job B, archived since the page loaded, with Tab: refused; leaving the tab keeps t1\'s sub code on the server', async wins => {
+    await gJob(JOB, 'Haul Job A', '9001', [gBid('b1', 'Stone'), gBid('b2', 'Gravel')]);
+    const A = await open(wins, 'l2');
+    await gJob(JOB2, 'Haul Job B', '9002', [gBid('b1', 'Stone'), gBid('b2', 'Gravel')], { archived: true });
+    const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+    await gPickTab(A, box(A, 't1', 'project_id'), 'Haul Job B');
+    await until(async () => refusedOf(A).length > r0, 8000);
+    await sleep(400);
+    const b = await gBoxes(A);
+    ok('(refused: the job change to an archived job)', refusedOf(A).length === r0 + 1, refusedOf(A).map(r => [r.status, r.body]));
+    ok('  the sub code picker shows Haul / Stone again, the cursor still in the tab', b.inTab && Boolean(b.sub && b.sub[1] === 'Haul||Stone'), b);
+    await leave(A); await sleep(1200); await settle(A);
+    const t1 = await stored('t1');
+    ok('  leaving the tab: nothing more sent; t1 stored on Haul Job A with Haul / Stone', posts(A, n).length === 1 && t1.project_id === JOB && t1.cost_code === 'Haul' && t1.sub_code === 'Stone',
+      [posts(A, n).map(r => [fieldsOf(r), r.status]), t1]);
+  });
+
+  await section('TKG4 G5c R1: a job picked with Tab (refused: archived since the page loaded) while its sub code list is open with the cursor in it: the list offers Job A\'s codes again; Escape, Tab or a pick then write none of Job B\'s', async wins => {
+    for (const then of ['Escape', 'Tab', 'a pick from the list']) {
+      if (then !== 'Escape') await seed();
+      await gJob(JOB, 'Haul Job A', '9001', [gBid('b1', 'Stone')]);
+      await gJob(JOB2, 'Haul Job B', '9002', [gBid('b3', 'Fill')]);
+      const A = await open(wins, 'l2');
+      await gJob(JOB2, 'Haul Job B', '9002', [gBid('b3', 'Fill')], { archived: true });
+      const h = rule(A, 'POST', /^\/api\/trucking/, 'hold');
+      const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+      await gPickTab(A, box(A, 't1', 'project_id'), 'Haul Job B');
+      await Promise.race([h.came, sleep(5000)]);
+      await sleep(300);
+      const open0 = await gSubList(A), b0 = await gBoxes(A);
+      ok(`${then}: (the job change out; the cursor in the sub code picker, its list offering Job B's codes)`, b0.inSub && Boolean(open0 && open0.includes('Haul||Fill')), [b0, open0]);
+      h.go();
+      await until(async () => refusedOf(A).length > r0, 8000);
+      await sleep(400);
+      const open1 = await gSubList(A), b1 = await gBoxes(A);
+      ok(`  ${then}: refused: the open list offers Job A's codes (Haul / Stone), none of Job B's; the box shows Haul / Stone`, b1.inSub && Boolean(open1) && open1.includes('Haul||Stone') && !open1.includes('Haul||Fill')
+        && b1.sub && b1.sub[1] === 'Haul||Stone', [b1, open1]);
+      if (then === 'Escape') await A.page.keyboard.press('Escape');
+      else if (then === 'Tab') await A.page.keyboard.press('Tab');
+      else {
+        const opt = A.page.locator('#tr-subcode-cell-t1 .cb-menu .cb-opt').first();
+        await opt.click({ timeout: 3000 }).catch(e => console.log('    (the click: ' + e.message.slice(0, 120) + ')'));
+      }
+      await sleep(300);
+      await leave(A); await sleep(1500); await settle(A);
+      const t1 = await stored('t1'), r = await rowById('lk1');
+      const b2 = await gBoxes(A);
+      ok(`  ${then}: one set (the refused job); t1 and lk1 keep Haul / Stone on Haul Job A; the box shows them`, posts(A, n).length === 1 && t1.project_id === JOB && t1.cost_code === 'Haul' && t1.sub_code === 'Stone'
+        && r && r.sub_code === 'Stone' && b2.sub && b2.sub[1] === 'Haul||Stone', [posts(A, n).map(x => [fieldsOf(x)]), t1, r && r.sub_code, b2.sub]);
+      ok(`  ${then}: no page error`, A.errors.length === 0, A.errors);
+    }
+  });
+
+  await section('TKG5 G5c: no access: a driver picked with Tab, refused: the driver picker, the cursor still in the tab, shows the saved driver at once; nothing sent again', async wins => {
+    await putKey(PG.pre + 'lists', Object.assign({}, LISTS, { employees: LISTS.employees.concat([{ name: 'Test Driver Two', non_prevailing_rate: 30, prevailing_rate: 45, job_class: 'Trucking' }]) }));
+    const A = await open(wins, 'l2');
+    await noAccess();
+    try {
+      const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+      await gPickTab(A, box(A, 't2', 'driver'), 'Test Driver Two');
+      await until(async () => refusedOf(A).length > r0, 8000);
+      await sleep(400);
+      const inTab = await A.page.evaluate(() => Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#trucking-root')));
+      ok('refused: the driver picker, the cursor still in the tab, shows Test Driver One again', inTab && await boxValue(A, 't2', 'driver') === 'Test Driver One' && (await local(A, 't2')).driver === 'Test Driver One',
+        [inTab, await boxValue(A, 't2', 'driver'), posts(A, n).map(r => fieldsOf(r))]);
+      await leave(A); await sleep(1200); await settle(A);
+      ok('  one set, one refusal; stored Test Driver One', posts(A, n).length === 1 && refusedOf(A).length === r0 + 1 && (await stored('t2')).driver === 'Test Driver One',
+        posts(A, n).map(r => [fieldsOf(r), r.status]));
+      ok('  no page error', A.errors.length === 0, A.errors);
+    } finally { await access(); }
+  });
+
+  await section('TKG6 G5c: a status change refused with the cursor on its select: the status\'s who and when show the saved change at once, and after leaving', async wins => {
+    // t2 approved earlier by someone else: its who and when differ from a change made now.
+    await putKey(TRUCK_KEY(), [TR('t1', 1, { project_id: JOB, tr_row_id: 'lk1', cost_code: 'Haul', sub_code: 'Stone' }),
+      TR('t2', 2, { rate: '88', status: 'approved', status_changed_at: '2026-12-01T15:00:00.000Z', status_changed_by: 'Test Office' })]);
+    const A = await open(wins, 'l2');
+    const meta = () => A.page.evaluate(() => (document.getElementById('tr-status-meta-t2') || {}).textContent || '');
+    const st = A.page.locator('#trucking-root select[data-tr-id="t2"][data-tr-field="status"]');
+    const m1 = await meta();
+    ok('(t2 shows its saved who and when: Test Office, Dec 1, 2026)', /^Test Office · Dec 1, 2026/.test(m1), m1);
+    await noAccess();
+    try {
+      const n = A.ctl.reqs.length, r0 = refusedOf(A).length;
+      await st.focus(); await A.page.keyboard.press('ArrowDown');
+      await until(async () => refusedOf(A).length > r0, 8000);
+      await sleep(400);
+      const m2 = await meta(), v2 = await st.evaluate(el => [el.value, document.activeElement === el]);
+      ok('refused: the select, the cursor still on it, shows approved, and the who and when the saved change at once', v2[0] === 'approved' && v2[1] && m2 === m1, { m1, m2, v2 });
+      await leave(A); await sleep(1200); await settle(A);
+      const s2 = await stored('t2');
+      ok('  after leaving: the same; one set, one refusal; stored approved by Test Office', await meta() === m1 && posts(A, n).length === 1 && refusedOf(A).length === r0 + 1
+        && s2.status === 'approved' && s2.status_changed_by === 'Test Office', [await meta(), posts(A, n).map(r => fieldsOf(r)), s2]);
+      ok('  no page error', A.errors.length === 0, A.errors);
+    } finally { await access(); }
+  });
+
+  await section('TKG7 G5c: a driver being picked as an answer brings another person\'s driver: the typing is kept (pickers are set in place only on a refusal); the pick then goes', async wins => {
+    const more = n => ({ name: 'Test Driver ' + n, non_prevailing_rate: 30, prevailing_rate: 45, job_class: 'Trucking' });
+    await putKey(PG.pre + 'lists', Object.assign({}, LISTS, { employees: LISTS.employees.concat([more('Two'), more('Three')]) }));
+    const A = await open(wins, 'l2');
+    const h = rule(A, 'POST', /^\/api\/trucking/, 'hold');
+    const n = A.ctl.reqs.length;
+    await type(A, 't1', 'notes', 'Gate code 5');
+    const drv = box(A, 't1', 'driver');
+    await drv.click();
+    await Promise.race([h.came, sleep(5000)]);
+    // Meanwhile another person makes t1's driver Test Driver Two.
+    const list = await getKey(TRUCK_KEY());
+    list.find(t => t && t.id === 't1').driver = 'Test Driver Two';
+    await putKey(TRUCK_KEY(), list);
+    await drv.fill(''); await drv.type('Test Driver Th', { delay: 40 });
+    h.go();
+    await until(async () => A.ctl.resps.some(r => r.m === 'POST' && r.url.startsWith(TRS) && r.status === 200), 8000);
+    await sleep(500);
+    const v = await drv.evaluate(el => [el.value, document.activeElement === el]);
+    ok('the notes set answered with Test Driver Two: the driver picker, the cursor in it, keeps the typing (Test Driver Th)', v[0] === 'Test Driver Th' && v[1], [v, (await local(A, 't1')).driver]);
+    await A.page.keyboard.press('Tab');
+    await sleep(800); await leave(A); await sleep(800); await settle(A);
+    const t1 = await stored('t1');
+    ok('  the pick goes: two sets (the notes, the driver); stored Test Driver Three with the notes; the box shows it', posts(A, n).length === 2 && t1.driver === 'Test Driver Three' && t1.notes === 'Gate code 5'
+      && await boxValue(A, 't1', 'driver') === 'Test Driver Three', [posts(A, n).map(r => fieldsOf(r)), t1.driver, t1.notes, await boxValue(A, 't1', 'driver')]);
+    ok('  no page error', A.errors.length === 0, A.errors);
   });
 
   await section('TK8 R: + New Entry, a job pick and the ✕ keep the wide table\'s sideways scroll', async wins => {

@@ -120,8 +120,8 @@
  * The Trucking tab's G5b reviews' findings, as these ops had them too (R:
  * failing on cadb9ab0's page, passing after):
  *  33  R  F1: an entry put back by a whole save (its set answered 404) while
- *          the save waits for its read: the minute's read waits too; the
- *          entry and its change kept
+ *          the save waits for its read: the entry and its change kept; the
+ *          minute's read goes on (G5c O3)
  *  34  R  F2: that read refused (401, 403): the save goes and says so
  *  35  R  F3: a Daily Tracking edit of the entry's row typed while its ✕ or
  *          job change is out (or its pause running), the op refused: saved
@@ -133,6 +133,32 @@
  *          again: the old row leaves Daily Tracking with the answers
  *  39  R  browsers F1: a pick refused (rubber type, job) with the cursor in
  *          the tab: the picker shows what was saved at once
+ * The G5c reviews' findings, on this tab (R: failing on 7502216b's page, or,
+ * for a gap the earlier checks left, on the wrong fix fix-before-after names):
+ *  40  R  O2: a job change refused with the entry's ✕ behind it and a Daily
+ *          Tracking edit of its old row typed meanwhile: the ✕ made, no PUT
+ *          of the row after it, no 409 (either order)
+ *  41  R  O1: a job change refused with another job change behind it: the
+ *          Daily Tracking edit its mark dropped is stored; hours typed on
+ *          the entry meanwhile go on the row's PUT
+ *  42  R  O4: the whole save that puts an entry back out, a read answered
+ *          before it lands: the entry and its change stay
+ *  43  R  O3: a whole save held behind an op failing for good: the minute's
+ *          read goes on
+ *  44  R  O5, gaps IG1, IG2, IG5: reads made before a whole save went, or
+ *          answered while it is held, not taken; once it is answered, other
+ *          people's changes taken, of the entry it put back too
+ *  45  R  gap IG3: after one refused read, a later stale whole save still
+ *          reads the list first
+ *  46  R  gap IG4: a 503, 408 or 429 on that read is asked for again
+ *  47  R  gaps G5, G8: the edit a refused ✕ kept (typed, or only in the
+ *          write-ahead log) is stored, once
+ *  48  R  gap G10: a set answered after a read took a newer change of its
+ *          row: kept on the page and the server
+ *  49  R  gap F5 for a POST: the ✕ or a job change waits for the log's
+ *          replay of a POST of the row
+ *  50  R  gap IG6: a refused rubber type pick, the cursor in the tab: the
+ *          tab drawn once it leaves, the picker drawn or not
  * The block's place (T only), FCT_PAGE_REV '11' on all four pages and Kiewit
  * Mansio built are scripts/test-inventory-ops-identity.js; two real windows,
  * the Purchase Orders tab after its refresh and the tab below level 3 are
@@ -1699,7 +1725,7 @@ process.on('beforeExit', () => {
   const isOp = op => (u, m, b) => opWrite(u, m) && Boolean(b) && b.op === op;
   const rowWrite409 = P => P.answers.filter(x => /daily-rows/.test(x.url) && x.status === 409);
 
-  await section('[33] an entry put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read waits too; the entry and its change kept (review F1)', async () => {
+  await section('[33] an entry put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read goes on, taking other people\'s changes; the entry and its change kept (review F1; G5c O3)', async () => {
     await other.set('n2', { material: 'Stamp all' });
     const A = await open('l3');
     // An answer taken here since the last read: the whole save reads the list first.
@@ -1712,10 +1738,12 @@ process.on('beforeExit', () => {
     const held = await Promise.race([go.came.then(() => true), wait(2500).then(() => false)]);
     armed = false;
     ok('(the whole save held for its own read of the list)', held);
+    await other.set('n2', { material: 'Other person' });
     const reads = A.invReads().length;
     await A.poll();
-    ok('the minute\'s read waits while that save does: not sent, n1 still on the page', A.invReads().length === reads && Boolean(A.entry('n1')),
-      [A.invReads().length - reads, A.entries().map(e => e.id)]);
+    ok('the minute\'s read goes on while that save waits: sent, n2 shows another person\'s change, n1 still on the page with 9', A.invReads().length === reads + 1
+      && (A.entry('n2') || {}).material === 'Other person' && (A.entry('n1') || {}).hours === '9',
+      [A.invReads().length - reads, A.entries().map(e => e.id + ':' + e.material + ':' + e.hours)]);
     if (held) go();
     await A.settle(); await wait(300); await A.settle();
     const n1 = await invStored('n1');
@@ -1884,6 +1912,340 @@ process.on('beforeExit', () => {
         ok(`  ${field}: the tab drawn once the cursor left; nothing sent again`, A.ops().length === 1, shapes(A.writes()));
       } finally { await setLevel('l3', 'level3'); }
       await seed();
+    }
+  });
+
+  // ── The G5c reviews' findings, on this tab (each failing on 7502216b's page, or on the wrong fix fix-before-after names) ──
+  const seqOf = (P, from = 0) => P.sent.slice(from).map(s => s.method + ' ' + s.url.replace(/\?.*$/, '') + (s.body && s.body.op ? ':' + s.body.op + (s.body.fields ? JSON.stringify(Object.keys(s.body.fields)) : '') : ''));
+  const listPutDone = P => P.answers.some(x => x.method === 'PUT' && x.url.startsWith(`/api/data/${INV_KEY}`));
+  const until = async (f, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await wait(25); } return false; };
+  const putsOf = (P, rid, from = 0) => P.rowWrites(from).filter(s => s.method === 'PUT' && s.url.includes('id=' + rid));
+  const dropN1 = async () => putKey(INV_KEY, ((await getKey(INV_KEY)) || []).filter(e => e && e.id !== 'n1'));
+  // The inventory ops refused (as below level 3), the reads and the rows' writes let through.
+  const refuseOps = (P, pred = () => true) => P.stand((u, m, b) => (opWrite(u, m) && pred(b)) ? { statusCode: 403, body: { error: 'Inventory is level 3 and admin only, so this was not saved.' } } : null);
+
+  await section('[40] a job change out (refused), a Daily Tracking edit of the old row typed meanwhile, the entry\'s ✕ pressed behind it: the ✕ made; no PUT of the row after it, no 409 (G5c O2)', async () => {
+    for (const order of ['as it comes', 'the row\'s PUT reaching the server after the remove']) {
+      if (order !== 'as it comes') await seed();
+      const A = await open('l3');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('n1', 'project_id', 'job-b');
+      await came(go, `${order}: (the job change out, held before the server)`);
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await wait(1000);
+      const r0 = A.sent.length;
+      A.run(`deleteINV('n1')`);
+      let gr = null, gp = null;
+      if (order !== 'as it comes') { gr = A.hold(isOp('remove')); gp = A.hold(rowPut('ik1'), { before: true }); }
+      refuseOps(A, b => b && b.op === 'set');
+      try {
+        go();
+        await wait(600);
+        if (gr) { gr(); await wait(200); gp(); }
+        await A.settle(); await wait(300); await A.settle();
+      } finally { A.stand(null); }
+      ok(`${order}: stored: n1 and ik1 gone (the ✕ made, as asked)`, !(await invStored('n1')) && !(await invRow('ik1')), [await invStored('n1'), await invRow('ik1')]);
+      ok(`  ${order}: no PUT of ik1 after the job change was refused; no 409 on a daily-row write`, !putsOf(A, 'ik1', r0).length && !rowWrite409(A).length,
+        [seqOf(A, r0), rowWrite409(A).map(x => x.body), A.noticeText()]);
+      ok(`  ${order}: the page: n1 and ik1 gone; nothing owed`, !A.entry('n1') && !A.row('ik1') && !A.run('_invOpsOwed()'), [A.entries().map(e => e.id), A.rows()]);
+    }
+  });
+
+  await section('[41] a job change refused with another job change picked behind it: the Daily Tracking edit of the old row its mark dropped is stored (G5c O1)', async () => {
+    for (const how of ['owed as the job change went', 'typed while it was out', 'both refused']) {
+      if (how !== 'owed as the job change went') await seed();
+      const A = await open('l3');
+      if (how !== 'typed while it was out') A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('n1', 'project_id', 'job-b');
+      await came(go, `${how}: (the job change out, held)`);
+      if (how === 'typed while it was out') { A.dtEdit('ik1', 'employee', 'Test Driver Typed'); await wait(1000); }
+      const r0 = A.sent.length;
+      A.pick('n1', 'project_id', 'job-a');   // Job A picked back behind it
+      refuseOps(A, b => b && b.op === 'set' && (how === 'both refused' || (b.fields && b.fields.project_id === 'job-b')));
+      try { go(); await A.settle(); await wait(400); await A.settle(); } finally { A.stand(null); }
+      const r = await invRow('ik1');
+      ok(`${how}: (n1 on Job A, ik1 kept)`, (await invStored('n1')).project_id === 'job-a' && Boolean(r), [await invStored('n1'), r]);
+      ok(`  ${how}: the edit is stored (Test Driver Typed), sent once`, r && r.employee === 'Test Driver Typed' && putsOf(A, 'ik1', r0).length === 1, [r, seqOf(A, r0)]);
+      ok(`  ${how}: the page shows what is stored; the row not marked deleted; nothing owed`, (A.row('ik1') || {}).employee === 'Test Driver Typed'
+        && !A.run(`_deletedRowIds.has('ik1')`) && !A.run('_invOpsOwed()') && !Object.keys(A.run('_walRead()')).length, [A.row('ik1'), A.run(`_deletedRowIds.has('ik1')`)]);
+    }
+    // No second job change, hours typed on the entry while the job change was out: the row's PUT carries them.
+    {
+      await seed();
+      const A = await open('l3');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('n1', 'project_id', 'job-b');
+      await came(go, 'hours typed: (the job change out, held)');
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await wait(1000);
+      await A.type('n1', 'hours', '9');   // its pause running, the cursor still in the box
+      const r0 = A.sent.length;
+      const gh = A.hold((u, m, b) => isOp('set')(u, m, b) && b.fields && ('hours' in b.fields), { before: true });
+      refuseOps(A, b => b && b.op === 'set' && b.fields && 'project_id' in b.fields);
+      try {
+        go();
+        await wait(300);
+        const puts = putsOf(A, 'ik1', r0);
+        ok('hours typed: the row\'s PUT (the edit the mark dropped) carries the hours typed on the entry (9), as the page shows the row',
+          puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed' && Number(puts[0].body.row.labor_hours) === 9 && Number((A.row('ik1') || {}).labor_hours) === 9,
+          [puts.map(s => s.body.row), A.row('ik1')]);
+        A.leave();
+        await wait(200); gh();
+        await A.settle(); await wait(300); await A.settle();
+      } finally { A.stand(null); }
+      const n1 = await invStored('n1'), r = await invRow('ik1');
+      ok('  hours typed: stored: n1 on Job A with 9; ik1 with the edit and 9', n1.project_id === 'job-a' && n1.hours === '9' && r && r.employee === 'Test Driver Typed' && r.hours === 9, [n1, r]);
+    }
+  });
+
+  await section('[42] the whole save that puts an entry back sent, the minute\'s read sent after it and answered before it lands: the entry and its change stay on the page (G5c O4)', async () => {
+    await other.set('n2', { material: 'Stamp all' });
+    const A = await open('l3');
+    await A.type('n2', 'hours', '5'); A.leave(); await A.settle();
+    await dropN1();
+    const gp = A.hold((u, m) => m === 'PUT' && u.startsWith(`/api/data/${INV_KEY}`), { before: true });
+    await A.type('n1', 'hours', '9'); A.leave();
+    await came(gp, '(the whole save\'s PUT sent, held before the server)');
+    const reads = A.invReads().length;
+    await A.poll();
+    ok('the minute\'s read is sent and taken; n1 still on the page with 9 (the save not answered yet)', A.invReads().length === reads + 1 && (A.entry('n1') || {}).hours === '9',
+      [A.invReads().length - reads, A.entries().map(e => e.id + ':' + e.hours)]);
+    gp(); await A.settle(); await wait(300); await A.settle();
+    ok('  n1 put back on the server with 9', ((await invStored('n1')) || {}).hours === '9', await invStored('n1'));
+    await A.poll(); await A.settle();
+    ok('  the next read: n1 with 9', (A.entry('n1') || {}).hours === '9', A.entry('n1'));
+  });
+
+  await section('[43] a whole save held while an entry\'s op keeps failing (503): the minute\'s read goes on, another login\'s change reaches this page (G5c O3)', async () => {
+    const A = await open('l3');
+    A.stand((u, m, b) => (opWrite(u, m) && b && b.id === 'n1') ? { statusCode: 503, body: { error: 'Busy' } } : null);
+    try {
+      await A.type('n1', 'hours', '9'); A.leave();
+      await wait(300);
+      A.run('saveInventoryEntries()');
+      ok('(the whole save held behind the failing op)', A.run('_invOpAfter.length') === 1, A.run('_invOpAfter.length'));
+      await other.set('n2', { material: 'From another screen' });
+      const reads = A.invReads().length;
+      await A.poll();
+      ok('the minute\'s read is sent', A.invReads().length === reads + 1, A.invReads().length - reads);
+      ok('  n2 shows the other change; n1 keeps the 9 still owed', (A.entry('n2') || {}).material === 'From another screen' && (A.entry('n1') || {}).hours === '9',
+        [A.entry('n2'), A.entry('n1')]);
+    } finally { A.stand(null); A.run('_invOpAfter.splice(0); _invOpOff = true'); }
+  });
+
+  await section('[44] the reads of the list around a whole save that puts an entry back: kept while the save waits or is out, other people\'s changes taken once it is answered (G5c O5; review gaps IG1, IG2, IG5)', async () => {
+    {
+      const A = await open('l3');
+      await dropN1();
+      let n = 0;
+      const gr = A.hold((u, m) => invRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'sent before: (the minute\'s read made on the server, its answer held)');
+      const gp = A.hold((u, m) => m === 'PUT' && u.startsWith(`/api/data/${INV_KEY}`), { before: true });
+      await A.type('n1', 'hours', '9'); A.leave();
+      await came(gp, 'sent before: (the whole save\'s PUT sent, held before the server)');
+      gr(); await polled;
+      const kept = (A.entry('n1') || {}).hours === '9';
+      gp(); await A.settle(); await wait(300); await A.settle();
+      ok('sent before the save went, answered before it landed: not taken; n1 kept with 9, and stored with 9', kept && ((await invStored('n1')) || {}).hours === '9', [kept, await invStored('n1')]);
+    }
+    {
+      await seed();
+      await other.set('n2', { material: 'Stamp all' });
+      const A = await open('l3');
+      await A.type('n2', 'hours', '5'); A.leave(); await A.settle();
+      await dropN1();
+      let n = 0;
+      const gr = A.hold((u, m) => invRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'held: (the minute\'s read made on the server, without n1; its answer held)');
+      let k = 0;
+      const saveRead = A.hold((u, m) => invRead(u, m) && k++ === 0, { before: true });
+      await A.type('n1', 'hours', '9'); A.leave();
+      await came(saveRead, 'held: (n1\'s set answered 404; the whole save held for its own read)');
+      gr(); await polled; await wait(100);
+      ok('held: the read answered while the save is held keeps n1 on the page with 9', (A.entry('n1') || {}).hours === '9', A.entries().map(e => e.id));
+      saveRead(); await A.settle(); await wait(300); await A.settle();
+      ok('  held: n1 put back on the server with 9', ((await invStored('n1')) || {}).hours === '9', await invStored('n1'));
+    }
+    {
+      await seed();
+      await other.set('n2', { material: 'Stamp all' });
+      const A = await open('l3');
+      await A.type('n2', 'hours', '5'); A.leave(); await A.settle();
+      await dropN1();
+      let n = 0;
+      const gr = A.hold((u, m) => invRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'answered after: (the minute\'s read made on the server, without n1; its answer held)');
+      await A.type('n1', 'hours', '9'); A.leave();
+      ok('answered after: (the whole save went and was answered)', await until(() => listPutDone(A)), seqOf(A));
+      await wait(300);
+      gr(); await polled; await wait(100);
+      ok('answered after: the read sent before the save, answered after it, not taken: n1 still on the page with 9', (A.entry('n1') || {}).hours === '9', A.entries().map(e => e.id + ':' + e.hours));
+    }
+    {
+      await seed();
+      const A = await open('l3');
+      await dropN1();
+      await A.type('n1', 'hours', '9'); A.leave();
+      await A.settle(); await wait(300); await A.settle();
+      ok('after: (n1 put back by the whole save, with 9)', ((await invStored('n1')) || {}).hours === '9' && listPutDone(A), await invStored('n1'));
+      await other.set('n1', { material: 'Other person' });
+      await other.set('n2', { material: 'Other person' });
+      await A.poll(); await A.settle();
+      ok('after: the next read takes another person\'s changes, of n1 (put back) and n2', (A.entry('n1') || {}).material === 'Other person' && (A.entry('n2') || {}).material === 'Other person'
+        && (A.entry('n1') || {}).hours === '9', [A.entry('n1'), A.entry('n2')]);
+    }
+  });
+
+  await section('[45] the whole save\'s read of the list refused once: a later whole save over a copy dated before an answer still reads the list first (review gap IG3)', async () => {
+    for (const how of ['the read and the save refused', 'the read refused, the save made']) {
+      if (how !== 'the read and the save refused') await seed();
+      await other.set('n2', { material: 'Stamp all' });
+      const A = await open('l3');
+      await A.type('n1', 'hours', '9'); A.leave(); await A.settle();
+      let n = 0;
+      A.stand((u, m) => (u.startsWith(`/api/data/${INV_KEY}`) && (m === 'GET' ? n++ === 0 : (m === 'PUT' && how === 'the read and the save refused')))
+        ? { statusCode: 403, body: { error: 'Forbidden' } } : null);
+      try { A.run('saveInventoryEntries()'); await wait(2500); await A.settle(3000); } finally { A.stand(null); }
+      ok(`${how}: (that read refused: the save sent as it is, not held)`, A.listPuts().length === 1 && !A.run('_invOpAfter.length'), [A.listPuts().length, A.calls.errors]);
+      ok(`  ${how}: the refusal not left standing`, !A.run('_invOpReadRefused'), A.run('_invOpReadRefused'));
+      await A.type('n1', 'hours', '10'); A.leave(); await A.settle();
+      await other.set('n1', { hours: '12' });
+      const r0 = A.sent.length;
+      A.run('saveInventoryEntries()');
+      await A.settle(); await wait(200); await A.settle();
+      const n1 = await invStored('n1');
+      ok(`  ${how}: the later whole save reads the list first; the other person's hours (12) kept`, n1 && n1.hours === '12' && A.invReads(r0).length === 1 && A.listPuts(r0).length === 1,
+        [n1 && n1.hours, seqOf(A, r0)]);
+    }
+  });
+
+  await section('[46] the whole save\'s read of the list answered 503, 408 or 429 once: asked for again, the save built on that read (review gap IG4)', async () => {
+    for (const code of [503, 408, 429]) {
+      if (code !== 503) await seed();
+      await other.set('n2', { material: 'Stamp all' });
+      const A = await open('l3');
+      await A.type('n1', 'hours', '9'); A.leave(); await A.settle();
+      await other.set('n1', { hours: '12' });
+      let n = 0;
+      A.stand((u, m) => (invRead(u, m) && n++ === 0) ? { statusCode: code, body: { error: 'Busy' } } : null);
+      try {
+        const r0 = A.sent.length;
+        A.run('saveInventoryEntries()');
+        await wait(2500); await A.settle(); await wait(200); await A.settle();
+        const n1 = await invStored('n1');
+        ok(`${code}: asked for again (two reads), the save sent once, on the read: the other person's hours (12) kept`,
+          n1 && n1.hours === '12' && A.invReads(r0).length === 2 && A.listPuts(r0).length === 1, [n1 && n1.hours, seqOf(A, r0)]);
+      } finally { A.stand(null); }
+    }
+  });
+
+  await section('[47] the edit a refused ✕ kept is saved, once: typed while it was out, or kept only in the write-ahead log (review gaps: G5, G8 on this tab)', async () => {
+    {
+      const A = await open('l3');
+      const go = A.hold(isOp('remove'), { before: true });
+      A.run(`deleteINV('n1')`);
+      await came(go, 'typed: (the ✕ out, held before the server)');
+      const r0 = A.sent.length;
+      A.dtEdit('ik1', 'employee', 'Test Driver Typed');
+      await wait(1200);
+      refuseOps(A);
+      try { go(); await A.settle(); await wait(300); await A.settle(); } finally { A.stand(null); }
+      const puts = putsOf(A, 'ik1', r0);
+      ok('typed: (the ✕ refused: n1 kept)', Boolean(await invStored('n1')) && Boolean(A.entry('n1')), A.noticeText());
+      ok('  typed: one PUT of ik1, with the typed edit; stored', puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed' && ((await invRow('ik1')) || {}).employee === 'Test Driver Typed',
+        puts.map(s => s.body && s.body.row && s.body.row.employee));
+    }
+    {
+      await seed();
+      const A = await open('l3');
+      A.run(`(() => { const r = getProj('job-a').dailyRows.find(r => String(r.id) === 'ik1'); r.employee = 'Test Driver Kept';
+        _walAdd('put_ik1', { method: 'PUT', rowId: 'ik1', projectId: 'job-a', row: Object.assign({}, r) }); })()`);
+      const r0 = A.sent.length;
+      refuseOps(A);
+      try { A.run(`deleteINV('n1')`); await A.settle(); await wait(300); await A.settle(); } finally { A.stand(null); }
+      ok('in the log: (the ✕ refused: n1 kept)', Boolean(await invStored('n1')) && Boolean(A.entry('n1')), A.noticeText());
+      const r = await invRow('ik1');
+      ok('  in the log: the change kept there is stored, sent once; the log empty', r && r.employee === 'Test Driver Kept' && putsOf(A, 'ik1', r0).length === 1 && !Object.keys(A.run('_walRead()')).length,
+        [r, A.rowWrites(r0).map(s => s.method + ' ' + s.url)]);
+    }
+  });
+
+  await section('[48] a set answered after a read took another person\'s newer change of its row, the rows\' read again held: the row keeps that change, on the page and on the server (review gap G10 on this tab)', async () => {
+    const A = await open('l3');
+    const go = A.hold(isOp('set'));
+    await A.type('n1', 'hours', '9'); A.leave();
+    await came(go, '(the set made on the server, its answer held)');
+    const g = await call('GET', `/api/daily-rows?division=${D}&projectId=job-a`, null, 'l3b');
+    const row = ((g.body && g.body.rows) || []).find(r => String(r.id) === 'ik1');
+    await call('PUT', `/api/daily-rows?division=${D}&id=ik1`, { row: Object.assign({}, row, { material: 'Other Infill' }), projectId: 'job-a' }, 'l3b');
+    await A.feed(); await A.settle(3000);
+    ok('(the read took Other Infill)', (A.row('ik1') || {}).material === 'Other Infill', A.row('ik1'));
+    const reread = A.hold((u, m) => m === 'GET' && /^\/api\/daily-rows/.test(u), { before: true });
+    go(); await wait(300);
+    ok('right after the late answer (the rows\' read again not answered yet): ik1 shows Other Infill', (A.row('ik1') || {}).material === 'Other Infill', A.row('ik1'));
+    A.dtEdit('ik1', 'quantity', '4');
+    await wait(1200);
+    reread(); await A.settle(); await wait(200); await A.settle();
+    const r = await invRow('ik1');
+    ok('  the edit sent meanwhile keeps Other Infill on the server', r && r.material === 'Other Infill' && r.quantity === 4, r);
+  });
+
+  await section('[49] the ✕, or a job change, while the write-ahead log\'s replay of a POST of the row is out: it waits; no 409, no "deleted" line (review gap: F5 for a POST, on this tab)', async () => {
+    const rowPost = (url, method) => method === 'POST' && /^\/api\/daily-rows/.test(url);
+    for (const what of ['the ✕', 'a job change']) {
+      if (what !== 'the ✕') await seed();
+      const A = await open('l3');
+      A.run(`_walAdd('post_ik1', { method: 'POST', rowId: 'ik1', projectId: 'job-a',
+        row: Object.assign({}, getProj('job-a').dailyRows.find(r => String(r.id) === 'ik1'), { employee: 'Test Driver Offline' }) })`);
+      const go = A.hold(rowPost, { before: true });
+      const rp = A.run('_walReplay()');
+      await came(go, `${what}: (the replay's POST out, held before the server)`);
+      if (what === 'the ✕') A.run(`deleteINV('n1')`); else A.pick('n1', 'project_id', 'job-b');
+      await wait(300);
+      const early = A.ops().length;
+      go(); await rp; await A.settle(); await wait(200); await A.settle();
+      ok(`${what}: sent once the replay landed, not before`, early === 0 && A.ops().length === 1, [early, A.ops().map(s => s.body)]);
+      ok(`  ${what}: no 409; no line that someone else deleted it`, !rowWrite409(A).length && !/deleted by someone else/.test(A.noticeText()), [rowWrite409(A).map(x => x.body), A.noticeText()]);
+      if (what === 'the ✕') ok('  the entry and its row gone', !(await invStored('n1')) && !(await invRow('ik1')), [await invStored('n1'), await invRow('ik1')]);
+      else ok('  n1 on Job B, ik1 gone', (await invStored('n1')).project_id === 'job-b' && !(await invRow('ik1')), [await invStored('n1'), await invRow('ik1')]);
+    }
+  });
+
+  await section('[50] a refused rubber type pick, the cursor in the tab: the tab (its running summary) drawn once the cursor leaves, its box drawn or not (review gap IG6)', async () => {
+    for (const drawn of ['its picker drawn', 'its picker not drawn (the entry filtered out)']) {
+      if (drawn !== 'its picker drawn') await seed();
+      const A = await open('l3');
+      refuseOps(A);
+      try {
+        const go = A.hold(isOp('set'), { before: true });
+        let x = null;
+        if (drawn === 'its picker drawn') {
+          A.pick('n1', 'rubber_type', 'EPDM');
+          x = A.box('n1', 'rubber_type');
+          x.options = ['SBR', 'EPDM'].map(v => ({ value: v }));
+          A.document.activeElement = x;
+        } else {
+          // n1 filtered out of view (its boxes not drawn), the cursor in another entry's box (nothing typed in it).
+          const hide = () => ['rubber_type', 'hours'].forEach(f => { const y = A.box('n1', f); if (y) y.removed = true; });
+          hide();
+          A.document.activeElement = A.box('n2', 'hours');
+          A.run(`(() => { const en = inventoryEntries.find(e => e.id === 'n1'); en.rubber_type = 'EPDM'; _invOpSet(en, ['rubber_type'], { now: true, sync: ['rubber_type'] }); })()`);
+        }
+        await came(go, `${drawn}: (the pick out, held before the server)`);
+        // Only the refusal's own draw counts (the pick's own draw held back as the cursor was in the tab).
+        A.run('_invOpUndrawn = false');
+        if (!x) ok(`${drawn}: (n1's rubber type box not drawn; the cursor in n2's hours box)`, !A.box('n1', 'rubber_type') && Boolean(A.document.activeElement), A.box('n1', 'rubber_type'));
+        const d0 = A.calls.invDrawn;
+        go(); await A.settle(); await wait(100);
+        ok(`${drawn}: (refused; the entry SBR again${x ? ', its picker too' : ''})`, (A.entry('n1') || {}).rubber_type === 'SBR' && (!x || x.value === 'SBR'), [x && x.value, A.entry('n1')]);
+        A.leave();
+        await A.settle(); await wait(700);
+        ok(`  ${drawn}: the tab drawn again once the cursor left (the summary worked out from SBR)`, A.calls.invDrawn > d0, [d0, A.calls.invDrawn]);
+      } finally { A.stand(null); }
     }
   });
 

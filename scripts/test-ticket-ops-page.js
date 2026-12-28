@@ -83,8 +83,9 @@
  *          it: the ticket whole goes too; the field kept whatever lands first
  * The G5b reviews' findings (R: failing on cadb9ab0's pages, passing after):
  *  27  R  (F1) a ticket put back by a whole save (its set answered 404)
- *          while the save waits for its read: the minute's read waits too;
- *          the ticket and its change kept
+ *          while the save waits for its read: the ticket and its change
+ *          kept; the minute's read goes on (G5c O3: it waited, and an op
+ *          failing for good kept other people's changes off the page)
  *  28  R  (F2) that read refused (401, 403): the save goes and says so, not
  *          asked for again for good
  *  29  R  (F3) a Daily Tracking edit of the ticket's row typed while its ✕
@@ -96,6 +97,32 @@
  *          the row's save is out: it waits; no 409, no "deleted" line
  *  32  R  (F6) hours out, a job change behind them, the page left and shown
  *          again: the old row leaves Daily Tracking with the answers
+ * The G5c reviews' findings (R: failing on 7502216b's pages, or, for a gap
+ * the earlier checks left, on the wrong fix fix-before-after names):
+ *  33  R  (O2) a job change refused with the ticket's ✕ behind it and a
+ *          Daily Tracking edit of its old row typed meanwhile: the ✕ made,
+ *          no PUT of the row after it, no 409 (either order)
+ *  34  R  (O1) a job change refused with another job change behind it: the
+ *          Daily Tracking edit its mark dropped is stored (owed or typed;
+ *          both refused); with no access, sent and refused, not dropped
+ *  35  R  (O4) the whole save that puts a ticket back out, a read answered
+ *          before it lands: the ticket and its change stay on the page
+ *  36  R  (O3) a whole save held behind an op failing for good: the
+ *          minute's read goes on (another login's change and delete shown)
+ *  37  R  (O5; gaps G1, G2, G7) reads made before a whole save went, or
+ *          answered while it is held, not taken; once it is answered, other
+ *          people's changes taken, of the ticket it put back too
+ *  38  R  (gap G3) after one refused read, a later stale whole save still
+ *          reads the list first
+ *  39  R  (gap G4) a 503, 408 or 429 on that read is asked for again
+ *  40  R  (gap G5) an edit kept only in the write-ahead log, the ✕
+ *          refused: stored, once
+ *  41  R  (gap G8) the kept edit sent once; one refused set of a job change
+ *          and hours: the row's PUT carries the hours put back
+ *  42  R  (gaps G6, G10) a set answered after a read of the rows: the
+ *          read's change kept, the set's hours shown, on the page's own read
+ *  43  R  (gap F5 for a POST) the ✕ or a job change waits for the log's
+ *          replay of a POST of the row
  * Item 7 of the T list (Kiewit Mansio built from Kiewit's page, build 10) and
  * the block's identity are scripts/test-ticket-ops-identity.js; item 8 (two
  * real windows) is scripts/test-ticket-ops-browser.js.
@@ -1523,7 +1550,7 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
   // ── The G5b reviews' findings (R: failing on cadb9ab0's pages, passing after) ──
   const isOp = op => (u, m, b) => trWrite(u, m) && Boolean(b) && b.op === op;
 
-  await section('[27] R a ticket put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read waits too; the ticket and its change kept (review F1)', async () => {
+  await section('[27] R a ticket put back by a whole save (its set answered 404) while that save waits for its read: the minute\'s read goes on, taking other people\'s changes; the ticket and its change kept (review F1; G5c O3)', async () => {
     await other.set('t2', { notes: 'Stamp all' });
     const A = page('l3');
     await A.load();
@@ -1538,10 +1565,12 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
     const held = await Promise.race([go.came.then(() => true), wait(2500).then(() => false)]);
     armed = false;
     ok('(the whole save held for its own read of the list)', held, A.sent.slice(r0).map(s => s.method + ' ' + s.url));
+    await other.set('t2', { notes: 'Other person' });
     const reads = A.listReads().length;
     await A.poll();
-    ok('the minute\'s read waits while that save does: not sent, t1 still on the page', A.listReads().length === reads && Boolean(A.ticket('t1')),
-      [A.listReads().length - reads, A.tickets().map(t => t.id)]);
+    ok('the minute\'s read goes on while that save waits: sent, t2 shows another person\'s change, t1 still on the page with 9', A.listReads().length === reads + 1
+      && (A.ticket('t2') || {}).notes === 'Other person' && (A.ticket('t1') || {}).hours === '9',
+      [A.listReads().length - reads, A.tickets().map(t => t.id + ':' + t.notes + ':' + t.hours)]);
     if (held) go();
     await A.settle(); await wait(300); await A.settle();
     const t1 = await stored('t1');
@@ -1707,6 +1736,421 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
       ok(`  ${order}: the page, before any read of the rows: lk1 off Job A, the new row on Job B; nothing owed; no line`, !A.row('lk1')
         && Boolean(A.row(t.tr_row_id, 'job-b')) && !A.run('_trOpsOwed()') && !A.notices.length && !dr409(A).length,
         [A.rows(), A.rows('job-b'), A.noticeText()]);
+    }
+  });
+
+  // ── The G5c reviews' findings (each failing on 7502216b's pages, or on the wrong fix it names) ──
+  const seqOf = (P, from = 0) => P.sent.slice(from).map(s => s.method + ' ' + s.url.replace(/\?.*$/, '') + (s.body && s.body.op ? ':' + s.body.op + (s.body.fields ? JSON.stringify(Object.keys(s.body.fields)) : '') : ''));
+  const jobC = async (archived = true) => putKey(PG.pre + 'project_job-c', { id: 'job-c', 'project-name': 'Test Job C', name: 'Test Job C', 'job-number': '9003', status: 'In Progress', archived, bidItems: BIDS });
+  const noJobC = () => q('DELETE FROM app_data WHERE key = $1', [CO + ':' + PG.pre + 'project_job-c']);
+  const listPutDone = P => P.answers.some(x => x.method === 'PUT' && /^\/api\/trucking/.test(x.url));
+  const until = async (f, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await wait(25); } return false; };
+  const putsOf = (P, rid, from = 0) => P.rowWrites(from).filter(s => s.method === 'PUT' && s.url.includes('id=' + rid));
+  // A whole save that puts t1 back: an older tab's whole save left t1 out (no tombstone), so its set answers 404.
+  const dropT1 = async () => putKey(TRUCK_KEY, ((await getKey(TRUCK_KEY)) || []).filter(t => t && t.id !== 't1'));
+
+  await section('[33] R a job change out (refused: the job archived), a Daily Tracking edit of the old row typed meanwhile, the ticket\'s ✕ pressed behind it: the ✕ made; no PUT of the row after it, no 409 (G5c O2)', async () => {
+    for (const order of ['as it comes', 'the row\'s PUT reaching the server after the remove']) {
+      if (order !== 'as it comes') await seed();
+      await jobC();
+      try {
+        const A = page('l3');
+        await A.load();
+        const go = A.hold(isOp('set'), { before: true });
+        A.pick('t1', 'project_id', 'Test Job C', 'job-c');
+        await came(go, `${order}: (the job change out, held before the server)`);
+        A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+        await wait(1000);
+        const r0 = A.sent.length;
+        A.run(`deleteTR('t1')`);
+        let gr = null, gp = null;
+        if (order !== 'as it comes') { gr = A.hold(isOp('remove')); gp = A.hold(rowPut('lk1'), { before: true }); }
+        go();
+        await wait(600);
+        if (gr) { gr(); await wait(200); gp(); }
+        await A.settle(); await wait(300); await A.settle();
+        ok(`${order}: stored: t1 and lk1 gone (the ✕ made, as asked)`, !(await stored('t1')) && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
+        ok(`  ${order}: no PUT of lk1 after the job change was refused; no 409 on a daily-row write; no line but the refusal`,
+          !putsOf(A, 'lk1', r0).length && !dr409(A).length && !/removed|deleted/i.test(A.noticeText()), [seqOf(A, r0), dr409(A).map(x => x.body), A.noticeText()]);
+        ok(`  ${order}: the page: t1 and lk1 gone; nothing owed`, !A.ticket('t1') && !A.row('lk1') && !A.run('_trOpsOwed()'), [A.tickets().map(t => t.id), A.rows()]);
+      } finally { await noJobC(); }
+    }
+  });
+
+  await section('[34] R a job change refused with another job change picked behind it: the Daily Tracking edit of the old row its mark dropped is stored (G5c O1)', async () => {
+    for (const how of ['owed as the job change went', 'typed while it was out']) {
+      if (how !== 'owed as the job change went') await seed();
+      await jobC();
+      try {
+        const A = page('l3');
+        await A.load();
+        if (how === 'owed as the job change went') A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+        const go = A.hold(isOp('set'), { before: true });
+        A.pick('t1', 'project_id', 'Test Job C', 'job-c');
+        await came(go, `${how}: (the job change to an archived job out, held)`);
+        if (how !== 'owed as the job change went') { A.dtEdit('lk1', 'employee', 'Test Driver Typed'); await wait(1000); }
+        const r0 = A.sent.length;
+        A.pick('t1', 'project_id', 'Test Job A', 'job-a');   // Job A picked back behind it
+        go();
+        await A.settle(); await wait(400); await A.settle();
+        const r = await rowById('lk1');
+        ok(`${how}: (t1 on Job A, lk1 kept on the server)`, (await stored('t1')).project_id === 'job-a' && Boolean(r), [await stored('t1'), r]);
+        ok(`  ${how}: the edit is stored (Test Driver Typed), sent once`, r && r.employee === 'Test Driver Typed' && putsOf(A, 'lk1', r0).length === 1, [r, seqOf(A, r0)]);
+        ok(`  ${how}: the page shows what is stored; the row not marked deleted; nothing owed`, (A.row('lk1') || {}).employee === 'Test Driver Typed'
+          && !A.run(`_deletedRowIds.has('lk1')`) && !A.run('_trOpsOwed()') && !Object.keys(A.run('_walRead()')).length, [A.row('lk1'), A.run(`_deletedRowIds.has('lk1')`)]);
+      } finally { await noJobC(); }
+    }
+    // No second job change, hours typed on the ticket while the job change was out: the row's PUT carries them.
+    {
+      await seed();
+      await jobC();
+      try {
+        const A = page('l3');
+        await A.load();
+        const go = A.hold(isOp('set'), { before: true });
+        A.pick('t1', 'project_id', 'Test Job C', 'job-c');
+        await came(go, 'hours typed: (the job change out, held)');
+        A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+        await wait(1000);
+        await A.type('t1', 'hours', '9');   // its pause running, the cursor still in the box
+        const r0 = A.sent.length;
+        const gh = A.hold((u, m, b) => isOp('set')(u, m, b) && b.fields && ('hours' in b.fields), { before: true });
+        go();
+        await wait(300);
+        const puts = putsOf(A, 'lk1', r0);
+        ok('hours typed: the row\'s PUT (the edit the mark dropped) carries the hours typed on the ticket (9), as the page shows the row',
+          puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed' && Number(puts[0].body.row.equip_hours) === 9 && Number((A.row('lk1') || {}).equip_hours) === 9,
+          [puts.map(s => s.body.row), A.row('lk1')]);
+        A.leave();
+        await wait(200); gh();
+        await A.settle(); await wait(300); await A.settle();
+        const t1 = await stored('t1'), r = await rowById('lk1');
+        ok('  hours typed: stored: t1 on Job A with 9; lk1 with the edit and 9', t1.project_id === 'job-a' && t1.hours === '9' && r && r.employee === 'Test Driver Typed' && Number(r.hours) === 9, [t1, r]);
+      } finally { await noJobC(); }
+    }
+    // Both job changes refused (the ticket list's writes refused as they go).
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+      await came(go, 'both refused: (the job change to Job B out, held)');
+      const r0 = A.sent.length;
+      A.stand((u, m) => trWrite(u, m) ? { statusCode: 403, body: { error: 'You do not have access to this division' } } : null);
+      try {
+        A.pick('t1', 'project_id', 'Test Job A', 'job-a');
+        go();
+        await A.settle(); await wait(400); await A.settle();
+      } finally { A.stand(null); }
+      const r = await rowById('lk1');
+      ok('both refused: t1 still on Job A; the edit stored (Test Driver Typed), sent once', (await stored('t1')).project_id === 'job-a' && r && r.employee === 'Test Driver Typed'
+        && putsOf(A, 'lk1', r0).length === 1, [await stored('t1'), r, seqOf(A, r0)]);
+      ok('  both refused: the page shows what is stored; nothing owed', (A.row('lk1') || {}).employee === 'Test Driver Typed' && !A.run(`_deletedRowIds.has('lk1')`) && !A.run('_trOpsOwed()'), A.row('lk1'));
+    }
+    // The login's access taken away as they go: the edit is sent (the server refuses it too, and the page says so), not dropped.
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+      await came(go, 'no access: (the job change to Job B out, held)');
+      const r0 = A.sent.length;
+      await setLevel('l3', null);
+      try {
+        A.pick('t1', 'project_id', 'Test Job A', 'job-a');
+        go();
+        await A.settle(); await wait(400); await A.settle();
+      } finally { await setLevel('l3', 'level3'); }
+      const puts = putsOf(A, 'lk1', r0);
+      const said = A.answers.filter(x => /daily-rows/.test(x.url) && x.method === 'PUT' && x.status === 403);
+      ok('no access: the edit is sent once (not dropped), the server refusing it as it refused the job changes', puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed' && said.length === 1,
+        [seqOf(A, r0), said.map(x => x.status)]);
+    }
+  });
+
+  await section('[35] R the whole save that puts a ticket back sent, the minute\'s read sent after it and answered before it lands: the ticket and its change stay on the page (G5c O4)', async () => {
+    await other.set('t2', { notes: 'Stamp all' });
+    const A = page('l3');
+    await A.load();
+    await A.type('t3', 'notes', 'mine'); A.leave(); await A.settle();
+    await dropT1();
+    const gp = A.hold((u, m) => m === 'PUT' && /^\/api\/trucking/.test(u), { before: true });
+    await A.type('t1', 'hours', '9'); A.leave();
+    await came(gp, '(the whole save\'s PUT sent, held before the server)');
+    const reads = A.listReads().length;
+    await A.poll();
+    ok('the minute\'s read is sent and taken; t1 still on the page with 9 (the save not answered yet)', A.listReads().length === reads + 1 && (A.ticket('t1') || {}).hours === '9',
+      [A.listReads().length - reads, A.tickets().map(t => t.id + ':' + t.hours)]);
+    gp(); await A.settle(); await wait(300); await A.settle();
+    const t1 = await stored('t1');
+    ok('  t1 put back on the server with 9', Boolean(t1) && t1.hours === '9', t1);
+    await A.poll(); await A.settle();
+    ok('  the next read: t1 with 9; no line', (A.ticket('t1') || {}).hours === '9' && !A.notices.length, [A.ticket('t1'), A.noticeText()]);
+  });
+
+  await section('[36] R a whole save held while a ticket\'s op keeps failing (503): the minute\'s read goes on, another login\'s change and delete reach this page (G5c O3)', async () => {
+    const A = page('l3');
+    await A.load();
+    A.stand((u, m, b) => (trWrite(u, m) && b && b.id === 't1') ? { statusCode: 503, body: { error: 'Busy' } } : null);
+    try {
+      await A.type('t1', 'hours', '9'); A.leave();
+      await wait(300);
+      A.run(`_detachLinkedRows(id => id === 'lk3')`);
+      ok('(the whole save held behind the failing op)', A.run('_trOpAfter.length') === 1, A.run('_trOpAfter.length'));
+      await other.set('t3', { notes: 'From another screen' });
+      await other.remove('t2');
+      const reads = A.listReads().length;
+      await A.poll();
+      ok('the minute\'s read is sent', A.listReads().length === reads + 1, A.listReads().length - reads);
+      ok('  t2 (deleted on another screen) leaves this page; t3 shows the other change; t1 keeps the 9 still owed',
+        !A.ticket('t2') && (A.ticket('t3') || {}).notes === 'From another screen' && (A.ticket('t1') || {}).hours === '9',
+        [A.tickets().map(t => t.id + ':' + t.notes + ':' + t.hours), A.noticeText()]);
+    } finally { A.stand(null); A.run('_trOpAfter.splice(0); _trOpOff = true'); }
+  });
+
+  await section('[37] R the reads of the list around a whole save that puts a ticket back: kept while the save waits or is out, other people\'s changes taken once it is answered (G5c O5; review gaps G1, G2, G7)', async () => {
+    // A read made before the save went, answered after it went (before it landed): not taken.
+    {
+      const A = page('l3');
+      await A.load();
+      await dropT1();
+      let n = 0;
+      const gr = A.hold((u, m) => trRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'sent before: (the minute\'s read made on the server, its answer held)');
+      const gp = A.hold((u, m) => m === 'PUT' && /^\/api\/trucking/.test(u), { before: true });
+      await A.type('t1', 'hours', '9'); A.leave();
+      await came(gp, 'sent before: (the whole save\'s PUT sent, held before the server)');
+      gr(); await polled;
+      const kept = (A.ticket('t1') || {}).hours === '9';
+      gp(); await A.settle(); await wait(300); await A.settle();
+      ok('sent before the save went, answered before it landed: not taken; t1 kept with 9, and stored with 9', kept && ((await stored('t1')) || {}).hours === '9', [kept, await stored('t1')]);
+    }
+    // A read in flight as the save is held for its own read, answered while it is still held (G1).
+    {
+      await seed();
+      await other.set('t2', { notes: 'Stamp all' });
+      const A = page('l3');
+      await A.load();
+      await A.type('t3', 'notes', 'mine'); A.leave(); await A.settle();
+      await dropT1();
+      let n = 0;
+      const gr = A.hold((u, m) => trRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'held: (the minute\'s read made on the server, without t1; its answer held)');
+      let k = 0;
+      const saveRead = A.hold((u, m) => trRead(u, m) && k++ === 0, { before: true });
+      await A.type('t1', 'hours', '9'); A.leave();
+      await came(saveRead, 'held: (t1\'s set answered 404; the whole save held for its own read)');
+      gr(); await polled; await wait(100);
+      ok('held: the read answered while the save is held keeps t1 on the page with 9', (A.ticket('t1') || {}).hours === '9', A.tickets().map(t => t.id));
+      saveRead(); await A.settle(); await wait(300); await A.settle();
+      ok('  held: t1 put back on the server with 9', ((await stored('t1')) || {}).hours === '9', await stored('t1'));
+    }
+    // A read sent before the save went, answered after the save was answered (G2).
+    {
+      await seed();
+      await other.set('t2', { notes: 'Stamp all' });
+      const A = page('l3');
+      await A.load();
+      await A.type('t3', 'notes', 'mine'); A.leave(); await A.settle();
+      await dropT1();
+      let n = 0;
+      const gr = A.hold((u, m) => trRead(u, m) && n++ === 0);
+      const polled = A.poll();
+      await came(gr, 'answered after: (the minute\'s read made on the server, without t1; its answer held)');
+      await A.type('t1', 'hours', '9'); A.leave();
+      ok('answered after: (the whole save went and was answered)', await until(() => listPutDone(A)), seqOf(A));
+      await wait(300);
+      gr(); await polled; await wait(100);
+      ok('answered after: the read sent before the save, answered after it, not taken: t1 still on the page with 9', (A.ticket('t1') || {}).hours === '9', A.tickets().map(t => t.id + ':' + t.hours));
+    }
+    // Once the save is answered, the reads take other people's changes again: of the ticket it put back too (G7).
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      await dropT1();
+      await A.type('t1', 'hours', '9'); A.leave();
+      await A.settle(); await wait(300); await A.settle();
+      ok('after: (t1 put back by the whole save, with 9)', ((await stored('t1')) || {}).hours === '9' && listPutDone(A), await stored('t1'));
+      await other.set('t1', { notes: 'Other person' });
+      await other.set('t2', { notes: 'Other person' });
+      await A.poll(); await A.settle();
+      ok('after: the next read takes another person\'s changes, of t1 (put back) and t2', (A.ticket('t1') || {}).notes === 'Other person' && (A.ticket('t2') || {}).notes === 'Other person'
+        && (A.ticket('t1') || {}).hours === '9', [A.ticket('t1'), A.ticket('t2')]);
+    }
+  });
+
+  await section('[38] R the whole save\'s read of the list refused once: a later whole save over a copy dated before an answer still reads the list first (review gap G3)', async () => {
+    for (const how of ['refused by the server (no access)', 'answered 403, then the save went']) {
+      if (how !== 'refused by the server (no access)') await seed();
+      await other.set('t2', { notes: 'Stamp all' });
+      const A = page('l3');
+      await A.load();
+      await A.type('t1', 'hours', '9'); A.leave(); await A.settle();
+      if (how === 'refused by the server (no access)') {
+        await setLevel('l3', null);
+        try { A.run(`_detachLinkedRows(id => id === 'lk3')`); await wait(2500); await A.settle(3000); } finally { await setLevel('l3', 'level3'); }
+        ok(`${how}: (that read refused: the save sent, refused too, and said so)`, A.calls.errors.length > 0 && !A.run('_trOpAfter.length'), A.calls.errors);
+      } else {
+        let n = 0;
+        A.stand((u, m) => (trRead(u, m) && n++ === 0) ? { statusCode: 403, body: { error: 'You do not have access to this division' } } : null);
+        try { A.run(`_detachLinkedRows(id => id === 'lk3')`); await wait(1500); await A.settle(); } finally { A.stand(null); }
+        ok(`${how}: (refused read: the save went as it is)`, A.listPuts().length === 1, A.listPuts().length);
+      }
+      ok(`  ${how}: the refusal not left standing`, !A.run('_trOpReadRefused'), A.run('_trOpReadRefused'));
+      await A.type('t1', 'hours', '10'); A.leave(); await A.settle();
+      await other.set('t1', { hours: '12' });
+      const r0 = A.sent.length;
+      A.run('saveTruckingEntries()');
+      await A.settle(); await wait(200); await A.settle();
+      const t1 = await stored('t1');
+      ok(`  ${how}: the later whole save reads the list first; the other person's hours (12) kept`, t1 && t1.hours === '12' && A.listReads(r0).length === 1 && A.listPuts(r0).length === 1,
+        [t1 && t1.hours, seqOf(A, r0)]);
+    }
+  });
+
+  await section('[39] R the whole save\'s read of the list answered 503, 408 or 429 once: asked for again, the save built on that read (review gap G4)', async () => {
+    for (const code of [503, 408, 429]) {
+      if (code !== 503) await seed();
+      await other.set('t2', { notes: 'Stamp all' });
+      const A = page('l3');
+      await A.load();
+      await A.type('t1', 'hours', '9'); A.leave(); await A.settle();
+      await other.set('t1', { hours: '12' });
+      let n = 0;
+      A.stand((u, m) => (trRead(u, m) && n++ === 0) ? { statusCode: code, body: { error: 'Busy' } } : null);
+      try {
+        const r0 = A.sent.length;
+        A.run('saveTruckingEntries()');
+        await wait(2500); await A.settle(); await wait(200); await A.settle();
+        const t1 = await stored('t1');
+        ok(`${code}: asked for again (two reads), the save sent once, on the read: the other person's hours (12) kept`,
+          t1 && t1.hours === '12' && A.listReads(r0).length === 2 && A.listPuts(r0).length === 1, [t1 && t1.hours, seqOf(A, r0)]);
+      } finally { A.stand(null); }
+    }
+  });
+
+  await section('[40] R a Daily Tracking change of the ticket\'s row kept only in the write-ahead log (its save failed), the ✕ refused: the change is saved, once (review gap G5)', async () => {
+    const A = page('l3');
+    await A.load();
+    A.run(`(() => { const r = getProj('job-a').dailyRows.find(r => String(r.id) === 'lk1'); r.employee = 'Test Driver Kept';
+      _walAdd('put_lk1', { method: 'PUT', rowId: 'lk1', projectId: 'job-a', row: Object.assign({}, r) }); })()`);
+    const r0 = A.sent.length;
+    await setLevel('l3', 'level1');
+    try { A.run(`deleteTR('t1')`); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+    ok('(the ✕ refused: t1 kept)', Boolean(await stored('t1')) && Boolean(A.ticket('t1')), A.noticeText());
+    const r = await rowById('lk1');
+    ok('the change kept in the log is stored, sent once; the log empty', r && r.employee === 'Test Driver Kept' && putsOf(A, 'lk1', r0).length === 1 && !Object.keys(A.run('_walRead()')).length,
+      [r, A.rowWrites(r0).map(s => s.method + ' ' + s.url)]);
+  });
+
+  await section('[41] R the edit a refused ✕ or job change kept is sent once, after the refusal is put back (review gap G8)', async () => {
+    // The ✕ out, the edit typed, the ✕ refused.
+    {
+      const A = page('l3');
+      await A.load();
+      const go = A.hold(isOp('remove'), { before: true });
+      A.run(`deleteTR('t1')`);
+      await came(go, '(the ✕ out, held before the server)');
+      const r0 = A.sent.length;
+      A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+      await wait(1200);
+      await setLevel('l3', 'level1');
+      try { go(); await A.settle(); await wait(300); await A.settle(); } finally { await setLevel('l3', 'level3'); }
+      const puts = putsOf(A, 'lk1', r0);
+      ok('the ✕: one PUT of lk1, with the typed edit', puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed', puts.map(s => s.body && s.body.row && s.body.row.employee));
+    }
+    // A job change with hours in the same set, refused; an edit of the row owed as it went: sent with the hours put back (8), not the refused 9.
+    {
+      await seed();
+      await jobC();
+      try {
+        const A = page('l3');
+        await A.load();
+        const go = A.hold(isOp('set'), { before: true });
+        await A.type('t1', 'notes', 'First'); A.leave();
+        await came(go, 'one set: (a notes change out first, held before the server)');
+        await A.type('t1', 'hours', '9'); A.leave();
+        A.dtEdit('lk1', 'employee', 'Test Driver Typed');
+        A.pick('t1', 'project_id', 'Test Job C', 'job-c');
+        const r0 = A.sent.length;
+        go(); await A.settle(); await wait(300); await A.settle();
+        const out = A.sent.slice(r0).filter(s => isOp('set')(s.url, s.method, s.body)).map(s => Object.keys(s.body.fields).sort().join(','));
+        const puts = putsOf(A, 'lk1', r0);
+        const r = await rowById('lk1');
+        ok('one set: (the hours and the job change went in one set, refused: t1 on Job A with 8)', out.join('|') === 'hours,project_id' && (await stored('t1')).hours === '8' && (A.ticket('t1') || {}).hours === '8',
+          [out, await stored('t1'), A.ticket('t1')]);
+        ok('  one set: one PUT of lk1, with the edit and the hours put back (8)', puts.length === 1 && puts[0].body.row.employee === 'Test Driver Typed' && Number(puts[0].body.row.equip_hours) === 8
+          && r && r.employee === 'Test Driver Typed' && Number(r.hours) === 8, [puts.map(s => s.body.row), r]);
+      } finally { await noJobC(); }
+    }
+  });
+
+  await section('[42] R a set answered after a read of the rows: the row keeps the read\'s change and shows the set\'s hours, the rows read again by the page itself (review gaps G6, G10)', async () => {
+    // The read sent while the set was on its way (before the server made it).
+    {
+      const A = page('l3');
+      await A.load();
+      const go = A.hold(trWrite, { before: true });
+      await A.type('t1', 'hours', '9'); A.leave();
+      await came(go, 'before: (the set out, held before the server)');
+      const g = await call('GET', `/api/daily-rows?division=${D}&projectId=job-a`, null, 'l3b');
+      const row = ((g.body && g.body.rows) || []).find(r => String(r.id) === 'lk1');
+      await call('PUT', `/api/daily-rows?division=${D}&id=lk1`, { row: Object.assign({}, row, { material: 'Sand' }), projectId: 'job-a' }, 'l3b');
+      await A.feed(); await wait(300);
+      ok('before: (the read took Sand; hours still 8)', (A.row('lk1') || {}).material === 'Sand' && Number((A.row('lk1') || {}).equip_hours) === 8, A.row('lk1'));
+      go(); await A.settle(); await wait(300); await A.settle();
+      ok('before: after the set\'s answer, lk1 shows Sand with the hours 9 (no read asked for by the test)', (A.row('lk1') || {}).material === 'Sand' && Number((A.row('lk1') || {}).equip_hours) === 9, A.row('lk1'));
+    }
+    // The read took a newer change after the server made the set; the page's read of the rows again held.
+    {
+      await seed();
+      const A = page('l3');
+      await A.load();
+      const go = A.hold(trWrite);
+      await A.type('t1', 'hours', '9'); A.leave();
+      await came(go, 'after: (the set made on the server, its answer held)');
+      const g = await call('GET', `/api/daily-rows?division=${D}&projectId=job-a`, null, 'l3b');
+      const row = ((g.body && g.body.rows) || []).find(r => String(r.id) === 'lk1');
+      await call('PUT', `/api/daily-rows?division=${D}&id=lk1`, { row: Object.assign({}, row, { material: 'Sand' }), projectId: 'job-a' }, 'l3b');
+      await A.feed(); await A.settle(3000);
+      ok('after: (the read took Sand)', (A.row('lk1') || {}).material === 'Sand', A.row('lk1'));
+      const reread = A.hold((u, m) => m === 'GET' && /^\/api\/daily-rows/.test(u), { before: true });
+      go(); await wait(300);
+      ok('after: right after the late answer (the rows\' read again not answered yet): lk1 shows Sand', (A.row('lk1') || {}).material === 'Sand', A.row('lk1'));
+      A.dtEdit('lk1', 'quantity', '4');
+      await wait(1200);
+      reread(); await A.settle(); await wait(200); await A.settle();
+      const m = (await q('SELECT material, quantity::float8 AS quantity FROM daily_tracking WHERE row_id = $1', ['lk1']))[0];
+      ok('  after: the edit sent meanwhile keeps Sand on the server', m.material === 'Sand' && m.quantity === 4, m);
+    }
+  });
+
+  await section('[43] R the ✕, or a job change, while the write-ahead log\'s replay of a POST of the row is out: it waits; no 409, no "deleted" line (review gap: F5 for a POST)', async () => {
+    const rowPost = (url, method) => method === 'POST' && /^\/api\/daily-rows/.test(url);
+    for (const what of ['the ✕', 'a job change']) {
+      if (what !== 'the ✕') await seed();
+      const A = page('l3');
+      await A.load();
+      A.run(`_walAdd('post_lk1', { method: 'POST', rowId: 'lk1', projectId: 'job-a',
+        row: Object.assign({}, getProj('job-a').dailyRows.find(r => String(r.id) === 'lk1'), { employee: 'Test Driver Offline' }) })`);
+      const go = A.hold(rowPost, { before: true });
+      const rp = A.run('_walReplay()');
+      await came(go, `${what}: (the replay's POST out, held before the server)`);
+      if (what === 'the ✕') A.run(`deleteTR('t1')`); else A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+      await wait(300);
+      const early = A.posts().length;
+      go(); await rp; await A.settle(); await wait(200); await A.settle();
+      ok(`${what}: sent once the replay landed, not before`, early === 0 && A.posts().length === 1, [early, A.posts().map(s => s.body)]);
+      ok(`  ${what}: no 409; no line that someone else deleted it`, !dr409(A).length && !/deleted by someone else/.test(A.noticeText()), [dr409(A).map(x => x.body), A.noticeText()]);
+      if (what === 'the ✕') ok('  the ticket and its row gone', !(await stored('t1')) && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
+      else ok('  t1 on Job B, lk1 gone', (await stored('t1')).project_id === 'job-b' && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
     }
   });
 

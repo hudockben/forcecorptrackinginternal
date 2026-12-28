@@ -362,9 +362,17 @@ console.log('\n[11] the review\'s fixes (PR 6 G7 fix pass): where each is made')
 
 console.log('\n[12] R the Trucking tab\'s G5b reviews\' fixes, made the same way here');
 {
-  ok('F1: while a whole save waits for its read, the minute\'s read waits (_invOpSaveHeld), and one sent before a save went is not taken (_invOpSaveEpoch)',
-    /function _invOpSaveHeld\(\) \{ return !_invOpOff && _invOpAfter\.length > 0; \}/.test(B) && /_invOpSaveEpoch\+\+;/.test(inBlock('_invOpWholeList'))
-    && /if \(held\(\)\) return;/.test(bodyOf('T', '_pollInventory')) && /_invOpSaveEpoch !== saveEpoch\)\) return;/.test(bodyOf('T', '_pollInventory')));
+  ok('F1: an entry a whole save puts back is kept as this page has it by the reads until that save is answered (_invOpBack, _invOpListOut), the reads going on; one sent before a save went is not taken (_invOpSaveEpoch)',
+    /_invOpBack\.set\(id, null\);\s*if \(typeof saveInventoryEntries === 'function'\) saveInventoryEntries\(\);/.test(inBlock('_invOpAnswer'))
+    && /\|\| _invOpBack\.has\(id\);/.test(inBlock('_invOpHeld')) && /if \(mine\.has\(id\) && _invOpBack\.has\(id\)\) \{ out\.push\(mine\.get\(id\)\); return; \}/.test(inBlock('_invOpMerge'))
+    && /_invOpBack\.delete\(id\);/.test(inBlock('_invOpDropGone')) && /_invOpSaveEpoch\+\+;/.test(inBlock('_invOpWholeList')) && !/_invOpSaveHeld/.test(B)
+    && /const answered = typeof _invOpListOut === 'function' \? _invOpListOut\(\) : null;/.test(bodyOf('T', 'saveInventoryEntries'))
+    && /if \(answered && done && typeof done\.then === 'function'\) done\.then\(answered, answered\);/.test(bodyOf('T', 'saveInventoryEntries'))
+    && !/held/.test(bodyOf('T', '_pollInventory')) && /if \(typeof _invOpSaveEpoch === 'number' && _invOpSaveEpoch !== saveEpoch\) return;/.test(bodyOf('T', '_pollInventory')));
+  ok('G5c O1, O2: a job change refused while a ✕ or another job change waits leaves the row marked for that op; what was changed since goes on the row\'s copy (_invOpMirror)',
+    /if \(job && !\(q\.remove \|\| q\.ready\.has\('project_id'\) \|\| q\.wait\.has\('project_id'\)\)\) _invOpRowBack\(q, false\);/.test(inBlock('_invOpRefused'))
+    && /_invOpMirror\(en, \[\.\.\.q\.wait\.keys\(\), \.\.\.q\.ready\]\.filter\(f => q\.sync\.has\(f\)\), q\);/.test(inBlock('_invOpRefused'))
+    && /if \(q\.removed && q\.removed\.en\) _invOpRowGoing\(q, q\.removed\.en\);/.test(inBlock('_invOpPump')) && /if \(q\.rowGone\) _invOpRowBack\(q, false\);/.test(inBlock('_invOpPump')));
   ok('F2: that read refused (a 4xx but 408 or 429): the saves held go as they are (_invOpReadRefused)',
     /status >= 400 && status < 500 && status !== 408 && status !== 429/.test(inBlock('_invOpRead')) && /_invOpReadRefused = true;/.test(inBlock('_invOpRead'))
     && /if \(_invOpOff \|\| _invOpReadRefused\) return false;/.test(inBlock('_invOpStale')), short(inBlock('_invOpRead') || null));

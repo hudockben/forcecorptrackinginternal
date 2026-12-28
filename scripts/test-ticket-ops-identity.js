@@ -53,7 +53,9 @@
  *           no copy on the tab (TK-9, a guard); the ticket whole sent behind
  *           an add out as the page is left (TK-10)
  *  13  R  the G5b reviews' fixes, each where it is made and the same on all
- *           four pages: the minute's read waits for a held whole save (F1);
+ *           four pages: a ticket a whole save puts back kept as this page has
+ *           it until that save is answered, the reads going on (F1; G5c O3,
+ *           O4);
  *           that save's read refused sends it (F2); a refused ✕ or job
  *           change sends the Daily Tracking change its mark dropped (F3); a
  *           later read's row not written over (F4); the log's replay writes
@@ -344,11 +346,17 @@ console.log('\n[13] R the G5b reviews\' fixes: where each is made, the same on a
 {
   const b = block('T') || '';
   const fn = n => fnSource(b, n) || '';
-  ok('F1: while a whole save waits for its read, the minute\'s read of the list waits (_trOpSaveHeld), and one sent before a whole save went is not taken (_trOpSaveEpoch)',
-    /function _trOpSaveHeld\(\) \{ return !_trOpOff && _trOpAfter\.length > 0; \}/.test(b) && /_trOpSaveEpoch\+\+;/.test(fn('_trOpWholeList')), short(fn('_trOpSaveHeld') || null));
+  ok('F1: a ticket a whole save puts back (a set answered 404) is kept as this page has it by the reads (_trOpBack in _trOpHeld and _trOpMerge), and one sent before a whole save went is not taken (_trOpSaveEpoch)',
+    /_trOpBack\.set\(id, null\);\s*if \(typeof saveTruckingEntries === 'function'\) saveTruckingEntries\(\);/.test(fn('_trOpAnswer'))
+    && /\|\| _trOpBack\.has\(id\);/.test(fn('_trOpHeld')) && /if \(mine\.has\(id\) && _trOpBack\.has\(id\)\) \{ out\.push\(mine\.get\(id\)\); return; \}/.test(fn('_trOpMerge'))
+    && /_trOpBack\.delete\(id\);/.test(fn('_trOpDropGone')) && /_trOpSaveEpoch\+\+;/.test(fn('_trOpWholeList')) && !/_trOpSaveHeld/.test(b), short(fn('_trOpListOut') || null));
+  const save = Object.fromEntries(PAGES.map(p => [p.name, bodyOf(p.name, 'saveTruckingEntries')]));
+  ok('F1:   until that save is answered, whatever the answer (_trOpListOut, called as it goes; on all four, the same)',
+    PAGES.every(p => /const answered = typeof _trOpListOut === 'function' \? _trOpListOut\(\) : null;/.test(save[p.name])
+      && /\}\)\.catch\(\(\) => _showSaveError\(false\)\)\.then\(\(\) => \{ if \(answered\) answered\(\); \}\);\s*\}$/.test(save[p.name])), hashes(save));
   const poll = Object.fromEntries(PAGES.map(p => [p.name, bodyOf(p.name, '_pollTrucking')]));
-  ok('F1:   _pollTrucking returns before its read while one waits, and after it when one waits or went (on all four, the same)', allSame(poll)
-    && /if \(held\(\)\) return;/.test(poll.T) && /if \(held\(\) \|\| \(typeof _trOpSaveEpoch === 'number' && _trOpSaveEpoch !== saveEpoch\)\) return;/.test(poll.T), hashes(poll));
+  ok('F1:   _pollTrucking reads on while a whole save waits, and does not take a read sent before one went (on all four, the same)', allSame(poll)
+    && !/held/.test(poll.T) && /if \(typeof _trOpSaveEpoch === 'number' && _trOpSaveEpoch !== saveEpoch\) return;/.test(poll.T), hashes(poll));
   ok('F2: that read refused (a 4xx but 408 or 429): the saves held go as they are (_trOpReadRefused), not asked for again',
     /status >= 400 && status < 500 && status !== 408 && status !== 429/.test(fn('_trOpRead')) && /_trOpReadRefused = true;/.test(fn('_trOpRead'))
     && /if \(_trOpOff \|\| _trOpReadRefused\) return false;/.test(fn('_trOpStale')), short(fn('_trOpRead') || null));
@@ -365,6 +373,13 @@ console.log('\n[13] R the G5b reviews\' fixes: where each is made, the same on a
   ok('browsers F1: a refused pick goes back in its picker at once (_trOpShow with force → _trOpPickShow: the job and data-cb-value, the sub code, driver, truck, status)',
     /if \(force\) _trOpPickShow\(root, tr, k\);/.test(fn('_trOpShow')) && /el\.dataset\.cbValue = String\(tr\.project_id\)/.test(fn('_trOpPickShow'))
     && /_restoreSubCodeCell\('tr-subcode-cell-' \+ id/.test(fn('_trOpPickShow')), short(fn('_trOpPickShow') || null));
+  ok('G5c R1: the sub code list open with the cursor in it is built again from the job put back (_trOpSubListShow → cbOnFocus), after the job and after the codes',
+    (fn('_trOpPickShow').match(/_trOpSubListShow\(id\);/g) || []).length === 2
+    && /if \(input && input === document\.activeElement && _cbState\.has\(input\)\) cbOnFocus\(input\);/.test(fn('_trOpSubListShow')), short(fn('_trOpSubListShow') || null));
+  ok('G5c O1, O2: a job change refused while a ✕ or another job change waits leaves the row marked for that op; what was changed since goes on the row\'s copy (_trOpMirror)',
+    /if \(job && !\(q\.remove \|\| q\.ready\.has\('project_id'\) \|\| q\.wait\.has\('project_id'\)\)\) _trOpRowBack\(q, false\);/.test(fn('_trOpRefused'))
+    && /if \(job && tr && !q\.removed\) _trOpMirror\(tr, \[\.\.\.q\.wait\.keys\(\), \.\.\.q\.ready\], q\);/.test(fn('_trOpRefused'))
+    && /if \(q\.removed && q\.removed\.tr\) _trOpRowGoing\(q, q\.removed\.tr\);/.test(fn('_trOpPump')) && /if \(q\.rowGone\) _trOpRowBack\(q, false\);/.test(fn('_trOpPump')), short(fn('_trOpRefused') || null));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
