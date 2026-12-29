@@ -50,6 +50,7 @@
     .hint { color:var(--muted); font-size:0.64rem; padding-bottom:0.28rem; display:flex; align-items:center; gap:0.4rem; flex:0 0 auto; }
     .hint .x { font-size:0.78rem; padding:0 0.2rem; }
     .board-note { color:var(--muted); font-size:0.64rem; padding-top:0.3rem; flex:0 0 auto; }
+    .board-note.unread-note { padding:0 0.1rem 0.28rem; }
     body.compact .hint { display:none; }
     body.compact .cap { padding-bottom:0.2rem; }
     .board-wrap { overflow:auto; border:1px solid var(--border); border-radius:8px; flex:1 1 auto; min-height:120px; }
@@ -2202,7 +2203,23 @@ function renderCapacity() {
   const card = (v,l,c,t) => '<div class="cap-card"'+(t?' title="'+esc(t)+'"':'')+'><div class="cap-val" style="color:'+(c||'var(--text)')+'">'+v+'</div><div class="cap-lbl">'+l+'</div></div>';
   return '<div class="cap">'+card(total,'Field crew')+card(assigned.size,'Scheduled · '+rangeTag(),'var(--green)')+card(idle,'Idle · '+rangeTag(),idle?'var(--amber)':'var(--muted)')+
     (onOther.size ? card(onOther.size,'Off-project · '+rangeTag(),'var(--purple)','Booked on work with no project behind it · site visits, shop, yard. Counted as scheduled, never as project work.') : '')+
-    card(conflicts,'Conflicts',conflicts?'var(--red)':'var(--muted)')+card(behind,'Behind sub-codes',behind?'var(--red)':'var(--muted)')+'</div>';
+    card(conflicts,'Conflicts',conflicts?'var(--red)':'var(--muted)')+card(behind,'Behind sub-codes',behind?'var(--red)':'var(--muted)')+'</div>'+unreadNoteHtml();
+}
+// What the board could not read just now (api/scheduler/board.js names each
+// part in `unreadable`), said under the strip on every view that draws it. A
+// part it could not read is drawn empty so the page still works, and without
+// this a job whose daily entries did not load read 0% done and Behind, and an
+// empty crew list read as nobody. An older server sends no list: nothing said.
+function boardUnreadParts() {
+  const u = state.board && state.board.unreadable;
+  return Array.isArray(u) ? u.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [];
+}
+function unreadNoteHtml() {
+  const parts = boardUnreadParts();
+  if (!parts.length) return '';
+  const pace = parts.some(p => /daily entries$/.test(p));
+  return '<div class="board-note unread-note"><span class="warn">\u26a0 Could not read just now: '+esc(parts.join(', '))+'.'+
+    (pace ? ' % done, pace and Behind may be wrong.' : '')+'</span> <span class="lnk" onclick="refreshData()">Refresh</span></div>';
 }
 // A name is only a name whole. The board used to print the first word of one
 // — "Blake", "Tyler" — which on a roster carrying two Blakes and three Tylers
@@ -4020,7 +4037,9 @@ function buildAISnapshot() {
   const total = (state.board.employees||[]).length; const assigned = new Set(); wk.forEach(d => (state.assignments[d]||[]).forEach(a => { if (a.kind==='emp') assigned.add(a.resource); }));
   // Idle the way the KPI strip counts it: the crew list, less whoever on it is booked.
   const idle = (state.board.employees||[]).filter(e => !assigned.has(e.name)).length;
-  return { today: todayStr(), jobs, conflicts: conflicts.slice(0,40), unstaffed: unstaffed.slice(0,30), capacity: { totalEmployees: total, assignedThisWeek: assigned.size, idleThisWeek: idle } };
+  // What the board could not read, so the advice does not take a job drawn at
+  // 0% (its daily entries unread) for one falling behind.
+  return { today: todayStr(), jobs, conflicts: conflicts.slice(0,40), unstaffed: unstaffed.slice(0,30), capacity: { totalEmployees: total, assignedThisWeek: assigned.size, idleThisWeek: idle }, unreadable: boardUnreadParts() };
 }
 async function generateAI() { state.aiLoading = true; render();
   try { state.ai = await api('/api/ai/scheduler-insights', { method:'POST', body: JSON.stringify(buildAISnapshot()) }); }
@@ -4151,7 +4170,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => { state.view = 
 document.getElementById('logoutBtn').onclick = () => { localStorage.removeItem('fct_token'); localStorage.removeItem('fct_user'); location.replace('index.html'); };
 if (user) document.getElementById('avatar').textContent = (user.username||'U').slice(0,2).toUpperCase();
 Object.assign(window, { addOtherWork, railOffWhy, dropBoardRow, setBoardRow, toggleRowPicker, closeRowPicker, onRowPickTick, onRowPickSearch, onRowPickKey, openLoginReview, closeLoginReview, moveLoginBookings, setLoginMatch, onJobTimeInput, clearJobTime, onJobTimeCell, onJobNoteKey, onJobNoteCell, onJobNoteInput, onJobNoteModalKey, setBoardSpan, openJobTimes, toggleGrp, toggleDivGrp, toggleRail, toggleRailIdle, setRailTab, onRailSearch, crewDrop, openAssignJob, openAssignResource, closeAssign, updatePickList, pickAdd, pickKey, onPickRJob, rConfirmAdd, removeAssignment, removePersonAssignment, toggleHalf, afterMutate, renderModal, setSpan, setCode, toggleEquipPick, filterEquipPick, attachEquip, applyCrewFromPicker, saveCurrentAsCrew, clearCell, toggleMoreOptions, openCrewsModal, closeCrews, deleteCrew,
-  newCrew, editCrew, cancelCrewEdit, saveCrewEdit, addCrewMember, removeCrewMember, updateCrewPickList, crewPickKey, onCrewName, copyWeekForward, openDispatchModal, closeDispatch, doPrint, doEmail, autoFill, toggleHideComplete, dismissHint, setCompact });
+  newCrew, editCrew, cancelCrewEdit, saveCrewEdit, addCrewMember, removeCrewMember, updateCrewPickList, crewPickKey, onCrewName, copyWeekForward, openDispatchModal, closeDispatch, doPrint, doEmail, autoFill, toggleHideComplete, dismissHint, setCompact, refreshData });
 wireBoardDnD();
 const _schedBoot = loadAll();
 

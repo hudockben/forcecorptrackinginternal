@@ -20,8 +20,11 @@
  *   3. Unknown is not zero. A failed, timed-out or part read is named under
  *      `unreadable`, never drawn as 0, and never kept.
  *   4. The office's day: Monday reads Friday, and 23:30 Eastern is still that
- *      day (the server's UTC one has turned over). The driver's own hauls and
- *      the scheduler's board use the office day too.
+ *      day (the server's UTC one has turned over). The job pages' holidays
+ *      are passed over too (api/lib/work-calendar.js): Monday 2026-12-28
+ *      reads Thu Dec 24, a Tuesday after a Monday holiday reads the Friday,
+ *      on the Mathis page's card and the floating window's. The driver's own
+ *      hauls and the scheduler's board use the office day too.
  *   5. The two caches: the engine part shared only by logins that would read
  *      exactly the same; the digest part never shared, and missed after any
  *      level change (share.accessMark).
@@ -684,6 +687,43 @@ console.log('\n══════════ the office\'s day ═════�
   const sat = B.daysAt(Date.parse('2026-12-19T15:00:00Z'));
   const sun = B.daysAt(Date.parse('2026-12-20T15:00:00Z'));
   assert('Saturday and Sunday read Friday too', sat.prev === '2026-12-18' && sun.prev === '2026-12-18', `${sat.prev} ${sun.prev}`);
+
+  // The job pages' holidays are no working day (api/lib/work-calendar.js, the
+  // Schedule tab's list): Monday 28 December 2026 reads Thursday the 24th,
+  // Christmas being on the Friday. Both cards: the Mathis page's (every
+  // division) and the floating window's (division=turf).
+  NOW = Date.parse('2026-12-28T15:00:00Z');   // Monday 28 December, 10:00 Eastern
+  const xmasPage = await brief({ turf: 'level3' });
+  const xmasWin = await brief({ turf: 'level3' }, { query: { division: 'turf' } });
+  NOW = WED;
+  for (const [what, r] of [['the Mathis page', xmasPage], ['the floating window (division=turf)', xmasWin]]) {
+    const xb = r.body && r.body.briefing;
+    const nd = line(section(r, 'turf'), 'noDaily');
+    assert(`Monday 2026-12-28, ${what}: the previous working day is Thu Dec 24 (Christmas, Fri Dec 25, passed over)`,
+      xb && xb.today === '2026-12-28' && xb.prev === '2026-12-24' && xb.prevLabel === 'Thu Dec 24', JSON.stringify(xb).slice(0, 200));
+    assert('  its dailies line names Thu Dec 24, never Fri Dec 25', nd && /^No daily entry for Thu Dec 24 on /.test(nd.text) && !/Dec 25/.test(JSON.stringify(r.body)),
+      JSON.stringify(nd));
+  }
+  assert('  the daily entries read ends on Thursday the 24th', runs.some(r => r.input.dataset === 'daily_entries' && r.input.date_to === '2026-12-24'),
+    JSON.stringify(runs.filter(r => r.input.dataset === 'daily_entries').map(r => [r.input.date_from, r.input.date_to])));
+  const xmasLate = B.daysAt(Date.parse('2026-12-29T04:30:00Z'));   // 23:30 Eastern, still Monday
+  assert('  23:30 Eastern that Monday (Tuesday in UTC): still Thu Dec 24', xmasLate.today === '2026-12-28' && xmasLate.prev === '2026-12-24', JSON.stringify(xmasLate));
+
+  // A Tuesday after a Monday holiday reads the Friday before it.
+  NOW = Date.parse('2027-01-19T15:00:00Z');   // Tuesday after Martin Luther King Jr. Day
+  const mlkPage = await brief({ turf: 'level3' });
+  const mlkWin = await brief({ turf: 'level3' }, { query: { division: 'turf' } });
+  NOW = WED;
+  for (const [what, r] of [['the Mathis page', mlkPage], ['the floating window', mlkWin]]) {
+    const xb = r.body && r.body.briefing;
+    const nd = line(section(r, 'turf'), 'noDaily');
+    assert(`Tuesday 2027-01-19 (after Monday's holiday), ${what}: the previous working day is Fri Jan 15`,
+      xb && xb.prev === '2027-01-15' && xb.prevLabel === 'Fri Jan 15' && nd && /^No daily entry for Fri Jan 15 on /.test(nd.text), JSON.stringify([xb && xb.prev, nd]));
+  }
+  const labor = B.daysAt(Date.parse('2026-09-08T15:00:00Z'));
+  assert('Tuesday after Labor Day 2026 reads Fri Sep 4', labor.prev === '2026-09-04' && labor.prevLabel === 'Fri Sep 4', JSON.stringify(labor));
+  const plain = B.daysAt(Date.parse('2026-12-22T15:00:00Z'));
+  assert('an ordinary Tuesday reads the Monday', plain.prev === '2026-12-21', JSON.stringify(plain));
 
   // The digests themselves, the office's day (stopped clock): the driver's own
   // hauls and the scheduler's default.

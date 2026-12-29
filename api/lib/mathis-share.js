@@ -857,7 +857,7 @@ function readLibraryKeys(c, input, out) {
  * with, the answer is its owner's only. An error (an unknown topic) carries
  * no help: the division alone.
  */
-function helpKeys(c, input, out) {
+function pageHelpKeys(c, input, out) {
   const authz = c.authz;
   const owner = authz && authz.userId;
   // On the Mathis page there is no page division: owner-only (default 5).
@@ -868,6 +868,15 @@ function helpKeys(c, input, out) {
   const named = helpOf().readBack(d, shown.text, out.helpUses);
   if (!named) return [onlyKey(owner)];
   return [{ key: `n:${d}` }].concat(helpOf().keysForUses(d, named).map(key => ({ key })));
+}
+// On the Executive page every help answer is also its owner's only
+// (only:<owner>), as every Executive answer is in a share (owner,
+// 2026-12-17), though the text is page layout with no figure.
+function helpKeys(c, input, out) {
+  const keys = pageHelpKeys(c, input, out);
+  if (c.division !== 'executive') return keys;
+  const mine = onlyKey(c.authz && c.authz.userId);
+  return keys.some(k => k.key === mine.key) ? keys : keys.concat([mine]);
 }
 
 function queryDataKeys(c, input, out) {

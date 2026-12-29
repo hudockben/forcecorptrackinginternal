@@ -3915,8 +3915,10 @@ console.log('\n══════════ employees, and who may see what th
 console.log('\n══════════ the help text is still true ══════════');
 {
   const help = require(root('api/lib/mathis-help.js'));
+  // Every page written up: the four job pages and (6.3) every other panel
+  // page, each control's claim grepped in its own page.
   const pages = Object.fromEntries(
-    help.JOB_PAGES.map(f => [f, fs.readFileSync(root(f), 'utf8')]));
+    [...new Set(help.JOB_PAGES.concat(Object.values(help.PAGE_FOR)))].map(f => [f, fs.readFileSync(root(f), 'utf8')]));
   const files = { 'documents.js': fs.readFileSync(root('documents.js'), 'utf8') };
   // A login at one level in one division (6.1: the help is written at the
   // asker's level).
@@ -3924,8 +3926,9 @@ console.log('\n══════════ the help text is still true ══
     divisionRoles: { [d]: lvl }, allowedDivisions: [d], isPlatformAdmin: false });
   const textAt = (d, lvl, topic) => (help.helpFor(at(d, lvl), d, topic) || { text: '' }).text;
 
-  assert('the pages the help describes all exist',
-    help.JOB_PAGES.length === 4 && Object.values(pages).every(src => src.length > 1000));
+  assert('the pages the help describes all exist (the four job pages and the thirteen others)',
+    help.JOB_PAGES.length === 4 && help.OFFICE_DIVISIONS.length === 13 && Object.keys(pages).length === 17
+      && Object.values(pages).every(src => src.length > 1000));
 
   // Every control the help can name says where it is, and that string is in
   // the page of every division it is said to be on (or in the file that page
@@ -3964,6 +3967,20 @@ console.log('\n══════════ the help text is still true ══
         const want = `data-key="${m[1].toLowerCase()}"`;
         assert(`  ${topic}: the "${m[1]}" sub-tab it names is claimed (${want})`, t.claims.includes(want), JSON.stringify(t.claims));
       }
+    }
+  }
+  // The other pages' topics: each claim in that page, and every control a
+  // sentence names one of that page's own.
+  for (const d of help.OFFICE_DIVISIONS) {
+    const page = help.PAGE_FOR[d];
+    for (const [topic, t] of Object.entries(help.OFFICE_TOPICS[d])) {
+      for (const claim of t.claims) {
+        assert(`  "${claim}" (${d} ${topic}) is still on ${page}`, pages[page].includes(claim), 'the help text says it is there');
+      }
+      const named = t.sentences.flatMap(x => [...x.text.matchAll(/\{(?:(?:list|level):)?([^}]+)\}/g)].flatMap(m => m[1].split(',')))
+        .concat(t.sentences.flatMap(x => (x.uses || []).concat(x.unless || []))).filter(k => k !== 'mylevel');
+      const unknown = named.filter(k => !help.CONTROLS[k] || !help.CONTROLS[k].divisions.includes(d));
+      assert(`${d} ${topic}: every control its sentences name is in ${page}'s inventory`, named.length > 0 && unknown.length === 0, unknown.join(', '));
     }
   }
   // A page-specific control must NOT be claimed of every page: caught on the
@@ -4038,10 +4055,12 @@ console.log('\n══════════ the help text is still true ══
       help.JOB_PAGES.every(f => ungated.test(pages[f])), help.JOB_PAGES.filter(f => !ungated.test(pages[f])).join(', '));
   }
 
-  // Nothing is written about the other divisions' screens, and pretending
-  // otherwise is exactly the failure this whole file exists to prevent.
-  assert('help is offered only for the pages actually written up',
-    help.topicsFor(at('paving', 'level2'), 'paving').length > 0 && help.topicsFor(at('quarry', 'level3'), 'quarry').length === 0
+  // Nothing is written about a screen that is not written up (the Purchase
+  // Orders page), and a page's help is its own: pretending otherwise is
+  // exactly the failure this whole file exists to prevent.
+  assert('help is offered only for the pages actually written up, each from its own page',
+    help.topicsFor(at('paving', 'level2'), 'paving').length > 0 && help.topicsFor(at('purchase_orders', 'level3'), 'purchase_orders').length === 0
+      && help.topicsFor(at('quarry', 'level3'), 'quarry').length > 0
       && help.helpFor(at('quarry', 'level3'), 'quarry', 'purchase_orders') === null,
     'a quarry answer built from the paving page is an invented menu path');
   assert('  and not for a job page this login does not hold',
@@ -4078,14 +4097,125 @@ console.log('\n══════════ the help tool and the page context
   assert('  and the turn still answers', res.statusCode === 200, String(res.statusCode));
 }
 {
-  // Nothing is written about the quarry screen, so no tool — and rule 9 then
-  // makes the honest answer the only one available.
-  const roles = { quarry: 'level3' };
-  await call({ message: 'where is the crush report button', division: 'quarry' },
+  // Nothing is written about the Purchase Orders page, so no tool — and rule
+  // 9 then makes the honest answer the only one available.
+  const roles = { purchase_orders: 'level3' };
+  await call({ message: 'where is the approve button', division: 'purchase_orders' },
     { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles } });
   assert('a page with nothing written up is offered no help tool',
     !(sent[0].tools || []).some(t => t.name === 'get_help'),
-    'a quarry answer built from the paving page is an invented menu path');
+    'an answer built from another page is an invented menu path');
+  // The quarry screen is written up since 6.3: its own topics, never a job
+  // page's.
+  const q = { quarry: 'level3' };
+  await call({ message: 'where is the crush report button', division: 'quarry' },
+    { token: tokenFor({ divisionRoles: q }), sqlOpts: { divisionRoles: q } });
+  const qt = (sent[0].tools || []).find(t => t.name === 'get_help');
+  assert('  while the Quarry page offers its own topics (6.3), none of a job page\'s',
+    qt && qt.input_schema.properties.topic.enum.includes('tracking') && !qt.input_schema.properties.topic.enum.includes('purchase_orders'),
+    qt && JSON.stringify(qt.input_schema.properties.topic.enum));
+}
+// ── 11h. Help on every other panel page, and the Safety Center's two sides (6.3)
+console.log('\n══════════ help on every other panel page (6.3) ══════════');
+{
+  // The tab the page reports, on a page with no .tab-panel: checked against
+  // that page's own tabs and the need each is drawn for.
+  const ap = { payroll: 'level1' };
+  await call({ message: 'how do I un-approve this', division: 'payroll', pageContext: { tab: 'approved' } },
+    { token: tokenFor({ role: 'level1', divisionRoles: ap }), sqlOpts: { divisionRoles: ap } });
+  const pt = (sent[0].tools || []).find(t => t.name === 'get_help');
+  assert('Payroll\'s Approved tab: this_tab is offered, about the review queue',
+    pt && pt.input_schema.properties.topic.enum[0] === 'this_tab' && /this_tab \(the tab they are on: the review queue/.test(pt.description),
+    pt && pt.description.slice(-300));
+  const script = [
+    { text: '', tools: [{ name: 'get_help', input: { topic: 'this_tab' } }], stop: 'tool_use' },
+    { text: 'Use Un-approve on the row.', stop: 'end_turn' },
+  ];
+  await call({ message: 'how do I un-approve this', division: 'payroll', pageContext: { tab: 'approved' } },
+    { token: tokenFor({ role: 'level1', divisionRoles: ap }), sqlOpts: { divisionRoles: ap }, script });
+  const back = JSON.stringify(sent[1] || {});
+  assert('  and it reads Payroll\'s own text, with Payroll\'s limits', /Un-approve[^a-z]{1,12} puts an entry back into Pending/.test(back)
+    && /the Payroll page only/.test(back) && !/job pages/.test(back), back.slice(back.indexOf('review_queue') - 20, back.indexOf('review_queue') + 300));
+  await call({ message: 'what is on this tab', division: 'payroll', pageContext: { tab: 'cost' } },
+    { token: tokenFor({ role: 'level1', divisionRoles: ap }), sqlOpts: { divisionRoles: ap } });
+  const nt = (sent[0].tools || []).find(t => t.name === 'get_help');
+  assert('  a tab Payroll does not have chooses nothing', nt && !nt.input_schema.properties.topic.enum.includes('this_tab'));
+}
+{
+  // The Safety Center: a supervisor is answered as a division, the crew as
+  // their own records, from the roles read this turn whatever the widget.
+  const ALL_RENDERS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make', 'po-file', 'tags'];
+  const seedOf = () => String((sent[0].messages.find(m => typeof m.content === 'string' && /QUESTION:/.test(m.content)) || {}).content || '');
+  const datasets = () => {
+    const q = (sent[0].tools || []).find(t => t.name === 'query_data');
+    return q ? q.input_schema.properties.dataset.enum : [];
+  };
+  const SAFETY_SETS = ['safety_documents', 'safety_signatures', 'safety_hours'];
+  for (const [who, lvl] of [['a supervisor (level 3)', 'level3'], ['a supervisor (admin)', 'admin']]) {
+    const r = { safety: lvl };
+    await call({ message: 'who has not signed this week', division: 'safety', renders: ALL_RENDERS, pageContext: { tab: 'report' } },
+      { token: tokenFor({ role: lvl, divisionRoles: r }), sqlOpts: { divisionRoles: r } });
+    const seed = seedOf();
+    const ht = (sent[0].tools || []).find(t => t.name === 'get_help');
+    assert(`Safety Center, ${who}: division mode, not "your entries"`,
+      /The user is looking at the safety division\./.test(seed) && !/Only their OWN records/.test(seed), seed.slice(0, 300));
+    assert('  with the supervisor\'s records and help: the sign-off datasets, and this_tab on the Sign-Off Report',
+      SAFETY_SETS.every(x => datasets().includes(x)) && ht && ht.input_schema.properties.topic.enum[0] === 'this_tab'
+        && ht.input_schema.properties.topic.enum.includes('reports'), JSON.stringify([datasets(), ht && ht.input_schema.properties.topic.enum]));
+  }
+  for (const [who, body] of [['an older widget (no renders, no tab)', {}], ['a new widget', { renders: ALL_RENDERS, pageContext: { tab: 'report' } }]]) {
+    const r = { safety: 'level1' };
+    await call(Object.assign({ message: 'who has not signed this week', division: 'safety' }, body),
+      { token: tokenFor({ role: 'level1', divisionRoles: r }), sqlOpts: { divisionRoles: r } });
+    const seed = seedOf();
+    const tools = (sent[0].tools || []).map(t => t.name);
+    const ht = (sent[0].tools || []).find(t => t.name === 'get_help');
+    assert(`Safety Center crew, ${who}: personal mode, their own records only`,
+      /Only their OWN records are available here/.test(seed) && /use get_my_records with area "safety"/.test(seed), seed.slice(0, 300));
+    assert('  offered no division tools: no division figures, none of the sign-off datasets',
+      !tools.includes('get_division_figures') && !SAFETY_SETS.some(x => datasets().includes(x)) && tools.includes('get_my_records'), tools.join(', '));
+    assert('  and no help about the supervisor\'s tabs (no reports topic, no this_tab on the Sign-Off Report)',
+      !ht || (!ht.input_schema.properties.topic.enum.includes('reports') && !ht.input_schema.properties.topic.enum.includes('this_tab')),
+      ht && JSON.stringify(ht.input_schema.properties.topic.enum));
+  }
+  {
+    // An explicit crew grant beats platform admin in the Safety Center.
+    const r = { safety: 'level1' };
+    await call({ message: 'x', division: 'safety' },
+      { token: tokenFor({ role: 'admin', isPlatformAdmin: true, divisionRoles: r }), sqlOpts: { divisionRoles: r, isPlatformAdmin: true } });
+    assert('  a platform admin whose Safety Center grant is crew is crew there (safetyCapabilities)',
+      /Only their OWN records are available here/.test(seedOf()), seedOf().slice(0, 200));
+  }
+  {
+    // A platform admin with no Safety Center grant at all is a supervisor
+    // there (safetyCapabilities: the platform-admin default fills in where
+    // the map says nothing), as the page and the panel draw them; a rule
+    // read off the role map alone would answer them as crew.
+    const r = { turf: 'admin' };
+    await call({ message: 'who has not signed this week', division: 'safety' },
+      { token: tokenFor({ role: 'admin', isPlatformAdmin: true, divisionRoles: r }), sqlOpts: { divisionRoles: r, isPlatformAdmin: true } });
+    assert('  a platform admin with no Safety Center grant is a supervisor there: division mode',
+      /The user is looking at the safety division\./.test(seedOf()) && !/Only their OWN records/.test(seedOf()), seedOf().slice(0, 200));
+  }
+  {
+    // An account with no role map never holds the Safety Center (only a
+    // role map grants it), whatever its sign-in role or its divisions list:
+    // the page is refused it, never answered as a division.
+    sent.length = 0;
+    const res = await call({ message: 'who has not signed this week', division: 'safety' },
+      { token: tokenFor({ role: 'level3', divisionRoles: null, allowedDivisions: ['turf'] }), sqlOpts: { divisionRoles: null, divisions: ['safety', 'turf'] } });
+    assert('  an account with no role map, safety in its divisions list, is refused the Safety Center (never division mode)',
+      res.statusCode === 403 && !sent.length, `${res.statusCode} ${sent.length ? seedOf().slice(0, 200) : ''}`);
+  }
+  const tl = require(root('api/lib/mathis-tools.js'));
+  assert('isPersonalPage: the other personal pages stay personal at every level; Safety only below supervisor; nothing else is',
+    ['timesheet', 'fuel', 'driver', 'quarry_sales'].every(d => tl.isPersonalPage({ userId: 1, divisionRoles: { [d]: 'admin' } }, d))
+      && tl.isPersonalPage({ userId: 1, divisionRoles: { safety: 'level2' } }, 'safety') && !tl.isPersonalPage({ userId: 1, divisionRoles: { safety: 'level3' } }, 'safety')
+      && !tl.isPersonalPage({ userId: 1, divisionRoles: { paving: 'level1' } }, 'paving') && tl.isPersonalPage(null, 'safety'));
+  const legacy = Object.assign({ userId: 1 }, require(root('api/lib/auth.js')).accessFromRow({ role: 'level3', divisions: ['safety', 'turf'], division_roles: null }));
+  assert('  a platform admin with no Safety grant (map or none) is not personal there; an account with no role map is',
+    !tl.isPersonalPage({ userId: 1, isPlatformAdmin: true, divisionRoles: { turf: 'admin' } }, 'safety')
+      && !tl.isPersonalPage({ userId: 1, isPlatformAdmin: true, divisionRoles: null }, 'safety') && tl.isPersonalPage(legacy, 'safety'));
 }
 {
   // The tool actually runs, and returns text rather than a digest.
@@ -4189,7 +4319,9 @@ console.log('\n══════════ the help tool and the page context
   for (const [division, roles, want] of cases) {
     await call({ message: 'x', division }, { token: tokenFor({ role: 'level1', divisionRoles: roles }), sqlOpts: { divisionRoles: roles } });
     const pr = JSON.stringify(sent[sent.length - 1] || {});
-    const i = pr.indexOf('permission level');
+    // The level line itself (the get_help tool, on every panel page since
+    // 6.3, speaks of "which permission level a thing needs" too).
+    const i = pr.indexOf('Their permission level');
     const line = i < 0 ? '' : pr.slice(i - 6, pr.indexOf('.', i) + 1);
     const raw = PERSONAL.filter(k => new RegExp(`permission levels?[^.]*\\b${k}\\b`).test(pr));
     assert(`  on the ${division} page (${JSON.stringify(roles)}): ${want ? 'the divisions held, by name' : 'no level line'}, never the page's key`,

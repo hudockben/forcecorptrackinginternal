@@ -30,6 +30,20 @@
  *      With a 34 px home bar (an emulated safe area) the button and its
  *      greeting sit above it.
  *
+ *   4. (step 6, PR 6.3) On the pages with no .tab-panel, the tab the user
+ *      is on is sent with a question: Payroll and Fuel Admin (their
+ *      .tab.active), the Scheduler (its header tab), Executive (its exec
+ *      tab) and the Safety Center (its tab), first the one the page opens on
+ *      and then the one clicked. A Safety supervisor's panel is a division
+ *      panel (its name, the full page link); a crew member's is "your
+ *      entries", with no full page link, and sends the Documents tab.
+ *   5. (6.3 review) The Safety panel follows the page's own answer, not the
+ *      level the browser kept at sign-in: a platform admin with no Safety
+ *      grant gets the division panel; a stored level 3 the server now calls
+ *      crew gets "your entries" with no full page link and no paperclip; a
+ *      stored level 1 the server now calls a supervisor gets both; and an
+ *      answer that lands while the panel is open is followed at once.
+ *
  * On the code before this was fixed, 1 fails on fuel, timesheet, safety,
  * scheduler, driver and quarry-sales (and at phone width on safety), and 2
  * on every page that holds a read back for the focus.
@@ -99,8 +113,12 @@ function deleteCard() {
     sections: [{ key: 'deleted', heading: 'Deleted with it', items: ['The row\'s link to PO-0042'] }] };
 }
 
-const st = { calls: [] };
+// safetyPerms: the Safety Center's permissions in its documents answer (null:
+// none, so the page keeps the level it stored); safetyHoldMs: that answer held
+// back so long; library: the Mathis library says this login has one.
+const st = { calls: [], safetyPerms: null, safetyHoldMs: 0, library: false };
 function stubValue(p, m) {
+  if (p === '/api/safety-documents' && st.safetyPerms) return { documents: [], storageConfigured: true, permissions: st.safetyPerms };
   if (p === '/api/purchase-orders') return m === 'GET' ? { purchaseOrders: [], updatedAt: '2026-12-01T00:00:00.000Z', retiredNumbers: [] } : { ok: true };
   if (p === '/api/daily-rows') return m === 'GET' ? { rows: [], hasMore: false } : { ok: true };
   if (p === '/api/deadlines') return { deadlines: [] };
@@ -125,7 +143,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (p === '/api/ai/mathis' && req.method === 'POST') return res.end(JSON.stringify({ answer: 'The card is ready to confirm.', threadId: 11, proposals: [deleteCard()] }));
     if (p === '/api/ai/mathis-actions') return res.end(JSON.stringify(req.method === 'GET' ? { cards: [] } : { error: 'Not here.' }));
-    if (p === '/api/ai/mathis-library') return res.end('{"error":"No library for this login."}');
+    if (p === '/api/ai/mathis-library') return res.end(st.library ? '{"library":true,"limits":{}}' : '{"error":"No library for this login."}');
+    if (p === '/api/safety-documents' && st.safetyHoldMs) await sleep(st.safetyHoldMs);
     return res.end(JSON.stringify(stubValue(p, req.method)));
   }
   const f = path.join(ROOT, decodeURIComponent(p === '/' ? '/index.html' : p));
@@ -136,6 +155,7 @@ const server = http.createServer(async (req, res) => {
 
 let browser, BASE;
 async function openPage(file, division, width, height, opts = {}) {
+  const user = opts.user || USER;
   // A phone is a phone: a touch screen and a mobile layout (the page lays
   // out wider than the screen there), not just a narrow window.
   const ctx = await browser.newContext(Object.assign({ viewport: { width: width || 1280, height: height || 860 } },
@@ -157,7 +177,7 @@ async function openPage(file, division, width, height, opts = {}) {
       if (typeof fn === 'function' && /^(?:_poll\w*|_poRefreshRetired)$/.test(fn.name)) return 0;
       return was.apply(this, arguments);
     };
-  }, { token: TOKEN, u: USER, division });
+  }, { token: TOKEN, u: user, division });
   await page.goto(BASE + '/' + file);
   await page.waitForFunction(() => window.Mathis && typeof window.Mathis.ask === 'function', null, { timeout: 25000 });
   await sleep(800);
@@ -184,6 +204,16 @@ async function looks(page) {
   }, [LOOK, LABEL]);
 }
 const diff = (a, b) => Object.keys(b).filter(k => a[k] !== b[k]).map(k => `${k}: ${a[k]} (console ${b[k]})`);
+// The open panel's head, as drawn: its name, and whether the full page link
+// and the paperclip are on screen (not just in the page); and the page's own
+// Sign-Off Report tab and level badge on the Safety Center.
+const headOf = page => page.evaluate(() => {
+  const vis = el => Boolean(el) && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const rep = document.getElementById('tabReport');
+  return { where: (document.getElementById('mathis-where') || {}).textContent, full: vis(document.querySelector('#mathis-panel .mathis-full')),
+    clip: vis(document.getElementById('mathis-clip')), report: rep ? rep.style.display !== 'none' : null,
+    badge: (document.getElementById('levelBadge') || {}).textContent, open: vis(document.getElementById('mathis-panel')) };
+});
 const readsSince = (n, re) => st.calls.slice(n).filter(c => c.method === 'GET' && re.test(c.url));
 
 (async () => {
@@ -402,6 +432,113 @@ const readsSince = (n, re) => st.calls.slice(n).filter(c => c.method === 'GET' &
         ok('no page errors', !pg.errors.length, pg.errors.slice(0, 3));
         await ph.ctx.close();
       }
+    }
+
+    // ── 4. (step 6, PR 6.3) the tab on a page with no .tab-panel ─────────
+    const sentFrom = async page => {
+      const n0 = st.calls.length;
+      await page.evaluate(() => window.Mathis.ask('what is on this tab'));
+      await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 20000 });
+      const call = st.calls.slice(n0).find(c => c.method === 'POST' && c.path === '/api/ai/mathis');
+      try { return call ? JSON.parse(call.body) : null; } catch { return null; }
+    };
+    const TAB_CASES = [
+      { file: 'payroll.html', first: 'pending', go: page => page.click('.tab[data-tab="approved"]'), then: 'approved' },
+      { file: 'fuel-admin.html', first: 'pending', go: page => page.click('.tab[data-tab="balancing"]'), then: 'balancing' },
+      { file: 'scheduler.html', first: 'job', go: page => page.click('#tab-crew'), then: 'crew' },
+      { file: 'executive.html', first: 'report', go: page => page.click('#execTabs .exec-tab[data-view="labor"]'), then: 'labor' },
+      { file: 'safety.html', first: 'docs', go: page => page.click('#tabReport'), then: 'report' },
+    ];
+    for (const c of TAB_CASES) {
+      if (only.length && !only.includes(c.file)) continue;
+      console.log(`\n[${c.file}: the tab is sent]`);
+      const { ctx, page } = await openPage(c.file, PAGES[c.file].division);
+      const a = await sentFrom(page);
+      ok(`asked on the tab it opens on: tab "${c.first}" is sent`, a && a.pageContext && a.pageContext.tab === c.first, a && a.pageContext);
+      await c.go(page);
+      await sleep(400);
+      const b = await sentFrom(page);
+      ok(`asked after clicking another: tab "${c.then}" is sent`, b && b.pageContext && b.pageContext.tab === c.then, b && b.pageContext);
+      if (c.file === 'safety.html') {
+        const head = await headOf(page);
+        ok('  a supervisor\'s Safety Center panel is a division panel: its name and the full page link', head.where === 'safety' && head.full, head);
+      }
+      ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
+      await ctx.close();
+    }
+    if (!only.length || only.includes('safety.html')) {
+      console.log('\n[safety.html for the crew]');
+      const crew = Object.assign({}, USER, { role: 'level1', divisionRoles: { safety: 'level1' }, allowedDivisions: ['safety'] });
+      const { ctx, page } = await openPage('safety.html', 'safety', null, null, { user: crew });
+      ok('(setup) the page draws no Sign-Off Report tab for the crew', await page.evaluate(() => document.getElementById('tabReport').style.display === 'none'));
+      const a = await sentFrom(page);
+      const head = await headOf(page);
+      ok('a crew member\'s panel is about their own entries, with no full page link', head.where === 'your entries' && !head.full, head);
+      ok('  and the Documents tab is sent', a && a.pageContext && a.pageContext.tab === 'docs', a && a.pageContext);
+      ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
+      await ctx.close();
+    }
+
+    // ── 5. (6.3 review) the Safety panel follows the page's own answer ─────
+    // The page draws its tabs first from the level the browser kept at
+    // sign-in and then from the server's answer (safetyCapabilities). The
+    // panel reads the tab the page drew, so it follows the server: a
+    // platform admin with no Safety grant is a supervisor; a stored level
+    // that is out of date is put right at once, the full page link and the
+    // paperclip with it, with no reload and no new sign-in.
+    if (!only.length || only.includes('safety.html')) {
+      const safetyLib = require(path.join(ROOT, 'api/lib/safety.js'));
+      const CASES = [
+        { name: 'a platform admin with no Safety Center grant', sup: true,
+          user: Object.assign({}, USER, { role: 'admin', isPlatformAdmin: true, divisionRoles: { turf: 'admin' }, allowedDivisions: ['turf'] }),
+          perms: safetyLib.safetyCapabilities({ isPlatformAdmin: true, divisionRoles: { turf: 'admin' } }) },
+        { name: 'stored login level 3, the server now says crew', sup: false,
+          user: Object.assign({}, USER, { role: 'level3', divisionRoles: { safety: 'level3' }, allowedDivisions: ['safety'] }),
+          perms: safetyLib.safetyCapabilities({ divisionRoles: { safety: 'level1' } }) },
+        { name: 'stored login level 1, the server now says supervisor', sup: true,
+          user: Object.assign({}, USER, { role: 'level1', divisionRoles: { safety: 'level1' }, allowedDivisions: ['safety'] }),
+          perms: safetyLib.safetyCapabilities({ divisionRoles: { safety: 'level3' } }) },
+      ];
+      for (const c of CASES) {
+        console.log(`\n[safety.html: ${c.name}]`);
+        st.safetyPerms = c.perms; st.library = true;
+        try {
+          const { ctx, page } = await openPage('safety.html', 'safety', null, null, { user: c.user });
+          await page.waitForFunction(sup => (document.getElementById('levelBadge') || {}).textContent === (sup ? 'Supervisor' : 'Crew'), c.sup, { timeout: 8000 }).catch(() => {});
+          const a = await sentFrom(page);
+          // The paperclip waits on the library's answer (asked when the panel opens).
+          if (c.sup) await page.waitForFunction(() => { const b = document.getElementById('mathis-clip'); return b && !b.hidden; }, null, { timeout: 4000 }).catch(() => {});
+          await sleep(300);
+          const h = await headOf(page);
+          ok('(setup) the page took the server\'s answer: ' + (c.sup ? 'Supervisor, with the Sign-Off Report tab' : 'Crew, no Sign-Off Report tab'),
+            h.badge === (c.sup ? 'Supervisor' : 'Crew') && h.report === c.sup, h);
+          ok(c.sup ? 'the panel is a division panel: "safety", the full page link and the paperclip on screen'
+            : 'the panel is about their own entries: "your entries", no full page link, no paperclip',
+            h.open && (c.sup ? h.where === 'safety' && h.full && h.clip : h.where === 'your entries' && !h.full && !h.clip), h);
+          ok('  and the tab the page is on is sent (Documents)', a && a.pageContext && a.pageContext.tab === 'docs', a && a.pageContext);
+          ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
+          await ctx.close();
+        } finally { st.safetyPerms = null; st.library = false; }
+      }
+      // The answer lands while the panel is open: the panel follows at once.
+      console.log('\n[safety.html: the server\'s answer lands while the panel is open]');
+      st.safetyPerms = safetyLib.safetyCapabilities({ divisionRoles: { safety: 'level3' } }); st.library = true; st.safetyHoldMs = 4000;
+      try {
+        const user = Object.assign({}, USER, { role: 'level1', divisionRoles: { safety: 'level1' }, allowedDivisions: ['safety'] });
+        const { ctx, page } = await openPage('safety.html', 'safety', null, null, { user });
+        await page.click('#mathis-launch');
+        await sleep(300);
+        const before = await headOf(page);
+        ok('(setup) opened before the answer, on the stored crew level: "your entries", no full page link', before.open && before.badge === 'Crew'
+          && before.where === 'your entries' && !before.full, before);
+        await page.waitForFunction(() => (document.getElementById('levelBadge') || {}).textContent === 'Supervisor', null, { timeout: 12000 }).catch(() => {});
+        await sleep(600);
+        const after = await headOf(page);
+        ok('once the server says supervisor, the open panel shows "safety", the full page link and the paperclip, without being reopened',
+          after.open && after.badge === 'Supervisor' && after.where === 'safety' && after.full && after.clip, after);
+        ok('no page errors', !page.errors.length, page.errors.slice(0, 3));
+        await ctx.close();
+      } finally { st.safetyPerms = null; st.library = false; st.safetyHoldMs = 0; }
     }
 
     if (!only.length || only.includes('safety.html')) {

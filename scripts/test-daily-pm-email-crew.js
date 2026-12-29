@@ -290,6 +290,10 @@ const NAMES = /Ann Example|Bo Example|Loader 1/;
     typeof oldSalesEmail === 'string' && oldSalesEmail.split(HIDDEN).length - 1 === 4, oldSalesEmail && J(cardLines(oldSalesEmail)));
   // The same page builds this checkout's email when its builder is swapped
   // in: what the server must turn the old email into, byte for byte.
+  // This checkout's builder hands _schedCalcRow the drawn job's planner days
+  // (_schedPlannerDays), which the old page has not: it is brought in too.
+  // The old page's _schedCalcRow ignores them, so the figures stay its own.
+  pages.oldSales.window.eval(fnSource(NEW_PAGE, '_schedPlannerDays'));
   pages.oldSales.window.eval(fnSource(NEW_PAGE, 'printDailyPMReport').replace('function printDailyPMReport(', 'function printDailyPMReport_now('));
   const sameBut = (a, b) => typeof a === 'string' && typeof b === 'string' && a.replace(/Generated [^<]*/, '') === b.replace(/Generated [^<]*/, '');
   let r = await send('turf_daily_pm', oldSalesEmail);
@@ -467,6 +471,8 @@ const NAMES = /Ann Example|Bo Example|Loader 1/;
   const oldPave = built(pv.oldSales);
   assert(`(control) the Paving page at ${PAVE_BASE}, signed in as sales, emails "${HIDDEN}" under Crew and Equipment`,
     typeof oldPave === 'string' && oldPave.split(HIDDEN).length - 1 === 4, oldPave && J(cardLines(oldPave)));
+  // As for Turf: the builder's _schedPlannerDays comes with it.
+  pv.oldSales.window.eval(fnSource(NEW_PAVE, '_schedPlannerDays'));
   pv.oldSales.window.eval(fnSource(NEW_PAVE, 'printDailyPMReport').replace('function printDailyPMReport(', 'function printDailyPMReport_now('));
   const pExpected = built(pv.oldSales, 'printDailyPMReport_now');
   assert('(control) this checkout\'s Paving builder in that page leaves both lines out', typeof pExpected === 'string'

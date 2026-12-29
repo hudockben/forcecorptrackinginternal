@@ -11,6 +11,8 @@
  *   - bid vs running quantity, % complete, current & recent pace
  *   - crew productivity (units / laborer-day) from logged labor hours
  *   - crew + equipment history
+ *   (all four from the jobs' daily entries in the daily_tracking table, where
+ *   the job pages keep them: readDailyAgg)
  *   - sub-code start_date / target_date and the project deadline
  *   - planned working days remaining (from each job's Projection Planner)
  *   - required pace, gap and status (on-track / at-risk / behind / …)
@@ -121,11 +123,12 @@ function workingDaysBetween(fromStr, toStr) {
 }
 
 // ── Pacing helpers (compact ports of tracker.html's schedule math) ──────────
+// `a` is one sub code's summary (codeSummary / summaryOf below).
 function ppProd(a) {
-  const laborHours = a.labor_hours || 0, doneQty = a.running_qty || 0, daysWorked = a.dates.size;
+  const laborHours = a.labor_hours || 0, doneQty = a.running_qty || 0, daysWorked = a.days || 0;
   if (laborHours > 0 && doneQty > 0) return (doneQty / laborHours) * 8;
-  const crewDaysTotal = a.crewDays.size;
-  const avgCrew = (daysWorked > 0 && crewDaysTotal > 0) ? crewDaysTotal / daysWorked : a.employees.size;
+  const crewDaysTotal = a.crewDays || 0;
+  const avgCrew = (daysWorked > 0 && crewDaysTotal > 0) ? crewDaysTotal / daysWorked : a.employees.length;
   if (doneQty > 0 && daysWorked > 0 && avgCrew > 0) return (doneQty / daysWorked) / avgCrew;
   return null;
 }
@@ -166,7 +169,11 @@ async function readIndexIds(sql, companyCode, indexKey, onUnread) {
   return [];
 }
 async function readProjects(sql, companyCode, prefix, indexKey, onUnread) {
-  const ids = await readIndexIds(sql, companyCode, indexKey, onUnread);
+  // Each job once: an index that names a job twice drew it twice on the
+  // board, and Mathis's scheduler summary counted its sub codes twice.
+  const listed = new Set();
+  const ids = (await readIndexIds(sql, companyCode, indexKey, onUnread))
+    .filter(id => !listed.has(String(id)) && listed.add(String(id)));
   if (!ids.length) return [];
   const keys = ids.map(id => companyCode + ':' + prefix + id);
   const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
@@ -179,25 +186,271 @@ async function readProjects(sql, companyCode, prefix, indexKey, onUnread) {
     .filter(v => v && typeof v === 'object' && v.archived !== true);
 }
 
-function aggregateDailyRows(rows) {
-  const agg = {};
+// A job's daily rows added up by cost code + sub code, as the job pages'
+// Schedule tab adds them (_schedPaceForProject in tracker.html, paving.html,
+// kiewit-pinetree.html and kiewit-mansio.html): every row's quantity and
+// labor hours, the days worked, who worked and with what.
+function aggOf(agg, costCode, subCode) {
+  const key = (costCode || '') + '||' + (subCode || '');
+  if (!agg[key]) agg[key] = {
+    running_qty: 0, labor_hours: 0, dates: new Set(),
+    employees: new Set(), equipment: new Set(), crewDays: new Set(), dailyByDate: {},
+  };
+  return agg[key];
+}
+function aggregateDailyRows(rows, into) {
+  const agg = into || {};
   (rows || []).forEach(row => {
-    const key = (row.cost_code || '') + '||' + (row.sub_code || '');
-    if (!agg[key]) agg[key] = {
-      running_qty: 0, labor_hours: 0, dates: new Set(),
-      employees: new Set(), equipment: new Set(), crewDays: new Set(), dailyByDate: {},
-    };
-    const a = agg[key];
+    if (!row || typeof row !== 'object') return;
+    const a = aggOf(agg, row.cost_code, row.sub_code);
     const qty = parseFloat(row.quantity) || 0;
     a.running_qty += qty;
     a.labor_hours += parseFloat(row.labor_hours) || 0;
     if (row.date) { a.dates.add(row.date); a.dailyByDate[row.date] = (a.dailyByDate[row.date] || 0) + qty; }
-    const emp = (row.employee || '').trim();
+    const emp = String(row.employee || '').trim();
     if (emp) { a.employees.add(emp); a.crewDays.add(row.date + '||' + emp); }
-    const eq = (row.equipment || '').trim();
+    const eq = String(row.equipment || '').trim();
     if (eq) a.equipment.add(eq);
   });
   return agg;
+}
+// One day of one code's rows, as readDailyAgg reads them for a job whose
+// record still carries rows: the same sums as the rows one at a time
+// (aggregateDailyRows), names trimmed the same way.
+function addDayGroup(agg, g) {
+  const a = aggOf(agg, g.cost_code, g.sub_code);
+  const qty = Number(g.qty) || 0;
+  a.running_qty += qty;
+  a.labor_hours += Number(g.hours) || 0;
+  const day = g.day ? String(g.day) : '';
+  if (day) { a.dates.add(day); a.dailyByDate[day] = (a.dailyByDate[day] || 0) + qty; }
+  cleanNames(g.employees).forEach(emp => { a.employees.add(emp); a.crewDays.add(day + '||' + emp); });
+  cleanNames(g.equipment).forEach(eq => a.equipment.add(eq));
+}
+// What the figures take from a sub code's rows (buildSubCode, ppProd): the
+// quantity and labor hours, the days worked, the crew-days (each person once
+// a day), who worked and with what, and the quantity of each of the last
+// seven days worked, oldest first (the recent pace).
+const cleanNames = list => [...new Set((Array.isArray(list) ? list : [])
+  .map(n => String(n == null ? '' : n).trim()).filter(Boolean))].sort();
+function summaryOf(a) {
+  const byDay = Object.entries(a.dailyByDate).sort(([x], [y]) => x.localeCompare(y));
+  return {
+    running_qty: a.running_qty, labor_hours: a.labor_hours, days: a.dates.size, crewDays: a.crewDays.size,
+    employees: [...a.employees], equipment: [...a.equipment], lastQty: byDay.slice(-7).map(([, q]) => q),
+  };
+}
+// The same, from a code's group as the database adds it up (readDailyAgg).
+function codeSummary(g) {
+  return {
+    running_qty: Number(g.qty) || 0, labor_hours: Number(g.hours) || 0,
+    days: Number(g.days) || 0, crewDays: Number(g.crew_days) || 0,
+    employees: cleanNames(g.employees), equipment: cleanNames(g.equipment),
+    lastQty: (Array.isArray(g.last_qty) ? g.last_qty : []).map(q => Number(q) || 0),
+  };
+}
+// Every character JavaScript's trim() takes off a name (the pages trim the
+// employee and equipment names they add up), for the database's btrim, so a
+// crew-day is counted there exactly as the page counts it.
+const JS_TRIM_CHARS = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+  + '\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+// ── Daily entries, where the job pages keep them ───────────────────────────
+// The job pages moved their daily rows out of each job's record into the
+// daily_tracking table on 2026-03-16 (api/daily-rows.js); a record saved since
+// carries none (_projBlob). The board went on adding up the record's rows, so
+// every job entered since read 0 done, 0% and a pace of 0, and was called at
+// risk or behind. They are read here as the pages read them: each job's own
+// rows in its own division (company, division and job), every one of them (a
+// deleted row is gone from the table, and there is no date window: a job's
+// first day counts as long as the job is on the board), with the same sums. A
+// day with hours and no quantity (rain, prep) is a day worked, as on the page.
+//
+// One statement for the whole board, added up per job and code in the
+// database: the quantity and labor hours, the days worked, the crew-days,
+// who worked and with what, and the last seven days' quantities. So the board
+// is sent one row per sub code, not one per day or per row.
+//
+// A record that still carries rows (a job no page has opened since the move,
+// or one whose move did not finish) has those counted as well, but never a
+// row twice and never one the table no longer has: not one already moved (its
+// id is in the table), not one deleted since (its tombstone stands), and not
+// one payroll put on the job (payroll's own rows live in the table only; one
+// missing from it was taken off by payroll). A carried row with no id cannot
+// be matched against the table, so it counts only while the job has no rows
+// of its own there. Such a job's table rows come day by day (one more
+// statement, only while some record still carries rows), as a carried row's
+// day may be one the table already has.
+//
+// More groups than the cap (DAILY_CODES_CAP sub codes, DAILY_GROUPS_CAP days
+// for the jobs with carried rows; far beyond any season's active jobs) are not
+// read whole: the jobs read in full keep their figures, the rest get none, and
+// the board names 'part of the daily entries' as unread. A read that fails
+// names 'daily entries'; the page still draws.
+const DAILY_CODES_CAP = 20000;
+const DAILY_GROUPS_CAP = 100000;
+const isPayrollRow = r => (r.timesheet_entry_id != null && r.timesheet_entry_id !== '')
+  || /^ts\d+-/.test(String(r.id == null ? '' : r.id));
+const jobKey = (division, id) => division + '\u0001' + id;
+
+// `cap`, when given (the test), stands for both caps.
+async function readDailyAgg(sql, companyCode, wanted, unreadable, cap) {
+  const codeCap = cap || DAILY_CODES_CAP, dayCap = cap || DAILY_GROUPS_CAP;
+  const byJob = new Map();
+  // Each job once: an index that names a job twice draws it twice, and the
+  // same job asked for twice would add up its rows twice.
+  const seen = new Set();
+  const list = (Array.isArray(wanted) ? wanted : []).filter(w => {
+    if (!w || !w.division || !w.id || seen.has(jobKey(w.division, w.id))) return false;
+    seen.add(jobKey(w.division, w.id));
+    return true;
+  });
+  if (!list.length) return byJob;
+  const carried = [];
+  const carrying = new Set();
+  for (const w of list) {
+    for (const r of Array.isArray(w.proj && w.proj.dailyRows) ? w.proj.dailyRows : []) {
+      if (!r || typeof r !== 'object' || isPayrollRow(r)) continue;
+      carried.push({ key: jobKey(w.division, w.id), division: w.division, row: r, rid: r.id == null ? '' : String(r.id) });
+      carrying.add(jobKey(w.division, w.id));
+    }
+  }
+  const plain = list.filter(w => !carrying.has(jobKey(w.division, w.id)));
+  const withRows = list.filter(w => carrying.has(jobKey(w.division, w.id)));
+  const carriedIds = [...new Set(carried.map(c => c.rid).filter(Boolean))];
+  let codes, groups, held;
+  try {
+    [codes, groups, held] = await Promise.all([
+      plain.length ? sql`
+        WITH r AS (
+          SELECT d.division, d.project_id,
+                 COALESCE(d.cost_code, '') AS cost_code, COALESCE(d.sub_code, '') AS sub_code, d.date,
+                 COALESCE(d.quantity, 0) AS quantity, COALESCE(d.labor_hours, 0) AS labor_hours,
+                 NULLIF(btrim(COALESCE(d.employee, ''), ${JS_TRIM_CHARS}), '')  AS employee,
+                 NULLIF(btrim(COALESCE(d.equipment, ''), ${JS_TRIM_CHARS}), '') AS equipment
+          FROM daily_tracking d
+          JOIN unnest(${plain.map(w => w.division)}::text[], ${plain.map(w => w.id)}::text[]) AS j(division, project_id)
+            ON d.division = j.division AND d.project_id = j.project_id
+          WHERE d.company_code = ${companyCode}
+        ), day AS (
+          SELECT division, project_id, cost_code, sub_code, date, SUM(quantity) AS qty,
+                 row_number() OVER (PARTITION BY division, project_id, cost_code, sub_code ORDER BY date DESC) AS back
+          FROM r GROUP BY division, project_id, cost_code, sub_code, date
+        )
+        SELECT c.division, c.project_id, c.cost_code, c.sub_code, c.qty, c.hours, c.days, c.crew_days,
+               c.employees, c.equipment, l.last_qty
+        FROM (
+          SELECT division, project_id, cost_code, sub_code,
+                 SUM(quantity)::float8 AS qty, SUM(labor_hours)::float8 AS hours,
+                 COUNT(DISTINCT date)::int AS days,
+                 COUNT(DISTINCT (date, employee)) FILTER (WHERE employee IS NOT NULL)::int AS crew_days,
+                 array_agg(DISTINCT employee)  FILTER (WHERE employee IS NOT NULL)  AS employees,
+                 array_agg(DISTINCT equipment) FILTER (WHERE equipment IS NOT NULL) AS equipment
+          FROM r GROUP BY division, project_id, cost_code, sub_code
+        ) c
+        JOIN (
+          SELECT division, project_id, cost_code, sub_code, array_agg(qty::float8 ORDER BY date) AS last_qty
+          FROM day WHERE back <= 7 GROUP BY division, project_id, cost_code, sub_code
+        ) l USING (division, project_id, cost_code, sub_code)
+        ORDER BY c.division COLLATE "C", c.project_id COLLATE "C"
+        LIMIT ${codeCap + 1}
+      ` : [],
+      withRows.length ? sql`
+        SELECT d.division, d.project_id,
+               COALESCE(d.cost_code, '') AS cost_code, COALESCE(d.sub_code, '') AS sub_code,
+               to_char(d.date, 'YYYY-MM-DD') AS day,
+               SUM(COALESCE(d.quantity, 0))::float8    AS qty,
+               SUM(COALESCE(d.labor_hours, 0))::float8 AS hours,
+               array_agg(DISTINCT d.employee)  FILTER (WHERE COALESCE(d.employee, '') <> '')  AS employees,
+               array_agg(DISTINCT d.equipment) FILTER (WHERE COALESCE(d.equipment, '') <> '') AS equipment
+        FROM daily_tracking d
+        JOIN unnest(${withRows.map(w => w.division)}::text[], ${withRows.map(w => w.id)}::text[]) AS j(division, project_id)
+          ON d.division = j.division AND d.project_id = j.project_id
+        WHERE d.company_code = ${companyCode}
+        GROUP BY d.division, d.project_id, 3, 4, 5
+        ORDER BY d.division COLLATE "C", d.project_id COLLATE "C"
+        LIMIT ${dayCap + 1}
+      ` : [],
+      carriedIds.length ? sql`
+        SELECT row_id AS id, NULL::text AS division FROM daily_tracking
+        WHERE company_code = ${companyCode} AND row_id = ANY(${carriedIds}::text[])
+        UNION ALL
+        SELECT record_id AS id, scope AS division FROM record_tombstones
+        WHERE company_code = ${companyCode} AND kind = 'daily_row' AND record_id = ANY(${carriedIds}::text[])
+      ` : [],
+    ]);
+    if (!Array.isArray(codes) || !Array.isArray(groups) || !Array.isArray(held)) throw new Error('daily entries read in a shape it cannot use');
+  } catch (err) {
+    console.warn('[scheduler/board] daily entries read failed:', err.message);
+    noteUnreadable(unreadable, 'daily entries');
+    return byJob;
+  }
+  // Over a cap: the groups come in job order (byte order, as JavaScript
+  // compares these plain ids), so the last job read may be cut short. It and
+  // every job after it (of the ones that read asked for) are left without
+  // figures rather than given part of their codes or days.
+  const cut = new Set();
+  const upToCap = (rows, n, asked) => {
+    if (rows.length <= n) return rows;
+    const last = rows[n - 1] || {};
+    const lastDiv = String(last.division), lastId = String(last.project_id);
+    noteUnreadable(unreadable, 'part of the daily entries');
+    for (const w of asked) {
+      if (w.division > lastDiv || (w.division === lastDiv && w.id >= lastId)) cut.add(jobKey(w.division, w.id));
+    }
+    return rows.slice(0, n);
+  };
+  codes = upToCap(codes, codeCap, plain);
+  groups = upToCap(groups, dayCap, withRows);
+
+  // The jobs with no rows left in their records: one summary per sub code.
+  const plainKeys = new Set(plain.map(w => jobKey(w.division, w.id)));
+  for (const g of codes) {
+    const key = g && jobKey(g.division, String(g.project_id));
+    if (!g || !plainKeys.has(key) || cut.has(key)) continue;
+    if (!byJob.has(key)) byJob.set(key, {});
+    byJob.get(key)[(g.cost_code || '') + '||' + (g.sub_code || '')] = codeSummary(g);
+  }
+
+  // The jobs whose records still carry rows: the table's days, then the
+  // carried rows the table does not have.
+  const rowsKeys = new Set(withRows.map(w => jobKey(w.division, w.id)));
+  const aggs = new Map();
+  const inTable = new Set();
+  groups
+    .filter(g => g && rowsKeys.has(jobKey(g.division, String(g.project_id))))
+    .sort((a, b) => String(a.day || '').localeCompare(String(b.day || '')))
+    .forEach(g => {
+      const key = jobKey(g.division, String(g.project_id));
+      inTable.add(key);
+      if (cut.has(key)) return;
+      if (!aggs.has(key)) aggs.set(key, {});
+      addDayGroup(aggs.get(key), g);
+    });
+  if (carried.length) {
+    const live = new Set(), gone = new Set();
+    for (const h of held) {
+      if (!h || h.id == null) continue;
+      if (h.division == null) live.add(String(h.id));
+      else gone.add(jobKey(String(h.division), String(h.id)));
+    }
+    const counted = new Set();
+    for (const c of carried) {
+      if (cut.has(c.key)) continue;
+      if (c.rid) {
+        if (live.has(c.rid) || gone.has(jobKey(c.division, c.rid)) || counted.has(c.key + '\u0001' + c.rid)) continue;
+        counted.add(c.key + '\u0001' + c.rid);
+      } else if (inTable.has(c.key)) continue;
+      if (!aggs.has(c.key)) aggs.set(c.key, {});
+      aggregateDailyRows([c.row], aggs.get(c.key));
+    }
+  }
+  for (const [key, agg] of aggs) {
+    const out = {};
+    for (const [k, a] of Object.entries(agg)) out[k] = summaryOf(a);
+    byJob.set(key, out);
+  }
+  return byJob;
 }
 
 function buildSubCode(bi, a, ppSched, deadline, todayStr) {
@@ -206,11 +459,11 @@ function buildSubCode(bi, a, ppSched, deadline, todayStr) {
   const coDelta = (bi.change_orders || []).reduce((s, co) => s + (parseFloat(co.qty_delta) || 0), 0);
   const bidQty = baseBidQty + coDelta;
   const runningQty = a ? a.running_qty : 0;
-  const daysWorked = a ? a.dates.size : 0;
+  const daysWorked = a ? a.days : 0;
   const currentPace = daysWorked > 0 ? runningQty / daysWorked : 0;
 
-  const dailySorted = a ? Object.entries(a.dailyByDate).sort(([x], [y]) => x.localeCompare(y)) : [];
-  const last7 = dailySorted.slice(-7).map(([, q]) => q);
+  // The last seven days worked, oldest first (summaryOf / codeSummary).
+  const last7 = a ? a.lastQty.slice(-7) : [];
   const recentPace = last7.length >= 3 ? last7.reduce((s, q) => s + q, 0) / last7.length : currentPace;
 
   const pct = bidQty > 0 ? (runningQty / bidQty) * 100 : 0;
@@ -680,6 +933,10 @@ async function buildBoard(sql, companyCode, todayStr, haulsFrom) {
   const plannedAssignments = [];
   let excludedJobs = 0;
 
+  // The jobs the board draws, first: their daily entries are read for them
+  // alone, in one statement, one row per sub code (readDailyAgg; two more
+  // while some record still carries rows).
+  const onBoard = [];
   SOURCE_DIVISIONS.forEach((src, i) => {
     (divisionProjects[i] || []).forEach(proj => {
       const name = (proj['project-name'] || proj.name || '').trim();
@@ -689,32 +946,35 @@ async function buildBoard(sql, companyCode, todayStr, haulsFrom) {
       // Hidden on purpose from its division dashboard. Counted, not silent, so
       // the board can say why a job a PM expects to see is not on it.
       if (projExcludedFromScheduler(proj)) { excludedJobs++; return; }
+      onBoard.push({ src, proj, name, status, division: src.division, id: String(proj.id || '') });
+    });
+  });
+  const dailyAgg = await readDailyAgg(sql, companyCode, onBoard, unreadable);
 
-      const id = String(proj.id || '');
-      const deadline = proj['end-date'] || null;
-      const ppSchedule = (proj.ppSchedule && typeof proj.ppSchedule === 'object') ? proj.ppSchedule : {};
-      const agg = aggregateDailyRows(proj.dailyRows || []);
+  onBoard.forEach(({ src, proj, name, status, id }) => {
+    const deadline = proj['end-date'] || null;
+    const ppSchedule = (proj.ppSchedule && typeof proj.ppSchedule === 'object') ? proj.ppSchedule : {};
+    const agg = dailyAgg.get(jobKey(src.division, id)) || {};
 
-      const subCodes = (proj.bidItems || []).map(bi => {
-        const k = (bi.cost_code || '') + '||' + (bi.sub_code || '');
-        return buildSubCode(bi, agg[k] || null, ppSchedule[k] || null, deadline, todayStr);
-      });
+    const subCodes = (proj.bidItems || []).map(bi => {
+      const k = (bi.cost_code || '') + '||' + (bi.sub_code || '');
+      return buildSubCode(bi, agg[k] || null, ppSchedule[k] || null, deadline, todayStr);
+    });
 
-      const jobMeta = { division: src.division, id, name };
-      plannedAssignments.push(...plannedAssignmentsFromSchedule(ppSchedule, todayStr, jobMeta));
+    const jobMeta = { division: src.division, id, name };
+    plannedAssignments.push(...plannedAssignmentsFromSchedule(ppSchedule, todayStr, jobMeta));
 
-      // Names seen on this job's daily rows are NOT folded into the roster.
-      // Doing that put people in the Scheduler that nobody could find in
-      // Manage — a name off an old daily row, a typo, somebody long gone —
-      // and there was no way to tell them from the real roster. The roster is
-      // the roster; the board flags anyone booked who has fallen off it.
+    // Names seen on this job's daily rows are NOT folded into the roster.
+    // Doing that put people in the Scheduler that nobody could find in
+    // Manage — a name off an old daily row, a typo, somebody long gone —
+    // and there was no way to tell them from the real roster. The roster is
+    // the roster; the board flags anyone booked who has fallen off it.
 
-      jobs.push({
-        division: src.division, id, name,
-        jobNumber: String(proj['job-number'] || proj.job_number || '').trim(),
-        status: status || 'Active', deadline, subCodes,
-        bidValue: subCodes.reduce((s, c) => s + (c.bidValue || 0), 0),
-      });
+    jobs.push({
+      division: src.division, id, name,
+      jobNumber: String(proj['job-number'] || proj.job_number || '').trim(),
+      status: status || 'Active', deadline, subCodes,
+      bidValue: subCodes.reduce((s, c) => s + (c.bidValue || 0), 0),
     });
   });
 
@@ -775,7 +1035,8 @@ async function buildBoard(sql, companyCode, todayStr, haulsFrom) {
     // What could not be read this time: 'crew roster', 'part of the crew
     // roster', 'the off-scheduler list', 'equipment roster', 'part of the
     // equipment roster', 'time off', 'dust and EES jobs', 'Trucking board',
-    // 'Trucking labor board', 'trucking customers', '<division> job list'.
+    // 'Trucking labor board', 'trucking customers', '<division> job list',
+    // 'daily entries', 'part of the daily entries' (readDailyAgg).
     // Each of those parts is drawn empty (or as far as it was read) above so
     // the page still works; this says the emptiness is a failed read, not a
     // fact (api/lib/mathis-digests.js turns the counts it feeds to unknown).
@@ -850,6 +1111,9 @@ module.exports = async (req, res) => {
 };
 
 module.exports.buildBoard = buildBoard;
+// Exported for scripts/test-sched-board-daily-sql.js: the board's reading of
+// the jobs' daily entries, run on its own with a small cap.
+module.exports.readDailyAgg = readDailyAgg;
 // Exported for scripts/test-sched-trucking.js, which runs both against a fake
 // sql rather than grepping this file for the right-looking strings.
 module.exports.readDustAndEes = readDustAndEes;

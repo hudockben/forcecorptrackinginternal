@@ -338,6 +338,18 @@ module.exports = async (req, res) => {
       if (!capabilities(payload, division).canUpload) {
         return res.status(403).json({ error: 'You do not have permission to change purchase orders' });
       }
+      // Taking an order OFF the list is deleting it, and that takes level 3 or
+      // admin in this division (canManage): the job pages draw the order's ✕
+      // behind perm.canDeleteProject, which is the same rule. Level 2 changes
+      // orders and deletes none, so its save keeps every stored order it
+      // leaves out or names in deletedOrderIds, forced or not: the order stays
+      // stored, goes back to the tab in `orders` (it draws it again) and is
+      // named in `keptOrders`. That covers a tab still open on a build from
+      // before the ✕ was hidden at level 2, whose ✕ deleted through this save,
+      // and a hand-made request. As the gate above, it is the division's own
+      // role that counts: central purchasing deletes on the Purchase Orders
+      // page, one order at a time (DELETE, below).
+      const mayRemoveOrders = capabilities(payload, division).canManage === true;
       const body = req.body || {};
       const { purchaseOrders } = body;
       if (!Array.isArray(purchaseOrders)) {
@@ -399,8 +411,10 @@ module.exports = async (req, res) => {
       const NO_LINES = new Map();
       const lineEditsFor   = id => (lineEditsByOrder && lineEditsByOrder.get(String(id))) || NO_LINES;
       const headerEditsFor = id => (headerEditsByOrder && headerEditsByOrder.get(String(id))) || new Set();
-      const deletedOrders = new Set(newProtocol && Array.isArray(body.deletedOrderIds)
+      const askedDeleted = new Set(newProtocol && Array.isArray(body.deletedOrderIds)
         ? body.deletedOrderIds.slice(0, 5000).map(String) : []);
+      // Below level 3 none of them is taken (mayRemoveOrders).
+      const deletedOrders = mayRemoveOrders ? askedDeleted : new Set();
       const deletedLines = new Map();
       if (newProtocol && body.deletedLineIds && typeof body.deletedLineIds === 'object' && !Array.isArray(body.deletedLineIds)) {
         for (const [id, ids] of Object.entries(body.deletedLineIds).slice(0, 5000)) {
@@ -418,7 +432,9 @@ module.exports = async (req, res) => {
       // or a Mathis card, had just raised on that job. It merges now too: with
       // no version `moved` reads true, so what it never saw is kept. That
       // refuses it nothing; the worst for it is a delete that does not stick.
-      const forced = req.query.force === '1';
+      // Forced only for a login that may delete: a forced save is stored as
+      // sent, and so drops whatever it leaves out (mayRemoveOrders).
+      const forced = req.query.force === '1' && mayRemoveOrders;
       const mergePath = !forced;
       if (!newProtocol) {
         // So the tabs still on a build from before the protocol can be found,
@@ -575,11 +591,19 @@ module.exports = async (req, res) => {
         const jobsOf = (...copies) => [...new Set(copies.flatMap(c => (c ? poSync.poProjectIds(c) : [])))];
         const storedById = new Map(stored.filter(p => p && p.id).map(p => [p.id, p]));
 
-        if (moved && stored.length) {
+        // Below level 3 an order left out is kept whether or not the list moved
+        // (mayRemoveOrders): that save deletes none. `refusedDeletes`: the ones
+        // it set out to delete — named in deletedOrderIds, or left out of a
+        // list nobody else had changed — for the answer and the log.
+        let refusedDeletes = [];
+        if ((moved || !mayRemoveOrders) && stored.length) {
           const sent = new Set(list.map(p => p && p.id).filter(Boolean));
           const unseen = stored.filter(p => p && p.id && !sent.has(p.id) && !deletedOrders.has(String(p.id)));
+          if (!mayRemoveOrders) refusedDeletes = unseen.filter(p => !moved || askedDeleted.has(String(p.id)));
           if (unseen.length) {
-            console.warn(`[purchase-orders] merged ${unseen.length} order(s) the client had not seen for ${blobKey}`);
+            if (unseen.length > refusedDeletes.length) {
+              console.warn(`[purchase-orders] merged ${unseen.length - refusedDeletes.length} order(s) the client had not seen for ${blobKey}`);
+            }
             toWrite = list.concat(unseen);
           }
         }
@@ -1059,7 +1083,7 @@ module.exports = async (req, res) => {
 
         return {
           toWrite, stored, derived, linkRows, jobMovedIds, supersededRows, mintedRows,
-          mergedLines, mergedLinks, mergedFields, mergedLineFigures,
+          mergedLines, mergedLinks, mergedFields, mergedLineFigures, refusedDeletes,
         };
       }
 
@@ -1178,7 +1202,16 @@ module.exports = async (req, res) => {
         });
       }
       const { toWrite, derived, supersededRows,
-              mergedLines, mergedLinks, mergedFields, mergedLineFigures } = result;
+              mergedLines, mergedLinks, mergedFields, mergedLineFigures, refusedDeletes } = result;
+      // A delete below level 3, not taken (mayRemoveOrders): logged as the
+      // pre-protocol saves are, so the tabs still offering it can be found.
+      if (refusedDeletes.length) {
+        try {
+          console.warn(`[po-put] kept ${refusedDeletes.length} ${division} purchase order(s) a save below level 3 left out or named as deleted`
+            + ` — user ${_logText(payload.username || payload.userId, 80) || 'unknown'} (${_logText(companyCode, 40)})`
+            + `, page build ${pageRev(req)}`);
+        } catch { /* a log line */ }
+      }
 
       // What the tab changed, written to the job rows from the order as stored
       // — see writeTabRows. The tab no longer PUTs those rows whole from its
@@ -1339,6 +1372,12 @@ module.exports = async (req, res) => {
         derived,
         ...(orders ? { orders } : {}),
         ...(removedRowIds.length ? { removedRowIds } : {}),
+        // Orders this save set out to delete and did not (mayRemoveOrders):
+        // still stored, and in `orders` for the tab to draw again.
+        ...(refusedDeletes.length ? { keptOrders: refusedDeletes.map(p => ({
+          id: String(p.id), po_number: p.po_number || '',
+          reason: 'Deleting an order takes level 3 or admin in this division.',
+        })) } : {}),
       });
     }
 

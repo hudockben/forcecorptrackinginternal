@@ -36,9 +36,13 @@
  * conversation sees an answer that named "+ Add Delivery" only if they have
  * it too (hn:<division>:<need>, tab:<division>:<tab>).
  *
- * Only the four job pages are written up. A division with nothing here is
- * not offered the tool at all, and the model falls back to saying it cannot
- * walk anyone through that screen — which stays true rather than becoming a
+ * The four job pages are written up here; every other panel page (Trucking,
+ * Dust Control, Quarry, Intercompany, Payroll, Timesheet, Executive,
+ * Scheduler, Fuel, Fuel Admin, Driver, Quarry Sales and the Safety Center)
+ * in ./mathis-help-pages.js, merged in below with its keys prefixed by its
+ * division (step 6, PR 6.3). A division with nothing written up is not
+ * offered the tool at all, and the model falls back to saying it cannot walk
+ * anyone through that screen — which stays true rather than becoming a
  * guess. Served through a tool rather than the system prompt so it costs
  * nothing on the ordinary path.
  */
@@ -46,19 +50,27 @@
 const ctx = require('./mathis-context');
 const auth = require('./auth');
 const policy = require('./mathis-actions/policy');
+const OFFICE = require('./mathis-help-pages').PAGES;
 
 // The pages every claim below is asserted against.
 const JOB_PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
 
-// Divisions this file describes, and the page each one is. Anything else gets
-// no help tool at all.
-const PAGE_FOR = {
+// The job divisions, and the page each one is.
+const JOB_PAGE_FOR = {
   turf:   'tracker.html',
   paving: 'paving.html',
   kiewit: 'kiewit-pinetree.html',
   mansio: 'kiewit-mansio.html',
 };
+const JOB_DIVISIONS = Object.keys(JOB_PAGE_FOR);
+// The other panel pages (./mathis-help-pages.js).
+const OFFICE_DIVISIONS = Object.keys(OFFICE);
+// Divisions this file describes, and the page each one is. Anything else gets
+// no help tool at all.
+const PAGE_FOR = Object.freeze(Object.assign({}, JOB_PAGE_FOR,
+  Object.fromEntries(OFFICE_DIVISIONS.map(d => [d, OFFICE[d].page]))));
 const HELP_DIVISIONS = Object.keys(PAGE_FOR);
+const isOffice = d => typeof d === 'string' && OFFICE_DIVISIONS.includes(d);
 
 // The tabs each page has (mathis-context TAB_LABEL keys). 'bid' is the Bid
 // Items view a job card opens. Infill Inventory and Procurement are Turf's
@@ -68,12 +80,13 @@ const PAGE_TABS = (() => {
   const common = ['home', 'mob-entry', 'cost', 'info', 'schedule', 'po', 'docs', 'trucking',
     'equip', 'labor', 'scale', 'subcode', 'financials', 'customrpt', 'supplier', 'bid'];
   const kiewit = common.concat(['construction']);
-  return {
+  const office = Object.fromEntries(OFFICE_DIVISIONS.map(d => [d, OFFICE[d].tabs.map(t => t[0])]));
+  return Object.assign({
     turf: common.concat(['construction', 'procurement', 'inventory', 'crm']),
     paving: common.concat(['crm']),
     kiewit,
     mansio: kiewit,
-  };
+  }, office);
 })();
 
 // How each tab is found in its page's source: its button in the tab bar, or
@@ -117,7 +130,7 @@ const CONTROLS = (() => {
       kind: 'tab', tab: k, need: `tab:${k}`, claim,
       label: k === 'supplier' ? 'Suppliers' : ctx.TAB_LABEL[k],
       mention: k === 'supplier' ? '"Suppliers"' : `the ${ctx.TAB_LABEL[k]} tab`,
-      divisions: HELP_DIVISIONS.filter(d => PAGE_TABS[d].includes(k)),
+      divisions: JOB_DIVISIONS.filter(d => PAGE_TABS[d].includes(k)),
     };
   }
   Object.assign(c, {
@@ -128,6 +141,14 @@ const CONTROLS = (() => {
       gate: /\$\{perm\.canEdit \? `<button class="btn btn-green" onclick="addPO\(\)">\+ New PO<\/button>` : ''\}/ },
     'po.delivery':   { kind: 'button', label: '+ Add Delivery', tab: 'po', need: 'edit', claim: '+ Add Delivery',
       gate: /\$\{perm\.canEdit \? `<button onclick="addPOLine\([^\n]*>\+ Add Delivery<\/button>` : ''\}/ },
+    // The ✕ at the right end of an order's row deletes the order. Drawn
+    // behind perm.canDeleteProject (level 3 and admin in the division). It
+    // deletes through the list's save, which takes an order off the list only
+    // at that level (mayRemoveOrders, api/purchase-orders.js); a level 2 save
+    // keeps it. Central purchasing's level does not count on the job page,
+    // as for "+ New PO" (po.delete_elsewhere below).
+    'po.delete_order': { kind: 'button', label: '✕', tab: 'po', need: 'manage', claim: 'class="del-btn" data-tab="po" data-po-id=',
+      gate: /\$\{perm\.canDeleteProject \? `<td style="padding:0\.25rem 0\.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="\$\{esc\(po\.id\)\}">&#10005;<\/button><\/td>` : '<td><\/td>'\}/ },
     // documents.js draws these from caps.canUpload, which the job pages set
     // to perm.canEdit (canUpload: perm.canEdit).
     'docs.upload':   { kind: 'button', label: 'Upload', tab: 'docs', need: 'edit',
@@ -167,11 +188,36 @@ const CONTROLS = (() => {
     'can.manage': { kind: 'gate', need: 'manage' },
     'can.cost':   { kind: 'gate', need: 'cost' },
     'can.delete': { kind: 'gate', need: 'delete' },
+    // Mathis's own delete card for an order (policy 'po.delete'): the
+    // division's level 3 and admin, and central purchasing's, which deletes
+    // on the Purchase Orders page rather than with the job page's ✕.
+    'po.delete_elsewhere': { kind: 'gate', need: 'po.delete' },
   });
   for (const [k, v] of Object.entries(c)) {
     v.key = k;
     if (v.kind !== 'tab' && v.kind !== 'gate') v.mention = `"${v.label}"`;
-    if (!v.divisions) v.divisions = HELP_DIVISIONS.slice();
+    if (!v.divisions) v.divisions = JOB_DIVISIONS.slice();
+  }
+  // The other pages, each key prefixed with its division
+  // ("trucking.haul.add_row"). A page's tabs come from its `tabs` list with
+  // the need its tab bar is drawn for; can.view is the need that opens the
+  // page at all (its first tab's, or plain view for a page with no tabs).
+  for (const d of OFFICE_DIVISIONS) {
+    const pg = OFFICE[d];
+    const add = (k, v) => {
+      const key = `${d}.${k}`;
+      if (c[key]) throw new Error(`mathis-help: ${key} twice`);
+      c[key] = Object.assign({ key, divisions: [d] }, v);
+    };
+    for (const [t, label, claim, need] of pg.tabs) {
+      add(`tab.${t}`, { kind: 'tab', tab: t, need, claim, label, mention: `the ${label} tab` });
+    }
+    for (const [k, v] of Object.entries(pg.controls)) {
+      const { label, tab, need, claim, gate } = v;
+      add(k, Object.assign({ kind: 'button', label, need, claim, mention: `"${label}"` }, tab ? { tab } : {}, gate ? { gate } : {}));
+    }
+    add('can.view', { kind: 'gate', need: pg.tabs.length ? pg.tabs[0][3] : 'view' });
+    for (const [k, need] of Object.entries(pg.gates || {})) add(k, { kind: 'gate', need });
   }
   return Object.freeze(c);
 })();
@@ -200,13 +246,29 @@ const shareNeedOf = (key, division) => {
   return c && c.shareNeed ? c.shareNeed : needOf(key, division);
 };
 
+// A placeholder in a sentence: {key}, {list:a,b}, {level:key}, {mylevel}.
+const PLACE_SRC = () => /\{(?:(list|level):)?([a-z][a-z0-9_.,:-]*)\}/g;
+const PLACE = PLACE_SRC();
+const joinWords = a => (a.length < 2 ? (a[0] || '') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+
 // ── needMet ───────────────────────────────────────────────────────────────
 
-const held = (authz, d) => Boolean(authz) && typeof d === 'string' && ctx.resolveDivision(d, authz) === d;
+// The Scheduler and Executive pages let in only a platform admin or a login
+// whose role map names that division (scheduler.html hasAccess, executive.html
+// hasExecAccess). An older account with no role map, holding either through
+// users.divisions or the company's list, is turned away there, so their help
+// is not given to it either.
+const MAP_ONLY_PAGES = ['scheduler', 'executive'];
+const pageLetsIn = (authz, d) => !MAP_ONLY_PAGES.includes(d) || authz.isPlatformAdmin === true
+  || Boolean(authz.divisionRoles && typeof authz.divisionRoles === 'object'
+    && authz.divisionRoles[d] && authz.divisionRoles[d] !== 'no_access');
+const held = (authz, d) => Boolean(authz) && typeof d === 'string' && ctx.resolveDivision(d, authz) === d && pageLetsIn(authz, d);
 const lazy = {};
 const safetyOf = () => lazy.safety || (lazy.safety = require('./safety'));
+const dispatchOf = () => lazy.dispatch || (lazy.dispatch = require('./dispatch-entries'));
 const LEVEL_NEEDS = ['view', 'edit', 'manage', 'cost', 'delete', 'own_trash'];
 const BOARD_WHEN = ['earlier', 'today', 'later'];
+const whenOf = (need, prefix) => (need.startsWith(prefix) ? need.slice(prefix.length) : null);
 
 /**
  * Whether a need is one this file knows. The levels test fails on any need
@@ -218,6 +280,8 @@ function needKnown(need) {
   if (need.startsWith('tab:')) return Object.prototype.hasOwnProperty.call(ctx.TAB_LABEL, need.slice(4));
   if (need.startsWith('po.')) return Object.prototype.hasOwnProperty.call(policy.NEED, need);
   if (need.startsWith('trucking.board:')) return BOARD_WHEN.includes(need.slice('trucking.board:'.length));
+  if (need.startsWith('scheduler.haul:')) return BOARD_WHEN.includes(need.slice('scheduler.haul:'.length));
+  if (need.startsWith('div:')) return auth.ALL_DIVISIONS.includes(need.slice(4));
   return ['payroll.approve', 'payroll.code', 'fuel_admin', 'safety.manage', 'trucking.edit'].includes(need);
 }
 
@@ -243,6 +307,15 @@ function needKnown(need) {
  *   trucking.board:<when>    the board's own date window (trucking.html
  *                            schedReach): today and later level 2 up, an
  *                            earlier day level 3 and admin
+ *   scheduler.haul:<when>    a haul on the crew Scheduler (scheduler.html
+ *                            haulInReach; dispatch-entries reachOf 'call'):
+ *                            'from' reaches today and later, 'any' every day
+ *   div:<division>           holds that other division too (quarry-sales.html
+ *                            canSeeCompany: a Quarry login sees Everyone's)
+ * On a page other than a job page, view is the division held (those pages
+ * have no sales level) and cost is canSeePay, level 3 and admin. On the
+ * Scheduler and Executive pages a division is held only through the role map
+ * or as a platform admin, as those pages' own guards let a login in.
  * Anything else, or a check that throws: false.
  */
 function needMet(authz, division, need) {
@@ -258,7 +331,13 @@ function needMet(authz, division, need) {
       // Only Turf's and Paving's pages have a sales level (perm.isSales);
       // Kiewit's read a level they do not know as level 1, as JOB_PAGE_TABS
       // does (a sales setting there is no access when the roles are read).
-      if (need === 'view') return !(caps.level === auth.SALES_LEVEL && auth.SALES_DIVISIONS.includes(division));
+      // The other pages have no sales level at all: a sales setting there is
+      // no access (accessFromRow reads it as no_access), so one met here
+      // fails closed.
+      if (need === 'view') {
+        return isOffice(division) ? caps.level !== auth.SALES_LEVEL
+          : !(caps.level === auth.SALES_LEVEL && auth.SALES_DIVISIONS.includes(division));
+      }
       if (need === 'edit') return caps.canUpload === true;
       if (need === 'manage') return caps.canManage === true;
       if (need === 'cost') return ctx.canSeePay(authz, division) === true;
@@ -276,6 +355,13 @@ function needMet(authz, division, need) {
       const caps = auth.capabilities(authz, 'trucking');
       return need.endsWith(':earlier') ? caps.canManage === true : caps.canUpload === true;
     }
+    const haul = whenOf(need, 'scheduler.haul:');
+    if (haul) {
+      if (!held(authz, 'scheduler')) return false;
+      const reach = dispatchOf().reachOf(authz, 'call');
+      return reach === 'any' || (reach === 'from' && haul !== 'earlier');
+    }
+    if (need.startsWith('div:')) return held(authz, need.slice(4));
     return false;
   } catch {
     return false;
@@ -293,6 +379,7 @@ const RANK_WORDS = { level1: 'level 1 or above', level2: 'level 2 or above', lev
  * asker has every such tab, so is never told what one takes).
  */
 function levelWords(division, need) {
+  if (isOffice(division)) return officeLevelWords(need);
   if (!ctx.isJobPage(division) || typeof need !== 'string' || !needKnown(need)) return null;
   if (need === 'view') return RANK_WORDS.level1;
   if (need === 'edit' || need === 'own_trash') return RANK_WORDS.level2;
@@ -310,7 +397,25 @@ function levelWords(division, need) {
   return null;
 }
 
+/*
+ * The same on the other pages, for the needs a sentence there puts a level
+ * on. A grant (Payroll's approver, Fuel Admin, another division) has no
+ * level to name, and a level-free need has nothing to say: null, and the
+ * sentence is not served.
+ */
+function officeLevelWords(need) {
+  if (typeof need !== 'string' || !needKnown(need)) return null;
+  if (need === 'edit' || need === 'trucking.edit') return RANK_WORDS.level2;
+  if (need === 'manage' || need === 'cost' || need === 'safety.manage') return RANK_WORDS.level3;
+  if (need === 'delete') return 'an administrator';
+  const when = whenOf(need, 'trucking.board:') || whenOf(need, 'scheduler.haul:');
+  if (when) return when === 'earlier' ? RANK_WORDS.level3 : RANK_WORDS.level2;
+  return null;
+}
+
 const MY_LEVEL = { sales: 'the sales level', level1: 'level 1', level2: 'level 2', level3: 'level 3', admin: 'the admin level' };
+/** "Turf Management", "Trucking", "the Safety Center": where a level is held. */
+const pageName = d => (isOffice(d) ? OFFICE[d].name : ctx.JOB_PAGE_NAME[d]);
 
 // ── The topics ────────────────────────────────────────────────────────────
 /*
@@ -333,6 +438,9 @@ const JOB_TOPICS = {
       { text: '{po.new} at the top of the list creates one: it takes a PO number, a title, a supplier, a job, and a cost code and sub-code.' },
       { text: 'Deliveries are recorded on the order itself: open the order from the list, then use {po.delivery} to add a line with quantity, unit cost and tax.' },
       { text: 'Your level can open each order and read its lines, but creating an order or adding a delivery takes {level:po.new}.', uses: ['tab.po'], unless: ['po.new', 'po.delivery'] },
+      { text: 'To delete an order, use {po.delete_order} at the right end of its row, then "Yes"; a delivery entered on a Daily Tracking row stays on its job.' },
+      { text: 'Deleting an order takes {level:po.delete_order}.', uses: ['tab.po'], unless: ['po.delete_order', 'po.delete_elsewhere'] },
+      { text: 'On this tab deleting an order takes {level:po.delete_order}; your Purchasing level deletes orders on the Purchase Orders page.', uses: ['tab.po', 'po.delete_elsewhere'], unless: ['po.delete_order'] },
     ],
   },
 
@@ -430,10 +538,35 @@ const JOB_TOPICS = {
 const THIS_TAB = 'this_tab';
 const TAB_TOPIC = Object.freeze({ po: 'purchase_orders', docs: 'documents', info: 'daily_tracking', supplier: 'lists_and_rates' });
 
+/*
+ * The other pages' topics, with every control a sentence names prefixed by
+ * its division, as CONTROLS is: {haul.add_row} on Trucking is
+ * {trucking.haul.add_row} here.
+ */
+const OFFICE_TOPICS = (() => {
+  const out = {};
+  for (const d of OFFICE_DIVISIONS) {
+    const pre = k => `${d}.${k}`;
+    const text = t => t.replace(PLACE_SRC(), (all, kind, arg) => {
+      if (!kind) return arg === 'mylevel' ? all : `{${pre(arg)}}`;
+      return `{${kind}:${arg.split(',').map(pre).join(',')}}`;
+    });
+    out[d] = Object.fromEntries(Object.entries(OFFICE[d].topics).map(([name, t]) => [name, {
+      summary: t.summary,
+      claims: t.claims.slice(),
+      sentences: t.sentences.map(s => Object.assign({ text: text(s.text) },
+        s.uses ? { uses: s.uses.map(pre) } : {}, s.unless ? { unless: s.unless.map(pre) } : {})),
+    }]));
+  }
+  return Object.freeze(out);
+})();
+/** The topics written for a division's page. */
+const topicsOf = d => (isOffice(d) ? OFFICE_TOPICS[d] : JOB_DIVISIONS.includes(d) ? JOB_TOPICS : {});
+/** The tab → topic table for a division's page. */
+const tabTopicsOf = d => (isOffice(d) ? OFFICE[d].tabTopic : JOB_DIVISIONS.includes(d) ? TAB_TOPIC : {});
+
 // ── Rendering ─────────────────────────────────────────────────────────────
 
-const joinWords = a => (a.length < 2 ? (a[0] || '') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
-const PLACE = /\{(?:(list|level):)?([a-z][a-z0-9_.,:-]*)\}/g;
 
 /** A memo of what this login has in this division: key → boolean. */
 function haveOf(authz, division) {
@@ -456,7 +589,7 @@ function renderSentence(s, authz, division, have) {
     if (!kind) {
       if (arg === 'mylevel') {
         const lvl = ctx.levelFor(authz, division);
-        return `${MY_LEVEL[lvl] || 'a level of its own'} in ${ctx.JOB_PAGE_NAME[division]}`;
+        return `${MY_LEVEL[lvl] || 'a level of its own'} in ${pageName(division)}`;
       }
       return CONTROLS[arg].mention;
     }
@@ -469,28 +602,44 @@ function renderSentence(s, authz, division, have) {
     // level: the level the control takes, never its name.
     const words = inDivision(arg, division) ? levelWords(division, needOf(arg, division)) : null;
     if (!words) { ok = false; return ''; }
-    return `${words} in ${ctx.JOB_PAGE_NAME[division]}`;
+    return `${words} in ${pageName(division)}`;
   });
   // A sentence may open with a control's words ("the Home tab ..."). The
   // read back matches them in any case.
   return ok ? { text: text.charAt(0).toUpperCase() + text.slice(1), uses: [...uses] } : null;
 }
 
-/** Whether this login holds a division this file writes up. */
+/**
+ * Whether this login holds a division this file writes up (on a page other
+ * than a job page, at a level that page opens: never a sales setting).
+ */
 function writtenFor(authz, division) {
-  return HELP_DIVISIONS.includes(division) && held(authz, division);
+  if (!HELP_DIVISIONS.includes(division) || !held(authz, division)) return false;
+  return !isOffice(division) || needMet(authz, division, 'view');
+}
+
+/**
+ * Whether this login's page shows this tab: on a job page tabVisible, on the
+ * others the need its tab button is drawn for.
+ */
+function tabOpen(authz, division, tab) {
+  if (typeof tab !== 'string' || !tab || !(PAGE_TABS[division] || []).includes(tab)) return false;
+  if (isOffice(division)) return needMet(authz, division, needOf(`${division}.tab.${tab}`, division));
+  return needMet(authz, division, `tab:${tab}`);
 }
 
 /** The topic a validated tab stands for, or null. */
 function tabTopic(authz, division, tab) {
   const t = typeof tab === 'string' ? tab : '';
-  if (!t || !Object.prototype.hasOwnProperty.call(TAB_TOPIC, t)) return null;
-  if (!needMet(authz, division, `tab:${t}`)) return null;
-  return TAB_TOPIC[t];
+  const table = tabTopicsOf(division);
+  if (!t || !Object.prototype.hasOwnProperty.call(table, t)) return null;
+  if (isOffice(division) ? !tabOpen(authz, division, t) : !needMet(authz, division, `tab:${t}`)) return null;
+  return table[t];
 }
 
 function renderTopic(authz, division, topic) {
-  const t = JOB_TOPICS[topic];
+  const topics = topicsOf(division);
+  const t = Object.prototype.hasOwnProperty.call(topics, topic) ? topics[topic] : null;
   if (!t) return null;
   const have = haveOf(authz, division);
   const parts = t.sentences.map(s => renderSentence(s, authz, division, have)).filter(Boolean);
@@ -505,18 +654,19 @@ function renderTopic(authz, division, topic) {
  */
 function topicsFor(authz, division, opts = {}) {
   if (!writtenFor(authz, division)) return [];
-  const out = Object.keys(JOB_TOPICS).filter(t => renderTopic(authz, division, t));
+  const out = Object.keys(topicsOf(division)).filter(t => renderTopic(authz, division, t));
   const mine = tabTopic(authz, division, opts.tab);
   return mine && out.includes(mine) ? [THIS_TAB].concat(out) : out;
 }
 
 /** What a topic is about, for the tool's description. */
 function aboutOf(topic, authz, division, opts = {}) {
+  const topics = topicsOf(division);
   if (topic === THIS_TAB) {
     const mine = tabTopic(authz, division, opts.tab);
-    return mine ? `the tab they are on: ${JOB_TOPICS[mine].summary}` : null;
+    return mine ? `the tab they are on: ${topics[mine].summary}` : null;
   }
-  return JOB_TOPICS[topic] ? JOB_TOPICS[topic].summary : null;
+  return Object.prototype.hasOwnProperty.call(topics, topic) ? topics[topic].summary : null;
 }
 
 const LIMITS = Object.freeze([
@@ -524,6 +674,8 @@ const LIMITS = Object.freeze([
   'It describes the job pages, which are laid out the same. Do not describe any other division\'s screen from it.',
   'It is written for this login\'s level and names only the controls this login has. Where it says something takes a level, say that, and never name a button or a menu path for it.',
 ]);
+/** The limits for a division's page: the second line says which screen it is. */
+const limitsFor = d => (isOffice(d) ? [LIMITS[0], OFFICE[d].limit, LIMITS[2]] : LIMITS.slice());
 
 /**
  * One topic's help at this login's level, or null: a division not written
@@ -538,10 +690,11 @@ function helpFor(authz, division, topic, opts = {}) {
     name = tabTopic(authz, division, opts.tab);
     if (!name) return null;
   }
-  if (!Object.prototype.hasOwnProperty.call(JOB_TOPICS, name)) return null;
+  const topics = topicsOf(division);
+  if (!Object.prototype.hasOwnProperty.call(topics, name)) return null;
   const r = renderTopic(authz, division, name);
   if (!r) return null;
-  return { topic: name, about: JOB_TOPICS[name].summary, text: r.text, limits: LIMITS.slice(), uses: r.uses };
+  return { topic: name, about: topics[name].summary, text: r.text, limits: limitsFor(division), uses: r.uses };
 }
 
 // ── Read back, for the share ledger ───────────────────────────────────────
@@ -566,13 +719,15 @@ function readBack(division, text, uses) {
 /**
  * The share keys for the controls a help answer named: the tab each sits on
  * (tab:<d>:<tab>) and its need (tab:<d>:<tab> for a tab need, otherwise
- * hn:<d>:<need>; shareNeedOf), each once.
+ * hn:<d>:<need>; shareNeedOf), each once. The other pages' tabs are not
+ * tabVisible's (it opens every tab of them to any holder), so there a
+ * control is keyed by its need alone, and a tab by the need it is drawn for.
  */
 function keysForUses(division, uses) {
   const out = new Set();
   for (const k of uses) {
     const c = CONTROLS[k];
-    if (c.tab) out.add(`tab:${division}:${c.tab}`);
+    if (c.tab && ctx.isJobPage(division)) out.add(`tab:${division}:${c.tab}`);
     const need = shareNeedOf(k, division);
     out.add(need.startsWith('tab:') ? `tab:${division}:${need.slice(4)}` : `hn:${division}:${need}`);
   }
@@ -608,7 +763,8 @@ function jobMayBeOpen(authz, division, tab) {
 }
 
 module.exports = {
-  JOB_PAGES, PAGE_FOR, HELP_DIVISIONS, PAGE_TABS, TAB_CLAIM, CONTROLS, PERM_FOR_NEED, JOB_TOPICS, THIS_TAB, TAB_TOPIC,
-  LIMITS, JOB_VIEW_TABS,
-  needKnown, needMet, needOf, shareNeedOf, levelWords, topicsFor, aboutOf, helpFor, readBack, keysForUses, jobMayBeOpen,
+  JOB_PAGES, PAGE_FOR, HELP_DIVISIONS, JOB_DIVISIONS, OFFICE_DIVISIONS, PAGE_TABS, TAB_CLAIM, CONTROLS, PERM_FOR_NEED,
+  JOB_TOPICS, OFFICE_TOPICS, THIS_TAB, TAB_TOPIC, LIMITS, JOB_VIEW_TABS,
+  needKnown, needMet, needOf, shareNeedOf, levelWords, topicsOf, tabTopicsOf, limitsFor, pageName, tabOpen,
+  topicsFor, aboutOf, helpFor, readBack, keysForUses, jobMayBeOpen,
 };

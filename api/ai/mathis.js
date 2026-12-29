@@ -572,8 +572,9 @@ module.exports = async (req, res) => {
   }
   // A field employee who lands on a page they cannot reach falls back to their
   // own records instead of a refusal; there is always something of theirs to
-  // answer about.
-  const personalArea = division && tools_.PERSONAL_AREAS.includes(division);
+  // answer about. The Safety Center is a division page for a supervisor and
+  // personal for the crew (isPersonalPage, from this turn's roles).
+  const personalArea = Boolean(division) && tools_.isPersonalPage(authz, division);
 
   // ── Attachments ──────────────────────────────────────────────────────────
   // Library documents sent with the question (body.attachments, up to three
@@ -984,9 +985,14 @@ module.exports = async (req, res) => {
   // reload. A widget that claims 'screen' (6.4) sends its own checked job.
   if (pcJob && !renders.includes('screen') && !help_.jobMayBeOpen(authz, division, pcTab)) pcJob = '';
   // The tab, for written help: only a tab of this division's page that this
-  // login's level opens (tabVisible); anything else chooses nothing.
-  const helpTab = pcTab && mathis.isJobPage(division) && Object.prototype.hasOwnProperty.call(mathis.TAB_LABEL, pcTab)
-    && mathis.tabVisible(authz, division, pcTab) ? pcTab : null;
+  // login's level opens (tabVisible on a job page; on the others the need the
+  // page draws that tab for, help_.tabOpen, so a crew member's Safety Center
+  // never reports the supervisor's Sign-Off Report); anything else chooses
+  // nothing.
+  const helpTab = !pcTab ? null
+    : mathis.isJobPage(division)
+      ? (Object.prototype.hasOwnProperty.call(mathis.TAB_LABEL, pcTab) && mathis.tabVisible(authz, division, pcTab) ? pcTab : null)
+      : (help_.tabOpen(authz, division, pcTab) ? pcTab : null);
 
   // A document made from this turn's records (C, ../lib/doc-make.js): only
   // for a console that claims 'make', in the user's own unshared
