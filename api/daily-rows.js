@@ -24,6 +24,12 @@ const { unlinkTruckingRows } = require('./lib/row-links');
 // The change feed, the field edit and the delete that can be undone: paths
 // nothing sends yet (see api/lib/daily-row-ops.js).
 const rowOps = require('./lib/daily-row-ops');
+// A phone still on the old Daily Entry form copied a code block's quantity
+// onto every crew member's row: counted once (api/lib/qty-once.js).
+const qtyOnce = require('./lib/qty-once');
+// Days stored before that fix: listed for level 3 and admin, each fixed by a
+// person with a confirm, and undone within 24 hours (api/lib/qty-review.js).
+const qtyReview = require('./lib/qty-review');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -878,6 +884,8 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       // The rows changed and deleted since a version (daily-row-ops.js).
       if (req.query.changedSince !== undefined) return await rowOps.readFeed(opsCtx());
+      // The phone days that may be counted more than once (qty-review.js).
+      if (req.query.qtyReview !== undefined) return await qtyReview.list(opsCtx());
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
@@ -1006,6 +1014,8 @@ module.exports = async (req, res) => {
 
     // ── POST — insert one or many rows ────────────────────────────────────
     if (req.method === 'POST') {
+      // A phone day fixed from the review list, and its Undo (qty-review.js).
+      if (req.query.action === qtyReview.OP_FIX || req.query.action === qtyReview.OP_UNDO) return await qtyReview.action(opsCtx());
       // A delete with what goes with it, and its Undo (daily-row-ops.js).
       if (req.query.action !== undefined) return await rowOps.postAction(opsCtx());
       const { projectId, row, rows } = req.body;
@@ -1041,10 +1051,20 @@ module.exports = async (req, res) => {
       // ...nor a cost row that was deleted (its tombstone stands): skipped the
       // same way, so the rest of a replayed batch still lands.
       const tombs = await rowTombstones(sql, companyCode, division, named.map(r => r && r.id));
-      const clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
+      let clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
       const removedIds = named.filter(r => r && r.id != null && tombs.has(String(r.id))).map(r => String(r.id));
       if (removedIds.length) {
         console.warn(`[daily-rows] skipped ${removedIds.length} deleted cost row(s) on POST`);
+      }
+      // A save from a phone still on the old Daily Entry form, which put a
+      // code block's quantity on every crew member's row: the quantity stays
+      // on the block's first row, the others get 0, and the answer says so.
+      // Only that form's save, exactly (api/lib/qty-once.js); never one that
+      // says qtyOnce (the form as it is now), nor any other writer's.
+      const qtyFix = await qtyOnce.plan(sql, { companyCode, division, projectId, body: req.body, landing: clean });
+      if (qtyFix && qtyFix.zeroed.length) {
+        clean = qtyFix.rows;
+        console.warn(`[daily-rows] an older phone form's entry for job ${projectId}: its quantity kept on row ${qtyFix.keptOn.join(', ') || '(stored)'}, set to 0 on ${qtyFix.zeroed.length} other row(s) (${qtyFix.zeroed.join(', ')})`);
       }
       // A keeper's rows: their money is the server's (dailyMoney.priceNewRow).
       let toWrite = clean;
@@ -1099,6 +1119,21 @@ module.exports = async (req, res) => {
       const swept = clean.length ? await sweepRemoved(sql, companyCode, division, clean.map(r => String(r.id))) : new Set();
       const landed = swept.size ? clean.filter(r => !swept.has(String(r.id))) : clean;
       swept.forEach(id => removedIds.push(id));
+      // The old form's save and a row of it sent alone, handled at once, may
+      // each have kept the block's quantity: looked at again now the rows are
+      // in, it stays on the earliest row alone (api/lib/qty-once.js settle).
+      let qtyAnswer = qtyFix && qtyFix.zeroed.length ? { keptOn: qtyFix.keptOn, zeroed: qtyFix.zeroed } : null;
+      const settled = qtyFix ? await qtyOnce.settle(sql, { companyCode, division, projectId, fix: qtyFix }) : [];
+      if (settled.length) {
+        console.warn(`[daily-rows] an older phone form's entry for job ${projectId} landed twice at once: its quantity set to 0 on ${settled.length} more row(s) (${settled.join(', ')})`);
+        const mine = new Set(landed.map(r => String(r && r.id)));
+        const ownSettled = settled.filter(id => mine.has(id));
+        if (ownSettled.length) {
+          const base = qtyAnswer || { keptOn: qtyFix.keptOn, zeroed: [] };
+          qtyAnswer = { keptOn: base.keptOn.filter(id => !ownSettled.includes(id)),
+            zeroed: base.zeroed.concat(ownSettled.filter(id => !base.zeroed.includes(id))) };
+        }
+      }
       const skipped = toInsert.length - landed.length;
       // An imported or copied row that names one of its job's orders is a
       // delivery on it from the moment it lands.
@@ -1113,7 +1148,8 @@ module.exports = async (req, res) => {
           [...new Set(removedIds)].map(rid => ({ id: rid, row: sentById.get(rid) })), 'daily-post');
       }
       return res.json({ ok: true, inserted: landed.length, skipped,
-        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}) });
+        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}),
+        ...(qtyAnswer ? { qtyCorrected: qtyAnswer } : {}) });
     }
 
     // ── PUT — upsert a single row (insert if missing, update if exists) ──────

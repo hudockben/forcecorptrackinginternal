@@ -55,6 +55,8 @@ function assert(label, cond, detail) {
 // A top-level function of the page, by its first line, to the first closing
 // brace in column 0.
 function extractFn(src, sig) {
+  // Several first lines: the one this build has (drPostBulk took an option).
+  if (Array.isArray(sig)) { for (const one of sig) { const f = extractFn(src, one); if (f) return f; } return null; }
   const i = src.indexOf(sig);
   if (i < 0) return null;
   const end = src.indexOf('\n}\n', i);
@@ -72,7 +74,7 @@ const LIFTED = [
   'function _walRemove(id) {',
   'async function _walReplay() {',
   'function drPost(projectId, row) {',
-  'async function drPostBulk(projectId, allRows) {',
+  ['async function drPostBulk(projectId, allRows, opts) {', 'async function drPostBulk(projectId, allRows) {'],
   'function _drPutNow(rowId, row) {',
   'function _drFlushPending() {',
 ];

@@ -345,6 +345,17 @@ const LOGINS = [
   login('Intercompany level 3 + Trucking level 1', { intercompany: 'level3', trucking: 'level1' }, { role: 'level3' }),
   login('Intercompany + Trucking level 3', { intercompany: 'level3', trucking: 'level3' }, { role: 'level3' }),
   login('Dust Control level 3 + Turf level 3', { dust: 'level3', turf: 'level3' }, { role: 'level3' }),
+  // The other panel pages' own sides (6.3): the Safety Center's crew and
+  // supervisor, the Scheduler's haul window, the haul log's read-only level,
+  // Quarry Sales with and without Quarry, and the Fuel Admin grant.
+  login('Safety crew', { safety: 'level1' }),
+  login('Safety supervisor', { safety: 'level3' }, { role: 'level3' }),
+  login('Scheduler level 1', { scheduler: 'level1' }),
+  login('Scheduler level 2', { scheduler: 'level2' }, { role: 'level2' }),
+  login('Trucking level 1', { trucking: 'level1' }),
+  login('Quarry Sales only', { quarry_sales: 'level1' }),
+  login('Quarry Sales + Quarry level 1', { quarry_sales: 'level1', quarry: 'level1' }),
+  login('Fuel Admin', { fuel_admin: 'level1' }),
 ];
 const byName = n => LOGINS.find(L => L.name === n);
 
@@ -939,9 +950,11 @@ function pinsMissed(meetsFn) {
     assert('  while a known one is judged the same for the owner (no exemption): Turf level 1 owning hn:turf:edit does not meet it',
       !share.meets('hn:turf:edit', T1, { owner: true }) && share.meets('hn:turf:edit', T2, { owner: true }));
 
-    // Every login × job division it holds × tab (and none) × topic it is
-    // offered: a reader who meets the answer's keys holds the division and
-    // has every control the answer named (its tab and its need).
+    // Every login × page it holds (the job pages and, since 6.3, every other
+    // panel page) × tab (and none) × topic it is offered: a reader who meets
+    // the answer's keys holds the division and has every control the answer
+    // named (its tab and its need; on a page other than a job page the tab
+    // is the need it is drawn for, help tabOpen).
     // A control a reader lacks only because they have a bigger one: the
     // uploader's "Move to trash" is an administrator's Delete.
     const COVERED_BY = { 'docs.trash': 'delete' };
@@ -970,7 +983,8 @@ function pinsMissed(meetsFn) {
             const c = help_.CONTROLS[k];
             const need = help_.needOf(k, x.d);
             const has = help_.needMet(R, x.d, need) || Boolean(COVERED_BY[k] && help_.needMet(R, x.d, COVERED_BY[k]));
-            if (!has || (c.tab && !help_.needMet(R, x.d, `tab:${c.tab}`))) lacks.push(`${k} (${need})`);
+            const tabHas = !c.tab || (help_.JOB_DIVISIONS.includes(x.d) ? help_.needMet(R, x.d, `tab:${c.tab}`) : help_.tabOpen(R, x.d, c.tab));
+            if (!has || !tabHas) lacks.push(`${k} (${need})`);
           }
           if (lacks.length) out.leaks.push(`${x.O.name} → ${R.name}: ${x.d} ${x.topic}${x.tab ? ' on ' + x.tab : ''}: ${lacks.slice(0, 3).join(', ')}`);
         }
@@ -978,7 +992,7 @@ function pinsMissed(meetsFn) {
       return out;
     };
     const real = await sweepHelp(share.meets);
-    assert(`every one of ${runs.length} help answers (logins × job divisions × tabs × topics) was written`, real.noHelp === 0 && real.runs === runs.length, real.noHelp);
+    assert(`every one of ${runs.length} help answers (logins × pages × tabs × topics) was written`, real.noHelp === 0 && real.runs === runs.length, real.noHelp);
     assert(`no reader who meets a help answer's keys lacks a control it named, or its division (${real.met} met, ${real.unmet} not)`,
       real.leaks.length === 0, real.leaks.slice(0, 6));
     assert('  and the sweep is not trivial: many met, and more not', real.met > 1000 && real.unmet > real.met, [real.met, real.unmet]);

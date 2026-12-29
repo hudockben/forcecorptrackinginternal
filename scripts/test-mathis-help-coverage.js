@@ -31,6 +31,12 @@
  * here. A button not in the snapshot fails the run until it is written up
  * or ignored with a reason; an entry without a reason fails; a snapshot
  * entry no longer found is only reported.
+ *
+ * The same on Payroll and Fuel Admin (6.3), where every tab has a help
+ * topic, so the region is the whole page (the tabs, their bars and windows,
+ * and the rows and reports it draws): each such button is a control of that
+ * page's inventory (CONTROLS "payroll.*", "fuel_admin.*") or ignored with a
+ * reason.
  */
 
 const fs = require('fs');
@@ -76,7 +82,35 @@ const SNAPSHOT = {
   supplier: {
     '+ Add Supplier': { ignore: 'On the Suppliers tab, which takes level 3; the help names that tab, never a button on it.' },
   },
+  // Payroll: everything on the page is an approver's (a coder is sent to
+  // coding.html before it draws), so no button here is a level's alone.
+  payroll: {
+    'Approve Selected': { inventory: 'payroll.approve_selected' },
+    'Approve All Submitted': { inventory: 'payroll.approve_all' },
+    'Approve': { inventory: 'payroll.approve_one' },
+    'Approve & Inject': { inventory: 'payroll.inject' },
+    'Delete': { inventory: 'payroll.delete' },
+    'Export to Excel': { inventory: 'payroll.rpt.excel' },
+    'Export CSV': { inventory: 'payroll.audit.csv' },
+    '+ Add labor row': { ignore: 'A row inside the split window that approving opens; the help names the window and "Approve & Inject", not its row buttons.' },
+    '+ Add travel row': { ignore: 'A row inside the split window that approving opens; the help names the window and "Approve & Inject", not its row buttons.' },
+    'Approve & Add': { ignore: 'The save of the trucking window an approval opens; the help says approval opens a window first, and every approver has it.' },
+    '+ machine': { ignore: 'Adds a machine to a row of the bulk approve window, a detail of approving that every approver has; not named.' },
+  },
+  // Fuel Admin: one grant, the same buttons for everyone who has it.
+  fuel_admin: {
+    'Approve Selected': { inventory: 'fuel_admin.approve_selected' },
+    'Approve All Submitted': { inventory: 'fuel_admin.approve_all' },
+    'Approve': { inventory: 'fuel_admin.approve_one' },
+    'Delete': { inventory: 'fuel_admin.delete' },
+    'Add Vehicle': { inventory: 'fuel_admin.add_vehicle' },
+    'Export CSV': { inventory: 'fuel_admin.export' },
+    'Add truck': { ignore: 'Puts a statement card\'s truck number on the roster, a detail of Match on Balancing that every holder has; not named.' },
+    'Add all to the roster': { ignore: 'Puts every statement card\'s truck number on the roster, a detail of Match that every holder has; not named.' },
+  },
 };
+// The other pages checked whole, and the division each is.
+const OFFICE_PAGES = { payroll: 'payroll.html', fuel_admin: 'fuel-admin.html' };
 
 const PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
 const WANT = /^(\+|New\b|Add\b|Delete\b|Approve\b|Archive\b|Export\b|Restore\b)/i;
@@ -139,7 +173,8 @@ console.log('\n[the snapshot itself]');
     for (const [text, e] of Object.entries(entries)) {
       if (e.inventory) {
         const c = help.CONTROLS[e.inventory];
-        if (!c || c.label !== text || (c.tab && c.tab !== r)) bad.push(`${r} "${text}": inventory ${e.inventory} is not that control on that tab`);
+        const where = OFFICE_PAGES[r] ? !c || !c.divisions.includes(r) : !c || (c.tab && c.tab !== r);
+        if (where || c.label !== text) bad.push(`${r} "${text}": inventory ${e.inventory} is not that control on that ${OFFICE_PAGES[r] ? 'page' : 'tab'}`);
       } else if (!(typeof e.ignore === 'string' && e.ignore.trim().length >= 20 && !/\n/.test(e.ignore))) {
         bad.push(`${r} "${text}": ignored without a one-line reason`);
       }
@@ -156,6 +191,8 @@ console.log('\n[the snapshot itself]');
   const watched = Object.keys(regionsOf('tracker.html'));
   const unwatched = Object.keys(help.TAB_TOPIC).filter(t => !watched.includes(t));
   assert(`every tab with a this_tab topic has a region here (${Object.keys(help.TAB_TOPIC).join(', ')})`, unwatched.length === 0, unwatched.join(', '));
+  assert('Payroll and Fuel Admin are written up, and checked whole here (every tab of theirs has a help topic)',
+    Object.entries(OFFICE_PAGES).every(([d, f]) => help.PAGE_FOR[d] === f && help.PAGE_TABS[d].every(t => help.tabTopicsOf(d)[t])));
 }
 
 console.log('\n[each job page, on the tabs the help writes about]');
@@ -169,10 +206,22 @@ for (const file of PAGES) {
   assert(`${file}: no button there the help has not written up or ignored with a reason`, unknown.length === 0,
     unknown.join(', ') + ' — add it to mathis-help CONTROLS (with its need), or to SNAPSHOT here with a reason');
 }
-const gone = Object.entries(SNAPSHOT).flatMap(([r, e]) => Object.keys(e).filter(t => !seen[r].has(t)).map(t => `${r}: "${t}"`));
+const gone = Object.entries(SNAPSHOT).filter(([r]) => seen[r]).flatMap(([r, e]) => Object.keys(e).filter(t => !seen[r].has(t)).map(t => `${r}: "${t}"`));
 if (gone.length) console.log(`  (note) in the snapshot but no longer found: ${gone.join(', ')}`);
 assert('(control) the inventory\'s own buttons on these tabs are found', ['+ New PO', '+ Add Delivery'].every(t => seen.po.has(t))
   && seen.info.has('+ Add Row') && seen.docs.has('+ New Folder'));
+
+console.log('\n[Payroll and Fuel Admin, whole]');
+for (const [d, file] of Object.entries(OFFICE_PAGES)) {
+  const src = fs.readFileSync(root(file), 'utf8');
+  const found = new Set(buttonsIn(src));
+  const unknown = unknownButtons({ [d]: [src] });
+  assert(`${file}: no button the help has not written up or ignored with a reason (${found.size} found)`, unknown.length === 0 && found.size >= 6,
+    unknown.join(', ') + ' — add it to mathis-help-pages.js (with its need), or to SNAPSHOT here with a reason');
+  const stale = Object.keys(SNAPSHOT[d]).filter(t => !found.has(t));
+  if (stale.length) console.log(`  (note) ${file}: in the snapshot but no longer found: ${stale.join(', ')}`);
+}
+assert('(control) a new "Delete All" button on Payroll would fail the run', unknownButtons({ payroll: ['<button>Delete All</button>'] }).join() === 'payroll: "Delete All"');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

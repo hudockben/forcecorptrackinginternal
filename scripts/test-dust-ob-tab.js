@@ -103,9 +103,9 @@ function stubFetch(writes) {
 // Other Billing table's own header declares.
 const COLS = {
   expand: 0, date: 1, inv_number: 2, driver: 3, truck_number: 4, trailer_number: 5,
-  customer: 6, destination: 7, state: 8, material: 9, gallons_bags: 10, mu: 11,
-  price_per_unit: 12, trucking_hrs: 13, trucking_rate: 14, comments: 15,
-  total: 16, del: 17,
+  customer: 6, company_man: 7, destination: 8, state: 9, material: 10, gallons_bags: 11, mu: 12,
+  price_per_unit: 13, trucking_hrs: 14, trucking_rate: 15, comments: 16,
+  total: 17, del: 18,
 };
 
 async function main() {
@@ -190,6 +190,9 @@ async function main() {
   console.log('\n[but the office still bills on it]');
   assert('the invoice number is editable', editable(injected, 'inv_number'));
   assert('and the comment is too', editable(injected, 'comments'));
+  assert('and the customer contact is a pick of the customer\'s people',
+    [...cell(injected, 'company_man').querySelectorAll('option')].map(o => o.value).join('|') === '|Bill Reed',
+    cell(injected, 'company_man').innerHTML);
 
   console.log('\n[the office can still price it]');
   assert('the price per gal/bag is a real box', editable(injected, 'price_per_unit'));

@@ -3928,8 +3928,10 @@ async function _walReplay() {
           ? `${API_BASE}/daily-rows?division=${DIVISION}`
           : `${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(entry.rowId)}`;
         // As this page sends a row (_drOut): one kept by an older build of it went with its money.
+        // qtyOnce: the phone form's row, its block's quantity on one row
+        // (drPostBulk); a row an older build's form kept is sent without it.
         const body = entry.method === 'POST'
-          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row) })
+          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row), ...(entry.qtyOnce ? { qtyOnce: true } : {}) })
           : JSON.stringify({ row: _drOut(entry.row), projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
         let r;
         try {
@@ -4776,6 +4778,580 @@ function _drUndoDetach(undo, opts) {
   }
 }
 /* ══ DAILY ROWS FEED: end ═════════════════════════════════════════════════ */
+/* ══ QTY REVIEW: begin ════════════════════════════════════════════════════
+   Phone days that may be counted more than once (api/lib/qty-review.js).
+   Before the phone Daily Entry fix of 2026-12-28 the form put a code
+   block's Quantity on every ticked crew member's row: a crew of 3 putting
+   down 100 SY stored 300. Days stored then are never changed on their own.
+   Level 3 and admin of this division see a slim notice on Daily Tracking
+   and on Cost Tracking; Review lists the days, by job (the open job first);
+   Fix this day shows a confirm saying what will change (the day read again
+   first where the list was read more than a few seconds before), and only
+   Confirm sends it. The server keeps the quantity on the row the form put
+   first, sets the others to 0 where every row still holds what the list
+   showed, and answers the day's rows, which are merged here as the live
+   rows feed merges its own (every figure drawn again at once, no reload:
+   FEED FIGURES; other open pages take them from the feed, and a day they
+   list that no longer looks copied leaves their list and notice). Undo, for
+   24 hours, by whoever fixed it, with its own confirm. Nothing here is asked
+   for or drawn below level 3, for sales, or in an auto report. Every name
+   is drawn as text; the buttons are the app's green on every page. Shared
+   by the four job pages: identical on each. */
+let _qrAnswer = null;      // the list as last read
+let _qrReadAt = 0;         // when, and for which open job (the list's order)
+let _qrReadFor = '';
+let _qrReading = null;     // the read in flight
+let _qrOff = false;        // refused (this login's level here): not asked again
+let _qrDone = [];          // what this page fixed or undid with the list open: [{ text, bad }]
+const _QR_FRESH_MS = 60000;
+const _QR_CARD_MS = 5000;  // a list read longer ago than this: the day read again before Confirm
+
+function _qrMay() {
+  return !_qrOff && typeof perm !== 'undefined' && perm && perm.canSeeJobCost === true && perm.isSales !== true
+    && Boolean(fctToken) && !(typeof _AUTO_REPORT !== 'undefined' && _AUTO_REPORT);
+}
+
+/** The open Daily Tracking job's id, or ''. */
+function _qrOpenJob() {
+  const el = document.getElementById('daily-fullscreen');
+  return (typeof dailyViewProjId !== 'undefined' && dailyViewProjId != null && el && el.style.display !== 'none')
+    ? String(dailyViewProjId) : '';
+}
+
+/** Daily Tracking was opened, or Cost Tracking: the list read (once a minute at most), the notices drawn. */
+function _qrSeen() {
+  if (!_qrMay()) return;
+  const first = _qrOpenJob();
+  // The open job's days come first; read again for another job only where
+  // the list was too long to send whole.
+  if (_qrAnswer && Date.now() - _qrReadAt < _QR_FRESH_MS && (first === _qrReadFor || !(_qrAnswer.more > 0))) { _qrDrawNotices(); return; }
+  _qrRead().catch(() => {});
+}
+
+/** The list from the server. Resolves to the answer, or null. */
+function _qrRead() {
+  if (!_qrMay()) return Promise.resolve(null);
+  if (_qrReading) return _qrReading;
+  const first = _qrOpenJob();
+  const url = `${API_BASE}/daily-rows?division=${encodeURIComponent(DIVISION)}&qtyReview=1`
+    + (first ? `&first=${encodeURIComponent(first)}` : '');
+  _qrReading = fetch(url, { headers: { 'Authorization': `Bearer ${fctToken}` }, cache: 'no-store' })
+    .then(async r => {
+      if (r.status === 400 || r.status === 403) { _qrOff = true; _qrAnswer = null; _qrDrawNotices(); return null; }
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j || !Array.isArray(j.groups)) return null;
+      _qrAnswer = j; _qrReadAt = Date.now(); _qrReadFor = first;
+      _qrDrawNotices();
+      _qrDrawList();
+      return j;
+    })
+    .catch(() => null)
+    .finally(() => { _qrReading = null; if (!_qrAnswer) _qrDrawList(); });
+  return _qrReading;
+}
+
+function _qrEl(tag, css, text) {
+  const el = document.createElement(tag);
+  if (css) el.style.cssText = css;
+  if (text != null) el.textContent = String(text);
+  return el;
+}
+function _qrBtn(label, green, onClick) {
+  // Green: the app's (#16a34a, white letters) on every page, whatever the
+  // page's own btn-green is drawn in (blue on Paving, yellow on Kiewit).
+  const b = _qrEl('button', 'font-size:0.75rem;padding:0.25rem 0.75rem;border:none;border-radius:4px;cursor:pointer;'
+    + (green ? 'background:#16a34a;color:#fff;font-weight:600' : 'background:var(--border);color:var(--text)'), label);
+  b.type = 'button';
+  b.addEventListener('click', onClick);
+  return b;
+}
+const _qrQty = n => (typeof qfmt === 'function' ? qfmt(n) : String(n));
+const _qrCodes = g => [g.costCode, g.subCode].filter(s => String(s || '').trim()).join(' / ') || 'no code';
+const _qrJobName = j => (j && (j.name || j.number)) || 'this job';
+const _QR_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A day as the pages write one: '2026-11-20' is "Nov 20, 2026". */
+function _qrDay(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || ''));
+  return m && +m[2] >= 1 && +m[2] <= 12 ? `${_QR_MONTHS[+m[2] - 1]} ${+m[3]}, ${m[1]}` : String(d || '');
+}
+/** "X's row", "X's and Y's rows", "X's, Y's and Z's rows". */
+function _qrRowsOf(names) {
+  const own = names.map(n => `${String(n || '').trim() || 'a crew member'}'s`);
+  if (own.length === 1) return `${own[0]} row`;
+  return `${own.slice(0, -1).join(', ')} and ${own[own.length - 1]} rows`;
+}
+/** What fixing the day changes, in words. */
+function _qrWords(g) {
+  const keep = g.rows.find(r => r.id === g.keep) || g.rows[0];
+  const zero = g.rows.filter(r => r !== keep);
+  const unit = String(g.unit || '').trim() || 'units';
+  return `Keep ${_qrQty(g.quantity)} ${unit} on ${_qrRowsOf([keep.employee])} and set ${_qrRowsOf(zero.map(r => r.employee))} to 0. `
+    + `Running Qty for ${_qrCodes(g)} on ${_qrJobName(g.job)} goes from ${_qrQty(g.runningQty.stored)} to ${_qrQty(g.runningQty.afterThis)}.`;
+}
+
+/** The slim notice on Daily Tracking (under its header) and on Cost Tracking (at its top). */
+function _qrDrawNotices() {
+  const n = _qrMay() && _qrAnswer ? Number(_qrAnswer.total) || 0 : 0;
+  [['qr-notice-daily', 'pv-banner'], ['qr-notice-cost', 'pv-cost-banner']].forEach(([id, after]) => {
+    let box = document.getElementById(id);
+    if (!n) { if (box) box.style.display = 'none'; return; }
+    const anchor = document.getElementById(after);
+    if (!box) {
+      if (!anchor || !anchor.parentNode) return;
+      box = _qrEl('div', 'display:none;background:#334155;color:#fff;font-size:0.78rem;padding:0.35rem 1rem;font-weight:500;letter-spacing:0.01em;flex-shrink:0');
+      box.id = id;
+      box.setAttribute('role', 'status');
+      const line = _qrEl('div', 'display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap');
+      line.appendChild(_qrEl('span', 'flex:0 1 auto;min-width:0'));
+      const b = _qrBtn('Review', true, () => _qrOpenList());
+      Object.assign(b.style, { fontSize: '0.72rem', padding: '0.15rem 0.65rem' });
+      line.appendChild(b);
+      box.appendChild(line);
+      anchor.parentNode.insertBefore(box, anchor.nextSibling);
+    }
+    box.querySelector('span').textContent = `${n} phone day${n === 1 ? '' : 's'} may be counted more than once —`;
+    // Its words and Review inside what a phone shows, where the page runs
+    // wider than the screen (the strip itself spans the page, as the others).
+    const vv = window.visualViewport;
+    box.firstChild.style.maxWidth = vv && vv.width < window.innerWidth - 1 ? Math.max(200, Math.floor(vv.width) - 32) + 'px' : '';
+    box.style.display = 'block';
+  });
+}
+
+// ── The list ─────────────────────────────────────────────────────────────
+let _qrFrom = null;
+function _qrOverlay(id, z) {
+  const old = document.getElementById(id);
+  if (old) old.remove();
+  const dlg = _qrEl('div', `position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:${z};display:flex;align-items:center;justify-content:center;padding:1rem;box-sizing:border-box`);
+  dlg.id = id;
+  dlg.setAttribute('role', 'dialog');
+  dlg.setAttribute('aria-modal', 'true');
+  // On a phone whose page runs wider than the screen (a header's buttons
+  // past 390 px), the screen shows part of the page: the dialog covers what
+  // it shows, not the whole width, so its buttons are never off the side.
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => {
+      if (!dlg.isConnected) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); return; }
+      const wider = vv.width < window.innerWidth - 1 || vv.height < window.innerHeight - 1 || vv.offsetLeft || vv.offsetTop;
+      Object.assign(dlg.style, wider
+        ? { inset: 'auto', left: vv.offsetLeft + 'px', top: vv.offsetTop + 'px', width: vv.width + 'px', height: vv.height + 'px' }
+        : { left: '', top: '', width: '', height: '', inset: '0' });   // inset last: a left of '' after it would clear its left
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    setTimeout(fit, 0);
+  }
+  return dlg;
+}
+function _qrCard(width) {
+  return _qrEl('div', `background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem 1.2rem;width:min(${width},100%);max-height:calc(100vh - 2rem);overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,0.5);box-sizing:border-box`);
+}
+function _qrCloseList() {
+  const dlg = document.getElementById('qr-list');
+  if (dlg) dlg.remove();
+  const c = document.getElementById('qr-confirm');
+  if (c) c.remove();
+  document.removeEventListener('keydown', _qrKeys, true);
+  if (_qrFrom && _qrFrom !== document.body && _qrFrom.isConnected) _qrFrom.focus({ preventScroll: true });
+  _qrFrom = null;
+}
+function _qrKeys(e) {
+  if (e.key !== 'Escape') return;
+  e.preventDefault(); e.stopPropagation();
+  const c = document.getElementById('qr-confirm');
+  if (c) { c.remove(); return; }
+  _qrCloseList();
+}
+function _qrOpenList() {
+  if (!_qrMay()) return;
+  if (!document.getElementById('qr-list')) { _qrFrom = document.activeElement; _qrDone = []; }
+  const dlg = _qrOverlay('qr-list', 10000);
+  const card = _qrCard('42rem');
+  card.id = 'qr-list-card';
+  dlg.appendChild(card);
+  dlg.addEventListener('mousedown', e => { if (e.target === dlg) { e.preventDefault(); _qrCloseList(); } });
+  document.body.appendChild(dlg);
+  document.addEventListener('keydown', _qrKeys, true);
+  _qrDrawList();
+  // Read again unless just read for this view.
+  if (!_qrAnswer || Date.now() - _qrReadAt > 5000 || _qrOpenJob() !== _qrReadFor) _qrRead();
+}
+function _qrDrawList() {
+  const card = document.getElementById('qr-list-card');
+  if (!card) return;
+  // Drawn again where it was scrolled to (a read landing under the reader).
+  const top = card.scrollTop;
+  setTimeout(() => { if (card.isConnected && top) card.scrollTop = Math.min(top, card.scrollHeight); }, 0);
+  card.textContent = '';
+  const head = _qrEl('div', 'display:flex;align-items:flex-start;justify-content:space-between;gap:0.75rem');
+  head.appendChild(_qrEl('div', 'font-weight:700;color:var(--text)', 'Phone days that may be counted more than once'));
+  const x = _qrBtn('Close', false, _qrCloseList);
+  head.appendChild(x);
+  card.appendChild(head);
+  card.appendChild(_qrEl('div', 'font-size:0.75rem;color:var(--muted);margin:0.25rem 0 0.7rem;line-height:1.45',
+    'Before the phone form was fixed, a crew\'s quantity was put on every crew member\'s row. Fixing a day keeps it on one row and sets the others to 0. '
+    + 'If a page left open elsewhere edits one of those rows before it updates, the quantity can come back and the day is listed again.'));
+  _qrDone.forEach(d => card.appendChild(_qrEl('div', `font-size:0.78rem;color:${d.bad ? 'var(--red)' : 'var(--green)'};margin-bottom:0.5rem;line-height:1.4`, d.text)));
+  const a = _qrAnswer;
+  if (!a) {
+    card.appendChild(_qrEl('div', 'font-size:0.8rem;color:var(--muted);padding:0.5rem 0', _qrReading ? 'Loading…' : 'The list could not be read. Close it and try again.'));
+    return;
+  }
+  const open = _qrOpenJob();
+  const groups = a.groups.slice().sort((p, q) => (q.projectId === open) - (p.projectId === open));
+  if (!groups.length) card.appendChild(_qrEl('div', 'font-size:0.8rem;color:var(--muted);padding:0.5rem 0', 'No phone days to review.'));
+  let job = null;
+  groups.forEach(g => {
+    if (g.projectId !== job) {
+      job = g.projectId;
+      const name = [g.job && g.job.name, g.job && g.job.number].filter(Boolean).join(' · ') || 'Job';
+      card.appendChild(_qrEl('div', 'font-size:0.75rem;color:var(--muted);margin:0.8rem 0 0.3rem;font-weight:700', name));
+    }
+    const box = _qrEl('div', 'border:1px solid var(--border);border-radius:6px;padding:0.55rem 0.7rem;margin-bottom:0.45rem');
+    box.dataset.qrKey = g.key;
+    const top = _qrEl('div', 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap');
+    const unit = String(g.unit || '').trim() || 'units';
+    top.appendChild(_qrEl('div', 'font-size:0.82rem;color:var(--text);font-weight:600', `${_qrDay(g.date)} · ${_qrCodes(g)} · ${_qrQty(g.quantity)} ${unit} on ${g.rows.length} rows`));
+    top.appendChild(_qrBtn('Fix this day', true, () => _qrConfirm(g)));
+    box.appendChild(top);
+    const t = _qrEl('div', 'font-size:0.75rem;color:var(--muted);margin-top:0.3rem;line-height:1.5');
+    g.rows.forEach(r => t.appendChild(_qrEl('div', '', `${r.employee} — ${_qrQty(r.hours)} h — ${_qrQty(r.quantity)} ${unit}${r.id === g.keep ? ' (kept)' : ''}`)));
+    t.appendChild(_qrEl('div', 'margin-top:0.2rem', `Running Qty for ${_qrCodes(g)}: ${_qrQty(g.runningQty.stored)} now, ${_qrQty(g.runningQty.afterThis)} after this day`
+      + (g.runningQty.once !== g.runningQty.afterThis ? `, ${_qrQty(g.runningQty.once)} with every day listed fixed.` : '.')));
+    box.appendChild(t);
+    card.appendChild(box);
+  });
+  if (a.more > 0 || a.partial) {
+    card.appendChild(_qrEl('div', 'font-size:0.75rem;color:var(--muted);margin-top:0.4rem',
+      a.more > 0 ? `${a.more} more day${a.more === 1 ? '' : 's'} not shown. Fix these, then open the list again.` : 'More days than one list can read. Fix these, then open the list again.'));
+  }
+  if (Array.isArray(a.undo) && a.undo.length) {
+    card.appendChild(_qrEl('div', 'font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin:0.9rem 0 0.3rem;font-weight:700', 'Fixed in the last 24 hours'));
+    a.undo.forEach(u => {
+      const row = _qrEl('div', 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;font-size:0.75rem;color:var(--text);padding:0.3rem 0;border-top:1px solid var(--border)');
+      const unit = String(u.unit || '').trim() || 'units';
+      row.appendChild(_qrEl('span', 'flex:1;min-width:12rem', `${_qrJobName(u.job)} · ${_qrDay(u.date)} · ${_qrCodes(u)}: ${_qrQty(u.quantity)} ${unit} kept on ${_qrRowsOf([u.keptOn])}, ${_qrRowsOf(u.zeroed)} set to 0`));
+      const b = _qrBtn('Undo', false, () => _qrUndo(u));
+      row.appendChild(b);
+      card.appendChild(row);
+    });
+  }
+}
+
+// ── Fix this day ─────────────────────────────────────────────────────────
+function _qrRid() { return 'qr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+
+/** The day's rows as the server answered them, merged as the feed's are; every figure drawn again. */
+function _qrMerge(rows, seq) {
+  const got = Array.isArray(rows) && rows.length > 0;
+  if (got && typeof _drApplyFeed === 'function') _drApplyFeed(rows, [], seq, { now: true });
+  // Stored, but the rows not answered (the server's read after it failed):
+  // this page reads the rows feed now.
+  if (!got && typeof _pollDailyRows === 'function') Promise.resolve(_pollDailyRows()).catch(() => {});
+  // This browser's other job pages read the feed now, as for a Mathis card's
+  // daily entry; everyone else's take it at their next read of it.
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel('fct-records');
+      ch.postMessage({ kind: 'daily', division: DIVISION, ids: (Array.isArray(rows) ? rows : []).map(r => String(r && r.id)) });
+      ch.close();
+    }
+  } catch (_) { /* no channel in this browser: the minute's read still comes */ }
+  // The tab's figures (Home, Project Dashboard, Cost Tracking with its opened
+  // sub codes kept open, Equipment Utilization, the Schedule tab) and the
+  // open bid page's Running Qty, on every page (FEED FIGURES).
+  if (typeof _ffDraw === 'function') _ffDraw();
+}
+
+/** The live rows feed changed rows under this page: a day listed whose rows
+ *  this page holds and that no longer looks copied (fewer than two of its
+ *  rows holding the quantity) leaves the list and the notices' count. A row
+ *  this page does not hold counts as the list read it. */
+function _qrFeedChanged() {
+  if (!_qrAnswer || !Array.isArray(_qrAnswer.groups) || !_qrAnswer.groups.length) return;
+  const want = new Set();
+  _qrAnswer.groups.forEach(g => g.rows.forEach(x => want.add(String(x.id))));
+  const held = new Map();
+  (typeof _drJobs === 'function' ? _drJobs() : []).forEach(p => (Array.isArray(p.dailyRows) ? p.dailyRows : []).forEach(r => {
+    if (r && r.id != null && want.has(String(r.id))) held.set(String(r.id), r);
+  }));
+  const copied = g => g.rows.filter(x => {
+    const r = held.get(String(x.id));
+    return !r || Math.abs((Number(r.quantity) || 0) - Number(g.quantity)) < 0.00005;
+  }).length >= 2;
+  const keep = _qrAnswer.groups.filter(copied);
+  const gone = _qrAnswer.groups.length - keep.length;
+  if (!gone) return;
+  _qrAnswer = Object.assign({}, _qrAnswer, { groups: keep, total: Math.max(0, (Number(_qrAnswer.total) || 0) - gone) });
+  _qrDrawNotices();
+  _qrDrawList();
+}
+
+function _qrSaid(status, j, what) {
+  const d = j && typeof j.detail === 'string' ? j.detail.trim() : '';
+  if (d) return d.slice(0, 300);
+  if (status === 401) return 'Your sign-in has run out. Sign in again, then try again.';
+  if (status === 403) return `${what} takes level 3 or admin in this division.`;
+  return 'The server did not make this change, so nothing was changed. Try again.';
+}
+
+/** A confirm card over the list: what will change, Cancel, and Confirm;
+ *  only Confirm sends (send). Said in the card: a refusal (nothing was
+ *  changed; the list can be read again), or no answer (Try again sends the
+ *  same request). */
+function _qrAsk(title, sub, words, send) {
+  const dlg = _qrOverlay('qr-confirm', 10001);
+  const card = _qrCard('30rem');
+  card.appendChild(_qrEl('div', 'font-weight:700;color:var(--text);margin-bottom:0.25rem', title));
+  card.appendChild(_qrEl('div', 'font-size:0.75rem;color:var(--muted);margin-bottom:0.5rem', sub));
+  const text = _qrEl('div', 'font-size:0.82rem;color:var(--text);line-height:1.5', words);
+  text.id = 'qr-confirm-words';
+  card.appendChild(text);
+  const said = _qrEl('div', 'font-size:0.75rem;color:var(--red);margin-top:0.5rem;line-height:1.45;display:none');
+  said.id = 'qr-confirm-said';
+  said.setAttribute('role', 'alert');
+  card.appendChild(said);
+  const btns = _qrEl('div', 'display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;flex-wrap:wrap');
+  const cancel = _qrBtn('Cancel', false, () => dlg.remove());
+  const ok = _qrBtn('Confirm', true, () => send());
+  ok.id = 'qr-confirm-ok';
+  btns.appendChild(cancel); btns.appendChild(ok);
+  card.appendChild(btns);
+  dlg.appendChild(card);
+  dlg.addEventListener('mousedown', e => { if (e.target === dlg) { e.preventDefault(); dlg.remove(); } });
+  document.body.appendChild(dlg);
+  ok.focus({ preventScroll: true });
+  const say = msg => { said.textContent = msg; said.style.display = ''; };
+  const tell = (msg, again) => {
+    say(msg);
+    if (again) { ok.disabled = false; ok.textContent = 'Try again'; return; }
+    const fresh = _qrBtn('Open the list again', true, () => { dlg.remove(); _qrAnswer = null; _qrRead(); _qrDrawList(); });
+    fresh.id = 'qr-confirm-again';
+    ok.replaceWith(fresh);
+    fresh.focus({ preventScroll: true });
+  };
+  return { dlg, text, ok, say, tell };
+}
+
+function _qrConfirm(listed) {
+  if (!_qrMay()) return;
+  let g = listed;
+  // One rid for this confirm: Try again after no answer is the same request.
+  const rid = _qrRid();
+  const c = _qrAsk('Fix this day?', `${_qrJobName(g.job)} · ${_qrDay(g.date)}`, _qrWords(g), () => send());
+  // A list read more than a few seconds ago may be out of date (another day
+  // of the code fixed since moves its Running Qty): the day is read again,
+  // and Confirm offered once the card says it as it is now.
+  if (Date.now() - _qrReadAt > _QR_CARD_MS) {
+    c.ok.disabled = true;
+    c.text.textContent = 'Reading the day as it is now…';
+    _qrReadAt = 0;
+    _qrRead().then(a => {
+      if (!c.dlg.isConnected) return;
+      const now = a && Array.isArray(a.groups) ? a.groups.find(x => x.key === g.key) : null;
+      if (!now) {
+        c.text.textContent = '';
+        c.tell(a ? 'This day is no longer on the list, so nothing was changed.'
+          : 'The day could not be read again, so nothing was changed. Check the connection, then open the list again.', false);
+        return;
+      }
+      g = now;
+      c.text.textContent = _qrWords(g);
+      c.ok.disabled = false;
+      c.ok.focus({ preventScroll: true });
+    });
+  }
+  async function send() {
+    const ok = c.ok;
+    if (ok.disabled) return;
+    if (g.rows.some(r => typeof _drRowHasPendingWrite === 'function' && _drRowHasPendingWrite(r.id))) {
+      c.say('Wait for your changes to save, then try again.');
+      return;
+    }
+    ok.disabled = true; ok.textContent = 'Fixing…';
+    const seq = typeof _drNextSeq === 'function' ? _drNextSeq() : 0;
+    let r, j = null;
+    try {
+      r = await fetch(`${API_BASE}/daily-rows?division=${encodeURIComponent(DIVISION)}&action=qty-fix`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+        body: JSON.stringify({ rid, rows: g.rows.map(x => ({ id: x.id, version: x.version })), keep: g.keep }),
+      });
+      try { j = await r.json(); } catch (_) { j = null; }
+    } catch (err) {
+      c.tell('Not sent: check the connection, then try again. Nothing was changed yet.', true);
+      return;
+    }
+    if (!r.ok || !j || j.ok !== true) {
+      if (r.status === 403) _qrOff = true;
+      c.tell(_qrSaid(r.status, j, 'Fixing a day'), r.status >= 500);
+      return;
+    }
+    const after = j.runningQty && typeof j.runningQty.after === 'number' ? j.runningQty.after : g.runningQty.afterThis;
+    _qrDone.push({ text: `Fixed: ${_qrJobName(g.job)} · ${_qrDay(g.date)}. Running Qty for ${_qrCodes(g)} is now ${_qrQty(after)}.` });
+    // Off the list before the merge (whose feed check takes off what no
+    // longer looks copied: counted once).
+    if (_qrAnswer) {
+      const listedNow = _qrAnswer.groups.some(x => x.key === g.key);
+      _qrAnswer = Object.assign({}, _qrAnswer, {
+        groups: _qrAnswer.groups.filter(x => x.key !== g.key),
+        total: Math.max(0, (Number(_qrAnswer.total) || 0) - (listedNow ? 1 : 0)),
+        undo: [{ rid, until: '', projectId: g.projectId, job: g.job, date: g.date, costCode: g.costCode, subCode: g.subCode,
+          unit: g.unit, quantity: g.quantity, keptOn: (g.rows.find(x => x.id === g.keep) || g.rows[0]).employee,
+          zeroed: g.rows.filter(x => x.id !== g.keep).map(x => x.employee) }].concat(_qrAnswer.undo || []),
+      });
+    }
+    _qrMerge(j.rows, seq);
+    c.dlg.remove();
+    _qrDrawNotices();
+    _qrDrawList();
+    // The list as it now is (Running Qty of the other days of the code).
+    _qrReadAt = 0;
+    _qrRead();
+  }
+}
+
+/** Undo of a fix: its own confirm card saying what goes back; only Confirm sends it. */
+function _qrUndo(u) {
+  if (!_qrMay()) return;
+  const unit = String(u.unit || '').trim() || 'units';
+  const zeroed = Array.isArray(u.zeroed) ? u.zeroed : [];
+  const rid = _qrRid();
+  const c = _qrAsk('Undo this fix?', `${_qrJobName(u.job)} · ${_qrDay(u.date)}`,
+    `Put ${_qrQty(u.quantity)} ${unit} back on ${_qrRowsOf(zeroed)}. Running Qty for ${_qrCodes(u)} on ${_qrJobName(u.job)} goes up by ${_qrQty((Number(u.quantity) || 0) * zeroed.length)}.`,
+    () => send());
+  async function send() {
+    const ok = c.ok;
+    if (ok.disabled) return;
+    ok.disabled = true; ok.textContent = 'Undoing…';
+    const seq = typeof _drNextSeq === 'function' ? _drNextSeq() : 0;
+    let r, j = null;
+    try {
+      r = await fetch(`${API_BASE}/daily-rows?division=${encodeURIComponent(DIVISION)}&action=qty-undo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+        body: JSON.stringify({ rid, of: u.rid }),
+      });
+      try { j = await r.json(); } catch (_) { j = null; }
+    } catch (err) {
+      c.tell('Not sent: check the connection, then try again. Nothing was changed yet.', true);
+      return;
+    }
+    if (!r.ok || !j || j.ok !== true) {
+      if (r.status === 403) _qrOff = true;
+      c.tell(_qrSaid(r.status, j, 'Undo'), r.status >= 500);
+      return;
+    }
+    if (_qrAnswer) _qrAnswer = Object.assign({}, _qrAnswer, { undo: (_qrAnswer.undo || []).filter(x => x.rid !== u.rid) });
+    _qrMerge(j.rows, seq);
+    _qrDone.push({ text: j.status === 'alreadyUndone' ? 'That fix was already undone.' : `Undone: ${_qrJobName(u.job)} · ${_qrDay(u.date)}. The quantity is back on each row.` });
+    c.dlg.remove();
+    _qrDrawList();
+    _qrReadAt = 0;
+    _qrRead();
+  }
+}
+
+// Cost Tracking opened: the list read for its notice (its own listener; the
+// tab's is the page's).
+document.querySelectorAll('.tab-btn[data-tab="cost"]').forEach(btn => btn.addEventListener('click', () => setTimeout(_qrSeen, 0)));
+/* ══ QTY REVIEW: end ══════════════════════════════════════════════════════ */
+/* ══ FEED FIGURES: begin ══════════════════════════════════════════════════
+   The figures drawn from the daily rows, drawn again when rows change under
+   them without an edit of this page's: a read of the live rows feed (whose
+   own block draws only an open Daily Tracking), a Mathis card's or a
+   ticket's rows, a phone day fixed from the list. Drawn again: the tab's
+   (Home, Project Dashboard, Cost Tracking, Equipment Utilization: the
+   page's _redrawJobFigures, and Cost Tracking where that leaves it), the
+   Schedule tab (its pace counted afresh), and an open job's Bid Items.
+   Cost Tracking's sub codes opened to their jobs stay open. Never under
+   the cursor (a box in use: drawn once it is left), never in an auto
+   report; a merge at load or a history read is drawn by its caller. It
+   wraps _drApplyFeed from outside, leaving the protected block as it is.
+   Shared by the four job pages: identical on each. */
+let _ffTimer = null;
+let _ffOwed = false;
+
+/** Every figure drawn from the daily rows, drawn again (soon, once). */
+function _ffDraw() {
+  if ((typeof _AUTO_REPORT !== 'undefined' && _AUTO_REPORT) || _ffTimer) return;
+  _ffTimer = setTimeout(_ffDrawNow, 0);
+}
+function _ffBusy() {
+  const el = document.activeElement;
+  return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+    && !(typeof _homePickerFocused === 'function' && _homePickerFocused(el))
+    && !(el.closest && el.closest('#mathis-panel')));
+}
+function _ffDrawNow() {
+  _ffTimer = null;
+  if (_ffBusy()) {
+    if (!_ffOwed) {
+      _ffOwed = true;
+      document.addEventListener('focusout', () => setTimeout(() => { _ffOwed = false; _ffDraw(); }, 0), { once: true });
+    }
+    return;
+  }
+  try {
+    const tbody = activeTab === 'cost' ? document.getElementById('cost-tbody') : null;
+    const keyOf = tr => {
+      if (tr.dataset.sc != null) return tr.dataset.sc;
+      const b = tr.querySelector('[data-sc]');
+      return b ? b.dataset.sc : null;
+    };
+    const open = new Set(tbody ? [...tbody.querySelectorAll('tr.cost-group-hdr[data-collapsed="0"]')].map(keyOf).filter(k => k != null) : []);
+    const first = tbody ? tbody.firstElementChild : null;
+    if (typeof _redrawJobFigures === 'function') _redrawJobFigures();
+    if (tbody && typeof renderCostTable === 'function') {
+      if (!first || tbody.firstElementChild === first) renderCostTable();
+      tbody.querySelectorAll('tr.cost-group-hdr[data-collapsed="1"]').forEach(tr => { if (open.has(keyOf(tr))) tr.click(); });
+    }
+    const bid = document.getElementById('bid-fullscreen');
+    if (typeof bidViewProjId !== 'undefined' && bidViewProjId != null && bid && bid.style.display !== 'none'
+        && typeof renderBidTable === 'function' && typeof getProj === 'function' && getProj(bidViewProjId)) renderBidTable(bidViewProjId);
+    if (activeTab === 'schedule' && typeof renderScheduleTab === 'function') Promise.resolve(renderScheduleTab()).catch(() => {});
+  } catch (err) { console.warn('[feed figures] a redraw failed:', err && err.message); }
+}
+
+/** What a merge can change, as it stands: each job's list of rows (the list
+ *  and its length) and the fields of the rows the merge carries. */
+const _ffText = r => JSON.stringify(Object.keys(r).sort().filter(k => k === '_projectId' || (k.charAt(0) !== '_' && k !== 'version')).map(k => [k, r[k]]));
+function _ffLook(rows) {
+  const jobs = typeof _drJobs === 'function' ? _drJobs() : [];
+  const ids = new Set();
+  (Array.isArray(rows) ? rows : []).forEach(r => { if (r && r.id != null && r.id !== '') ids.add(String(r.id)); });
+  const held = [];
+  if (ids.size) jobs.forEach(p => (Array.isArray(p.dailyRows) ? p.dailyRows : []).forEach(r => {
+    if (r && r.id != null && ids.has(String(r.id))) held.push([r, _ffText(r)]);
+  }));
+  return { jobs: jobs.map(p => [p, p.dailyRows, Array.isArray(p.dailyRows) ? p.dailyRows.length : 0]), held };
+}
+function _ffChanged(was) {
+  const jobs = typeof _drJobs === 'function' ? _drJobs() : [];
+  return jobs.length !== was.jobs.length
+    || was.jobs.some(([p, list, n], i) => jobs[i] !== p || p.dailyRows !== list || (Array.isArray(list) ? list.length : 0) !== n)
+    || was.held.some(([r, t]) => _ffText(r) !== t);
+}
+if (typeof _drApplyFeed === 'function' && !_drApplyFeed._ffWrapped) {
+  const merge = _drApplyFeed;
+  _drApplyFeed = function (rows, gone, startSeq, opts) {
+    if (opts && (opts.load || opts.quiet)) return merge.apply(this, arguments);
+    const was = _ffLook(rows);
+    const out = merge.apply(this, arguments);
+    let moved = true;
+    try { moved = _ffChanged(was); } catch (_) { /* drawn anyway */ }
+    if (moved) {
+      _ffDraw();
+      try { if (typeof _qrFeedChanged === 'function') _qrFeedChanged(); } catch (err) { console.warn('[feed figures] the phone days list check failed:', err && err.message); }
+    }
+    return out;
+  };
+  _drApplyFeed._ffWrapped = true;
+}
+/* ══ FEED FIGURES: end ════════════════════════════════════════════════════ */
 
 /** Fetch daily rows for this company.
  *  @param {Object} opts — optional { since: 'YYYY-MM-DD', projectId, limit, offset, asOf }
@@ -4947,8 +5523,15 @@ function drPost(projectId, row) {
   saveProjectIndex();
 }
 
-/** Insert multiple rows at once (awaitable — used for migration and CSV import). */
-async function drPostBulk(projectId, allRows) {
+/**
+ * Insert multiple rows at once (awaitable — used for migration and CSV import).
+ * `opts.qtyOnce`: the phone form's save, each code block's quantity on one row
+ * (submitMobileEntry). Said to the server, and kept with the write-ahead log's
+ * copies so a resend says it too: the server corrects a save from an older
+ * build's form, which copied it onto every crew member's row, and leaves one
+ * that says this as sent (api/lib/qty-once.js). A server without it ignores it.
+ */
+async function drPostBulk(projectId, allRows, opts) {
   // Payroll-injected rows never travel back to the server — see _drIsInjectedRow.
   const rows = (allRows || []).filter(r => !_drIsInjectedRow(r));
   if (rows.length !== (allRows || []).length) {
@@ -4962,13 +5545,14 @@ async function drPostBulk(projectId, allRows) {
   const walIds = toSend.map(r => 'post_' + r.id);
   // As this page sends a row (_drOut).
   const sent = toSend.map(r => _drOut(r));
-  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
+  const qtyOnce = Boolean(opts && opts.qtyOnce);
+  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id, ...(qtyOnce ? { qtyOnce: true } : {}) }));
   _drSaveStart();
   try {
     const req = _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-      body: JSON.stringify({ projectId, rows: sent })
+      body: JSON.stringify({ projectId, rows: sent, ...(qtyOnce ? { qtyOnce: true } : {}) })
     });
     // A DELETE of any of these rows goes after this POST (drDelete).
     toSend.forEach(row => _drTrackWrite(row.id, req.then(() => {}, () => {})));
@@ -21321,7 +21905,14 @@ function renderPOTab() {
         // It is what a pick leaves behind: the list closes on mousedown, so
         // the mouseup lands on the cell under the option, and the click goes
         // to the row, the parent of both cells. It must not open or close
-        // the order.
+        // the order. Its ✕ (delete the order) is drawn for level 3 and admin
+        // in this division only (perm.canDeleteProject). It deletes through
+        // the list's save (deletePO, then savePurchaseOrders with
+        // deletedOrderIds), and that save takes an order off the list only
+        // for level 3 or admin in this division (mayRemoveOrders in
+        // api/purchase-orders.js); a level 2 save keeps it. Central
+        // purchasing's level does not count on this tab, as for "+ New PO":
+        // it deletes on the Purchase Orders page.
         const headerRow = `<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="if(event.target!==this&&!event.target.closest('.del-btn'))_togglePOLines('${escJs(po.id)}')">
           <td style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--muted);text-align:center;width:28px">
             <span style="display:inline-block;transition:transform 0.15s;transform:rotate(${expanded?90:0}deg)" id="po-arrow-${esc(po.id)}">▶</span>
@@ -21343,7 +21934,7 @@ function renderPOTab() {
               style="background:none;border:1px solid var(--border);border-radius:4px;cursor:pointer;padding:0.15rem 0.4rem;
                      font-size:0.72rem;white-space:nowrap;color:${docCount ? 'var(--green)' : 'var(--muted)'}">&#128206;${docCount || ''}</button>
           </td>
-          ${perm.canEdit ? `<td style="padding:0.25rem 0.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="${esc(po.id)}">&#10005;</button></td>` : '<td></td>'}
+          ${perm.canDeleteProject ? `<td style="padding:0.25rem 0.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="${esc(po.id)}">&#10005;</button></td>` : '<td></td>'}
         </tr>`;
 
         // ── Delivery lines sub-table (when expanded) ───────────────────
@@ -25510,7 +26101,9 @@ function exportCostCSV() {
 
 let _mobLastEntry = null;
 
-function renderMobileEntryForm(successMsg) {
+// successOpts.holdMs: how long the message stays (4 s; longer when it names
+// the row that took a block's quantity, to be read).
+function renderMobileEntryForm(successMsg, successOpts) {
   const el = document.getElementById('mob-entry-root');
   if (!el) return;
 
@@ -25563,7 +26156,7 @@ function renderMobileEntryForm(successMsg) {
     </button>` : '';
 
   el.innerHTML = `
-    ${successMsg ? `<div class="mob-success-banner">&#10003; ${esc(successMsg)}</div>` : ''}
+    ${successMsg ? `<div class="mob-success-banner"></div>` : ''}
     ${repeatBtn}
 
     <div class="mob-form-card">
@@ -25634,6 +26227,9 @@ function renderMobileEntryForm(successMsg) {
       </button>` : ''}
     <div id="mob-today-entries" style="margin-top:1rem"></div>
   `;
+  // The message names crew members and machines, typed into the lists: drawn
+  // as text, never as markup.
+  if (successMsg) { const said = el.querySelector('.mob-success-banner'); if (said) said.textContent = '\u2713 ' + successMsg; }
   // Drawn afresh, so nothing is entered in it yet. The first edit marks it,
   // which stops a late load of the lists from redrawing it over that edit.
   delete el.dataset.touched;
@@ -25645,12 +26241,13 @@ function renderMobileEntryForm(successMsg) {
   }
   // Populate today's entries for the initially selected project
   setTimeout(() => renderMobTodayEntries(lastProjId), 0);
-  // Auto-dismiss success banner
+  // Auto-dismiss success banner: this one, so a later entry's message is
+  // not taken away early by an earlier one's timer.
   if (successMsg) {
+    const banner = el.querySelector('.mob-success-banner');
     setTimeout(() => {
-      const banner = el.querySelector('.mob-success-banner');
-      if (banner) { banner.style.transition = 'opacity 0.4s'; banner.style.opacity = '0'; setTimeout(() => banner.remove(), 400); }
-    }, 4000);
+      if (banner && banner.isConnected) { banner.style.transition = 'opacity 0.4s'; banner.style.opacity = '0'; setTimeout(() => banner.remove(), 400); }
+    }, (successOpts && successOpts.holdMs) || 4000);
   }
 }
 
@@ -25685,7 +26282,7 @@ function _mobCodeBlockHTML(idx, ccOpts, jobClassOpts, removable) {
       <label class="mob-form-label">Hours (per employee)</label>
       <input type="number" class="mob-input mob-hrs-inp" data-block="${idx}" placeholder="0.0" step="0.25" min="0">
       <input type="hidden" class="mob-rate-inp" data-block="${idx}" value="0">
-      <label class="mob-form-label">Quantity <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
+      <label class="mob-form-label">Quantity <span style="font-weight:400;color:var(--muted)">(whole crew, this code)</span></label>
       <input type="number" class="mob-input mob-qty-inp" data-block="${idx}" placeholder="0" step="any" min="0">
     </div>`;
 }
@@ -25934,11 +26531,14 @@ function renderMobTodayEntries(projId) {
     </div>`;
   };
 
+  // A machine's own row carries a quantity when no crew was ticked (Code
+  // Block 1's goes on its first machine's row): shown, as on a crew row.
   const fmtEquip = r => {
     const code = [r.cost_code, r.sub_code].filter(Boolean).join(' / ');
+    const qty  = r.quantity > 0 ? `${qfmt(r.quantity)} units` : '';
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:0.3rem 0;border-bottom:1px solid var(--border)">
       <span style="font-size:0.82rem;color:var(--text)">&#128663; ${esc(r.equipment)}</span>
-      <span style="font-size:0.78rem;color:var(--muted)">${[code, r.equip_hours > 0 ? r.equip_hours+'h' : ''].filter(Boolean).join(' · ')}</span>
+      <span style="font-size:0.78rem;color:var(--muted)">${[code, r.equip_hours > 0 ? r.equip_hours+'h' : '', qty].filter(Boolean).join(' · ')}</span>
     </div>`;
   };
 
@@ -25995,6 +26595,13 @@ async function submitMobileEntry() {
   if (eqNoName >= 0) { alert(`Pick the machine for Equipment ${eqNoName + 1}, or clear its hours.`); return; }
   const eqNoHours = equipBlocks.find(e => e.hours <= 0);
   if (eqNoHours) { alert(`Enter hours for ${eqNoHours.name}, or remove it.`); return; }
+  // A code block's quantity with no row to go on is said, not dropped: a block
+  // with no hours gets no rows when a crew is ticked, and with no crew only
+  // Code Block 1 gets rows (its machines'). Both were sent without a word.
+  const qtyNoHours = checkedEmps.length > 0 ? codeBlocks.findIndex(b => b.quantity && b.hours <= 0) : -1;
+  if (qtyNoHours >= 0) { alert(`Enter hours for Code Block ${qtyNoHours + 1}, or clear its quantity.`); return; }
+  const qtyNoCrew = checkedEmps.length === 0 ? codeBlocks.findIndex((b, i) => i > 0 && b.quantity) : -1;
+  if (qtyNoCrew >= 0) { alert(`With no crew ticked, Code Block ${qtyNoCrew + 1}'s quantity has no row to go on. Tick the crew, or clear it.`); return; }
 
   const proj = getProj(projId);
   if (!proj) { alert('Project not found.'); return; }
@@ -26016,11 +26623,18 @@ async function submitMobileEntry() {
   // First labor row created for each employee — the row an operator's equipment
   // merges onto, so one machine stays on the same line as its operator's time.
   const primaryRowByEmp = {};
+  // A code block's Quantity is the whole crew's, so it goes on one row, as the
+  // Daily Tracking grid keeps a day's quantity: the first ticked crew member's
+  // row for that block (the Crew list's order, A to Z), 0 on the others. With
+  // no crew ticked, Code Block 1's goes on its first machine's row (below).
+  // Every reader adds the rows up: copied onto each row, a crew of 3 putting
+  // down 100 SY was stored as 300. Block index → the row that carries it.
+  const qtyRowOfBlock = [];
 
   // One labor row per employee per code block
-  codeBlocks.forEach(b => {
+  codeBlocks.forEach((b, bi) => {
     if (b.hours <= 0 && checkedEmps.length > 0) return;
-    checkedEmps.forEach(emp => {
+    checkedEmps.forEach((emp, k) => {
       const empData = empRateMap[emp] || {};
       const row = {
         id: uid(), date, field_type: fieldType, employee: emp,
@@ -26029,9 +26643,10 @@ async function submitMobileEntry() {
         rate: empData.rate || 0, labor_hours: b.hours,
         equipment: '', equip_unit_cost: 0, equip_hours: 0,
         material: '', supplier: '', po_num: '', units_purchased: 0, unit_cost: 0, material_cost: 0,
-        quantity: b.quantity, num_laborers: 0, notes: entryNotes,
+        quantity: k === 0 ? b.quantity : 0, num_laborers: 0, notes: entryNotes,
       };
       newRows.push(row);
+      if (k === 0) qtyRowOfBlock[bi] = row;
       if (!primaryRowByEmp[emp]) primaryRowByEmp[emp] = row;
     });
   });
@@ -26049,14 +26664,18 @@ async function submitMobileEntry() {
       primary.equip_hours     = eq.hours;
       return;
     }
-    newRows.push({
+    const row = {
       id: uid(), date, field_type: fieldType, employee: eq.operator || '',
       cost_code: firstBlock.cc || '', sub_code: firstBlock.sc || '', job_class: '',
       rate: 0, labor_hours: 0,
       equipment: eq.name, equip_unit_cost: eq.uc, equip_hours: eq.hours,
       material: '', supplier: '', po_num: '', units_purchased: 0, unit_cost: 0, material_cost: 0,
       quantity: 0, num_laborers: 0, notes: entryNotes,
-    });
+    };
+    // No crew ticked: Code Block 1's quantity on its first machine's row (it
+    // was dropped). With a crew it is on a labor row already.
+    if (!checkedEmps.length && !qtyRowOfBlock[0]) { row.quantity = firstBlock.quantity || 0; qtyRowOfBlock[0] = row; }
+    newRows.push(row);
   });
 
   if (newRows.length === 0) { alert('Nothing to submit.'); return; }
@@ -26086,8 +26705,13 @@ async function submitMobileEntry() {
   // again, though drPostBulk saved it, and the labour went in twice.
   if (_projectsLoaded) saveProjectIndex();
 
-  // Sync to DB row-by-row table
-  try { await drPostBulk(projId, newRows); } catch(e) { console.warn('drPostBulk failed:', e.message); }
+  // Sync to DB row-by-row table. qtyOnce: each block's quantity is on one
+  // row, so the server leaves it as sent (an older build's copies are
+  // corrected there: api/lib/qty-once.js).
+  // A save that did not get through (no signal) is kept on the phone and
+  // sent again on its own (the write-ahead log): said so, not "added".
+  let notSent = false;
+  try { await drPostBulk(projId, newRows, { qtyOnce: true }); } catch(e) { notSent = true; console.warn('drPostBulk failed:', e.message); }
 
   // #3 — Update badge
   updateMobEntryBadge();
@@ -26097,9 +26721,20 @@ async function submitMobileEntry() {
   const equipLabel   = equipBlocks.length
     ? ' + ' + equipBlocks.map(e => `${e.name} (${e.hours}h${e.operator ? ' — ' + e.operator : ''})`).join(', ')
     : '';
-  const msg = `${newRows.length} row${newRows.length!==1?'s':''} added — ${empCount} emp · ${blockSummary}${equipLabel}`;
+  // Which row took each block's quantity, in the job's unit for that code.
+  const qtyBlocks = codeBlocks.map((b, bi) => ({ b, row: qtyRowOfBlock[bi] })).filter(x => x.row && x.b.quantity);
+  const qtySaid = qtyBlocks.map(({ b, row }) => {
+    const line = (proj.bidItems || []).find(x => x && x.cost_code === b.cc && x.sub_code === b.sc && String(x.unit || '').trim());
+    const unit = line ? String(line.unit).trim() : 'units';
+    const code = qtyBlocks.length > 1 ? ` (${[b.cc, b.sc].filter(Boolean).join(' / ')})` : '';
+    return `${qfmt(b.quantity)} ${unit}${code} on ${row.employee ? `${row.employee}'s row` : `the ${row.equipment} row`}`;
+  });
+  const msg = `${newRows.length} row${newRows.length!==1?'s':''} ${notSent ? 'kept on this phone, not sent yet (they send on their own)' : 'added'} — ${empCount} emp · ${blockSummary}${equipLabel}`
+    + qtySaid.map(s => ' · ' + s).join('');
 
-  renderMobileEntryForm(msg);
+  // A message naming the row that took a quantity, or saying the rows wait
+  // on this phone, stays 10 s, to be read.
+  renderMobileEntryForm(msg, { holdMs: qtySaid.length || notSent ? 10000 : 4000 });
 }
 
 /* ═══════════════════════════════════════════
@@ -29530,7 +30165,7 @@ function _jsBidScheduleHtml(proj) {
 
   // One pass per item: status, progress, and where the current pace lands it.
   const rows = dated.map(({ bi, d }) => {
-    const c = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const c = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     let projFin = null;
     if (!c.forcedComplete && c.pct < 100 && !c.isLumpSum) {
       const pace = c.recentPace > 0 ? c.recentPace : c.currentPace;
@@ -32997,6 +33632,8 @@ function openDailyView(projId) {
   document.getElementById('daily-fullscreen').style.display = 'flex';
   _dailyFsClearOfNotices(true);
   renderDailyTable(projId);
+  // Phone days that may be counted more than once: the notice (QTY REVIEW).
+  if (typeof _qrSeen === 'function') _qrSeen();
   // Auto-reload from server when the table appears empty
   if (!p.dailyRows || p.dailyRows.length === 0) reloadDailyRows(projId);
 }
@@ -36134,13 +36771,15 @@ function _schedDeadlineChip(days) {
   return `<span class="sched-deadline-chip" style="background:rgba(34,197,94,0.12);color:var(--green)">${days}d left</span>`;
 }
 
-/** Aggregate a project's daily rows by cost_code+sub_code. */
-const _schedPaceCache = new WeakMap(); // proj → { agg, rowCount }
-
+/** Aggregate a project's daily rows by cost_code+sub_code. Worked out from
+ *  the rows as they are now, every time, as Bid Items does: it was kept per
+ *  job and keyed on how many rows there were, so a row changed where it
+ *  stands (an edit here, a colleague's change the live feed applies in place,
+ *  the server's corrected quantity) kept the old figures on the Schedule tab,
+ *  the Job Summary, the Daily PM report, the Schedule and Gantt PDFs and the
+ *  planner until a row was added or removed. One pass over one job's rows. */
 function _schedPaceForProject(proj) {
   const rows = proj.dailyRows || [];
-  const cached = _schedPaceCache.get(proj);
-  if (cached && cached.rowCount === rows.length) return cached.agg;
 
   const agg = {};
   rows.forEach(row => {
@@ -36167,7 +36806,6 @@ function _schedPaceForProject(proj) {
     }
     if (row.equipment && row.equipment.trim()) a.equipment.add(row.equipment.trim());
   });
-  _schedPaceCache.set(proj, { agg, rowCount: rows.length });
   return agg;
 }
 
@@ -36193,11 +36831,25 @@ function _schedBar(pct, status) {
   return `<div class="sched-progress-bar"><div class="sched-progress-fill" style="width:${Math.min(Math.max(pct,0),100)}%;background:${colors[status]||'var(--muted)'}"></div></div>`;
 }
 
-/** Count planned working days remaining in the Projection Planner for a cost code key.
+/** The Projection Planner days of the job being drawn, by cost code key: the
+ *  planner's own days while it is open on that job (a day changed there and
+ *  the days it fills in count at once), else the days saved on the job
+ *  (ppSchedule), as the Scheduler board reads them (api/scheduler/board.js).
+ *  The lines read the page's one planner whatever job was drawn, so a job
+ *  drawn after another job's planner had been opened took that job's days
+ *  for a cost code both jobs have, and its status with them. */
+function _schedPlannerDays(proj) {
+  if (!proj) return null;
+  if (_pp && _pp.open && _pp.projId != null && String(_pp.projId) === String(proj.id)) return _pp.schedule || null;
+  return (proj.ppSchedule && typeof proj.ppSchedule === 'object') ? proj.ppSchedule : null;
+}
+
+/** Count planned working days remaining in the Projection Planner for a cost code key,
+ *  from the drawn job's planner days (_schedPlannerDays).
  *  Half-days count as 0.5. noWork days are skipped. Days beyond the deadline are excluded.
  *  Returns null if the PP has no data for this key (caller falls back to calendar days). */
-function _ppWorkingDaysRemaining(biKey, deadlineStr) {
-  const sched = _pp && _pp.schedule && _pp.schedule[biKey];
+function _ppWorkingDaysRemaining(biKey, deadlineStr, plannerDays) {
+  const sched = plannerDays && typeof plannerDays === 'object' ? plannerDays[biKey] : null;
   if (!sched) return null;
   const todayStr  = _localDateStr();
   const deadlineD = deadlineStr ? new Date(deadlineStr + 'T23:59:59') : null;
@@ -36212,7 +36864,7 @@ function _ppWorkingDaysRemaining(biKey, deadlineStr) {
   return hasFuture ? Math.max(workDays, 0) : null;
 }
 
-function _schedCalcRow(bi, agg, daysLeft, deadline) {
+function _schedCalcRow(bi, agg, daysLeft, deadline, plannerDays) {
   const key         = (bi.cost_code || '') + '||' + (bi.sub_code || '');
   const a           = agg[key] || { running_qty: 0, labor_hours: 0, equip_hours: 0, total_cost: 0, dates: new Set(), employees: new Set(), equipment: new Set(), crewDays: new Set(), dailyByDate: {} };
 
@@ -36251,7 +36903,8 @@ function _schedCalcRow(bi, agg, daysLeft, deadline) {
   }
 
   // Use Projection Planner working days when available, else fall back to per-item calendar days
-  const ppDays            = _ppWorkingDaysRemaining(key, biDeadline);
+  // (the drawn job's planner days, passed in: _schedPlannerDays)
+  const ppDays            = _ppWorkingDaysRemaining(key, biDeadline, plannerDays);
   const effectiveDaysLeft = ppDays !== null ? ppDays : biDaysLeft;
   const usingPPDays       = ppDays !== null;
 
@@ -36399,7 +37052,7 @@ function renderScheduleProjectDetail(proj) {
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
   const rows = bidItems.map(bi => {
-    const { a, bidQty, baseBidQty, coQtyDelta, runningQty, daysWorked, currentPace, recentPace, avgCrewPerDay, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet, isLumpSum, forcedComplete, costToComplete, costPerUnit } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, baseBidQty, coQtyDelta, runningQty, daysWorked, currentPace, recentPace, avgCrewPerDay, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet, isLumpSum, forcedComplete, costToComplete, costPerUnit } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
     const unit = (bi.unit || '').toUpperCase();
     const uLabel = unit ? ` ${unit}` : '';
@@ -36669,7 +37322,7 @@ function renderScheduleAllProjects() {
     const counts   = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
     (proj.bidItems || []).forEach(bi => {
-      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline);
+      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
       counts[status] = (counts[status] || 0) + 1;
     });
 
@@ -36831,7 +37484,6 @@ async function renderScheduleTab() {
       if (ganttBtn) ganttBtn.style.display = hasGanttData ? '' : 'none';
       // Store current projId for the PP button
       _pp.projId = proj.id;
-      if (_pp.projId !== proj.id) { _pp.days = {}; _pp.biKey = null; }
     } else {
       body.innerHTML = '<div class="sched-no-data">Project not found.</div>';
       if (aiBtn)    aiBtn.style.display    = 'none';
@@ -36928,7 +37580,7 @@ function _buildDailyPMReport(proj, aiResult) {
   const progColors = { 'on-track': 'var(--green)', 'at-risk': 'var(--yellow)', 'behind': 'var(--red)', 'complete': 'var(--blue)', 'no-data': 'var(--muted)', 'not-started': '#818cf8' };
 
   const cards = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, hoursLeft, unitsPerHour, laborHoursPerDay, notStartedYet } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
 
     // Trend
@@ -37078,7 +37730,7 @@ function printDailyPMReport(opts) {
 
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
   const cardRows = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, isLumpSum, notStartedYet, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, pct, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, isLumpSum, notStartedYet, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
 
     // Trend (print)
@@ -37265,7 +37917,7 @@ async function printSchedulePDF() {
   const counts = { 'on-track': 0, 'at-risk': 0, 'behind': 0, 'complete': 0, 'no-data': 0, 'not-started': 0 };
 
   const tableRows = bidItems.map(bi => {
-    const { a, bidQty, runningQty, daysWorked, currentPace, recentPace, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum, forcedComplete, hoursLeft, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { a, bidQty, runningQty, daysWorked, currentPace, recentPace, pct, unitsLeft, requiredPace, gap, status, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum, forcedComplete, hoursLeft, unitsPerHour } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     counts[status]++;
     const pdfUnit   = (bi.unit || '').toUpperCase();
     const pdfULabel = pdfUnit ? ` ${pdfUnit}` : '';
@@ -37563,7 +38215,7 @@ function _renderGanttModal() {
   let bidItems = proj.bidItems || [];
   if (_ganttState.filters.hideComplete || _ganttState.filters.hideNotStarted) {
     bidItems = bidItems.filter(bi => {
-      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline);
+      const { status } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
       if (_ganttState.filters.hideComplete   && status === 'complete')    return false;
       if (_ganttState.filters.hideNotStarted && status === 'not-started') return false;
       return true;
@@ -37592,7 +38244,7 @@ function _renderGanttModal() {
   });
   if (deadline) allMs.push(new Date(deadline + 'T12:00:00').getTime());
   bidItems.forEach(bi => {
-    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     if (!forcedComplete && pct < 100) {
       const pace = recentPace > 0 ? recentPace : currentPace;
       if (pace > 0 && unitsLeft > 0) {
@@ -37685,7 +38337,7 @@ function _renderGanttModal() {
   const rowSvgs = bidItems.map((bi, i) => {
     const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete,
             notStartedYet, isLumpSum, daysWorked, hoursLeft, unitsPerHour,
-            bidQty, runningQty, requiredPace } = _schedCalcRow(bi, agg, daysLeft, deadline);
+            bidQty, runningQty, requiredPace } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
 
     const y      = HDR_H + i * ROW_H;
     const bgFill = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0)';
@@ -37937,7 +38589,7 @@ function printGanttPDF() {
 
   // Compute projected finish dates and add to range
   bidItems.forEach(bi => {
-    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, forcedComplete } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     if (!forcedComplete && pct < 100) {
       const pace = recentPace > 0 ? recentPace : currentPace;
       if (pace > 0 && unitsLeft > 0) {
@@ -38012,7 +38664,7 @@ function printGanttPDF() {
 
   // ── Render rows ───────────────────────────────────────────────────────────
   const rows = bidItems.map((bi, i) => {
-    const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { recentPace, currentPace, unitsLeft, pct, status, forcedComplete, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     const y = HEADER_H + i * ROW_H;
     const rowBg = i % 2 === 0 ? '#1a1a2e' : '#16213e';
 
@@ -38190,7 +38842,7 @@ function _buildAIPayload(proj) {
   const daysLeft = _schedDaysRemaining(deadline);
   const agg      = _schedPaceForProject(proj);
   const costCodes = (proj.bidItems || []).map(bi => {
-    const { bidQty, runningQty, daysWorked, currentPace, requiredPace, gap, status, a, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline);
+    const { bidQty, runningQty, daysWorked, currentPace, requiredPace, gap, status, a, usingPPDays, effectiveDaysLeft, notStartedYet, isLumpSum } = _schedCalcRow(bi, agg, daysLeft, deadline, _schedPlannerDays(proj));
     const _aiKey       = (bi.cost_code || '') + '||' + (bi.sub_code || '');
     const _aiBreakdown = _schedDailyBreakdown(proj, _aiKey);
     const _aiTrend     = _schedTrendMetrics(_aiBreakdown);
@@ -38535,6 +39187,11 @@ function _ppClose() {
   _pp.open = false;
   const el = document.getElementById('pp-overlay');
   if (el) el.remove();
+  // The Schedule tab behind it was drawn before the planner opened: drawn
+  // again, its lines read the job's saved days now (_schedPlannerDays).
+  if (typeof activeTab !== 'undefined' && activeTab === 'schedule' && typeof renderScheduleTab === 'function') {
+    Promise.resolve(renderScheduleTab()).catch(() => {});
+  }
 }
 
 function _ppSetBi(biKey) {

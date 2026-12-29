@@ -27,6 +27,15 @@ const _rateLimitMap = new Map();
 const DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio' };
 const divisionName = d => DIVISION_NAMES[d] || String(d || '');
 
+// The unread parts as sent: short plain names only, a few of them.
+function unreadParts(v) {
+  return (Array.isArray(v) ? v : [])
+    .filter(p => typeof p === 'string')
+    .map(p => p.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
 function hasScheduler(payload) {
   if (!payload) return false;
   if (payload.isPlatformAdmin) return true;
@@ -51,10 +60,15 @@ module.exports = async (req, res) => {
   const { today, jobs = [], conflicts = [], unstaffed = [], capacity = {} } = req.body || {};
   const todayStr = today || new Date().toISOString().slice(0, 10);
   const sql = neon(process.env.DATABASE_URL);
+  // The parts of the board the Scheduler could not read just now (the board's
+  // `unreadable`, sent by the page since it says so on screen). An older page
+  // sends none.
+  const unread = unreadParts(req.body && req.body.unreadable);
 
   // Signature so the cache refreshes when the board materially changes.
   const behindCount = jobs.reduce((s, j) => s + (j.subCodes || []).filter(c => c.status === 'behind' || c.status === 'at-risk').length, 0);
-  const sig = `j${jobs.length}_b${behindCount}_x${conflicts.length}_u${unstaffed.length}_a${capacity.assignedThisWeek || 0}`;
+  const sig = `j${jobs.length}_b${behindCount}_x${conflicts.length}_u${unstaffed.length}_a${capacity.assignedThisWeek || 0}`
+    + (unread.length ? `_r${unread.length}` : '');
   const cacheKey = `${payload.companyCode}:fct_scheduler_ai_${todayStr}_${sig}`;
 
   // ── Cache check ──
@@ -104,10 +118,16 @@ module.exports = async (req, res) => {
 
   const capLine = `Total field employees: ${capacity.totalEmployees ?? '?'}. Assigned this week: ${capacity.assignedThisWeek ?? '?'}. Idle/unassigned this week: ${capacity.idleThisWeek ?? '?'}.`;
 
+  const unreadBlock = unread.length ? `
+PARTS OF THE BOARD THAT COULD NOT BE READ JUST NOW: ${unread.join(', ')}.
+Treat everything that depends on them as unknown, not as fact.${unread.some(p => /daily entries$/.test(p))
+    ? ' The daily entries are what % complete, pace and the behind / at-risk statuses are worked out from, so the statuses, percentages and paces below are NOT real for the jobs affected: never call a job behind, and never move crew, because of them. Say the figures could not be read.' : ''}
+` : '';
+
   const prompt = `You are the operations scheduling advisor for a large multi-division construction company. A master scheduler is staffing crews and equipment across many simultaneous jobs.
 
 TODAY'S DATE: ${todayStr} — use this for all date comparisons. A deadline is only "overdue" if today is strictly after it; if today equals it, say "due today".
-
+${unreadBlock}
 RESOURCE CAPACITY:
 ${capLine}
 

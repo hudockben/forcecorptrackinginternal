@@ -3794,6 +3794,7 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
     start_time:  startTime,
     end_time:    endTime,
     company:     opts.company || '',
+    material:    '',   // the dust office picks it in the tab (DUST_TAB_FIELDS)
     company_man: fields.company_man !== undefined ? fields.company_man : '',
     location,
     state,
@@ -3870,8 +3871,8 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
       v2_unit      = EXCLUDED.v2_unit,
       v2_rate      = EXCLUDED.v2_rate,
       gallons_ub   = EXCLUDED.gallons_ub,
-      -- The six invoice columns are deliberately ABSENT from this SET list.
-      -- They belong to the dust office, and an UPDATE has nothing to say about
+      -- The material and the six invoice columns are deliberately ABSENT from
+      -- this SET list. They belong to the dust office, and an UPDATE has nothing to say about
       -- them: on a first INSERT they are written blank from the VALUES above,
       -- and after that only the office's own saves change them. Writing them
       -- here meant re-reading them a moment earlier and echoing them back, and

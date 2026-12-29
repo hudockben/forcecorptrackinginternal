@@ -3015,7 +3015,30 @@ function wiringTests() {
   const tools = require(root('api/lib/mathis-tools.js'));
   assert('Mathis treats it as a personal queue, not a division of figures',
     tools.PERSONAL_AREAS.includes('safety') && !tools.SUPPORTED.includes('safety'));
+  // A supervisor's Safety Center is a division page (step 6, PR 6.3): the
+  // server decides from safetyCapabilities, the widget from the Sign-Off
+  // Report tab the page draws only for canManage.
+  assert('  for the crew; a supervisor\'s page is a division page (isPersonalPage, safetyCapabilities)',
+    tools.isPersonalPage({ divisionRoles: { safety: 'level2' } }, 'safety') === true
+      && tools.isPersonalPage({ divisionRoles: { safety: 'level3' } }, 'safety') === false
+      && tools.isPersonalPage({ divisionRoles: { safety: 'level1' }, isPlatformAdmin: true }, 'safety') === true);
+  // A platform admin with no Safety Center grant is a supervisor there (the
+  // platform-admin default fills in where the map says nothing); an account
+  // with no role map never holds the Safety Center (accessFromRow grants the
+  // restricted divisions only through a role map), so it is crew.
+  const legacy = Object.assign({ userId: 9 }, require(root('api/lib/auth.js')).accessFromRow({ role: 'level3', divisions: ['safety', 'turf'], division_roles: null }));
+  assert('  a platform admin with no Safety Center grant is a supervisor (with a map or none); an account with no role map is crew',
+    tools.isPersonalPage({ divisionRoles: { turf: 'admin' }, isPlatformAdmin: true }, 'safety') === false
+      && tools.isPersonalPage({ divisionRoles: null, isPlatformAdmin: true }, 'safety') === false
+      && tools.isPersonalPage(legacy, 'safety') === true);
+  const page = read('safety.html');
+  assert('  the page still draws the Sign-Off Report tab for canManage alone, at boot and from the server\'s answer (the widget reads it)',
+    (page.match(/document\.getElementById\('tabReport'\)\.style\.display = canManage \? '' : 'none';/g) || []).length === 2
+      && /id="tabReport" style="display:none"/.test(page));
   const widget = read('mathis.js');
+  assert('  and the widget reads that tab, not a copy of the rule',
+    /function safetySupervisor\(\) \{[\s\S]{0,200}document\.getElementById\('tabReport'\)[\s\S]{0,80}t\.style\.display !== 'none'/.test(widget)
+      && /if \(d === 'safety' && safetySupervisor\(\)\) return false;/.test(widget));
   assert('  the widget maps the page to it', /'safety\.html':\s*'safety'/.test(widget));
   assert('  and renders that digest rather than dropping it',
     /own_safety:\s*renderOwnSafety/.test(widget) && /function renderOwnSafety/.test(widget));

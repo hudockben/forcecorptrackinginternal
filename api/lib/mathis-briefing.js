@@ -33,9 +33,12 @@
  *     admin only, and still judged by readable();
  *   - no intercompany line below level 3 in Intercompany (its counts turn on
  *     money and are held there); no Executive line at all (the owner's call);
- *   - the previous weekday is prev_workday in the office's zone, so Monday
- *     reads Friday, and every line names the day it covers ("No daily entry
- *     for Fri Dec 26"), never "missing";
+ *   - the previous weekday is the working day before the office's today on
+ *     the job pages' calendar (api/lib/work-calendar.js: weekends and the
+ *     Schedule tab's ten holidays passed over), so Monday reads Friday, and
+ *     a Monday after Christmas on a Friday reads the Thursday; every line
+ *     names the day it covers ("No daily entry for Thu Dec 24"), never
+ *     "missing";
  *   - the office's day, never the server's UTC one, for every "today";
  *   - bounds: every held division (the Mathis page) 40 engine calls in 20 s
  *     (28 for the lines, 12 for production against the bid's Plan / Day), one
@@ -61,7 +64,7 @@ const ctx     = require('./mathis-context');
 const digests = require('./mathis-digests');
 const data    = require('./mathis-data');
 const pulse   = require('./mathis-pulse');
-const officeTime = require('./report-schedule-time');
+const workCalendar = require('./work-calendar');
 const tools_  = require('./mathis-tools');
 const share   = require('./mathis-share');
 const { withDeadline } = require('./deadline');
@@ -107,11 +110,13 @@ function dayLabel(iso) {
   return `${WD[t.getUTCDay()]} ${MON[m - 1]} ${d}`;
 }
 
-/** The office's day, the previous weekday, and the fortnight that ends on it. */
+/** The office's day, the previous working day, and the fortnight that ends on it. */
 function daysAt(now) {
   const at = new Date(now);
   const today = data.engine.officeToday(at);
-  const prev = officeTime.periodRange('prev_workday', at, officeTime.DEFAULT_TZ).start;
+  // Weekends and the job pages' holidays passed over: a holiday is no day
+  // to have missed a daily entry on.
+  const prev = workCalendar.prevWorkday(today);
   return { today, prev, prevLabel: dayLabel(prev), from: pulse.addDays(prev, -(BRIEF.WINDOW_DAYS - 1)) };
 }
 

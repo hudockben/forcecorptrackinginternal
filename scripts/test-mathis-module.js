@@ -1203,9 +1203,11 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // Trash view). m28: a picture too large to read points to Read again,
   // refused in the floating panel or gone on as "file only" in the console.
   // m29: "This morning" (renderBriefing, from ?briefing=1). m30: that card
-  // folded to one line on the Mathis page (renderBriefing's `line`).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, and the morning card, folded to one line, by its own URL (v=m30)',
-    /<script src="mathis\.js\?v=m30" defer><\/script>/.test(pageHtml) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // folded to one line on the Mathis page (renderBriefing's `line`). m31: the
+  // open tab sent from the pages with no .tab-panel (activeTabOf), and the
+  // Safety Center's panel following its Sign-Off Report tab (drawMode).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, and the open tab on every page, by its own URL (v=m31)',
+    /<script src="mathis\.js\?v=m31" defer><\/script>/.test(pageHtml) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)

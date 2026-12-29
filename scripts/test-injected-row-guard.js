@@ -288,7 +288,7 @@ function structuralChecks(file) {
   assert('defines _drIsInjectedRow',            /function _drIsInjectedRow\(row\)/.test(src));
   assert('defines _drDropRowLocally',           /function _drDropRowLocally\(rowId\)/.test(src));
   assert('drPost refuses injected rows',        /function drPost\(projectId, row\) \{\s*\n\s*if \(_drIsInjectedRow\(row\)\)/.test(src));
-  assert('drPostBulk filters injected rows',    /async function drPostBulk\(projectId, allRows\)[\s\S]{0,220}filter\(r => !_drIsInjectedRow\(r\)\)/.test(src));
+  assert('drPostBulk filters injected rows',    /async function drPostBulk\(projectId, allRows(?:, opts)?\)[\s\S]{0,220}filter\(r => !_drIsInjectedRow\(r\)\)/.test(src));
   assert('PUT 409 drops the row locally',       /if \(r\.status === 409\) \{\s*\n\s*_drDropRowLocally\(rowId\);/.test(src));
   assert('WAL replay 409 drops the row',        /if \(r\.status === 409\) \{? ?_drDropRowLocally\(entry\.rowId\);/.test(src));
   assert('migration skips injected rows',       /\.map\(p => \(\{ p, rows: \(p\.dailyRows \|\| \[\]\)\.filter\(r => !_drIsInjectedRow\(r\)\) \}\)\)/.test(src));

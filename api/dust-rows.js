@@ -39,6 +39,7 @@ async function ensureColumns(sql) {
   if (_columnsEnsured) return;
   await sql`ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS cm_approval  TEXT`;
   await sql`ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS inv_location TEXT`;
+  await sql`ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS material     TEXT`;
   _columnsEnsured = true;
 }
 
@@ -69,7 +70,7 @@ async function ensureAuditTable(sql) {
 // Fields tracked for change-detection in audit log
 const AUDIT_FIELDS = [
   'date','start_time','end_time',
-  'company','company_man','location','state',
+  'company','material','company_man','location','state',
   'vehicle1','v1_unit','v1_rate',
   'vehicle2','v2_unit','v2_rate',
   'gallons_ub',
@@ -220,6 +221,7 @@ function dbToRow(r) {
     start_time:   r.start_time   || '',
     end_time:     r.end_time     || '',
     company:      r.company      || '',
+    material:     r.material     || '',
     company_man:  r.company_man  || '',
     location:     r.location     || '',
     state:        r.state        || '',
@@ -534,10 +536,14 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
     }
   }
 
-  for (const r of list) {
-    if (!r || !r.id) continue;
+  for (const sent of list) {
+    if (!sent || !sent.id) continue;
 
-    const oldRow = existingMap.get(r.id) || null;
+    const oldRow = existingMap.get(sent.id) || null;
+    // A tab opened before the Material column sends rows without the key. That
+    // says nothing about the material, so the stored one stands.
+    const hasMaterial = Object.prototype.hasOwnProperty.call(sent, 'material');
+    const r = hasMaterial ? sent : { ...sent, material: oldRow ? oldRow.material : '' };
 
     await sql`
       INSERT INTO dust_control_entries (
@@ -548,7 +554,7 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
         vehicle2, v2_unit, v2_rate,
         gallons_ub,
         inv_number, inv_sent, inv_received, inv_status,
-        cm_approval, inv_location,
+        cm_approval, inv_location, material,
         updated_at
       ) VALUES (
         ${r.id}, ${companyCode},
@@ -558,7 +564,7 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
         ${r.vehicle2 || null}, ${r.v2_unit || null}, ${safeFloat(r.v2_rate) ?? null},
         ${safeFloat(r.gallons_ub) ?? null},
         ${r.inv_number || null}, ${safeDate(r.inv_sent)}, ${safeDate(r.inv_received)}, ${r.inv_status || null},
-        ${r.cm_approval || null}, ${r.inv_location || null},
+        ${r.cm_approval || null}, ${r.inv_location || null}, ${r.material || null},
         NOW()
       )
       ON CONFLICT (id) DO UPDATE SET
@@ -582,6 +588,7 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
         inv_status   = EXCLUDED.inv_status,
         cm_approval  = EXCLUDED.cm_approval,
         inv_location = EXCLUDED.inv_location,
+        material     = CASE WHEN ${hasMaterial} THEN EXCLUDED.material ELSE dust_control_entries.material END,
         updated_at   = NOW()
     `;
 

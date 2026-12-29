@@ -308,6 +308,22 @@ function personalAreas(scope) {
   return areas.length ? areas : ['timesheet'];
 }
 
+/**
+ * Whether the page this request came from is answered as the person's own
+ * records (personal mode) rather than as a division. The Safety Center is
+ * personal for the crew, who open and sign, and a division page for a
+ * supervisor (safetyCapabilities canManage: level 3 or admin in the Safety
+ * Center), whose page also shows the sign-off report, the sign rate and the
+ * safety hours (step 6, PR 6.3). Decided from the roles read this turn,
+ * whatever the widget sent: an older widget gets the same answer. A check
+ * that throws keeps the page personal.
+ */
+function isPersonalPage(authz, division) {
+  if (!PERSONAL_AREAS.includes(division)) return false;
+  if (division !== 'safety') return true;
+  try { return require('./safety').safetyCapabilities(authz).canManage !== true; } catch { return true; }
+}
+
 const AREA_LABEL = {
   timesheet:    'timesheet entries — hours logged, what is still in draft',
   fuel:         'fuel fill-ups they submitted',
@@ -1057,8 +1073,9 @@ function browseReach(authz) {
  */
 /**
  * `division` is the page the user is standing on, and it decides one thing
- * only: whether get_help is offered. Help is written for the four job pages
- * and nothing else, so a quarry foreman is not handed a tool that would
+ * only: whether get_help is offered, and what it describes. Help is written
+ * for each panel page (the four job pages, and every other page since 6.3),
+ * always the page the user is on, so nobody is handed a tool that would
  * describe somebody else's screen to them as if it were theirs.
  */
 /**
@@ -1227,9 +1244,11 @@ function toolsFor(scope, division, authz, opts) {
     if (wheres.length) tools.push(...browse.definitions({ wheres, divisions: vd, show: showProperty() }));
   }
 
-  // Written help at this login's level (6.1): only topics with text at it,
-  // and this_tab only for the tab the page reports when that tab is open to
-  // this login (opts.helpTab, checked with tabVisible in api/ai/mathis.js).
+  // Written help at this login's level (6.1; every panel page since 6.3):
+  // only topics with text at it, and this_tab only for the tab the page
+  // reports when that tab is open to this login (opts.helpTab, checked in
+  // api/ai/mathis.js: tabVisible on a job page, the tab's own need on the
+  // others).
   const helpTab = opts && typeof opts.helpTab === 'string' ? opts.helpTab : null;
   const topics = help.topicsFor(authz, division, { tab: helpTab });
   if (topics.length) {
@@ -1654,6 +1673,7 @@ module.exports = {
   JOB_HISTORY_DIVISIONS,
   PERSONAL_AREAS,
   personalAreas,
+  isPersonalPage,
   HUMAN,
   MAX_LIMIT,
   RENDER_CAPS,
