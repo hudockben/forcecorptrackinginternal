@@ -44,8 +44,8 @@ const REPORT_TYPES = {
   kiewit_custom_report: { division: 'kiewit',    label: 'Custom Report — Kiewit Pinetree'            },
   mansio_custom_report: { division: 'mansio',    label: 'Custom Report — Kiewit Mansio'              },
   quarry_breakeven:     { division: 'quarry',    label: 'Quarry Break-Even Analysis'          },
-  dust_tracking_summary:{ division: 'dust',      label: 'Dust Control Tracking Report'        },
-  dust_other_billing_summary: { division: 'dust', label: 'Dust Control Other Billing Report'  },
+  dust_tracking_summary:{ division: 'dust',      label: 'Material Tracking Report'            },
+  dust_other_billing_summary: { division: 'dust', label: 'Other Billing Report'               },
   scheduler_dispatch:   { division: 'scheduler', label: 'Crew Dispatch Schedule'              },
   trucking_dispatch:    { division: 'trucking',  label: 'Trucking Dispatch Schedule'          },
   // The Scheduler tab's second board. Same division — it is the trucking

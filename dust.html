@@ -1544,7 +1544,7 @@
             <th class="cw-ttim calc-hdr">Total Time (hrs)</th>
             <th class="cw-co">Company<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('company',this.value)"></th>
             <th class="cw-veh">Material<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('material',this.value)"></th>
-            <th class="cw-cm">Company Man<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('company_man',this.value)"></th>
+            <th class="cw-cm">Customer Contact<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('company_man',this.value)"></th>
             <th class="cw-loc">Location<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('location',this.value)"></th>
             <th class="cw-st">State<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('state',this.value)"></th>
             <th class="cw-veh">Vehicle 1<input class="col-filter" type="text" placeholder="filter…" oninput="setFilter('vehicle1',this.value)"></th>
@@ -3599,7 +3599,7 @@
 
     function downloadTemplate() {
       const headers = [
-        'Date','Start Time','End Time','Company','Company Man','Location','State',
+        'Date','Start Time','End Time','Company','Customer Contact','Location','State',
         'Vehicle 1','Unit #','Vehicle Rate','Vehicle 2','Unit #','Vehicle Rate','Gallons of UB'
       ].join(',');
       const example = [
@@ -3737,7 +3737,8 @@
         start_time:  findIdx('start time'),
         end_time:    findIdx('end time'),
         company:     findIdx('company'),
-        company_man: findIdx('company man'),
+        // The column was headed Company Man before; those files still import.
+        company_man: ['customer contact', 'company contact', 'company man'].map(n => findIdx(n)).find(i => i >= 0) ?? -1,
         location:    findIdx('location'),
         state:       findIdx('state'),
         vehicle1:    findIdx('vehicle 1'),
@@ -4277,7 +4278,7 @@
               </select>
             </div>
             <div class="inv-field">
-              <label>Company Man Approval</label>
+              <label>Customer Contact Approval</label>
               <input type="text" value="${esc(row.cm_approval||'')}" placeholder="Name or initials"
                 oninput="set(${idx},'cm_approval',this.value)">
             </div>
@@ -5171,7 +5172,7 @@
                     <span style="flex:1;font-size:0.82rem;color:var(--text)">${esc(m.name)}</span>
                     <button class="remove-item" onclick="removeCompanyMan('${cid}','${escJs(m.id)}')">✕</button>
                   </div>`).join('')
-              : '<div class="empty-hint">No company men added yet.</div>';
+              : '<div class="empty-hint">No customer contacts added yet.</div>';
 
             const coLocs    = (co.locations || []).slice().sort((a,b) => a.name.localeCompare(b.name));
             const stateOpts = dustLists.states.slice().sort().map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
@@ -5197,7 +5198,7 @@
                   </div>`).join('')
               : '<div class="empty-hint">No well pads added yet.</div>';
 
-            const meta = `${coMen.length} ${coMen.length === 1 ? 'man' : 'men'} · ${coLocs.length} pad${coLocs.length === 1 ? '' : 's'}`;
+            const meta = `${coMen.length} contact${coMen.length === 1 ? '' : 's'} · ${coLocs.length} pad${coLocs.length === 1 ? '' : 's'}`;
 
             return `
               <div class="list-item company-item">
@@ -5229,10 +5230,10 @@
                 </div>`}
                 <div class="company-body" ${isOpen ? '' : 'hidden'}>
                   <div class="co-locations-section">
-                    <div class="co-men-lbl">Company Men</div>
+                    <div class="co-men-lbl">Customer Contacts</div>
                     <div class="co-location-items">${mensHtml}</div>
                     <div class="add-location-row">
-                      <input type="text" class="new-man-name-co" placeholder="Company man name…" />
+                      <input type="text" class="new-man-name-co" placeholder="Contact name…" />
                       <button class="btn-list-add" onclick="addCompanyMan('${cid}',this)">+ Add</button>
                     </div>
                   </div>
@@ -6913,9 +6914,11 @@
       const tracking = {
         name: 'Dust Control Tracking',
         reportType: 'dust_tracking_summary',
-        subject: 'Dust Control Tracking Report',
+        // What the customer reads. `name` is the tab's, and stays in the app.
+        title: 'Material Tracking',
+        subject: 'Material Tracking Report',
         qtyHead: 'Gallons',
-        about: 'The report lists each job\'s date, location, customer, material, company man, each vehicle with its hours and total, gallons with their total, and the grand total — then the totals for each vehicle and material at the bottom.',
+        about: 'The report lists each job\'s date, location, customer, material, customer contact, each vehicle with its hours and total, gallons with their total, and the grand total — then the totals for each vehicle and material at the bottom.',
         // Without the config every gallon prices at $0, and the report would go
         // to the customer saying so. The scheduled path refuses the same state
         // (registerAutoReports).
@@ -6942,7 +6945,7 @@
           const mat = dustMaterialHead(list.map(r => ({ material: r.picked, gallons_ub: r.gallons_ub })));
           return [
             date, { head: 'Location', cell: r => r.location }, cust,
-            text('Material', r => r.material), text('Company Man', r => r.man),
+            text('Material', r => r.material), text('Customer Contact', r => r.man),
             ...veh(0), ...veh(1),
             { head: `Gallons of ${mat}`, num: true, cell: r => _rptQty(r.gal), sum: t => _rptQty(_rptSum(t.rows, r => r.gal)) },
             total(`${mat} Gallon Total $`, r => r.ub),
@@ -6956,7 +6959,8 @@
       const other = {
         name: 'Other Billing',
         reportType: 'dust_other_billing_summary',
-        subject: 'Dust Control Other Billing Report',
+        title: 'Other Billing',
+        subject: 'Other Billing Report',
         qtyHead: 'Gallons / Bags',
         about: 'The report lists each delivery\'s date, invoice #, destination, customer, customer contact, material, driver, truck, gallons or bags with their total, trucking hours with their total, and the grand total — then the totals for each material and trucking at the bottom.',
         notReady: () => obLoaded ? '' : 'Other Billing has not loaded, so the report would be missing its rows. The page tries again every minute — or reload it.',
@@ -7071,7 +7075,7 @@
         <body>
           <div class="toolbar-print"><button onclick="window.print()">🖨 Print / Save as PDF</button></div>
           <div class="doc-hdr">
-            <div class="brand">DataWatch<small>${esc(report.name === 'Other Billing' ? 'Dust Control — Other Billing' : report.name)}</small></div>
+            <div class="brand">DataWatch<small>${esc(report.title)}</small></div>
             <div class="doc-title">Service Summary Report</div>
           </div>
           <div class="meta">
@@ -7085,7 +7089,7 @@
           </table>
           ${_dustItemizedHtml(data)}
         ${_dustNotesHtml(data)}
-          <div class="foot">Generated by DataWatch · ${esc(report.name)}</div>
+          <div class="foot">Generated by DataWatch · ${esc(report.title)}</div>
         </body></html>`;
 
       // A tab of its own (report-tab.js), which prints the report once it has
@@ -8513,7 +8517,7 @@
       obScheduleSave();
     }
 
-    // The customer's people (its Company Men in Manage Lists), and the name the
+    // The customer's people (its Customer Contacts in Manage Lists), and the name the
     // row already has even when it is not one of them.
     function obContactOptions(row) {
       const co  = (dustLists.companies || []).find(c => c.name === row.customer);
@@ -10025,14 +10029,14 @@
     // if a label is missing.
     const AUDIT_FIELD_LABELS_TRACKING = {
       date: 'Date', start_time: 'Start Time', end_time: 'End Time',
-      company: 'Company', company_man: 'Company Man',
+      company: 'Company', company_man: 'Customer Contact',
       location: 'Location', state: 'State',
       vehicle1: 'Vehicle 1', v1_unit: 'V1 Unit #', v1_rate: 'V1 Rate',
       vehicle2: 'Vehicle 2', v2_unit: 'V2 Unit #', v2_rate: 'V2 Rate',
       gallons_ub: 'Gallons', material: 'Material',
       inv_number: 'Invoice #', inv_sent: 'Invoice Sent',
       inv_received: 'Invoice Received', inv_status: 'Invoice Status',
-      cm_approval: 'CM Approval', inv_location: 'Invoice Location',
+      cm_approval: 'Customer Contact Approval', inv_location: 'Invoice Location',
     };
     const AUDIT_FIELD_LABELS_OB = {
       date: 'Date',

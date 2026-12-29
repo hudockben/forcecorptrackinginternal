@@ -28,7 +28,7 @@
  *
  * ── Expected CSV columns ───────────────────────────────────────────────────
  *   Date, Start Time, End Time, Total Time, Conversion,
- *   Company, Company Man, Location, State,
+ *   Company, Customer Contact (or Company Man), Location, State,
  *   Vehicle 1, Unit #, Vehicle Rate, Vehicle #1 Total,
  *   Vehicle 2, Unit #, Vehicle Rate, Vehicle #2 Total,
  *   Vehicle Total $, Gallons of UB, UB Gallon Total $, Invoice Total
@@ -193,7 +193,7 @@ function parseCSVFile(filePath) {
     start_time:  findIdx('start time'),
     end_time:    findIdx('end time'),
     company:     findIdx('company'),
-    company_man: findIdx('company man'),
+    company_man: ['customer contact', 'company contact', 'company man'].map(n => findIdx(n)).find(i => i >= 0) ?? -1,
     location:    findIdx('location'),
     state:       findIdx('state'),
     vehicle1:    findIdx('vehicle 1'),
