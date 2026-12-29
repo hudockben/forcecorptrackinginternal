@@ -512,22 +512,25 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       assert('add: the write-ahead log keeps the row as sent', s.add.r.wal && s.add.r.wal.row && moneyIn(s.add.r.wal.row).length === 0 && s.add.r.wal.row.costFree === true,
         JSON.stringify(s.add.r.wal));
       assert('edit: (control) the page itself still worked the row out (in hand, not sent)', s.edit.r.rate !== undefined, JSON.stringify(s.edit.r));
+      // Ann on the Excavator 320 with labour hours: Kiewit's operator rate (75,
+      // api/lib/operator-rate.js) there, her list's 31 on Turf and Paving.
+      const annRate = P.division === 'kiewit' || P.division === 'mansio' ? 75 : 31;
       const editStored = await storedRow(s.add.r.id);
-      assert('edit: stored priced from the lists: Ann at 31, the machine at 85', editStored && editStored.rate === 31 && editStored.equip === 85 && editStored.labor_hours === 6,
+      assert(`edit: stored priced from the lists: Ann at ${annRate}, the machine at 85`, editStored && editStored.rate === annRate && editStored.equip === 85 && editStored.labor_hours === 6,
         JSON.stringify(editStored));
       const copySent = rowsSent(s.copy.sent)[0] || {};
       assert('copy: the copy names its source (copyOf d1)', copySent.copyOf === 'd1', JSON.stringify(copySent));
       const copyStored = await storedRow(s.copy.r);
-      assert('copy: stored with its source\'s money', copyStored && copyStored.rate === 31 && copyStored.equip === 85, JSON.stringify(copyStored));
+      assert('copy: stored with its source\'s money', copyStored && copyStored.rate === annRate && copyStored.equip === 85, JSON.stringify(copyStored));
       assert('mass: two rows in one write', rowsSent(s.mass.sent).length === 2, JSON.stringify(s.mass.sent.map(shapeOf)));
       assert('drag: each row it filled written', rowsSent(s.drag.sent).length === 2 && rowsSent(s.drag.sent).every(r => r.quantity === '12'), JSON.stringify(rowsSent(s.drag.sent)));
       assert('unload: the waiting edit sent as the page closed', rowsSent(s.unload.sent).length === 1 && rowsSent(s.unload.sent)[0].quantity === '14',
         JSON.stringify(s.unload.sent.map(shapeOf)));
       const d1 = await storedRow('d1');
-      assert('unload: the stored row keeps its money, the quantity taken', d1 && d1.rate === 31 && d1.equip === 85 && d1.quantity === 14, JSON.stringify(d1));
+      assert('unload: the stored row keeps its money, the quantity taken', d1 && d1.rate === annRate && d1.equip === 85 && d1.quantity === 14, JSON.stringify(d1));
       assert('Daily Entry: the form holds no machine price', s.mobileForm.priced === 0 && s.mobileForm.machines >= 1, JSON.stringify(s.mobileForm));
       const mob = await storedRow(s.mobile.r);
-      assert('Daily Entry: stored priced from the lists: Ann at 31 for 7 hours, the machine at 85 for 3', mob && mob.rate === 31 && mob.labor_hours === 7 && mob.equip === 85 && mob.equip_hours === 3,
+      assert(`Daily Entry: stored priced from the lists: Ann at ${annRate} for 7 hours, the machine at 85 for 3`, mob && mob.rate === annRate && mob.labor_hours === 7 && mob.equip === 85 && mob.equip_hours === 3,
         JSON.stringify(mob));
       const pinWrites = s.pin.sent.filter(e => e.m !== 'GET');
       const patchE = pinWrites.find(e => e.m === 'PATCH');
