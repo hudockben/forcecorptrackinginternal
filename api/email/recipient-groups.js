@@ -33,6 +33,7 @@ const VALID_REPORT_TYPES = new Set([
   'mansio_daily_pm', 'mansio_daily_summary',
   'quarry_breakeven',
   'dust_tracking_summary',
+  'dust_other_billing_summary',
   'scheduler_dispatch',
   'trucking_dispatch',
   'trucking_labor_dispatch',

@@ -56,13 +56,16 @@ const IC_SOURCE_DUST = IC_SOURCES.DUST_TRACKING;
  *
  * An injected row renders locked in Dust Control Tracking — every column that
  * comes off the timesheet or out of the approve modal is payroll's — except the
- * invoice sub-row, which stays editable so the office can still bill on it.
+ * material and the invoice sub-row, which stay editable so the office can still
+ * bill on it.
  * Re-injection therefore has to preserve these and overwrite the rest, or
  * correcting an entry's hours quietly wipes the invoice number and the paid date
  * off a row that was already invoiced. Same rule, and the same reason, as
  * TRUCK_TAB_FIELDS on the trucking side.
  */
 const DUST_TAB_FIELDS = [
+  // What the gallons are of. The timesheet does not say, so the office picks it.
+  'material',
   'inv_number', 'inv_sent', 'inv_received', 'inv_status',
   'cm_approval', 'inv_location',
 ];

@@ -537,6 +537,8 @@ CREATE INDEX IF NOT EXISTS idx_dust_company_co   ON dust_control_entries(company
 
 ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS cm_approval  TEXT;
 ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS inv_location TEXT;
+-- What the gallons are of, picked from Manage Lists → Materials. Blank reads as UB.
+ALTER TABLE dust_control_entries ADD COLUMN IF NOT EXISTS material     TEXT;
 
 -- ─────────────────────────────────────────────────
 -- DUST CONTROL AUDIT LOG
