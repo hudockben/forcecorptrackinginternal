@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * "This morning" in the browser (widget m29): the Mathis page's card above
+ * "This morning" in the browser (widget m30): the Mathis page's card above
  * the starting questions, and the floating window's card on a division page.
  *
  * Run: PW_CHROMIUM=/opt/pw-browsers/chromium node scripts/test-mathis-briefing-browser.js
@@ -16,9 +16,13 @@
  *     opens it), and back the next office day (23:30 Eastern is still the
  *     same day); "Hide on this device" stops it drawing by itself on this
  *     device only, and the button still opens it to turn it back on;
- *   - the Mathis page: the card above the starting questions with every
- *     division and the person's own lines; "as of" and Refresh (fresh=1);
- *     redrawn starting questions do not read it again;
+ *   - the Mathis page: the card above the starting questions, folded to one
+ *     line ("This morning · 6 to look at · 1 could not be read", m30: the
+ *     owner's choice, 2026-12-28), a tap opens it to every division and the
+ *     person's own lines; "as of" and Refresh (fresh=1), which keeps it
+ *     open; redrawn starting questions do not read it again;
+ *   - the floating window's card is the same, element for element, as the
+ *     widget before the fold drew it (b890c322), folded and opened;
  *   - an Ask button fills the prompt with the line's question and sends
  *     nothing;
  *   - every word on the card is text: a hostile name (markup in a job name)
@@ -45,6 +49,13 @@ const BASE_COMMIT = 'cb7223c70fd3521a02d914ca99021d37e54a1b1d';
 let OLD_WIDGET = null;
 try { OLD_WIDGET = execSync(`git show ${BASE_COMMIT}:mathis.js`, { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 }).toString('utf8'); }
 catch { OLD_WIDGET = null; }
+// The widget just before the Mathis page's card was folded to one line (m29,
+// live when the owner chose the fold): the floating window's card must be
+// drawn exactly as it drew it.
+const PRE_FOLD_COMMIT = 'b890c322c237d5fc76c73b0402d27765a58751c1';
+let PRE_FOLD_WIDGET = null;
+try { PRE_FOLD_WIDGET = execSync(`git show ${PRE_FOLD_COMMIT}:mathis.js`, { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 }).toString('utf8'); }
+catch { PRE_FOLD_WIDGET = null; }
 
 const HOSTILE = '<img src=x onerror="window.__pwned=1">Sample Field Job A';
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -105,7 +116,7 @@ function startStub() {
       '<title>Turf</title><script>const DIVISION = \'turf\';</script><script src="mathis.js" defer></script></head>' +
       '<body style="margin:0;background:#0f1115;color:#e6e6e6;font-family:system-ui"><h1 style="padding:16px">Turf</h1></body></html>',
       'text/html; charset=utf-8');
-    if (p === '/mathis.js') return file(res, S.oldWidget ? OLD_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
+    if (p === '/mathis.js') return file(res, S.oldWidget === 'prefold' ? PRE_FOLD_WIDGET : S.oldWidget ? OLD_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     // A real field page (timesheet.html), with what it asks of the server
     // answered empty: its own styles are what the card has to hold up under.
@@ -291,17 +302,30 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
     await p.waitForSelector('#mathis-module .mathis-hello .mathis-brief', { timeout: 6000 }).catch(() => {});
     await p.evaluate(() => window.Mathis.suggest(['What jobs are in progress?', 'Which POs are open?']));
     await p.waitForTimeout(200);
+    const line = await p.evaluate(() => {
+      const card = document.querySelector('#mathis-module .mathis-hello .mathis-brief');
+      const sum = card && card.querySelector('.mathis-brief-sum'), body = card && card.querySelector('.mathis-brief-body');
+      return card && { shut: card.classList.contains('shut'), words: sum.innerText.replace(/\s+/g, ' ').trim(),
+        expanded: sum.getAttribute('aria-expanded'), controls: Boolean(body.id) && sum.getAttribute('aria-controls') === body.id,
+        bodyShown: getComputedStyle(body).display !== 'none', h: Math.round(sum.getBoundingClientRect().height) };
+    });
+    await shot(p, 'console-folded');
+    ok('the card comes folded to one line: "This morning · 6 to look at · 1 could not be read"',
+      line && line.shut && !line.bodyShown && line.words === 'This morning · 6 to look at · 1 could not be read' && line.h <= 26, line);
+    ok('  a button with aria-expanded="false" and aria-controls naming the card\'s body', line && line.expanded === 'false' && line.controls, line);
+    await p.click('#mathis-module .mathis-brief-sum');
     const st = await p.evaluate(() => {
       const hello = document.querySelector('#mathis-module .mathis-hello');
       const card = hello && hello.querySelector('.mathis-brief');
       const sugs = hello && hello.querySelector('.mathis-sugs');
-      return card && { text: card.textContent, shut: card.classList.contains('shut'),
+      return card && { text: card.innerText, shut: card.classList.contains('shut'),
+        expanded: card.querySelector('.mathis-brief-sum').getAttribute('aria-expanded'),
         above: Boolean(sugs) && Boolean(card.compareDocumentPosition(sugs) & Node.DOCUMENT_POSITION_FOLLOWING),
         sections: [...card.querySelectorAll('.mathis-brief-sec h3')].map(h => h.textContent),
         asks: card.querySelectorAll('.mathis-brief-ask').length };
     });
     await shot(p, 'console');
-    ok('the card is in the empty conversation, above the starting questions, open', st && st.above && !st.shut, st);
+    ok('a tap opens it, in the empty conversation, above the starting questions', st && st.above && !st.shut && st.expanded === 'true', st);
     ok('  every division and the person\'s own lines', st && JSON.stringify(st.sections) === JSON.stringify(['Turf Management', 'Scheduler', 'Yours']), st && st.sections);
     ok('  read once, for every division (no division asked)', S.briefs.length === 1 && S.briefs[0].division === null, S.briefs);
     ok('  "as of 6:52" and Refresh', /as of 6:52/.test(st.text) && /Refresh/.test(st.text), st && st.text);
@@ -314,8 +338,9 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
     S.brief = briefing({ asOf: '2026-12-16T12:10:00.000Z' });
     await p.click('#mathis-module .mathis-brief-link');
     await p.waitForTimeout(400);
-    const after = await p.evaluate(() => document.querySelector('#mathis-module .mathis-brief').textContent);
-    ok('Refresh reads afresh (fresh=1) and redraws with the new time', S.briefs.length === 2 && S.briefs[1].fresh === '1' && /as of 7:10/.test(after),
+    const after = await p.evaluate(() => document.querySelector('#mathis-module .mathis-brief').innerText);
+    ok('Refresh reads afresh (fresh=1) and redraws with the new time, still open', S.briefs.length === 2 && S.briefs[1].fresh === '1' && /as of 7:10/.test(after)
+      && await p.evaluate(() => !document.querySelector('#mathis-module .mathis-brief').classList.contains('shut')),
       { briefs: S.briefs, after: after.slice(0, 80) });
     S.status = 500;
     await p.click('#mathis-module .mathis-brief-link');
@@ -329,11 +354,16 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
       const c = document.querySelector('#mathis-module .mathis-brief');
       return { ask: rgb(c.querySelector('.mathis-brief-ask')), link: rgb(c.querySelector('.mathis-brief-link')),
         head: rgb(c.querySelector('.mathis-brief-head b')), h3: rgb(c.querySelector('.mathis-brief-sec h3')),
-        border: (getComputedStyle(c).borderTopColor.match(/\d+/g) || []).slice(0, 3).map(Number) };
+        count: rgb(c.querySelector('.mathis-brief-count')),
+        chevron: (getComputedStyle(c.querySelector('.mathis-brief-chev')).borderRightColor.match(/\d+/g) || []).slice(0, 3).map(Number),
+        border: (getComputedStyle(c).borderTopColor.match(/\d+/g) || []).slice(0, 3).map(Number),
+        bg: (getComputedStyle(c).backgroundColor.match(/\d+/g) || []).slice(0, 3).map(Number) };
     });
     const purple = ([r, g, b]) => b > g + 20 && r > g + 20;
     const green = ([r, g, b]) => g > r + 40 && g > b + 20;
     ok('Ask and Refresh in the app\'s green on white (#15803d)', JSON.stringify(colours.ask) === '[21,128,61]' && JSON.stringify(colours.link) === '[21,128,61]', colours);
+    ok('  the folded line: white, its chevron the app green (#15803d), its count slate', JSON.stringify(colours.bg) === '[255,255,255]'
+      && JSON.stringify(colours.chevron) === '[21,128,61]' && !green(colours.count) && !purple(colours.count), colours);
     ok('  nothing on the card purple', !Object.values(colours).some(purple), colours);
     ok('  the words slate', !green(colours.head) && !green(colours.h3), colours);
     ok('no page errors', !p.errors.length, p.errors);
@@ -355,6 +385,8 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
         if (where === 'division') { await openPanel(p); await p.click('.mathis-brief-sum').catch(() => {}); }
         await p.waitForSelector('.mathis-brief', { timeout: 6000 }).catch(() => {});
         await p.waitForTimeout(300);
+        // The Mathis page's card comes folded: opened, as the person would.
+        if (where === 'module') { await p.click('#mathis-module .mathis-brief-sum').catch(() => {}); await p.waitForTimeout(200); }
         const r = await p.evaluate(() => {
           const c = document.querySelector('.mathis-brief');
           const box = c && c.getBoundingClientRect();
@@ -418,8 +450,11 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
     const ctx = await newContext();
     const m = await openPage(ctx, 'module', DAY1);
     await m.waitForSelector('.mathis-brief', { timeout: 6000 }).catch(() => {});
-    const t = await m.evaluate(() => (document.querySelector('.mathis-brief') || {}).textContent || '');
-    ok('"Nothing waiting on you this morning."', /Nothing waiting on you this morning\./.test(t), t);
+    const w = await m.evaluate(() => { const s = document.querySelector('#mathis-module .mathis-brief-sum'); return s ? s.innerText.replace(/\s+/g, ' ').trim() : ''; });
+    ok('[Mathis page] folded, the line says "This morning · nothing waiting"', w === 'This morning · nothing waiting', w);
+    await m.click('#mathis-module .mathis-brief-sum');
+    const t = await m.evaluate(() => (document.querySelector('.mathis-brief') || {}).innerText || '');
+    ok('  opened: "Nothing waiting on you this morning."', /Nothing waiting on you this morning\./.test(t), t);
     const d = await openPage(ctx, 'division', DAY1);
     await openPanel(d);
     const st = await cardState(d);
@@ -527,6 +562,7 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
     const ctx = await newContext();
     const m = await openPage(ctx, 'module', DAY1);
     await m.waitForSelector('#mathis-module .mathis-brief', { timeout: 6000 }).catch(() => {});
+    await m.click('#mathis-module .mathis-brief-sum');
     S.status = 503;
     await m.click('#mathis-module .mathis-brief-link');
     await m.waitForTimeout(400);
@@ -624,6 +660,15 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
   // plan's office above it (mathis-neurons.js planDesk: the office shrinks
   // into the room between the bar and the greeting, and with too little it
   // was drawn over the title). Every line can still be scrolled to.
+  // Since 2026-12-28 the page sets the card's height from the room actually
+  // left under the office (mathis.html greetRoom over mathis-neurons.js n10
+  // officeRoom), down to about three lines, so "a few lines" is counted in
+  // lines (at 1280x720 that is 110 px). This section answers the card at
+  // once with one division in the catalogue, and checked only the
+  // greeting's top: it never saw the card arrive after the plan's layout,
+  // as on the live site, nor the office's box against the heading. That is
+  // scripts/test-mathis-greeting-room-browser.js now. Since m30 the card
+  // comes folded to one line: opened here first, as the person would.
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }]) {
     await section(`a long card on the Mathis page, ${viewport.width}×${viewport.height}`, async () => {
       const lines = (d, n) => Array.from({ length: n }, (_, i) => ({ key: 'k' + i, text: `${d} line ${i + 1}: ${i + 2}`, ask: `What is ${d} line ${i + 1}?` }));
@@ -637,17 +682,22 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
       const p = await openPage(ctx, 'module', DAY1);
       await p.waitForSelector('#mathis-module .mathis-hello .mathis-brief .mathis-brief-sec', { timeout: 6000 }).catch(() => {});
       await p.evaluate(() => window.Mathis.suggest(['What jobs are in progress?', 'Which POs are open?', 'Which jobs are over budget?']));
+      await p.waitForTimeout(300);
+      // It comes folded to one line (m30): opened, as the person would.
+      await p.click('#mathis-module .mathis-brief-sum');
       await p.waitForTimeout(600);
       const m = await p.evaluate(() => {
         const hello = document.querySelector('#mathis-module .mathis-hello');
         const body = hello && hello.querySelector('.mathis-brief-body');
         if (!body) return null;
+        const br = body.getBoundingClientRect();
+        const shown = [...body.querySelectorAll('li')].filter(li => { const r = li.getBoundingClientRect(); return r.top >= br.top - 1 && r.bottom <= br.bottom + 1; }).length;
         return { helloTop: Math.round(hello.getBoundingClientRect().top),
-          client: body.clientHeight, scroll: body.scrollHeight, overflow: getComputedStyle(body).overflowY };
+          client: body.clientHeight, scroll: body.scrollHeight, overflow: getComputedStyle(body).overflowY, shown };
       });
       await shot(p, 'long-module-' + viewport.width);
       ok('the card scrolls inside itself (twenty-two lines)', m && m.scroll > m.client + 20 && /auto|scroll/.test(m.overflow), m);
-      ok('  it still shows a few lines at once', m && m.client >= 115, m);
+      ok('  it still shows a few lines at once (three at the least)', m && m.shown >= 3 && m.client >= 100, m);
       ok('  the greeting keeps room for the site plan\'s office above it (at least 130 px from the top)', m && m.helloTop >= 130, m);
       const last = await p.evaluate(() => {
         const body = document.querySelector('#mathis-module .mathis-hello .mathis-brief-body');
@@ -661,6 +711,42 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
       await ctx.close();
     });
   }
+
+  // ── 12. The floating window's card, exactly as before the fold ───────────
+  // The Mathis page's card is folded to one line since m30; the window's card
+  // must not change at all: element for element (classes, attributes, words)
+  // and in size, folded as it comes and opened by a tap, beside the widget
+  // that was live when the owner chose the fold (b890c322).
+  await section('the window\'s card is as it was before the fold', async () => {
+    if (!PRE_FOLD_WIDGET) { ok('the widget before the fold (b890c322) could be read from git', false); return; }
+    const draw = async which => {
+      S.oldWidget = which === 'before' ? 'prefold' : false;
+      S.brief = ONE_DIVISION(); S.briefs = []; S.status = 200; S.delay = 0; S.oldServer = false;
+      const ctx = await newContext();
+      const p = await openPage(ctx, 'division', DAY1);
+      await openPanel(p);
+      await p.waitForSelector('#mathis-panel .mathis-brief', { timeout: 6000 });
+      const read = () => p.evaluate(() => {
+        const c = document.querySelector('#mathis-panel .mathis-brief'), r = c.getBoundingClientRect();
+        return { html: c.outerHTML, w: Math.round(r.width), h: Math.round(r.height) };
+      });
+      const folded = await read();
+      await p.click('#mathis-panel .mathis-brief-sum');
+      const opened = await read();
+      const errors = p.errors.slice();
+      await ctx.close();
+      S.oldWidget = false;
+      return { folded, opened, errors };
+    };
+    const was = await draw('before'), now = await draw('now');
+    ok('folded as it comes: the same elements, attributes and words as before', now.folded.html === was.folded.html,
+      { now: now.folded.html.slice(0, 300), was: was.folded.html.slice(0, 300) });
+    ok('  and the same size', now.folded.w === was.folded.w && now.folded.h === was.folded.h, { now: [now.folded.w, now.folded.h], was: [was.folded.w, was.folded.h] });
+    ok('opened by a tap: the same as before', now.opened.html === was.opened.html && now.opened.h === was.opened.h,
+      { now: now.opened.h, was: was.opened.h });
+    ok('  no chevron, no count, no aria-controls in the window (those are the Mathis page\'s)', !/mathis-brief-chev|mathis-brief-count|aria-controls/.test(now.opened.html));
+    ok('no page errors', !now.errors.length && !was.errors.length, now.errors.concat(was.errors));
+  });
 
   await browser.close();
   server.close();

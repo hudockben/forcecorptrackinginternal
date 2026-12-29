@@ -699,8 +699,9 @@ async function main(chromium) {
     // shows one picture, for its new size); n8 (the site plan) since
     // 2026-12-18; n9 (no dashed line over the bar in a conversation, the
     // phone's roads off a figure line, "Interco" at the edge) since
-    // 2026-12-19.
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n9" async id="mathis-neurons"></script>');
+    // 2026-12-19; n10 (it watches the greeting, which the morning card makes
+    // taller, and says what room its office needs) since 2026-12-28.
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n10" async id="mathis-neurons"></script>');
     // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
     // (plan sets), m9 (reading a set's sheets as pictures), m10 (change
     // cards) since 2026-12-17, m11 (the cards' slate greys) since
@@ -714,10 +715,10 @@ async function main(chromium) {
     // and bid, revisions), m24 (sharing), m25 (held marks), m26 (the
     // places, an order and its file on one card, a file Mathis made, and
     // files shared with you), m27 (the library's trash), m28 (the too-large
-    // line points to Read again), m29 (the morning card): the pin follows
-    // the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m29" defer></script>');
-    ok('the map is loaded by its own versioned URL (n9), async, never ahead of the deferred widget (m20)',
+    // line points to Read again), m29 (the morning card), m30 (that card
+    // folded to one line): the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m30" defer></script>');
+    ok('the map is loaded by its own versioned URL (n10), async, never ahead of the deferred widget (m20)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)

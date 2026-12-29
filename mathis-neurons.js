@@ -33,6 +33,23 @@
  *   openScope()          the "Change" button by the prompt: the sheet on narrow
  *                        screens, the map's own buttons on wide ones.
  *   openSheet() / closeSheet() / relayout() / stats() / destroy()
+ *   remeasure()          measure the page again (a greeting moved, not resized),
+ *                        coalesced and held while the prompt is typed in.
+ *   officeRoom()         on the empty console of a desk: the room the office
+ *                        needs between the bar's foot and the greeting's top,
+ *                        { min, want, now, held } in CSS px (min: at the
+ *                        smallest size it is drawn, want: at this layout's
+ *                        own size, now: for the office as it is drawn now,
+ *                        where it is; held: true while the prompt is typed
+ *                        in, when the plan does not follow the greeting until
+ *                        the typing stops); null elsewhere. The page places
+ *                        the greeting and sizes the morning card from it.
+ *
+ * And it calls back:
+ *   opts.onLayout()      after each new layout (the page measures again).
+ *   opts.beforeMeasure() just before it measures the page to see whether
+ *                        anything moved (the typing just stopped, say): the
+ *                        page puts the greeting where it now belongs first.
  *
  * The look: slate and asphalt linework (no colour but where it means
  * something); a division's colour only tints what is its own (the turf, a
@@ -617,6 +634,15 @@
   // CORE_NAME_GAP px under it, clear of the 4 px focus ring round it.
   // CORE_NAME: that gap and the name's 20 px chip.
   var CORE_HIT_W = 2.16, CORE_HIT_H = 1.42, CORE_NAME_GAP = 5, CORE_NAME = CORE_NAME_GAP + 20;
+  /* On a desk's empty console the office sits OFFICE_TOP px under the bar,
+   * its name under it, OFFICE_CLEAR px clear of the greeting, never narrower
+   * than OFFICE_MIN_BW. officeRoomFor(bw): the room all that takes between
+   * the bar's foot and the greeting's top for an office bw wide. planDesk
+   * fits the office into the room it finds; the page reads the same numbers
+   * (officeRoom()) to leave that room when the morning card makes the
+   * greeting taller, so the two never guess apart. */
+  var OFFICE_TOP = 14, OFFICE_CLEAR = 40, OFFICE_MIN_BW = 64;
+  function officeRoomFor(bw) { return Math.ceil(OFFICE_TOP + CORE_NAME + OFFICE_CLEAR + bw * CORE_HIT_H / 2); }
   // On a phone's faded backdrop: how far over the greeting's heading the
   // office keeps its lowest line, where the room under the bar allows.
   var BACKDROP_CLEAR = 8;
@@ -2166,10 +2192,13 @@
         : R.mark ? { x: R.mark.left + 4, y: R.mark.top + R.mark.height / 2, r: 5 } : { x: 18, y: R.top / 2, r: 5 };
       else {
         var bw = clamp(Math.round(padW * 1.7), 120, 196);
-        var fitH = helloTop - R.top - 14 - CORE_NAME - 40;
-        bw = Math.max(64, Math.min(bw, Math.floor(fitH * 2 / CORE_HIT_H)));
+        // The size this layout would draw it at with room to spare (what
+        // officeRoom() offers the page as `want`).
+        P.officeWant = bw;
+        var fitH = helloTop - R.top - OFFICE_TOP - CORE_NAME - OFFICE_CLEAR;
+        bw = Math.max(OFFICE_MIN_BW, Math.min(bw, Math.floor(fitH * 2 / CORE_HIT_H)));
         var bh = coreBox({ x: 0, y: 0, bw: bw }).hitH / 2;
-        core = { x: Math.round(w / 2), y: Math.round(clamp(R.top + (helloTop - R.top) * 0.5, R.top + 14 + bh, Math.max(R.top + 14 + bh, helloTop - bh - CORE_NAME - 40))), r: 21, bw: bw };
+        core = { x: Math.round(w / 2), y: Math.round(clamp(R.top + (helloTop - R.top) * 0.5, R.top + OFFICE_TOP + bh, Math.max(R.top + OFFICE_TOP + bh, helloTop - bh - CORE_NAME - OFFICE_CLEAR))), r: 21, bw: bw };
       }
       P.pos.core = core;
       [left, right].forEach(function (col, side) {
@@ -3835,6 +3864,9 @@
       if (S.docked && S.sheet) dockCard(S.docked);
       kick();
       idleWork();
+      // A greeting put in since (New conversation) is watched from now on.
+      watchHello();
+      if (typeof opts.onLayout === 'function') { try { opts.onLayout(); } catch (x) { setTimeout(function () { throw x; }); } }
     }
     function show(scene, fade) {
       var old = S.base;
@@ -4436,6 +4468,10 @@
         // the page as it is now.
         if (want) return;
       }
+      // The page first puts the greeting where it now belongs (while the
+      // typing went on it was kept clear of the office as drawn).
+      if (typeof opts.beforeMeasure === 'function') { try { opts.beforeMeasure(); } catch (x) { setTimeout(function () { throw x; }); } }
+      if (S.destroyed || S.sheet) return;
       var P = plan(S.mode, false); P.key = sceneKey(P);
       // After a window resize the new picture replaces the old at once, as
       // resize's own does: no fade with the old one still under it.
@@ -4447,6 +4483,31 @@
         roT = setTimeout(relayoutIfMoved, 120);
       });
       [opts.foot, opts.scroller, opts.scope].forEach(function (fn) { try { var e = fn && fn(); if (e) ro.observe(e); } catch (x) {} });
+    }
+    /* The greeting too: the morning card arrives after the first layout (it
+     * is read on its own) and makes the greeting taller, opening it, closing
+     * it or a Refresh changes it again, and the greeting grows up into the
+     * room the office was laid out in. Watched as an element, so a greeting
+     * put in afresh (the starting questions redrawn, New conversation) is
+     * watched in its place: looked for after each layout and whenever the
+     * column's own children change. */
+    var helloSeen = null, helloMo = null;
+    function watchHello() {
+      if (!ro || S.destroyed) return;
+      var e = null;
+      try { e = opts.hello && opts.hello(); } catch (x) { e = null; }
+      if (!e || !e.nodeType) e = null;
+      if (e === helloSeen) return;
+      if (helloSeen) { try { ro.unobserve(helloSeen); } catch (x) {} }
+      helloSeen = e;
+      if (e) ro.observe(e);
+    }
+    watchHello();
+    if (ro && window.MutationObserver) {
+      try {
+        var col = opts.scroller && opts.scroller();
+        if (col && col.nodeType) { helloMo = new MutationObserver(watchHello); helloMo.observe(col, { childList: true }); }
+      } catch (x) { helloMo = null; }
     }
     // An older widget (mathis.js m16, still cached by a page loaded just
     // before this file changed) writes "· tap a neuron" by the prompt on a
@@ -4530,6 +4591,21 @@
       done: function () { done(); },
       figures: function (d) { figures(d); },
       relayout: function () { schedule(true); },
+      // Something the layout avoids moved without changing size (the page
+      // set the greeting lower): measured again as the size watch does,
+      // coalesced, and never mid-word while the prompt is being typed in.
+      remeasure: function () { if (!ro) { schedule(true); return; } clearTimeout(roT); roT = setTimeout(relayoutIfMoved, 120); },
+      officeRoom: function () {
+        var P = S.plan, c = P && P.pos && P.pos.core;
+        if (!P || P.compact || P.sheet || P.mode !== 'home' || !c || !c.bw) return null;
+        // `now`: the room for the office at the size it is drawn, and as far
+        // down as it is drawn (planDesk sets it lower than OFFICE_TOP under
+        // the bar where the greeting leaves room to spare).
+        var top = P.R && P.R.top != null ? P.R.top : 0;
+        var drop = Math.max(0, Math.round(c.y - (top + OFFICE_TOP + coreBox(c).hitH / 2)));
+        return { min: officeRoomFor(OFFICE_MIN_BW), want: officeRoomFor(Math.max(OFFICE_MIN_BW, P.officeWant || OFFICE_MIN_BW)),
+          now: officeRoomFor(Math.max(OFFICE_MIN_BW, c.bw)) + drop, held: typing() };
+      },
       openScope: openScope,
       openSheet: function () { openSheet(null); },
       closeSheet: closeSheet,
@@ -4553,6 +4629,7 @@
         doc.removeEventListener('visibilitychange', onVis);
         doc.removeEventListener('pointerdown', onDocDown);
         if (ro) ro.disconnect();
+        if (helloMo) helloMo.disconnect();
         if (hintMo) hintMo.disconnect();
         inerted.forEach(function (c) { c.inert = false; });
         own.forEach(function (e) { if (e.parentNode) e.parentNode.removeChild(e); });
