@@ -18,6 +18,7 @@ const OB_AUDIT_FIELDS = [
   'truck_number',
   'trailer_number',
   'customer',
+  'company_man',
   'destination',
   'state',
   'material',
