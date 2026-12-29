@@ -1098,6 +1098,7 @@ const dailyEntries = {
     crew_size:   { type: 'number', label: 'Crew' },
     equipment:   { type: 'text', label: 'Equipment' },
     equip_hours: { type: 'number', label: 'Equipment hours' },
+    equip_min_hours: { type: 'number', label: 'Hours added by the 4-hour minimum' },
     material:    { type: 'text', label: 'Material' },
     supplier:    { type: 'text', label: 'Supplier' },
     po_number:   { type: 'text', label: 'PO #' },
@@ -1120,6 +1121,9 @@ const dailyEntries = {
     'Units per day is metric per_day of quantity: total quantity over the days with entries. That is the figure a bid line\'s planned_rate (bid_lines, the bid\'s Plan / Day) is set against — compare the two for the same job, cost_code and sub_code, where the line has a planned_rate. Group by job, cost_code and sub_code (Cost Tracking\'s rows are a sub code across all jobs, and each job under it) so different units are never added together — a ton and a square foot do not sum.',
     'quantity is what was put in place on that entry, in the unit of the bid line with the same cost and sub code. Many entries (equipment, material, other crew members) carry no quantity; that is normal, not missing work.',
     'total_cost is what the entry adds to the job\'s Actual Cost: an imported total where one was keyed in, else labor hours × rate, plus equipment (an imported equipment total, else hours × its rate), plus material. Labor, equipment and material cost add up to total_cost only on entries with no imported total.',
+    // Kiewit's 4-hour minimum, said only to those who see what an entry
+    // cost there, and naming only that division.
+    ...['kiewit', 'mansio'].map(d => ({ payIn: d, text: `${divisionLabel(d)} charges a machine at least 4 hours a day (the owner's rule): a machine's hours on all of its jobs that day are added up, and a day under 4 is topped up to 4 on one entry — the one with the most hours on the job that ran it most. That entry's equip_min_hours are the hours added, and its equip_cost and total_cost include them at its own rate; equip_hours stays the hours the machine ran. Truck tickets' rows, payroll hauls and payroll rows naming a Tri-Axle or Lowboy have no minimum.` })),
     'Cost booked in a period is the sum of total_cost over entries dated in it. That is NOT projected profit or projected cost — those come from get_division_figures or the jobs dataset, which apply the page\'s projection.',
     'rate and every cost field (labor_cost, equip_cost, material_cost, total_cost) are level 3 and admin only: a pay rate and what a daily entry cost are not given below level 3 (the owner\'s decision for level 1 and 2). employee and job_class are given from level 1 up, as Daily Tracking shows them: who worked a job and how many hours is group_by employee (and job_class) with metric sum of labor_hours, never with a rate or a cost.',
   ],
@@ -1140,7 +1144,10 @@ const dailyEntries = {
     // Fixed text; every value a parameter. The cost expressions are
     // buildFinancials' (api/executive/report.js), which is itself a port of
     // the page's dailyRowCost/calcDaily — written out once more here only
-    // because this read returns them per entry rather than summed.
+    // because this read returns them per entry rather than summed. A Kiewit
+    // 4-hour minimum's top-up is in the equipment and total cost of the
+    // entry that carries it (daily_equip_minimum), its hours as
+    // equip_min_hours.
     const raw = await c.sql`
       SELECT date::text AS date, division, project_id, cost_code, sub_code, field_type,
              quantity::float8 AS quantity, labor_hours::float8 AS labor_hours,
@@ -1148,16 +1155,22 @@ const dailyEntries = {
              material, supplier, po_num, units_purchased::float8 AS units_purchased,
              employee, job_class, rate::float8 AS rate,
              (COALESCE(labor_hours, 0) * COALESCE(rate, 0))::float8 AS labor_cost,
-             COALESCE(NULLIF(equip_total_override, 0),
-                      COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))::float8 AS equip_cost,
+             (COALESCE(NULLIF(equip_total_override, 0),
+                       COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
+              + COALESCE(dem.dem_min_hours, 0) * COALESCE(equip_unit_cost, 0))::float8 AS equip_cost,
+             COALESCE(dem.dem_min_hours, 0)::float8 AS equip_min_hours,
              COALESCE(material_cost, 0)::float8 AS material_cost,
              (CASE WHEN total_cost_override > 0 THEN total_cost_override ELSE
                 COALESCE(labor_hours, 0) * COALESCE(rate, 0)
                 + COALESCE(NULLIF(equip_total_override, 0),
                            COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
                 + COALESCE(material_cost, 0)
-              END)::float8 AS total_cost
+              END
+              + COALESCE(dem.dem_min_hours, 0) * COALESCE(equip_unit_cost, 0))::float8 AS total_cost
         FROM daily_tracking
+        LEFT JOIN daily_equip_minimum dem
+               ON dem.dem_row_id = daily_tracking.row_id AND dem.dem_company_code = daily_tracking.company_code
+              AND dem.dem_division = daily_tracking.division
        WHERE company_code = ${c.companyCode}
          AND division = ANY(${divisions})
          AND project_id = ANY(${ids})
@@ -1191,6 +1204,7 @@ const dailyEntries = {
         crew_size: zeroToNull(r.crew_size),
         equipment: r.equipment,
         equip_hours: zeroToNull(r.equip_hours),
+        equip_min_hours: zeroToNull(r.equip_min_hours),
         material: r.material,
         supplier: r.supplier,
         po_number: r.po_num,

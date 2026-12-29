@@ -690,6 +690,12 @@
     /* "No price on file" (below level 3, which sees no rates): hours or units
        on the entry with no rate or price behind them (_dailyNoPrice). */
     .daily-inner-table .dr-np:empty { display: none; }
+    /* Kiewit's 4-hour minimum: the entry that carries a short day's top-up. */
+    .daily-inner-table td.calc .dr-min { display: inline-block; margin-left: 0.35rem; padding: 0 0.3rem;
+      border: 1px solid #b45309; border-radius: 3px; color: #fbbf24; font-size: 0.62rem; letter-spacing: 0.03em;
+      vertical-align: middle; cursor: help; white-space: nowrap; }
+    .legend .dr-min-legend { padding: 0 0.3rem; border: 1px solid #b45309; border-radius: 3px; color: #fbbf24;
+      font-size: 0.62rem; letter-spacing: 0.03em; white-space: nowrap; }
     .daily-inner-table .dr-np { display: block; padding: 0 0.45rem 0.2rem; }
     .dr-noprice {
       display: inline-block; padding: 0 0.35rem; border-radius: 8px; white-space: nowrap;
@@ -2966,7 +2972,7 @@
   <div class="legend" style="padding:0.4rem 1.25rem;border-top:1px solid var(--border)">
     <span><span class="dot dot-calc"></span> Calculated</span>
     <span>Labor Cost = Rate &times; Labor Hours</span>
-    <span>Equip Total = Unit Cost &times; Equip Hours</span>
+    <span>Equip Total = Unit Cost &times; Equip Hours (a machine is charged at least 4 hrs a day across this division&rsquo;s jobs: <span class="dr-min-legend">4-hr min</span>)</span>
     <span>Total = Labor + Equip + Material</span>
   </div>
 </div>
@@ -24712,7 +24718,7 @@ function buildDailyAgg() {
     const nl = parseFloat(row.num_laborers) || 0;
     a.running_qty        += q;
     if (q) a.qty_count++;
-    const _rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost : c.total_cost);
+    const _rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost + c.equip_min_cost : c.total_cost);
     a.total_cost         += _rowCost;
     a.imported_total     += importedCost;
     a.labor_hours        += parseFloat(row.labor_hours)   || 0;
@@ -24762,7 +24768,7 @@ function buildProjectSubCodeAgg() {
       const d     = projAgg[key];
       const c     = calcDaily(row);
       const importedCost = parseFloat(row.total_cost) || 0;
-      const rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost : c.total_cost);
+      const rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost + c.equip_min_cost : c.total_cost);
       const qty   = parseFloat(row.quantity)    || 0;
       const lh    = parseFloat(row.labor_hours) || 0;
       const eh    = parseFloat(row.equip_hours) || 0;
@@ -24947,7 +24953,7 @@ function buildFilteredDailyAgg() {
       const nl = parseFloat(row.num_laborers) || 0;
       // When PV preview is active use calcDaily directly (PV rate already substituted).
       // When inactive, prefer the pre-computed importedCost if present (CSV imports).
-      const _rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost : c.total_cost);
+      const _rowCost = (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost + c.equip_min_cost : c.total_cost);
       a.running_qty        += q;
       if (q) a.qty_count++;
       a.total_cost         += _rowCost;
@@ -26127,8 +26133,9 @@ function _buildEquipAgg(filters = {}) {
       const a       = agg[name];
       const hrs     = parseFloat(row.equip_hours)    || 0;
       const uc      = parseFloat(row.equip_unit_cost) || 0;
-      // A pre-computed total on the row is its cost, as everywhere else.
-      const rowCost = (parseFloat(row.equip_total_override) || 0) || uc * hrs;
+      // A pre-computed total on the row is its cost, as everywhere else, and
+      // a Kiewit 4-hour minimum's top-up is added (calcDaily).
+      const rowCost = calcDaily(row).equip_total;
       a.hours += hrs;
       a.cost  += rowCost;
       if (uc > 0) a.unitCosts.push(uc);
@@ -28499,6 +28506,85 @@ const defaultDailyRow = () => ({
   quantity: '',
 });
 
+// ── Kiewit's 4-hour minimum (the owner's rule, 2026-12-29) ──────────────
+// A machine that runs less than 4 hours in a day is charged 4. A day is one
+// machine (its name with case and spacing folded) on one date: its hours on
+// every job of this division are added up, and a day above 0 and under 4 is
+// topped up to 4 once, on the entry with the most hours on the job with the
+// most hours that day (ties: job id, then entry id), priced at that entry's
+// own rate. Trucking keeps its own pricing: job class Trucking, a payroll
+// haul ("Haul — …") and a payroll row naming a Tri-Axle or Lowboy neither
+// count nor carry one. Nothing is stored: worked out from the rows in hand,
+// every job's (the whole history is read at load), so an edit moves it.
+// api/lib/equipment-day-minimum.js and the view daily_equip_minimum hold the
+// same rule for the server's figures (scripts/test-equipment-day-minimum-sql.js
+// holds the three equal).
+function _eqDayMinimums(jobs) {
+  const MIN_HOURS = 4;
+  const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+  const r4  = n => Math.round(n * 1e4) / 1e4;
+  const key = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+  const days = new Map();
+  (Array.isArray(jobs) ? jobs : []).forEach(p => {
+    if (!p || !Array.isArray(p.dailyRows)) return;
+    const job = String(p.id == null ? '' : p.id);
+    p.dailyRows.forEach(r => {
+      if (!r || typeof r !== 'object') return;
+      const machine = key(r.equipment), date = String(r.date || '').slice(0, 10);
+      if (!machine || !date) return;
+      if (String(r.job_class == null ? '' : r.job_class).trim().toLowerCase() === 'trucking') return;
+      if (/^\s*haul\s*[—–-]\s/i.test(String(r.field_type == null ? '' : r.field_type))) return;
+      const id = String(r.id == null ? '' : r.id);
+      const injected = (r.timesheet_entry_id != null && r.timesheet_entry_id !== '') || /^ts\d+-/.test(id);
+      if (injected && /low[\s-]?boy|\btri[\s-]?axle/i.test(String(r.equipment))) return;
+      const k = date + '\u0001' + machine;
+      if (!days.has(k)) days.set(k, []);
+      days.get(k).push({ id, job, hrs: num(r.equip_hours) });
+    });
+  });
+  const out = new Map();
+  days.forEach(list => {
+    const ran = r4(list.reduce((s, e) => s + e.hrs, 0));
+    if (!(ran > 0 && ran < MIN_HOURS)) return;
+    const byJob = new Map();
+    list.forEach(e => byJob.set(e.job, r4((byJob.get(e.job) || 0) + e.hrs)));
+    let best = null;
+    list.forEach(e => {
+      if (!(e.hrs > 0)) return;
+      if (!best) { best = e; return; }
+      const a = byJob.get(e.job), b = byJob.get(best.job);
+      if (a !== b ? a > b
+        : e.job !== best.job ? e.job < best.job
+        : e.hrs !== best.hrs ? e.hrs > best.hrs
+        : e.id < best.id) best = e;
+    });
+    if (best) out.set(best.id, { hours: r4(MIN_HOURS - ran), ran });
+  });
+  return out;
+}
+// The top-ups of the rows in hand (_eqDayMin.memo), worked out once for a
+// run of drawing (a table, a report) and dropped when it ends; the daily
+// table drops it at once (renderDailyTable, renderDailyCalcCells), as an
+// edit of hours, machine or date moves a top-up.
+function _eqDayMin(row) {
+  if (!row || typeof row !== 'object') return null;
+  if (!_eqDayMin.memo) {
+    _eqDayMin.memo = _eqDayMinimums(_drJobs());
+    Promise.resolve().then(() => { _eqDayMin.memo = null; });
+  }
+  return _eqDayMin.memo.get(String(row.id == null ? '' : row.id)) || null;
+}
+// A row's equipment total for the daily table: the dollars, and a "4-hr min"
+// tag on the entry that carries a machine-day's top-up, saying why.
+function _eqTotalCellHTML(c, row) {
+  const base = '$' + fmt(c.equip_total);
+  if (!(c.equip_min_hours > 0)) return base;
+  const ran = fmt(c.equip_min_ran), add = fmt(c.equip_min_hours);
+  const date = esc(String((row && row.date) || '').slice(0, 10));
+  const tip = `Kiewit 4-hour minimum: ${esc(String((row && row.equipment) || 'this machine'))} ran ${ran} hrs on ${date} across this division's jobs, so ${add} more hrs are charged on this entry.`;
+  return `${base}<span class="dr-min" title="${tip}">4-hr min</span>`;
+}
+
 function calcDaily(row) {
   // The PV preview asks "what if all this labour were at one prevailing rate?"
   // A hauling row has no wage to substitute — the driver is inside the truck's
@@ -28519,9 +28605,15 @@ function calcDaily(row) {
   // If the CSV provided a pre-computed equip total, use it directly to avoid
   // double-multiplying (equip_total_override already = unit_cost × hours).
   const equip_total_override = parseFloat(row.equip_total_override) || 0;
-  const equip_total     = equip_total_override || (euc * equip_hours);
+  // Kiewit's 4-hour minimum: the entry carrying a short day's top-up adds
+  // its hours at its own rate (_eqDayMin; none where calcDaily is lifted
+  // out of the page alone, as tests lift it).
+  const min             = typeof _eqDayMin === 'function' ? _eqDayMin(row) : null;
+  const equip_min_hours = min ? min.hours : 0;
+  const equip_min_cost  = euc * equip_min_hours;
+  const equip_total     = (equip_total_override || (euc * equip_hours)) + equip_min_cost;
   const total_cost      = labor_cost + equip_total + mat_cost;
-  return { labor_cost, equip_total, total_cost };
+  return { labor_cost, equip_total, total_cost, equip_min_hours, equip_min_cost, equip_min_ran: min ? min.ran : 0 };
 }
 
 // Rate a daily row should carry given its employee and sub code. Travel is a
@@ -28564,7 +28656,9 @@ function dailyRateOut(row, autoRate) {
 function dailyRowCost(row) {
   const c = calcDaily(row);
   const importedCost = parseFloat(row.total_cost) || 0;
-  return (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost : c.total_cost);
+  // An imported total still takes a 4-hour minimum's top-up on top, as the
+  // server's figures add it (daily_equip_minimum).
+  return (pvPreview.active && pvPreview.rate > 0) ? c.total_cost : (importedCost > 0 ? importedCost + c.equip_min_cost : c.total_cost);
 }
 
 function makeSelect(options, selected, dataTab, dataI, dataF, dataProj) {
@@ -28768,6 +28862,7 @@ function _dailyShowNewest(projId) {
 
 function renderDailyTable(projId) {
   const p     = getProj(projId); if (!p) return;
+  _eqDayMin.memo = null;   // the 4-hour minimum's top-ups of the rows as they are now
   const allRows = p.dailyRows || [];
   // Apply column filters
   const rows = allRows.filter(row =>
@@ -28843,7 +28938,7 @@ function renderDailyTable(projId) {
       <td>${cbHtml('equipment', row.equipment || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equipment"`, 'data-cb-fixed="1"')}</td>
       ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_unit_cost" value="${row.equip_unit_cost}" step="any" placeholder="0.00"></td>` : ''}
       <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_hours"     value="${row.equip_hours}"     step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'equip')}</td>
-      ${money ? `<td class="calc">$${fmt(c.equip_total)}</td>` : ''}
+      ${money ? `<td class="calc">${_eqTotalCellHTML(c, row)}</td>` : ''}
       <td><input type="text"   data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="material"        value="${esc(row.material)}"   placeholder="Description&hellip;"></td>
       <td>${cbHtml('suppliers', row.supplier || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="supplier"`, 'data-cb-fixed="1"')}</td>
       <td>${makePOSelect(projId, row.po_num, ai, poLinks.get(String(row.id)))}</td>
@@ -28925,6 +29020,9 @@ function _dailyCellIndex(el, p) {
 
 function renderDailyCalcCells(projId, i) {
   const p = getProj(projId); if (!p) return;
+  // An edit of hours, machine or date can move a machine-day's 4-hour
+  // minimum from one entry to another: worked out again from the rows now.
+  _eqDayMin.memo = null;
   const c  = calcDaily((p.dailyRows || [])[i]);
   // Use data-i attribute to find the correct TR regardless of active filters
   const tbody = document.getElementById('daily-tbody-' + projId);
@@ -28941,9 +29039,20 @@ function renderDailyCalcCells(projId, i) {
   }
   const calcs = tr.querySelectorAll('td.calc');
   calcs[0].textContent = '$' + fmt(c.labor_cost);
-  calcs[1].textContent = '$' + fmt(c.equip_total);
+  calcs[1].innerHTML   = _eqTotalCellHTML(c, row);
   calcs[2].textContent = '$' + fmt(parseFloat(row?.material_cost) || 0);
   calcs[3].textContent = '$' + fmt(c.total_cost);
+  // The other rows drawn: the top-up the edit moved off (or onto) one of them.
+  const byId = new Map((p.dailyRows || []).map(r => [String(r && r.id), r]));
+  [...tbody.children].forEach(other => {
+    if (other === tr || !other.dataset || other.dataset.rowId == null) return;
+    const r = byId.get(other.dataset.rowId);
+    const cells = other.querySelectorAll('td.calc');
+    if (!r || cells.length < 4) return;
+    const oc = calcDaily(r);
+    cells[1].innerHTML   = _eqTotalCellHTML(oc, r);
+    cells[3].textContent = '$' + fmt(oc.total_cost);
+  });
   renderDailyTotals(projId);
 }
 

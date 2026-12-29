@@ -30,7 +30,9 @@
  * have no daily row of their own, and the quarry's daily entries. What jobs
  * were charged for each machine is the rows' own equipment total (the override
  * when one is set, else hours × the row's unit cost), as Cost Tracking counts
- * it. A machine is matched to its register row by its name in the app, in any
+ * it, with Kiewit Pinetree's and Mansio's 4-hour minimum added on the entry
+ * that carries a short day's top-up (api/lib/equipment-day-minimum.js); its
+ * hours stay the hours run, so utilization is not raised by it. A machine is matched to its register row by its name in the app, in any
  * division, or by the name a division's list had for it before the rename
  * (equipment_units.app_names), so a division not yet renamed still counts.
  *
@@ -43,6 +45,7 @@
  */
 
 const { DIVISIONS, normName, sqlNorm } = require('./equipment-rename');
+const DAY_MIN = require('./equipment-day-minimum');
 const { rowHours } = require('./dust-metrics');
 
 const TZ = 'America/New_York';
@@ -260,11 +263,13 @@ async function readHours(sql, co, per) {
            MIN(BTRIM(dt.equipment)) AS name,
            TO_CHAR(dt.date, 'YYYY-MM') AS month,
            SUM(COALESCE(dt.equip_hours, 0))::float8 AS hours,
-           SUM(COALESCE(NULLIF(dt.equip_total_override, 0), COALESCE(dt.equip_unit_cost, 0) * COALESCE(dt.equip_hours, 0)))::float8 AS charged,
+           SUM(COALESCE(NULLIF(dt.equip_total_override, 0), COALESCE(dt.equip_unit_cost, 0) * COALESCE(dt.equip_hours, 0))
+               + ${DAY_MIN.sqlTopUp('dt')})::float8 AS charged,
            ARRAY_AGG(DISTINCT dt.date::text) AS dates,
            ARRAY_AGG(DISTINCT dt.project_id) FILTER (WHERE dt.project_id IS NOT NULL) AS jobs,
            MAX(dt.date)::text AS last
     FROM   daily_tracking dt
+    ${DAY_MIN.sqlJoin('dt')}
     WHERE  dt.company_code = $1 AND dt.division = ANY($2::text[])
       AND  dt.date BETWEEN $3::date AND $4::date
       AND  BTRIM(COALESCE(dt.equipment, '')) <> ''
@@ -309,11 +314,13 @@ async function readMachineJobs(sql, co, per, { units, hours, key }) {
   const rows = await sql(`
     SELECT dt.division, COALESCE(dt.project_id, '') AS job,
            SUM(COALESCE(dt.equip_hours, 0))::float8 AS hours,
-           SUM(COALESCE(NULLIF(dt.equip_total_override, 0), COALESCE(dt.equip_unit_cost, 0) * COALESCE(dt.equip_hours, 0)))::float8 AS charged,
+           SUM(COALESCE(NULLIF(dt.equip_total_override, 0), COALESCE(dt.equip_unit_cost, 0) * COALESCE(dt.equip_hours, 0))
+               + ${DAY_MIN.sqlTopUp('dt')})::float8 AS charged,
            ARRAY_AGG(DISTINCT dt.date::text) AS dates, MAX(dt.date)::text AS last
     FROM   daily_tracking dt
     JOIN   unnest($2::text[], $3::text[]) AS n(division, norm)
            ON n.division = dt.division AND n.norm = ${sqlNorm('dt.equipment')}
+    ${DAY_MIN.sqlJoin('dt')}
     WHERE  dt.company_code = $1 AND dt.division = ANY($6::text[])
       AND  dt.date BETWEEN $4::date AND $5::date
       AND  (COALESCE(dt.equip_hours, 0) > 0 OR COALESCE(dt.equip_total_override, 0) > 0)

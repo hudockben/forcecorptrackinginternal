@@ -20,6 +20,8 @@
  * the port omits it — a row is costed at the rate it was actually written with.
  */
 
+const { topUpCost } = require('./equipment-day-minimum');
+
 const num = v => {
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : 0;
@@ -36,12 +38,15 @@ function rowEquipCost(row) {
  *
  * `nameOf` turns a project into the name a person would recognise, so a
  * machine can say which jobs it ran on instead of listing project ids.
+ * `minimums` (optional) is Kiewit's 4-hour minimum for the division, entry
+ * id → { hours }: the entry carrying a short day's top-up adds it at its own
+ * rate (api/lib/equipment-day-minimum.js). Hours stay the hours run.
  *
  * Rows carrying no equipment name are skipped rather than pooled under a
  * blank: a labor row is not an unnamed machine, and a "(none)" bucket holding
  * most of the hours reads as one.
  */
-function equipmentUsage(projects, nameOf) {
+function equipmentUsage(projects, nameOf, minimums) {
   const by = new Map();
   let totalHours = 0, totalCost = 0;
 
@@ -52,7 +57,9 @@ function equipmentUsage(projects, nameOf) {
       const name = String((r && r.equipment) || '').trim();
       if (!name) continue;
       const hours = num(r.equip_hours);
-      const cost  = rowEquipCost(r);
+      // Kiewit's 4-hour minimum: the top-up of the entry that carries a short
+      // day (`minimums`, read from daily_equip_minimum by the caller).
+      const cost  = rowEquipCost(r) + (minimums ? topUpCost(r, minimums) : 0);
       if (!hours && !cost) continue;
       let e = by.get(name);
       if (!e) by.set(name, (e = { name, hours: 0, cost: 0, jobs: new Set() }));

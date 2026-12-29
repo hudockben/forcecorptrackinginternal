@@ -432,6 +432,10 @@ async function buildFinancials(sql, companyCode, division, projects, range, opts
   // labor*rate + (equip_total_override || equip_hours*equip_unit_cost) + material.
   // NULLIF(...,0) reproduces calcDaily's `override || computed` short-circuit;
   // the previous formula ignored equip_total_override and understated actuals.
+  // In Kiewit Pinetree and Mansio the entry that carries a machine-day's
+  // 4-hour minimum adds its top-up (the view daily_equip_minimum, joined on
+  // the row: api/lib/equipment-day-minimum.js), as the page's calcDaily does;
+  // every other division's rows join nothing.
   //
   // The formula is written once, in the subquery, and aggregated twice — once
   // over everything and once over the window. Writing it out a second time for
@@ -455,13 +459,18 @@ async function buildFinancials(sql, companyCode, division, projects, range, opts
             + COALESCE(NULLIF(equip_total_override, 0),
                        COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
             + COALESCE(material_cost, 0)
-          END                    AS row_cost,
+          END
+          + COALESCE(dem.dem_min_hours, 0) * COALESCE(equip_unit_cost, 0) AS row_cost,
           COALESCE(NULLIF(equip_total_override, 0),
-                   COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0)) AS equip_cost,
+                   COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
+          + COALESCE(dem.dem_min_hours, 0) * COALESCE(equip_unit_cost, 0) AS equip_cost,
           COALESCE(quantity, 0)  AS qty,
           date,
           field_type
         FROM daily_tracking
+        LEFT JOIN daily_equip_minimum dem
+               ON dem.dem_row_id = daily_tracking.row_id AND dem.dem_company_code = daily_tracking.company_code
+              AND dem.dem_division = daily_tracking.division
         WHERE company_code = ${companyCode}
           AND division     = ${division}
           AND project_id   = ANY(${ids})
@@ -709,7 +718,8 @@ const SQL_MATERIAL_FIELD_RE = `^[${SQL_TRIM_CHARS}]*material[${SQL_TRIM_CHARS}]*
 // again one a record (execTierJobs). Every entry is costed as the job's
 // Actual Cost costs it (dailyRowCost/calcDaily): its imported total where
 // that is above nothing, else labor hours × rate, equipment (its imported
-// total, else hours × rate) and material. The date is the one the page reads
+// total, else hours × rate) and material; and a Kiewit 4-hour minimum's
+// top-up on the entry that carries it. The date is the one the page reads
 // off /api/daily-rows (_isoDate there). Oldest first.
 async function readTierDays(sql, companyCode, division, ids) {
   const out = new Map();
@@ -726,9 +736,13 @@ async function readTierDays(sql, companyCode, division, ids) {
                          + COALESCE(NULLIF(equip_total_override, 0),
                                     COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
                          + COALESCE(material_cost, 0)
-               END)::float AS cost,
+               END
+               + COALESCE(dem.dem_min_hours, 0) * COALESCE(equip_unit_cost, 0))::float AS cost,
            COUNT(*)::int AS entries
     FROM daily_tracking
+    LEFT JOIN daily_equip_minimum dem
+           ON dem.dem_row_id = daily_tracking.row_id AND dem.dem_company_code = daily_tracking.company_code
+          AND dem.dem_division = daily_tracking.division
     WHERE company_code = ${companyCode}
       AND division     = ${division}
       AND project_id   = ANY(${ids})
