@@ -88,6 +88,8 @@ const RECEIPT_KEEP_HOURS = 24;
 const TOMB_DAYS = 30;
 const VIA_REMOVE = 'trucking-remove';
 const VIA_JOB = 'trucking-job-change';
+// A leftover's tombstone: a row of the second copy that no list held, taken away by a sync (syncMirrorAt).
+const VIA_LEFTOVER = 'leftover-clear';
 const MATHIS_CALL = Symbol.for('fct.mathis-call');
 const RID_RE = /^[A-Za-z0-9._:-]{1,200}$/;
 const RATE_LEAD_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/;
@@ -276,15 +278,65 @@ function emptiesMany(store, sent, stored, force) {
  * GET of an emptied list, Daily Tracking's truck rates and Mathis would read
  * it. A list of none empties the division's rows: in the four job divisions
  * it is the list (its last ticket removed), not a failed read.
+ *
+ * `before` is the list the write replaced. A row the sync takes away that is
+ * on it, or that has a ticket tombstone, is a real removal: deleted, as
+ * before. Any other is a leftover (a row no list held: an old emptying save's
+ * or a forced wipe's): kept whole in trucking_entries_cleared and tombstoned
+ * (via leftover-clear), in the same statement and held to the same version,
+ * so a tab still holding it cannot save it back and nothing is dropped with
+ * no copy. Where `before` is not known it is the list the sync is held to:
+ * every row taken away is then kept unless tombstoned.
  */
-async function syncMirrorAt(sql, co, division, list, version) {
+async function syncMirrorAt(sql, co, division, list, version, before) {
   if (!version || !Array.isArray(list)) return;
   const key = `${co}:${bareKey(division)}`;
+  const scope = bareKey(division);
   const ids = list.map(idOf).filter(Boolean);
+  const was = (Array.isArray(before) ? before : list).map(idOf).filter(Boolean);
+  // `held`: the list row at the version, share-locked for the statement. A
+  // write of the list in flight is waited for, and with it landed the row
+  // is at another version, so nothing is taken away: a ticket that write
+  // put back keeps its row and gets no tombstone. (A plain EXISTS is judged
+  // once, on what was there as the statement began.) `lift`: a ticket on
+  // the list at the version is no leftover, so a leftover-clear tombstone
+  // of it goes (a whole save whose merge read the tombstones just before a
+  // sync at the older version set it aside put it back: its version check
+  // is on the list alone). Its kept copy stays.
   await sql`
-    DELETE FROM trucking_entries
-     WHERE company_code = ${co} AND division = ${division} AND NOT (id = ANY(${ids}::text[]))
-       AND EXISTS (SELECT 1 FROM app_data WHERE key = ${key} AND updated_at = ${version}::timestamptz)
+    WITH held AS (
+      SELECT 1 FROM app_data WHERE key = ${key} AND updated_at = ${version}::timestamptz FOR SHARE
+    ), gone AS (
+      DELETE FROM trucking_entries
+       WHERE company_code = ${co} AND division = ${division} AND NOT (id = ANY(${ids}::text[]))
+         AND EXISTS (SELECT 1 FROM held)
+      RETURNING *
+    ), lo AS (
+      SELECT g.* FROM gone g
+       WHERE NOT (g.id = ANY(${was}::text[]))
+         AND NOT EXISTS (SELECT 1 FROM record_tombstones t
+                          WHERE t.company_code = g.company_code AND t.kind = ${KIND} AND t.scope = ${scope} AND t.record_id = g.id)
+    ), kept AS (
+      INSERT INTO trucking_entries_cleared (company_code, division, id, entry, list_saved_at, cleared_by, reason)
+      SELECT lo.company_code, lo.division, lo.id, to_jsonb(lo), ${version}::timestamptz, NULL, 'left-on-write' FROM lo
+    ), lift AS (
+      DELETE FROM record_tombstones t
+       WHERE t.company_code = ${co} AND t.kind = ${KIND} AND t.scope = ${scope} AND t.via = ${VIA_LEFTOVER}
+         AND t.record_id = ANY(${ids}::text[]) AND EXISTS (SELECT 1 FROM held)
+    )
+    INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason, snapshot, deleted_by, via)
+    SELECT lo.company_code, ${KIND}::text, ${scope}::text, lo.id, lo.division, 'deleted',
+           jsonb_strip_nulls(jsonb_build_object(
+             'id', lo.id, 'tr_number', COALESCE(lo.tr_number, ''), 'driver', COALESCE(lo.driver, ''),
+             'truck_type', COALESCE(lo.truck_type, ''), 'project_id', COALESCE(lo.project_id, ''),
+             'date', COALESCE(to_char(lo.date, 'YYYY-MM-DD'), ''), 'material_hauled', COALESCE(lo.material_hauled, ''),
+             'loads', COALESCE(lo.loads::text, ''), 'rate', COALESCE(lo.rate::text, ''), 'hours', COALESCE(lo.hours::text, ''),
+             'status', COALESCE(NULLIF(lo.status, ''), 'pending'), 'notes', COALESCE(lo.notes, ''),
+             'cost_code', COALESCE(lo.cost_code, ''), 'sub_code', COALESCE(lo.sub_code, ''),
+             'status_changed_by', NULLIF(lo.status_changed_by, ''), 'tr_row_id', NULLIF(lo.tr_row_id, ''))),
+           NULL, ${VIA_LEFTOVER}::text
+      FROM lo
+    ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
   `;
   for (const t of list) {
     if (!idOf(t)) continue;
@@ -367,6 +419,23 @@ async function recentNumbers(sql, co, division) {
       AND deleted_at > NOW() - make_interval(days => ${TOMB_DAYS}::int)
   `;
   return rows.map(r => r.tr_number);
+}
+/**
+ * The numbers of the second copy's rows of the division that `keep` (the
+ * ids the list is written with) leaves out: this write's sync takes them
+ * away, a leftover kept and tombstoned (syncMirrorAt), so a ticket numbered
+ * in the same write never takes the number a kept copy holds.
+ */
+async function leftoverNumbers(sql, co, division, keep) {
+  const rows = await sql`
+    SELECT tr_number FROM trucking_entries
+     WHERE company_code = ${co} AND division = ${division} AND NOT (id = ANY(${keep}::text[])) AND tr_number IS NOT NULL
+  `;
+  return rows.map(r => r.tr_number);
+}
+/** The numbers a ticket numbered now skips: recentNumbers and leftoverNumbers. */
+async function takenNumbers(sql, co, division, keep) {
+  return (await recentNumbers(sql, co, division)).concat(await leftoverNumbers(sql, co, division, keep.map(idOf).filter(Boolean)));
 }
 
 /** A cost row id made here: never a payroll row's (ts<digits>-) nor a Mathis card's (m<card>-). */
@@ -457,14 +526,16 @@ async function readReceipt(sql, co, division, rid) {
  * the PUT runs them, the orders of deleted rows that named a PO #, the
  * orders of a row a `set` changed that names one, the inventory entries that
  * linked a deleted row, the orders of a row put back that names one.
- * Idempotent: a resume runs them again.
+ * Idempotent: a resume runs them again. `before` is the list the op's
+ * statement replaced (runOp's read); a resume (replay) knows none, so the
+ * sync takes the list as it stands (syncMirrorAt).
  */
-async function afterSteps(ctx, steps) {
+async function afterSteps(ctx, steps, before) {
   const { sql, companyCode: co, division, helpers } = ctx;
   const key = `${co}:${bareKey(division)}`;
   try {
     const now = await listNow(sql, co, division);
-    if (now) await syncMirrorAt(sql, co, division, now.list, now.version);
+    if (now) await syncMirrorAt(sql, co, division, now.list, now.version, Array.isArray(before) ? before : now.list);
   } catch (err) { console.error('[linked-entries] mirror sync after a ticket write:', err.message); }
   if (Array.isArray(steps.push) && steps.push.length && helpers && typeof helpers.pushLinkedRates === 'function') {
     try { await helpers.pushLinkedRates(sql, co, division, key, steps.push); }
@@ -622,7 +693,7 @@ async function runOp(ctx) {
     if (row && row.version) {
       const answer = unPH(plan.answer, row.version);
       if (typeof hooks._afterStatement === 'function') await hooks._afterStatement({ op, id, rid, version: row.version });
-      const po = await afterSteps(ctx, plan.steps);
+      const po = await afterSteps(ctx, plan.steps, list);
       await settle(ctx, rid, answer, row.version);
       return res.json(Object.assign({}, shownAnswer(answer, tier), po ? { po } : {}, { ok: true, version: row.version }));
     }
@@ -766,7 +837,14 @@ async function planOp(ctx, { list, tomb, lists }) {
   let rowVersion = null;
 
   if (op === 'set' || op === 'remove') {
-    if (!cur) return tomb ? { status: 409, body: E.GONE } : { status: 404, body: { error: 'Not found', detail: WORDS.notFound } };
+    // A change of a leftover a sync set aside (its only record a
+    // leftover-clear tombstone) is not found, as before that tombstone: a
+    // 409 Gone tells builds 10-11 its cost row went too (they drop that
+    // row's later saves until a reload), but a leftover's row stays. On the
+    // 404 they save their whole list, which the tombstone answers 'deleted'.
+    // Its remove stays Gone (taken there as deleted already, as asked).
+    if (!cur && tomb && !(op === 'set' && tomb.via === VIA_LEFTOVER)) return { status: 409, body: E.GONE };
+    if (!cur) return { status: 404, body: { error: 'Not found', detail: WORDS.notFound } };
     if (body.expect !== undefined && body.expect !== null && printTicket(cur, tier) !== printTicket(body.expect, tier)) {
       return { status: 409, body: conflictOf(cur, tier) };
     }
@@ -778,7 +856,7 @@ async function planOp(ctx, { list, tomb, lists }) {
     const base = { id, tr_number: '', driver: '', truck_type: '', project_id: '', date: today(), material_hauled: '',
       loads: '', rate: '', hours: '', status: 'pending', notes: '', cost_code: '', sub_code: '' };
     let next = Object.assign(base, fields);
-    next.tr_number = nextTRNumber(list, await recentNumbers(sql, co, division));
+    next.tr_number = nextTRNumber(list, await takenNumbers(sql, co, division, list.concat([next])));
     const kept = keepTruckingRates({ tier, sent: [next], stored: list, lists: listNeeded(tier, [next], list) ? await lists() : null });
     next = kept.list[0];
     if (tier === 'keeper' && Object.keys(kept.rates).length) answer.rates = kept.rates;
@@ -1269,8 +1347,9 @@ function withCopyTies(list, copy, storedById) {
  * number another of the list holds (`field`: tr_number, or an inventory
  * entry's inv_number). A page numbers its add from its own copy, so two tabs
  * adding at once send the same number: the new one takes the next number free,
- * as an op's add does (`next.number` over the list and `next.gone()`, the
- * numbers deleted in the last 30 days); one already stored keeps its number.
+ * as an op's add does (`next.number` over the list and `next.gone(list)`,
+ * the numbers deleted in the last 30 days, and for tickets those of the
+ * leftovers this write sets aside); one already stored keeps its number.
  */
 async function numbersApart(list, stored, field, next) {
   const was = new Map(stored.filter(isObj).map(e => [idOf(e), txt(e[field])]));
@@ -1285,7 +1364,7 @@ async function numbersApart(list, stored, field, next) {
     if (!out.some((o, j) => j !== i && isObj(o) && txt(o[field]) === num)) continue;
     let to = before;
     if (!to) {
-      if (gone === null) gone = await next.gone();
+      if (gone === null) gone = await next.gone(out);
       to = next.number(out, gone);
     }
     out[i] = Object.assign({}, e, { [field]: to });
@@ -1350,7 +1429,7 @@ async function saveWholeList(ctx) {
     let list = withCopyTies(m.value, copy, storedById);
     let linksKept = [];
     try {
-      list = await numbersApart(list, stored, 'tr_number', { number: nextTRNumber, gone: () => recentNumbers(sql, co, division) });
+      list = await numbersApart(list, stored, 'tr_number', { number: nextTRNumber, gone: l => takenNumbers(sql, co, division, l) });
       list = await checkLinks(sql, co, division, tier, list, storedById);
     } catch (err) {
       console.error('[linked-entries] linked rows unread before a whole save:', err.message);
@@ -1399,10 +1478,15 @@ async function saveWholeList(ctx) {
   const written = out.landed ? out.value : (last ? last.merged : []);
   const prev = last ? last.stored : [];
   // Each on its own: one failing does not skip the rest. The mirror held to
-  // the version written (or, with nothing written, the list as it stands).
+  // the version written (or, with nothing written, the list as it stands),
+  // with the list the write replaced. With nothing written, every list this
+  // save saw: the one its merge read and the one it syncs (a ticket on
+  // either was a ticket, so a later write's removal of it is real, not a
+  // leftover).
   try {
     const at = out.landed ? { list: written, version: out.version } : await listNow(sql, co, division);
-    if (at) await syncMirrorAt(sql, co, division, at.list, at.version);
+    const was = out.landed && last ? last.stored : (last ? last.stored.concat(at ? at.list : []) : (at ? at.list : []));
+    if (at) await syncMirrorAt(sql, co, division, at.list, at.version, was);
   } catch (err) { console.error('[trucking] normalize failed:', err.message); }
   // The removed tickets' rows, held to the version written as the sync's
   // statements are: a later write that put one back keeps its row.
@@ -2316,7 +2400,7 @@ async function sweepLinkedEntries(sql) {
 }
 
 module.exports = {
-  STORE, KIND, DIVISIONS, PAGE_FIELDS, OWN_FIELDS, HIDDEN_STAMPS, LIMITS, TOO_LARGE, WORDS, VIA_REMOVE, VIA_JOB,
+  STORE, KIND, DIVISIONS, PAGE_FIELDS, OWN_FIELDS, HIDDEN_STAMPS, LIMITS, TOO_LARGE, WORDS, VIA_REMOVE, VIA_JOB, VIA_LEFTOVER,
   ticketShown, tierOf, forceSent, forceTaken, FORCE_REFUSED, queryDivisionProblem, checkFields, nextTRNumber, handlePost, saveWholeList,
   relinkTicket, sweepLinkedEntries, hooks,
   INV_STORE, INV_KIND, INVENTORY_RE, INV_PAGE_FIELDS, INV_OWN_FIELDS, INV_TOO_LARGE, INV_WORDS, VIA_INV_REMOVE, VIA_INV_JOB,

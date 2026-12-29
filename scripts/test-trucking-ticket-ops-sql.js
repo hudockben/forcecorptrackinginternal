@@ -820,6 +820,8 @@ async function t43() {
   const ids2 = (await ticketsOf('turf')).map(t => t.id);
   ok('a list stored as none, a mirror row left from before: the add stores Y alone', a.statusCode === 200 && same(ids2, ['Y']), ids2);
   ok('…and its mirror sync takes the old row away', Boolean(await mirrorOf('Y')) && !(await mirrorOf('Z')));
+  // Taken away as a leftover: kept whole and tombstoned (test-trucking-leftovers-sql). A set of it is still not
+  // found: a 409 Gone would tell builds 10-11 its cost row went too.
   const set = await op('turf', { op: 'set', id: 'Z', fields: { notes: 'Back?' } }, { as: 'admin' });
   ok('a set of the old ticket is not found (404), nothing written', set.statusCode === 404 && same((await ticketsOf('turf')).map(t => t.id), ['Y']),
     [set.statusCode, set.body]);

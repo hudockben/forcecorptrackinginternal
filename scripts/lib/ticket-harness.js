@@ -181,6 +181,7 @@ async function clean() {
     await q('DELETE FROM trucking_entries WHERE company_code = $1', [co]);
     await q('DELETE FROM record_tombstones WHERE company_code = $1', [co]);
     await q('DELETE FROM record_tombstone_rejects WHERE company_code = $1', [co]);
+    await q('DELETE FROM trucking_entries_cleared WHERE company_code = $1', [co]).catch(() => {});
     await q('DELETE FROM po_deliveries WHERE company_code = $1', [co]).catch(() => {});
     await q('DELETE FROM purchase_orders WHERE company_code = $1', [co]).catch(() => {});
     await q(`DELETE FROM app_data WHERE key LIKE $1`, [co + ':fct_purchase_orders%']).catch(() => {});

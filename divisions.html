@@ -1086,6 +1086,15 @@
     .dc-unknown summary { cursor: pointer; }
     .dc-unknown[open] summary { margin-bottom: 0.5rem; }
     .dc-unknown .mu-note { margin-bottom: 0.5rem; }
+    /* The second check: Paving and Kiewit jobs archived where no page can
+       show them (api/company/hidden-archived-jobs.js). It always answers:
+       none, the list, or why it could not run. */
+    .dc-hidden { margin-top: 0.9rem; }
+    .dc-answer { font-size: 0.78rem; line-height: 1.5; color: var(--text); }
+    .dc-answer.err { color: #ef4444; }
+    .dc-delete { display: block; font-size: 0.7rem; font-weight: 400; color: #fca5a5; margin-top: 0.15rem; }
+    .dc-hidden .dc-table td { overflow-wrap: anywhere; }
+    .dc-hidden .dc-table .num .dc-sub { white-space: normal; }
     @media (max-width: 640px) {
       .dc-alert { padding-left: 1rem; padding-right: 1rem; }
       /* Each job or entry becomes a card: its lines labelled, the empty ones
@@ -1657,8 +1666,9 @@
         <button class="mu-subtab-btn"        id="muTabBtnBranding"    type="button">Branding</button>
       </div>
 
-      <!-- Data Check: only when the check finds a job or entry that came back
-           after it was deleted. Review opens #mu-panel-datacheck. -->
+      <!-- Data Check: only when a check finds something — a job or entry that
+           came back after it was deleted, or a Paving or Kiewit job archived
+           where no page can show it. Review opens #mu-panel-datacheck. -->
       <div class="dc-alert" id="dcAlert" role="status" hidden>
         <span class="dc-alert-text" id="dcAlertText"></span>
         <button type="button" class="mu-tool-btn" id="muTabBtnDataCheck" onclick="switchUserSubTab('datacheck')">Review</button>
@@ -2404,7 +2414,10 @@
            What came back after it was deleted, read from the server
            (api/company/deleted-came-back.js, which says how it tells), so an
            admin can delete it again. Read only: the deleting is done where it
-           always is, so it goes through the same checks. -->
+           always is, so it goes through the same checks.
+           Below it, #dc-hidden: Paving and Kiewit jobs archived where no page
+           can show them (api/company/hidden-archived-jobs.js), with its own
+           answer and its own error. Read only too. -->
       <div class="mu-panel" id="mu-panel-datacheck">
         <div class="mu-note" id="dc-intro"></div>
         <div class="dc-tools">
@@ -2414,6 +2427,7 @@
         </div>
         <div id="dc-status" class="mu-status" role="status"></div>
         <div id="dc-body" class="dc-section"></div>
+        <div id="dc-hidden" class="dc-section dc-hidden"></div>
       </div><!-- /#mu-panel-datacheck -->
 
       </div><!-- /.mu-body -->
@@ -2800,7 +2814,11 @@
     // Refresh permissions from the server before rendering, so role changes
     // made after the user's last login take effect without a sign-out cycle.
     // Fire-and-forget: if it errors out we just fall back to the cached payload.
-    (async () => {
+    // Its answer is kept for what must not act on the cached payload alone
+    // (dcOpenFromLink): the account as the server has it now; false when the
+    // page is leaving (signed out, or reloading with the new permissions);
+    // null when the server could not be asked.
+    const permRefresh = (async () => {
       try {
         const res  = await fetch('/api/auth/verify', { headers: { Authorization: `Bearer ${token}` } });
         if (res.status === 401) {
@@ -2808,7 +2826,7 @@
           localStorage.removeItem('fct_user');
           localStorage.removeItem('fct_division');
           window.location.replace('index.html');
-          return;
+          return false;
         }
         const data = await res.json();
         if (res.ok && data.ok && data.user) {
@@ -2828,11 +2846,14 @@
             const merged = Object.assign({}, user, data.user);
             localStorage.setItem('fct_user', JSON.stringify(merged));
             window.location.reload();
+            return false;
           }
+          return data.user;
         }
       } catch {
         // Network or server error — keep using the cached payload.
       }
+      return null;
     })();
 
     const isPlatformAdmin = Boolean(user && user.isPlatformAdmin);
@@ -3104,6 +3125,13 @@
       // button, so it is seen on the way past rather than only by somebody
       // who thought to go and look.
       setTimeout(() => loadAutoReports({ quiet: true, flagsOnly: true }), 0);
+      // A link to divisions.html#data-check opens Manage System on Data Check
+      // (dcOpenFromLink), once the server has said this login is still an
+      // admin (dcLinkOpen). Always after the rest of this script, which
+      // declares what opening it uses. Admins only: for anyone else the link
+      // does nothing and sends nothing.
+      if (location.hash === '#data-check') dcLinkOpen();
+      window.addEventListener('hashchange', () => { if (location.hash === '#data-check') dcLinkOpen(); });
     }
 
     // ── User modal ──────────────────────────────────────────────────────────
@@ -3176,8 +3204,9 @@
       // Only the flags: the Auto Reports tab says how many went wrong before
       // anybody opens it.
       loadAutoReports({ quiet: true, flagsOnly: true });
-      // And the data check: the line above the tabs if anything that was
-      // deleted has come back.
+      // And the data checks: the line above the tabs if anything that was
+      // deleted has come back, or a Paving or Kiewit job is archived where no
+      // page can show it.
       dcLoad({ quiet: true });
     }
 
@@ -5648,6 +5677,9 @@
     let dcData    = null;   // the last answer
     let dcLoadSeq = 0;
     let dcError   = '';     // why the last check did not run, if it did not
+    // The second check's (api/company/hidden-archived-jobs.js), kept apart:
+    let dcHidden      = null;   // its last answer
+    let dcHiddenError = '';     // why it did not run, if it did not
 
     function dcCounts(data) {
       const c = { jobs: 0, entries: 0, entryJobs: 0, unknown: 0 };
@@ -5701,28 +5733,55 @@
       el.className = 'mu-status' + (msg ? ' show' : '') + (kind ? ' ' + kind : '');
     }
 
+    // One check's answer, or why there is none. Only an answer that says ok
+    // is one: an error page, or the {} something else at that address might
+    // send, is no news about the data.
+    async function dcFetch(url) {
+      const res  = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || `The check could not be run (HTTP ${res.status}).`);
+      return data;
+    }
+    const dcErrText = err => String((err && err.message) || err || 'The check could not be run.');
+
     async function dcLoad(opts = {}) {
       const seq = ++dcLoadSeq;
       if (!opts.quiet) dcStatus('Checking…');
-      try {
-        const res  = await fetch('/api/company/deleted-came-back', { headers: { Authorization: `Bearer ${token}` } });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) throw new Error(data.error || `The check could not be run (HTTP ${res.status}).`);
+      // Both checks side by side, each drawn as soon as it answers, with its
+      // own answer or its own error: one that is slow or could not run never
+      // holds back or hides what the other found.
+      const back = dcFetch('/api/company/deleted-came-back').then(data => {
         if (seq !== dcLoadSeq) return;
         dcData  = data;
         dcError = '';
         dcStatus('');
-      } catch (err) {
+        dcUpdateAlert();
+        dcRenderBack();
+      }, err => {
         if (seq !== dcLoadSeq) return;
         // Said in the panel, never above the tabs: a check that could not run
         // is no news about the data, and Manage System is opened for other
         // things. Nor is the last answer kept up as if it were this one's.
         dcData  = null;
-        dcError = err.message;
-        dcStatus(err.message, 'err');
-      }
-      dcUpdateAlert();
-      dcRender();
+        dcError = dcErrText(err);
+        dcStatus(dcError, 'err');
+        dcUpdateAlert();
+        dcRenderBack();
+      });
+      const hidden = dcFetch('/api/company/hidden-archived-jobs').then(data => {
+        if (seq !== dcLoadSeq) return;
+        dcHidden      = data;
+        dcHiddenError = '';
+        dcUpdateAlert();
+        dcRenderHidden();
+      }, err => {
+        if (seq !== dcLoadSeq) return;
+        dcHidden      = null;
+        dcHiddenError = dcErrText(err);
+        dcUpdateAlert();
+        dcRenderHidden();
+      });
+      await Promise.all([back, hidden]);
     }
 
     function dcUpdateAlert() {
@@ -5730,22 +5789,37 @@
       const txt = document.getElementById('dcAlertText');
       if (!box || !txt) return;
       const c = dcCounts(dcData);
+      const hidden = dcHiddenCount(dcHidden);
       const onPanel = muActiveSubTab === 'datacheck';
       const found = c.jobs + c.entries > 0;
       // Kept up while its panel is open, so the panel never loses its heading.
-      box.hidden = !(found || onPanel);
-      if (found) {
-        const what = [
-          c.jobs    ? `<strong>${dcPlural(c.jobs, 'job')}</strong>` : '',
-          c.entries ? `<strong>${dcPlural(c.entries, 'Daily Tracking entry', 'Daily Tracking entries')}</strong>` : '',
-        ].filter(Boolean).join(' and ');
-        txt.innerHTML = `Data check: ${what} came back after ${c.jobs + c.entries === 1 ? 'it was' : 'they were'} deleted.`;
+      box.hidden = !(found || hidden || onPanel);
+      if (found || hidden) {
+        let html = 'Data check:';
+        if (found) {
+          const what = [
+            c.jobs    ? `<strong>${dcPlural(c.jobs, 'job')}</strong>` : '',
+            c.entries ? `<strong>${dcPlural(c.entries, 'Daily Tracking entry', 'Daily Tracking entries')}</strong>` : '',
+          ].filter(Boolean).join(' and ');
+          html += ` ${what} came back after ${c.jobs + c.entries === 1 ? 'it was' : 'they were'} deleted.`;
+        }
+        if (hidden) {
+          html += ` <strong>${dcPlural(hidden, 'Paving or Kiewit job')}</strong> ${hidden === 1 ? 'is' : 'are'} archived`
+            + ` where no page can show or restore ${hidden === 1 ? 'it' : 'them'}.`;
+        }
+        txt.innerHTML = html;
       } else {
         txt.textContent = dcData ? 'Data check: nothing that was deleted has come back.' : 'Data check';
       }
     }
 
+    // Both sections, each from its own last answer.
     function dcRender() {
+      dcRenderHidden();
+      dcRenderBack();
+    }
+
+    function dcRenderBack() {
       const intro   = document.getElementById('dc-intro');
       const body    = document.getElementById('dc-body');
       const checked = document.getElementById('dc-checked');
@@ -5900,6 +5974,171 @@
         { name: 'Can’t tell', header: ['Division', 'Job', 'Job #', 'Status'], rows: unknown, widths: [10, 30, 12, 12] },
       ], `${slug}-data-check-${_todayStamp()}.xlsx`);
       dcStatus(`Exported ${dcPlural(jobs.length, 'job')}, ${dcPlural(rows.length, 'entry', 'entries')} and ${dcPlural(unknown.length, 'job')} that can’t be told.`, 'ok');
+    }
+
+    // ── Data Check: archived where no page can show them ────────────────────
+    // Only Turf keeps a job archive. Until 26 December a hand-made save could
+    // still mark a Paving or Kiewit job archived; such a job is off its job
+    // list, and nothing can restore it (api/company/hidden-archived-jobs.js
+    // says how). The section always answers — none, the list, or why the
+    // check could not run — so its silence is never taken for "none". Every
+    // value shown was written by whoever saved the record, so every one goes
+    // through escHtml, attributes too.
+    const dcHiddenCount = data => ((data && data.divisions) || []).reduce((n, d) => n + ((d && d.jobs) || []).length, 0);
+
+    // When, as far as the nightly backups tell: between the last copy that
+    // had it not archived and the first that had it archived.
+    function dcArchivedWhen(j) {
+      const was = dcDate(j.backupNotArchivedAt), is = dcDate(j.backupArchivedAt);
+      if (was && is) return `Between the backups of ${was} and ${is}`;
+      if (is)  return `Before the backup of ${is}`;
+      if (was) return `After the backup of ${was}`;
+      return 'No nightly backup has it yet';
+    }
+    // A time the record carries, as its sender wrote it: read as a time only
+    // when it is written as one, a day when written as a bare day (never the
+    // evening before, west of UTC), else shown as written.
+    const dcAsWritten = v => (v == null || v === '') ? ''
+      : /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? dcDay(v)
+      : (/^\d{4}-\d{2}-\d{2}[T ]\d/.test(String(v)) && dcWhen(v)) || String(v);
+    // Why it could not run, said once: not "Could not run: The check could not be run".
+    function dcWhyNot(msg) {
+      const m = String(msg || '');
+      const http = /^The check could not be run \(HTTP (\d+)\)\.$/.exec(m);
+      if (http) return http[1] === '200' ? 'the answer was not a check result (HTTP 200).' : `the server answered HTTP ${http[1]}.`;
+      return m.replace(/^The check could not be run:\s*/i, '') || 'no reason given.';
+    }
+    const dcAndJoin = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a.join('');
+    const dcCell = (label, html, cls) => {
+      const blank = html === '' || html == null;
+      return `<td data-label="${escHtml(label)}"${cls || blank ? ` class="${[cls, blank ? 'is-blank' : ''].filter(Boolean).join(' ')}"` : ''}>${blank ? '' : html}</td>`;
+    };
+    // What Delete Project would take with the job: the page's own confirm
+    // says "and all its bid items and daily rows" (paving.html deleteProject).
+    // The job shows on its division's page only right after that page is
+    // opened: a page lists every stored job on a full load, and drops an
+    // archived one at its next read (paving.html _jobFileAs).
+    function dcDeleteLine(n, label) {
+      const where = `Delete Project on the ${label} page removes it`;
+      if (!n) return `${where}. It has no Daily Tracking entries.`;
+      return `${where}, and also deletes its ${dcPlural(n, 'Daily Tracking entry', 'Daily Tracking entries')}`
+        + ` for good. To keep ${n === 1 ? 'it' : 'them'}, ask for Put back.`;
+    }
+
+    function dcRenderHidden() {
+      const box = document.getElementById('dc-hidden');
+      if (!box) return;
+      let html = '<div class="mu-group-label">Archived jobs no page can show</div>';
+      if (!dcHidden) {
+        html += dcHiddenError
+          ? `<div class="dc-answer err" id="dc-hidden-answer">Could not run: ${escHtml(dcWhyNot(dcHiddenError))}</div>`
+          : '<div class="mu-note" id="dc-hidden-answer">Checking…</div>';
+        box.innerHTML = html;
+        return;
+      }
+      const divs = dcHidden.divisions || [];
+      const when = dcWhen(dcHidden.checkedAt);
+      const where = escHtml(dcAndJoin(divs.map(d => d.label)));
+      const jobsFound = dcHiddenCount(dcHidden);
+      const listFound = divs.reduce((n, d) => n + ((d && d.indexOnly) || []).length, 0);
+      if (!divs.length) {
+        box.innerHTML = html + `<div class="dc-answer" id="dc-hidden-answer">Not checked: this login has none of Paving,
+          Kiewit Pinetree and Kiewit Mansio.</div>`;
+        return;
+      }
+      if (!jobsFound && !listFound) {
+        box.innerHTML = html + `<div class="dc-answer" id="dc-hidden-answer">${where}: none (checked ${escHtml(when)}).</div>`;
+        return;
+      }
+      html += `<div class="dc-answer" id="dc-hidden-answer">${jobsFound ? escHtml(dcPlural(jobsFound, 'archived job')) : 'No archived jobs'}
+        in ${where} (checked ${escHtml(when)}).</div>`;
+      if (jobsFound) {
+        html += `<div class="mu-note">Only Turf keeps a job archive. Before 26 December a hand-made save could still mark a Paving
+          or Kiewit job archived. Such a job is left out of the timesheet’s job picker, the Scheduler board, the reports and the
+          purchase orders, and nothing can restore it today. Its job page shows it only right after the page is opened, until the
+          page reads its jobs again; Delete Project is there. When it was archived is read from the nightly backups, which go back
+          ${escHtml(dcNum(dcHidden.backupDays || 30))} days. The archive date and name are what the saving page wrote into the
+          job, not proof: nothing recorded who archived it.</div>`;
+      }
+      divs.forEach(d => {
+        const jobs = d.jobs || [], only = d.indexOnly || [];
+        if (!jobs.length && !only.length) {
+          html += `<div class="mu-note">${escHtml(d.label)}: none.</div>`;
+          return;
+        }
+        if (jobs.length) {
+          html += `<div class="mu-group-label">${escHtml(d.label)} · ${escHtml(dcPlural(jobs.length, 'archived job'))}</div>
+            <div class="mu-table-wrap"><table class="user-table dc-table dc-hidden-jobs" data-division="${escHtml(d.division)}">
+              <colgroup><col style="width:25%"><col style="width:9%"><col style="width:9%"><col style="width:19%"><col style="width:13%"><col style="width:13%"><col style="width:12%"></colgroup>
+              <thead><tr><th scope="col">Job</th><th scope="col">Job #</th><th scope="col">Status</th><th scope="col">Archived</th>
+                <th scope="col">Archived by (as written)</th><th scope="col">Last saved</th><th scope="col" class="num">Entries</th></tr></thead>
+              <tbody>${jobs.map(j => {
+                const n = Number(j.entries) || 0;
+                const said = (j.archivedAt ? `<span class="dc-sub">The job says archived ${escHtml(dcAsWritten(j.archivedAt))}</span>` : '')
+                  + (j.restoredAt ? `<span class="dc-sub">It also says restored ${escHtml(dcAsWritten(j.restoredAt))}</span>` : '');
+                const span = n && j.firstEntry
+                  ? `<span class="dc-sub">${escHtml(j.firstEntry === j.lastEntry ? dcDay(j.firstEntry) : `${dcDay(j.firstEntry)} – ${dcDay(j.lastEntry)}`)}</span>` : '';
+                return `<tr data-job="${escHtml(j.id)}">
+                  ${dcCell('Job', escHtml(j.name || '(no name)')
+                    + (j.onIndex ? '' : '<span class="dc-sub">Not on the job list</span>')
+                    + `<span class="dc-delete">${escHtml(dcDeleteLine(n, d.label))}</span>`, 'dc-first')}
+                  ${dcCell('Job #', escHtml(j.jobNumber))}
+                  ${dcCell('Status', escHtml(j.status))}
+                  ${dcCell('Archived', escHtml(dcArchivedWhen(j)) + said)}
+                  ${dcCell('Archived by', escHtml(j.archivedBy || ''))}
+                  ${dcCell('Last saved', escHtml(dcWhen(j.lastSavedAt)))}
+                  ${dcCell('Entries', escHtml(dcNum(n)) + span, 'num')}
+                </tr>`;
+              }).join('')}</tbody>
+            </table></div>`;
+        }
+        if (only.length) {
+          html += `<div class="mu-group-label">${escHtml(d.label)} · marked archived on the job list itself · ${escHtml(dcNum(only.length))}</div>
+            <div class="mu-note">Only Turf’s job list keeps an archived list, so only a hand-made save could have put these there.
+              A job still on the job list is shown as usual; one off it is left out of the timesheet’s job picker, the Scheduler
+              board and the reports.</div>
+            <div class="mu-table-wrap"><table class="user-table dc-table dc-hidden-index" data-division="${escHtml(d.division)}">
+              <colgroup><col style="width:40%"><col style="width:15%"><col style="width:20%"><col style="width:25%"></colgroup>
+              <thead><tr><th scope="col">Job</th><th scope="col">Job #</th><th scope="col">Status</th><th scope="col">On the job list</th></tr></thead>
+              <tbody>${only.map(j => `<tr data-job="${escHtml(j.id)}">
+                  ${dcCell('Job', escHtml(j.record === 'object' ? (j.name || '(no name)')
+                    : j.record === 'null' ? 'A deleted job' : j.record ? 'Not a job record' : 'No such job')
+                    + `<span class="dc-sub">${escHtml(j.id)}</span>`, 'dc-first')}
+                  ${dcCell('Job #', escHtml(j.jobNumber))}
+                  ${dcCell('Status', escHtml(j.status))}
+                  ${dcCell('On the job list', j.onIndex ? 'Yes' : 'No')}
+                </tr>`).join('')}</tbody>
+            </table></div>`;
+        }
+      });
+      box.innerHTML = html;
+    }
+
+    // The link sent to an admin, divisions.html#data-check: Manage System
+    // opened on Data Check, as Review would. The hash is taken off once used,
+    // so reloading the page does not open it again. Called from the admin
+    // block above only.
+    function dcOpenFromLink() {
+      try {
+        openUserModal();
+        switchUserSubTab('datacheck');
+      } finally {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    }
+    // The link acts only once the server has answered (permRefresh) and still
+    // says admin or platform admin: a device whose cached sign-in says admin
+    // after the account was demoted opens nothing and sends no check. A page
+    // reloading with new permissions does nothing now; the hash is still
+    // there, so the link opens after the reload if the login is still an
+    // admin. Not asked (a network error): the cached sign-in, as elsewhere
+    // on this page.
+    function dcLinkOpen() {
+      permRefresh.then(fresh => {
+        if (fresh === false || location.hash !== '#data-check') return;
+        const who = fresh || user;
+        if (who && (who.role === 'admin' || who.isPlatformAdmin)) dcOpenFromLink();
+      });
     }
 
     // ── Team Directory ──────────────────────────────────────────────────────
