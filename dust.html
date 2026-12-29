@@ -1940,7 +1940,7 @@
             <th class="cw-expand"></th>
             <th class="g-entry"  colspan="2">Entry</th>
             <th class="g-v1"     colspan="3">Truck</th>
-            <th class="g-cust"   colspan="3">Customer</th>
+            <th class="g-cust"   colspan="4">Customer</th>
             <th class="g-v1"     colspan="4">Material</th>
             <th class="g-v2"     colspan="2">Trucking</th>
             <th class="g-totals" colspan="1">Notes</th>
@@ -1955,6 +1955,7 @@
             <th class="cw-unit">Truck #</th>
             <th class="cw-unit">Trailer #</th>
             <th class="cw-co">Customer<input class="col-filter" type="text" placeholder="filter…" oninput="obSetFilter('customer',this.value)"></th>
+            <th class="cw-cm">Customer Contact<input class="col-filter" type="text" placeholder="filter…" oninput="obSetFilter('company_man',this.value)"></th>
             <th class="cw-loc">Destination<input class="col-filter" type="text" placeholder="filter…" oninput="obSetFilter('destination',this.value)"></th>
             <th class="cw-st">State<input class="col-filter" type="text" placeholder="filter…" oninput="obSetFilter('state',this.value)"></th>
             <th class="cw-veh">Material<input class="col-filter" type="text" placeholder="filter…" oninput="obSetFilter('material',this.value)"></th>
@@ -1971,7 +1972,7 @@
         <tbody id="obTbody"></tbody>
         <tfoot>
           <tr class="add-row-foot">
-            <td colspan="18">
+            <td colspan="19">
               <button class="add-row-foot-btn" onclick="obAddRow()">+ Add Row</button>
             </td>
           </tr>
@@ -6950,12 +6951,12 @@
         reportType: 'dust_other_billing_summary',
         subject: 'Dust Control Other Billing Report',
         qtyHead: 'Gallons / Bags',
-        about: 'The report lists each delivery\'s date, invoice #, destination, customer, material, driver, truck, gallons or bags with their total, trucking hours with their total, and the grand total — then the totals for each material and trucking at the bottom.',
+        about: 'The report lists each delivery\'s date, invoice #, destination, customer, customer contact, material, driver, truck, gallons or bags with their total, trucking hours with their total, and the grand total — then the totals for each material and trucking at the bottom.',
         notReady: () => obLoaded ? '' : 'Other Billing has not loaded, so the report would be missing its rows. The page tries again every minute — or reload it.',
         rows: () => obRows.map(r => {
           const c = obCalc(r);
           const qty = parseFloat(r.gallons_bags) || 0;
-          return { date: r.date, company: r.customer, location: r.destination || '', inv: r.inv_number || '',
+          return { date: r.date, company: r.customer, location: r.destination || '', man: r.company_man || '', inv: r.inv_number || '',
                    material: String(r.material || '').trim() || (qty || c.matTotal ? 'Material not named' : ''),
                    driver: r.driver || '', truck: r.truck_number || '',
                    qty, unit: String(r.mu || '').trim(), mat: c.matTotal || 0,
@@ -6964,6 +6965,7 @@
         }),
         cols: () => [
           date, text('Invoice #', r => r.inv), text('Destination', r => r.location), cust,
+          text('Customer Contact', r => r.man),
           text('Material', r => r.material), text('Driver', r => r.driver), text('Truck #', r => r.truck),
           { head: 'Gallons / Bags', num: true, cell: r => _rptQtySum([r]), sum: t => _rptQtySum(t.rows) },
           total('Material Total $', r => r.mat),
@@ -8148,7 +8150,7 @@
           id: uid(), date: todayStr(),
           inv_number: '',
           driver: '', truck_number: '', trailer_number: '',
-          customer: '', destination: '', state: '',
+          customer: '', company_man: '', destination: '', state: '',
           material: '', gallons_bags: '', mu: '', price_per_unit: '',
           trucking_hrs: '', trucking_rate: '',
           comments: '',
@@ -8455,7 +8457,7 @@
     }
 
     // The columns the dust office still owns on a payroll row: the invoice it
-    // bills under, the note against it, the backup price and the backup
+    // bills under, the customer contact (company_man), the note against it, the backup price and the backup
     // trucking rate (see "MANUAL PRICE OVERRIDE" and "MANUAL TRUCKING RATE
     // OVERRIDE" above — the overrides, never price_per_unit or trucking_rate
     // themselves, which stay payroll's to correct). Mirrors OB_TAB_FIELDS in
@@ -8463,7 +8465,7 @@
     // tab's saves and what re-injection preserves — anything not on this list
     // is silently discarded on the way in, so offering it here would be a box
     // that looks editable and never saves.
-    const OB_TAB_FIELDS = ['inv_number', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE];
+    const OB_TAB_FIELDS = ['inv_number', 'company_man', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE];
 
     // The columns a change to which moves this row's money. The overrides are
     // among them by way of price_per_unit and trucking_rate, which are derived
@@ -8493,12 +8495,23 @@
       obScheduleSave();
     }
 
-    // Customer change: reset destination + state and rebuild the
-    // destination dropdown from the newly selected company's locations.
+    // The customer's people (its Company Men in Manage Lists), and the name the
+    // row already has even when it is not one of them.
+    function obContactOptions(row) {
+      const co  = (dustLists.companies || []).find(c => c.name === row.customer);
+      const men = ((co && co.men) || []).map(m => m.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+      if (row.company_man && !men.includes(row.company_man)) men.unshift(row.company_man);
+      return '<option value="">— select —</option>' +
+        men.map(n => `<option value="${esc(n)}"${row.company_man === n ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    }
+
+    // Customer change: reset contact, destination + state and rebuild the
+    // contact and destination dropdowns from the newly selected company's locations.
     function obSetCustomer(idx, value) {
       if (!obRows[idx]) return;
       if (obIsInjectedRow(obRows[idx])) return;
       obRows[idx].customer    = value;
+      obRows[idx].company_man = '';
       obRows[idx].destination = '';
       obRows[idx].state       = '';
       const co   = (dustLists.companies || []).find(c => c.name === value);
@@ -8510,6 +8523,8 @@
           destSel.innerHTML = '<option value="">— select —</option>' +
             locs.map(l => `<option value="${esc(l.name)}">${esc(l.name)}</option>`).join('');
         }
+        const manSel = tr.querySelector('select[data-role="ob-contact"]');
+        if (manSel) manSel.innerHTML = obContactOptions(obRows[idx]);
         const stSel = tr.querySelector('td.cw-st select');
         if (stSel) stSel.value = '';
       }
@@ -8706,7 +8721,7 @@
           </div>`;
 
         // Payroll-injected rows are locked here: every column but the invoice
-        // number, the comment, the price and the trucking rate was filled in when a supervisor
+        // number, the customer contact, the comment, the price and the trucking rate was filled in when a supervisor
         // approved the driver's timesheet and billed that haul as material, and
         // the only correct way to change or remove one is to go back there.
         // Leaving them editable would mean two sources of truth for the same
@@ -8742,6 +8757,7 @@
           ${obInjected
             ? obRo(row.customer, 'cw-co')
             : `<td class="cw-co"><select onchange="obSetCustomer(${idx},this.value)">${coOpts}</select></td>`}
+          <td class="cw-cm"${obInjected ? ' title="Pick the contact here — the timesheet does not carry one."' : ''}><select data-role="ob-contact" onchange="obSet(${idx},'company_man',this.value)">${obContactOptions(row)}</select></td>
           ${obInjected
             ? obRo(row.destination, 'cw-loc')
             : `<td class="cw-loc"><select data-role="ob-dest" onchange="obSetDestination(${idx},this.value)">${destOpts}</select></td>`}
@@ -8773,7 +8789,7 @@
             : `<td class="del-col"><button class="del-btn" onclick="obDeleteRow(${idx})" title="Delete row">✕</button></td>`}
         </tr>
         <tr class="inv-row" id="ob-ic-row-${idx}" style="display:${expanded?'':'none'}">
-          <td colspan="18">${icPanel}</td>
+          <td colspan="19">${icPanel}</td>
         </tr>`;
       }).join('');
 
@@ -10007,6 +10023,7 @@
       truck_number: 'Truck #',
       trailer_number: 'Trailer #',
       customer: 'Customer',
+      company_man: 'Customer Contact',
       destination: 'Destination',
       state: 'State',
       material: 'Material',

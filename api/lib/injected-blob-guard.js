@@ -85,7 +85,7 @@ const INJECTED_BLOBS = {
   fct_quarry_daily:    { prefix: 'tsq-', tabFields: [] },
   fct_quarry_crushing: { prefix: 'tsq-', tabFields: [] },
   // The dust office still bills on a payroll row here — the invoice number, the
-  // note against it, the backup price and the backup trucking rate are its
+  // customer contact, the note against it, the backup price and the backup trucking rate are its
   // columns, and stay editable in the tab. price_per_unit and trucking_rate are
   // derived from those overrides the same way haul_fee is from trucking's, so
   // the columns everything downstream prices a delivery off are right in the

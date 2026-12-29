@@ -481,7 +481,7 @@ console.log('Dust timesheet → Other Billing injection\n');
 
     // The office invoices it and writes a note against the invoice.
     const list = obRows(store).slice();
-    list[0] = { ...list[0], inv_number: 'INV-2210', comments: 'PO 8841' };
+    list[0] = { ...list[0], inv_number: 'INV-2210', comments: 'PO 8841', company_man: 'Sam Lee' };
     store.appData.set(OB_KEY, list);
 
     // Payroll corrects the quantity and re-approves.
@@ -490,14 +490,15 @@ console.log('Dust timesheet → Other Billing injection\n');
     assert('the correction lands', obRow(store, 1).gallons_bags === 4200);
     assert('the invoice number survives', obRow(store, 1).inv_number === 'INV-2210');
     assert('and the office\'s note with it', obRow(store, 1).comments === 'PO 8841');
+    assert('and the customer contact it picked', obRow(store, 1).company_man === 'Sam Lee');
     assert('those are exactly the office\'s columns',
-      OB_TAB_FIELDS.join(',') === 'inv_number,comments,price_per_unit_override,trucking_rate_override');
+      OB_TAB_FIELDS.join(',') === 'inv_number,company_man,comments,price_per_unit_override,trucking_rate_override');
 
     // The slot is re-pointed at another customer: it is a different haul now,
     // so the previous customer's invoice number must not ride along.
     await insertObRows(sql, CO, ENTRY, [{ ...legs[0], company: 'Antero', location: 'Shale Run' }]);
     assert('a slot whose customer changed starts clean',
-      obRow(store, 1).inv_number === '' && obRow(store, 1).customer === 'Antero');
+      obRow(store, 1).inv_number === '' && !obRow(store, 1).company_man && obRow(store, 1).customer === 'Antero');
   }
 
   // ── 7b) The office's price survives a correction upstream ─────────────────
@@ -790,8 +791,8 @@ console.log('Dust timesheet → Other Billing injection\n');
   {
     const cfg = guardConfigFor('dust_other_billing_rows');
     assert('the blob is registered with the guard', !!cfg && cfg.prefix === 'tso-');
-    assert('and the office keeps exactly its four columns',
-      cfg.tabFields.join(',') === 'inv_number,comments,price_per_unit_override,trucking_rate_override');
+    assert('and the office keeps exactly its five columns',
+      cfg.tabFields.join(',') === 'inv_number,company_man,comments,price_per_unit_override,trucking_rate_override');
     assert('with the price and trucking rate derived from the overrides it may write',
       cfg.derive === applyObOverrides);
 
@@ -853,7 +854,7 @@ console.log('Dust timesheet → Other Billing injection\n');
     assert('the tab knows a payroll row when it sees one',
       /function obIsInjectedRowId\(id\) \{\s*\n\s*return \/\^tso-\\d\+-\/\.test/.test(DUST));
     assert('and agrees with the server about which columns it owns',
-      /const OB_TAB_FIELDS = \['inv_number', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE\];/.test(DUST));
+      /const OB_TAB_FIELDS = \['inv_number', 'company_man', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE\];/.test(DUST));
     assert('the delete button is a padlock on a payroll row',
       /obInjected\s*\n?\s*\? `<td class="del-col"><span title="\$\{obLockTitle\}"/.test(DUST));
     assert('and obDeleteRow refuses one that reaches it anyway',

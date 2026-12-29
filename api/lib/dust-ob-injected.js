@@ -295,7 +295,7 @@ function applyObOverrides(row) {
  * Everything else on an injected row renders locked in the tab — it came off
  * the timesheet or out of the approve modal, and payroll is where it is
  * corrected. These are the office's: the invoice number it bills under, the
- * note it writes against that invoice, the backup price (see "The manual
+ * customer contact (company_man; payroll does not ask for one here), the note it writes against that invoice, the backup price (see "The manual
  * price override" above) and the backup trucking rate (see "The manual
  * trucking rate override"). Re-injection preserves them and overwrites the rest,
  * or correcting a haul's hours quietly wipes the invoice number off a row that
@@ -310,7 +310,7 @@ function applyObOverrides(row) {
  * list is what re-injection PRESERVES — a number on it could never be corrected
  * from the timesheet again.
  */
-const OB_TAB_FIELDS = ['inv_number', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE];
+const OB_TAB_FIELDS = ['inv_number', 'company_man', 'comments', OB_PRICE_OVERRIDE, OB_TRK_RATE_OVERRIDE];
 
 /**
  * True when this entry can post Other Billing rows at all.

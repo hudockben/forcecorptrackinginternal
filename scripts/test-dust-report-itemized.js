@@ -41,11 +41,12 @@ const ROWS = [
 const ob = o => Object.assign({ date: '2026-10-05', inv_number: '', driver: 'Lee', truck_number: '4000', trailer_number: '', customer: 'Acme',
   destination: 'Yard', state: 'PA', material: '', gallons_bags: '', mu: '', price_per_unit: '', trucking_hrs: '', trucking_rate: '', comments: '' }, o);
 const OB_ROWS = [
-  ob({ id: 'o1', inv_number: 'INV-1', material: 'Calcium', gallons_bags: '1600', mu: 'GAL', price_per_unit: '0.5', trucking_hrs: '2', trucking_rate: '100' }),
+  ob({ id: 'o1', inv_number: 'INV-1', company_man: 'Dana Q', material: 'Calcium', gallons_bags: '1600', mu: 'GAL', price_per_unit: '0.5', trucking_hrs: '2', trucking_rate: '100' }),
   ob({ id: 'o2', date: '2026-10-06', customer: ' acme ', material: 'Magic Salt', gallons_bags: '40', mu: 'BAG', price_per_unit: '10' }),
   // A customer that is not on the companies list, material not named, trucking only on a second
   ob({ id: 'o3', customer: 'Walk-in', gallons_bags: '5', mu: 'BAG', price_per_unit: '1' }),
   ob({ id: 'o4', customer: 'Walk-in', date: '2026-10-07', trucking_hrs: '1', trucking_rate: '80' }),
+  ob({ id: 'tso-9-1', date: '2026-11-29', material: 'Calcium', gallons_bags: '1', price_per_unit: '1' }),
   ob({ id: 'o5', date: '2026-11-30', material: 'Calcium', gallons_bags: '1', price_per_unit: '1' }),
 ];
 
@@ -61,7 +62,7 @@ const OB_ROWS = [
       win.alert = () => {};
       win.fetch = async url => String(url).includes('/api/dust-config')
         ? answer({ settings: { ub_rate: 0.5 }, lists: { equipment: [], employees: [], materials: ['Ultrabond 2000', 'Calcium', 'Magic Salt'], states: [], mu: [],
-            companies: [{ id: '1', name: 'Acme', locations: [], men: [] }, { id: '2', name: 'Beta <b>', locations: [], men: [] }, { id: '3', name: 'Gamma', locations: [], men: [] }] } })
+            companies: [{ id: '1', name: 'Acme', locations: [], men: [{ id: 'm1', name: 'Nate P' }, { id: 'm2', name: 'Abe K' }] }, { id: '2', name: 'Beta <b>', locations: [], men: [] }, { id: '3', name: 'Gamma', locations: [], men: [] }] } })
         : String(url).includes('/api/dust-rows') ? answer({ dustRows: JSON.parse(JSON.stringify(ROWS)) })
         : String(url).includes('dust_other_billing_rows') ? answer({ value: JSON.parse(JSON.stringify(OB_ROWS)), updated_at: null })
         : answer({ value: null, updated_at: null });
@@ -146,9 +147,9 @@ const OB_ROWS = [
   eq('the tracking report goes out as itself', sentAs, ['dust_tracking_summary', 'Dust Control Tracking Report — Gamma']);
   r = run(['Acme'], 'other');
   eq('Other Billing: each line', r.print[0], [
-    ['Date', 'Invoice #', 'Destination', 'Customer', 'Material', 'Driver', 'Truck #', 'Gallons / Bags', 'Material Total $', 'Trucking Hours', 'Trucking Total $', 'Grand Total'],
-    ['10/5/2026', 'INV-1', 'Yard', 'Acme', 'Calcium', 'Lee', '4000', '1,600 GAL', '$800.00', '2.00', '$200.00', '$1,000.00'],
-    ['10/6/2026', '—', 'Yard', 'Acme', 'Magic Salt', 'Lee', '4000', '40 BAG', '$400.00', '0.00', '$0.00', '$400.00'],
+    ['Date', 'Invoice #', 'Destination', 'Customer', 'Customer Contact', 'Material', 'Driver', 'Truck #', 'Gallons / Bags', 'Material Total $', 'Trucking Hours', 'Trucking Total $', 'Grand Total'],
+    ['10/5/2026', 'INV-1', 'Yard', 'Acme', 'Dana Q', 'Calcium', 'Lee', '4000', '1,600 GAL', '$800.00', '2.00', '$200.00', '$1,000.00'],
+    ['10/6/2026', '—', 'Yard', 'Acme', '—', 'Magic Salt', 'Lee', '4000', '40 BAG', '$400.00', '0.00', '$0.00', '$400.00'],
     ['TOTAL — 2 entries', '1,600 GAL + 40 BAG', '$1,200.00', '2.00', '$200.00', '$1,400.00']]);
   eq('  its itemized totals: gallons and bags kept apart', r.print[1], [['Acme', 'Hours', 'Gallons / Bags', 'Total'],
     ['Calcium', '—', '1,600 GAL', '$800.00'], ['Magic Salt', '—', '40 BAG', '$400.00'], ['Trucking', '2.00', '—', '$200.00'],
@@ -160,7 +161,22 @@ const OB_ROWS = [
   r = run([], 'other');
   eq('  all customers agree with the grand total', [r.print.length, r.print[0].at(-1).at(-1), r.print.at(-1).at(-1).at(-1)], [4, '$1,485.00', '$1,485.00']);
   eq('  money with no material named is still listed', r.print[2].slice(1), [['Material not named', '—', '5 BAG', '$5.00'], ['Trucking', '1.00', '—', '$80.00'], ['Total', '1.00', '5 BAG', '$85.00']]);
-  win.eval('obLoaded = false'); printed = 'none';
+  // Its Customer Contact column.
+  win.eval("obYear = 'all'; obRenderTable()");
+  const obTr = id => doc.querySelector(`#obTbody tr[data-idx="${win.eval(`obRows.findIndex(r => r.id === '${id}')`)}"]`);
+  const contact = id => obTr(id).querySelector('select[data-role="ob-contact"]');
+  const names = id => [...contact(id).options].map(o => o.value);
+  const obHead = [...doc.querySelectorAll('#tab-other-billing .col-row th')].map(t => t.firstChild?.textContent.trim());
+  eq('Customer Contact is the column after Customer', obHead.slice(6, 9), ['Customer', 'Customer Contact', 'Destination']);
+  eq('  the row lines up with its headers', [obTr('o1').children.length, [...obTr('o1').children].indexOf(contact('o1').closest('td'))], [obHead.length, 7]);
+  eq('  the customer\'s people, and a name already on the row', [names('o1'), contact('o1').value], [['', 'Dana Q', 'Abe K', 'Nate P'], 'Dana Q']);
+  const choose = (sel, v) => { sel.value = v; sel.dispatchEvent(new win.Event('change', { bubbles: true })); };
+  win.apiPutStatus = async () => 200;
+  choose(contact('tso-9-1'), 'Nate P');
+  eq('  a locked timesheet row can be given one', win.eval("obRows.find(r => r.id === 'tso-9-1').company_man"), 'Nate P');
+  choose(obTr('o1').querySelector('td.cw-co select'), 'Beta <b>');
+  eq('  another customer clears it, with that customer\'s people to pick from', [win.eval("obRows.find(r => r.id === 'o1').company_man"), names('o1')], ['', ['']]);
+  win.eval("clearTimeout(obSaveTimer); obLoaded = false"); printed = 'none';
   win.eval("openPrintModal('other'); generateDustReport()");
   eq('  not made from a tab that did not load', printed, 'none');
   win.eval('obLoaded = true');
