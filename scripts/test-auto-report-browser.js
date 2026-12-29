@@ -532,7 +532,7 @@ function pngSize(dataUrl) {
     ok('the tracking report builds for the period, all customers',
       !r.error && r.out.items.length === 1 && has(dust, 'Acme Paving') && !has(dust, 'Old Co'),
       r.error || JSON.stringify(r.out));
-    ok('…and its subject says which period', dust && dust.subject === `Dust Control Report — All Customers — ${daysAgo(7)} to ${YESTERDAY}`,
+    ok('…and its subject says which period', dust && dust.subject === `Material Tracking Report — All Customers — ${daysAgo(7)} to ${YESTERDAY}`,
       dust && dust.subject);
     ok('…and the unload flush never reached the server', r.writes.length === 0, r.writes.join(', '));
     r = await build(browser, baseUrl, 'dust_tracking_summary', { start: daysAgo(3), end: daysAgo(2) });

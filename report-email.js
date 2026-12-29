@@ -984,7 +984,7 @@
     paving_custom_report: 'Custom Report — Paving',
     kiewit_custom_report: 'Custom Report — Kiewit Pinetree',
     mansio_custom_report: 'Custom Report — Kiewit Mansio',
-    dust_tracking_summary:'Dust Control Tracking Report',
+    dust_tracking_summary:'Material Tracking Report',
     dust_other_billing_summary: 'Dust Control Other Billing Report',
     crm_next_steps:       'Next Steps Due — CRM',
   };

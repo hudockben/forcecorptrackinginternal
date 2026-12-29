@@ -144,7 +144,7 @@ const OB_ROWS = [
   pick('a', '');
 
   // Other Billing.
-  eq('the tracking report goes out as itself', sentAs, ['dust_tracking_summary', 'Dust Control Report — Gamma']);
+  eq('the tracking report goes out as itself', sentAs, ['dust_tracking_summary', 'Material Tracking Report — Gamma']);
   r = run(['Acme'], 'other');
   eq('Other Billing: each line', r.print[0], [
     ['Date', 'Invoice #', 'Destination', 'Customer', 'Customer Contact', 'Material', 'Driver', 'Truck #', 'Gallons / Bags', 'Material Total $', 'Trucking Hours', 'Trucking Total $', 'Grand Total'],
@@ -195,8 +195,8 @@ const OB_ROWS = [
 
   // Headed for the customer: the tab's name is not on it.
   run(['Acme']);
-  eq('the report and its email are headed Dust Control, not the tab\'s name',
-    [/>DataWatch<small>Dust Control<\/small>/.test(printed), /Dust Control Tracking/.test(printed), /Dust Control Tracking/.test(emailed)], [true, false, false]);
+  eq('the report is headed Material Tracking, and neither it nor its email says Dust Control',
+    [/>DataWatch<small>Material Tracking<\/small>/.test(printed), /dust control/i.test(printed), /dust control/i.test(emailed)], [true, false, false]);
 
   // The Notes box.
   const notesOf = html => { const d = new win.DOMParser().parseFromString(html, 'text/html');
