@@ -14,6 +14,10 @@
  *   s.colleague(ops)       a colleague's request, landed now
  *   s.composite            what a supplier rename's records' half says
  *                          (an object, or a function of { from, to })
+ *
+ * opts.save(value), where given, is what the server does to the list after
+ * the operations and before it is written (api/lib/list-entries.js runs
+ * equipment-rename.js renameForSave there: a test passes enforceInstall).
  */
 const LE = require('../../api/lib/list-entries');
 
@@ -68,7 +72,7 @@ function listServer(key, init, opts) {
       const refusal = LE.removeRule(key, applied.counts);
       if (refusal) return { status: 409, body: refusal.body };
     }
-    s.value = applied.value;
+    s.value = typeof opts.save === 'function' ? opts.save(applied.value) : applied.value;
     s.version++;
     s.written = now();
     applied.tombs.forEach(t => s.tombs.set(tombKey(t.scope, t.record_id), t));

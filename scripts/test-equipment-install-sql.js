@@ -28,7 +28,12 @@
  *     rather than putting it on the list twice; names kept stay kept;
  *   - the odometer is kept with the machine;
  *   - undo takes each install back, newest first, keeping edits made since,
- *     and the lists are free again.
+ *     and the lists are free again;
+ *   - a division sets its own rate on a register machine in Manage Lists (the
+ *     name stays the sheet's): only that division's list changes, the rate
+ *     stays through later saves and loads of the sheet (the preview says so),
+ *     and set back to the sheet's rate it follows the sheet again; the
+ *     sheet's rate kept beside it is hidden below level 3.
  *
  * Only this test's rows (company TESTEQINS) are written, and they are taken off.
  */
@@ -344,6 +349,64 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
   assert('... and in the quarry equipment table', qe.map(x => `${x.id}:${x.name}`).join('|') === 'q1:Crusher Loader|q2:Old Dozer', qe);
   r = await put('fct_lists', { employees: ['Bob'], equipment: [{ name: 'Pickup', unit_cost: 25 }, { name: 'Lowboy', unit_cost: 60 }] }, await onVersion('fct_lists'));
   assert('the lists are free again: a save goes as sent', r.code === 200 && names((await val('fct_lists')).equipment).join('|') === 'Pickup|Lowboy');
+
+  console.log('\nA division\'s own rate on a register machine (Pinetree)');
+  const listOp = (key, ops) => run(dataHandler, 'POST', { key }, { rid: `own-${Math.random().toString(36).slice(2)}`, ops });
+  const JOBS = ['turf', 'paving', 'kiewit'];
+  r = await call('POST', { action: 'preview', rows: ROWS, divisions: JOBS });
+  r = await call('POST', { action: 'apply', rows: ROWS, divisions: JOBS, expectLastBatchId: r.body.lastBatchId });
+  assert('the sheet applied again', r.code === 200 && r.body.applied, r.body);
+  let K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('... Pinetree has the loader at 85 and the moving pickup at 30, from the sheet', K[N.volvo].unit_cost === 85 && K[N.ford].unit_cost === 30
+    && K[N.volvo].register === true && !('own_rate' in K[N.volvo]), K);
+  r = await listOp('fct_kiewit_lists', [{ op: 'set', list: 'equipment', match: N.volvo, fields: { unit_cost: 110 }, expect: { unit_cost: 85 } }]);
+  const R1 = (r.body && r.body.results && r.body.results[0]) || {};
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('Pinetree sets the loader to 110: saved, marked its own, the sheet\'s 85 beside it', r.code === 200 && R1.status === 'ok'
+    && K[N.volvo].unit_cost === 110 && K[N.volvo].own_rate === true && K[N.volvo].register_rate === 85 && K[N.volvo].register === true, { r: r.body, K });
+  assert('... and the answer carries the entry as stored', R1.entry && R1.entry.unit_cost === 110 && R1.entry.own_rate === true && R1.entry.register_rate === 85, R1);
+  r = await listOp('fct_kiewit_lists', [{ op: 'set', list: 'equipment', match: N.ford, fields: { unit_cost: 40 }, expect: { unit_cost: 30 } }]);
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('the pickup at 40 in Pinetree only: Turf and Paving keep the sheet\'s 30', K[N.ford].unit_cost === 40 && K[N.ford].own_rate === true
+    && byName((await val('fct_lists')).equipment)[N.ford].unit_cost === 30 && byName((await val('fct_paving_lists')).equipment)[N.ford].unit_cost === 30, K);
+  const words = [];
+  for (const op of [{ op: 'rename', list: 'equipment', match: N.volvo, to: 'Loader 9' }, { op: 'remove', list: 'equipment', match: N.volvo },
+    { op: 'set', list: 'equipment', match: N.volvo, fields: { unit_cost: 120, name: 'Loader 9' }, expect: { unit_cost: 110 } }]) {
+    const x = await listOp('fct_kiewit_lists', [op]);
+    const res0 = (x.body && x.body.results && x.body.results[0]) || {};
+    words.push(x.code === 400 ? 'bad' : res0.status === 'refused' && /Rename or remove it on the Equipment Rename page; its rate can be changed/.test(res0.detail || '') ? 'refused' : `${x.code} ${res0.status}`);
+  }
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('its name stays the sheet\'s: a rename and a remove refused in words; a set with anything but the rate not taken', words[0] === 'refused' && words[1] === 'refused'
+    && words[2] !== 'ok' && K[N.volvo] && K[N.volvo].unit_cost === 110 && !K['Loader 9'], words);
+  r = await put('fct_kiewit_lists', await val('fct_kiewit_lists'), await onVersion('fct_kiewit_lists'));
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('a whole save of the list as the page holds it keeps both rates', r.code === 200 && K[N.volvo].unit_cost === 110 && K[N.ford].unit_cost === 40, K);
+  const ROWS_OWN = ROWS.map(x => (x.sheetRow === 5 ? { ...x, internalRate: 90 } : x));
+  r = await call('POST', { action: 'preview', rows: ROWS_OWN, divisions: JOBS });
+  const kv = r.body.lists.kiewit;
+  assert('a new sheet with the loader at 90: the preview says Pinetree keeps its own two rates, and does not count them as re-priced',
+    (kv.ownRates || []).length === 2 && kv.ownRates.some(o => o.name === N.volvo && o.rate === 110 && o.sheet === 90) && kv.ownRates.some(o => o.name === N.ford && o.rate === 40 && o.sheet === 30)
+    && !kv.rates.some(x => x.name === N.volvo || x.name === N.ford), kv);
+  r = await call('POST', { action: 'apply', rows: ROWS_OWN, divisions: JOBS, expectLastBatchId: r.body.lastBatchId });
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('loaded: Pinetree keeps 110 and 40, the sheet\'s new 90 beside the loader', r.code === 200 && K[N.volvo].unit_cost === 110 && K[N.volvo].register_rate === 90
+    && K[N.ford].unit_cost === 40 && K[N.ford].register_rate === 30, K);
+  r = await listOp('fct_kiewit_lists', [{ op: 'set', list: 'equipment', match: N.volvo, fields: { unit_cost: 90 }, expect: { unit_cost: 110 } }]);
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('Use sheet rate (the loader set to the sheet\'s 90): the marks come off', r.code === 200 && K[N.volvo].unit_cost === 90
+    && !('own_rate' in K[N.volvo]) && !('register_rate' in K[N.volvo]) && K[N.volvo].register === true, K);
+  const ROWS_OWN2 = ROWS.map(x => (x.sheetRow === 5 ? { ...x, internalRate: 95 } : x));
+  r = await call('POST', { action: 'preview', rows: ROWS_OWN2, divisions: JOBS });
+  r = await call('POST', { action: 'apply', rows: ROWS_OWN2, divisions: JOBS, expectLastBatchId: r.body.lastBatchId });
+  K = byName((await val('fct_kiewit_lists')).equipment);
+  assert('... and it follows the sheet again (95); the pickup keeps its 40', K[N.volvo].unit_cost === 95 && K[N.ford].unit_cost === 40, K);
+  const LE = require(path.resolve(__dirname, '../api/lib/list-entries.js'));
+  const shown = LE.shownEntry(LE.keyInfo('fct_kiewit_lists'), 'equipment', K[N.ford], true);
+  assert('below level 3 neither rate is sent', shown && shown.name === N.ford && !('unit_cost' in shown) && !('register_rate' in shown), shown);
+  const left = R.enforceInstall({ equipment: [{ name: 'Spare Loader', unit_cost: 50, register: true, own_rate: true, register_rate: 45 }] }, 'kiewit',
+    { installed: [], retired: new Set() });
+  assert('a machine the register no longer puts on the list keeps its rate, without the marks', JSON.stringify(left.equipment) === JSON.stringify([{ name: 'Spare Loader', unit_cost: 50 }]), left);
 
   await cleanup();
   await db.end();

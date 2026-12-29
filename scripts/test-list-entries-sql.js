@@ -732,13 +732,17 @@ async function testRegister() {
   await seedKey('fct_lists', LISTS({ equipment: [{ name: 'CAT 320', register: true, unit_cost: 100 }, { name: 'Old Dozer', unit_cost: 50 }] }));
   const v0 = await dbVersion('fct_lists');
   const outs = [];
-  for (const op of [{ op: 'set', list: 'equipment', match: 'cat 320', fields: { unit_cost: 1 }, expect: { unit_cost: 100 } },
-    { op: 'rename', list: 'equipment', match: 'cat 320', to: 'Cat 320 X' }, { op: 'remove', list: 'equipment', match: 'cat 320' }]) {
+  for (const op of [{ op: 'rename', list: 'equipment', match: 'cat 320', to: 'Cat 320 X' }, { op: 'remove', list: 'equipment', match: 'cat 320' }]) {
     outs.push(await post(U.T_ADMIN, 'fct_lists', [op]));
   }
-  assert('a machine from the equipment register: set, rename and remove refused in words, nothing written',
-    outs.every(r => st(r) === 'refused' && R0(r).detail === 'This machine comes from the equipment register. Change it on the Equipment Rename page.')
+  assert('a machine from the equipment register: rename and remove refused in words, nothing written',
+    outs.every(r => st(r) === 'refused' && R0(r).detail === 'This machine comes from the equipment register. Rename or remove it on the Equipment Rename page; its rate can be changed on this division\'s equipment list.')
     && await dbVersion('fct_lists') === v0, outs.map(show).join(' | '));
+  let rr = await post(U.T_ADMIN, 'fct_lists', [{ op: 'set', list: 'equipment', match: 'cat 320', fields: { unit_cost: 1 }, expect: { unit_cost: 100 } }]);
+  assert('... its rate is the division\'s to set: saved, marked as the division\'s own', st(rr) === 'ok'
+    && same((await blob('fct_lists')).equipment[0], { name: 'CAT 320', register: true, unit_cost: 1, own_rate: true }), show(rr));
+  rr = await post(U.T_L2, 'fct_lists', [{ op: 'set', list: 'equipment', match: 'cat 320', fields: { unit_cost: 5 }, expect: { unit_cost: 1 } }]);
+  assert('... not below level 3 (403)', rr.statusCode === 403 && (await blob('fct_lists')).equipment[0].unit_cost === 1, show(rr));
   await q(`INSERT INTO equipment_aliases (company_code, division, old_norm, old_name, new_name) VALUES ($1, 'turf', 'old dozer', 'Old Dozer', 'New Dozer')`, [CO]);
   const r = await post(U.T_ADMIN, 'fct_lists', [{ op: 'add', list: 'equipment', entry: { name: 'Grader', unit_cost: 70 } }]);
   await q(`DELETE FROM equipment_aliases WHERE company_code = $1`, [CO]);

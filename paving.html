@@ -1239,6 +1239,13 @@
     /* A machine from the equipment register: named and priced in the sheet. */
     .list-item-register .list-item-name { flex: 1; font-size: 13px; color: var(--text); }
     .list-item-register .list-item-cost { flex: 0 0 100px; text-align: right; font-size: 13px; color: #86efac; }
+    /* The division's own rate on a register machine, and the way back to the sheet's. */
+    .list-item.list-item-own-rate input.cost-input { color: #fbbf24; }
+    .list-item-register .list-item-name { min-width: 0; }
+    .list-item-x-space { flex: 0 0 17px; }
+    .list-item-sheet-rate { background: none; border: 1px solid var(--border); border-radius: 3px; color: var(--muted);
+      font-size: 0.62rem; padding: 0.05rem 0.35rem; cursor: pointer; white-space: nowrap; }
+    .list-item-sheet-rate:hover { color: var(--text); }
     .list-item-tag { font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
       border: 1px solid var(--border); border-radius: 3px; padding: 0 0.3rem; white-space: nowrap; }
     .list-register-note { font-size: 0.75rem; color: var(--muted); margin-bottom: 0.4rem; }
@@ -28176,30 +28183,35 @@ function renderAllListPanels() {
   }
 
   // Equipment (name + unit cost). A machine from the equipment register
-  // (register: true) is named and priced in the register sheet and comes
-  // onto this list from the Equipment page's Rename tab; the server keeps it to the
-  // sheet on every save, so it is shown here, not offered to edit.
+  // (register: true) is named in the register sheet and comes onto this list
+  // from the Equipment page's Rename tab; the server keeps its name to the
+  // sheet on every save, so the name is shown, not offered to edit. Its rate
+  // is the sheet's until the division types its own here (own_rate, kept
+  // through later loads of the sheet); Use sheet rate puts the sheet's back.
   const eqContainer = document.getElementById('items-equipment');
   eqContainer.innerHTML = '';
   const _eqTxt = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   if (lists.equipment.some(item => item && item.register)) {
     const note = document.createElement('div');
     note.className = 'list-register-note';
-    note.textContent = 'Machines tagged Register come from the equipment register. Change their names and rates in the register sheet, then load it on the Equipment page, Rename tab.';
+    note.textContent = 'Machines tagged Register come from the equipment register: change their names in the register sheet, then load it on the Equipment page, Rename tab. A rate typed here is this division\'s own and stays when the sheet is loaded again.';
     eqContainer.appendChild(note);
   }
   lists.equipment.forEach((item, idx) => {
     const div = document.createElement('div');
     div.className = 'list-item';
     if (item && item.register) {
-      const cost = item.unit_cost === '' || item.unit_cost == null || !isFinite(Number(item.unit_cost)) ? '—' : Number(item.unit_cost).toFixed(2);
-      div.className = 'list-item list-item-register';
-      div.title = 'From the equipment register: change it in the register sheet.';
+      const own = item.own_rate === true;
+      const sheet = item.register_rate === '' || item.register_rate == null || !isFinite(Number(item.register_rate)) ? null : Number(item.register_rate);
+      div.className = 'list-item list-item-register' + (own ? ' list-item-own-rate' : '');
+      div.title = 'From the equipment register: its name changes in the register sheet.';
       div.innerHTML = `
       <span class="list-item-name">${_eqTxt(item.name)}</span>
-      <span class="list-item-label">Cost:</span>
-      <span class="list-item-cost">${_eqTxt(cost)}</span>
       <span class="list-item-tag">Register</span>
+      ${own && sheet != null ? `<button type="button" class="list-item-sheet-rate" data-sheet-rate="${sheet}" title="Go back to the register sheet's rate">Use sheet rate (${_eqTxt(sheet.toFixed(2))})</button>` : ''}
+      <span class="list-item-label">Cost:</span>
+      <input type="number" value="${_eqTxt(item.unit_cost === '' || item.unit_cost == null ? '' : item.unit_cost)}" data-key="equipment" data-idx="${idx}" ${_listAttrs(LISTS_KEY, 'equipment', idx)} data-field="unit_cost" class="cost-input" step="any" placeholder="0.00" title="${own ? 'This division\'s own rate' : 'The register sheet\'s rate'}" />
+      <span class="list-item-x-space"></span>
     `;
       eqContainer.appendChild(div);
       return;
@@ -28279,6 +28291,17 @@ function _modalFieldUpdate(el, final) {
 const _manageListsBody = document.querySelector('#modal-overlay .modal-body');
 _manageListsBody.addEventListener('input',  e => _modalFieldUpdate(e.target, false));
 _manageListsBody.addEventListener('change', e => _modalFieldUpdate(e.target, true));
+
+// Use sheet rate (a register machine with this division's own rate): the
+// sheet's rate typed into the box and sent, after which it follows the sheet.
+_manageListsBody.addEventListener('click', e => {
+  const btn = e.target.closest('.list-item-sheet-rate');
+  if (!btn) return;
+  const box = btn.closest('.list-item') && btn.closest('.list-item').querySelector('input[data-field="unit_cost"]');
+  if (!box || btn.dataset.sheetRate === '' || btn.dataset.sheetRate == null) return;
+  box.value = btn.dataset.sheetRate;
+  _modalFieldUpdate(box, true);
+});
 
 // Modal remove item (with delete confirmation popover)
 _manageListsBody.addEventListener('click', e => {

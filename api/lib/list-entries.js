@@ -496,7 +496,7 @@ function readRequest(key, raw) {
 }
 
 // ── Applying the operations (pure) ───────────────────────────────────────
-const REGISTER_WORDS = 'This machine comes from the equipment register. Change it on the Equipment Rename page.';
+const REGISTER_WORDS = 'This machine comes from the equipment register. Rename or remove it on the Equipment Rename page; its rate can be changed on this division\'s equipment list.';
 const SAME_SUPPLIER_WORDS = 'This is the same supplier: there is nothing to merge.';
 const NOTHING_TO_RESTORE = 'There is nothing to put back: no removed entry of that name is kept.';
 const RENAMED_NOT_REMOVED = 'This entry was renamed, not removed: rename it back instead.';
@@ -859,7 +859,13 @@ function applyOps(stored, ops, ctx) {
     const i = at.index;
     const item = shape.kind === 'map' ? null : st.items[i];
     const cur = shape.kind === 'map' ? st.map[at.key] : item.norm;
-    if (shape.register && isObj(cur) && cur.register === true) {
+    // A machine from the equipment register keeps the sheet's name, and stays
+    // on the list while the register has it there; its rate is the
+    // division's to set (equipment-rename.js registerEl keeps it, marked
+    // own_rate, through later saves and loads of the sheet).
+    const rateOnly = op.op === 'set' && shape.kind !== 'map' && isObj(op.fields)
+      && Object.keys(op.fields).length > 0 && Object.keys(op.fields).every(k => k === 'unit_cost');
+    if (shape.register && isObj(cur) && cur.register === true && !rateOnly) {
       Object.assign(res, { status: 'refused', detail: REGISTER_WORDS, entry: cur });
       if (op.op === 'rename') targets.set(`${list}\u0000${foldKey(shape, op.to)}`, 'refused');
       results.push(res);
@@ -889,6 +895,7 @@ function applyOps(stored, ops, ctx) {
       else if (!Object.keys(next).length) Object.assign(res, { status: 'ok', entry: cur });
       else {
         const norm = Object.assign({}, curObj, next);
+        if (shape.register && curObj.register === true && 'unit_cost' in next) norm.own_rate = true;
         replaceAt(st, i, norm);
         changed = true;
         Object.assign(res, { status: 'ok', entry: norm });
