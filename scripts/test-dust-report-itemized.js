@@ -183,6 +183,23 @@ const OB_ROWS = [
   const cat = require('../api/lib/report-catalog');
   eq('  the server will send it', cat.REPORT_TYPES.dust_other_billing_summary?.division, 'dust');
 
+  // The Notes box.
+  const notesOf = html => { const d = new win.DOMParser().parseFromString(html, 'text/html');
+    const h = [...d.querySelectorAll('div')].find(x => x.textContent.trim() === 'Notes' && !x.children.length);
+    return h ? h.nextElementSibling.innerHTML : null; };
+  run(['Acme']);
+  eq('nothing typed: no Notes section', [notesOf(printed), notesOf(emailed)], [null, null]);
+  for (const kind of ['tracking', 'other']) {
+    win.eval(`openPrintModal('${kind}'); printPreset('all')`);
+    doc.getElementById('prtNotes').value = '  Performed testing on roadway prior to spraying\nTested <b>2</b> spots  ';
+    win.eval('generateDustReport(); emailDustReport()');
+    const want = 'Performed testing on roadway prior to spraying<br>Tested &lt;b&gt;2&lt;/b&gt; spots';
+    eq(`a note prints on the ${kind} report and its email, as typed`, [notesOf(printed), notesOf(emailed)], [want, want]);
+    if (process.env.SAVE_HTML) fs.writeFileSync(`${process.env.SAVE_HTML}.note.${kind}.email.html`, emailed);
+  }
+  win.eval('openPrintModal()');
+  eq('  and is gone the next time the box opens', doc.getElementById('prtNotes').value, '');
+
   // Money held back from this login: no item it touches shows a partial sum.
   win.eval("dustMoneyHidden = true; rows.find(r => r.id === 'a')._money_hidden = true");
   const H = 'Not shown at your level';
