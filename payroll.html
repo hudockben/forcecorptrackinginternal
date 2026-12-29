@@ -14912,9 +14912,9 @@
           </div>
           ${!dust ? '' : haulDestHtml(leg)}
           ${!dust || !ub ? '' : `
-          <label style="${TK_LABEL}"><span>Company Man</span>
+          <label style="${TK_LABEL}"><span>Customer Contact</span>
             <input type="text" id="hl_${leg.key}_companyMan" list="hl_${leg.key}_manOptions" autocomplete="off" maxlength="200"
-              value="${escapeHtml(leg.company_man)}" placeholder="Customer contact" style="${TK_INPUT}"
+              value="${escapeHtml(leg.company_man)}" placeholder="Name" style="${TK_INPUT}"
               ${haulIn(leg, 'company_man')}>
             <datalist id="hl_${leg.key}_manOptions">${haulOptionsHtml(men)}</datalist></label>
           <label style="${TK_LABEL}"><span>Location</span>
@@ -17194,7 +17194,7 @@
           <div class="bulk-note">Driver, unit, hours &amp; customer come from each timesheet — a day whose
             unit is blank keeps it that way; fill it in from Edit Row afterwards.
             Each day posts one <strong>Dust Control Tracking</strong> row: the vehicles, their rates
-            and the escort come from the customer, but the <strong>company man, location and UB
+            and the escort come from the customer, but the <strong>customer contact, location and UB
             gallons are left blank</strong> — they differ day to day. Open each day's Edit Row to
             fill them in — that is also where a day that ran to more than one customer or pad is
             <strong>split into a row per haul</strong>, and where a haul that delivered material
