@@ -334,6 +334,19 @@
     // A read that failed says so (renderBriefing's notice, briefFailCard).
     '.mathis-brief-note{font-size:11px;color:var(--muted,#8b8b9a)}',
     '.mathis-brief.shut .mathis-brief-body{display:none}',
+    // The Mathis page's card folded to one line (renderBriefing's `line`,
+    // m30): "This morning · 9 to look at" and a small chevron, the whole line
+    // one button; opened, the card as before (as of, Refresh, the Ask
+    // buttons). Only that card has these classes: the floating window's card
+    // is drawn as it was.
+    '.mathis-brief-line.shut{padding-top:7px;padding-bottom:7px}',
+    '.mathis-brief-line .mathis-brief-sum{display:flex;align-items:center}',
+    '.mathis-brief-words{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.mathis-brief-chev{flex:0 0 auto;width:6px;height:6px;margin:-3px 4px 0 10px;border:solid var(--green,#22c55e);',
+    'border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}',
+    '.mathis-brief-line:not(.shut) .mathis-brief-chev{margin-top:3px;transform:rotate(-135deg)}',
+    '.mathis-brief-line.shut .mathis-brief-asof,.mathis-brief-line.shut .mathis-brief-link,.mathis-brief-line.shut .mathis-brief-note,',
+    '.mathis-brief-line:not(.shut) .mathis-brief-count{display:none}',
     '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
     // What the next question is about, right by the prompt because it travels
     // with what is typed there. One line that never wraps (it scrolls), and
@@ -3257,11 +3270,46 @@
   }
   /* The card, as an element. opts: { title, collapsed, onRefresh, notice (a
    * short line beside Refresh: a refresh that failed), extra (an element put
-   * at its foot: the window's off switch) }. */
+   * at its foot: the window's off switch), line (the Mathis page's card,
+   * m30: folded to one line, "This morning · 9 to look at" and a chevron,
+   * unless opts.open; opts.onToggle(open) hears the person open or fold
+   * it) }. Without `line` it is the floating window's card, as it was. */
+  var briefSeq = 0;
+  /* The page's line moves when it opens or folds (the body comes in under
+   * it, the greeting grows round it, the plan lays out again), so a second
+   * tap at the same spot (a double tap, or a tap meant to fold it again)
+   * landed on whatever had come under the finger: on a phone the first
+   * starting question, which asks Mathis. For LINE_RETAP_MS after the line
+   * is opened or folded by a tap or a click, another tap or click within
+   * LINE_RETAP_PX of that spot acts on the line, as it would have had the
+   * line stayed under the finger; any other, or later, is its own. A key
+   * (Enter, Space) never arms it. */
+  var LINE_RETAP_MS = 1000, LINE_RETAP_PX = 24, lineRetap = null, lineRetapOn = false;
+  function armLineRetap(sum, x, y) {
+    lineRetap = { sum: sum, x: x, y: y, t: performance.now() };
+    if (lineRetapOn) return;
+    lineRetapOn = true;
+    window.addEventListener('click', function (e) {
+      var g = lineRetap;
+      if (!g) return;
+      if (performance.now() - g.t > LINE_RETAP_MS || !g.sum.isConnected) { lineRetap = null; return; }
+      // A key's click, or one the page sends itself (the line's own below).
+      if (!e.isTrusted || !e.detail) return;
+      if (Math.abs(e.clientX - g.x) > LINE_RETAP_PX || Math.abs(e.clientY - g.y) > LINE_RETAP_PX) { lineRetap = null; return; }
+      // Still on the line: its own click (and it arms this again).
+      if (g.sum.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      g.sum.click();
+      armLineRetap(g.sum, g.x, g.y);
+    }, true);
+  }
   function renderBriefing(b, opts) {
     opts = opts || {};
+    var line = Boolean(opts.line);
     var card = document.createElement('div');
-    card.className = 'mathis-brief' + (opts.collapsed ? ' shut' : '');
+    card.className = 'mathis-brief' + (line ? ' mathis-brief-line' : '') + (opts.collapsed || (line && !opts.open) ? ' shut' : '');
     card.setAttribute('role', 'region');
     card.setAttribute('aria-label', 'This morning');
     var head = document.createElement('div');
@@ -3269,26 +3317,58 @@
     var sum = document.createElement('button');
     sum.type = 'button';
     sum.className = 'mathis-brief-sum';
+    // The one line's words sit in their own box, so a narrow screen cuts
+    // them short (…) and keeps the chevron rather than wrapping.
+    var words = sum;
+    if (line) {
+      words = document.createElement('span');
+      words.className = 'mathis-brief-words';
+      sum.appendChild(words);
+    }
     var t = document.createElement('b');
     t.textContent = 'This morning' + (opts.title ? ', ' + opts.title : '');
-    sum.appendChild(t);
+    words.appendChild(t);
     var at = briefTime(b.asOf);
     if (at) {
       var asof = document.createElement('span');
       asof.className = 'mathis-brief-asof';
       asof.textContent = ' \u00b7 as of ' + at;
-      sum.appendChild(asof);
+      words.appendChild(asof);
     }
     var hint = document.createElement('span');
     hint.className = 'mathis-brief-asof mathis-brief-more';
-    sum.appendChild(hint);
+    words.appendChild(hint);
+    // Folded: how many lines are waiting, and how many reads failed (never
+    // "0 to look at" when a read failed), counted as they are drawn below.
+    var shownLines = 0, notRead = 0, count = null;
+    if (line) {
+      count = document.createElement('span');
+      count.className = 'mathis-brief-count';
+      words.appendChild(count);
+      var chev = document.createElement('span');
+      chev.className = 'mathis-brief-chev';
+      chev.setAttribute('aria-hidden', 'true');
+      sum.appendChild(chev);
+    }
     var drawHint = function () {
       var shut = card.classList.contains('shut');
-      var n = briefLines(b);
-      hint.textContent = shut ? (n ? ' \u00b7 tap to see what is waiting' : ' \u00b7 nothing waiting') : '';
+      if (line) {
+        var bits = [];
+        if (shownLines) bits.push(shownLines + ' to look at');
+        if (notRead) bits.push(notRead + ' could not be read');
+        if (!bits.length) bits.push('nothing waiting');
+        count.textContent = ' \u00b7 ' + bits.join(' \u00b7 ');
+      } else {
+        var n = briefLines(b);
+        hint.textContent = shut ? (n ? ' \u00b7 tap to see what is waiting' : ' \u00b7 nothing waiting') : '';
+      }
       sum.setAttribute('aria-expanded', shut ? 'false' : 'true');
     };
-    sum.onclick = function () { card.classList.toggle('shut'); drawHint(); };
+    sum.onclick = function (e) {
+      card.classList.toggle('shut'); drawHint();
+      if (line && opts.onToggle) opts.onToggle(!card.classList.contains('shut'));
+      if (line && e && e.isTrusted && e.detail > 0) armLineRetap(sum, e.clientX, e.clientY);
+    };
     head.appendChild(sum);
     if (opts.notice) {
       var note = document.createElement('span');
@@ -3309,6 +3389,10 @@
 
     var body = document.createElement('div');
     body.className = 'mathis-brief-body';
+    if (line) {
+      body.id = 'mathis-brief-body-' + (++briefSeq);
+      sum.setAttribute('aria-controls', body.id);
+    }
     var section = function (name, lines, unreadable, tooMuch) {
       if (!(lines && lines.length) && !(unreadable && unreadable.length) && !(tooMuch && tooMuch.length)) return;
       var sec = document.createElement('div');
@@ -3336,9 +3420,11 @@
             li.appendChild(ask);
           }
           ul.appendChild(li);
+          shownLines++;
         });
         sec.appendChild(ul);
       }
+      notRead += (unreadable ? unreadable.length : 0) + (tooMuch ? tooMuch.length : 0);
       if (unreadable && unreadable.length) {
         var un = document.createElement('div');
         un.className = 'mathis-brief-unread';
@@ -3401,8 +3487,12 @@
    * redraw the empty conversation, and that must not read again); Refresh
    * reads afresh. Into `slot` when it arrives, if the slot is still shown.
    * Only an older server's answer stops it for the page load; a read that
-   * failed says so (with Try again), and the next redraw asks again. */
-  var consoleBrief = { body: null, pending: null, gone: false };
+   * failed says so (with Try again), and the next redraw asks again.
+   * Folded to one line at every page load (m30; the owner, 2026-12-28: the
+   * whole card clouds the prompt's space); a tap, Enter or Space opens it.
+   * Opened or folded, it stays so while the page is open (a Refresh, the
+   * starting questions redrawn, New conversation), never across a reload. */
+  var consoleBrief = { body: null, pending: null, gone: false, open: false };
   function consoleBriefing(slot, fresh) {
     if (!state.embedded || consoleBrief.gone) return;
     var draw = function (b, notice) {
@@ -3410,6 +3500,9 @@
       if (!slot.parentNode) return;
       slot.textContent = '';
       slot.appendChild(renderBriefing(b, {
+        line: true,
+        open: consoleBrief.open,
+        onToggle: function (open) { consoleBrief.open = open; },
         notice: notice,
         onRefresh: function () { consoleBriefing(slot, true); }
       }));

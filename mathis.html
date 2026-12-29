@@ -827,11 +827,20 @@
     #mathis-module .mathis-brief-ask { color: #15803d; }
     #mathis-module .mathis-brief-ask { border-color: #d5dbe3; background: #fff; }
     #mathis-module .mathis-brief-ask:hover { border-color: #16a34a; background: #f0faf3; }
+    /* Folded to one line at every load (mathis.js m30): "This morning · 9 to
+       look at" in slate and a small chevron in the app green; the whole line
+       is the button. */
+    #mathis-module .mathis-brief-count { color: var(--muted); }
+    #mathis-module .mathis-brief-chev { border-color: #15803d; }
+    #mathis-module .mathis-brief-line.shut:hover { border-color: #cdd5de; }
     /* A long card (a level 3 login with several divisions has twenty lines
        and more) scrolls inside itself, so the greeting keeps the room above
-       it that the site plan's office needs. A soft shade at the top or foot
-       shows there is more to scroll to. */
-    #mathis-module .mathis-hello .mathis-brief-body { max-height: max(120px, calc(100vh - 640px)); overflow-y: auto;
+       it that the site plan's office needs. On a desk with the site plan the
+       page sets that height from the room actually left (greetRoom, in
+       --mathis-brief-room); on a phone or with no map, this guess holds, as
+       before. A soft shade at the top or foot shows there is more to scroll
+       to. */
+    #mathis-module .mathis-hello .mathis-brief-body { max-height: var(--mathis-brief-room, max(120px, calc(100vh - 640px))); overflow-y: auto;
       overscroll-behavior: contain; scrollbar-width: thin;
       background: linear-gradient(#fff 30%, rgba(255,255,255,0)) top / 100% 24px no-repeat local,
                   linear-gradient(rgba(255,255,255,0), #fff 70%) bottom / 100% 24px no-repeat local,
@@ -1167,8 +1176,10 @@
        above the starting questions, read from GET
        /api/ai/mathis-module?briefing=1 and drawn only from a reply that has
        its own briefing field, every word set as text, with an Ask button per
-       line that fills the prompt). -->
-  <script src="mathis.js?v=m29" defer></script>
+       line that fills the prompt; m30: that card folded to one line at
+       every load, "This morning · 9 to look at" and a chevron, a button with
+       aria-expanded and aria-controls that opens and folds it). -->
+  <script src="mathis.js?v=m30" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -1183,7 +1194,7 @@
        roads, and a plan of each division's work; n9: no dashed line over
        the bar when an answer finishes in a conversation, the phone's roads
        kept off a figure line, and "Interco" at the screen's edge). -->
-  <script src="mathis-neurons.js?v=n9" async id="mathis-neurons"></script>
+  <script src="mathis-neurons.js?v=n10" async id="mathis-neurons"></script>
 </head>
 <body>
 
@@ -2531,6 +2542,166 @@
       try { fn(map); } catch (err) { setTimeout(() => { throw err; }); }
     }
 
+    // ── The greeting's room under the site office ──
+    // On a desk's empty console the site plan puts its office between the
+    // bar and the greeting's top (mathis-neurons.js planDesk). The morning
+    // card arrives after that first layout; it comes folded to one line
+    // (mathis.js m30: "This morning · 9 to look at", the owner's choice,
+    // 2026-12-28), and opened it makes the greeting much taller (a level 3
+    // login with several divisions has twenty lines and more): the greeting
+    // grew up into the office. So the opened card's body is sized here from
+    // the room actually left: above the greeting stays the room the map says
+    // its office needs (officeRoom(): `want`, the office at this layout's
+    // own size, else no less than `min`, its smallest), measured from the
+    // real bar, the column's foot (the row by the prompt, the prompt) and
+    // the greeting's own other parts. Short of room the card's body gives
+    // way first, down to its first three lines; then the office, down to its
+    // smallest; and the greeting is never set over the office: opened in
+    // too little room it stands under the office and the column scrolls (it
+    // is never folded for want of room: the person opened it). Where the
+    // greeting stands: centred while that leaves the office its room, else
+    // just under the office at its own size, else at the column's foot (the
+    // office smaller), else under the office at its smallest (the column
+    // scrolls): each place meets the next, so a prompt growing line by line
+    // or a window made shorter moves it smoothly, never a jump. While the
+    // prompt is typed in the plan waits (officeRoom().held) and the office
+    // stays as drawn, so the greeting stays clear of the office as drawn
+    // (officeRoom().now) until the typing stops; then the map asks first
+    // (beforeMeasure) and the greeting goes where it belongs. Measured
+    // again when the window or any of those changes size, when the card
+    // arrives, opens, folds or is refreshed, when the starting questions
+    // change, and after each of the map's layouts. Not on a phone (the map's
+    // ring or faded backdrop lays itself out round the greeting there) and
+    // not without a map, an older one or in a conversation: the sheet's own
+    // cap holds there, as before.
+    const greetRoom = (() => {
+      let raf = 0, ro = null, mo = null, seen = null, started = false;
+      const watched = new Set();
+      const helloEl = () => document.querySelector('#mathis-module .mathis-hello');
+      function soon() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; fit(false); }); }
+      function clear() {
+        const m = document.getElementById('mathis-module');
+        if (m && m.style.getPropertyValue('--mathis-brief-room')) m.style.removeProperty('--mathis-brief-room');
+        const h = helloEl();
+        if (h && (h.style.marginTop || h.style.marginBottom)) { h.style.marginTop = h.style.marginBottom = ''; }
+      }
+      // What the column shows of the card's body at the least: its first
+      // three lines (all of it when it has fewer).
+      function threeLines(body) {
+        const lis = body.querySelectorAll('li');
+        if (lis.length < 3) return body.scrollHeight;
+        const r = lis[2].getBoundingClientRect();
+        return Math.min(body.scrollHeight, Math.ceil(r.bottom - body.getBoundingClientRect().top + body.scrollTop) + 2);
+      }
+      function watch(el) {
+        if (!ro || !el || watched.has(el)) return;
+        watched.add(el);
+        ro.observe(el);
+      }
+      function watchHello() {
+        const h = helloEl();
+        if (h === seen) return;
+        if (seen && ro) { ro.unobserve(seen); watched.delete(seen); }
+        if (mo) mo.disconnect();
+        seen = h;
+        if (!h) return;
+        watch(h);
+        // The card arriving or redrawn (Refresh) inside it.
+        if (mo) mo.observe(h, { childList: true, subtree: true });
+      }
+      // quiet: the map's own measure is next (beforeMeasure): no remeasure.
+      function fit(quiet) {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        watchHello();
+        const hello = helloEl();
+        let room = null;
+        try { room = map && typeof map.officeRoom === 'function' ? map.officeRoom() : null; } catch (err) { room = null; }
+        const bar = document.querySelector('.bar'), log = document.getElementById('mathis-log'), mod = document.getElementById('mathis-module');
+        if (!hello || !room || !(room.min > 0) || !(room.want >= room.min) || !bar || !log || !mod) { clear(); return; }
+        const ls = getComputedStyle(log), lr = log.getBoundingClientRect();
+        const top = lr.top + (parseFloat(ls.paddingTop) || 0);
+        const end = lr.bottom - (parseFloat(ls.paddingBottom) || 0);
+        // Never down into the row by the prompt, nor the prompt.
+        let bottom = end;
+        [document.getElementById('mathis-focus'), document.querySelector('#mathis-module .mathis-foot')].forEach(e => {
+          if (!e || e.hidden) return;
+          const r = e.getBoundingClientRect();
+          if (r.height) bottom = Math.min(bottom, r.top);
+        });
+        const barB = bar.getBoundingClientRect().bottom;
+        const tWant = barB + room.want, tMin = barB + room.min;
+        // While the plan waits for the typing to stop, the office stays as
+        // drawn: the greeting keeps clear of that (fl), not of the office
+        // the plan would draw. tTop: where the greeting may stand highest
+        // with the office at its own size (or as drawn, if lower).
+        const fl = room.held && room.now > 0 ? Math.max(tMin, barB + room.now) : tMin;
+        const tTop = Math.max(tWant, fl);
+        const card = hello.querySelector('.mathis-brief'), body = card && card.querySelector('.mathis-brief-body');
+        const shut = Boolean(card && card.classList.contains('shut'));
+        const bodyH = body && !shut ? body.getBoundingClientRect().height : 0;
+        const others = hello.getBoundingClientRect().height - bodyH;
+        let shown = bodyH;
+        if (body) {
+          // Its whole height and its first three lines, read while it is
+          // open (folded, the card is its one line; what it needs opened is
+          // read the moment it opens, before it is drawn).
+          if (!shut) { card.mrFull = body.scrollHeight; card.mrThree = threeLines(body); }
+          const full = card.mrFull || 0, need = Math.min(full, card.mrThree || full);
+          // All the room left under the office at its own size, and never
+          // fewer than the first three lines (short of that the office gives
+          // way, then the column scrolls).
+          const cap = Math.max(need, Math.floor(bottom - tTop - others));
+          const px = Math.max(0, cap) + 'px';
+          if (mod.style.getPropertyValue('--mathis-brief-room') !== px) mod.style.setProperty('--mathis-brief-room', px);
+          shown = shut ? 0 : Math.min(cap, full);
+        } else if (mod.style.getPropertyValue('--mathis-brief-room')) mod.style.removeProperty('--mathis-brief-room');
+        // Where the greeting stands: centred, as the column has it, while
+        // that leaves the office its room; else just under the office at its
+        // own size; else at the column's foot (the office smaller); else
+        // (opened in too little room) under the office, the column
+        // scrolling. Each place meets the next where one gives way to it.
+        const h = others + shown;
+        let mt = '', mb = '';
+        if (top + (end - top - h) / 2 >= tTop - 0.5) { /* centred */ }
+        else if (end - h >= tTop - 0.5) { mt = Math.max(0, Math.ceil(tTop - top)) + 'px'; }
+        else if (end - h >= fl - 0.5) { mt = 'auto'; mb = '0px'; }
+        else { mt = Math.max(0, Math.ceil(fl - top)) + 'px'; mb = '0px'; }
+        if (hello.style.marginTop !== mt || hello.style.marginBottom !== mb) {
+          hello.style.marginTop = mt; hello.style.marginBottom = mb;
+          // Moved, not resized: the map's own watch does not see that. Its
+          // remeasure (n10) waits while the prompt is typed in, as that
+          // watch does; relayout where an older map has none.
+          if (!quiet) toMap(m => { if (typeof m.remeasure === 'function') m.remeasure(); else m.relayout(); });
+        }
+      }
+      function start() {
+        if (started) { soon(); return; }
+        started = true;
+        if (window.ResizeObserver) {
+          ro = new ResizeObserver(soon);
+          [document.querySelector('.bar'), document.getElementById('mathis-log'), document.getElementById('mathis-focus'),
+            document.querySelector('#mathis-module .mathis-foot')].forEach(watch);
+        }
+        if (window.MutationObserver) {
+          mo = new MutationObserver(soon);
+          const log = document.getElementById('mathis-log');
+          if (log) new MutationObserver(soon).observe(log, { childList: true });
+        }
+        window.addEventListener('resize', soon);
+        // The card opened or folded (a tap, Enter or Space on its line):
+        // measured in the frame it is drawn in, so it opens at its size.
+        document.addEventListener('click', e => {
+          const sum = e.target && e.target.closest ? e.target.closest('#mathis-module .mathis-hello .mathis-brief-sum') : null;
+          if (sum) soon();
+        }, true);
+        soon();
+      }
+      // The map is about to measure the page (mathis-neurons.js n10
+      // beforeMeasure): the greeting is put where it belongs first.
+      function now() { if (started) fit(true); }
+      return { start, soon, now };
+    })();
+
     // Whether questions can be narrowed here: a widget that sends the focus
     // (setFocus, m4 and later) and a server that says which divisions a focus
     // can narrow (`narrows` in the catalogue). An older copy of either gets
@@ -2601,6 +2772,10 @@
           onOpenLibrary: M.library && typeof M.library.list === 'function' ? () => setLibrary(true) : null,
           // A document on its card opens the drawer on the folder that holds it.
           onOpenDocument: M.library && typeof M.library.list === 'function' ? id => showDocument(id) : null,
+          // After each of its layouts: the greeting's room is measured again.
+          onLayout: () => greetRoom.soon(),
+          // Just before it measures the page again (the typing stopped, say).
+          beforeMeasure: () => greetRoom.now(),
         });
         mapCanFocus = canFocus;
         document.body.classList.add('has-map');
@@ -2821,6 +2996,7 @@
       if (map) return;
       map = mountMap(M);
       if (!map) return;
+      greetRoom.start();
       // Read before any hook is set: an older cached widget has no onAsk of
       // its own, and setting one here would hide that.
       const oldWidget = !('onAsk' in M);
