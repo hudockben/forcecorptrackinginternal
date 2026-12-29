@@ -4415,3 +4415,58 @@ ALTER TABLE mathis_library_docs
 CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_trash
   ON mathis_library_docs (company_code, deleted_at)
   WHERE deleted_at IS NOT NULL;
+
+-- ── Kiewit's 4-hour minimum (2026-12-29) ──────────────────────────────────
+-- In Kiewit Pinetree and Kiewit Mansio a machine that runs less than 4 hours
+-- in a day is charged 4. Each row this view gives is the one daily entry that
+-- carries a machine-day's top-up: dem_min_hours more hours, priced at that
+-- entry's own equip_unit_cost, which the SQL readers add to its equipment cost
+-- (they LEFT JOIN this view on dem_row_id, dem_company_code and dem_division;
+-- every column is named dem_ so none shadows a daily_tracking column a reader
+-- names bare). Nothing is stored: worked out from daily_tracking at each read.
+-- The rule (api/lib/equipment-day-minimum.js holds it in JS, and
+-- kiewit-pinetree.html in the page; scripts/test-equipment-day-minimum-sql.js
+-- holds the three equal):
+--   a day = one machine (name with case and spacing folded) on one date in
+--   one division, its hours on every job added up; above 0 and under 4 it is
+--   topped up to 4 on the entry with the most hours on the job with the most
+--   hours that day (ties: job id, then entry id, in byte order). Trucking
+--   keeps its own pricing: job class Trucking, a payroll haul's "Haul - "
+--   field type, and a payroll row naming a Tri-Axle or Lowboy are left out.
+--   Entries of a job whose record was deleted are left out.
+-- Every level of the view partitions by company_code and division first, so
+-- a reader's company and division reach the scan of daily_tracking.
+CREATE OR REPLACE VIEW daily_equip_minimum AS
+SELECT d.row_id AS dem_row_id, d.company_code AS dem_company_code, d.division AS dem_division,
+       d.date AS dem_date, d.machine AS dem_machine,
+       d.ran_hours AS dem_ran_hours, (4 - d.ran_hours) AS dem_min_hours
+FROM (
+  SELECT c.*,
+         ROW_NUMBER() OVER (PARTITION BY c.company_code, c.division, c.date, c.machine
+                            ORDER BY (c.hrs > 0) DESC, c.job_hours DESC, c.project_id COLLATE "C",
+                                     c.hrs DESC, c.row_id COLLATE "C") AS rk
+  FROM (
+    SELECT b.*,
+           SUM(b.hrs) OVER (PARTITION BY b.company_code, b.division, b.date, b.machine) AS ran_hours,
+           SUM(b.hrs) OVER (PARTITION BY b.company_code, b.division, b.date, b.machine, b.project_id) AS job_hours
+    FROM (
+      SELECT dt.row_id, dt.company_code, dt.division, dt.date, dt.project_id,
+             lower(btrim(regexp_replace(dt.equipment, '\s+', ' ', 'g'))) AS machine,
+             COALESCE(dt.equip_hours, 0) AS hrs
+      FROM daily_tracking dt
+      WHERE dt.division IN ('kiewit', 'mansio')
+        AND btrim(regexp_replace(COALESCE(dt.equipment, ''), '\s+', ' ', 'g')) <> ''
+        AND lower(btrim(COALESCE(dt.job_class, ''))) <> 'trucking'
+        AND COALESCE(dt.field_type, '') !~* '^\s*haul\s*[—–-]\s'
+        AND NOT ((dt.timesheet_entry_id IS NOT NULL OR COALESCE(dt.row_id, '') ~ '^ts[0-9]+-')
+                 AND dt.equipment ~* 'low[\s-]?boy|\mtri[\s-]?axle')
+        AND NOT EXISTS (
+              SELECT 1 FROM app_data a
+              WHERE a.key = dt.company_code || ':'
+                            || (CASE dt.division WHEN 'mansio' THEN 'fct_mansio_project_' ELSE 'fct_kiewit_project_' END)
+                            || dt.project_id
+                AND (a.value IS NULL OR jsonb_typeof(a.value) = 'null'))
+    ) b
+  ) c
+) d
+WHERE d.rk = 1 AND d.hrs > 0 AND d.ran_hours > 0 AND d.ran_hours < 4;

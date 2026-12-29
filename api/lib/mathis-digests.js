@@ -35,6 +35,7 @@ const poSync   = require('./po-sync');
 const dustM    = require('./dust-metrics');
 const dustCost = require('./dust-cost-metrics');
 const dailyM   = require('./daily-cost-metrics');
+const dayMin   = require('./equipment-day-minimum');
 const truckM   = require('./trucking-metrics');
 const icM      = require('./ic-metrics');
 const icEnrol  = require('./ic-enrolment');
@@ -599,7 +600,23 @@ async function equipment(c, division, projects, unread, see = { cost: true, hour
         ...(see.cost ? { unitCost: money(e && (e.unit_cost != null ? e.unit_cost : e.unitCost)) } : {}) }
   )).filter(e => e.name);
 
-  const usage = dailyM.equipmentUsage(projects, report.projName);
+  // Kiewit Pinetree's and Mansio's 4-hour minimum: which entries carry a
+  // short day's top-up, as every server figure reads it (the view, worked
+  // out over the whole division, not only the jobs in this digest). Where it
+  // cannot be read the machines' cost is said to be unread, not shown short.
+  let minimums = null;
+  if (see.cost && dayMin.appliesTo(division)) {
+    try {
+      const got = await c.sql`
+        SELECT dem_row_id, dem_min_hours::float8 AS hours FROM daily_equip_minimum
+        WHERE dem_company_code = ${c.companyCode} AND dem_division = ${division}`;
+      minimums = new Map(got.map(r => [String(r.dem_row_id), { hours: Number(r.hours) || 0 }]));
+    } catch (err) {
+      noteUnread(unread, 'the 4-hour minimum on equipment');
+      see = Object.assign({}, see, { cost: false });
+    }
+  }
+  const usage = dailyM.equipmentUsage(projects, report.projName, minimums);
 
   // What a PM assigned to the job, which is a plan and not a record: a machine
   // can be assigned and never turn up, and turn up without being assigned.

@@ -12,8 +12,10 @@
  * unit cost 432.17, pay rate 87.53, equipment rate 133.71, material unit cost
  * 61.29, contract 913.29, invoice 345.67, PO unit cost 222.33, truck rate
  * 77.71; line budget 4321.70, labor 700.24, equipment 401.13, material
- * 306.45, total 1407.82). A second, finished job on the same cost code gives
- * the Production Rate view a past average that the running job is above.
+ * 306.45, total 1407.82; on the Kiewit pages, which charge a machine at
+ * least 4 hours a day, equipment 534.84 and total 1541.53). A second,
+ * finished job on the same cost code gives the Production Rate view a past
+ * average that the running job is above.
  *
  * At each level, on a desktop window (1400×900) and a phone (390×844):
  *   - the card's Daily Tracking: no rate or cost drawn below level 3; at
@@ -66,8 +68,11 @@ const S = {
   bidUC: '432.17', pay: '87.53', equipRate: '133.71', matUC: '61.29',
   contract: '913.29', invoice: '345.67', poUC: '222.33', truckRate: '77.71',
   lineBudget: '4321.70', labor: '700.24', equip: '401.13', material: '306.45', total: '1407.82',
+  // Kiewit Pinetree and Mansio charge a machine at least 4 hours a day: the
+  // job's 3 equipment hours are charged 4 there.
+  equipMin: '534.84', totalMin: '1541.53',
 };
-const HIDDEN = [S.bidUC, S.pay, S.equipRate, S.matUC, S.lineBudget, S.labor, S.equip, S.material, S.total];
+const HIDDEN = [S.bidUC, S.pay, S.equipRate, S.matUC, S.lineBudget, S.labor, S.equip, S.material, S.total, S.equipMin, S.totalMin];
 const norm = s => String(s || '').replace(/,/g, '');
 const hiddenIn = s => HIDDEN.filter(x => norm(s).includes(x));
 const dollars = s => [...norm(s).matchAll(/\$\s?(-?\d+(?:\.\d+)?)/g)].map(m => m[1]);
@@ -81,8 +86,8 @@ const TODAY = day(0);
 const PAGES = [
   { file: 'tracker.html',         key: 'T', division: 'turf',   prefix: 'fct_',        levels: ['level3', 'level2', 'level1', 'sales'] },
   { file: 'paving.html',          key: 'P', division: 'paving', prefix: 'fct_paving_', levels: ['level3', 'level2', 'level1', 'sales'] },
-  { file: 'kiewit-pinetree.html', key: 'K', division: 'kiewit', prefix: 'fct_kiewit_', levels: ['level3', 'level2', 'level1'] },
-  { file: 'kiewit-mansio.html',   key: 'M', division: 'mansio', prefix: 'fct_mansio_', levels: ['level2'] },
+  { file: 'kiewit-pinetree.html', key: 'K', division: 'kiewit', prefix: 'fct_kiewit_', levels: ['level3', 'level2', 'level1'], dayMin: true },
+  { file: 'kiewit-mansio.html',   key: 'M', division: 'mansio', prefix: 'fct_mansio_', levels: ['level2'], dayMin: true },
 ];
 
 function fixture() {
@@ -350,7 +355,7 @@ const pctAt3 = {};
               assert('Job Summary: printed and emailed', printed.includes('Hollow Creek Field') && emailed.includes('Hollow Creek Field'));
               for (const [what, h] of [['printed', printed], ['emailed', emailed]]) {
                 const body = h.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ');
-                if (money) assert(`Job Summary ${what}: bid and actual cost (control)`, norm(h).includes(S.bidUC) && norm(h).includes(S.total));
+                if (money) assert(`Job Summary ${what}: bid and actual cost (control)`, norm(h).includes(S.bidUC) && norm(h).includes(pg.dayMin ? S.totalMin : S.total));
                 else {
                   assert(`Job Summary ${what}: no bid, rate or cost`, hiddenIn(h).length === 0, hiddenIn(h));
                   const bad = notAllowed(body, [S.contract, S.invoice, S.poUC, '444.66', '0']);
