@@ -324,12 +324,21 @@ async function runReaders() {
   const wantAll = rows.filter(r => r.division !== 'turf' && r.project_id !== DEAD).reduce((t, r) => t + baseOf(r) + topOf(r), 0);
   assert('the entries\' total cost is every job\'s hours × rate plus every top-up', close(allCost, wantAll), { allCost, wantAll });
   const engine = require('../api/lib/mathis-data/engine');
-  const said = who => engine.limitsFor(daily, who).filter(l => /4 hours a day/.test(l));
-  const admin = said({ role: 'admin', companyCode: CO, allowedDivisions: ['kiewit', 'mansio', 'turf'] });
+  // limitsFor is given the divisions the read covered, as runQuery gives it.
+  const said = (who, read) => engine.limitsFor(daily, who, read).filter(l => /4 hours a day/.test(l));
+  const allThree = { role: 'admin', companyCode: CO, allowedDivisions: ['kiewit', 'mansio', 'turf'] };
+  const admin = said(allThree, ['kiewit', 'mansio']);
   assert('Mathis is told the rule for each Kiewit division, with equip_min_hours',
     admin.length === 2 && admin.every(l => /equip_min_hours/.test(l)) && admin.some(l => /^Kiewit Pinetree/.test(l)) && admin.some(l => /^Kiewit Mansio/.test(l)), admin);
-  const turfOnly = said({ role: 'admin', companyCode: CO, allowedDivisions: ['turf'] });
+  // Told the read covered both Kiewit divisions, so only the level gate
+  // can keep the rule from a login that holds neither.
+  const turfOnly = said({ role: 'admin', companyCode: CO, allowedDivisions: ['turf'] }, ['kiewit', 'mansio', 'turf']);
   assert('…and a login without those divisions is told nothing of it', turfOnly.length === 0, turfOnly);
+  const turfRead = said(allThree, ['turf']);
+  assert('…nor is an admin who holds them, on a read of Turf alone (a Turf answer, shared, carries no Kiewit rule)', turfRead.length === 0, turfRead);
+  const pinetreeRead = said(allThree, ['kiewit']);
+  assert('…and a read of Kiewit Pinetree alone is told Pinetree\'s rule, not Mansio\'s',
+    pinetreeRead.length === 1 && /^Kiewit Pinetree/.test(pinetreeRead[0]), pinetreeRead);
 
   console.log('\nThe equipment figures: charged takes the top-ups, hours stay the hours run');
   const EM = require('../api/lib/equipment-metrics');
