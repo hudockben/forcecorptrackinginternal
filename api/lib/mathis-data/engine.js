@@ -285,15 +285,25 @@ function viaLevels(ds, authz) {
 }
 
 /**
- * A dataset's limits for this caller: a plain line for everyone, a
- * `{ text, payIn: d }` line only where the caller is level 3 or admin in d,
- * a `{ text, payOut: d }` line only where they are not. So the lines that
- * explain a figure (and the rates behind it) go only to those it is
- * offered to.
+ * A dataset's limits for this caller and this read: a plain line for
+ * everyone, a `{ text, payIn: d }` line only where the caller is level 3 or
+ * admin in d, a `{ text, payOut: d }` line only where they are not. So the
+ * lines that explain a figure (and the rates behind it) go only to those it
+ * is offered to.
+ *
+ * A line that also says `onlyIn: d` is that division's alone (Kiewit's
+ * 4-hour machine minimum): it goes only on a read that covered d —
+ * `divisions`, the divisions the load was asked for, which are the ones the
+ * answer is keyed by when it is shared. So an answer about Turf never
+ * carries another division's rule. Told no divisions, no such line.
+ * checkDataset makes every line gated on one of a dataset's own divisions
+ * say onlyIn when the dataset has more than one.
  */
-function limitsFor(ds, authz) {
+function limitsFor(ds, authz, divisions) {
+  const read = new Set(Array.isArray(divisions) ? divisions : []);
   return (ds.limits || []).filter(l => {
     if (typeof l === 'string') return true;
+    if (l.onlyIn != null && !read.has(l.onlyIn)) return false;
     const full = tierIn(authz, l.payIn || l.payOut) === 'full';
     return l.payIn ? full : !full;
   }).map(l => (typeof l === 'string' ? l : l.text));
@@ -1608,7 +1618,7 @@ async function runQuery(c, registry, input) {
 
   const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], unmatchedJobs.length ? [UNMATCHED_JOB_LIMIT] : [],
     archivedAsked.length ? [ARCHIVED_JOB_LIMIT] : [], unreadFigures.length ? [UNREAD_FIGURES_LIMIT] : [],
-    heldFigures.length ? [HELD_FIGURES_LIMIT] : [], limitsFor(ds, c.authz));
+    heldFigures.length ? [HELD_FIGURES_LIMIT] : [], limitsFor(ds, c.authz, ds.divisions ? allowed : null));
   return {
     digest: {
       kind: 'query',
@@ -1822,8 +1832,22 @@ function checkDataset(ds) {
     if (typeof l === 'string') continue;
     const gates = l && typeof l === 'object' ? ['payIn', 'payOut'].filter(k => l[k] != null) : [];
     if (!l || typeof l !== 'object' || typeof l.text !== 'string' || !l.text.trim() || gates.length !== 1 || !knownDivision(l[gates[0]])
-      || Object.keys(l).some(k => !['text', 'payIn', 'payOut'].includes(k))) {
-      throw new Error(`${where}: a limits entry is a line of text, or { text, payIn: division } or { text, payOut: division }`);
+      || Object.keys(l).some(k => !['text', 'payIn', 'payOut', 'onlyIn'].includes(k))) {
+      throw new Error(`${where}: a limits entry is a line of text, or { text, payIn: division } or { text, payOut: division }, either one optionally with onlyIn: one of the dataset's own divisions`);
+    }
+    // A division's own line names one of the dataset's divisions: a read
+    // covers only those, so any other would never be said, or be said
+    // where it does not belong.
+    if (l.onlyIn != null && !(knownDivision(l.onlyIn) && Array.isArray(ds.divisions) && ds.divisions.includes(l.onlyIn))) {
+      throw new Error(`${where}: a limits entry's onlyIn must name one of the dataset's own divisions`);
+    }
+    // In a dataset of more than one division, a line gated on one of them
+    // is that division's alone: it says onlyIn: that same division, so a
+    // read of the others (and the answer keyed by them when it is shared)
+    // never carries it.
+    const gate = l[gates[0]];
+    if (Array.isArray(ds.divisions) && ds.divisions.length > 1 && ds.divisions.includes(gate) && l.onlyIn !== gate) {
+      throw new Error(`${where}: a limits entry gated on ${gate}, in a dataset of more than one division, must also say onlyIn: '${gate}'`);
     }
   }
   return ds;
