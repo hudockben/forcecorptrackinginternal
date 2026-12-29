@@ -96,8 +96,8 @@ const OB_ROWS = [
   let r = run(['Acme']);
   eq('one customer: the daily table, then an itemized block', r.print.length, 2);
   eq('each truck is one line whichever slot it was in, then Ultra Bond and the total', r.print[1], ACME);
-  eq('each line: date, location, customer, material, company man, each vehicle with hours and total, gallons, total', r.print[0], [
-    ['Date', 'Location', 'Customer', 'Material', 'Company Man', 'Vehicle 1', 'Vehicle 1 Hours', 'Vehicle 1 Total', 'Vehicle 2', 'Vehicle 2 Hours', 'Vehicle 2 Total', 'Gallons of UB', 'UB Gallon Total $', 'Grand Total'],
+  eq('each line: date, location, customer, material, customer contact, each vehicle with hours and total, gallons, total', r.print[0], [
+    ['Date', 'Location', 'Customer', 'Material', 'Customer Contact', 'Vehicle 1', 'Vehicle 1 Hours', 'Vehicle 1 Total', 'Vehicle 2', 'Vehicle 2 Hours', 'Vehicle 2 Total', 'Gallons of UB', 'UB Gallon Total $', 'Grand Total'],
     ['10/5/2026', 'Pad 1', 'Acme', 'Ultra Bond', 'Nate P', 'Distributor Truck 4000', '4.00', '$400.00', 'Escort Vehicle', '4.00', '$200.00', '1,000', '$500.00', '$1,100.00'],
     ['10/6/2026', 'Pad 1', 'Acme', '—', 'Nate P', '—', '—', '—', 'distributor truck 4000', '2.00', '$200.00', '0', '$0.00', '$200.00'],
     ['10/7/2026', 'Pad 1', 'Acme', '—', 'Nate P', 'Distributor Truck 500', '4.00', '$100.00', '—', '—', '—', '0', '$0.00', '$100.00'],
@@ -121,7 +121,7 @@ const OB_ROWS = [
   const cell = id => doc.querySelector(`#dustTbody tr[data-idx="${win.eval(`rows.findIndex(r => r.id === '${id}')`)}"] .cb[data-field="material"] .cb-input`);
   const pick = (id, name) => { const i = cell(id); i.value = name; win.cbCommit(i); };
   eq('Material is the column after Company', [...doc.querySelectorAll('#dustGalHead')[0].closest('tr').children].map(t => t.firstChild?.textContent.trim()).slice(5, 8),
-    ['Company', 'Material', 'Company Man']);
+    ['Company', 'Material', 'Customer Contact']);
   eq('  the row lines up with its headers', [...cell('a').closest('tr').children].length, doc.getElementById('dustGalHead').closest('tr').children.length);
   eq('  its dropdown is Manage Lists → Materials', win.eval("cbOptionsFor(0, 'material')"), ['Calcium', 'Magic Salt', 'Ultrabond 2000']);
   eq('  a locked timesheet row can be picked on too', !!cell('tsd-7-row'), true);
@@ -140,7 +140,7 @@ const OB_ROWS = [
   r = run(['Gamma']);
   eq('two materials on one report: a line each', r.print[1].slice(1), [['Distributor Truck 4000', '2.00', '—', '$200.00'],
     ['Calcium', '—', '10', '$5.00'], ['Ultra Bond', '—', '20', '$10.00'], ['Total', '2.00', '30', '$215.00']]);
-  eq('  no company man on the row', r.print[0][1][4], '—');
+  eq('  no customer contact on the row', r.print[0][1][4], '—');
   pick('a', '');
 
   // Other Billing.
@@ -182,6 +182,16 @@ const OB_ROWS = [
   win.eval('obLoaded = true');
   const cat = require('../api/lib/report-catalog');
   eq('  the server will send it', cat.REPORT_TYPES.dust_other_billing_summary?.division, 'dust');
+
+  // The label is Customer Contact everywhere; a CSV under the old heading still imports.
+  for (const page of ['dust.html', 'payroll.html', 'intercompany.html']) {
+    eq(`"Company Man" is on no label in ${page}`, fs.readFileSync(path.join(__dirname, '..', page), 'utf8').split('\n')
+      .filter(l => /company m[ae]n\b/i.test(l) && !/^\s*(\/\/|\*)/.test(l) && !/findIdx/.test(l)), []);
+  }
+  for (const head of ['Customer Contact', 'Company Contact', 'Company Man', 'COMPANY MAN']) {
+    const got = JSON.parse(win.eval(`JSON.stringify(parseImportCSV('Date,Company,${head},Location\\n3/14/2025,Acme,Nate P,Pad 1'))`));
+    eq(`  a CSV headed "${head}" imports the name`, [got.length, got[0].company_man, got[0].location], [1, 'Nate P', 'Pad 1']);
+  }
 
   // The Notes box.
   const notesOf = html => { const d = new win.DOMParser().parseFromString(html, 'text/html');
