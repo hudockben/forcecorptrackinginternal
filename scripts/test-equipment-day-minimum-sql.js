@@ -124,11 +124,19 @@ ids.decB = row('kiewit', 'kj1', D1, 'Compactor - 91', 1.2, 60);
 ids.decC = row('kiewit', 'kj1', D1, 'Compactor - 91', 0.3, 60);
 // 17. A rate of 0 still makes the day, and its top-up costs 0.
 ids.noRate = row('kiewit', 'kj3', D2, 'Water Truck - 11', 2, 0);
+// 18. Pickups are charged the hours they ran (the owner's call of
+// 2026-12-29: a pickup's hours are the drive to the site and back), told by
+// the name: logged by hand, by payroll, in any spelling. None.
+ids.pickup = row('kiewit', 'kj2', D2, 'Chevrolet 3500 Pickup - 0042', 2, 20);
+ids.pickupPay = row('kiewit', 'kj1', D2, 'Ford F-250 Pick-up - 0043', 1.5, 25, { row_id: 'ts9003-a', timesheet_entry_id: 'TS2' });
+ids.pickupWord = row('kiewit', 'kj3', D2, 'GMC Sierra PICK UP - 0044', 1, 25);
+// …but a name that only holds "pick" is a machine: 2 more.
+ids.picker = row('kiewit', 'kj3', D2, 'Picker 9', 2, 30);
 
 const EXPECT = new Map([
   [ids.alone, 1.5], [ids.splitC, 1.5], [ids.tieJob1, 2], [ids.tieRowA, 2], [ids.foldB, 1],
   [ids.handTruck, 1], [ids.payMachine, 1], [ids.liveRow, 3], [ids.mansio, 3], [ids.zeroCarry, 2],
-  [ids.corrA, 2], [ids.d2, 1], [ids.decB, 1.4], [ids.noRate, 2],
+  [ids.corrA, 2], [ids.d2, 1], [ids.decB, 1.4], [ids.noRate, 2], [ids.picker, 2],
 ]);
 
 async function load() {
@@ -201,6 +209,11 @@ const show = m => JSON.stringify([...m].map(([k, v]) => [k, v.hours]).sort());
   assert('exactly 4 in parts: none', !view.has(ids.exactA) && !view.has(ids.exactB));
   assert('the next day is its own day', view.has(ids.d2) && close(view.get(ids.d2).hours, 1));
   assert('1.1 + 1.2 + 0.3 is 2.6: 1.4 more, on the 1.2', view.has(ids.decB) && close(view.get(ids.decB).hours, 1.4));
+  assert('pickups (by hand, by payroll, "PICK UP") have no minimum: charged the hours they ran',
+    !view.has(ids.pickup) && !view.has(ids.pickupPay) && !view.has(ids.pickupWord));
+  assert('a machine whose name only holds "pick" (Picker 9, 2 hours): 2 more', view.has(ids.picker) && close(view.get(ids.picker).hours, 2));
+  assert('counts(): a pickup does not count, a picker does',
+    !DM.counts({ equipment: 'Chevrolet 3500 Pickup - 0042', date: D2, equip_hours: 2 }) && DM.counts({ equipment: 'Picker 9', date: D2, equip_hours: 2 }));
 
   console.log('\nThe JS rule and the page\'s copy give the same');
   // The live jobs' entries, each division on its own, as the readers hold them.
@@ -328,6 +341,9 @@ async function runReaders() {
   const admin = said({ role: 'admin', companyCode: CO, allowedDivisions: ['kiewit', 'mansio', 'turf'] });
   assert('Mathis is told the rule for each Kiewit division, with equip_min_hours',
     admin.length === 2 && admin.every(l => /equip_min_hours/.test(l)) && admin.some(l => /^Kiewit Pinetree/.test(l)) && admin.some(l => /^Kiewit Mansio/.test(l)), admin);
+  assert('…and that pickups have no minimum', admin.every(l => /Pickups[^.]*no minimum/.test(l)), admin);
+  const pick = got.rows.find(r => r.equipment === 'Chevrolet 3500 Pickup - 0042');
+  assert('Mathis: the pickup\'s 2 hours at 20 cost 40, no hours added', pick && pick.equip_min_hours === null && close(pick.equip_cost, 40), pick);
   const turfOnly = said({ role: 'admin', companyCode: CO, allowedDivisions: ['turf'] });
   assert('…and a login without those divisions is told nothing of it', turfOnly.length === 0, turfOnly);
 
