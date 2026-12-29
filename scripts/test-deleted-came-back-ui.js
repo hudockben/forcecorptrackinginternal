@@ -63,6 +63,8 @@ const ROUTES = {
   '/api/company/users':             require(path.join(ROOT, 'api/company/users.js')),
   '/api/email/report-schedules':    require(path.join(ROOT, 'api/email/report-schedules.js')),
   '/api/company/deleted-came-back': require(path.join(ROOT, 'api/company/deleted-came-back.js')),
+  // Data Check's second section (test-hidden-archived-jobs-ui.js covers it).
+  '/api/company/hidden-archived-jobs': require(path.join(ROOT, 'api/company/hidden-archived-jobs.js')),
 };
 
 let passed = 0, failed = 0;
