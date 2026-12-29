@@ -165,6 +165,9 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess, payrollAccess, accessFromRow, PAYROLL_CODER_LEVEL } = require('./lib/auth');
 const { syncForKey } = require('./lib/sync-normalized');
 const { readEquipmentRoster } = require('./lib/equipment');
+// Kiewit's operator rate: in Pinetree and Mansio a row where the man ran a
+// machine other than a pickup is posted at 75 (api/lib/operator-rate.js).
+const operatorRate = require('./lib/operator-rate');
 // Machines renamed from the equipment register: a timesheet, or a payroll
 // split, naming one by its old name (a picker loaded before the rename) is
 // saved under the new one (api/lib/equipment-rename.js).
@@ -1469,6 +1472,14 @@ async function insertSplitRows(sql, splitRows, entry, division, companyCode, emp
     // the row.
     const fieldType = isTravel ? 'Travel'
       : (isHaulRow ? HAUL_FIELD_TYPE[rowHaulType(r, entry) || haulType] : null);
+    // Kiewit's operator rate (api/lib/operator-rate.js): a work row in
+    // Pinetree or Mansio where he ran a machine other than a pickup is posted
+    // at 75, not his own rate. Travel and a haul keep theirs (above).
+    const opRate = operatorRate.rateFor({
+      employee: employeeLabel, equipment: r.equipment, labor_hours: r.labor_hours,
+      sub_code: r.sub_code, cost_code: r.cost_code, field_type: fieldType,
+    }, division);
+    const rowRate = isHaulRow ? 0 : (isTravel ? travelRate : (opRate != null ? opRate : workRate));
     await sql`
       INSERT INTO daily_tracking (
         row_id, project_id, company_code, division,
@@ -1487,7 +1498,7 @@ async function insertSplitRows(sql, splitRows, entry, division, companyCode, emp
         ${r.cost_code || null},
         ${r.sub_code || null},
         ${jobClass},
-        ${isHaulRow ? 0 : (isTravel ? travelRate : workRate)},
+        ${rowRate},
         ${r.labor_hours},
         ${r.equipment || null},
         ${eqUnitCost},
@@ -7583,9 +7594,16 @@ const handlePayroll = async (req, res) => {
           }, haulTypeOf(r), r)) ? rowType : null;
           // A driver's labour is inside the truck's rate; pricing it again
           // bills the job twice for one man. Hours are left alone.
+          // Kiewit's operator rate: a work row in Pinetree or Mansio where he
+          // ran a machine other than a pickup stays at 75, as the approval
+          // posts it (api/lib/operator-rate.js).
+          const opRate    = (haulType || travelRow) ? null : operatorRate.rateFor({
+            employee: r.employee || emp.name, equipment: r.equipment, labor_hours: r.labor_hours,
+            sub_code: r.sub_code, cost_code: r.cost_code, field_type: r.field_type,
+          }, division);
           const rate      = haulType
             ? 0
-            : resolver.rateFor(emp, !travelRow && !!pwFlags.get(rowJob(r)));
+            : (opRate != null ? opRate : resolver.rateFor(emp, !travelRow && !!pwFlags.get(rowJob(r))));
           // Filling blanks only: a priced row is not a blank, a haul either way
           // round is the full sweep's call, because changing sides moves the
           // man's prevailing hours, and a roster still at $0 has nothing to

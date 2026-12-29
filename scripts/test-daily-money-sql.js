@@ -567,14 +567,21 @@ async function testDivisions() {
   assert('…the same login in turf: as sent', (await money('pv2')).rate === 999, J(await money('pv2')));
   r = await post(U.P_L3, 'pj1', [ROW('pv3', { employee: 'Ann', labor_hours: '8', rate: '999' })], 'paving');
   assert('(control) paving level 3: as sent', (await money('pv3')).rate === 999, J(await money('pv3')));
+  // Kiewit's operator rate (api/lib/operator-rate.js): Ann on the excavator
+  // is at 75 there, not kiewit's 33; with no machine, kiewit's 33.
   r = await post(U.K_L2, 'kj1', [ROW('kw1', { employee: 'Ann', labor_hours: '8', equipment: 'Excavator 320' })], 'kiewit');
   m = await money('kw1');
-  assert('kiewit level 2: kiewit\'s 33, 60', m && m.rate === 33 && m.equip === 60, show(r) + ' ' + J(m));
+  assert('kiewit level 2: on the excavator, the operator rate 75; kiewit\'s machine price 60', m && m.rate === 75 && m.equip === 60, show(r) + ' ' + J(m));
+  r = await post(U.K_L2, 'kj1', [ROW('kw0', { date: '2026-12-11', employee: 'Ann', labor_hours: '8' })], 'kiewit');
+  m = await money('kw0');
+  assert('kiewit level 2: no machine, kiewit\'s 33', m && m.rate === 33, show(r) + ' ' + J(m));
   r = await post(U.M_L2, 'mj1', [ROW('ms1', { employee: 'Ann', labor_hours: '8', equipment: 'Excavator 320' })], 'mansio');
   m = await money('ms1');
-  assert('mansio level 2: mansio\'s 35, 65', m && m.rate === 35 && m.equip === 65, show(r) + ' ' + J(m));
-  r = await put(U.K_L2, 'kw1', await tabRow('kw1', { employee: 'Walk-in', equipment: 'Excavator 320', rate: '1' }), 'kiewit', 'kiewit');
-  assert('kiewit: a change to someone not on the list keeps 33', (await money('kw1')).rate === 33, J(await money('kw1')));
+  assert('mansio level 2: on the excavator, the operator rate 75; mansio\'s machine price 65', m && m.rate === 75 && m.equip === 65, show(r) + ' ' + J(m));
+  r = await post(U.M_L2, 'mj1', [ROW('ms0', { date: '2026-12-11', employee: 'Ann', labor_hours: '8' })], 'mansio');
+  assert('mansio level 2: no machine, mansio\'s 35', (await money('ms0')).rate === 35, show(r) + ' ' + J(await money('ms0')));
+  r = await put(U.K_L2, 'kw0', await tabRow('kw0', { employee: 'Walk-in', rate: '1' }), 'kiewit', 'kiewit');
+  assert('kiewit: a change to someone not on the list keeps 33', (await money('kw0')).rate === 33, J(await money('kw0')));
 
   console.log('\n[logins]');
   r = await post(U.LEGACY_L2, J1, [ROW('lg1', { employee: 'Ann', labor_hours: '5', rate: '999' })]);

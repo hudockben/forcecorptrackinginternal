@@ -77,6 +77,8 @@ function pageRules(file) {
     employees: Array.isArray(lists.employees) ? lists.employees.slice() : [] }));
   const code = [
     extractConst(src, 'TRAVEL_SUB_CODE'), extractConst(src, 'TRAVEL_RATE'), extractConst(src, 'HAUL_FIELD_TYPE_RE'),
+    // Kiewit's operator rate, on the pages that have it (Pinetree, Mansio).
+    ...(/\nfunction _opRate\(/.test(src) ? [extractFunction(src, '_opRate')] : []),
     extractFunction(src, 'dailyRowAutoRate'), extractFunction(src, 'dailyRateOut'),
   ].join('\n');
   // The phone form's employee map, as submitMobileEntry builds it.
@@ -94,6 +96,8 @@ function pageRules(file) {
 }
 const PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']
   .filter(f => fs.existsSync(path.join(ROOT, f)));
+// Each page's division, as the server is told it.
+const DIVISION = { 'tracker.html': 'turf', 'paving.html': 'paving', 'kiewit-pinetree.html': 'kiewit', 'kiewit-mansio.html': 'mansio' };
 
 // ── The fixtures ─────────────────────────────────────────────────────────
 const LISTS = {
@@ -111,6 +115,11 @@ const EMPLOYEES = ['Ann', 'Bo', 'Dale', 'Zed', 'Cy', '', 'Walk-in', ' Ann'];
 const SUB_CODES = ['', 'Topsoil', 'travel', 'Travel', ' TRAVEL ', 'Travel Time'];
 const FIELD_TYPES = ['', 'Labor', 'Haul — On Site', 'Haul – To/From Site', ' haul - x', 'Haul Off', 'Haul —', 'Hauling'];
 const PREVAILING = [true, false, 'yes', 0, undefined];
+// Machines and the codes that tell travel, for Kiewit's operator rate: a
+// machine, pickups by their name, a word that only holds "pick", none.
+const EQUIPMENT = ['', '  ', 'Excavator 320', 'Cat 305 Mini Excavator - 1234', 'Ford F-250 Pickup - 0042', 'pick-up 3', 'PICK UPS', 'Picker 9'];
+const COST_CODES = ['', 'Travel Time', 'Grading'];
+const OP_FIELD_TYPES = ['', 'Labor', 'Travel', ' travel ', 'Haul — On Site', 'Hauling'];
 
 // ── Each page's own rate rule ────────────────────────────────────────────
 console.log('\n[autoRate and rateOut: each job page\'s dailyRowAutoRate and dailyRateOut]');
@@ -132,6 +141,52 @@ for (const file of PAGES) {
     }
     assert(`${file}, ${label}: the same rate on all ${cases} rows`, bad.length === 0, bad.slice(0, 3).join(' | '));
   }
+}
+// The same over machines and travel codes, each page against its own
+// division on the server: Kiewit's operator rate on Pinetree and Mansio,
+// nowhere else.
+console.log('\n[autoRate with a machine: Kiewit\'s operator rate, each page against its division]');
+for (const file of PAGES) {
+  const division = DIVISION[file];
+  for (const [label, lists] of [['the list', LISTS], ['no list', { employees: [], equipment: [] }]]) {
+    const page = pageRules(file)(lists);
+    let cases = 0, ops = 0; const bad = [];
+    for (const employee of EMPLOYEES) for (const equipment of EQUIPMENT) for (const sub_code of ['', 'Topsoil', 'travel']) for (const cost_code of COST_CODES)
+    for (const field_type of OP_FIELD_TYPES) for (const pw of [true, false]) {
+      const row = { employee, equipment, sub_code, cost_code, field_type };
+      const p = { prevailing_wage: pw };
+      const wantAuto = page.auto(p, row);
+      const wantOut = wantAuto == null ? null : page.out(row, wantAuto);
+      const stored = wantOut == null ? null : (parseFloat(wantOut) || 0);
+      const gotAuto = M.autoRate(row, lists, pw, division);
+      const gotOut = M.rateOut(row, lists, pw, division);
+      cases++; if (wantAuto === 75) ops++;
+      if (gotAuto !== wantAuto || gotOut !== stored) bad.push(JSON.stringify({ row, pw, wantAuto, gotAuto, stored, gotOut }));
+    }
+    const kiewit = division === 'kiewit' || division === 'mansio';
+    assert(`${file}, ${label}: the same rate on all ${cases} rows with machines (${ops} at 75)`, bad.length === 0, bad.slice(0, 3).join(' | '));
+    assert(`${file}, ${label}: ${kiewit ? 'operator rows at 75' : 'no row at 75'}`, kiewit ? ops > 0 : ops === 0, ops);
+  }
+}
+{
+  const K = 'kiewit';
+  const r = (row, div = K, pw = false) => M.rateOut(row, LISTS, pw, div);
+  assert('Kiewit: Ann ($31) on an excavator → 75', r({ employee: 'Ann', equipment: 'Excavator 320' }) === 75);
+  assert('Kiewit: Ann on a prevailing-wage job ($52.50) on an excavator → 75', r({ employee: 'Ann', equipment: 'Excavator 320' }, K, true) === 75);
+  assert('Mansio: the same → 75', r({ employee: 'Ann', equipment: 'Excavator 320' }, 'mansio') === 75);
+  assert('Kiewit: someone not on the list on an excavator → 75', r({ employee: 'Walk-in', equipment: 'Excavator 320' }) === 75);
+  assert('Kiewit: Ann in a pickup → her own 31', r({ employee: 'Ann', equipment: 'Ford F-250 Pickup - 0042' }) === 31);
+  assert('Kiewit: Ann with no machine → her own 31', r({ employee: 'Ann', equipment: '' }) === 31);
+  assert('Kiewit: travel on an excavator → 45', r({ employee: 'Ann', equipment: 'Excavator 320', sub_code: 'travel' }) === 45);
+  assert('Kiewit: a haul on an excavator → 0', r({ employee: 'Ann', equipment: 'Excavator 320', field_type: 'Haul — On Site' }) === 0);
+  assert('Kiewit: no employee on an excavator → no rate', r({ employee: '', equipment: 'Excavator 320' }) === null);
+  assert('turf, paving and no division: Ann on an excavator → her own 31', r({ employee: 'Ann', equipment: 'Excavator 320' }, 'turf') === 31
+    && r({ employee: 'Ann', equipment: 'Excavator 320' }, 'paving') === 31 && r({ employee: 'Ann', equipment: 'Excavator 320' }, null) === 31);
+  const n = M.priceNewRow({ id: 'k1', employee: 'Ann', labor_hours: '8', rate: '60', equipment: 'Excavator 320' }, { lists: LISTS, prevailing: false, division: K });
+  assert('Kiewit: a keeper\'s new operator row → 75', n.rate === 75, JSON.stringify(n));
+  const n0 = M.priceNewRow({ id: 'k2', employee: 'Ann', labor_hours: '', equipment: 'Excavator 320', equip_hours: '4' }, { lists: LISTS, prevailing: false, division: K });
+  assert('Kiewit: a machine\'s own row (no labour hours) → rate 0', n0.rate === 0, JSON.stringify(n0));
+  assert('Kiewit: a stored row\'s candidate → 75', M.putCandidates({ employee: 'Ann', equipment: 'Excavator 320' }, { lists: LISTS, prevailing: false, division: K }).candRate === 75);
 }
 {
   const page = pageRules('tracker.html')(LISTS);

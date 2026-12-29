@@ -4470,3 +4470,58 @@ FROM (
   ) c
 ) d
 WHERE d.rk = 1 AND d.hrs > 0 AND d.ran_hours > 0 AND d.ran_hours < 4;
+
+-- ─────────────────────────────────────────────────
+-- KIEWIT OPERATOR RATE (the owner's rule, 2026-12-29; api/lib/operator-rate.js)
+--
+-- In Kiewit Pinetree and Kiewit Mansio an entry where the employee ran a
+-- machine other than a pickup is charged at $75 an hour, whatever his own
+-- rate, and the entries already stored take it too. The pages, the row API
+-- and payroll store 75 on such entries from now on; this sets every one
+-- already stored that has labour hours, on each deploy (a no-op once they
+-- are, and it puts right any an older tab saved meanwhile). An operator
+-- entry: an employee named; a machine named that is not a pickup by its
+-- name; not travel (the word in the sub code or cost code, or the field
+-- type Travel: the drive keeps its travel rate); not a haul ("Haul — …":
+-- the truck's rate pays the driver, his labour stays 0).
+--
+-- The rate each entry had before is kept, the first time it is changed, in
+-- daily_operator_rate_backup. To put them back:
+--   UPDATE daily_tracking d SET rate = b.old_rate, updated_at = NOW()
+--     FROM daily_operator_rate_backup b WHERE d.row_id = b.row_id;
+-- (and take the rule out of api/lib/operator-rate.js first, or the next save
+-- and deploy set them to 75 again).
+CREATE TABLE IF NOT EXISTS daily_operator_rate_backup (
+  row_id        TEXT PRIMARY KEY,
+  company_code  TEXT NOT NULL,
+  division      TEXT NOT NULL,
+  old_rate      NUMERIC(14,4),
+  changed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- One statement: the rows to change are read once (src); the old rates are
+-- kept (keep) and the rows set from that same reading. A row already kept
+-- keeps its first old rate (ON CONFLICT DO NOTHING).
+WITH src AS (
+  SELECT dt.row_id, dt.company_code, dt.division, dt.rate
+  FROM daily_tracking dt
+  WHERE dt.division IN ('kiewit', 'mansio')
+    AND dt.row_id IS NOT NULL
+    AND COALESCE(dt.labor_hours, 0) > 0
+    AND COALESCE(dt.employee, '') ~ '\S'
+    AND COALESCE(dt.equipment, '') ~ '\S'
+    AND COALESCE(dt.equipment, '') !~* '\mpick\s*-?\s*ups?\M'
+    AND COALESCE(dt.sub_code, '') !~* '\mtravel\M'
+    AND COALESCE(dt.cost_code, '') !~* '\mtravel\M'
+    AND lower(btrim(COALESCE(dt.field_type, ''))) <> 'travel'
+    AND COALESCE(dt.field_type, '') !~* '^\s*haul\s*[—–-]\s+\S'
+    AND dt.rate IS DISTINCT FROM 75
+), keep AS (
+  INSERT INTO daily_operator_rate_backup (row_id, company_code, division, old_rate)
+  SELECT row_id, company_code, division, rate FROM src
+  ON CONFLICT (row_id) DO NOTHING
+)
+UPDATE daily_tracking d
+   SET rate = 75, updated_at = NOW()
+  FROM src
+ WHERE d.row_id = src.row_id;

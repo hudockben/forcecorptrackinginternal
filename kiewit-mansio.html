@@ -694,6 +694,8 @@
     .daily-inner-table td.calc .dr-min { display: inline-block; margin-left: 0.35rem; padding: 0 0.3rem;
       border: 1px solid #b45309; border-radius: 3px; color: #fbbf24; font-size: 0.62rem; letter-spacing: 0.03em;
       vertical-align: middle; cursor: help; white-space: nowrap; }
+    /* Kiewit's operator rate: locked at 75 (_opRateMark). */
+    .daily-inner-table input.op-rate { color: #fbbf24; cursor: not-allowed; }
     .legend .dr-min-legend { padding: 0 0.3rem; border: 1px solid #b45309; border-radius: 3px; color: #fbbf24;
       font-size: 0.62rem; letter-spacing: 0.03em; white-space: nowrap; }
     .daily-inner-table .dr-np { display: block; padding: 0 0.45rem 0.2rem; }
@@ -2971,7 +2973,7 @@
   </div>
   <div class="legend" style="padding:0.4rem 1.25rem;border-top:1px solid var(--border)">
     <span><span class="dot dot-calc"></span> Calculated</span>
-    <span>Labor Cost = Rate &times; Labor Hours</span>
+    <span>Labor Cost = Rate &times; Labor Hours (an employee who ran a machine other than a pickup: the operator rate)</span>
     <span>Equip Total = Unit Cost &times; Equip Hours (a machine is charged at least 4 hrs a day across this division&rsquo;s jobs: <span class="dr-min-legend">4-hr min</span>)</span>
     <span>Total = Labor + Equip + Material</span>
   </div>
@@ -26663,6 +26665,10 @@ async function submitMobileEntry() {
       primary.equipment       = eq.name;
       primary.equip_unit_cost = eq.uc;
       primary.equip_hours     = eq.hours;
+      // Kiewit's operator rate: his row with a machine other than a pickup
+      // (_opRate). Below level 3 the server prices it the same way.
+      const op = _opRate(primary);
+      if (op != null && !costFree) primary.rate = op;
       return;
     }
     const row = {
@@ -29250,6 +29256,46 @@ function calcDaily(row) {
   return { labor_cost, equip_total, total_cost, equip_min_hours, equip_min_cost, equip_min_ran: min ? min.ran : 0 };
 }
 
+// ── Kiewit's operator rate (the owner's rule, 2026-12-29) ───────────────
+// An entry where the employee ran a machine other than a pickup is charged
+// at $75 an hour, whatever the employee's own rate. A pickup is told by its
+// name, as timesheets and payroll tell one ("Pickup", "Pick-up", "F-250
+// Pickup"). Travel (the word in the sub code or cost code, or the field type
+// Travel) and a haul ("Haul — …", the truck pays the driver) keep their own
+// pricing. 75 for such an entry, else null. api/lib/operator-rate.js holds
+// the same rule for the server, which stores 75 on every save of such an
+// entry with labour hours and set the entries already stored to it
+// (scripts/test-operator-rate.js holds the copies equal).
+function _opRate(row) {
+  if (!row || typeof row !== 'object') return null;
+  const s = v => (v == null ? '' : String(v));
+  if (s(row.employee).trim() === '') return null;
+  const machine = s(row.equipment);
+  if (machine.replace(/\s+/g, ' ').trim() === '' || /\bpick\s*-?\s*ups?\b/i.test(machine)) return null;
+  if (/\btravel\b/i.test(s(row.sub_code)) || /\btravel\b/i.test(s(row.cost_code))
+    || s(row.field_type).trim().toLowerCase() === 'travel') return null;
+  if (/^haul\s*[—–-]\s/i.test(s(row.field_type).trim())) return null;
+  return 75;
+}
+// Is the rate of this entry held at the operator rate: an operator's entry
+// with labour hours, as the server stores it (a machine's own row, no labour
+// hours, stays at 0). Not payroll's rows: payroll sets theirs.
+function _opRateOn(row) {
+  if (!row || (row.timesheet_entry_id != null && row.timesheet_entry_id !== '')) return false;
+  return _opRate(row) != null && (parseFloat(row.labor_hours) || 0) > 0;
+}
+// The rate cell of such an entry, drawn or redrawn: locked at the rate, and
+// says why.
+function _opRateMark(tr, row) {
+  const inp = tr && tr.querySelector('input[data-f="rate"]');
+  if (!inp) return;
+  const op = _opRateOn(row);
+  inp.readOnly = op;
+  inp.classList.toggle('op-rate', op);
+  if (op) inp.title = 'Kiewit operator rate: $75 an hour where the employee ran a machine other than a pickup.';
+  else if (inp.title.startsWith('Kiewit operator rate')) inp.removeAttribute('title');
+}
+
 // Rate a daily row should carry given its employee and sub code. Travel is a
 // flat, non-prevailing rate; any other sub code uses the employee's prevailing
 // / non-prevailing rate. Returns null when there is no basis to set one (a
@@ -29265,6 +29311,10 @@ function dailyRowAutoRate(p, row) {
   // api/timesheet-entries.js); matching it here means a row keyed by hand in
   // this tab prices the same way as one that came through an approval.
   if (HAUL_FIELD_TYPE_RE.test((row.field_type || '').trim())) return 0;
+  // Kiewit's operator rate: he ran a machine other than a pickup, on the
+  // list or not (_opRate).
+  const op = typeof _opRate === 'function' ? _opRate(row) : null;
+  if (op != null) return op;
   const emp = lists.employees.find(e => e.name === row.employee);
   if (!emp) return null;
   return p.prevailing_wage ? (emp.prevailing_rate || 0) : (emp.non_prevailing_rate || 0);
@@ -29584,6 +29634,10 @@ function renderDailyTable(projId) {
       <td class="calc">$${fmt(c.total_cost)}</td>` : ''}
     `;
     tbody.appendChild(tr);
+    // Kiewit's operator rate (kiewit-pinetree.html, kiewit-mansio.html): the
+    // rate of an entry where the employee ran a machine other than a pickup
+    // is 75 and locked. No other page has it.
+    if (typeof _opRateMark === 'function') _opRateMark(tr, row);
     if (isInjected) {
       // Auto-injected rows are partially locked. Categorization fields stay
       // editable so supervisors can re-classify time (e.g. move a row from
@@ -35256,6 +35310,10 @@ document.addEventListener('input', e => {
     // below has to know whether this edit ENTERED or LEFT a Haul field type,
     // and by the next line the old value is gone.
     const _prevFieldType = p.dailyRows[i].field_type;
+    // Kiewit's operator rate (_opRate): whether the row was an operator's
+    // before this edit, for the re-pricing below; and its rate is locked.
+    const _wasOp = typeof _opRateOn === 'function' && _opRateOn(p.dailyRows[i]);
+    if (f === 'rate' && _wasOp) { el.value = p.dailyRows[i].rate; return; }
     p.dailyRows[i][f] = el.value;
     if (f === 'sub_code') _bidScInvalidate();   // bid sub code picker reads these names
     // Keep the sub code honest about the cost code it now sits under. There is
@@ -35378,6 +35436,26 @@ document.addEventListener('input', e => {
           if (ucInput) ucInput.value = eq.unit_cost;
         }
       }
+    }
+    // Kiewit's operator rate: a row that starts or stops being an operator's
+    // (a machine other than a pickup picked or cleared, labour hours typed or
+    // cleared, the employee, travel or a haul changed) takes the rate
+    // dailyRowAutoRate gives it now: 75, or the employee's own again. Its
+    // rate cell locks or unlocks with it. Payroll's rows are payroll's.
+    if (!_isInj && typeof _opRateOn === 'function') {
+      const row = p.dailyRows[i];
+      const isOp = _opRateOn(row);
+      const _tbody3 = document.getElementById('daily-tbody-' + projId);
+      const opRow = _tbody3 ? [..._tbody3.children].find(r => r.querySelector(`[data-i="${i}"]`)) : null;
+      if (isOp !== _wasOp) {
+        const ar = dailyRowAutoRate(p, row);
+        if (ar != null) {
+          const out = dailyRateOut(row, ar);
+          row.rate = out;
+          const rInp = opRow && opRow.querySelector('[data-f="rate"]'); if (rInp) rInp.value = out;
+        }
+      }
+      if (opRow) _opRateMark(opRow, row);
     }
     // Debounced write to DB — coalesces rapid keystrokes into one request per row
     drPutDebounced(p.dailyRows[i].id, p.dailyRows[i]);

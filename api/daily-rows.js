@@ -13,6 +13,9 @@ const { renameRecords } = require('./lib/equipment-rename');
 // Daily-row money below level 3 is the server's: a keeper's row is priced
 // from the division's lists, its stored money kept (api/lib/daily-money.js).
 const dailyMoney = require('./lib/daily-money');
+// Kiewit's operator rate: in Pinetree and Mansio an entry where the employee
+// ran a machine other than a pickup is stored at 75, whoever sends it.
+const operatorRate = require('./lib/operator-rate');
 // Below level 3 a row is sent without its money, with its "no price on file"
 // flags; the sales level is sent no payroll haul's money either
 // (api/lib/money-redact.js).
@@ -1081,6 +1084,13 @@ module.exports = async (req, res) => {
         const kept = new Set(keepers);
         toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
       }
+      // Kiewit's operator rate (api/lib/operator-rate.js): an entry with
+      // labour hours where the employee ran a machine other than a pickup is
+      // stored at 75, as sent from a tab of any age, a copy or an import.
+      toWrite = toWrite.map(r => {
+        const op = operatorRate.rateFor(r, division);
+        return op != null && parseFloatOrZero(r.rate) !== op ? Object.assign({}, r, { rate: op }) : r;
+      });
       // A number too large for a daily entry (above): the whole request 400,
       // before anything is written. Every value, as Postgres rounds it; below
       // level 3 a new row's units of 1,000,000 or more. Not a row already
@@ -1326,6 +1336,17 @@ module.exports = async (req, res) => {
       const sentNoPrice = parseFloatOrZero(row.equip_unit_cost) === 0;
       const followsEntry = keep || (has('equip_unit_cost') && sentNoPrice);
       const sentTruck = dailyMoney.isTruckRow(row);
+      // Kiewit's operator rate (api/lib/operator-rate.js), on the row as this
+      // write leaves it: an entry with labour hours where the employee ran a
+      // machine other than a pickup is stored at 75, whoever sends it. A
+      // keeper's stored rate also follows a row that stops (or starts) being
+      // an operator's, the machine cleared or a pickup picked, as it follows a
+      // change of the employee, a haul or travel: the rate the list gives it.
+      const opRate = operatorRate.rateFor(row, division);
+      const opDiv  = operatorRate.appliesTo(division);
+      const opNow  = opDiv && operatorRate.isOperatorRow(row);
+      const { SQL_PICKUP_RE: OP_PICKUP_RE, SQL_TRAVEL_WORD_RE: OP_TRAVEL_RE, SQL_HAUL_RE: OP_HAUL_RE } = operatorRate;
+      const NONBLANK = '\\S';
 
       if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ id: String(id), companyCode, division, existing: existingDt || null });
 
@@ -1355,7 +1376,7 @@ module.exports = async (req, res) => {
             ${id}, ${projectId}, ${companyCode}, ${division},
             ${dateOrToday(row.date)}, ${row.field_type || null}, ${row.employee || null},
             ${row.cost_code || null}, ${row.sub_code || null}, ${row.job_class || null},
-            ${fresh.rate}, ${parseFloatOrZero(row.labor_hours)},
+            ${opRate != null ? opRate : fresh.rate}, ${parseFloatOrZero(row.labor_hours)},
             ${row.equipment || null},
             COALESCE(CASE WHEN ${(keep || sentNoPrice) && sentTruck}::boolean
                           THEN (SELECT link.rate FROM link
@@ -1377,12 +1398,21 @@ module.exports = async (req, res) => {
             sub_code        = EXCLUDED.sub_code,
             job_class       = EXCLUDED.job_class,
             rate            = CASE
+              WHEN ${opRate}::numeric IS NOT NULL THEN ${opRate}::numeric
               WHEN NOT ${keep}::boolean THEN
                 CASE WHEN ${has('rate')}::boolean THEN EXCLUDED.rate ELSE daily_tracking.rate END
               WHEN ${cand.candRate}::numeric IS NOT NULL
                 AND (   (daily_tracking.employee IS DISTINCT FROM EXCLUDED.employee AND ${cand.empOnList}::boolean)
                      OR ((COALESCE(daily_tracking.field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(EXCLUDED.field_type, '') ~* ${HAUL_RE}::text))
-                     OR ((COALESCE(daily_tracking.sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(EXCLUDED.sub_code, '') ~* ${TRAVEL_RE}::text)))
+                     OR ((COALESCE(daily_tracking.sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(EXCLUDED.sub_code, '') ~* ${TRAVEL_RE}::text))
+                     OR (${opDiv}::boolean AND (
+                           COALESCE(daily_tracking.employee, '') ~ ${NONBLANK}::text
+                       AND COALESCE(daily_tracking.equipment, '') ~ ${NONBLANK}::text
+                       AND COALESCE(daily_tracking.equipment, '') !~* ${OP_PICKUP_RE}::text
+                       AND COALESCE(daily_tracking.sub_code, '') !~* ${OP_TRAVEL_RE}::text
+                       AND COALESCE(daily_tracking.cost_code, '') !~* ${OP_TRAVEL_RE}::text
+                       AND lower(btrim(COALESCE(daily_tracking.field_type, ''))) <> 'travel'
+                       AND COALESCE(daily_tracking.field_type, '') !~* ${OP_HAUL_RE}::text) <> ${opNow}::boolean))
                 AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
                          AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
                          AND COALESCE(daily_tracking.labor_hours, 0) = 0)
@@ -1457,12 +1487,21 @@ module.exports = async (req, res) => {
             sub_code        = ${row.sub_code || null},
             job_class       = ${row.job_class || null},
             rate            = CASE
+              WHEN ${opRate}::numeric IS NOT NULL THEN ${opRate}::numeric
               WHEN NOT ${keep}::boolean THEN
                 CASE WHEN ${has('rate')}::boolean THEN ${parseFloatOrZero(row.rate)}::numeric ELSE rate END
               WHEN ${cand.candRate}::numeric IS NOT NULL
                 AND (   (employee IS DISTINCT FROM ${row.employee || null}::text AND ${cand.empOnList}::boolean)
                      OR ((COALESCE(field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(${row.field_type || null}::text, '') ~* ${HAUL_RE}::text))
-                     OR ((COALESCE(sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(${row.sub_code || null}::text, '') ~* ${TRAVEL_RE}::text)))
+                     OR ((COALESCE(sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(${row.sub_code || null}::text, '') ~* ${TRAVEL_RE}::text))
+                     OR (${opDiv}::boolean AND (
+                           COALESCE(employee, '') ~ ${NONBLANK}::text
+                       AND COALESCE(equipment, '') ~ ${NONBLANK}::text
+                       AND COALESCE(equipment, '') !~* ${OP_PICKUP_RE}::text
+                       AND COALESCE(sub_code, '') !~* ${OP_TRAVEL_RE}::text
+                       AND COALESCE(cost_code, '') !~* ${OP_TRAVEL_RE}::text
+                       AND lower(btrim(COALESCE(field_type, ''))) <> 'travel'
+                       AND COALESCE(field_type, '') !~* ${OP_HAUL_RE}::text) <> ${opNow}::boolean))
                 AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
                          AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
                          AND COALESCE(labor_hours, 0) = 0)

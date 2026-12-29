@@ -14,10 +14,12 @@
  *
  *   rate             the sub code `travel` → the flat travel rate (45); a haul
  *                    field type ("Haul — …") → 0, the truck pays the driver;
- *                    an employee named exactly as on the list → his prevailing
- *                    or standard rate, by the job's prevailing wage; anyone
- *                    else → no rate to set (dailyRowAutoRate / dailyRateOut on
- *                    each job page)
+ *                    in Kiewit Pinetree and Mansio, an employee (on the list
+ *                    or not) who ran a machine other than a pickup → 75
+ *                    (api/lib/operator-rate.js); an employee named exactly as
+ *                    on the list → his prevailing or standard rate, by the
+ *                    job's prevailing wage; anyone else → no rate to set
+ *                    (dailyRowAutoRate / dailyRateOut on each job page)
  *   equip_unit_cost  the machine named exactly as on the list → its unit cost
  *   material_cost    units purchased × the row's material price
  *
@@ -67,6 +69,8 @@ const { PROJECT_KEY_PREFIX } = require('./procurement-docs');
 // A truck's own row, and the SQL forms of that test and of reading a rate as
 // the page does (api/lib/trucking-keep.js).
 const { isTruckRow, SQL_TRUCK_CLASS_RE, SQL_RATE_LEAD_RE } = require('./trucking-keep');
+// Kiewit's operator rate: an employee who ran a machine other than a pickup.
+const operatorRate = require('./operator-rate');
 
 // As each job page has them (TRAVEL_SUB_CODE / TRAVEL_RATE / HAUL_FIELD_TYPE_RE).
 const TRAVEL_SUB_CODE = 'travel';
@@ -132,11 +136,15 @@ function listMachine(lists, name) {
 /**
  * The page's dailyRowAutoRate: the rate a row should carry, as the list gives
  * it (a number or the list's own text), or null where there is no basis to
- * set one (an employee not on the list, none at all).
+ * set one (an employee not on the list, none at all). In Kiewit Pinetree and
+ * Mansio (`division`) an employee who ran a machine other than a pickup, on
+ * the list or not, is at the operator rate (api/lib/operator-rate.js), as
+ * those pages' own copy.
  */
-function autoRate(row, lists, prevailing) {
+function autoRate(row, lists, prevailing, division) {
   if (isTravel(row && row.sub_code)) return TRAVEL_RATE;
   if (isHaul(row && row.field_type)) return 0;
+  if (operatorRate.appliesTo(division) && operatorRate.isOperatorRow(row)) return operatorRate.OPERATOR_RATE;
   const emp = listEmployee(lists, row && row.employee);
   if (!emp) return null;
   return prevailing ? (emp.prevailing_rate || 0) : (emp.non_prevailing_rate || 0);
@@ -147,8 +155,8 @@ function autoRate(row, lists, prevailing) {
  * as the number the server stores — 0 on a haul, the auto rate otherwise —
  * or null where the page writes nothing (the stored rate stays).
  */
-function rateOut(row, lists, prevailing) {
-  const a = autoRate(row, lists, prevailing);
+function rateOut(row, lists, prevailing, division) {
+  const a = autoRate(row, lists, prevailing, division);
   if (a == null) return null;
   const out = isHaul(row && row.field_type) ? 0 : num(a || '');
   return fits(out) ? out : null;
@@ -167,7 +175,7 @@ function priced(row, ctx) {
   const machine = machinePrice(ctx.lists, row.equipment);
   const po = str(row.po_num).trim() !== '';
   return {
-    rate:                 labour ? (rateOut(row, ctx.lists, ctx.prevailing) ?? 0) : 0,
+    rate:                 labour ? (rateOut(row, ctx.lists, ctx.prevailing, ctx.division) ?? 0) : 0,
     equip_unit_cost:      machine ?? 0,
     unit_cost:            po ? num(row.unit_cost) : 0,
     material_cost:        po ? num(row.material_cost) : 0,
@@ -278,7 +286,7 @@ function firstRule(row, id, ctx) {
 function putCandidates(row, ctx) {
   const machine = machinePrice(ctx.lists, row.equipment);
   return {
-    candRate:  rateOut(row, ctx.lists, ctx.prevailing),
+    candRate:  rateOut(row, ctx.lists, ctx.prevailing, ctx.division),
     empOnList: Boolean(listEmployee(ctx.lists, row.employee)),
     eqOnList:  machine != null,
     eqPrice:   machine ?? 0,
@@ -309,7 +317,7 @@ function entryRate(v) {
 async function readKeeperContext(sql, { companyCode, division, projectId, rows, newRows }) {
   const ids = [...new Set((rows || []).map(r => str(r && r.id)).filter(Boolean))];
   const job = str(projectId);
-  const ctx = { lists: null, prevailing: false, embedded: new Map(), sources: new Map(), twins: [], links: new Map() };
+  const ctx = { lists: null, prevailing: false, division, embedded: new Map(), sources: new Map(), twins: [], links: new Map() };
   ctx.lists = await readDivisionLists(sql, companyCode, division);
 
   // The job: its prevailing wage, read truthy as the page reads it, and the
