@@ -3825,6 +3825,26 @@ CREATE INDEX IF NOT EXISTS idx_mathis_tag_changes_ref
   ON mathis_tag_changes (ref)
   WHERE ref IS NOT NULL;
 
+-- Truck tickets set aside: a row of the second copy (trucking_entries) that
+-- no stored list held, taken away by a ticket save's mirror sync, is kept
+-- here whole first (api/lib/linked-entries.js syncMirrorAt, reason
+-- 'left-on-write'), with the list's saved time: the way back, if one is ever
+-- needed. Nothing sweeps it. Additive only, safe to apply as often as a
+-- deploy likes.
+-- The primary key's leading columns serve the lookups by company, division
+-- and id, so no other index.
+CREATE TABLE IF NOT EXISTS trucking_entries_cleared (
+    company_code   TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    division       TEXT        NOT NULL,
+    id             TEXT        NOT NULL,
+    entry          JSONB       NOT NULL,
+    list_saved_at  TIMESTAMPTZ,
+    cleared_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    cleared_by     TEXT,
+    reason         TEXT        NOT NULL DEFAULT 'leftover',
+    PRIMARY KEY (company_code, division, id, cleared_at)
+);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY — outside documents Mathis can search and read
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

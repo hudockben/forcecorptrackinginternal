@@ -269,7 +269,7 @@ async function trRow(id, job, over = {}) {
 }
 // The tickets, their rows and the inventory as each section starts.
 async function seed() {
-  for (const t of ['daily_tracking', 'trucking_entries', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts', 'inventory_items']) {
+  for (const t of ['daily_tracking', 'trucking_entries', 'trucking_entries_cleared', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts', 'inventory_items']) {
     await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]).catch(() => {});
   }
   await q('DELETE FROM blob_write_leases WHERE key LIKE $1', [CO + ':%']).catch(() => {});
@@ -1557,7 +1557,10 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
     // An answer taken here since the last read: the whole save reads the list first.
     await A.type('t3', 'notes', 'mine'); A.leave(); await A.settle();
     // An older tab's whole save left t1 out, with no tombstone: its set answers 404.
+    // That save's own sync took t1's mirror row, as a real removal's does (one whose sync never ran leaves a
+    // leftover, kept and tombstoned by the next sync: test-trucking-leftovers-sql).
     await putKey(TRUCK_KEY, ((await getKey(TRUCK_KEY)) || []).filter(t => t && t.id !== 't1'));
+    await q(`DELETE FROM trucking_entries WHERE company_code = $1 AND id = 't1'`, [CO]);
     let armed = true, n = 0;
     const go = A.hold((u, m) => armed && trRead(u, m) && n++ === 0, { before: true });
     const r0 = A.sent.length;
@@ -1747,7 +1750,12 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
   const until = async (f, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await wait(25); } return false; };
   const putsOf = (P, rid, from = 0) => P.rowWrites(from).filter(s => s.method === 'PUT' && s.url.includes('id=' + rid));
   // A whole save that puts t1 back: an older tab's whole save left t1 out (no tombstone), so its set answers 404.
-  const dropT1 = async () => putKey(TRUCK_KEY, ((await getKey(TRUCK_KEY)) || []).filter(t => t && t.id !== 't1'));
+  // That save's own sync took t1's mirror row, as a real removal's does (one whose sync never ran leaves a
+  // leftover, kept and tombstoned by the next sync: test-trucking-leftovers-sql).
+  const dropT1 = async () => {
+    await putKey(TRUCK_KEY, ((await getKey(TRUCK_KEY)) || []).filter(t => t && t.id !== 't1'));
+    await q(`DELETE FROM trucking_entries WHERE company_code = $1 AND id = 't1'`, [CO]);
+  };
 
   await section('[33] R a job change out (refused: the job archived), a Daily Tracking edit of the old row typed meanwhile, the ticket\'s ✕ pressed behind it: the ✕ made; no PUT of the row after it, no 409 (G5c O2)', async () => {
     for (const order of ['as it comes', 'the row\'s PUT reaching the server after the remove']) {
@@ -2152,6 +2160,47 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
       if (what === 'the ✕') ok('  the ticket and its row gone', !(await stored('t1')) && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
       else ok('  t1 on Job B, lk1 gone', (await stored('t1')).project_id === 'job-b' && !(await rowById('lk1')), [await stored('t1'), await rowById('lk1')]);
     }
+  });
+
+  // ── PR 1 review (each failing before the fix) ──
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  await section('[44] R a leftover this page showed (its cost row on Job A), set aside by another login\'s add, then its job changed here: answered not found, so its row is kept and still saved (PR 1 review F1)', async () => {
+    // A stored [] beside second-copy rows the read shows: the leftovers PR 1 keeps whole and tombstones.
+    await putKey(TRUCK_KEY, []);
+    for (const [id, n, row] of [['t1', 1, 'lk1'], ['t3', 3, 'lk3']]) {
+      await q(`INSERT INTO trucking_entries (id, company_code, division, tr_number, driver, truck_type, project_id, date, material_hauled,
+                 loads, rate, hours, status, cost_code, sub_code, tr_row_id)
+               VALUES ($1, $2, $3, $4, 'Test Driver One', 'Tri-Axle 7', 'job-a', '2026-12-10', 'Stone', 3, 100, 8, 'pending', 'Haul', 'Stone', $5)`,
+        [id, CO, D, 'TR-000' + n, row]);
+    }
+    const A = page('l3');
+    await A.load();
+    ok('(the page shows t1 and t3, their rows on Job A)', same(A.tickets().map(t => t.id).sort(), ['t1', 't3']) && Boolean(A.row('lk1')), A.tickets().map(t => t.id));
+    const add = await call('POST', `/api/trucking?division=${D}`, { rid: 'other.k1.f1', op: 'add',
+      ticket: { id: 'n9', driver: 'Test Driver One', truck_type: 'Tri-Axle 7', project_id: '' } }, 'l3b');
+    const tombs = await q(`SELECT record_id, via FROM record_tombstones WHERE company_code = $1 AND kind = 'trucking_ticket' ORDER BY record_id`, [CO]);
+    ok('(another login\'s add: t1 and t3 set aside, tombstoned via leftover-clear)', add.statusCode === 200
+      && same(tombs.map(t => [t.record_id, t.via]), [['t1', 'leftover-clear'], ['t3', 'leftover-clear']]), [add.statusCode, tombs]);
+    const a0 = A.answers.length;
+    A.pick('t1', 'project_id', 'Test Job B', 'job-b');
+    await A.settle(); await wait(300); await A.settle();
+    const tr = A.answers.slice(a0).filter(a => /^\/api\/trucking/.test(a.url));
+    const post = tr.find(a => a.method === 'POST'), put = tr.find(a => a.method === 'PUT');
+    ok('the job change answered not found (404, not 409 Gone); the page then saved its whole list, answered deleted t1 and t3',
+      post && post.status === 404 && put && put.status === 200 && same(((put.body || {}).deleted || []).slice().sort(), ['t1', 't3']),
+      tr.map(a => [a.method, a.status, a.body && (a.body.error || a.body.deleted || a.body.ok)]));
+    ok('  a line that TR-0001 was deleted on another screen', /TR-0001[^.]*deleted on another screen/.test(A.noticeText()), A.noticeText());
+    ok('  lk1 kept: still on Job A here, not marked deleted; on the server as it was (Job A, quantity 3); the list n9 alone',
+      Boolean(A.row('lk1')) && A.run(`_deletedRowIds.has('lk1')`) === false && ((await rowById('lk1')) || {}).project_id === 'job-a'
+      && Number(((await rowById('lk1')) || {}).quantity) === 3 && same(((await getKey(TRUCK_KEY)) || []).map(t => t.id), ['n9']),
+      [Boolean(A.row('lk1')), A.run(`_deletedRowIds.has('lk1')`), await rowById('lk1')]);
+    // A Daily Tracking edit of lk1 typed here afterwards is still sent and stored.
+    const r0 = A.rowWrites().length;
+    const had = A.run(`(() => { const p = projectsList.find(p => (p.dailyRows || []).some(x => String(x.id) === 'lk1'));
+      if (!p) return false; const r = p.dailyRows.find(x => String(x.id) === 'lk1'); r.employee = 'Test Driver Typed'; drPutDebounced(r.id, r); return true; })()`);
+    await wait(2500); await A.settle();
+    ok('  a Daily Tracking edit of lk1 afterwards: sent (one PUT of lk1) and stored', had && A.rowWrites(r0).filter(s => s.method === 'PUT' && s.url.includes('id=lk1')).length === 1
+      && ((await rowById('lk1')) || {}).employee === 'Test Driver Typed', [had, A.rowWrites(r0).map(s => s.method + ' ' + s.url), (await rowById('lk1') || {}).employee]);
   });
 
   await wipe();
