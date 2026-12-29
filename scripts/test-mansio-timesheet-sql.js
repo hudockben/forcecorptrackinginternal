@@ -36,7 +36,10 @@
  *     Pinetree's,
  *   - refresh-rates?division=mansio re-prices the Mansio rows from Mansio's
  *     list — the turf day's row sent to Mansio off Mansio's job, as its
- *     approval was — and leaves turf's alone.
+ *     approval was — and leaves turf's alone,
+ *   - Kiewit's operator rate (api/lib/operator-rate.js): his hours on the
+ *     Excavator post at 75, not his own rate, and a refresh keeps them there;
+ *     his hours in the pickup keep his own (prevailing) rate.
  */
 
 const path   = require('path');
@@ -165,8 +168,11 @@ async function run() {
   assert('submitted', sub.statusCode === 200 && sub.body.entry.status === 'submitted', JSON.stringify(sub.body));
 
   console.log('\n[cost codes can be proposed on a Mansio day, as on Pinetree\'s]');
+  // 5 hours on the Excavator (Kiewit's operator rate), 4 in the pickup (his
+  // own rate), 1 hour of travel.
   const codes = [
-    { cost_code: '31-200', sub_code: 'Excavation', quantity: 300, equipment: 'Excavator',    labor_hours: 9, equip_hours: 8, is_travel: false },
+    { cost_code: '31-200', sub_code: 'Excavation', quantity: 300, equipment: 'Excavator',    labor_hours: 5, equip_hours: 5, is_travel: false },
+    { cost_code: '31-100', sub_code: 'Grading',    quantity: 0,   equipment: 'Pickup Truck', labor_hours: 4, equip_hours: 4, is_travel: false },
     { cost_code: '01-900', sub_code: 'Travel',     quantity: 0,   equipment: 'Pickup Truck', labor_hours: 1, equip_hours: 1, is_travel: true  },
   ];
   const coded = id ? await call('POST', { action: 'precode', id }, { split: codes }, ADMIN) : { statusCode: 0, body: null };
@@ -179,20 +185,23 @@ async function run() {
     `${appr.statusCode} ${JSON.stringify(appr.body)}`);
 
   const rows = id ? await rowsOf(id) : [];
-  assert('two cost rows injected', rows.length === 2, String(rows.length));
+  assert('three cost rows injected', rows.length === 3, String(rows.length));
   assert('every row is booked to mansio — none to turf or Pinetree',
     rows.length > 0 && rows.every(r => r.division === 'mansio'), JSON.stringify(rows.map(r => r.division)));
-  const work = rows.find(r => r.field_type === null);
+  const op   = rows.find(r => r.field_type === null && r.equipment === 'Excavator');
+  const work = rows.find(r => r.field_type === null && r.equipment === 'Pickup Truck');
   const trav = rows.find(r => r.field_type === 'Travel');
   assert('project_id is the Mansio job',  work && work.project_id === 'M100', work && work.project_id);
   assert('the roster name replaces the login', work && work.employee === 'Allen Strick', work && work.employee);
   assert('the job class is Mansio\'s (not turf\'s "Turf Laborer" or Pinetree\'s)',
     work && work.job_class === 'Mansio Operator', work && work.job_class);
-  assert('work is paid Mansio\'s PREVAILING rate — fct_mansio_project_M100 is prevailing wage, '
+  assert('work in the pickup is paid Mansio\'s PREVAILING rate — fct_mansio_project_M100 is prevailing wage, '
     + 'its turf and Pinetree namesakes are not',
     work && Number(work.rate) === 67, work && String(work.rate));
+  assert('his hours on the Excavator: Kiewit\'s operator rate, 75, not his own 67',
+    op && Number(op.rate) === 75 && Number(op.labor_hours) === 5, op && `${op.rate} × ${op.labor_hours}`);
   assert('the machine is priced from Mansio\'s list (75, not turf\'s 11 or Pinetree\'s 55)',
-    work && Number(work.equip_unit_cost) === 75, work && String(work.equip_unit_cost));
+    op && Number(op.equip_unit_cost) === 75, op && String(op.equip_unit_cost));
   assert('the travel leg is tagged Travel', !!trav, 'no Travel row');
   assert('travel is paid Mansio\'s standard rate', trav && Number(trav.rate) === 41, trav && String(trav.rate));
   assert('the pickup is priced from Mansio\'s list', trav && Number(trav.equip_unit_cost) === 14,
@@ -207,7 +216,8 @@ async function run() {
   const routed = turfId ? await call('POST', { action: 'approve', id: turfId }, {
     split: [
       { cost_code: '02-100', sub_code: 'A',          quantity: 0, equipment: '',          labor_hours: 4, equip_hours: 0, is_travel: false },
-      { cost_code: '31-200', sub_code: 'Excavation', quantity: 0, equipment: 'Excavator', labor_hours: 5, equip_hours: 5, is_travel: false,
+      // In the pickup: his own rate, not Kiewit's operator rate.
+      { cost_code: '31-200', sub_code: 'Excavation', quantity: 0, equipment: 'Pickup Truck', labor_hours: 5, equip_hours: 5, is_travel: false,
         dest: { division: 'mansio', job_id: 'M100', job_label: 'Mansio Plant' } },
       { cost_code: '02-900', sub_code: '',           quantity: 0, equipment: '',          labor_hours: 1, equip_hours: 0, is_travel: true },
     ],
@@ -225,7 +235,7 @@ async function run() {
   assert('the sent row books to the Mansio job', s && s.project_id === 'M100', s && s.project_id);
   assert('priced at Mansio\'s prevailing rate off Mansio\'s job record', s && Number(s.rate) === 67, s && String(s.rate));
   assert('with Mansio\'s job class', s && s.job_class === 'Mansio Operator', s && s.job_class);
-  assert('and Mansio\'s machine price', s && Number(s.equip_unit_cost) === 75, s && String(s.equip_unit_cost));
+  assert('and Mansio\'s price for the pickup (14, not turf\'s 9 or Pinetree\'s 12)', s && Number(s.equip_unit_cost) === 14, s && String(s.equip_unit_cost));
   assert('the rows that stay are turf\'s, on the turf job, at turf\'s standard rate',
     stays.length === 2 && stays.every(r => r.project_id === 'T7' && Number(r.rate) === 22 && r.job_class === 'Turf Laborer'),
     JSON.stringify(stays.map(r => [r.project_id, r.rate, r.job_class])));
@@ -243,9 +253,11 @@ async function run() {
     refreshed.body && Array.isArray(refreshed.body.unresolved) && refreshed.body.unresolved.length === 0,
     JSON.stringify(refreshed.body && refreshed.body.unresolved));
   const after = id ? await rowsOf(id) : [];
-  const w2 = after.find(r => r.field_type === null);
+  const w2 = after.find(r => r.field_type === null && r.equipment === 'Pickup Truck');
+  const o2 = after.find(r => r.field_type === null && r.equipment === 'Excavator');
   const t2 = after.find(r => r.field_type === 'Travel');
-  assert('work re-prices to Mansio\'s new prevailing rate', w2 && Number(w2.rate) === 72, w2 && String(w2.rate));
+  assert('work in the pickup re-prices to Mansio\'s new prevailing rate', w2 && Number(w2.rate) === 72, w2 && String(w2.rate));
+  assert('his hours on the Excavator stay at Kiewit\'s operator rate, 75', o2 && Number(o2.rate) === 75, o2 && String(o2.rate));
   assert('travel re-prices to Mansio\'s new standard rate', t2 && Number(t2.rate) === 44, t2 && String(t2.rate));
 
   const wide = await call('POST',

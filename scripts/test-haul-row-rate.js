@@ -205,8 +205,11 @@ assert('  and the entry goes with it, so the rule knows which unit was the truck
 assert('an explicit "not a haul" is stored, not merely left unstamped',
   /material_cost, quantity, timesheet_entry_id, is_haul/.test(insert)
   && /r\.is_haul === true \|\| r\.is_haul === false \? r\.is_haul : null/.test(insert));
+// (Kiewit's operator rate, api/lib/operator-rate.js, is a work row's real
+// rate in Pinetree and Mansio when he ran a machine other than a pickup.)
 assert('a haul row is written at 0 and every other row at its real rate',
-  /\$\{isHaulRow \? 0 : \(isTravel \? travelRate : workRate\)\}/.test(insert));
+  /const rowRate = isHaulRow \? 0 : \(isTravel \? travelRate : \(opRate != null \? opRate : workRate\)\);/.test(insert)
+  && /\$\{rowRate\},/.test(insert));
 // And from the ROW's answer, not the day's. The question is asked per row in
 // payroll's modal because one day holds both kinds of haul — a man who runs to
 // the job and then hauls inside the fence — and the stamp is where the

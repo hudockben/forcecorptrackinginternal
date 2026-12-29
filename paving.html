@@ -32728,6 +32728,10 @@ function renderDailyTable(projId) {
       <td class="calc">$${fmt(c.total_cost)}</td>` : ''}
     `;
     tbody.appendChild(tr);
+    // Kiewit's operator rate (kiewit-pinetree.html, kiewit-mansio.html): the
+    // rate of an entry where the employee ran a machine other than a pickup
+    // is 75 and locked. No other page has it.
+    if (typeof _opRateMark === 'function') _opRateMark(tr, row);
     if (isInjected) {
       // Auto-injected rows are partially locked. Categorization fields stay
       // editable so supervisors can re-classify time (e.g. move a row from
