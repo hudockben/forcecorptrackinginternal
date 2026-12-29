@@ -155,7 +155,7 @@ const OB_ROWS = [
     ['Calcium', '—', '1,600 GAL', '$800.00'], ['Magic Salt', '—', '40 BAG', '$400.00'], ['Trucking', '2.00', '—', '$200.00'],
     ['Total', '2.00', '1,600 GAL + 40 BAG', '$1,400.00']]);
   eq('  the email the same', r.email, r.print);
-  eq('  sent as its own report', sentAs, ['dust_other_billing_summary', 'Dust Control Other Billing Report — Acme']);
+  eq('  sent as its own report', sentAs, ['dust_other_billing_summary', 'Other Billing Report — Acme']);
   if (process.env.SAVE_HTML) { fs.writeFileSync(process.env.SAVE_HTML + '.ob.html', printed); fs.writeFileSync(process.env.SAVE_HTML + '.ob.email.html', emailed); }
   eq('  a customer off the companies list can be picked', [...doc.querySelectorAll('.prt-co-cb')].map(c => c.value), ['Acme', 'Beta <b>', 'Gamma', 'Walk-in']);
   r = run([], 'other');
@@ -193,10 +193,13 @@ const OB_ROWS = [
     eq(`  a CSV headed "${head}" imports the name`, [got.length, got[0].company_man, got[0].location], [1, 'Nate P', 'Pad 1']);
   }
 
-  // Headed for the customer: the tab's name is not on it.
-  run(['Acme']);
-  eq('the report is headed Material Tracking, and neither it nor its email says Dust Control',
-    [/>DataWatch<small>Material Tracking<\/small>/.test(printed), /dust control/i.test(printed), /dust control/i.test(emailed)], [true, false, false]);
+  // Named for the customer, who is not told the division.
+  for (const [kind, title] of [['tracking', 'Material Tracking'], ['other', 'Other Billing']]) {
+    run(['Acme'], kind);
+    eq(`the ${kind} report is headed ${title}; it, its email and its subject never say Dust Control`,
+      [printed.includes(`>DataWatch<small>${title}</small>`), /dust control/i.test(printed), /dust control/i.test(emailed), /dust control/i.test(sentAs[1]),
+       /dust control/i.test(cat.REPORT_TYPES[sentAs[0]].label)], [true, false, false, false, false]);
+  }
 
   // The Notes box.
   const notesOf = html => { const d = new win.DOMParser().parseFromString(html, 'text/html');
