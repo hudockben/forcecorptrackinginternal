@@ -32640,6 +32640,9 @@ function _dailyShowNewest(projId) {
 
 function renderDailyTable(projId) {
   const p     = getProj(projId); if (!p) return;
+  // Kiewit's 4-hour minimum (kiewit-pinetree.html, kiewit-mansio.html): its
+  // top-ups worked out again from the rows as they are now. No other page has it.
+  if (typeof _eqDayMin === 'function') _eqDayMin.memo = null;
   const allRows = p.dailyRows || [];
   // Apply column filters
   const rows = allRows.filter(row =>
@@ -32715,7 +32718,7 @@ function renderDailyTable(projId) {
       <td>${cbHtml('equipment', row.equipment || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equipment"`, 'data-cb-fixed="1"')}</td>
       ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_unit_cost" value="${row.equip_unit_cost}" step="any" placeholder="0.00"></td>` : ''}
       <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_hours"     value="${row.equip_hours}"     step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'equip')}</td>
-      ${money ? `<td class="calc">$${fmt(c.equip_total)}</td>` : ''}
+      ${money ? `<td class="calc">$${fmt(c.equip_total)}${c.equip_min_hours > 0 ? _eqMinTagHTML(c, row) : ''}</td>` : ''}
       <td><input type="text"   data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="material"        value="${esc(row.material)}"   placeholder="Description&hellip;"></td>
       <td>${cbHtml('suppliers', row.supplier || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="supplier"`, 'data-cb-fixed="1"')}</td>
       <td>${makePOSelect(projId, row.po_num, ai, poLinks.get(String(row.id)))}</td>

@@ -24,7 +24,9 @@
  *
  * and, from 10 units on the line and one daily row of 8 labor hours, 3
  * equipment hours and 5 units of material: line budget 4321.70, labor 700.24,
- * equipment 401.13, material 306.45, total 1407.82.
+ * equipment 401.13, material 306.45, total 1407.82. Kiewit Pinetree and Mansio
+ * charge a machine at least 4 hours a day, so there the 3 hours are charged
+ * 4: equipment 534.84, total 1541.53.
  *
  * Each place the page draws is then read for those figures and, below level
  * 3, for any dollar amount the level is not shown (/\$\s?-?\d/ over the text
@@ -49,9 +51,11 @@ const S = {
   bidUC: '432.17', pay: '87.53', equipRate: '133.71', matUC: '61.29',
   contract: '913.29', invoice: '345.67', poUC: '222.33', truckRate: '77.71',
   lineBudget: '4321.70', labor: '700.24', equip: '401.13', material: '306.45', total: '1407.82',
+  // Kiewit's 4-hour minimum: the 3 hours charged 4.
+  equipMin: '534.84', totalMin: '1541.53',
 };
 // Figures no level below 3 is shown, anywhere.
-const HIDDEN = [S.bidUC, S.pay, S.equipRate, S.matUC, S.lineBudget, S.labor, S.equip, S.material, S.total];
+const HIDDEN = [S.bidUC, S.pay, S.equipRate, S.matUC, S.lineBudget, S.labor, S.equip, S.material, S.total, S.equipMin, S.totalMin];
 const norm = s => String(s || '').replace(/,/g, '');
 const hiddenIn = s => HIDDEN.filter(x => norm(s).includes(x));
 // Every dollar amount in a container's text and its title attributes.
@@ -72,8 +76,8 @@ function onlyAllowed(el, allowed) {
 const PAGES = [
   { file: 'tracker.html',         key: 'T', division: 'turf',   levels: ['admin', 'level3', 'level2', 'level1', 'sales'] },
   { file: 'paving.html',          key: 'P', division: 'paving', levels: ['admin', 'level3', 'level2', 'level1', 'sales'] },
-  { file: 'kiewit-pinetree.html', key: 'K', division: 'kiewit', levels: ['admin', 'level3', 'level2', 'level1'] },
-  { file: 'kiewit-mansio.html',   key: 'M', division: 'mansio', levels: ['admin', 'level3', 'level2', 'level1'] },
+  { file: 'kiewit-pinetree.html', key: 'K', division: 'kiewit', levels: ['admin', 'level3', 'level2', 'level1'], dayMin: true },
+  { file: 'kiewit-mansio.html',   key: 'M', division: 'mansio', levels: ['admin', 'level3', 'level2', 'level1'], dayMin: true },
 ];
 
 // The cost-recovery panel's report, as the server gives it with costs.
@@ -172,6 +176,8 @@ function fixture() {
       await settle(350);
       const w = dom.window, doc = w.document;
       const money = level === 'admin' || level === 'level3';
+      // The job's equipment and total cost as this page charges them.
+      const F = page.dayMin ? { ...S, equip: S.equipMin, total: S.totalMin } : S;
       const sum = {};
       results[page.key] = results[page.key] || {};
       results[page.key][level] = sum;
@@ -203,7 +209,7 @@ function fixture() {
         sum.card = hiddenIn(card.innerHTML).join(',');
         if (money) {
           assert('card: Bid and Actual badges and Total Bid Cost are there (control)',
-            h.includes(S.lineBudget) && h.includes(S.total), dollarAmounts(card).join(' '));
+            h.includes(S.lineBudget) && h.includes(F.total), dollarAmounts(card).join(' '));
           assert('card: invoices by year carry their cost column (control)', /Cost/.test(card.querySelector('.inv-years') ? card.querySelector('.inv-years').textContent : ''));
         } else {
           assert('card: no bid budget, actual cost or profit', hiddenIn(card.innerHTML).length === 0, hiddenIn(card.innerHTML));
@@ -235,7 +241,7 @@ function fixture() {
         sum.dailyWidth = widths[0];
         if (money) {
           assert('daily: rates and costs are drawn (control)',
-            [S.pay, S.equipRate, S.matUC, S.labor, S.equip, S.total].every(x => norm(html).includes(x)), hiddenIn(html));
+            [S.pay, S.equipRate, S.matUC, S.labor, F.equip, F.total].every(x => norm(html).includes(x)), hiddenIn(html));
           assert('daily: the PV Preview and Manage Lists are there (control)',
             !!doc.getElementById('pv-toggle') && !!fsEl.querySelector('button[onclick="openModal()"]'));
         } else {
@@ -284,7 +290,7 @@ function fixture() {
         w.downloadCSV = text => { csv = String(text); };
         w.eval(`exportDailyCSV('jm1')`);
         csv = csv || w.__csv.join('');
-        if (money) assert('daily CSV: rates and costs (control)', [S.pay, S.labor, S.total].every(x => norm(csv).includes(x)), csv.slice(0, 300));
+        if (money) assert('daily CSV: rates and costs (control)', [S.pay, S.labor, F.total].every(x => norm(csv).includes(x)), csv.slice(0, 300));
         else {
           const head = csv.split('\n')[0].split(',');
           const moneyCols = ['Rate', 'Labor Cost', 'Equip Unit Cost', 'Equip Total Cost', 'Unit Cost', 'Material Cost', 'Total Cost'];
@@ -302,7 +308,7 @@ function fixture() {
         assert('header: the Sign-In Sheet stays', /Sign-In/.test(hdr));
         const ds = w.eval(`exportDailySummaryPDF('all', '2026-12-10', '2026-12-10', { returnHtml: true })`);
         const dsHtml = ds && (ds.html || ds);
-        if (money) assert('Daily Summary builds with costs (control)', typeof dsHtml === 'string' && norm(dsHtml).includes(S.total));
+        if (money) assert('Daily Summary builds with costs (control)', typeof dsHtml === 'string' && norm(dsHtml).includes(F.total));
         else assert('Daily Summary is not built', !dsHtml);
         w.__reports.length = 0;
         w.eval(`exportCrewSignInPDF('2026-12-10')`);
@@ -322,7 +328,7 @@ function fixture() {
         const js = built && built.html || '';
         assert('Job Summary builds', !threw && js.length > 0, threw);
         sum.jobSummary = hiddenIn(js).join(',');
-        if (money) assert('Job Summary: bid and actual cost (control)', [S.bidUC, S.total].every(x => norm(js).includes(x)));
+        if (money) assert('Job Summary: bid and actual cost (control)', [S.bidUC, F.total].every(x => norm(js).includes(x)));
         else {
           const el = frag(js.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, ''));
           assert('Job Summary: no bid, rate or cost figure', hiddenIn(js).length === 0, hiddenIn(js));
@@ -402,7 +408,7 @@ function fixture() {
         assert('equipment: the hours are drawn', /3\.0/.test(eu.textContent) && /Loader 1/.test(eu.textContent), eu.textContent.slice(0, 200));
         assert('equipment: the cost-recovery panel is drawn', rec && /Loader 1/.test(rec.textContent), rec && rec.textContent.slice(0, 200));
         if (money) {
-          assert('equipment: costs and rates (control)', norm(eu.textContent).includes(S.equip) && dollarAmounts(rec).length > 0);
+          assert('equipment: costs and rates (control)', norm(eu.textContent).includes(F.equip) && dollarAmounts(rec).length > 0);
         } else {
           assert('equipment: no cost, rate or cost per hour', dollarAmounts(eu).length === 0 && hiddenIn(eu.innerHTML).length === 0, dollarAmounts(eu));
           assert('equipment: the panel is hours and utilization only', dollarAmounts(rec).length === 0 && !/Below break-even|Recovery|Short by/.test(rec.textContent),

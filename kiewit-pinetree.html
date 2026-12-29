@@ -29208,15 +29208,14 @@ function _eqDayMin(row) {
   }
   return _eqDayMin.memo.get(String(row.id == null ? '' : row.id)) || null;
 }
-// A row's equipment total for the daily table: the dollars, and a "4-hr min"
-// tag on the entry that carries a machine-day's top-up, saying why.
-function _eqTotalCellHTML(c, row) {
-  const base = '$' + fmt(c.equip_total);
-  if (!(c.equip_min_hours > 0)) return base;
+// The "4-hr min" tag the daily table draws after the equipment total of the
+// entry that carries a machine-day's top-up, saying why ('' on any other).
+function _eqMinTagHTML(c, row) {
+  if (!(c && c.equip_min_hours > 0)) return '';
   const ran = fmt(c.equip_min_ran), add = fmt(c.equip_min_hours);
   const date = esc(String((row && row.date) || '').slice(0, 10));
   const tip = `Kiewit 4-hour minimum: ${esc(String((row && row.equipment) || 'this machine'))} ran ${ran} hrs on ${date} across this division's jobs, so ${add} more hrs are charged on this entry.`;
-  return `${base}<span class="dr-min" title="${tip}">4-hr min</span>`;
+  return `<span class="dr-min" title="${tip}">4-hr min</span>`;
 }
 
 function calcDaily(row) {
@@ -29496,7 +29495,9 @@ function _dailyShowNewest(projId) {
 
 function renderDailyTable(projId) {
   const p     = getProj(projId); if (!p) return;
-  _eqDayMin.memo = null;   // the 4-hour minimum's top-ups of the rows as they are now
+  // Kiewit's 4-hour minimum (kiewit-pinetree.html, kiewit-mansio.html): its
+  // top-ups worked out again from the rows as they are now. No other page has it.
+  if (typeof _eqDayMin === 'function') _eqDayMin.memo = null;
   const allRows = p.dailyRows || [];
   // Apply column filters
   const rows = allRows.filter(row =>
@@ -29572,7 +29573,7 @@ function renderDailyTable(projId) {
       <td>${cbHtml('equipment', row.equipment || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equipment"`, 'data-cb-fixed="1"')}</td>
       ${money ? `<td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_unit_cost" value="${row.equip_unit_cost}" step="any" placeholder="0.00"></td>` : ''}
       <td><input type="number" data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="equip_hours"     value="${row.equip_hours}"     step="any" placeholder="0">${money ? '' : _dailyNoPriceHTML(row, 'equip')}</td>
-      ${money ? `<td class="calc">${_eqTotalCellHTML(c, row)}</td>` : ''}
+      ${money ? `<td class="calc">$${fmt(c.equip_total)}${c.equip_min_hours > 0 ? _eqMinTagHTML(c, row) : ''}</td>` : ''}
       <td><input type="text"   data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="material"        value="${esc(row.material)}"   placeholder="Description&hellip;"></td>
       <td>${cbHtml('suppliers', row.supplier || '', '— select —', `data-tab="daily" data-proj="${projId}" data-i="${ai}" data-f="supplier"`, 'data-cb-fixed="1"')}</td>
       <td>${makePOSelect(projId, row.po_num, ai, poLinks.get(String(row.id)))}</td>
@@ -29656,7 +29657,7 @@ function renderDailyCalcCells(projId, i) {
   const p = getProj(projId); if (!p) return;
   // An edit of hours, machine or date can move a machine-day's 4-hour
   // minimum from one entry to another: worked out again from the rows now.
-  _eqDayMin.memo = null;
+  if (typeof _eqDayMin === 'function') _eqDayMin.memo = null;
   const c  = calcDaily((p.dailyRows || [])[i]);
   // Use data-i attribute to find the correct TR regardless of active filters
   const tbody = document.getElementById('daily-tbody-' + projId);
@@ -29673,7 +29674,7 @@ function renderDailyCalcCells(projId, i) {
   }
   const calcs = tr.querySelectorAll('td.calc');
   calcs[0].textContent = '$' + fmt(c.labor_cost);
-  calcs[1].innerHTML   = _eqTotalCellHTML(c, row);
+  calcs[1].innerHTML   = '$' + fmt(c.equip_total) + _eqMinTagHTML(c, row);
   calcs[2].textContent = '$' + fmt(parseFloat(row?.material_cost) || 0);
   calcs[3].textContent = '$' + fmt(c.total_cost);
   // The other rows drawn: the top-up the edit moved off (or onto) one of them.
@@ -29684,7 +29685,7 @@ function renderDailyCalcCells(projId, i) {
     const cells = other.querySelectorAll('td.calc');
     if (!r || cells.length < 4) return;
     const oc = calcDaily(r);
-    cells[1].innerHTML   = _eqTotalCellHTML(oc, r);
+    cells[1].innerHTML   = '$' + fmt(oc.equip_total) + _eqMinTagHTML(oc, r);
     cells[3].textContent = '$' + fmt(oc.total_cost);
   });
   renderDailyTotals(projId);
