@@ -150,7 +150,7 @@ function sweep(n) {
   // its own temp schema; this clears one left by a run on a shared session.
   await c.query('DROP TABLE IF EXISTS pg_temp.daily_tracking');
   await c.query(`CREATE TEMP TABLE daily_tracking (
-    id SERIAL PRIMARY KEY, date DATE NOT NULL, field_type VARCHAR(255), employee VARCHAR(255),
+    id SERIAL PRIMARY KEY, row_id TEXT, date DATE NOT NULL, field_type VARCHAR(255), employee VARCHAR(255),
     cost_code VARCHAR(255), sub_code VARCHAR(255), job_class VARCHAR(255),
     rate NUMERIC(14,4) NOT NULL DEFAULT 0, labor_hours NUMERIC(14,4) NOT NULL DEFAULT 0,
     equipment VARCHAR(255), equip_unit_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
