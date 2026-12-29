@@ -890,8 +890,8 @@ function translateValueForKey(key, value, aliasMaps, live) {
 // and a retired name is taken off. The install a division is kept to is the
 // newest standing (not undone) one that reached it; the names retired are
 // those of every standing install. Entries the register put on carry
-// `register: true`, which Manage Lists shows read-only: the sheet is where
-// they change.
+// `register: true`: Manage Lists shows the name read-only (the sheet is where
+// it changes) and lets the division set its own rate (registerEl).
 
 // Register statuses that take a machine out of the fleet (equipment-metrics.js GONE).
 const GONE_STATUS = /^(sold|retired)\b/i;
@@ -941,17 +941,33 @@ function elRate(el) {
 
 // A list entry as the register has it: its name, its rate (when the register
 // gives one), marked. The entry itself when it is already so.
+//
+// A rate the division set on its own list (Manage Lists, list-entries.js:
+// `own_rate: true`) is the division's: kept through every save and every
+// later load of the sheet, with the sheet's rate beside it (`register_rate`,
+// null where the sheet gives none) for the page to offer back. Set to the
+// sheet's rate again, the entry follows the sheet from then on.
 function registerEl(el, m, d) {
   const L = DIVISIONS[d];
   const base = el && typeof el === 'object' && !Array.isArray(el) ? el : null;
   const rates = L.listRates !== false;
+  const sheet = m.rate == null ? null : m.rate;
+  const own = rates && !!base && base.register === true && base.own_rate === true
+    && elRate(base) != null && elRate(base) !== sheet;
   const ok = base && base.name === m.name && base.register === true
-    && (!rates || m.rate == null || elRate(base) === m.rate)
+    && (own
+      ? base.register_rate === sheet
+      : (!rates || sheet == null || elRate(base) === sheet) && !('own_rate' in base) && !('register_rate' in base))
     && (!L.listIds || (typeof base.id === 'string' && base.id) || typeof base.id === 'number');
   if (ok) return el;
   const out = base ? { ...base } : {};
   out.name = m.name;
-  if (rates && m.rate != null) out.unit_cost = m.rate;
+  if (own) out.register_rate = sheet;
+  else {
+    delete out.own_rate;
+    delete out.register_rate;
+    if (rates && sheet != null) out.unit_cost = sheet;
+  }
   if (L.listIds && !out.id) out.id = m.id;
   out.register = true;
   return out;
@@ -962,11 +978,14 @@ function newRegisterEl(m, d) {
   if (L.listIds) return { id: m.id, name: m.name, register: true };
   return L.listRates === false ? { name: m.name, register: true } : { name: m.name, unit_cost: m.rate == null ? 0 : m.rate, register: true };
 }
-// An entry the register does not keep: as it is, without the mark.
+// An entry the register does not keep: as it is (its rate too), without the
+// marks.
 function unmarkedEl(el) {
-  if (!el || typeof el !== 'object' || Array.isArray(el) || !('register' in el)) return el;
+  if (!el || typeof el !== 'object' || Array.isArray(el) || !('register' in el || 'own_rate' in el || 'register_rate' in el)) return el;
   const out = { ...el };
   delete out.register;
+  delete out.own_rate;
+  delete out.register_rate;
   return out;
 }
 
@@ -1117,6 +1136,11 @@ function planInstall(rows, divisions, holding, lists, maps, unclaimed, keep, rul
       const from = elRate(a.was), to = elRate(a.now);
       if (a.now && a.now.register && to != null && from !== to) priced.push({ name: a.as, from, to });
     }
+    // Machines that keep the rate this division set on its own list (registerEl).
+    const ownRates = [];
+    for (const el of (res.after && Array.isArray(res.after[L.listPaths[0]]) ? res.after[L.listPaths[0]] : [])) {
+      if (el && typeof el === 'object' && el.register === true && el.own_rate === true) ownRates.push({ name: el.name, rate: elRate(el), sheet: el.register_rate == null ? null : el.register_rate });
+    }
     const counts = name => {
       const e = held.get(normName(name)) || {};
       return { rows: e.rows || 0, hours: Math.round((e.hours || 0) * 100) / 100, entries: e.entries || 0, jobs: e.jobs || 0, planned: (e.planned || 0) + (e.booked || 0), other: e.other || 0 };
@@ -1135,6 +1159,7 @@ function planInstall(rows, divisions, holding, lists, maps, unclaimed, keep, rul
         added: res.record.added,
         unpriced: [...machines.values()].filter(m => m.rate == null && L.listRates !== false).map(m => m.name),
         rates: priced,
+        ownRates,
         offered: offered.map(name => ({ name, kept: kept.has(normName(name)), ...counts(name) })),
         gone,
         alreadyOn: [...machines.keys()].filter(k => wasOn.has(k)).length,

@@ -551,6 +551,7 @@ function showLists(r) {
       <div class="sub">from the sheet · ${fmt(x.alreadyOn)} already on the list · ${fmt(x.added.length)} to add</div>`);
     if (x.added.length) lines.push(`<details><summary>${plural(x.added.length, 'machine')} to add</summary>${names(x.added)}</details>`);
     if (x.rates.length) lines.push(`<details><summary>${plural(x.rates.length, 'rate')} the sheet changes</summary><div class="names">${x.rates.map(p => `${esc(p.name)}: ${esc(money(p.from))} → ${esc(money(p.to))}`).join('<br>')}</div></details>`);
+    if (x.ownRates && x.ownRates.length) lines.push(`<details><summary>${plural(x.ownRates.length, 'machine')} keeping ${esc(x.label)}'s own rate</summary><p class="note">Set on ${esc(x.label)}'s equipment list, these stay as they are. To go back to the sheet's rate, use Use sheet rate in that division's Manage Lists.</p><div class="names">${x.ownRates.map(p => `${esc(p.name)}: ${esc(money(p.rate))} (sheet ${p.sheet == null ? 'none' : esc(money(p.sheet))})`).join('<br>')}</div></details>`);
     if (x.unpriced.length) lines.push(`<details><summary>${plural(x.unpriced.length, 'machine')} with no rate in the sheet</summary><p class="note">Each keeps the rate on the list. One new to the list goes on at $0 until the sheet has its rate.</p>${names(x.unpriced)}</details>`);
     if (x.gone.length) lines.push(`<p><b>Sold or retired, coming off:</b> ${x.gone.map(esc).join(', ')}</p>`);
     if (x.offered.length) {
