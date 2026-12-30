@@ -198,6 +198,8 @@ const {
 const {
   IC_SOURCE_DUST,
   DUST_TAB_FIELDS,
+  DUST_NAME_SPACE,
+  dustCustomerKey,
   MAX_DUST_ROWS,
   needsDustTrackingRow,
   dustRowIdPrefix,
@@ -3713,6 +3715,225 @@ function resolveDustVehicle(name, given, opts, coRate) {
   return { vehicle, unit, rate };
 }
 
+// What "which customer is this leg" resolves to. Five queries answer "what
+// does this customer imply" — the company, its men, its pads, the division's
+// equipment list and the escort it usually gets — and a six-haul day asked all
+// five six times over, serially, inside the request that also rolls the
+// approval back if anything throws. Legs on the same customer get the same
+// answer, so it is fetched once per distinct customer.
+async function dustLegOptions(sql, companyCode, entry, fields, cache) {
+  const key = String((fields && fields.company) || '').trim().toLowerCase();
+  if (cache && cache.has(key)) return cache.get(key);
+  const opts = await dustOptionsForEntry(sql, companyCode, entry, fields && fields.company);
+  if (cache) cache.set(key, opts);
+  return opts;
+}
+
+// The dust office's own columns off a stored row, dates as YYYY-MM-DD.
+function dustOfficeFieldsOf(stored) {
+  const out = {};
+  for (const f of DUST_TAB_FIELDS) {
+    const v = (f === 'inv_sent' || f === 'inv_received') ? safeDate(stored[f]) : stored[f];
+    out[f] = (v === undefined || v === null) ? '' : v;
+  }
+  return out;
+}
+
+/**
+ * The Dust customers a day's split card routed hauls to, as { job_label,
+ * job_id } pairs off its stored split_destinations (blobBoundSplitRows): the
+ * name and id payroll's card filed each Dust haul under. Anything that is not
+ * such a row is left out.
+ */
+function dustSplitDestsOf(stored) {
+  let list = stored;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { list = null; }
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .map(r => r && r.dest)
+    .filter(d => d && typeof d === 'object' && d.division === 'dust')
+    .map(d => ({ job_label: d.job_label, job_id: d.job_id }));
+}
+
+/**
+ * Which stored customer names on this day are a customer's OLD name. Answers
+ * old name → new name, both as dustCustomerKey gives them.
+ *
+ * Renaming a customer in the Dust tab's Manage Lists keeps its id and changes
+ * its name, and nothing renames the Tracking rows already stored. So a
+ * re-approval that reads the customer by its new name (by the timesheet's job
+ * id, or because payroll picked it again) sees another name on the slot. Taken
+ * as another customer, the slot's material and invoice were blanked: the
+ * office's details for the very haul they describe.
+ *
+ * Rows carry no customer id, so a rename is accepted only on id evidence, and
+ * only on evidence payroll approved. An old name is one that no arriving leg
+ * names (that customer is not on the day any more) and that is no customer's
+ * name on the list now. It is a customer's old name when everything filed
+ * under it names one customer id, and that id is still on the list: the slot
+ * is then that customer's haul, under its name now. What counts as filed:
+ *   - an approved Dust timesheet's job (job_label, job_id). A draft or a
+ *     submitted timesheet says only what its writer typed: any Timesheet login
+ *     can file one under any name and id, so it neither proves a rename nor
+ *     stops one;
+ *   - a Dust haul an approved day's split card routed (split_destinations:
+ *     the card's job_label and job_id), the only filing a customer reached
+ *     from a Turf or Paving day has;
+ *   - this entry's own job and split card, off the entry as the request read
+ *     it. Saving a split card rewrites the stored copy before its rows are
+ *     written (saveBlobBoundSplitRows), so the read below already sees the new
+ *     card, under the new name; the entry still holds the card it replaced;
+ *   - on an approved entry, the split payroll last accepted (proposed_split,
+ *     where coded_source says the approver wrote it; a coder's proposal is
+ *     no proof). Edit Split writes it only after its rows are in, so when a
+ *     first try failed after saving its card, the retry still finds the old
+ *     name there though the stored card already names the new one.
+ *
+ * Approved means payroll approved the day. A day's name and id are what its
+ * filer sent, and payroll's screen shows the name only, so a hand-made pair
+ * payroll approves counts like any other.
+ *
+ * Anything else is a move, even where a rename would fit: a customer deleted
+ * from the list, a free-typed name, a name filed under more than one id, or a
+ * customer never filed under its old name. A move starts the arriving customer
+ * blank and puts what the slot held into the audit log. A rename taken on a
+ * guess would hand one customer's invoice to another with no trace, which is
+ * what this guards against.
+ *
+ * A name is read by the one rule (dustCustomerKey; DUST_NAME_SPACE in SQL).
+ * If either read fails it throws, before any leg is written (dustSlotPlan).
+ */
+async function dustRenamedCustomers(sql, companyCode, entry, earlier, arriving) {
+  const renamed = new Map();
+  const arrivingKeys = new Set(arriving.map(a => a.key));
+  const absent = [...new Set([...earlier.values()].map(r => dustCustomerKey(r.company)))]
+    .filter(k => k && !arrivingKeys.has(k));
+  if (!absent.length) return renamed;
+  // The same read as the customer directory (dustCompanyDirectory).
+  const listed = await sql`SELECT id, name, v1_rate, v2_rate FROM dust_companies
+        WHERE company_code = ${companyCode} ORDER BY name`;
+  const nameOf = new Map((listed || []).map(c => [String(c.id), dustCustomerKey(c.name)]));
+  const onList = new Set(nameOf.values());
+  const gone = absent.filter(k => !onList.has(k));
+  if (!gone.length) return renamed;
+  const filed = await sql`
+    SELECT DISTINCT job_label, job_id FROM timesheet_entries
+     WHERE company_code = ${companyCode} AND division = 'dust' AND status = 'approved'
+       AND lower(btrim(coalesce(job_label, ''), ${DUST_NAME_SPACE})) = ANY(${gone})
+  `;
+  const routed = await sql`
+    SELECT DISTINCT s.item -> 'dest' ->> 'job_label' AS job_label, s.item -> 'dest' ->> 'job_id' AS job_id
+      FROM timesheet_entries t
+     CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(t.split_destinations) = 'array' THEN t.split_destinations ELSE '[]'::jsonb END
+           ) AS s(item)
+     WHERE t.company_code = ${companyCode} AND t.status = 'approved'
+       AND t.split_destinations IS NOT NULL
+       AND s.item -> 'dest' ->> 'division' = 'dust'
+       AND lower(btrim(coalesce(s.item -> 'dest' ->> 'job_label', ''), ${DUST_NAME_SPACE})) = ANY(${gone})
+  `;
+  const own = [{ job_label: entry && entry.job_label, job_id: entry && entry.job_id },
+    ...dustSplitDestsOf(entry && entry.split_destinations),
+    // The split payroll last accepted on this day: approve and Edit Split
+    // write it (coded_source 'approve'), Edit Split only once its rows are in,
+    // so an Edit Split that failed after saving its card leaves it as it was.
+    // Anything else in this column is a coder's proposal, and is no proof.
+    ...(entry && entry.status === 'approved' && entry.coded_source === 'approve'
+      ? dustSplitDestsOf(entry.proposed_split) : [])];
+  // Old name → what each id it was filed under is called now ('' for an id no
+  // longer on the list, or none).
+  const under = new Map();
+  for (const f of [...(filed || []), ...(routed || []), ...own]) {
+    const old = dustCustomerKey(f.job_label);
+    if (!gone.includes(old)) continue;
+    if (!under.has(old)) under.set(old, new Set());
+    under.get(old).add(nameOf.get(String(f.job_id == null ? '' : f.job_id)) || '');
+  }
+  // An answer naming a customer that is not on the day matches no slot, and
+  // the day's slots under that old name are then moves, as they should be.
+  for (const [old, now] of under) {
+    const [to] = now;
+    if (now.size === 1 && to) renamed.set(old, to);
+  }
+  return renamed;
+}
+
+/**
+ * What each of this day's slots does with the office's details (material and
+ * the invoice sub-row), decided off the day's rows read ONCE, before any leg is
+ * written: a slot is overwritten as the loop reaches it, so a later leg looking
+ * for its own earlier haul would otherwise find the leg before it. Answers leg
+ * index → { carry, renamedFrom }:
+ *   - renamedFrom: the slot's stored name, when it is the arriving customer's
+ *     old name (dustRenamedCustomers). The slot is still that customer's haul,
+ *     so its details stay where they are;
+ *   - carry: what a slot whose customer changed starts with.
+ *
+ * A leg id is positional, so removing the first haul of a two-haul day moves
+ * the second customer into the first slot. That customer's material and
+ * invoice live on the row of the slot it left, which the prune then deletes.
+ * They follow it only when one earlier haul of that customer meets one new
+ * haul of it: a customer that held several earlier hauls, or that now needs
+ * details on several new ones, starts blank, because which invoice goes with
+ * which haul would be a guess. The hauls' times are not matched up: a corrected
+ * day moves them, which is why it was corrected. An earlier haul whose slot
+ * stays with its customer is already accounted for (the upsert leaves that
+ * row's details alone) and is never copied to a second slot, so a haul split
+ * in two keeps its invoice number on one row only. A haul with no customer
+ * name is no one's, and never carries.
+ *
+ * If an Edit Row stops partway through (a dropped connection) and is saved
+ * again, a customer whose old slot was already rewritten has no earlier haul
+ * left to bring: it starts blank, and its details are in the Dust tab's audit
+ * log, where the first try put them.
+ */
+async function dustSlotPlan(sql, companyCode, entry, mine, cache) {
+  const out = new Map();
+  if (!mine.length) return out;
+  const prior = await sql`
+    SELECT * FROM dust_control_entries
+    WHERE company_code = ${companyCode} AND id LIKE ${dustRowIdPrefix(entry.id) + '%'}
+  `;
+  const earlier = new Map();
+  for (const r of prior || []) {
+    // A stray id names no haul (dustSplitForEntry leaves it out too).
+    const leg = dustRowIndexFromId(r.id);
+    if (leg != null) earlier.set(leg, r);
+  }
+  if (!earlier.size) return out;
+  const arriving = [];
+  for (const { leg, index } of mine) {
+    const opts = await dustLegOptions(sql, companyCode, entry, leg, cache);
+    arriving.push({ index, key: dustCustomerKey(opts.company) });
+  }
+  const renamed = await dustRenamedCustomers(sql, companyCode, entry, earlier, arriving);
+  const customerOf = name => { const k = dustCustomerKey(name); return renamed.get(k) || k; };
+
+  // The slots that stay with their customer, under whichever name it had.
+  const stays = new Set();
+  for (const a of arriving) {
+    const was = earlier.get(a.index);
+    if (!was || customerOf(was.company) !== a.key) continue;
+    stays.add(a.index);
+    if (dustCustomerKey(was.company) !== a.key) out.set(a.index, { carry: null, renamedFrom: was.company });
+  }
+  // The rest, by customer: one earlier haul to one new haul, or blank.
+  const wanting = new Map();
+  for (const a of arriving) {
+    if (stays.has(a.index) || !a.key) continue;
+    if (!wanting.has(a.key)) wanting.set(a.key, []);
+    wanting.get(a.key).push(a.index);
+  }
+  for (const [key, slots] of wanting) {
+    const theirs = [...earlier.entries()].filter(([i, r]) => !stays.has(i) && customerOf(r.company) === key);
+    if (slots.length !== 1 || theirs.length !== 1) continue;
+    out.set(slots[0], { carry: dustOfficeFieldsOf(theirs[0][1]), renamedFrom: null });
+  }
+  return out;
+}
+
 /**
  * Build + upsert ONE leg's Dust Control Tracking row for an approved dust
  * customer haul. Idempotent on the stable row id, so a retried approve, an Edit
@@ -3741,25 +3962,21 @@ function resolveDustVehicle(name, given, opts, coRate) {
  * outside the clock window don't reach this row's vehicle totals; the Truck
  * Tracking row, which bills on hours, is where they land.
  *
- * The invoice columns (DUST_TAB_FIELDS) belong to the dust office and are
- * carried across re-injection, so correcting an entry can't wipe the invoice
- * number or paid date off a row that was already billed.
+ * The office's columns (DUST_TAB_FIELDS: material and the invoice sub-row)
+ * belong to the dust office. They stay with the CUSTOMER's haul across
+ * re-injection, so correcting an entry can't wipe the invoice number or paid
+ * date off a row that was already billed, and moving a slot to another
+ * customer can't hand that customer someone else's. `plan` is this slot's
+ * line of dustSlotPlan: `carry` is what a slot whose customer changed starts
+ * with (that customer's own details off its one earlier haul this day, or
+ * nothing, which is blank), and `renamedFrom` is the slot's stored name when
+ * that is the arriving customer's old name, so the slot is still its haul.
  */
-async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags = {}, index = 1, cache = null) {
+async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags = {}, index = 1, cache = null, plan = null) {
+  const { carry = null, renamedFrom = null } = plan || {};
   const id   = dustRowId(entry.id, index);
   const hhmm = v => String(v || '').slice(0, 5);
-  // Five queries answer "what does this customer imply" — the company, its men,
-  // its pads, the division's equipment list and the escort it usually gets — and
-  // a six-haul day asked all five six times over, serially, inside the request
-  // that also rolls the approval back if anything throws. Legs on the same
-  // customer get the same answer, so it is fetched once per distinct customer.
-  const key  = String(fields.company || '').trim().toLowerCase();
-  let opts;
-  if (cache && cache.has(key)) opts = cache.get(key);
-  else {
-    opts = await dustOptionsForEntry(sql, companyCode, entry, fields.company);
-    if (cache) cache.set(key, opts);
-  }
+  const opts = await dustLegOptions(sql, companyCode, entry, fields, cache);
 
   // Location is resolved first because the state follows from it, exactly as
   // picking a location in the tab fills the state in. Nobody but the approver
@@ -3821,17 +4038,20 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
   // haul of a two-haul day rewrites the second under the first one's id, and
   // carrying on id alone moved one customer's invoice number, sent/received
   // dates and company-man approval onto another customer's row while deleting
-  // the row they actually described. A slot whose customer changed starts its
-  // invoice sub-row clean.
+  // the row they actually described. A slot whose customer changed takes that
+  // customer's own details instead (`carry`), or starts them clean. A customer
+  // renamed in the list since the slot was written is the same customer.
   const [prev] = await sql`
     SELECT * FROM dust_control_entries
     WHERE company_code = ${companyCode} AND id = ${id}
   `;
-  const sameCompany = prev
-    && String(prev.company || '').trim().toLowerCase() === String(row.company || '').trim().toLowerCase();
-  if (prev && sameCompany) {
+  const sameCompany = !!prev
+    && (dustCustomerKey(prev.company) === dustCustomerKey(row.company)
+      || (renamedFrom != null && dustCustomerKey(prev.company) === dustCustomerKey(renamedFrom)));
+  const office = (prev && sameCompany) ? dustOfficeFieldsOf(prev) : (carry || null);
+  if (office) {
     for (const f of DUST_TAB_FIELDS) {
-      const v = (f === 'inv_sent' || f === 'inv_received') ? safeDate(prev[f]) : prev[f];
+      const v = office[f];
       if (v !== undefined && v !== null && v !== '') row[f] = v;
     }
   }
@@ -3854,7 +4074,7 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
       vehicle2, v2_unit, v2_rate,
       gallons_ub,
       inv_number, inv_sent, inv_received, inv_status,
-      cm_approval, inv_location,
+      cm_approval, inv_location, material,
       updated_at
     ) VALUES (
       ${row.id}, ${companyCode},
@@ -3864,7 +4084,7 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
       ${row.vehicle2 || null}, ${row.v2_unit || null}, ${truckNum(row.v2_rate)},
       ${truckNum(row.gallons_ub)},
       ${row.inv_number || null}, ${safeDate(row.inv_sent)}, ${safeDate(row.inv_received)}, ${row.inv_status || null},
-      ${row.cm_approval || null}, ${row.inv_location || null},
+      ${row.cm_approval || null}, ${row.inv_location || null}, ${row.material || null},
       NOW()
     )
     ON CONFLICT (id) DO UPDATE SET
@@ -3882,13 +4102,42 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
       v2_unit      = EXCLUDED.v2_unit,
       v2_rate      = EXCLUDED.v2_rate,
       gallons_ub   = EXCLUDED.gallons_ub,
-      -- The material and the six invoice columns are deliberately ABSENT from
-      -- this SET list. They belong to the dust office, and an UPDATE has nothing to say about
-      -- them: on a first INSERT they are written blank from the VALUES above,
-      -- and after that only the office's own saves change them. Writing them
-      -- here meant re-reading them a moment earlier and echoing them back, and
-      -- with no transaction on Neon an invoice number the office typed between
-      -- that read and this write was echoed away again.
+      -- The material and the six invoice columns belong to the dust office.
+      -- While the slot is the same customer's haul an UPDATE has nothing to say
+      -- about them, and only the office's own saves change them: writing them
+      -- meant re-reading them a moment earlier and echoing them back, and with
+      -- no transaction on Neon an invoice number the office typed between that
+      -- read and this write was echoed away again. When the slot's CUSTOMER
+      -- changed, the stored ones are the customer who left's, so the slot takes
+      -- the arriving customer's own (carried from its earlier haul) or blanks.
+      -- The test is made here, on the stored row, so it cannot disagree with
+      -- what the row held at the moment of the write. Every expression in a
+      -- SET reads the row as it was, so "company" above is not yet changed.
+      -- A stored name that is the arriving customer's old name (renamed in the
+      -- list since; dustSlotPlan) is the same customer: renamedFrom, or NULL,
+      -- which nothing equals. A name is read as dustCustomerKey reads it, by
+      -- the whitespace String.trim() takes (DUST_NAME_SPACE), not plain btrim.
+      material     = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.material     ELSE dust_control_entries.material     END,
+      inv_number   = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.inv_number   ELSE dust_control_entries.inv_number   END,
+      inv_sent     = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.inv_sent     ELSE dust_control_entries.inv_sent     END,
+      inv_received = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.inv_received ELSE dust_control_entries.inv_received END,
+      inv_status   = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.inv_status   ELSE dust_control_entries.inv_status   END,
+      cm_approval  = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.cm_approval  ELSE dust_control_entries.cm_approval  END,
+      inv_location = CASE WHEN lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(coalesce(EXCLUDED.company, ''), ${DUST_NAME_SPACE}))
+                           AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
+                          THEN EXCLUDED.inv_location ELSE dust_control_entries.inv_location END,
       updated_at   = NOW()
   `;
 
@@ -3916,6 +4165,27 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
     }
   }
 
+  // A slot that moved to another customer has just had the customer who left's
+  // material and invoice written over. They go into the audit log as an
+  // ordinary change (the tab shows "Invoice #: INV-1 → INV-2"), so an invoice
+  // already sent for a haul payroll took out is still on record somewhere the
+  // office looks. A slot whose stored name was the arriving customer's old name
+  // keeps its details, and the change of name is logged all the same, so the
+  // office can see which customer the row was written under.
+  let changes = null;
+  if (prev && dustCustomerKey(prev.company) !== dustCustomerKey(row.company)) {
+    const fields = sameCompany ? ['company'] : ['company', ...DUST_TAB_FIELDS];
+    const before = { company: prev.company, ...dustOfficeFieldsOf(prev) };
+    const after  = { company: row.company };
+    for (const f of DUST_TAB_FIELDS) after[f] = row[f];
+    changes = {};
+    for (const f of fields) {
+      const from = String(before[f] == null ? '' : before[f]);
+      const to   = String(after[f]  == null ? '' : after[f]);
+      if (from !== to) changes[f] = { from, to };
+    }
+  }
+
   // Payroll's write shows up in the dust tab's own audit log, tagged like any
   // other tracking edit, so the office can see where a row came from. Non-fatal:
   // the audit table is created lazily by api/dust-rows.js and may not exist yet
@@ -3926,7 +4196,7 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
         (company_code, row_id, action, user_id, username, changes, snapshot, source)
       VALUES
         (${companyCode}, ${id}, ${prev ? 'UPDATE' : 'INSERT'},
-         null, ${'payroll approval'}, null,
+         null, ${'payroll approval'}, ${changes ? JSON.stringify(changes) : null}::jsonb,
          ${JSON.stringify({ timesheet_entry_id: entry.id, employee: entry.username || '', leg: index })}::jsonb,
          'tracking')
     `;
@@ -3954,8 +4224,8 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
  */
 async function insertDustTrackingRows(sql, companyCode, entry, legs, flags = {}) {
   const list = (Array.isArray(legs) && legs.length) ? legs : [{}];
-  const rows = [];
   const optsCache = new Map();
+  const mine = [];
   for (let i = 0; i < list.length; i++) {
     const leg = list[i] || {};
     // The day's legs arrive whole and in order, whichever tab each is headed
@@ -3972,7 +4242,13 @@ async function insertDustTrackingRows(sql, companyCode, entry, legs, flags = {})
     // destination that did not exist yet, so adding EES Other would have posted
     // a UB row beside every EES row.
     if (legDest(leg) !== 'dust') continue;
-    rows.push(await insertDustTrackingLeg(sql, companyCode, entry, leg, flags, i + 1, optsCache));
+    mine.push({ leg, index: i + 1 });
+  }
+  // Read before the first write: see dustSlotPlan.
+  const plan = await dustSlotPlan(sql, companyCode, entry, mine, optsCache);
+  const rows = [];
+  for (const { leg, index } of mine) {
+    rows.push(await insertDustTrackingLeg(sql, companyCode, entry, leg, flags, index, optsCache, plan.get(index) || null));
   }
   const keep = new Set(rows.map(r => r.id));
   const prior = await sql`

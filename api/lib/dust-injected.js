@@ -71,6 +71,33 @@ const DUST_TAB_FIELDS = [
 ];
 
 /**
+ * The characters String.prototype.trim() takes off either end of a string:
+ * tabs, line breaks, plain and no-break spaces and the other Unicode spaces.
+ * A timesheet's job label is stored trimmed by exactly this (safeStr), and so
+ * is the customer the Edit Row window compares, while a name in the Dust tab's
+ * Manage Lists is stored as typed, a trailing tab or no-break space included,
+ * and goes onto the Tracking row that way. So a name is read by this one set
+ * everywhere: in JS through trim(), and in SQL as btrim(x, DUST_NAME_SPACE),
+ * passed as a parameter. Plain btrim(x) takes plain spaces only, and with it
+ * a list name tidied of a stray no-break space read as another customer in
+ * SQL while the same name read as the same one in JS.
+ * scripts/test-dust-injection.js checks the set against trim() itself.
+ */
+const DUST_NAME_SPACE = '\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008'
+  + '\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+/**
+ * The customer a Tracking row's company names, as one rule for every check of
+ * "is this the same customer": letter case and whitespace at either end do not
+ * count. It is exactly what payroll's SQL asks,
+ * lower(btrim(coalesce(x, ''), DUST_NAME_SPACE)), so the check made before the
+ * write and the one made inside it cannot disagree about the same name.
+ */
+function dustCustomerKey(name) {
+  return String(name == null ? '' : name).trim().toLowerCase();
+}
+
+/**
  * True when approving this entry injects a Dust Control Tracking row.
  *
  * Deliberately the same shape as needsTruckTrackingRow's dust branch, because it
@@ -330,7 +357,12 @@ async function dustBilledLegs(sql, companyCode, entryIds) {
  * a division tab has no authority over a payroll-injected row:
  *   - a row the tab owns  → kept exactly as sent,
  *   - a payroll row the server still has → server's copy, with the invoice
- *     columns (DUST_TAB_FIELDS) replayed from the incoming copy,
+ *     columns (DUST_TAB_FIELDS) replayed from the incoming copy — while that
+ *     copy still names the server's customer. The tab shows payroll's customer
+ *     read-only, so a copy naming another one was read before payroll moved
+ *     the slot to a different customer: its material and invoice are the
+ *     customer who left's, and replaying them would hand them to the customer
+ *     who arrived. The stored ones stand,
  *   - a payroll row the server no longer has → dropped (payroll un-approved it;
  *     the client's copy is stale by definition),
  *   - a payroll row the server has that the write never mentioned → kept (it was
@@ -355,8 +387,10 @@ function mergeInjectedDustRows(serverRows, incomingRows) {
     const srv = serverById.get(id);
     if (!srv || placed.has(id)) continue;      // withdrawn by payroll, or a duplicate
     const out = { ...srv };
+    const sameHaul = !Object.prototype.hasOwnProperty.call(row, 'company')
+      || dustCustomerKey(row.company) === dustCustomerKey(srv.company);
     for (const f of DUST_TAB_FIELDS) {
-      if (Object.prototype.hasOwnProperty.call(row, f)) out[f] = row[f];
+      if (sameHaul && Object.prototype.hasOwnProperty.call(row, f)) out[f] = row[f];
     }
     merged.push(out);
     placed.add(id);
@@ -369,6 +403,8 @@ function mergeInjectedDustRows(serverRows, incomingRows) {
 module.exports = {
   IC_SOURCE_DUST,
   DUST_TAB_FIELDS,
+  DUST_NAME_SPACE,
+  dustCustomerKey,
   MAX_DUST_ROWS,
   needsDustTrackingRow,
   dustRowIdPrefix,
