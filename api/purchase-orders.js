@@ -75,6 +75,8 @@ const {
 } = require('./lib/auth');
 const crypto = require('crypto');
 const poSync = require('./lib/po-sync');
+// An order kept below level 3: its deliveries' cost rows stay (SFX-8).
+const poKept = require('./lib/po-kept-rows');
 const { numeric } = require('./lib/numeric');
 const { pageRev } = require('./lib/page-rev');
 
@@ -1128,6 +1130,22 @@ module.exports = async (req, res) => {
           }
         }
 
+        // A delivery's row kept for this login after its old tab's refused
+        // order delete (api/lib/po-kept-rows.js), that this save moves the
+        // delivery off: to another job, or onto another row. The page deletes
+        // the old row beside this save, and a delete of it kept there left it
+        // on the old job with nothing naming it, charged there and on the new
+        // job both. It goes with this save's superseded rows instead.
+        {
+          const keptFor = poKept.keptLogin(payload, division);
+          if (keptFor && stored.length) {
+            const have = new Set(supersededRows.map(r => r && String(r.rowId)));
+            for (const r of await poKept.keptRowsLeft(sql, { companyCode, division, username: keptFor, stored, toWrite })) {
+              if (!have.has(r.rowId)) { supersededRows.push(r); have.add(r.rowId); }
+            }
+          }
+        }
+
         // Every order's Daily Tracking lines are re-derived from the job rows
         // before anything is stored — see "Deliveries recorded from Daily
         // Tracking" in api/lib/po-sync.js. A tab's copy is often a minute behind:
@@ -1310,6 +1328,21 @@ module.exports = async (req, res) => {
             + `, page build ${pageRev(req)}`);
         } catch { /* a log line */ }
       }
+      // The tab that sent it may be one still drawing the order's ✕ at level
+      // 2 (opened before it was hidden), whose delete also sends a DELETE of
+      // each delivery's cost row, at the same moment as this save. Those rows
+      // stay on the job: each is marked kept for this login now, so a row
+      // delete landing after this is not done, and one that landed before is
+      // put back below (api/lib/po-kept-rows.js). Only orders the save named
+      // as deleted (every page build since November names them), not one it
+      // merely left out.
+      const namedKept = refusedDeletes.filter(p => askedDeleted.has(String(p.id)));
+      const keptBy = namedKept.length ? poKept.keptLogin(payload, division) : null;
+      if (keptBy) {
+        const keptNow = new Map(toWrite.filter(p => p && p.id).map(p => [String(p.id), p]));
+        await poKept.markKept(sql, { companyCode, division, username: keptBy,
+          orders: namedKept.map(p => keptNow.get(String(p.id))).filter(Boolean) });
+      }
 
       // What the tab changed, written to the job rows from the order as stored
       // — see writeTabRows. The tab no longer PUTs those rows whole from its
@@ -1411,6 +1444,15 @@ module.exports = async (req, res) => {
       try { await _syncPOs(sql, companyCode, division, toWrite, { by: payload.username, via: putVia }); }
       catch (err) { console.error('[purchase-orders] normalize failed:', err.message); }
 
+      // The kept orders' cost rows this login's row deletes took before the
+      // marks above: put back, each linked to its delivery again (see
+      // api/lib/po-kept-rows.js for when). Written after this save, so the
+      // list the tab is sent and its version are the ones that wrote them.
+      const kept = keptBy
+        ? await poKept.settleKept(sql, { companyCode, division, username: keptBy, orderIds: namedKept.map(p => String(p.id)) })
+        : null;
+      const finalList = kept && kept.list ? kept.list : toWrite;
+
       if (rowsFailed) {
         return res.status(500).json({
           error: 'Saved, but the job\'s cost rows were not updated. It will be retried.',
@@ -1438,11 +1480,11 @@ module.exports = async (req, res) => {
       const droppedLines = gated ? gated.lines.length : 0;
       const mergedOrders = toWrite.length - (purchaseOrders.length - droppedOrders);
       const orders = newProtocol
-        ? toWrite.filter(po => po && po.id && sentById.get(String(po.id)) !== JSON.stringify(po))
+        ? finalList.filter(po => po && po.id && sentById.get(String(po.id)) !== JSON.stringify(po))
         : undefined;
       return res.json({
         ok: true,
-        updatedAt: written.length ? written[0].updated_at : null,
+        updatedAt: kept && kept.list && kept.updatedAt ? kept.updatedAt : (written.length ? written[0].updated_at : null),
         // Kept fields count too: a tab told nothing was merged adopts this
         // version, its next save skips the merge, and its stale copy of those
         // fields goes straight back out.
@@ -1476,6 +1518,9 @@ module.exports = async (req, res) => {
           id: String(p.id), po_number: p.po_number || '',
           reason: 'Deleting an order takes level 3 or admin in this division.',
         })) } : {}),
+        // Their cost rows put back on the job (above): an open page takes
+        // them back with its next read of the rows.
+        ...(kept && kept.restoredRowIds.length ? { restoredRowIds: kept.restoredRowIds } : {}),
       });
     }
 
