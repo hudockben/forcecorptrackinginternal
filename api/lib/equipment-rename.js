@@ -60,6 +60,9 @@
 //   listIds      the list's entries are { id, name } (the quarry's, mirrored
 //                by id in quarry_equipment); otherwise { name, unit_cost }
 //   listRates    false where the list keeps no rate
+// Kiewit's operator rate: entries re-rated where a rename makes a machine a
+// pickup or a pickup a machine (buildApplyStatements, the tie builders).
+const operatorRate = require('./operator-rate');
 const DIVISIONS = {
   turf: {
     label: 'Turf', listKey: 'fct_lists', listPaths: ['equipment', 'equipmentList'],
@@ -384,10 +387,12 @@ function checkRegister(rawRows, holding, opts) {
       } else if (!isTruckName(from) && isTruckName(r.newName)) {
         msg(`"${r.newName}" would count as a truck by its name (Tri-Axle or Lowboy), and "${from}" did not.`, warnings);
       }
+      // Kiewit's operator rate goes by the same test (api/lib/operator-rate.js).
+      const opRate = operatorRate.appliesTo(d);
       if (isPickupName(from) && !isPickupName(r.newName)) {
-        msg(`"${from}" counts as a pickup by its name, and "${r.newName}" does not. Its hours would move off the travel line onto the work. Put Pickup in the Type.`, warnings);
+        msg(`"${from}" counts as a pickup by its name, and "${r.newName}" does not. Its hours would move off the travel line onto the work. Put Pickup in the Type.${opRate ? ` Its ${L} entries with an employee would go to the $${operatorRate.OPERATOR_RATE} operator rate.` : ''}`, warnings);
       } else if (!isPickupName(from) && isPickupName(r.newName)) {
-        msg(`"${r.newName}" would count as a pickup by its name, and "${from}" did not: its hours would ride on the travel line.`, warnings);
+        msg(`"${r.newName}" would count as a pickup by its name, and "${from}" did not: its hours would ride on the travel line.${opRate ? ` Its ${L} entries at the $${operatorRate.OPERATOR_RATE} operator rate would go back to each employee's own rate.` : ''}`, warnings);
       }
       if (ok === INVENTORY_DEFAULT && JOB_DIVISIONS.includes(d)) {
         msg(`the Inventory tab starts every new entry on "Turf Machine" by that name. After the rename, pick "${r.newName}" on new inventory entries; old entries are renamed.`, warnings);
@@ -2139,6 +2144,11 @@ function buildApplyStatements(co, maps, opts) {
     });
   }
 
+  // Kiewit's operator rate follows a machine renamed into or out of being a
+  // pickup: the Pinetree and Mansio entries this batch renamed are re-rated
+  // (api/lib/operator-rate.js renameStatements).
+  if (has('kiewit') || has('mansio')) stmts.push(...operatorRate.renameStatements(co, BATCH_ID));
+
   // Every open job page reads its jobs and their rows again on the next
   // stamp it sees, and so takes the new names without a reload.
   stmts.push(...stampStatements(co, JOB_DIVISIONS.filter(has), o.now));
@@ -2196,7 +2206,9 @@ function originalsFromRows(rows) {
 // applying the picks moves that job's entries under the name onto the
 // machine: its daily rows, its Trucking-tab hauls (the tab and its table) and
 // its timesheets. A job left unpicked keeps the generic name. Costs do not
-// change: each row keeps its own rate.
+// change: each row keeps its own rate, but for Kiewit's operator rate, which
+// follows a generic name tied to a pickup or a pickup's to a machine
+// (api/lib/operator-rate.js renameStatements).
 //
 // A tie is a batch (kind 'tie') like a rename, undone newest first from what
 // it backed up; it leaves a job-scoped alias (equipment_job_aliases) so a tab
@@ -2533,6 +2545,8 @@ function buildTieStatements(co, ties, opts) {
       params: [co, d, T],
     });
   }
+  // Kiewit's operator rate, as a rename's (buildApplyStatements).
+  if (divs.some(operatorRate.appliesTo)) stmts.push(...operatorRate.renameStatements(co, BATCH_ID));
   stmts.push(...stampStatements(co, divs, o.now));
   return stmts;
 }
@@ -2662,6 +2676,8 @@ function buildTieUndoStatements(co, b, opts) {
            SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE ${refuse('that rename was already undone')} END AS n FROM u`,
     params: [co, X],
   });
+  // Kiewit's operator rate, as a rename's (buildApplyStatements).
+  if (divs.some(operatorRate.appliesTo)) stmts.push(...operatorRate.renameStatements(co, BATCH_ID));
   stmts.push(...stampStatements(co, divs, o.now));
   return stmts;
 }
