@@ -462,6 +462,61 @@ for (const [kind, error, status] of [['price', 'Reload', 409], ['priced-line', '
 }
 ok('the refusals that need a reload say so, as the out-of-date page line does', ['price', 'priced-line', 'cost-rows', 'busy-rows']
   .every(k => K.REFUSALS[k] && /Reload the page, then make the change again\.$/.test(K.REFUSALS[k].detail)));
+// SF-009: what a sales save is told it sent of the hidden keys depends on what
+// it sent alone, never on the stored value: a guess at a few-valued box is
+// not told right or wrong.
+{
+  const MR = require(path.join(ROOT, 'api/lib/money-redact.js'));
+  const stored = { id: 'j1', 'project-name': 'Sample Field Job A', 'contract-type': 'Lump Sum', contract_type: 'Lump Sum', prevailing_wage: true,
+    site: 'North Lot', 'exclude-from-executive': false, exclude_from_executive: false, 'exclude-from-scheduler': true, retention: '5' };
+  const guesses = [['contract-type', 'Lump Sum', 'Unit Price'], ['contract_type', 'Lump Sum', 'T&M'], ['prevailing_wage', true, false],
+    ['site', 'North Lot', 'South Lot'], ['exclude-from-executive', false, true], ['exclude_from_executive', false, true],
+    ['exclude-from-scheduler', true, false], ['retention', '5', '10']];
+  for (const [k, right, wrong] of guesses) {
+    const a = K.salesKeysChanged({ id: 'j1', 'end-date': '2027-06-01', [k]: right }, stored);
+    const b = K.salesKeysChanged({ id: 'j1', 'end-date': '2027-06-01', [k]: wrong }, stored);
+    ok(`salesKeysChanged, ${k}: the same answer for a right and a wrong guess, the key named (regression: a right guess named nothing)`,
+      J(a) === J(b) && J(a) === J([k]), `${J(a)} / ${J(b)}`);
+  }
+  const blank = K.salesKeysChanged({ id: 'j1', site: '' }, { id: 'j1' });
+  ok('…a blank sent where none is stored is named too: sent is what counts', J(blank) === J(['site']), J(blank));
+  const every = K.salesKeysChanged(Object.fromEntries(MR.SALES_HIDDEN_JOB_KEYS.map(k => [k, 'x'])), stored);
+  ok('…every hidden key sent is named, in the list\'s order', J(every) === J(MR.SALES_HIDDEN_JOB_KEYS), J(every));
+  // A copy read by the sales level (marked) is read without them: one it
+  // sends was put on it (the person's change put back after a Conflict, which
+  // the job pages show the grey line for), so it is named, the card's keys
+  // too. But its Field Type and Scope of Work: kept without a word, as the
+  // job pages tell the person themselves (_JOB_KEPT_QUIET).
+  const inOrder = keys => MR.SALES_HIDDEN_JOB_KEYS.filter(k => keys.includes(k));
+  for (const [what, v] of [['the job\'s own value', '5'], ['a guess', '10'], ['blank', '']]) {
+    const own = K.salesKeysChanged({ id: 'j1', [MR.SALES_COPY_MARKER]: true, site: 'South Lot', retention: v, pinned: true,
+      'field-type': 'Sample Field Type', 'scope-of-work': 'Sample Scope' }, stored);
+    ok(`…a copy read by the sales level sending the retention as ${what}, a site and a pin: all three named, its Field Type and Scope of Work not`,
+      J(own) === J(inOrder(['retention', 'site', 'pinned'])), J(own));
+  }
+  for (const [what, site, type] of [['the job\'s own values', 'North Lot', 'Lump Sum'], ['guesses', 'South Lot', 'Unit Price']]) {
+    const ownCard = K.salesKeysChanged({ id: 'j1', [MR.SALES_COPY_MARKER]: true, site, 'contract-type': type, pm: 'Test Foreman One' }, stored);
+    ok(`…one sending the card's keys alone as ${what}: each named (regression: none, so a card change put back after a Conflict was dropped without a word)`,
+      J(ownCard) === J(inOrder(['contract-type', 'site', 'pm'])), J(ownCard));
+  }
+  const ownQuiet = K.salesKeysChanged({ id: 'j1', [MR.SALES_COPY_MARKER]: true, 'field-type': 'Sample Field Type', 'scope-of-work': 'Sample Scope' }, stored);
+  ok('…its Field Type and Scope of Work alone: none named (the job pages say so themselves)', J(ownQuiet) === '[]', J(ownQuiet));
+  const otherQuiet = K.salesKeysChanged({ id: 'j1', 'field-type': 'Sample Field Type', 'scope-of-work': 'Sample Scope' }, stored);
+  ok('…sent from a copy other than the sales level\'s own: both named', J(otherQuiet) === J(inOrder(['field-type', 'scope-of-work'])), J(otherQuiet));
+  ok('…none where either is not a record', J(K.salesKeysChanged(null, stored)) === '[]' && J(K.salesKeysChanged({ site: 'x' }, null)) === '[]');
+  ok('…nor where nothing hidden is sent', J(K.salesKeysChanged({ id: 'j1', 'end-date': '2027-06-01' }, stored)) === '[]');
+}
+// SF-043: a sales save's kept lines ask nobody to reload. The stored values
+// are kept on the server, and an open tab is not asked to reload (owner's
+// rule, 2026-12-04).
+{
+  const lines = ['SALES_KEPT_DETAIL', 'SALES_KEPT_CARD_DETAIL', 'SALES_KEPT_BOTH_DETAIL'].map(n => [n, K[n]]);
+  ok('the three sales kept lines: none says Reload (regression: each ended "Reload the page.")',
+    lines.every(([, t]) => typeof t === 'string' && t && !/reload/i.test(t)), J(lines));
+  ok('…each still says what was kept and that the rest was saved', lines.every(([, t]) => / so (they were|it was) kept as (they were|it was)\. Your other changes were saved\.$/.test(t)), J(lines));
+  ok('…and salesKeptDetail picks among them by what was kept', K.salesKeptDetail(['retention']) === K.SALES_KEPT_DETAIL
+    && K.salesKeptDetail(['site']) === K.SALES_KEPT_CARD_DETAIL && K.salesKeptDetail(['retention', 'site']) === K.SALES_KEPT_BOTH_DETAIL);
+}
 // A job save that lost to others' saves every round stored nothing, and
 // nothing sends it again: the page's next read of the job puts the server's
 // copy over its own. So the answer promises no later save.

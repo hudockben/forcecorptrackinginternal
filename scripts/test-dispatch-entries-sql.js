@@ -641,9 +641,11 @@ async function t2b() {
   assert('…the same restore while the day is still the office\'s today: lands', r.statusCode === 200 && hauls(await blob(K)).p1, show(r));
   // The call, by the Scheduler level (the owner's answer of 2026-12-25).
   const legacyCall = await truck(U.legacy, { key: K, base: { [PAST]: [bare(h.p2.row)] }, rows: { [PAST]: [Object.assign(bare(h.p2.row), { notes: 'legacy call' })] } });
-  assert('a login with no role map: its call stores nothing (200, the id in notSaved, no date in the answer)',
-    legacyCall.statusCode === 200 && hauls(await blob(K)).p2.row.notes === 'platform' && Array.isArray(legacyCall.body.notSaved)
-      && legacyCall.body.notSaved.includes('p2') && !JSON.stringify(legacyCall.body).includes(PAST), show(legacyCall));
+  // Refused outright, as the Scheduler page turns it away (auth.js
+  // mapOnlyHeld, NEW-5): before, let through to store nothing.
+  assert('a login with no role map: its call refused (403), nothing stored, no date in the answer',
+    legacyCall.statusCode === 403 && legacyCall.body && legacyCall.body.error === 'Scheduler access required'
+      && hauls(await blob(K)).p2.row.notes === 'platform' && !JSON.stringify(legacyCall.body).includes(PAST), show(legacyCall));
   const l1Call = await truck(U.sched1, { key: K, base: {}, rows: { [PAST]: [{ id: 'p6', driver: 'Driver Seven' }] } });
   assert('a Scheduler level 1 call stores nothing: 200, its add\'s id in deleted and notSaved',
     l1Call.statusCode === 200 && !hauls(await blob(K)).p6 && l1Call.body.deleted.includes('p6') && l1Call.body.notSaved.includes('p6'), show(l1Call));

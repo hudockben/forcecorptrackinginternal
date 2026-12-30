@@ -493,8 +493,12 @@ async function checkStored(label, prefix) {
     assert('moved down: the job saved once, taken (200)', moved.length === 1 && moved[0].status === 200, J(moved));
     assert('moved down: the stored contract kept as it was', v && v['contract-amount'] === '250000', J(v && v['contract-amount']));
     b = await banner(tab.page);
-    assert('moved down: the save banner says the contract was kept, and to reload', b.shown && /cannot change a job's contract or invoices/.test(b.text)
-      && /Reload the page/.test(b.text) && !/kept locally/.test(b.text), J(b));
+    // The level 2 copy carries the card too, and each hidden key a sales save
+    // sends is named whatever its value (SF-009): the line for both. It asks
+    // for no reload (SF-043): the stored values are kept on the server.
+    assert('moved down: the save banner says the contract and card were kept, and asks for no reload', b.shown
+      && b.text.endsWith(require(path.join(ROOT, 'api/lib/job-money-keep.js')).SALES_KEPT_BOTH_DETAIL)
+      && !/reload/i.test(b.text) && !/kept locally/.test(b.text), J(b));
     assert('moved down: no page error', tab.errors.length === 0, J(tab.errors));
     await q('UPDATE users SET division_roles = $1::jsonb WHERE company_code = $2 AND username = $3', [JSON.stringify(PEOPLE.l2), CO, 'salesbr_l2']);
     await tab.ctx.close();

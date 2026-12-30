@@ -196,6 +196,8 @@ async function cleanUp() {
     ok('…and says why on hover', /1 scheduled report needs attention/.test(await page.$eval('#addUserBtn', b => b.title)));
 
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await page.waitForFunction(() => document.getElementById('muTabCountReports').textContent === '1', { timeout: 8000 }).catch(() => {});
     ok('the Auto Reports tab carries the count', await page.$eval('#muTabCountReports', e => e.textContent) === '1');
 

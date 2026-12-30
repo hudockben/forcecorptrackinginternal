@@ -202,6 +202,8 @@ async function seed() {
 
     console.log('\nOpening Manage System');
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await page.waitForFunction(() => !document.getElementById('dcAlert').hidden, { timeout: 8000 }).catch(() => {});
     let a = await alertState();
     ok('the line above the tabs says what came back', !a.hidden && a.text.startsWith('Data check: 1 job and 1 Daily Tracking entry came back after they were deleted.'), JSON.stringify(a));
@@ -347,6 +349,8 @@ async function seed() {
     ok('  and once you leave it, the line goes', await page.$eval('#dcAlert', el => el.hidden));
     await page.click('.modal-close');
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await sleep(1200);
     ok('opened again: no line', await page.$eval('#dcAlert', el => el.hidden));
 
@@ -358,6 +362,8 @@ async function seed() {
       VALUES ('cbui-u1', 'u1', $1, 'turf', '2025-08-01', '2026-12-03T11:00:00Z', '2026-12-03T11:00:00Z', 'Dale', 30, 8)`, [CO]);
     await page.click('.modal-close');
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await page.waitForFunction(() => !document.getElementById('dcAlert').hidden, { timeout: 8000 }).catch(() => {});
     const again = await page.$eval('#dcAlert', el => el.innerText.trim());
     ok('back again: so is the line', /^Data check: 1 job came back after it was deleted\./.test(again), again);
@@ -366,6 +372,8 @@ async function seed() {
       await page.click('.modal-close');
       const before = checkCalls;
       await page.click('#addUserBtn');
+      // Manage System asks the server first (SF-010): the window opens once it answers.
+      await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
       await page.waitForFunction(() => document.getElementById('dcAlert').hidden, { timeout: 8000 }).catch(() => {});
       await sleep(300);
       ok(`answered ${status}: nothing above the tabs, not even the last answer`, checkCalls > before && await page.$eval('#dcAlert', el => el.hidden), checkCalls - before);
