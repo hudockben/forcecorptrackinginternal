@@ -235,7 +235,7 @@
     <div class="panel">
       <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">
         <span>Database Sync</span>
-        <span style="font-size:0.65rem;color:#555;text-transform:none;letter-spacing:0;font-weight:400">Mirrors all app data into normalized tables for backup &amp; retrieval</span>
+        <span style="font-size:0.65rem;color:#555;text-transform:none;letter-spacing:0;font-weight:400">Fills the table copies from the saved lists (not tickets or purchase orders)</span>
       </div>
       <div style="display:flex;gap:1rem;align-items:flex-end;flex-wrap:wrap">
         <div class="field" style="flex:1;min-width:160px">
@@ -250,8 +250,9 @@
         <div id="sync-stats-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0.5rem"></div>
       </div>
       <div style="font-size:0.72rem;color:#444;line-height:1.5">
-        Runs automatically on first login after each deploy. Use this button to manually re-sync
-        or recover after an outage. Safe to run any time — all writes are upserts.
+        Also runs by itself at sign-in while the job copy is empty, with the same rules. Use this
+        button to re-sync or recover after an outage. Nothing is deleted without a copy: a table whose
+        list is empty or could not be read is left as it is. Tickets and purchase orders are not rebuilt here.
       </div>
     </div>
   </div>
@@ -444,15 +445,28 @@ document.getElementById('sync-btn').addEventListener('click', async () => {
         projects: 'Projects', bid_items: 'Bid Items', employees: 'Employees',
         equipment: 'Equipment', suppliers: 'Suppliers',
         purchase_orders: 'Purchase Orders', po_deliveries: 'PO Deliveries',
-        inventory_items: 'Inventory Items',
+        inventory_items: 'Inventory Items', cost_items: 'Cost Rows',
+        scale_manual_entries: 'Scale Entries', intercompany_companies: 'Intercompany Companies',
+        intercompany_billing_entries: 'Intercompany Billing', trucking_entries: 'Trucking Entries',
       };
+      // Each table's word (synced, kept, could not be read), where the server
+      // sends one: a table it could not read was left as it was, in amber. A
+      // kept table was left as it was with nothing to write: its figure is the
+      // word, not the 0 rows written, which read as "none".
+      const tables = data.tables || {};
       const statsEl = document.getElementById('sync-stats-grid');
-      statsEl.innerHTML = Object.entries(data.stats || {}).map(([k, v]) => `
-        <div style="background:#0a0a0f;border:1px solid #2a2a3a;border-radius:4px;padding:0.5rem 0.75rem">
-          <div style="font-size:1.1rem;font-weight:700;color:#4ade80">${v}</div>
-          <div style="font-size:0.65rem;color:#666;text-transform:uppercase;letter-spacing:0.08em;margin-top:0.1rem">${labels[k] || k}</div>
-        </div>
-      `).join('');
+      statsEl.innerHTML = Object.entries(data.stats || {}).map(([k, v]) => {
+        const word = tables[k] || '';
+        const unread = typeof v !== 'number' || word === 'could not be read';
+        const kept = !unread && word === 'kept';
+        return `
+        <div style="background:#0a0a0f;border:1px solid ${unread ? '#f59e0b' : '#2a2a3a'};border-radius:4px;padding:0.5rem 0.75rem">
+          <div style="font-size:${unread || kept ? '0.8rem' : '1.1rem'};font-weight:700;color:${unread ? '#fbbf24' : '#4ade80'}">${esc(kept ? word : v)}</div>
+          <div style="font-size:0.65rem;color:#666;text-transform:uppercase;letter-spacing:0.08em;margin-top:0.1rem">${esc(labels[k] || k)}</div>
+          ${word && !unread && !kept ? `<div style="font-size:0.65rem;color:#94a3b8;margin-top:0.1rem">${esc(word)}</div>` : ''}
+        </div>`;
+      }).join('') + (Array.isArray(data.notes) ? data.notes.map(n => `
+        <div style="grid-column:1/-1;font-size:0.72rem;color:#94a3b8">${esc(n)}</div>`).join('') : '');
       document.getElementById('sync-stats').style.display = 'block';
     } else {
       showResult('sync-result', data.error || 'Sync failed.', false);

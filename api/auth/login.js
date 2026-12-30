@@ -3,7 +3,7 @@
 const { neon }   = require('@neondatabase/serverless');
 const bcrypt     = require('bcryptjs');
 const jwt        = require('jsonwebtoken');
-const { syncProjects, syncLists, syncPurchaseOrders, syncInventory } = require('../lib/sync-normalized');
+const { syncProjects, syncLists, syncInventory } = require('../lib/sync-normalized');
 // What a sign-in grants is decided in one place, because requireAuth applies
 // the same rule to the account on every request afterwards: a token that
 // disagreed with it would be a device whose screens and server disagreed.
@@ -13,8 +13,18 @@ const { accessFromRow } = require('../lib/auth');
  * Background sync — runs after login if the projects table has no rows for
  * this company (i.e. first login after a fresh deploy). Fire-and-forget:
  * never delays the login response or throws to the caller.
+ *
+ * Only Turf jobs fill the projects table, so a company with none reruns this
+ * at every sign-in, whoever signs in. It keeps what the admin "Run Sync"
+ * keeps (api/admin/sync-db.js): purchase orders are not rebuilt from the old
+ * single order list (fct_purchase_orders), which no page saves and which
+ * wrote old orders and deliveries over the current ones; and the inventory
+ * copy is rebuilt with `{ keep: true }`, so an empty or unread list leaves it
+ * as it is, every row a rebuild takes away is copied first (reason
+ * 'sign-in-sync', with the login whose sign-in ran it), and a copy that
+ * already holds the list is left alone.
  */
-async function autoSyncIfNeeded(companyCode) {
+async function autoSyncIfNeeded(companyCode, username) {
   try {
     const sql = neon(process.env.DATABASE_URL);
 
@@ -26,12 +36,14 @@ async function autoSyncIfNeeded(companyCode) {
       `${companyCode}:fct_projects`,
       `${companyCode}:fct_projects_index`,
       `${companyCode}:fct_lists`,
-      `${companyCode}:fct_purchase_orders`,
       `${companyCode}:fct_inventory`,
     ];
-    const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
-    const blobs = {};
-    rows.forEach(r => { blobs[r.key] = r.value; });
+    const rows = await sql`
+      SELECT key, value,
+             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+        FROM app_data WHERE key = ANY(${keys})`;
+    const blobs = {}, versions = {};
+    rows.forEach(r => { blobs[r.key] = r.value; versions[r.key] = r.version; });
 
     const projectBlobs = await sql`
       SELECT key, value FROM app_data
@@ -45,8 +57,9 @@ async function autoSyncIfNeeded(companyCode) {
       if (row.value) await syncProjects(sql, companyCode, row.value);
     }
     await syncLists(sql, companyCode, blobs[`${p}fct_lists`] || {});
-    await syncPurchaseOrders(sql, companyCode, blobs[`${p}fct_purchase_orders`] || []);
-    await syncInventory(sql, companyCode, blobs[`${p}fct_inventory`] || []);
+    await syncInventory(sql, companyCode, blobs[`${p}fct_inventory`], null, {
+      keep: true, by: username || null, reason: 'sign-in-sync', version: versions[`${p}fct_inventory`],
+    });
 
     await sql`
       INSERT INTO app_data (key, value, updated_at)
@@ -160,7 +173,7 @@ module.exports = async (req, res) => {
     );
 
     // Trigger background backfill on first login after deploy (no await — never delays login)
-    autoSyncIfNeeded(cleanCode);
+    autoSyncIfNeeded(cleanCode, user.username);
 
     return res.json({
       ok: true,

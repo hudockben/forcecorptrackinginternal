@@ -141,10 +141,19 @@ const ALLOWED_KEYS = ['fct_projects', 'fct_projects_index', 'fct_lists', 'fct_co
 //                            here skipped its checks (no empty log, no save
 //                            without the drivers, customers and units), so
 //                            `{}` stored empty rosters over the office's.
+//   fct_trucking             Turf's old single ticket list, from before each
+//                            division kept its own (fct_trucking:<division>,
+//                            saved through /api/trucking). No page build from
+//                            5 on saves it here (the job pages keep it in the
+//                            browser alone); a save of it rewrote the second
+//                            ticket copy of every division from that one list
+//                            (the sync it took deleted each division's tickets
+//                            the list left out), with no copy kept.
 const NOT_WRITTEN_HERE = Object.freeze({
   fct_purchase_orders: 'The old purchase order list cannot be saved here. Purchase orders are saved from the Purchase Orders tab.',
   fct_truck_division: 'Truck Tracking is saved from the Trucking page, not here.',
   fct_truck_division_lists: 'The Trucking rosters are saved from the Trucking page, not here.',
+  fct_trucking: 'The old ticket list cannot be saved here. Tickets are saved from each division\'s Trucking tab.',
 });
 // The divisions' pick-list blobs: one object holding the employee roster, the
 // equipment list, suppliers, cost codes and the rest, each as an array. A PUT
@@ -287,10 +296,11 @@ const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isAr
 // answered as before.
 const mayArchiveJob = (payload, division) => division === 'turf' && mayPriceBid(payload, division);
 // Turf's trucking entries as they were kept before each division had its own
-// list (api/trucking.js). Nothing current reads or saves it here, but it is
-// still readable, under the Trucking division's grant (auth.js). Its rates are
-// trucking money, which the sales level is not sent: read by a caller who is
-// sales in Turf, whose entries these are, its entries come without `rate`, as
+// list (api/trucking.js). Nothing current reads it here, and it is not saved
+// here (NOT_WRITTEN_HERE), but it is still readable, under the Trucking
+// division's grant (auth.js). Its rates are trucking money, which the sales
+// level is not sent: read by a caller who is sales in Turf, whose entries
+// these are, its entries come without `rate`, as
 // from /api/trucking. (A sales value in Trucking reads as no access there,
 // auth.js accessFromRow, so such a caller is refused the key.) Each division
 // checked for access first: levelFor falls back to the account's role in any

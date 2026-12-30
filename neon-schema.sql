@@ -3847,6 +3847,23 @@ CREATE TABLE IF NOT EXISTS trucking_entries_cleared (
     PRIMARY KEY (company_code, division, id, cleared_at)
 );
 
+-- Rows the admin "Run Sync" took away (api/admin/sync-db.js): a second copy
+-- it rebuilds whole from its list (cost_items, inventory_items) keeps every
+-- row it removes here first, whole, in the same statement as the delete
+-- (api/lib/sync-normalized.js, reason 'admin-sync'), with who ran it: the way
+-- back, if one is ever needed. Nothing sweeps it. Additive only, safe to apply
+-- as often as a deploy likes.
+CREATE TABLE IF NOT EXISTS mirror_rows_cleared (
+    company_code  TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    table_name    TEXT        NOT NULL,
+    entry         JSONB       NOT NULL,
+    cleared_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    cleared_by    TEXT,
+    reason        TEXT        NOT NULL DEFAULT 'admin-sync'
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_rows_cleared_company
+  ON mirror_rows_cleared (company_code, table_name, cleared_at);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY — outside documents Mathis can search and read
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
