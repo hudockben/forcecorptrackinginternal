@@ -141,6 +141,9 @@ async function setup() {
   }
 }
 async function teardown() {
+  await q(`DELETE FROM record_tombstone_rejects WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM record_tombstones WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM trucking_entries_cleared WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM daily_tracking WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM trucking_entries WHERE company_code = $1`, [CO]);
   await q(`DELETE FROM timesheet_entries WHERE company_code = $1`, [CO]);
@@ -167,6 +170,9 @@ const tab = division => read('fct_trucking:' + division);
 const entryOf = async (division, id) => ((await tab(division)) || []).find(e => e && e.id === id) || {};
 const mirror = async division => Object.fromEntries((await q(
   `SELECT id, rate::float8 AS rate FROM trucking_entries WHERE company_code = $1 AND division = $2`, [CO, division])).map(r => [r.id, r.rate]));
+// What the server logged of a ticket a save sent and did not take (record_tombstone_rejects).
+const rejected = async (division, id) => q(`SELECT answer, payload FROM record_tombstone_rejects WHERE company_code = $1
+  AND kind = 'trucking_ticket' AND scope = $2 AND record_id = $3 ORDER BY id`, [CO, 'fct_trucking:' + division, id]);
 const rowRate = async rowId => { const r = await q(`SELECT equip_unit_cost::float8 AS v FROM daily_tracking WHERE row_id = $1`, [rowId]); return r.length ? r[0].v : undefined; };
 
 const E = (id, extra) => Object.assign({ id, tr_number: 'TR-' + id, driver: 'Dale', truck_type: 'Dump Truck 7', project_id: '',
@@ -202,11 +208,20 @@ async function testSales() {
   assert('entries sent with no rate at all (a tab that was sent none): every stored rate kept',
     r.statusCode === 200 && all.map(e => e.rate).join(',') === '100,88,1', JSON.stringify(all.map(e => e.rate)));
 
+  // Sales add no ticket (the Trucking tab gives them no Add): a whole save holding a new one answers it
+  // deleted and logs it 'not-added', with whatever rate was sent; nothing is priced (SFX-6).
   r = await save(U.T_SALES, [...BASE(), E('e9', { truck_type: 'Excavator 5', rate: '999' })]);
-  assert('a new entry, Excavator 5, 999 sent: the list\'s 210 (sales sees no rate, so any list name fills)',
-    r.statusCode === 200 && (await entryOf('turf', 'e9')).rate === '210', JSON.stringify(await entryOf('turf', 'e9')));
+  let log = await rejected('turf', 'e9');
+  assert('a new entry, Excavator 5, 999 sent: not added (sales add no ticket), answered deleted, logged not-added with no rate (sales\' 999 kept nowhere); the list as it was',
+    r.statusCode === 200 && same(r.body.deleted, ['e9']) && !(await entryOf('turf', 'e9')).id
+    && (await tab('turf')).map(e => e.id).join(',') === 'e1,e2,e3'
+    && log.length === 1 && log[0].answer === 'not-added' && log[0].payload.truck_type === 'Excavator 5' && !('rate' in log[0].payload),
+    show(r) + ' ' + JSON.stringify(log));
   r = await save(U.T_SALES, [...BASE(), E('e10', { truck_type: 'Rental Truck', rate: '50' })]);
-  assert('a new entry of a type not on the list, 50 sent: no rate', r.statusCode === 200 && (await entryOf('turf', 'e10')).rate === '', JSON.stringify(await entryOf('turf', 'e10')));
+  log = await rejected('turf', 'e10');
+  assert('a new entry of a type not on the list, 50 sent: not added either, logged not-added',
+    r.statusCode === 200 && same(r.body.deleted, ['e10']) && !(await entryOf('turf', 'e10')).id
+    && log.length === 1 && log[0].answer === 'not-added', show(r) + ' ' + JSON.stringify(log));
 
   await fresh();
   r = await save(U.T_SALES, edit(BASE(), 'e1', { truck_type: 'Tri-Axle 12', rate: '100' }));
@@ -382,10 +397,19 @@ async function testReads() {
   await put('fct_trucking:turf', []);
   await q(`DELETE FROM trucking_entries WHERE company_code = $1 AND division = 'turf'`, [CO]);
   await q(`INSERT INTO trucking_entries (id, company_code, division, truck_type, rate, hours, status) VALUES ('t1', $1, 'turf', 'Dump Truck 7', 100, 8, 'pending')`, [CO]);
+  // t1 is a leftover (in the table, on no stored list): no save puts it back, sales' least of all (SFX-6).
   let r = await save(U.T_SALES, [E('t1', { rate: '999' })]);
-  assert('an empty list stored, the table still holding 100: sales\' 999 not taken, the ticket priced as a new one (the list\'s 88)', r.statusCode === 200 && parseFloat((await entryOf('turf', 't1')).rate) === 88, show(r) + ' ' + JSON.stringify(await tab('turf')));
+  const kept = await q(`SELECT entry FROM trucking_entries_cleared WHERE company_code = $1 AND id = 't1'`, [CO]);
+  assert('an empty list stored, the table still holding 100 (a leftover): sales\' save answered deleted, t1 not put back; the save sets it aside, kept whole at 100',
+    r.statusCode === 200 && same(r.body.deleted, ['t1']) && (await tab('turf')).length === 0
+    && kept.length === 1 && parseFloat(kept[0].entry.rate) === 100 && (await rejected('turf', 't1')).some(j => j.answer === 'deleted'),
+    show(r) + ' ' + JSON.stringify(await tab('turf')) + ' ' + JSON.stringify(kept));
+  // Its own seed: no list row at all (the table is the list then), the table holding t1 at 100.
   await q(`DELETE FROM app_data WHERE key = $1`, [CO + ':fct_trucking:turf']);
-  await q(`UPDATE trucking_entries SET rate = 100 WHERE company_code = $1 AND id = 't1'`, [CO]);
+  await q(`DELETE FROM record_tombstones WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM trucking_entries_cleared WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM trucking_entries WHERE company_code = $1 AND division = 'turf'`, [CO]);
+  await q(`INSERT INTO trucking_entries (id, company_code, division, truck_type, rate, hours, status) VALUES ('t1', $1, 'turf', 'Dump Truck 7', 100, 8, 'pending')`, [CO]);
   r = await save(U.T_L2, [E('t1', { rate: '' })]);
   assert('no list stored at all: level 2\'s blank keeps the table\'s 100', r.statusCode === 200 && parseFloat((await entryOf('turf', 't1')).rate) === 100, JSON.stringify(await tab('turf')));
 
@@ -507,8 +531,13 @@ async function testLinkedRows() {
     await fresh();
     r = await save(U[who], [...BASE(), E('e20', Object.assign({ project_id: JOB, tr_row_id: 'R15EXC' }, extra))]);
     const e = await entryOf('turf', 'e20');
-    assert(`${who}: a new entry naming that row: saved, the row still 120, the entry not linked to it`,
-      r.statusCode === 200 && (await rowRate('R15EXC')) === 120 && e.id === 'e20' && e.tr_row_id === undefined,
+    // Level 1 and sales add no ticket (SFX-6): theirs is answered deleted and logged not-added.
+    const adds = who === 'T_L2';
+    assert(adds ? `${who}: a new entry naming that row: saved, the row still 120, the entry not linked to it`
+      : `${who}: a new entry naming that row: not added (answered deleted, logged not-added), the row still 120`,
+      r.statusCode === 200 && (await rowRate('R15EXC')) === 120
+      && (adds ? e.id === 'e20' && e.tr_row_id === undefined
+        : !e.id && same(r.body.deleted, ['e20']) && (await rejected('turf', 'e20')).some(j => j.answer === 'not-added')),
       `${show(r)} row ${await rowRate('R15EXC')} entry ${JSON.stringify(e)}`);
   }
   await fresh([...BASE(), E('e21', { project_id: JOB, tr_row_id: 'R15ROW2' })]);
