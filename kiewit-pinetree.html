@@ -2973,7 +2973,7 @@
   <div class="legend" style="padding:0.4rem 1.25rem;border-top:1px solid var(--border)">
     <span><span class="dot dot-calc"></span> Calculated</span>
     <span>Labor Cost = Rate &times; Labor Hours (an employee who ran a machine other than a pickup: the operator rate)</span>
-    <span>Equip Total = Unit Cost &times; Equip Hours (a machine is charged at least 4 hrs a day across this division&rsquo;s jobs: <span class="dr-min-legend">4-hr min</span>)</span>
+    <span>Equip Total = Unit Cost &times; Equip Hours (a machine other than a pickup is charged at least 4 hrs a day across this division&rsquo;s jobs: <span class="dr-min-legend">4-hr min</span>)</span>
     <span>Total = Labor + Equip + Material</span>
   </div>
 </div>
@@ -29152,9 +29152,11 @@ const defaultDailyRow = () => ({
 // every job of this division are added up, and a day above 0 and under 4 is
 // topped up to 4 once, on the entry with the most hours on the job with the
 // most hours that day (ties: job id, then entry id), priced at that entry's
-// own rate. Trucking keeps its own pricing: job class Trucking, a payroll
-// haul ("Haul — …") and a payroll row naming a Tri-Axle or Lowboy neither
-// count nor carry one. Nothing is stored: worked out from the rows in hand,
+// own rate. Pickups (by name, "Pickup"/"Pick-up": the owner's call of
+// 2026-12-29, their hours are the drive to the site and back) are charged
+// the hours they ran, and Trucking keeps its own pricing: job class
+// Trucking, a payroll haul ("Haul — …") and a payroll row naming a Tri-Axle
+// or Lowboy neither count nor carry one. Nothing is stored: worked out from the rows in hand,
 // every job's (the whole history is read at load), so an edit moves it.
 // api/lib/equipment-day-minimum.js and the view daily_equip_minimum hold the
 // same rule for the server's figures (scripts/test-equipment-day-minimum-sql.js
@@ -29172,6 +29174,7 @@ function _eqDayMinimums(jobs) {
       if (!r || typeof r !== 'object') return;
       const machine = key(r.equipment), date = String(r.date || '').slice(0, 10);
       if (!machine || !date) return;
+      if (/\bpick\s*-?\s*ups?\b/i.test(String(r.equipment))) return;
       if (String(r.job_class == null ? '' : r.job_class).trim().toLowerCase() === 'trucking') return;
       if (/^\s*haul\s*[—–-]\s/i.test(String(r.field_type == null ? '' : r.field_type))) return;
       const id = String(r.id == null ? '' : r.id);

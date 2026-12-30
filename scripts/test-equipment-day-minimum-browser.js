@@ -20,6 +20,8 @@
  *      Equipment Utilization tab's machine cost
  *   4  below level 3 the cost cells are not drawn, and nothing breaks
  *   5  Turf (tracker.html) has no minimum
+ *   6  a pickup is charged the hours it ran (the owner's call: its hours are
+ *      the drive to the site and back)
  *
  * Fail before the change: 1's tags and dollars, 2, 3 (and 4 has nothing
  * to check then but the errors).
@@ -74,6 +76,7 @@ const ROWS = [
   eq('r5', 'p2', D1, 'Volvo A40 Truck - 0001', 1.5, 140),
   eq('r6', 'p1', D1, 'Mack GU713 Tri-Axle - 0634', 2, 121, { job_class: 'Trucking' }), // Trucking: none
   eq('r7', 'p2', D2, 'Light Plant - 61', 1, 40, { total_cost: '500' }), // an imported total: 3 more on top
+  eq('r8', 'p2', D2, 'Chevrolet 3500 Pickup - 0042', 2, 20),          // a pickup: the hours it ran, none
 ];
 const MACHINES = [...new Set(ROWS.map(r => r.equipment))].map(name => ({ name, unit_cost: 100 }));
 
@@ -218,6 +221,8 @@ async function run(browser, cfg, role) {
   ok('the totals row follows ($484 + $400 + $350 + $242 = $1,476.00)', tot2 === '$1,476.00', tot2);
 
   // ── 3. The other figures ────────────────────────────────────────────────
+  const r8 = await calc('r8');
+  ok('a pickup\'s 2-hour day: charged the 2 hours it ran ($40), no minimum (the drive to the site and back)', r8 && r8.min === 0 && close(r8.equip, 40), r8);
   const r7 = await calc('r7');
   ok('an imported total of $500 takes the 3 hours\' top-up on top ($620.00)', r7 && close(r7.min, 3) && close(r7.row, 620), r7);
   const agg = await E(() => { const a = _buildEquipAgg({}); return { exc: a['Cat 315 Excavator - 1234'], volvo: a['Volvo A40 Truck - 0001'] }; });

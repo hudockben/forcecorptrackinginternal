@@ -268,11 +268,13 @@ console.log('\n══════════ neon-schema.sql: the Mathis librar
   const view = at(/^CREATE OR REPLACE VIEW daily_equip_minimum\b/);
   const backup = at(/^CREATE TABLE IF NOT EXISTS daily_operator_rate_backup\b/);
   const backfill = at(/INSERT INTO daily_operator_rate_backup/);
-  assert('the Kiewit 4-hour view and the operator rate table and backfill are each there once',
-    view >= 0 && backup >= 0 && backfill >= 0 && all.filter(s => /daily_equip_minimum AS/.test(s)).length === 1
-      && all.filter(s => /daily_operator_rate_backup/.test(s)).length === 2, J({ view, backup, backfill }));
-  assert('…all three above the first Mathis library statement, in their order (view, table, backfill)',
-    firstLib > 0 && view < backup && backup < backfill && backfill < firstLib, J({ view, backup, backfill, firstLib }));
+  // PR 683: the step that puts a kept rate back on an entry no longer an operator's.
+  const restore = at(/DELETE FROM daily_operator_rate_backup/);
+  assert('the Kiewit 4-hour view and the operator rate table, backfill and restore are each there once',
+    view >= 0 && backup >= 0 && backfill >= 0 && restore >= 0 && all.filter(s => /daily_equip_minimum AS/.test(s)).length === 1
+      && all.filter(s => /daily_operator_rate_backup/.test(s)).length === 3, J({ view, backup, backfill, restore }));
+  assert('…all four above the first Mathis library statement, in their order (view, table, backfill, restore)',
+    firstLib > 0 && view < backup && backup < backfill && backfill < restore && restore < firstLib, J({ view, backup, backfill, restore, firstLib }));
   assert('…and every statement from the first library one on is a library one',
     all.slice(firstLib).every(s => /mathis_library_|mathis_plan_/.test(s)),
     all.slice(firstLib).filter(s => !/mathis_library_|mathis_plan_/.test(s)).map(s => s.slice(0, 60)).join(' | '));

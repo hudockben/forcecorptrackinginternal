@@ -3861,9 +3861,12 @@ CREATE TABLE IF NOT EXISTS trucking_entries_cleared (
 --   a day = one machine (name with case and spacing folded) on one date in
 --   one division, its hours on every job added up; above 0 and under 4 it is
 --   topped up to 4 on the entry with the most hours on the job with the most
---   hours that day (ties: job id, then entry id, in byte order). Trucking
---   keeps its own pricing: job class Trucking, a payroll haul's "Haul - "
---   field type, and a payroll row naming a Tri-Axle or Lowboy are left out.
+--   hours that day (ties: job id, then entry id, in byte order). Pickups
+--   (by name, "Pickup"/"Pick-up": the owner's call of 2026-12-29, their hours
+--   are the drive to the site and back) are charged the hours they ran, and
+--   Trucking keeps its own pricing: job class Trucking, a payroll haul's
+--   "Haul - " field type, and a payroll row naming a Tri-Axle or Lowboy are
+--   left out.
 --   Entries of a job whose record was deleted are left out.
 -- Every level of the view partitions by company_code and division first, so
 -- a reader's company and division reach the scan of daily_tracking.
@@ -3887,6 +3890,7 @@ FROM (
       FROM daily_tracking dt
       WHERE dt.division IN ('kiewit', 'mansio')
         AND btrim(regexp_replace(COALESCE(dt.equipment, ''), '\s+', ' ', 'g')) <> ''
+        AND dt.equipment !~* '\mpick\s*-?\s*ups?\M'
         AND lower(btrim(COALESCE(dt.job_class, ''))) <> 'trucking'
         AND COALESCE(dt.field_type, '') !~* '^\s*haul\s*[—–-]\s'
         AND NOT ((dt.timesheet_entry_id IS NOT NULL OR COALESCE(dt.row_id, '') ~ '^ts[0-9]+-')
@@ -3906,7 +3910,7 @@ WHERE d.rk = 1 AND d.hrs > 0 AND d.ran_hours > 0 AND d.ran_hours < 4;
 -- KIEWIT OPERATOR RATE (the owner's rule, 2026-12-29; api/lib/operator-rate.js)
 --
 -- In Kiewit Pinetree and Kiewit Mansio an entry where the employee ran a
--- machine other than a pickup is charged at $75 an hour, whatever his own
+-- machine other than a pickup is charged at $75 an hour, whatever their own
 -- rate, and the entries already stored take it too. The pages, the row API
 -- and payroll store 75 on such entries from now on; this sets every one
 -- already stored that has labour hours, on each deploy (a no-op once they
@@ -3914,7 +3918,7 @@ WHERE d.rk = 1 AND d.hrs > 0 AND d.ran_hours > 0 AND d.ran_hours < 4;
 -- entry: an employee named; a machine named that is not a pickup by its
 -- name; not travel (the word in the sub code or cost code, or the field
 -- type Travel: the drive keeps its travel rate); not a haul ("Haul — …":
--- the truck's rate pays the driver, his labour stays 0).
+-- the truck's rate pays the driver, their labour stays 0).
 --
 -- The rate each entry had before is kept, the first time it is changed, in
 -- daily_operator_rate_backup. To put them back:
@@ -3956,6 +3960,35 @@ UPDATE daily_tracking d
    SET rate = 75, updated_at = NOW()
   FROM src
  WHERE d.row_id = src.row_id;
+
+-- And the other way: an entry held at 75 here (its old rate kept) that is
+-- no longer an operator's, because its machine was renamed to a pickup (the
+-- register's Type changed to Pickup) or for any other reason, and is still
+-- at 75, goes back to the rate kept for it, and the kept rate goes. A rename
+-- does this for the entries it renames in its own transaction
+-- (api/lib/operator-rate.js renameStatements); this catches the rest.
+WITH back AS (
+  SELECT b.row_id, b.company_code, b.division, b.old_rate
+  FROM daily_operator_rate_backup b
+  JOIN daily_tracking dt
+    ON dt.row_id = b.row_id AND dt.company_code = b.company_code AND dt.division = b.division
+  WHERE dt.rate = 75
+    AND NOT (COALESCE(dt.employee, '') ~ '\S'
+             AND COALESCE(dt.equipment, '') ~ '\S'
+             AND COALESCE(dt.equipment, '') !~* '\mpick\s*-?\s*ups?\M'
+             AND COALESCE(dt.sub_code, '') !~* '\mtravel\M'
+             AND COALESCE(dt.cost_code, '') !~* '\mtravel\M'
+             AND lower(btrim(COALESCE(dt.field_type, ''))) <> 'travel'
+             AND COALESCE(dt.field_type, '') !~* '^\s*haul\s*[—–-]\s+\S')
+), put AS (
+  UPDATE daily_tracking d
+     SET rate = back.old_rate, updated_at = NOW()
+    FROM back
+   WHERE d.row_id = back.row_id AND d.company_code = back.company_code AND d.division = back.division
+     AND d.rate = 75
+  RETURNING d.row_id
+)
+DELETE FROM daily_operator_rate_backup b USING put WHERE b.row_id = put.row_id;
 
 -- New statements go ABOVE this point. The Mathis library statements below
 -- stay the last in this file, with its trash statements the last two
