@@ -41,7 +41,7 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('../lib/auth');
+const { requireAuth, mapOnlyHeld } = require('../lib/auth');
 const DE = require('../lib/dispatch-entries');
 
 // The only two keys this endpoint will touch. Mirrors SCHED_BOARDS in
@@ -103,7 +103,8 @@ module.exports = async (req, res) => {
   if (req.body && typeof req.body === 'object' && req.body.op !== undefined) {
     return DE.handleOp(neon(process.env.DATABASE_URL), req, res, payload);
   }
-  if (!hasDivisionAccess(payload, 'scheduler')) {
+  // The Scheduler's whole save: as the page lets in (auth.js mapOnlyHeld).
+  if (!mapOnlyHeld(payload, 'scheduler')) {
     return res.status(403).json({ error: 'Scheduler access required' });
   }
 

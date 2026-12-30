@@ -28,7 +28,7 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('../lib/auth');
+const { requireAuth, mapOnlyHeld } = require('../lib/auth');
 const { readPeopleRoster } = require('../lib/roster');
 const { readEquipmentRoster } = require('../lib/equipment');
 const { todayIn } = require('../lib/equipment-metrics');
@@ -1085,7 +1085,9 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
-  if (!hasDivisionAccess(payload, 'scheduler')) {
+  // As the page lets in (scheduler.html): a platform admin or a Scheduler
+  // entry in the role map, never an older account's division list alone.
+  if (!mapOnlyHeld(payload, 'scheduler')) {
     return res.status(403).json({ error: 'Scheduler access required' });
   }
 

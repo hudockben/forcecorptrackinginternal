@@ -337,6 +337,28 @@ function hasDivisionAccess(payload, division) {
   return division === 'turf';
 }
 
+// The Scheduler and Executive pages let in only a platform admin or a login
+// whose role map names that division (scheduler.html hasAccess, executive.html
+// hasExecAccess). hasDivisionAccess also lets in an older account with no role
+// map that holds either through users.divisions or the company's
+// allowed_divisions, which those pages turn away.
+const MAP_ONLY_DIVISIONS = Object.freeze(['scheduler', 'executive']);
+
+/**
+ * Whether this caller holds `division` the way its page lets it in. For the
+ * Scheduler and Executive (MAP_ONLY_DIVISIONS): a platform admin, or an
+ * explicit role-map entry other than no_access. Any other division:
+ * hasDivisionAccess. The one copy of the rule: the Scheduler and Executive
+ * endpoints, the Scheduler's keys in api/data, and Mathis's help ask it.
+ */
+function mapOnlyHeld(payload, division) {
+  if (!MAP_ONLY_DIVISIONS.includes(division)) return hasDivisionAccess(payload, division);
+  if (!payload) return false;
+  if (payload.isPlatformAdmin) return true;
+  const dr = payload.divisionRoles;
+  return Boolean(dr && typeof dr === 'object' && dr[division] && dr[division] !== 'no_access');
+}
+
 /**
  * May this caller read and write division `division`'s PURCHASE ORDERS?
  *
@@ -712,6 +734,8 @@ module.exports = {
   requireDivision,
   hasDivisionAccess,
   hasAnyDivisionAccess,
+  MAP_ONLY_DIVISIONS,
+  mapOnlyHeld,
   normalizeDivision,
   divisionForKey,
   isSharedKey,

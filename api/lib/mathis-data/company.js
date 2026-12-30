@@ -11,9 +11,9 @@
  * endpoint would still answer, the page's narrower line is the one drawn.
  *
  * Left out on purpose:
- *   - the `suppliers` table. Nothing reads it (no page calls /api/suppliers,
- *     whose GET selects state/address/website columns the schema never
- *     added), and it is only a name mirror of turf's list. A division's
+ *   - the `suppliers` table. Nothing reads it (the old /api/suppliers, which
+ *     no page called, is gone), and it is only a name mirror of turf's
+ *     list. A division's
  *     suppliers are its lists blob's entries, which is what is read here.
  *   - equipment_list, cost_items, dust_company_locations: company_code is a
  *     late nullable column on the first two and absent from the third.

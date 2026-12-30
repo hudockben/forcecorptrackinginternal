@@ -223,10 +223,16 @@ for (const [type, def] of Object.entries(SCHEDULE_DEFS)) {
  *
  * The Safety Center is the same shape: crew hold the division to sign, but
  * only a supervisor may read the sign-off report (safetyCapabilities).
+ *
+ * The Scheduler and the Executive Division (auth.js MAP_ONLY_DIVISIONS) are
+ * held as their pages let in (mapOnlyHeld): an older account with no role map
+ * is turned away there, so it has no such report to send, and a schedule run
+ * as it opens a page that sends it back.
  */
 function mayUseDivision(payload, division) {
-  const { hasDivisionAccess, payrollAccess } = require('./auth');
-  if (!hasDivisionAccess(payload, division)) return false;
+  const { hasDivisionAccess, mapOnlyHeld, payrollAccess } = require('./auth');
+  const held = division === 'scheduler' || division === 'executive' ? mapOnlyHeld(payload, division) : hasDivisionAccess(payload, division);
+  if (!held) return false;
   if (division === 'payroll') return payrollAccess(payload).canApprove;
   if (division === 'safety') return require('./safety').safetyCapabilities(payload).canManage;
   return true;

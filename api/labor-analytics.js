@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Labor analytics for the whole company (api/lib/labor-metrics.js holds the
- * rules): the Executive division's Labor tab. Executive access only — it
- * carries every employee's pay rates.
+ * rules): the Executive division's Labor tab. Executive access only, as the
+ * Executive page lets in (auth.js mapOnlyHeld) — it carries every employee's
+ * pay rates.
  *
  *   GET ?year=2026 | ?from=YYYY-MM-DD&to=YYYY-MM-DD | (neither: all time)
  *     → { ok, today, period, years, company, divisions }
@@ -14,7 +15,7 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+const { requireAuth, mapOnlyHeld } = require('./lib/auth');
 const L = require('./lib/labor-metrics');
 
 module.exports = async (req, res) => {
@@ -24,7 +25,7 @@ module.exports = async (req, res) => {
   if (!payload) return;
   const co = payload.companyCode;
   if (!co) return res.status(400).json({ ok: false, error: 'No company on this login' });
-  if (!hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
+  if (!mapOnlyHeld(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
   res.setHeader('Cache-Control', 'no-store');
   const sql = neon(process.env.DATABASE_URL);
 

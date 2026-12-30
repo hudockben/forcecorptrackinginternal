@@ -254,11 +254,9 @@ const joinWords = a => (a.length < 2 ? (a[0] || '') : `${a.slice(0, -1).join(', 
 // whose role map names that division (scheduler.html hasAccess, executive.html
 // hasExecAccess). An older account with no role map, holding either through
 // users.divisions or the company's list, is turned away there, so their help
-// is not given to it either.
-const MAP_ONLY_PAGES = ['scheduler', 'executive'];
-const pageLetsIn = (authz, d) => !MAP_ONLY_PAGES.includes(d) || authz.isPlatformAdmin === true
-  || Boolean(authz.divisionRoles && typeof authz.divisionRoles === 'object'
-    && authz.divisionRoles[d] && authz.divisionRoles[d] !== 'no_access');
+// is not given to it either. The rule is auth.js mapOnlyHeld, which their
+// endpoints ask too.
+const pageLetsIn = (authz, d) => !auth.MAP_ONLY_DIVISIONS.includes(d) || auth.mapOnlyHeld(authz, d);
 const held = (authz, d) => Boolean(authz) && typeof d === 'string' && ctx.resolveDivision(d, authz) === d && pageLetsIn(authz, d);
 const lazy = {};
 const safetyOf = () => lazy.safety || (lazy.safety = require('./safety'));

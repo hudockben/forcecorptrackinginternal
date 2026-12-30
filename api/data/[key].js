@@ -25,6 +25,7 @@ const {
   requireAuth,
   hasDivisionAccess,
   hasAnyDivisionAccess,
+  mapOnlyHeld,
   divisionForKey,
   isSharedKey,
   isCrossDivisionKey,
@@ -65,9 +66,9 @@ const { sameJobCopy, scheduleCleanupOnly } = require('../lib/old-page-saves');
 // (READ_MARKERS there).
 // A copy read by the sales level keeps the stored contract and invoices
 // whoever saves it, and its marker is never stored (keepSalesHidden,
-// readAsSales, withoutSalesMarker there); what a sales save sent of them
-// other than as stored is named in the answer (salesKeysChanged,
-// SALES_KEPT_DETAIL).
+// readAsSales, withoutSalesMarker there); what a sales save sent of them is
+// named in the answer whatever its value (salesKeysChanged, SALES_KEPT_DETAIL;
+// of the sales level's own copy, all but its Field Type and Scope of Work).
 const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
   salesKeptDetail, refuseMoney, hasReadMarker, carriesReadMarkers, withoutReadMarkers,
   // A bid line read by the sales level carries its change orders as one net
@@ -434,6 +435,9 @@ function isAllowedKey(k) {
  * Maps key prefix → division and verifies divisionRoles[division] != 'no_access'.
  * Shared keys (presence/heartbeat) are accessible to any authenticated user.
  * Keys without a division-specific prefix (turf-default) require turf access.
+ * The Scheduler's keys (fct_scheduler*) are held as the Scheduler page lets
+ * in (auth.js mapOnlyHeld): a platform admin or a Scheduler entry in the role
+ * map, never an older account's division list alone.
  */
 function isKeyAllowedForUser(key, payload) {
   if (isSharedKey(key)) return true;
@@ -450,6 +454,7 @@ function isKeyAllowedForUser(key, payload) {
     return hasAnyDivisionAccess(payload, CROSS_DIVISION_CONTRIBUTORS);
   }
   const division = divisionForKey(key) || 'turf';
+  if (division === 'scheduler') return mapOnlyHeld(payload, division);
   return hasDivisionAccess(payload, division);
 }
 
@@ -1684,8 +1689,8 @@ module.exports = async (req, res) => {
     // job's purchase orders still carry (below).
     const savesBid = PROJECT_BLOB_RE.test(key) && stored && typeof stored === 'object' && Array.isArray(stored.bidItems);
     let bidBefore = null;
-    // The keys of a job's contract and invoices a sales save sent other than
-    // as stored, kept as stored (below): named in the answer.
+    // The keys of a job's contract, invoices and card a sales save sent,
+    // kept as stored (below): named in the answer.
     let salesKept = [];
     // The job's Field Type and Scope of Work a save below level 2 sent other
     // than as stored, kept as stored (below): named in the answer, with the
@@ -1752,13 +1757,14 @@ module.exports = async (req, res) => {
         // save: the contract and the invoices as stored (keepSalesHidden).
         const next = withoutSalesMarker(withoutReadMarkers(keepCarriedRows(salesKeeps ? keepSalesHidden(kept.value, was)
           : picksKept ? keepCardPicks(kept.value, was) : kept.value, was)));
-        // What a sales login's save sent of them other than as stored: named
-        // in the answer, which the job pages show. A tab opened at level 1 or
-        // 2, its login moved down to sales since, still offers the job card,
-        // and its change there is not stored: it is told so. A sales tab's own
-        // copy, read without them, sends none of them. Weighed after the bid's
-        // keep, which gives each year of the split its bid budget as stored
-        // (a copy read below level 3 holds none).
+        // What a sales login's save sent of them: named in the answer,
+        // whatever the value, so a guess is never told right or wrong. A tab
+        // opened at level 1 or 2, its login moved down to sales since, still
+        // offers the job card, and its change there is not stored: it is told
+        // so. A sales tab's own copy is read without them: one put back on
+        // it (the person's change re-applied on a Conflict's re-read of the
+        // job) is named too, all but its Field Type and Scope of Work, which
+        // the pages say of themselves (salesKeysChanged).
         salesKept = salesFor(key, payload) ? salesKeysChanged(kept.value, was) : [];
         picksNamed = picksKept ? cardPicksChanged(kept.value, was) : [];
         picksBack = picksNamed.length ? cardPicksStored(was, picksNamed) : null;
@@ -2001,8 +2007,8 @@ module.exports = async (req, res) => {
     // complete, the bid as stored (bidWeightsById), so the page that saved
     // it reads its own change — a quantity, a change order — without reading
     // the job again. Never a price.
-    // And where a sales save sent the contract or the invoices other than as
-    // stored, which ones (`kept`), with the line the pages show; where a save
+    // And where a sales save sent the contract, the invoices or the card,
+    // which ones (`kept`), with the line the pages show; where a save
     // below level 2 sent the Field Type or Scope of Work other than as
     // stored, which ones, with its line and their stored values (`picks`, a
     // box the record has none of left out), which the pages put back. And,
