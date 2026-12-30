@@ -442,9 +442,18 @@ async function endpointTests() {
     assert('  and the admin secret still works whatever the token says',
       r.statusCode !== 403 && r.statusCode !== 503, `${r.statusCode} ${JSON.stringify(r.body)}`);
 
-    // Taking the body's company code on trust let any company's level3
+    // Admins only (the owner's call, 28 December): level 3 is refused, on its
+    // own company as on any other.
+    const l3 = account({ role: 'level3', division_roles: { turf: 'level3' } });
+    r = await quietly(() => run(signIn(l3)));
+    assert('a level 3 cannot run it, on its own company',
+      r.statusCode === 403 && /Only an admin/.test(r.body.error), `${r.statusCode} ${JSON.stringify(r.body)}`);
+    r = await quietly(() => run(signIn(l3), { companyCode: 'OTH' }));
+    assert('  nor on another', r.statusCode === 403, `${r.statusCode} ${JSON.stringify(r.body)}`);
+
+    // Taking the body's company code on trust let any company's admin
     // rebuild another company's tables and read back its record counts.
-    const own = account({ role: 'level3', division_roles: { turf: 'level3' } });
+    const own = account({ role: 'admin', division_roles: { turf: 'admin' } });
     const ownToken = signIn(own);
     r = await quietly(() => run(ownToken, { companyCode: 'OTH' }));
     assert('a company admin cannot resync another company',
