@@ -43,7 +43,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
 // ── The page's own export, lifted whole ─────────────────────────────────────
 // Re-stating the sheet builders here would test a copy. Every function the two
 // builders reach, including the ones their callees reach.
-const FNS = ['prettyDiv', 'prettyOff', 'isOffSiteHaul', 'offSiteHaulWork', 'haulWorkHours',
+const FNS = ['prettyDiv', 'prettyOff', 'isOffSiteHaul', 'offSiteHaulWork', 'prevailingWorkHours', 'haulWorkHours',
   'weekStartOf', 'weekEndOf', 'stampKey', 'compareIds', 'byEntryOrder', 'weeklyOvertime',
   'buildReportModel', 'colLetter', 'excelDateSerial', 'xmlEsc', 'xlsxRow', 'xlsxSheetXml',
   // The detail sheet carries a column of the machines the operator named.

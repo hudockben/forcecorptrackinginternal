@@ -63,11 +63,12 @@
  *   T29 the take's order step failed (logged), and then a tab still holding
  *       the row deletes it with its ✕ (POST ?action=remove): the delivery
  *       leaves the order then, and the answer carries the order
- *   T30 a set's rowFields (PR 6 G7 fix, money F3): a pick sends what it
- *       fills in for the entry, the row takes only the fields named (the
- *       page's _syncINVRowField of the name picked); absent, every field;
- *       not an array of entry fields, or on another op: 400, nothing
- *       written; part of the request's print (a rid's replay)
+ *   T30 a set's rowFields (PR 6 G7 fix, money F3; PR 670 Q3): a pick sends
+ *       what it fills in for the entry; the row takes the fields named, and
+ *       a pick's class, rate (the list's, by the job's prevailing wage) and
+ *       machine cost too (scripts/test-inventory-pick-rate-sql.js); absent,
+ *       every field; not an array of entry fields, or on another op: 400,
+ *       nothing written; part of the request's print (a rid's replay)
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-inventory-entry-ops-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -1306,21 +1307,26 @@ async function t29() {
 }
 
 async function t30() {
-  console.log('\nT30 a set\'s rowFields: the row takes only the fields named (a pick: the name picked)');
+  console.log('\nT30 a set\'s rowFields; a pick writes class, rate and machine cost to the row (PR 670 Q3)');
   await cleanInv();
   await seedInvRow('r-S');
   await seedList([entry('S', { inv_row_id: 'r-S' })]);
   const before = cols(await rowOf('r-S'));
+  // Driver B is on the list at 40 standard / 60 prevailing; Job 100 is a
+  // standard job, so the pick's rate is the list's 40, whatever the tab sent.
   const pick = await op({ op: 'set', id: 'S', fields: { employee: 'Driver B', job_class: 'Laborer', rate: '25' }, rowFields: ['employee'] }, { as: 'admin' });
   let e = await entryOf('S'), r = cols(await rowOf('r-S'));
-  ok('an employee pick (rowFields [employee]): the entry takes the name, job class and rate; the row the name alone',
-    pick.statusCode === 200 && e.employee === 'Driver B' && e.job_class === 'Laborer' && e.rate === '25'
-    && r.employee === 'Driver B' && r.job_class === before.job_class && r.rate === before.rate, [pick.body, e, r, before]);
+  ok('an employee pick (rowFields [employee]): the entry takes the name, the class and the list\'s rate (40); the row the same',
+    pick.statusCode === 200 && e.employee === 'Driver B' && e.job_class === 'Laborer' && e.rate === '40'
+    && r.employee === 'Driver B' && r.job_class === 'Laborer' && r.rate === '40.0000' && before.rate !== r.rate, [pick.body, e, r, before]);
   const mach = await op({ op: 'set', id: 'S', fields: { equipment: 'Tri-Axle 1', equip_unit_cost: '100' }, rowFields: ['equipment'] }, { as: 'admin' });
   e = await entryOf('S'); r = cols(await rowOf('r-S'));
-  ok('a machine pick (rowFields [equipment]): the entry takes its unit cost, the row keeps its own', mach.statusCode === 200
-    && e.equipment === 'Tri-Axle 1' && e.equip_unit_cost === '100' && r.equipment === 'Tri-Axle 1' && r.equip_unit_cost === before.equip_unit_cost, [mach.body, e, r]);
-  // Twins: T by the endpoint's pick, P by the page's own _syncINVRowField of the name (and the real daily-row PUT).
+  ok('a machine pick (rowFields [equipment]): the entry and the row take its unit cost', mach.statusCode === 200
+    && e.equipment === 'Tri-Axle 1' && e.equip_unit_cost === '100' && r.equipment === 'Tri-Axle 1' && Number(r.equip_unit_cost) === 100
+    && Number(before.equip_unit_cost) !== 100, [mach.body, e, r]);
+  // Twins: T by the endpoint's pick of an employee the list does not have, P by
+  // the page's own _syncINVRowField of each field the pick fills (and the real
+  // daily-row PUT): the row ends the same.
   await seedInvRow('r-T');
   await seedInvRow('r-P');
   await seedList([entry('S', { inv_row_id: 'r-S' }), entry('T', { inv_number: 'INV-0002', inv_row_id: 'r-T' }),
@@ -1328,8 +1334,10 @@ async function t30() {
   const twin = await op({ op: 'set', id: 'T', fields: { employee: 'Driver C', job_class: 'Laborer', rate: '25' }, rowFields: ['employee'] }, { as: 'admin' });
   const kit = invKit({ entries: await entriesOf(), projects: { 'job-100': { dailyRows: [await frontRow('r-P')] } } });
   kit.edit('P', 'employee', 'Driver C');
+  kit.edit('P', 'job_class', 'Laborer');
+  kit.edit('P', 'rate', '25');
   await kit.flush();
-  ok('…the row as the page\'s own _syncINVRowField of the employee leaves it', twin.statusCode === 200 && same(cols(await rowOf('r-T')), cols(await rowOf('r-P'))),
+  ok('…the row as the page\'s own _syncINVRowField of the name, class and rate leaves it', twin.statusCode === 200 && same(cols(await rowOf('r-T')), cols(await rowOf('r-P'))),
     [cols(await rowOf('r-T')), cols(await rowOf('r-P'))]);
   const all = await op({ op: 'set', id: 'S', fields: { job_class: 'Driver', rate: '40' } }, { as: 'admin' });
   r = cols(await rowOf('r-S'));

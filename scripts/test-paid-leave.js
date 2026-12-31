@@ -324,7 +324,7 @@ console.log('\n[the Hours Report puts the figure on the sheet]');
       PAGE.indexOf('];', PAGE.indexOf('    const DETAIL_COLUMNS = [')) + 2);
     const FNS = ['escapeHtml', 'prettyDate', 'prettyDateShort', 'prettyDiv', 'prettyOff',
       'dayFlagHtml', 'equipUsedPieces', 'equipUsedNames',
-      'isOffSiteHaul', 'offSiteHaulWork', 'haulWorkHours', 'weekStartOf', 'weekEndOf',
+      'isOffSiteHaul', 'offSiteHaulWork', 'prevailingWorkHours', 'haulWorkHours', 'weekStartOf', 'weekEndOf',
       'stampKey', 'compareIds', 'byEntryOrder',
       'timeOffPayHours', 'leaveHoursOf', 'offDayTitle', 'timeOffCell',
       // The lunch pill's "No" names whichever job of a split day took the
