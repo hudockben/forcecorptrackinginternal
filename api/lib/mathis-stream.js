@@ -26,6 +26,15 @@
  *   written before lookups existed handles step, text, figures, error and
  *   done and reads payload.digests, so it ignores a lookup without a word —
  *   which is the point: what it draws is only the answer.
+ *
+ *   A third kind, `ondemand`: a read the answer was built from that the user
+ *   did not ask to see (show 'answer', ./mathis-tools.js presentFor). Its
+ *   own event (SSE) or its own list (JSON `onDemand`, only when there is
+ *   one), never `figures`, `digests` or `digest`: the widget keeps it closed
+ *   under the answer ("Show the data"). It is sent only to a widget that
+ *   claims 'ondemand' in its renders; a page opened before the deploy does
+ *   not, and is sent the same read as `figures`, drawn as it always was with
+ *   its notes, so it needs no reload.
  */
 
 /**
@@ -194,6 +203,7 @@ function sseSink(res) {
     text:    chunk  => send('text', { text: chunk }),
     figures: digest => send('figures', digest),
     lookup:  digest => send('lookup', digest),
+    onDemand: digest => send('ondemand', digest),
     // A change card (api/lib/mathis-actions): built and filtered on the
     // server, drawn by a widget that claimed 'action'. Never sent to one that
     // did not: such a widget is never offered the tools that make one.
@@ -208,7 +218,7 @@ function sseSink(res) {
 
 /** The same pipeline, buffered into one JSON body. */
 function jsonSink(res) {
-  const steps = [], digests = [], lookups = [], proposals = [], made = [];
+  const steps = [], digests = [], lookups = [], onDemand = [], proposals = [], made = [];
   let text = '';
   return {
     sse: false,
@@ -216,6 +226,7 @@ function jsonSink(res) {
     text:    chunk  => { text += chunk; },
     figures: digest => { digests.push(digest); },
     lookup:  digest => { lookups.push(digest); },
+    onDemand: digest => { onDemand.push(digest); },
     proposal: card  => { proposals.push(card); },
     made:    info   => { made.push(info); },
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
@@ -230,6 +241,10 @@ function jsonSink(res) {
       // Reads made only to find something: not drawn by any widget that
       // knows the difference, and invisible to one that does not.
       lookups,
+      // Reads the answer was built from that the user did not ask to see:
+      // only on a turn that made one, and never in digests or digest, so an
+      // older widget's retry draws nothing for them.
+      ...(onDemand.length ? { onDemand } : {}),
       // Change cards made this turn (the SSE path's `proposal` events), for
       // the widget's JSON retry. Empty on every turn that made none.
       proposals,

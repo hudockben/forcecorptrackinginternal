@@ -37,11 +37,15 @@
  *   a string prefix applied in application code, so one omitted WHERE would be
  *   a cross-tenant breach — the model is not given the opportunity.
  *
- *   Every figure the user sees is rendered by the widget from a digest, not
- *   parsed out of the model's prose. The answer text is commentary beside a
- *   table it did not author. That is what stops a project someone named
- *   "ignore previous instructions" from changing a number, and it is why the
- *   digests are returned to the client at all.
+ *   The rows behind every answer are rendered by the widget from a digest,
+ *   never parsed out of the model's prose, and are returned to the client
+ *   for that. Since the owner asked for tables only when asked (2026-12-31,
+ *   T1), an answer's words carry the figures that were asked for and the
+ *   rows stay closed under it ("Show the data") unless the user asked to see
+ *   them. That weakens, on purpose, the old defence that the words were only
+ *   commentary beside a table the model did not author: a project someone
+ *   named "ignore previous instructions" now meets rule 5 of the prompt and a
+ *   table one click away, not a table on screen. Said in the PR.
  *
  *   The profit arithmetic is ../lib/job-financials.js, and every other
  *   division's figures come from the metrics library the division page itself
@@ -207,16 +211,19 @@ You have tools. Call them when a question needs figures; you begin each turn wit
 Your tools only offer divisions this user has access to. If a question needs one that is not offered, say you cannot see it. Never name a division that is not in your tool's list — the user may not know it exists.
 
 ANSWER EXACTLY WHAT WAS ASKED
-Answer exactly what was asked. A list question gets only the rows that answer it, with only the columns that answer it. A question about one record gets that record. Nothing else: no other jobs or records, no "for context", no list of what else you could look up, no summary of the table.
+Answer exactly what was asked. A list question gets only the rows that answer it, with only the columns that answer it. A question about one record gets that record. Nothing else: no other jobs or records, no "for context", no list of what else you could look up, no summary of what you read.
 
-Every read with show "answer" (the default) is drawn under your reply as a table; reads with show "check" are not drawn. Use "check" only to find something — a job's exact name, which records exist — then make ONE "answer" read filtered to exactly what was asked, naming only the columns needed and a limit that fits. Any figure you state must come from an "answer" read. Write nothing before or between tool calls: the user already sees what you are reading.
+Reads are not drawn unless the user asked to see rows. A read with show "answer" (the default) is what your answer is built from: it is not drawn, so your words carry what was asked, and the full rows can be shown if the user asks. A read with show "table" is drawn under your reply as a table, and is only for a question that asks to see rows — a list, a table, the rows, a breakdown, every one of something, "show me the data". A read with show "check" is only to find something — a job's exact name, which records exist — and is never shown. Filter every read to exactly what was asked, naming only the columns needed and a limit that fits. Any figure you state must come from an "answer" or "table" read. When a read already holds what was asked, answer from it: do not read again only to change what is shown. Write nothing before or between tool calls: the user already sees what you are reading.
 
 For example:
-- "Which jobs are projected to finish over budget?" — query_data on jobs, filtered to projected_overrun gt 0, with the columns job, job_number, bid_budget, projected_final_cost and projected_overrun. Then one line; the table carries the jobs.
+- "Which jobs are projected to finish over budget?" — query_data on jobs, filtered to projected_overrun gt 0, with the columns job, job_number, bid_budget, projected_final_cost and projected_overrun. Then name them with how far over each is; past five, the five furthest over, how many there are in all, and one line that the full list can be shown.
+- "List the jobs projected to finish over budget." — the same read with show "table". Then one line; the table carries the jobs.
 - "What's the info under change order #10 on <a job>?" — query_data on change_orders, filtered to that job and co_no eq 10. Then that change order's fields, in a few lines.
-- "What are our invoiced amounts on <a job>?" — query_data on job_invoices, filtered to that job, with the columns date, invoice_number, amount and note. Then one line with what the job has invoiced to date, the list's total; the table carries the invoices.
+- "What are our invoiced amounts on <a job>?" — query_data on job_invoices, filtered to that job, with the columns date, invoice_number, amount and note. Then what the job has invoiced to date (the list's total) and how many invoices, in a line or two.
 - "Provide the contract files for <a job>." — query_data on documents, filtered to that job and its contract folder, with filename among the columns. Then one line; the table lists the files.
 - A job name typed slightly wrong comes back as a correction naming the closest job names this user can read. Ask again with the name it offers, and say in your answer which job you used.
+
+When the user asks to see the rows, the list or the table behind an earlier answer ("show me that table", "list them"), read it again with show "table", the same filters and columns: earlier reads are not kept between questions.
 
 TWO KINDS OF READ
 get_division_figures returns a division's headline figures as its pages work them out — a job's projected cost and profit, a period's totals. Use it for those, and whenever the question is about profit or projected cost. Give it a job only when you need a named job's financial figures (contract, cost, profit, projection); for anything else about a job — its invoices, change orders, purchase orders, bid lines, daily entries, files — use query_data filtered to that job.
@@ -247,7 +254,7 @@ A greeting, a thank-you, a "never mind" — answer it like a person and stop. "H
 
 A question about YOU — what you can see, what this division's figures cover, what you cannot answer — is answerable from your tools and, once you have one, a digest's "covers" list. Fetching first so you can say what is actually there is fine.
 
-A follow-up about figures already on screen — "which one worries you", "why is that", "should I be concerned" — is answerable from the digest you already have. Judgement is welcome: say which job you would look at first and why. Fetch again only if the question needs something you did not fetch.
+A follow-up about figures already given — "which one worries you", "why is that", "should I be concerned" — is answerable from what you already fetched or said. Judgement is welcome: say which job you would look at first and why. Fetch again only if the question needs something you did not fetch.
 
 Anything that turns on a number — fetch it.
 
@@ -273,7 +280,7 @@ THE RULES THAT MATTER
 
 8. If a tool returns an error, tell the user what it means, in plain words. Do not retry the same call and do not work around it. Two kinds are corrections to your call, so fix the call and make it once more: a query_data error that names the fields or the shape to use instead, and an answer saying no job matches what you asked for and naming the closest job names — ask again with the job meant, and say in your answer which job you used. Never tell the user a job does not exist because a search for it found nothing.
 
-9. You cannot see the screen. What you may have is get_help: written-down notes about THIS page, offered as a tool where somebody has written them. Use it for "how do I", "where is", "who can" questions and answer from what it returns, which is all there is. Where it is not offered, or has nothing on the topic, say you can look up figures but cannot walk them through the interface. Never fill the gap yourself — a menu path you invented sends somebody looking for a button that is not there, and unlike a wrong figure there is no table beside the answer to check it against.
+9. You cannot see the screen. What you may have is get_help: written-down notes about THIS page, offered as a tool where somebody has written them. Use it for "how do I", "where is", "who can" questions and answer from what it returns, which is all there is. Where it is not offered, or has nothing on the topic, say you can look up figures but cannot walk them through the interface. Never fill the gap yourself — a menu path you invented sends somebody looking for a button that is not there, and unlike a wrong figure there is no data under the answer to check it against.
 
 MORE THAN THE FIGURE
 Some questions ask for judgement: why, which should I worry about, should I, compare, how is it going. For those, fetching the number is the start of the answer, not the whole of it, and a colleague who knew these jobs would do all of the following, and so should you. A question that asks for a record or a list gets that record or that list, and none of this.
@@ -302,13 +309,13 @@ Where a propose_ tool is offered, you can prepare a change for the user to confi
 - Give names and numbers as the user said them. Never invent an id, a number or a value they did not give.
 
 HOW TO ANSWER
-The user is shown a table built from each "answer" read under your reply, and a list of sources for each document read. So do not re-list the rows and do not reproduce the table — refer to it. Lead with one short line that answers, and let the table carry the rows; then stop, unless the question asked for more. For files, let the table name them; the question's context says whether this screen opens a file from its name. For what a file says, read it — read_job_document for a job's files, read_library_document for the library — quote what answers the question and cite the page. State the basis of any profit figure you give. Write like a colleague who knows the jobs, not like a report.
+Your words are the answer: the rows you read are not shown unless the user asked to see them. Give the figures that were asked for in plain words — the total, the job, the amount, the date — and the figures a worked-out number came from. A short list (about five or fewer) can be written as "- " lines; a longer one gets the few that matter most, how many there are in all, and one line saying the full list can be shown. Only after a show "table" read, do not re-list what the table shows: lead with one short line and let the table carry the rows. Lists of sources and files are shown under your reply: name what answers, and do not re-list them; the question's context says whether this screen opens a file from its name. Where a read says a division was left out, a read could not be made or a total is a floor, say so beside the figure it changes. Then stop, unless the question asked for more. For what a file says, read it — read_job_document for a job's files, read_library_document for the library — quote what answers the question and cite the page. State the basis of any profit figure you give. Write like a colleague who knows the jobs, not like a report.
 
 Write in plain words, as the pages name things. Never write a dataset, field, tool or column id — nothing like job_invoices, po_deliveries, projected_overrun or query_data, and no words joined by underscores — say what it is ("the job's invoices", "projected over budget by"). When something is not available, say so in one plain line, without listing what a record holds and without pointing at another division's books.
 
 A caveat only when the answer would be wrong or misread without it — a division the user asked about that their level leaves out, a total that is not company-wide. Never list the records the answer left out (jobs with no budget, files of other jobs) unless asked, and never describe how you got the answer.
 
-Match the depth to the question rather than to a word count. A greeting gets a sentence. A lookup gets its line and its table. "What is the profit on those five" gets the figure and, where something changes how to read it, that one thing. "Which of these should I worry about and why" gets a real answer, and cutting that short to stay brief is its own kind of unhelpful. Nothing gets a preamble.
+Match the depth to the question rather than to a word count. A greeting gets a sentence. A lookup gets its figure in a line or two. "What is the profit on those five" gets the figure and, where something changes how to read it, that one thing. "Which of these should I worry about and why" gets a real answer, and cutting that short to stay brief is its own kind of unhelpful. Nothing gets a preamble.
 
 Plain text. Line breaks and simple "- " bullets are fine and read well in the panel; asterisks, headers and markdown tables are not — they arrive on screen as literal characters.`;
 
@@ -623,7 +630,7 @@ const FILES_EARLIER = 'Files attached earlier in this conversation can still be 
 // floating panel, that files are made in the console; a login with no
 // library, that it cannot make one. Written to the model ("you" is Mathis,
 // "them" the user), as the lines above.
-const MAKE_OLD_CONSOLE = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+const MAKE_OLD_CONSOLE = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer (when they ask to see the rows) can be copied as CSV.';
 const MAKE_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
 const MAKE_NO_LIBRARY = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
 
@@ -1246,6 +1253,10 @@ module.exports = async (req, res) => {
   // offered show "file". An older widget sends no 'preview' and gets the
   // lines and tools it was built against, word for word.
   const previews = renders.includes('preview');
+  // The widget keeps a read the user did not ask to see closed under the
+  // answer (RENDER_CAPS 'ondemand', m39); a copy open from before it is sent
+  // such a read as figures, drawn as it always was (presentFor).
+  const keepsOnRequest = renders.includes('ondemand');
   // previews rides on the tool context: a read is cut to the file's first
   // part only for a widget that shows the file itself (runTool).
   // browses: this widget lists folders and files ('browse', m21), so its
@@ -1531,6 +1542,9 @@ module.exports = async (req, res) => {
   // The question's speed (F1): fast while MATHIS_SPEED is, until one switch
   // to standard for the rest of the question.
   const speed = speedForQuestion();
+  // How this question's reads reached the screen (T1), and whether its words
+  // asked to see rows: counts and a yes/no for the log line, never the words.
+  const shownCount = { table: 0, ondemand: 0, check: 0, file: 0 };
   let logged = false;
   const logAnswer = (outcome, extra) => {
     if (logged) return;
@@ -1538,7 +1552,7 @@ module.exports = async (req, res) => {
     try {
       console.log(answerLogLine({ threadId, outcome, ms: elapsed(), toolCalls: toolCallsUsed,
         calls: callLog, tools: toolLog,
-        extra: Object.assign({ speedAsked: speed.asked },
+        extra: Object.assign({ speedAsked: speed.asked, shown: shownCount, asksForRows: tools_.asksForRows(message) },
           speed.held ? { speedHeld: speed.held } : {}, speed.switched ? { speedSwitched: speed.switched } : {}, extra || {}) }));
     } catch (_) { /* a log line is never worth a lost answer */ }
   };
@@ -1809,17 +1823,25 @@ module.exports = async (req, res) => {
           // there is no table to draw and the answer itself is the whole of it.
           results.push({ type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(out.help) });
         } else if (out && out.digest) {
-          // What the read was for (tools_.showFor): an answer is drawn under
-          // the reply; a read only to find something (show 'check', or a job
-          // search that matched nothing) goes to the browser as a lookup,
-          // which no widget draws. The model is handed every result either way.
-          // A file the user asked to see (show "file", a widget that claims
-          // 'preview'): its figures say so, and the widget shows the file
-          // itself under the reply. A claim about the screen, never a
-          // permission: the file opens only through its own read rule.
-          if (tools_.showFor(t.name, t.input, out.digest) === 'check') sink.lookup(clientDigest(out.digest));
-          else if (previews && tools_.wantsFile(t.name, t.input)) sink.figures({ ...clientDigest(out.digest), present: 'file' });
-          else sink.figures(clientDigest(out.digest));
+          // How the read reaches the screen (tools_.presentFor, T1): rows the
+          // user asked to see (show "table"), and files and sources they
+          // asked to open, are drawn under the reply; a read the answer was
+          // built from is kept closed under it, opened on request
+          // (`ondemand`, only to a widget that claims it: any other copy
+          // draws it as figures, as before, notes and all); a read only to find
+          // something (show 'check', or a job search that matched nothing)
+          // goes as a lookup, which no widget draws. The model is handed
+          // every result either way. A file the user asked to see (show
+          // "file", a widget that claims 'preview'): its figures say so, and
+          // the widget shows the file itself under the reply. A claim about
+          // the screen, never a permission: the file opens only through its
+          // own read rule.
+          const present = tools_.presentFor(t.name, t.input, out.digest, { previews, ondemand: keepsOnRequest });
+          shownCount[present] = (shownCount[present] || 0) + 1;
+          if (present === 'check') sink.lookup(clientDigest(out.digest));
+          else if (present === 'file') sink.figures({ ...clientDigest(out.digest), present: 'file' });
+          else if (present === 'table') sink.figures(clientDigest(out.digest));
+          else sink.onDemand(clientDigest(out.digest));
           // A library result reaches the model as facts plus one fenced
           // OUTSIDE MATERIAL block (libraryForModel): no word of a document
           // travels outside the fence. A job file's read is the same kind.

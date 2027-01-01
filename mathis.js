@@ -161,7 +161,7 @@
    * lists what was read (the inspector, the feedback), never drawn.
    * answerEl and figsEl are where this answer's words and figures sit, so
    * the figures go under the words however the two arrive. */
-  var turn = { asked: '', answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, files: 0, shownDocs: {}, libActs: [] };
+  var turn = { asked: '', answer: '', digests: [], lookups: [], onRequest: [], answerEl: null, figsEl: null, dataEl: null, files: 0, shownDocs: {}, libActs: [] };
 
   /* The thread id, kept per division for the life of the tab. A reload should
    * carry on the conversation rather than silently start a new one — the
@@ -261,6 +261,16 @@
     '.mathis-sec[open]>summary:before{content:"\\25BE "}',
     // An answer's figures, together, under the words of the answer.
     '.mathis-figs{display:flex;flex-direction:column;gap:12px}',
+    // The data an answer was built from, kept closed under it (T1/T2: a
+    // table only when the question asked to see rows). Full strength, not
+    // the faint actions row: it is part of the answer, one click away.
+    '.mathis-data>summary{cursor:pointer;font-size:12px;color:var(--text,#e0e0e0);list-style:none;padding:3px 0;width:max-content;max-width:100%}',
+    '.mathis-data>summary::-webkit-details-marker{display:none}',
+    '.mathis-data>summary:before{content:"\\25B8";display:inline-block;margin-right:6px;color:var(--muted,#8b8b9a)}',
+    '.mathis-data[open]>summary:before{content:"\\25BE"}',
+    '.mathis-data-body{display:flex;flex-direction:column;gap:12px;margin-top:8px}',
+    '.mathis-data-alerts .mathis-q-warn{margin-top:4px}',
+    '@media (pointer:coarse){.mathis-data>summary{min-height:40px;display:flex;align-items:center}}',
     // What explains a table rather than answering anything: folded away,
     // one click from the table it is about.
     '.mathis-about{margin-top:6px}',
@@ -2613,9 +2623,9 @@
           }
           if (o && !o.beforeWindow && at === i) sharedMark('Shared up to here', o.onShareRest);
         });
-        // Tables are not stored: yesterday's figures shown as today's would
-        // be wrong ones.
-        var tablesNote = add('it', 'Tables from earlier answers aren\u2019t kept \u2014 ask again for current figures.');
+        // The data behind an answer is not stored: yesterday's figures shown
+        // as today's would be wrong ones.
+        var tablesNote = add('it', 'Data from earlier answers isn\u2019t kept \u2014 ask again for current figures.');
         tablesNote.classList.add('mathis-note');
         // Change cards are kept, and drawn as they stand now.
         loadThreadCards(id, replayed, tablesNote);
@@ -2710,7 +2720,7 @@
       why.appendChild(para);
       cut.appendChild(why);
     }
-    line('mathis-msg it mathis-note', 'Tables from earlier answers aren\'t kept.');
+    line('mathis-msg it mathis-note', 'Data from earlier answers isn\'t kept.');
     return out;
   }
   /* The elements openShared drew for the shared view, while they are still
@@ -3625,10 +3635,93 @@
     }
     return turn.figsEl;
   }
-  /* A rendered figure, into this answer's box. */
+  /* Into this answer's box, above its "Show the data" (which stays last,
+   * under everything drawn). */
+  function intoFigs(el) {
+    var host = figsHost();
+    if (turn.dataEl && turn.dataEl.parentNode === host) host.insertBefore(el, turn.dataEl);
+    else host.appendChild(el);
+  }
+  /* A rendered figure, into this answer's box; or, while an on-request
+   * digest is being drawn (renderOnDemand), into its closed "Show the
+   * data", with what must stay in view lifted out beside the link. */
   function place(el) {
-    figsHost().appendChild(el);
+    if (demandTo) {
+      demandBox().body.appendChild(el);
+      liftAlerts(el.querySelectorAll('.mathis-q-warn'));
+      return;
+    }
+    intoFigs(el);
     follow();
+  }
+
+  /* ── The data an answer was built from (T2) ─────────────────────────
+   * A read the user did not ask to see (the server's 'ondemand' frame, or
+   * the JSON answer's onDemand list) is drawn at arrival into one closed
+   * "Show the data" per answer, under the words, in arrival order, each with
+   * its own copy as CSV, sort, chart and folded About. What changes what a
+   * figure MEANS (a division not included, a part that could not be read, a
+   * total that is a floor, a figure not shown at this level) is lifted out
+   * of it and stays in view beside the link.
+   *
+   * While a held digest is drawn, demandTo is { box: null }, and the box is
+   * made on the first thing drawn into it (demandBox): a digest this widget
+   * has nothing to draw for ('restricted', 'denied', 'unsupported') leaves
+   * no "Show the data" at all, never one that opens to nothing (RS2). */
+  var demandTo = null;
+  function demandBox() {
+    if (!demandTo.box) demandTo.box = dataBox();
+    return demandTo.box;
+  }
+  function dataBox() {
+    if (turn.dataEl && inLog(turn.dataEl)) return turn.dataEl.mathisData;
+    var wrap = document.createElement('div');
+    wrap.className = 'mathis-msg it mathis-data-wrap';
+    var det = document.createElement('details');
+    det.className = 'mathis-data';
+    var sum = document.createElement('summary');
+    sum.textContent = 'Show the data';
+    det.appendChild(sum);
+    var body = document.createElement('div');
+    body.className = 'mathis-data-body';
+    det.appendChild(body);
+    det.addEventListener('toggle', function () {
+      sum.textContent = det.open ? 'Hide the data' : 'Show the data';
+    });
+    var alerts = document.createElement('div');
+    alerts.className = 'mathis-data-alerts';
+    wrap.appendChild(det);
+    wrap.appendChild(alerts);
+    wrap.mathisData = { el: wrap, details: det, summary: sum, body: body, alerts: alerts };
+    turn.dataEl = wrap;
+    figsHost().appendChild(wrap);
+    return wrap.mathisData;
+  }
+  /* Lines that must stay in view, out of the closed box to beside its link.
+   * Elements are moved; strings are drawn as the warning line. */
+  function liftAlerts(list) {
+    if (!demandTo || !list) return;
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (!a) continue;
+      if (typeof a === 'object' && a.nodeType === 1) { demandBox().alerts.appendChild(a); continue; }
+      var w = document.createElement('div');
+      w.className = 'mathis-q-warn';
+      w.textContent = String(a);
+      demandBox().alerts.appendChild(w);
+    }
+  }
+  /* A retry starts from nothing on screen: what the first try kept goes
+   * (reads with nothing to draw; one that drew a box counts as shown, and
+   * its question is not asked again), and a box, should one be there (a
+   * kept read whose renderer failed after it drew into the box), goes with
+   * it, so a JSON retry never shows it twice. */
+  function dropOnRequest() {
+    if (turn.dataEl && turn.dataEl.parentNode) turn.dataEl.parentNode.removeChild(turn.dataEl);
+    turn.dataEl = null;
+    var held = turn.onRequest || [];
+    if (held.length) turn.digests = turn.digests.filter(function (d) { return held.indexOf(d) < 0; });
+    turn.onRequest = [];
   }
   /* The element the answer's words are written into: above the figures if
    * any have arrived, else at the foot of the conversation. */
@@ -3687,7 +3780,7 @@
    * row says what happened; the note under it says it is not zero. */
   function postUnreadable(label, what) {
     post(kv([[label, CELL_UNREAD]]),
-      ['The ' + what + ' could not be read just now, so there are no figures to show. Unavailable, not zero. Ask again in a moment.']);
+      [alertNote('The ' + what + ' could not be read just now, so there are no figures to show. Unavailable, not zero. Ask again in a moment.')]);
   }
 
   /* One figure of a digest read only in part: the part behind it could not
@@ -3768,15 +3861,33 @@
       '<div class="mathis-note">' + esc(list.join(' ')) + '</div></details>';
   }
 
-  /* notes stay in view; about is folded (aboutHtml). */
+  /* notes stay in view; about is folded (aboutHtml). A note made with
+   * alertNote (a read that failed, a total that is a floor, a figure not
+   * shown at this level) is drawn with the rest, as ever; inside a closed
+   * "Show the data" it is lifted out to beside the link instead. */
   function post(html, notes, about) {
     if (!html) return;
+    var list = notes || [];
+    var alerts = demandTo ? list.filter(isAlertNote) : [];
+    var inner = demandTo ? list.filter(function (n) { return !isAlertNote(n); }) : list;
     var el = document.createElement('div');
     el.className = 'mathis-msg it';
-    el.innerHTML = html + (notes && notes.length
-      ? '<div class="mathis-note">' + esc(notes.join(' ')) + '</div>' : '') + aboutHtml(about);
+    el.innerHTML = html + (inner.length
+      ? '<div class="mathis-note">' + esc(inner.join(' ')) + '</div>' : '') + aboutHtml(about);
     place(el);
+    if (alerts.length) liftAlerts([alerts.join(' ')]);
   }
+  /* A note that changes what a figure means here and now. A String object
+   * carrying a mark, so it joins and prints exactly as the plain note did.
+   * Beside a closed "Show the data" only the answer's words are in view, so
+   * it names the figures it is about, never where they sit ("the totals
+   * above", "a dash"): that goes in a plain note, which stays with its table. */
+  function alertNote(text) {
+    var n = new String(text);  // eslint-disable-line no-new-wrappers
+    n.mathisAlert = true;
+    return n;
+  }
+  function isAlertNote(n) { return Boolean(n && n.mathisAlert); }
 
   /* The two things that make a bad answer fixable.
    *
@@ -3800,7 +3911,8 @@
 
     // This answer's, kept with its buttons: a later question starts a new
     // turn, and these still describe the one they sit under.
-    var snap = { asked: turn.asked, answer: turn.answer, digests: turn.digests.slice(), lookups: turn.lookups.slice() };
+    var snap = { asked: turn.asked, answer: turn.answer, digests: turn.digests.slice(), lookups: turn.lookups.slice(),
+      onRequest: (turn.onRequest || []).slice() };
 
     // Everything read lists here, what was only read to check included: the
     // answer may rest on rows it does not show.
@@ -3819,7 +3931,12 @@
           // textContent, not innerHTML: this is a dump of data written by
           // colleagues, and it is being shown precisely because nobody has
           // vetted it.
-          raw.textContent = JSON.stringify(snap.lookups.length
+          // What was drawn, what was kept to open on request (T2) and what
+          // was only read to check, each under its own name.
+          var drawn = snap.digests.filter(function (d) { return snap.onRequest.indexOf(d) < 0; });
+          raw.textContent = JSON.stringify(snap.onRequest.length
+            ? { shown: drawn, onRequest: snap.onRequest, checked: snap.lookups }
+            : snap.lookups.length
             ? { shown: snap.digests, checked: snap.lookups }
             : snap.digests.length === 1 ? snap.digests[0] : snap.digests, null, 2);
           wrap.appendChild(raw);
@@ -3887,6 +4004,34 @@
     if (!digest) return;
     if (api && typeof api.onFigures === 'function') { try { api.onFigures(digest); } catch (e) {} }
     turn.digests.push(digest);
+    drawDigest(digest);
+  }
+
+  /* A read the user did not ask to see (T1): the same digest and the same
+   * renderers, into this answer's closed "Show the data". The page is
+   * still told of it (onFigures), and the verdict and "show the figures I
+   * used" still carry it: it is what the words came from.
+   *
+   * True when it drew something into the box. Its caller then counts it as
+   * shown (shown.any), as a drawn table is: a stream cut off after it and
+   * before any words (the function stopped at its time limit) says the
+   * connection ended early and leaves the data offered, rather than asking
+   * the whole question again, a second full, charged run (the owner's
+   * question 2, 2026-12-31). A read with nothing to draw (RS2) puts nothing
+   * on screen and does not count. */
+  function renderOnDemand(digest) {
+    if (!digest || typeof digest !== 'object') return false;
+    if (api && typeof api.onFigures === 'function') { try { api.onFigures(digest); } catch (e) {} }
+    turn.digests.push(digest);
+    turn.onRequest.push(digest);
+    var was = demandTo, held = { box: null };
+    demandTo = held;
+    try { drawDigest(digest); } finally { demandTo = was; }
+    follow();
+    return Boolean(held.box);
+  }
+
+  function drawDigest(digest) {
     var by = {
       jobs:         renderJobs,
       personal:     renderPersonal,
@@ -3955,14 +4100,14 @@
     }, 'pits');
     var notes = ['Contribution per ton — this is not profit on a job.'];
     if (held.length) {
-      notes.push('Figures with labor in them (variable cost, contribution and break-even, and each pit\'s crush cost) ' +
-        'are not shown at your level: level 3 or admin in Quarry shows them. Not zero.');
+      notes.push(alertNote('Figures with labor in them (variable cost, contribution and break-even, and each pit\'s crush cost) ' +
+        'are not shown at your level: level 3 or admin in Quarry shows them. Not zero.'));
     }
     if (held.indexOf('status') === -1 && be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
     if (d.stockAlert && d.stockAlert.note) notes.push(d.stockAlert.pit + ': ' + d.stockAlert.note);
     if (parts.length) {
-      notes.push('Could not read ' + parts.join(', ') + ' just now, so the figures built from ' +
-        (parts.length === 1 ? 'it' : 'them') + ' are not shown. Unavailable, not zero.');
+      notes.push(alertNote('Could not read ' + parts.join(', ') + ' just now, so the figures built from ' +
+        (parts.length === 1 ? 'it' : 'them') + ' are not shown. Unavailable, not zero.'));
     }
     post(html, notes);
   }
@@ -4011,9 +4156,9 @@
     }, 'customers');
     var notes = [];
     if (pm.unavailable) {
-      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch'
+      notes.push(alertNote('Could not read ' + (batchGone ? 'the Product Cost batch'
         : icPart && !bookGone('Tracking') && !rates.length ? 'which lines are billed through Intercompany' : 'what Tracking charged') +
-        ' just now, so the margin is not shown. Unavailable, not break-even.');
+        ' just now, so the margin is not shown. Unavailable, not break-even.'));
     } else if (pm.ready) {
       notes.push('Margin is per sprayed gallon, charged on the ' + (pm.chargeBasis || 'invoice') +
         ' basis — not a margin on a job or a customer.');
@@ -4021,17 +4166,17 @@
       notes.push('Margin needs the batch entered on the Product Cost page.');
     }
     if (books.length) {
-      notes.push('Could not read: ' + books.join(', ') +
-        '. The totals above are a floor, not the division\'s earnings.');
+      notes.push(alertNote('Could not read: ' + books.join(', ') +
+        '. The revenue totals are a floor, not the division\'s earnings.'));
     }
     if (rates.length) {
-      notes.push('Could not read ' + rates.join(', ') +
+      notes.push(alertNote('Could not read ' + rates.join(', ') +
         ', so the amounts priced with them are not shown rather than priced at a default rate.' +
-        (icPart ? '' : ' Other Billing, EES Other, jobs and gallons are unaffected.'));
+        (icPart ? '' : ' Other Billing, EES Other, jobs and gallons are unaffected.')));
     }
     if (icPart) {
-      notes.push('Could not read ' + icPart + ' just now, so no dollar figure is shown: which lines are intercompany money ' +
-        'is not guessed at. Unavailable, not zero.' + (bookGone('Tracking') ? '' : ' Jobs and gallons are unaffected.') + ' Ask again in a moment.');
+      notes.push(alertNote('Could not read ' + icPart + ' just now, so no dollar figure is shown: which lines are intercompany money ' +
+        'is not guessed at. Unavailable, not zero.' + (bookGone('Tracking') ? '' : ' Jobs and gallons are unaffected.') + ' Ask again in a moment.'));
     }
     post(html, notes);
   }
@@ -4094,10 +4239,10 @@
       return k === 'purchase_orders' ? 'General' : k;
     });
     var notes = ['What was ORDERED — quantity times unit cost plus tax. Not what has been spent, and never added to a job\u2019s actual cost.'];
-    if (covered.length) notes.push('Covers ' + covered.join(', ') + ' only.');
+    if (covered.length) notes.push(alertNote('Covers ' + covered.join(', ') + ' only.'));
     if (parts.length) {
-      notes.push('Could not read ' + parts.join(', ') + ' just now, so the totals across divisions are not shown ' +
-        'rather than totalled over the rest. Unavailable, not zero.');
+      notes.push(alertNote('Could not read ' + parts.join(', ') + ' just now, so the totals across divisions are not shown ' +
+        'rather than totalled over the rest. Unavailable, not zero.'));
     }
     post(html, notes);
   }
@@ -6150,8 +6295,8 @@
     var notes = ['Intercompany billing — what one division bills another, not customer revenue.'];
     if (d.duplicatesCollapsed) notes.push(d.duplicatesCollapsed + ' duplicate entries were collapsed.');
     if (d.unavailableRates && d.unavailableRates.length) {
-      notes.push('Could not read ' + d.unavailableRates.join(', ') +
-        ', so the amounts priced with them are not shown rather than priced at a default rate. Hours and entry counts are unaffected.');
+      notes.push(alertNote('Could not read ' + d.unavailableRates.join(', ') +
+        ', so the amounts priced with them are not shown rather than priced at a default rate. Hours and entry counts are unaffected.'));
     }
     post(html, notes);
   }
@@ -6188,8 +6333,8 @@
       notes.push('A double-booking is one resource on two jobs the same DAY, not the same hour.');
     }
     if ((d.timeOff || {}).total) notes.push((d.timeOff.total) + ' on time off.');
-    if (d.timeOff === null) notes.push('Time off could not be read just now — that is not nobody off.');
-    if (parts.length) notes.push('Could not read just now: ' + parts.join(', ') + '. Unavailable, not zero.');
+    if (d.timeOff === null) notes.push(alertNote('Time off could not be read just now — that is not nobody off.'));
+    if (parts.length) notes.push(alertNote('Could not read just now: ' + parts.join(', ') + '. Unavailable, not zero.'));
     post(html, notes);
   }
 
@@ -6232,30 +6377,30 @@
     var spans = d.coversDivisions || [];
     var notes = ['Covers ' + spans.length + ' division' +
       (spans.length === 1 ? '' : 's') + ' you have access to — not the whole company.'];
-    if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.map(divisionName).join(', ') + '.');
+    if ((d.notCovered || []).length) notes.push(alertNote('Not shown: ' + d.notCovered.map(divisionName).join(', ') + '.'));
     notes.push('Each row is a different measure. They cannot be added together.');
     var contractOnly = parts.filter(function (p) { return /^contract value only/.test((p.slice || {}).measure || ''); })
       .map(function (p) { return divisionName(p.division); });
     if (contractOnly.length) {
-      notes.push(contractOnly.join(', ') + ': contract value only — job cost and profit are not included at your access level.');
+      notes.push(alertNote(contractOnly.join(', ') + ': contract value only — job cost and profit are not included at your access level.'));
     }
     // A row read only in part says so here: without it a floor, or a dash
     // where a rate was missing, reads as the whole figure.
     var unread = parts.filter(function (p) { return p.slice && p.slice.available === false; })
       .map(function (p) { return divisionName(p.division); });
-    if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
+    if (unread.length) notes.push(alertNote('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.'));
     parts.forEach(function (p) {
       var sl = p.slice || {};
       if (sl.unavailableBooks && sl.unavailableBooks.length) {
-        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
+        notes.push(alertNote(divisionName(p.division) + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.'));
       }
       if (sl.unavailableRates && sl.unavailableRates.length) {
-        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so ' +
-          (p.division === 'intercompany' ? 'its billed amount is' : 'the amounts priced with them are') + ' not shown.');
+        notes.push(alertNote(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so ' +
+          (p.division === 'intercompany' ? 'its billed amount is' : 'the amounts priced with them are') + ' not shown.'));
       }
       if (sl.unavailableParts && sl.unavailableParts.length) {
-        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableParts.join(', ') +
-          ', so the figures built from ' + (sl.unavailableParts.length === 1 ? 'it' : 'them') + ' are not shown.');
+        notes.push(alertNote(divisionName(p.division) + ': could not read ' + sl.unavailableParts.join(', ') +
+          ', so the figures built from ' + (sl.unavailableParts.length === 1 ? 'it' : 'them') + ' are not shown.'));
       }
     });
     post(html, notes);
@@ -6314,12 +6459,12 @@
       'Miles are each truck\'s odometer span (last reading minus first), never a sum of readings; MPG divides it by the fuel put in after the first reading, and Fleet MPG covers only the trucks with one. A dash means fewer than two readings, no movement, readings to check, or fuel inside the span that is not known (a fill-up with no gallons, or a draft) — unknown, not zero.'
     ];
     if (probs && probs.total) {
-      notes.push('Readings to check: which reading is wrong is not known, so those trucks have no span and no MPG.');
+      notes.push(alertNote('Readings to check: which reading is wrong is not known, so those trucks have no span and no MPG.'));
     }
     if (d.fillUpsWithoutGallons) {
-      notes.push('Gallons leave out the fill-ups with no gallons on them, so they are a floor; a truck with one inside its span has no MPG.');
+      notes.push(alertNote('Gallons leave out the fill-ups with no gallons on them, so they are a floor; a truck with one inside its span has no MPG.'));
     }
-    if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
+    if (unread.length) notes.push(alertNote('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.'));
     notes.push('Approved and balanced are separate — most of a month sits approved but not yet balanced.');
     post(html, notes);
   }
@@ -6336,7 +6481,8 @@
     }, 'fill-ups');
     var notes = ['Your own fill-ups, ' + (d.window || 'recent') + '.'];
     if (d.fillUpsWithoutGallons) {
-      notes.push('Gallons leave out the fill-ups with no gallons on them, so they are a floor; a dash is gallons not yet entered, not zero.');
+      notes.push(alertNote('Gallons leave out the fill-ups with no gallons on them, so they are a floor.'));
+      notes.push('A dash in the Gallons column is gallons not yet entered, not zero.');
     }
     post(html, notes);
   }
@@ -6345,7 +6491,7 @@
     if (d.error) { postUnreadable('Hauls', 'record of your hauls'); return; }
     if (d.unlinked) {
       post(kv([['Hauls', '<td class="n unk" title="This login is not linked to a driver on the board.">not linked</td>']]),
-        ['This login is not tied to a driver name on the dispatch board, so there is nothing to show.']);
+        [alertNote('This login is not tied to a driver name on the dispatch board, so there is nothing to show.')]);
       return;
     }
     var html = breakdown(['Date', 'Unit', 'Job', 'From', 'To'], d.assignments, function (a) {
@@ -6398,8 +6544,8 @@
     var notes = ['Pay period ' + (d.periodStart || '?') + ' to ' + (d.periodEnd || '?') +
       '. Hours only — this data carries no pay rate.'];
     if (pwGone) {
-      notes.push('Could not read which jobs are prevailing-wage just now, so prevailing-wage hours are not shown — ' +
-        'unavailable, not zero and not all standard. Total, travel and approved hours are unaffected.');
+      notes.push(alertNote('Could not read which jobs are prevailing-wage just now, so prevailing-wage hours are not shown — ' +
+        'unavailable, not zero and not all standard. Total, travel and approved hours are unaffected.'));
     }
     post(html, notes);
   }
@@ -6613,11 +6759,11 @@
         : 'Projected profit is contract minus projected final cost.']);
     }
 
-    if (d.totalProjects === null) notes.push('How many jobs this division has could not be read just now.');
+    if (d.totalProjects === null) notes.push(alertNote('How many jobs this division has could not be read just now.'));
     var gone = listOf(d.unavailableParts);
     if (gone.length) {
-      notes.push('Could not read ' + gone.join(', ') + ' just now, so ' + (gone.length === 1 ? 'it is' : 'they are') +
-        ' left out — not because there are none.');
+      notes.push(alertNote('Could not read ' + gone.join(', ') + ' just now, so ' + (gone.length === 1 ? 'it is' : 'they are') +
+        ' left out — not because there are none.'));
     }
 
     // Collapsed, and after the jobs table: a digest carries all of these
@@ -7987,7 +8133,7 @@
     // they are (readingEarlier); else the card is brought into view once it
     // is drawn, which place() alone did before its rows were in it.
     var panelCard = !state.embedded, away = panelCard && readingEarlier();
-    if (away) figsHost().appendChild(e.el); else place(e.el);
+    if (away) intoFigs(e.el); else place(e.el);
     turn.cards = (turn.cards || 0) + 1;
     applyCard(e, card);
     if (panelCard) {
@@ -8416,7 +8562,7 @@
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], onRequest: [], answerEl: null, figsEl: null, dataEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
     // What this answer's done frame said, for the page (onTurn): whether
     // one came, and sharedUnseen where the server sent it.
     turnDone = { answered: false, sharedUnseen: undefined };
@@ -8545,8 +8691,11 @@
    * Documents tab instead. 'preview' (m16): a file the person asks to see is
    * shown under the answer and in the reader (mathis-preview.js), so the
    * server may offer show "file" and say so; a copy without it is told
-   * nothing of it. */
-  var RENDERS = ['query', 'library', 'open', 'preview'];
+   * nothing of it. 'ondemand' (m39): a read the user did not ask to see is
+   * kept closed under the answer (renderOnDemand), so the server may send it
+   * as 'ondemand'; a copy without it is sent it as figures, drawn as before,
+   * notes and all. */
+  var RENDERS = ['query', 'library', 'open', 'preview', 'ondemand'];
 
   function body(q) {
     // A follow-up under a shared conversation: seedFrom, and no threadId.
@@ -8583,7 +8732,7 @@
   function ask(q, status, shown, streaming) {
     // A retry starts from nothing on screen, so nothing kept from the try
     // before it either: the JSON answer lists all it read again.
-    if (!shown.any) turn.lookups = [];
+    if (!shown.any) { turn.lookups = []; dropOnRequest(); }
     return fetch('/api/ai/mathis', {
       method: 'POST',
       headers: {
@@ -8652,6 +8801,11 @@
       } else if (ev === 'made' && data) {
         // docs8 F1: a file Mathis made (the console claims 'make'), as its card.
         if (drawMade(data)) shown.any = true;
+      } else if (ev === 'ondemand' && data) {
+        // What the words were built from, not asked to be seen (T1): into
+        // the closed "Show the data". Its link is on screen, so a stream cut
+        // off after it is not asked again, as after a drawn table.
+        if (renderOnDemand(data)) shown.any = true;
       } else if (ev === 'lookup' && data) {
         // Read only to work the answer out: kept with the turn, never drawn,
         // and not a figure on the map. Nothing is on screen for it, so it
@@ -8717,6 +8871,11 @@
     if (answer !== null && payload.digests && payload.digests.length) {
       shown.any = true;
       payload.digests.forEach(renderFigures);
+    }
+    // What the words were built from (T1): the closed "Show the data", on
+    // screen once drawn, as the digests above are.
+    if (answer !== null && Array.isArray(payload.onDemand)) {
+      payload.onDemand.forEach(function (d) { if (renderOnDemand(d)) shown.any = true; });
     }
     // What was only read to check (lookups): kept, never drawn.
     if (answer !== null && Array.isArray(payload.lookups)) payload.lookups.forEach(keepLookup);
