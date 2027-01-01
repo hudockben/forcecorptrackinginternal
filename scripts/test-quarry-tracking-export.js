@@ -702,11 +702,12 @@ async function main() {
     eq('sales: a copied line (same Row ID) is a second load: the first is its row, the copy is new',
       parsed.filter(p => p.rowId === 'twin-a').map(p => [p.action, p.keepId || null]), [['dup', null], ['new', null]]);
 
-    // The scale house's columns are theirs; the price is the office's.
+    // An import changes a form sale's price and no more; the rest is
+    // corrected in its row (test-quarry-sales-correct-browser.js).
     parsed = upload(win, 'sales', editCsv(win, fixed, [{ id: 'qss-41-row', col: 'Tons', value: '40' }]));
     const q1 = parsed.find(p => p.rowId === 'qss-41-row');
     eq('sales: a form sale\'s tons changed in the file are not imported', q1.action, 'locked');
-    assert('…and the preview says why', /only Price \/ Ton is the office's; Tons stays as submitted/.test(q1.why), q1.why);
+    assert('…and the preview says why', /an import changes only its Price \/ Ton; change Tons in the row itself/.test(q1.why), q1.why);
     parsed = upload(win, 'sales', editCsv(win, fixed, [
       { id: 'qss-41-row', col: 'Tons', value: '40' }, { id: 'qss-41-row', col: 'Price / Ton', value: '28' }]));
     const q2 = parsed.find(p => p.rowId === 'qss-41-row');

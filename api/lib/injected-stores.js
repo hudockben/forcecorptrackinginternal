@@ -194,6 +194,8 @@ function waitBeforeRetry(attempt, info) {
 // ── Injections ───────────────────────────────────────────────────────────
 /** The entry as written into the list by an injection: `_c` and `_t` are the write's version. */
 const stampInjected = row => Object.assign({}, row, { _c: E.PH, _t: E.PH });
+/** An entry already in the list, changed by an injection: `_t` is the write's version, `_c` the one that added it. */
+const stampChanged = row => Object.assign({}, row, { _t: E.PH });
 
 /**
  * Write `key` of company `co` through a compare-and-set. `build(arr, ctx)`
@@ -402,7 +404,7 @@ module.exports = {
   KINDS, DUST_ROW_SCOPE, EES_TAB_FIELDS, icBillingId,
   QUARRY_ROW, QUARRY_SALE, TRUCK_ENTRY, DUST_OB_ROW, DUST_EES_ROW, IC_BILLING, STORE_OF_KEY, storeFor,
   withWaitBudget, withReadBudget, READ_WAIT_MS, waitDeadline, finishBudget, withTomb, currentTomb, BUSY_MESSAGE, busyWait: waitBeforeRetry,
-  stampInjected, injectBlob, droppedTombs, tombOf, removeFromBlob,
+  stampInjected, stampChanged, injectBlob, droppedTombs, tombOf, removeFromBlob,
   TEARDOWN_KEYS, waitTeardownFree, teardownBegun, withoutStamps,
   hooks,
 };

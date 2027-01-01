@@ -1049,46 +1049,69 @@ async function syncQuarrySales(sql, companyCode, value, version = null) {
   let quarry_sales_entries = 0;
   for (const r of list) {
     if (!r || !r.id) continue;
-
-    const tons        = safeFloat(r.tons);
-    const pricePerTon = safeFloat(r.pricePerTon);
-    const total       = (tons != null && pricePerTon != null) ? tons * pricePerTon : null;
-
-    await sql`
-      INSERT INTO quarry_sales_entries (
-        id, company_code, date, location_id, location_name,
-        employee_id, employee_name, customer_id, customer_name,
-        product_id, product_name, tons, price_per_ton, payment, total,
-        updated_at
-      ) SELECT
-        ${r.id}, ${companyCode}, ${safeDate(r.date)},
-        ${r.locationId || null}, ${r.locationName || null},
-        ${r.employeeId || null}, ${r.employeeName || null},
-        ${r.customerId || null}, ${r.customerName || null},
-        ${r.productId  || null}, ${r.productName  || null},
-        ${tons}, ${pricePerTon}, ${r.payment || null}, ${total},
-        NOW()
-       WHERE (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))
-      ON CONFLICT (company_code, id) DO UPDATE SET
-        date           = EXCLUDED.date,
-        location_id    = EXCLUDED.location_id,
-        location_name  = EXCLUDED.location_name,
-        employee_id    = EXCLUDED.employee_id,
-        employee_name  = EXCLUDED.employee_name,
-        customer_id    = EXCLUDED.customer_id,
-        customer_name  = EXCLUDED.customer_name,
-        product_id     = EXCLUDED.product_id,
-        product_name   = EXCLUDED.product_name,
-        tons           = EXCLUDED.tons,
-        price_per_ton  = EXCLUDED.price_per_ton,
-        payment        = EXCLUDED.payment,
-        total          = EXCLUDED.total,
-        updated_at     = NOW()
-    `;
+    await upsertQuarrySale(sql, companyCode, r, { version });
     quarry_sales_entries++;
   }
 
   return { quarry_sales_entries };
+}
+
+/**
+ * One sale's mirror row. `version`: only while the blob is still at the
+ * version it was written at (syncQuarrySales). `stamp`: only while the stored
+ * row is still the one that write made (its `_t`, syncOneQuarrySale).
+ */
+async function upsertQuarrySale(sql, companyCode, r, { version = null, stamp = null } = {}) {
+  const scoped = `${companyCode}:fct_quarry_sales`;
+  const tons        = safeFloat(r.tons);
+  const pricePerTon = safeFloat(r.pricePerTon);
+  const total       = (tons != null && pricePerTon != null) ? tons * pricePerTon : null;
+
+  await sql`
+    INSERT INTO quarry_sales_entries (
+      id, company_code, date, location_id, location_name,
+      employee_id, employee_name, customer_id, customer_name,
+      product_id, product_name, tons, price_per_ton, payment, total,
+      updated_at
+    ) SELECT
+      ${r.id}, ${companyCode}, ${safeDate(r.date)},
+      ${r.locationId || null}, ${r.locationName || null},
+      ${r.employeeId || null}, ${r.employeeName || null},
+      ${r.customerId || null}, ${r.customerName || null},
+      ${r.productId  || null}, ${r.productName  || null},
+      ${tons}, ${pricePerTon}, ${r.payment || null}, ${total},
+      NOW()
+     WHERE (${version}::text IS NULL OR EXISTS (SELECT 1 FROM app_data WHERE key = ${scoped} AND updated_at = ${version}::timestamptz))
+       AND (${stamp}::text IS NULL OR EXISTS (SELECT 1 FROM app_data a, jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) AS t
+                                               WHERE a.key = ${scoped} AND t->>'id' = ${r.id} AND t->>'_t' = ${stamp}))
+    ON CONFLICT (company_code, id) DO UPDATE SET
+      date           = EXCLUDED.date,
+      location_id    = EXCLUDED.location_id,
+      location_name  = EXCLUDED.location_name,
+      employee_id    = EXCLUDED.employee_id,
+      employee_name  = EXCLUDED.employee_name,
+      customer_id    = EXCLUDED.customer_id,
+      customer_name  = EXCLUDED.customer_name,
+      product_id     = EXCLUDED.product_id,
+      product_name   = EXCLUDED.product_name,
+      tons           = EXCLUDED.tons,
+      price_per_ton  = EXCLUDED.price_per_ton,
+      payment        = EXCLUDED.payment,
+      total          = EXCLUDED.total,
+      updated_at     = NOW()
+  `;
+}
+
+/**
+ * The mirror row of one corrected sale (api/quarry-sales-submissions.js), and
+ * no other. Tied to the row rather than to the blob's version: a save of some
+ * other row in the meantime does not mirror this one if it was a correction
+ * too, so being overtaken is no reason to skip it. A row since removed, or
+ * corrected again, is left to the write that did that.
+ */
+async function syncOneQuarrySale(sql, companyCode, row) {
+  if (!row || !row.id) return;
+  await upsertQuarrySale(sql, companyCode, row, { stamp: row._t || null });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1167,6 +1190,6 @@ module.exports = {
   syncProjects, syncLists, syncPurchaseOrders, syncInventory,
   syncCostRows, syncTrucking, syncScaleManual,
   syncIntercompanyCompanies, syncIntercompanyBillingEntries,
-  syncQuarryLists, syncQuarryDaily, syncQuarryCrushing, syncQuarrySales,
+  syncQuarryLists, syncQuarryDaily, syncQuarryCrushing, syncQuarrySales, syncOneQuarrySale,
   syncForKey,
 };

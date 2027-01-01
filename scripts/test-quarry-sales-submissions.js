@@ -776,8 +776,7 @@ function pageTests() {
       stepOf(/<input type="number" id="f-price"[^>]*step="([\d.]+)"/));
     const grid2 = read('quarry.html');
     assert("and matches the grid's own price cell",
-      /updateSalesNumber\(\$\{i\}, 'pricePerTon'/.test(grid2) &&
-      /step="0\.0001"[^>]*oninput="updateSalesNumber\(\$\{i\}, 'pricePerTon'/.test(grid2));
+      /step="\$\{form \? '0\.0001' : '0\.01'\}"[^\n]*oninput="updateSalesNumber\(\$\{i\}, 'pricePerTon'/.test(grid2));
   }
   // The total is filled in, not asked for. readonly rather than disabled: a
   // disabled box is skipped by the browser's own focus order AND greyed to
@@ -819,15 +818,23 @@ function pageTests() {
   // something an office re-price falsifies. Nothing it says may depend on the
   // price, and it may not name a dollar figure at all.
   assert('the grid recognises a submitted sale', /function isSalesSubmissionRow/.test(grid));
-  assert('and renders it locked', /class="qss-locked"/.test(grid));
-  assert('leaving price per ton editable on it',
-    /qss-locked[\s\S]{0,2200}updateSalesNumber\(\$\{i\}, 'pricePerTon'/.test(grid));
+  // Its cells are open, but only the price goes out with the grid's own save:
+  // the server takes the rest of the row from its own copy, so a cell wired to
+  // that save would look changed and come back as it was on the next refresh.
+  // scripts/test-quarry-sales-correct-browser.js drives them for real.
+  assert('and marks it as one', /class="qss-row"/.test(grid));
+  assert('a change to its date, tons or payment goes to the server on its own',
+    ['typeSaleDate(${i}, this)', 'typeSaleTons(${i}, this)', 'setSalePayment(${i}, this.value)'].every(f => grid.includes(f)));
+  assert('and so does a pit, employee, customer or product picked on it',
+    /if \(isSalesSubmissionRow\(row\)\) \{[\s\S]{0,400}editSubmittedSale\(row, \{ \[idField\]: newId, \[nameField\]: value \}\);/.test(grid));
+  assert('through the endpoint that corrects the submitter\'s list as well',
+    /postSaleEdit[\s\S]{0,700}\/api\/quarry-sales-submissions\?action=correct&id=/.test(grid));
   // The price tooltip used to name tons x price as "charged on the ticket",
   // which stopped being true the moment the office re-priced the row — it then
   // quoted a total nobody was ever charged, and refreshSalesRowTotals never
   // refreshed it anyway. Nothing it says may depend on the price.
   {
-    const src = /function salesPriceTitle\(row\) \{([\s\S]*?)\n    \}/.exec(grid);
+    const src = /function salesPriceTitle\(\) \{([\s\S]*?)\n    \}/.exec(grid);
     assert('the grid explains where a submitted sale\'s price came from', !!src);
     if (src) {
       assert('and states no dollar figure that an edit could falsify',

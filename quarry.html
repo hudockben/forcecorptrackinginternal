@@ -986,14 +986,7 @@
       border: 1px solid rgba(34,197,94,0.5); border-radius: 4px;
       padding: 2px 5px; white-space: nowrap; cursor: default;
     }
-    tr.qss-locked { background: rgba(34,197,94,0.05); }
-    tr.qss-locked .cell-readonly { color: var(--text); text-align: left; }
-    tr.qss-locked .col-num .cell-readonly,
-    tr.qss-locked .col-payment .cell-readonly,
-    tr.qss-locked .col-total .cell-readonly { text-align: right; }
-    /* Price per ton is the office's column on one of these rows, so it stays a
-       real input — outlined so it reads as the one thing still to answer. */
-    tr.qss-locked .cell-input { border-color: rgba(34,197,94,0.35); }
+    tr.qss-row { background: rgba(34,197,94,0.05); }
     .qss-actions { display: flex; align-items: center; gap: 0.3rem; justify-content: flex-end; }
 
     .sales-empty {
@@ -3437,8 +3430,11 @@
         if (listsLoaded) {
           fetchLists().then(fresh => { quarryLists = fresh; renderSales(); }).catch(() => {});
         }
-        const fresh = await fetchSales();
-        salesRows = fresh;
+        // Read again if a form sale was corrected while the list was on its
+        // way: that copy may be from before the correction.
+        let fresh, seq, tries = 0;
+        do { seq = _saleEditSeq; fresh = await fetchSales(); } while (seq !== _saleEditSeq && ++tries < 3);
+        salesRows = withUnsavedSaleEdits(fresh);
         salesLoaded = true;
         salesFetchedOnce = true;
         renderSales();
@@ -3514,13 +3510,10 @@
     // job is to be corrected. So it describes where the cell started and what
     // depends on it, and asserts nothing about what the number is now.
     //
-    // Reading nothing off the price also keeps it from going stale between
-    // renders: the tonnage beside it is read-only on one of these rows, so
-    // there is nothing left in here that changes.
-    function salesPriceTitle(row) {
-      const t = Number(row.tons);
-      const over = (Number.isFinite(t) && t) ? ` on ${formatTons(t)} tons` : '';
-      return `Price per ton for this load. The scale house entered it${over}. `
+    // Reading nothing off the row also keeps it from going stale between
+    // renders: the tonnage beside it can be corrected as well.
+    function salesPriceTitle() {
+      return 'Price per ton for this load, as the scale house entered it until it is changed here. '
            + 'Type over it to re-price the load; Sales Tax, Net Sales and Total Due all follow from it.';
     }
 
@@ -4059,14 +4052,30 @@
       const idField   = field + 'Id';
       const nameField = field + 'Name';
       if (tab === 'sales') {
-        if (!salesLoaded || !salesRows[idx]) return;
-        const oldId = String(salesRows[idx][idField] || '');
+        const row = salesRows[idx];
+        if (!salesLoaded || !row) return;
+        const oldId = String(row[idField] || '');
         const newId = item ? String(item.id || '') : '';
-        // No-op guard
-        if (oldId === newId && (salesRows[idx][nameField] || '') === value) return;
-        salesRows[idx][idField]   = item ? item.id : '';
-        salesRows[idx][nameField] = value;
-        scheduleSalesSave();
+        // No-op guard. The cell commits whenever it loses focus, so a name
+        // nobody retyped is not a change either when the list has no item by
+        // it any more, or has two and the row is on the second: taken as one,
+        // tabbing across the row would drop or swap the item it points at.
+        const sameItem = oldId === newId || !item ||
+          (quarryLists[listKey] || []).some(it => String(it.id) === oldId && it.name === value);
+        if (sameItem && (row[nameField] || '') === value) return;
+        if (isSalesSubmissionRow(row)) {
+          // Nothing on a submitted sale may be left blank: put the name back.
+          if (!value) {
+            const input = saleCell(idx, `.cb[data-field="${field}"] .cb-input`);
+            if (input) input.value = row[nameField] || '';
+            return;
+          }
+          editSubmittedSale(row, { [idField]: newId, [nameField]: value });
+        } else {
+          row[idField]   = item ? item.id : '';
+          row[nameField] = value;
+          scheduleSalesSave();
+        }
         // A Location / Customer / Product filter the new value is outside of
         // takes the row off the table: re-render, filter menus kept (see
         // updateSalesCell). Only then — Sales orders by date alone, so a row
@@ -4123,10 +4132,14 @@
       const cb = input.closest('.cb');
       if (!cb) return;
       const options = cbOptionsFor(cb.dataset.uid, cb.dataset.field);
+      // A name the list no longer holds highlights nothing: Tab and Enter take
+      // the highlighted option, so passing through such a cell put the first
+      // name on the list in its place.
+      const at = options.indexOf(input.value);
       _cbState.set(input, {
         options,
         filtered: options,
-        highlight: Math.max(0, options.indexOf(input.value)),
+        highlight: at < 0 && !input.value.trim() ? 0 : at,
         originalValue: input.value,
       });
       cbRenderMenu(input);
@@ -4150,7 +4163,7 @@
         if (list.length) { state.highlight = (state.highlight + 1) % list.length; cbRenderMenu(input); cbScrollHi(input); }
       } else if (event.key === 'ArrowUp') {
         event.preventDefault();
-        if (list.length) { state.highlight = (state.highlight - 1 + list.length) % list.length; cbRenderMenu(input); cbScrollHi(input); }
+        if (list.length) { state.highlight = (Math.max(state.highlight, 0) - 1 + list.length) % list.length; cbRenderMenu(input); cbScrollHi(input); }
       } else if (event.key === 'Enter') {
         event.preventDefault();
         const pick = list[state.highlight];
@@ -4361,49 +4374,34 @@
         // (Old `buildOptionList` calls retained below as no-ops in case
         // any other render path still depends on them — the actual cell
         // markup uses cbHtml() comboboxes instead of native <select>.)
-        const paymentOpts  = ['<option value="">—</option>'].concat(
+        // A submitted sale was paid somehow, so it is not offered the blank.
+        const paymentOpts  = (isSalesSubmissionRow(row) && row.payment ? [] : ['<option value="">—</option>']).concat(
           PAYMENT_OPTIONS.map(p => `<option value="${p}"${row.payment === p ? ' selected' : ''}>${p}</option>`)
         ).join('');
-        // A sale the scale house submitted on the Quarry Sales form. Everything
-        // the form asked for is theirs and renders read-only.
-        //
-        // Price / Ton is the price the scale house sold at — their form asks for
-        // it and works the total out as tons x price, which is the same
-        // multiplication Net Sales is. It stays a live input because it stays
-        // the office's column: a price entered wrong is corrected here, and
-        // nothing the field does afterwards overwrites the correction.
-        if (isSalesSubmissionRow(row)) {
-          const ro = v => `<div class="cell-readonly">${(v === '' || v == null) ? '' : escapeHtml(String(v))}</div>`;
-          return `
-            <tr class="qss-locked" data-row="${i}" title="Submitted on the Quarry Sales form. Price / Ton is the price the scale house sold at — correct it here if it was entered wrong; to take the sale back out, use the ✕.">
-              <td class="col-date">${ro(row.date)}</td>
-              <td>${ro(row.locationName)}</td>
-              <td>${ro(row.employeeName)}</td>
-              <td>${ro(row.customerName)}</td>
-              <td>${ro(row.productName)}</td>
-              <td class="col-num">${ro(row.tons)}</td>
-              <td class="col-payment">${ro(row.payment)}</td>
-              <td class="col-num"><input class="cell-input" type="number" min="0" step="0.0001" value="${row.pricePerTon === '' ? '' : row.pricePerTon}" placeholder="0.00" title="${escapeHtml(salesPriceTitle(row))}" oninput="updateSalesNumber(${i}, 'pricePerTon', this.value)" /></td>
-              <td class="col-num"><div class="cell-readonly${tax ? '' : ' is-zero'}" id="sales-tax-${i}" title="${escapeHtml(salesTaxTitle(row))}">${taxRate ? formatMoney(tax) : '—'}</div></td>
-              <td class="col-total"><div class="cell-readonly${total ? '' : ' is-zero'}" id="sales-total-${i}" title="Revenue, excluding sales tax. This is the figure Home, Analytics, Inventory and Break-Even read.">${formatMoney(total)}</div></td>
-              <td class="col-total"><div class="cell-readonly${total + tax ? '' : ' is-zero'}" id="sales-due-${i}" title="Net sales plus sales tax — what the customer owes on this load.">${formatMoney(total + tax)}</div></td>
-              <td class="col-actions"><div class="qss-actions">${QSS_BADGE}<button class="row-del-btn" style="width:auto" title="Remove this sale — it goes from here and from the submitter's list" onclick="deleteSubmittedSale(${i})">✕</button></div></td>
-            </tr>`;
-        }
+        // A sale the scale house submitted on the Quarry Sales form. The same
+        // cells as a row typed in here, but each change goes to the server on
+        // its own (editSubmittedSale), which corrects the submitter's list
+        // with it. Price / Ton alone is saved with the grid.
+        const form = isSalesSubmissionRow(row);
+        const dateChange    = form ? `typeSaleDate(${i}, this)`         : `updateSalesCell(${i}, 'date', this.value, this)`;
+        const tonsInput     = form ? `typeSaleTons(${i}, this)`         : `updateSalesNumber(${i}, 'tons', this.value)`;
+        const paymentChange = form ? `setSalePayment(${i}, this.value)` : `updateSalesCell(${i}, 'payment', this.value)`;
         return `
-          <tr data-row="${i}">
-            <td class="col-date"><input class="cell-input" type="date" value="${escapeHtml(row.date)}" onchange="updateSalesCell(${i}, 'date', this.value, this)" /></td>
+          <tr${form ? ' class="qss-row" title="Submitted on the Quarry Sales form. Change any cell to correct it — the submitter\'s list is corrected too. To take the sale back out, use the ✕."' : ''} data-row="${i}">
+            <td class="col-date"><input class="cell-input" type="date" value="${escapeHtml(row.date)}" onchange="${dateChange}" /></td>
             <td>${cbHtml('sales:' + i, 'location', row.locationName || '')}</td>
             <td>${cbHtml('sales:' + i, 'employee', row.employeeName || '')}</td>
             <td>${cbHtml('sales:' + i, 'customer', row.customerName || '')}</td>
             <td>${cbHtml('sales:' + i, 'product',  row.productName  || '')}</td>
-            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.tons === '' ? '' : row.tons}" placeholder="0" oninput="updateSalesNumber(${i}, 'tons', this.value)" /></td>
-            <td class="col-payment"><select class="cell-select" onchange="updateSalesCell(${i}, 'payment', this.value)">${paymentOpts}</select></td>
-            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.pricePerTon === '' ? '' : row.pricePerTon}" placeholder="0.00" oninput="updateSalesNumber(${i}, 'pricePerTon', this.value)" /></td>
+            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.tons === '' ? '' : row.tons}" placeholder="0" oninput="${tonsInput}"${form ? ` data-sale="tons" onchange="saveSaleTons(salesRows[${i}].id, true)"` : ''} /></td>
+            <td class="col-payment"><select class="cell-select" onchange="${paymentChange}">${paymentOpts}</select></td>
+            <td class="col-num"><input class="cell-input" type="number" min="0" step="${form ? '0.0001' : '0.01'}" value="${row.pricePerTon === '' ? '' : row.pricePerTon}" placeholder="0.00"${form ? ` title="${escapeHtml(salesPriceTitle())}"` : ''} oninput="updateSalesNumber(${i}, 'pricePerTon', this.value)" /></td>
             <td class="col-num"><div class="cell-readonly${tax ? '' : ' is-zero'}" id="sales-tax-${i}" title="${escapeHtml(salesTaxTitle(row))}">${taxRate ? formatMoney(tax) : '—'}</div></td>
             <td class="col-total"><div class="cell-readonly${total ? '' : ' is-zero'}" id="sales-total-${i}" title="Revenue, excluding sales tax. This is the figure Home, Analytics, Inventory and Break-Even read.">${formatMoney(total)}</div></td>
             <td class="col-total"><div class="cell-readonly${total + tax ? '' : ' is-zero'}" id="sales-due-${i}" title="Net sales plus sales tax — what the customer owes on this load.">${formatMoney(total + tax)}</div></td>
-            <td class="col-actions"><button class="row-del-btn" title="Delete row" onclick="deleteSalesRow(${i})">✕</button></td>
+            <td class="col-actions">${form
+              ? `<div class="qss-actions">${QSS_BADGE}<button class="row-del-btn" style="width:auto" title="Remove this sale — it goes from here and from the submitter's list" onclick="deleteSubmittedSale(${i})">✕</button></div>`
+              : `<button class="row-del-btn" title="Delete row" onclick="deleteSalesRow(${i})">✕</button>`}</td>
           </tr>`;
       }).join('');
 
@@ -5270,6 +5268,229 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     }
 
+    // ── Correcting a sale the scale house submitted ─────────────
+    // Every cell of one of these rows is open, like a row typed in here, but
+    // only its price goes out with the grid's own save. The rest goes to the
+    // server one sale at a time and only the fields that changed: the grid's
+    // save carries every row as this page last read it, so the server takes a
+    // form sale's other columns from its own copy, and a tab left open all
+    // day cannot put a corrected customer back. The same call corrects the
+    // submitter's list.
+    //
+    // Everything below is keyed by the row's id, not its place in salesRows,
+    // which moves when a new sale arrives.
+    //   _saleEdits    changes waiting to go: row id → { set, was }, in the
+    //                 grid's field names; `was` is what to put back if the
+    //                 server refuses.
+    //   _saleSending  the one on its way.
+    //   _saleTyping   tons or a date still being typed: row id → { field: { was, value } }.
+    const _saleEdits = new Map();
+    let _saleSending = null;
+    let _saleFlushing = false;
+    const _saleTyping = new Map();
+    const _saleTonsTimers = new Map();
+    let _saleEditSeq = 0;   // moves with every change queued or answered
+    const SALE_FORM_KEYS = {
+      date: 'work_date', tons: 'tons', payment: 'payment',
+      locationId: 'location_id', locationName: 'location_name',
+      employeeId: 'employee_id', employeeName: 'employee_name',
+      customerId: 'customer_id', customerName: 'customer_name',
+      productId:  'product_id',  productName:  'product_name',
+    };
+    const saleRowById = id => salesRows.find(r => r.id === id);
+    const saleCell = (index, selector) =>
+      document.querySelector(`#salesTbody tr[data-row="${index}"] ${selector}`);
+    // A date the server takes; a half-typed one ("0002-03-15") is not.
+    const saleDateOk = v => /^20\d{2}-\d{2}-\d{2}$/.test(String(v || ''));
+    const saleTonsOk = v => v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
+
+    // Queue a change already made to the row on screen. `was` holds what each
+    // field said before it.
+    function queueSaleEdit(id, set, was) {
+      const e = _saleEdits.get(id) || { set: {}, was: {} };
+      Object.keys(set).forEach(k => {
+        if (!Object.prototype.hasOwnProperty.call(e.set, k)) e.was[k] = was[k];
+        e.set[k] = set[k];
+      });
+      _saleEdits.set(id, e);
+      _saleEditSeq++;
+      flushSaleEdits();
+    }
+
+    // Change fields of a form sale: on screen now, on the server next.
+    function editSubmittedSale(row, set) {
+      const was = {};
+      Object.keys(set).forEach(k => { was[k] = row[k]; row[k] = set[k]; });
+      queueSaleEdit(row.id, set, was);
+    }
+
+    async function postSaleEdit(id, set) {
+      const subId = salesSubmissionId({ id });
+      if (!subId) throw new Error('This sale carries an id this page cannot read, so it cannot be changed from here.');
+      const body = {};
+      Object.keys(set).forEach(k => { body[SALE_FORM_KEYS[k]] = set[k]; });
+      // keepalive: the change still arrives if the tab is closed on it.
+      const res = await fetch('/api/quarry-sales-submissions?action=correct&id=' + encodeURIComponent(subId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ set: body }),
+        keepalive: true,
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+    }
+
+    // One at a time, so two changes to a sale land in the order they were made.
+    async function flushSaleEdits() {
+      if (_saleFlushing) return;
+      _saleFlushing = true;
+      try {
+        while (_saleEdits.size) {
+          const [id, e] = _saleEdits.entries().next().value;
+          _saleEdits.delete(id);
+          _saleSending = { id, set: e.set };
+          let failed = null;
+          try { await postSaleEdit(id, e.set); }
+          catch (err) { failed = err; }
+          _saleSending = null;
+          _saleEditSeq++;
+          if (failed) await undoSaleEdit(id, e, failed);
+        }
+      } finally { _saleFlushing = false; }
+    }
+
+    // Refused, or no answer came back. The sale is read again, because a
+    // dropped connection can lose the answer to a change that was made: then
+    // there is nothing to undo. Otherwise each field goes back to what is
+    // stored, unless it has been changed again since — then that is what the
+    // newer change goes back to, should it fail as well.
+    async function undoSaleEdit(id, e, err) {
+      console.error('[quarry] sale correction failed:', err);
+      const keys = Object.keys(e.set);
+      let list = null;
+      try { list = await fetchSales(); } catch { /* offline: back to what this page last had */ }
+      const stored = list && list.find(r => r.id === id);
+      // The server spells a picked name as its list does, so where there is an
+      // id, the id is what says the change was made.
+      if (stored && keys.every(k => String(stored[k]) === String(e.set[k])
+        || (k.endsWith('Name') && e.set[k.replace(/Name$/, 'Id')]))) return;
+
+      const row = saleRowById(id);
+      const queued = _saleEdits.get(id);
+      const typing = _saleTyping.get(id) || {};
+      keys.forEach(k => {
+        const back = stored ? stored[k] : e.was[k];
+        if (queued && Object.prototype.hasOwnProperty.call(queued.set, k)) queued.was[k] = back;
+        else if (typing[k]) typing[k].was = back;
+        else if (row) row[k] = back;
+      });
+      const what = row ? [row.customerName, row.productName].filter(Boolean).join(' · ') : '';
+      if (list && !stored) {   // removed by someone else meanwhile
+        _saleEdits.delete(id);
+        _saleTyping.delete(id);
+        salesRows = salesRows.filter(r => r.id !== id);
+      }
+      alert(`That change to ${what || 'the sale'} was not saved${list && !stored ? '.' : ', so it has been put back.'}\n\n` +
+        (err && err.message ? err.message : 'Please check your connection and try again.'));
+      renderKeepingFocus('salesTbody', () => renderSales(true));
+    }
+
+    // A list just read, with the corrections it cannot have yet laid over it.
+    function withUnsavedSaleEdits(rows) {
+      if (!_saleSending && !_saleEdits.size && !_saleTyping.size) return rows;
+      rows.forEach(r => {
+        if (_saleSending && _saleSending.id === r.id) Object.assign(r, _saleSending.set);
+        const e = _saleEdits.get(r.id);
+        if (e) Object.assign(r, e.set);
+        const t = _saleTyping.get(r.id);
+        if (t && t.tons) r.tons = t.tons.value;
+      });
+      return rows;
+    }
+
+    // Tons as they are typed: the money follows at once, and the figure goes
+    // to the server when the typing pauses or the cell is left. Blank or zero
+    // is not a load; it is put back when the cell is left.
+    function typeSaleTons(index, input) {
+      const row = salesRows[index];
+      if (!salesLoaded || !row) return;
+      const s = String(input.value).trim();
+      const t = _saleTyping.get(row.id) || {};
+      if (!t.tons) t.tons = { was: row.tons };
+      t.tons.value = s === '' ? '' : Number(s);
+      _saleTyping.set(row.id, t);
+      row.tons = t.tons.value;
+      refreshSalesRowTotals(index);
+      clearTimeout(_saleTonsTimers.get(row.id));
+      _saleTonsTimers.set(row.id, setTimeout(() => saveSaleTons(row.id, false), 800));
+    }
+    function saveSaleTons(id, left) {
+      clearTimeout(_saleTonsTimers.get(id));
+      _saleTonsTimers.delete(id);
+      const t = _saleTyping.get(id);
+      if (!t || !t.tons) return;
+      const { was, value } = t.tons;
+      const good = saleTonsOk(value);
+      if (!good && !left) return;
+      doneTyping(id, 'tons');
+      if (good) { if (value !== was) queueSaleEdit(id, { tons: value }, { tons: was }); return; }
+      const index = salesRows.findIndex(r => r.id === id);
+      if (index < 0) return;
+      salesRows[index].tons = was;
+      const input = saleCell(index, 'input[data-sale="tons"]');
+      if (input) input.value = was;
+      refreshSalesRowTotals(index);
+    }
+    function doneTyping(id, field) {
+      const t = _saleTyping.get(id);
+      if (!t) return;
+      delete t[field];
+      if (!Object.keys(t).length) _saleTyping.delete(id);
+    }
+
+    // A date goes when its box is left, not on `change`, which Chrome fires
+    // at every digit (see renderWhenDateDone). One left half-typed is put back.
+    function typeSaleDate(index, input) {
+      const row = salesRows[index];
+      if (!salesLoaded || !row) return;
+      const id = row.id;
+      const t = _saleTyping.get(id) || {};
+      t.date = { was: row.date, value: input.value };
+      _saleTyping.set(id, t);
+      renderWhenDateDone('salesTbody', input, () => {
+        const now = saleRowById(id);
+        doneTyping(id, 'date');
+        if (now && saleDateOk(input.value) && input.value !== now.date) editSubmittedSale(now, { date: input.value });
+        renderSales(true);
+      });
+    }
+
+    function setSalePayment(index, value) {
+      const row = salesRows[index];
+      if (!salesLoaded || !row || !value || row.payment === value) return;
+      editSubmittedSale(row, { payment: value });
+    }
+
+    // The page is going away: what is waiting goes now, all of it at once, and
+    // so does a figure or date still in its cell. The one already on its way
+    // is a keepalive request and needs nothing. Leaving a page can call this
+    // two or three times over; each sends the same values, so the last to
+    // arrive changes nothing.
+    function flushSaleEditsOnUnload() {
+      _saleTyping.forEach((t, id) => {
+        const row = saleRowById(id);
+        if (!row) return;
+        const set = {};
+        if (t.tons && saleTonsOk(t.tons.value) && t.tons.value !== t.tons.was) set.tons = t.tons.value;
+        if (t.date && saleDateOk(t.date.value) && t.date.value !== t.date.was) set.date = t.date.value;
+        if (Object.keys(set).length) postSaleEdit(id, set).catch(() => {});
+      });
+      _saleEdits.forEach((e, id) => { postSaleEdit(id, e.set).catch(() => {}); });
+    }
+    // Beside _quarryFlushOnUnload's beforeunload: a request sent from there as
+    // a tab closes can be dropped, and a phone's browser may never fire it.
+    window.addEventListener('pagehide', flushSaleEditsOnUnload);
+
     function addSalesRow() {
       if (!salesLoaded) return;
       salesRows.unshift(normalizeSalesRow({ date: todayIso() }));
@@ -5308,6 +5529,8 @@
         `It is deleted from Sales Tracking and from the submitter's list. This cannot be undone.`
       );
       if (!ok) return;
+      _saleEdits.delete(row.id);
+      _saleTyping.delete(row.id);
       try {
         const res = await fetch('/api/quarry-sales-submissions?id=' + encodeURIComponent(subId), {
           method: 'DELETE',
@@ -5558,7 +5781,7 @@
     const TS_LOCK_BADGE =
       '<span class="ts-lock-badge" title="Injected from an approved timesheet — manage it in Payroll">🔒 TS</span>';
     const QSS_BADGE =
-      '<span class="qss-badge" title="Submitted on the Quarry Sales form — the pit, customer, product, tons, price and payment are the scale house\'s. Price / Ton is yours to correct.">✓ SALE</span>';
+      '<span class="qss-badge" title="Submitted on the Quarry Sales form — a change made here corrects the submitter\'s list too.">✓ SALE</span>';
 
     // ── Crushing days ───────────────────────────────────────────
     // A day of crushing is one operation, not one row per person. Each of the
@@ -6100,6 +6323,7 @@
           putSales(salesRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
           salesSavePending = null;
         }
+        flushSaleEditsOnUnload();
         if (crushSavePending || crushSaveInFlight) {
           putCrush(crushRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
           crushSavePending = null;
@@ -6642,9 +6866,10 @@
     // whose Row ID was dropped on the way.
     const BULK_INJECTED_SOURCES = { 'payroll timesheet': 'tsq', 'quarry sales form': 'qss' };
     const BULK_OWNER_NAME = { tsq: 'Payroll timesheet', tst: 'Payroll timesheet', tso: 'Payroll timesheet', qss: 'Quarry Sales form' };
-    // The columns of an injected row an import may change: the ones its grid
-    // leaves editable — Price / Ton on a Quarry Sales form row, nothing on a
-    // Payroll one. api/lib/injected-blob-guard.js holds a save to the same.
+    // The columns of an injected row an import may change: the ones the grid's
+    // own save may write — Price / Ton on a Quarry Sales form row, nothing on a
+    // Payroll one. api/lib/injected-blob-guard.js holds a save to the same. The
+    // rest of a form sale is corrected in its row, one sale at a time.
     const BULK_INJECTED_TAB_FIELDS = { qss: ['pricePerTon'] };
     // A Row ID a re-imported row may keep. Anything Excel has turned into
     // 1.73E+12, or another shape the grid never minted, gets a fresh one.
@@ -6707,7 +6932,7 @@
           }
           p.action = 'locked';
           p.why = owner === 'qss'
-            ? `${ownerName} row — only Price / Ton is the office's; ${keep.join(', ')} stay${keep.length === 1 ? 's' : ''} as submitted`
+            ? `${ownerName} row — an import changes only its Price / Ton; change ${keep.join(', ')} in the row itself`
             : `${ownerName} row — change ${keep.join(', ')} in Payroll, not here`;
           return;
         }
@@ -6896,7 +7121,7 @@
           ${updCount ? `<span class="upd">↻ ${plural(updCount, 'row updates', 'rows update')} in place</span>` : ''}
           ${blankRows.length ? `<span class="note" title="The grid keeps these cells blank too — fill them in there or in the file.">• ${plural(blankRows.length, 'row', 'rows')} with blank ${escapeHtml(blankCols.join(' / '))} (imported blank)</span>` : ''}
           ${dupCount ? `<span class="dup">⚠ ${dupCount} duplicate row${dupCount === 1 ? '' : 's'} (skipped)</span>` : ''}
-          ${lockCount ? `<span class="lock" title="Payroll timesheet and Quarry Sales form rows are changed where they came from; an import never adds a hand-entered copy of one.">🔒 ${plural(lockCount, 'row', 'rows')} owned by Payroll or the Quarry Sales form (skipped)</span>` : ''}
+          ${lockCount ? `<span class="lock" title="Payroll timesheet rows are changed in Payroll, and Quarry Sales form rows in the table itself; an import never adds a hand-entered copy of one.">🔒 ${plural(lockCount, 'row', 'rows')} owned by Payroll or the Quarry Sales form (skipped)</span>` : ''}
           ${errCount ? `<span class="bad">✕ ${errCount} row${errCount === 1 ? '' : 's'} with errors (skipped)</span>` : ''}
           ${newCount ? `<span>+ ${newCount} new list item${newCount === 1 ? '' : 's'} will be added</span>` : ''}
         </div>`;

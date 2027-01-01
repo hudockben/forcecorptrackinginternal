@@ -3,6 +3,7 @@
 const { neon }        = require('@neondatabase/serverless');
 const { syncForKey }  = require('../lib/sync-normalized');
 const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
+const { QUARRY_SALES_BLOB } = require('../lib/quarry-sales-injected');
 // Dust Other Billing carries payroll-injected rows but, unlike the Truck
 // Tracking and Dust Control Tracking grids, is read straight off this generic
 // blob endpoint — so its read-time orphan sweep has to live here.
@@ -1478,6 +1479,35 @@ module.exports = async (req, res) => {
           catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); return { status: 503 }; }
         },
       };
+    }
+
+    // Sales Tracking's form sales: the office corrects them on the row as
+    // stored (api/quarry-sales-submissions.js ?action=correct), and this save
+    // carries whatever its page read before that. The guard below takes the
+    // stored row over the page's, so the write has to land on the value the
+    // guard read: one landing in between would otherwise be put back, with
+    // the submitter's list still saying it was made. The stamp is read ahead
+    // of the guard's own read, so a change between the two is a miss as well.
+    if (key === QUARRY_SALES_BLOB && Array.isArray(value)) {
+      const stampNow = async () => {
+        const [row] = await sql`SELECT updated_at::text AS stamp FROM app_data WHERE key = ${scopedKey}`;
+        return row ? row.stamp : null;
+      };
+      const sentSales = value;
+      try {
+        keptWrite = {
+          stamp: await stampNow(),
+          again: async () => {
+            try {
+              const stamp = await stampNow();
+              return { value: await guardInjectedBlobWrite(sql, payload.companyCode, key, sentSales), stamp };
+            } catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); return { status: 503 }; }
+          },
+        };
+      } catch (err) {
+        console.error('[data] Sales Tracking unread before save:', err.message);
+        return refuseUnchecked(res, key);
+      }
     }
 
     let stored = value;
