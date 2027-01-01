@@ -61,7 +61,7 @@ const RENDER_FNS = ['escapeHtml', 'prettyDate', 'prettyDateShort', 'prettyDiv', 
   // The lunch pill's "No" names whichever job of a split day took the break,
   // so the report reaches the same holder lookup the review grid uses.
   'lunchHolders', 'lunchNoTitle',
-  'isOffSiteHaul', 'offSiteHaulWork', 'haulWorkHours', 'weekStartOf', 'weekEndOf',
+  'isOffSiteHaul', 'offSiteHaulWork', 'prevailingWorkHours', 'haulWorkHours', 'weekStartOf', 'weekEndOf',
   'stampKey', 'compareIds', 'byEntryOrder',
   'timeOffPayHours', 'leaveHoursOf', 'offDayTitle', 'timeOffCell',
   'weeklyOvertime', 'detailColumnsRowHtml', 'weekBandHtml', 'reportDetailHtml',

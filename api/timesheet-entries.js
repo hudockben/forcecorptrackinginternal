@@ -636,37 +636,18 @@ const PW_PROJECT_PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_',
 // off turf's list and turf's job records.
 const DIVISION_LISTS_KEY = { turf: 'fct_lists', paving: 'fct_paving_lists', kiewit: 'fct_kiewit_lists', mansio: 'fct_mansio_lists' };
 
-// app_data key for an entry's project, or null when its division has no
-// prevailing-wage concept (or the entry has no job attached).
-function pwProjectKey(companyCode, entry) {
-  const prefix = PW_PROJECT_PREFIX[entry.division];
-  return prefix && entry.job_id ? `${companyCode}:${prefix}${entry.job_id}` : null;
-}
-
 // Sets `prevailing_wage` on every entry (mutates in place):
 //   true / false → resolved from the project blob (false when the blob is
 //                  missing, matching how rate auto-fill treats a gone project)
 //   null         → division has no prevailing-wage concept / no job attached
-async function attachPrevailingWage(sql, companyCode, entries) {
-  const keys = [...new Set(
-    entries.map(e => pwProjectKey(companyCode, e)).filter(Boolean),
-  )];
-
-  const pwByKey = new Map();
-  if (keys.length) {
-    const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
-    for (const r of rows) {
-      const blob = r.value;
-      pwByKey.set(r.key, !!(blob && typeof blob === 'object' && blob.prevailing_wage === true));
-    }
-  }
-
-  for (const e of entries) {
-    const key = pwProjectKey(companyCode, e);
-    e.prevailing_wage = key == null ? null : (pwByKey.has(key) ? pwByKey.get(key) : false);
-  }
-  return entries;
-}
+// and, on a day payroll split across jobs, which of its hours were prevailing
+// by the job each part went to (split_pw_hours, split_pw_haul_hours). One copy
+// of the rule for this list, the write responses and Mathis's payroll digest:
+// api/lib/split-prevailing.js.
+const { attachPrevailingWage } = require('./lib/split-prevailing');
+// A Payroll tab of an older build is not read the time list: it would print
+// and export it by rules since changed (api/lib/page-rev.js).
+const { oldPayrollPage, refuseOldPayrollRead } = require('./lib/page-rev');
 
 // Standard single-entry write response. Resolves prevailing_wage (the field
 // attachPrevailingWage adds for the list view) so a client that splices the
@@ -5864,6 +5845,10 @@ const handlePayroll = async (req, res) => {
     // back an entry list the caller never asked for.
     if (req.method === 'GET' && !req.query.action) {
       const q = req.query || {};
+      // Not to a Payroll tab of an older build (api/lib/page-rev.js), unless
+      // it reads one worker's days (?user_id: its refetch of a day before
+      // Approve & Inject), which feeds no report or export.
+      if (!q.user_id && oldPayrollPage(req)) return refuseOldPayrollRead(res, req, payload);
       // Status filter accepts a single value, the combined sentinel
       // "submitted_approved" (payroll's default view), or '' for all.
       // Unrolled into two discrete slots so the SQL can use plain equality
@@ -6536,6 +6521,22 @@ const handlePayroll = async (req, res) => {
       if (splitRows || quarryInject || needsTrucking || needsDust || needsEesOther) {
         try {
           if (splitRows) {
+            // First, a cost row of this day left from an earlier approval that
+            // lost its link to the day (put back by a job page before the guard
+            // on put-back rows: api/daily-rows.js isInjectedRowId) and so
+            // outlived its un-approve. Un-approve finds such a row by its row
+            // id, and so does this, before the new rows go in: left, it would
+            // be counted beside them, in the job's cost and in the worker's
+            // prevailing hours (api/lib/split-prevailing.js). Tombstoned as
+            // un-approve's are. A day with none (all but a few) costs one count.
+            const left = await sql`
+              SELECT COUNT(*)::int AS n FROM daily_tracking
+              WHERE company_code = ${companyCode}
+                AND (timesheet_entry_id = ${id} OR row_id LIKE ${`ts${id}-%`})
+            `;
+            if (left && left[0] && Number(left[0].n) > 0) {
+              await removeSplitRows(sql, companyCode, id, { reason: 'reapproved', via: 'payroll-approve', by: payload && payload.username });
+            }
             // Not insertSplitRows directly: a row may have been routed to
             // another division entirely, and the fan-out is what knows which
             // injector each destination needs. A day with no overrides on it

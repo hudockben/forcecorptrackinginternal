@@ -151,6 +151,16 @@ function autoRate(row, lists, prevailing, division) {
 }
 
 /**
+ * Whether autoRate reads `row`'s rate off the employee's list: not travel, a
+ * haul or (in Kiewit Pinetree and Mansio) an operator's row, whose rates are
+ * the row's own. The same three tests, in autoRate's order.
+ */
+function fromEmployeeList(row, division) {
+  return !isTravel(row && row.sub_code) && !isHaul(row && row.field_type)
+    && !(operatorRate.appliesTo(division) && operatorRate.isOperatorRow(row));
+}
+
+/**
  * The page's dailyRateOut over autoRate: what the page writes into the rate,
  * as the number the server stores — 0 on a haul, the auto rate otherwise —
  * or null where the page writes nothing (the stored rate stays).
@@ -411,4 +421,5 @@ async function readKeeperContext(sql, { companyCode, division, projectId, rows, 
 module.exports = {
   TRAVEL_RATE, SQL_HAUL_RE, SQL_TRAVEL_RE, SQL_TRUCK_CLASS_RE, SQL_RATE_LEAD_RE, MONEY_KEYS, OLD_JOB_LIST_KEY,
   isKeeper, isHaul, isTruckRow, autoRate, rateOut, priceNewRow, putCandidates, readKeeperContext, twinOf, exactTwinOf,
+  listEmployee, fromEmployeeList,
 };

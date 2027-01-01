@@ -232,10 +232,17 @@ assert('hours are work plus travel',
 // happily accepted while every hour on every job became prevailing.
 // The gap is bounded (not [\s\S]*) so the match cannot wander off to a pair of
 // increments somewhere else in the file — which is the whole failure mode.
-const PW_GUARD_RE =
-  /prevailing_wage === true[\s\S]{0,40}\{\s*acc\.pwHours\s*\+=\s*work - haulWork;\s*acc\.stdHours\s*\+=\s*haulWork \+ travel;/;
+// Since SFX-25 the rule is one named function in each file,
+// prevailingWorkHours: a day split across jobs by the figure the server worked
+// out from its cost rows (split_pw_hours, never more than the day's work), any
+// other day by its own job less the off-site haul. Its result is WORK hours
+// only, and the caller puts everything else of the day (h - pw) in standard,
+// so travel can never be prevailing.
+const PW_RULE_RE =
+  /function prevailingWorkHours\(e, work\) \{\s*const s = e && e\.split_pw_hours != null \? Number\(e\.split_pw_hours\) : NaN;\s*if \(Number\.isFinite\(s\)\) return Math\.min\(Math\.max\(s, 0\), work\);\s*return e && e\.prevailing_wage === true \? work - offSiteHaulWork\(e, work\) : 0;\s*\}/;
+const PW_SUM_RE = /const pw = prevailingWorkHours\(e, work\);\s*acc\.pwHours\s*\+=\s*pw;\s*acc\.stdHours\s*\+=\s*h - pw;/;
 assert('travel never counts as prevailing — the prevailing job\'s travel falls to standard',
-  PW_GUARD_RE.test(pm) && PW_GUARD_RE.test(payroll));
+  PW_RULE_RE.test(pm) && PW_RULE_RE.test(payroll) && PW_SUM_RE.test(pm) && PW_SUM_RE.test(payroll));
 // An off-site haul is standard for the same reason travel is: the prevailing
 // premium is for work on the covered site, and a driver running to and from it
 // never worked there. Asserted in BOTH implementations for the same reason the
@@ -250,8 +257,8 @@ assert('travel never counts as prevailing — the prevailing job\'s travel falls
 // files read that through the same named rule, so neither can move an hour the
 // other keeps.
 assert('the hauled hours are the ones that leave prevailing, in both implementations',
-  /const haulWork = offSiteHaulWork\(e, work\);/.test(pm)
-  && /const haulWork = offSiteHaulWork\(e, work\);/.test(payroll)
+  /\? work - offSiteHaulWork\(e, work\) : 0;/.test(pm)
+  && /\? work - offSiteHaulWork\(e, work\) : 0;/.test(payroll)
   && /function offSiteHaulWork\(/.test(pm)
   && /function offSiteHaulWork\(/.test(payroll));
 // A day that was never split still reads as wholly hauled — exactly what
@@ -312,15 +319,21 @@ assert('the two travel legs stay separate from their authoritative sum',
   && /travelToShop \+= num\(e\.travel_to_shop_hours\)/.test(pm));
 
 // The flag lives on the project blob, so the report has to look it up the same
-// way the timesheet API does — same three divisions, same key prefixes.
+// way the timesheet API does — same divisions, same key prefixes. Since SFX-25
+// both take the one lookup in api/lib/split-prevailing.js.
 const tsApi = read('api/timesheet-entries.js');
-for (const [div, prefix] of [['turf', 'fct_project_'], ['paving', 'fct_paving_project_'], ['kiewit', 'fct_kiewit_project_']]) {
+const splitPw = read('api/lib/split-prevailing.js');
+assert('the report and the timesheet API share one prevailing-wage lookup',
+  /const \{ attachPrevailingWage \} = require\('\.\.\/lib\/split-prevailing'\);/.test(report)
+  && /const \{ attachPrevailingWage \} = require\('\.\/lib\/split-prevailing'\);/.test(tsApi)
+  && !/async function attachPrevailingWage/.test(report) && !/async function attachPrevailingWage/.test(tsApi));
+for (const [div, prefix] of [['turf', 'fct_project_'], ['paving', 'fct_paving_project_'], ['kiewit', 'fct_kiewit_project_'], ['mansio', 'fct_mansio_project_']]) {
   assert(`prevailing wage for ${div} reads ${prefix}<id>, as the timesheet API does`,
-    new RegExp(`${div}:\\s*'${prefix}'`).test(report)
+    new RegExp(`${div}:\\s*'${prefix}'`).test(splitPw)
     && new RegExp(`${div}:\\s*'${prefix}'`).test(tsApi));
 }
 assert('a missing project blob reads as not-prevailing, never as prevailing',
-  /pwByKey\.has\(key\) \? pwByKey\.get\(key\) : false/.test(report));
+  /e\.prevailing_wage = key == null \? null : \(pwByKey\.get\(key\) === true\);/.test(splitPw));
 
 assert('the pay period is the biweekly cycle anchored on the page\'s own date',
   /new Date\(Date\.UTC\(2026, 4, 10\)\)/.test(report)

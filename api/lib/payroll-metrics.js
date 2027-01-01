@@ -101,6 +101,47 @@ function offSiteHaulWork(e, work) {
 }
 
 /**
+ * How many of a day's WORK hours pay the prevailing rate.
+ *
+ * A day payroll split across jobs is read by the job each part went to (the
+ * owner's rule, 2026-12-29): the server works that out from the cost rows the
+ * split posted and puts it on the entry as split_pw_hours (see
+ * api/lib/split-prevailing.js), so four hours of a standard day sent to a
+ * prevailing-wage job are prevailing, and four hours of a prevailing day sent
+ * to a standard job are not — the same hours the job cost tab prices at those
+ * rates.
+ *
+ * Every other day is read by its own job, as always: all its work hours when
+ * the job is prevailing wage, less the off-site haul (offSiteHaulWork), and
+ * none otherwise. Travel is never prevailing either way.
+ *
+ * Clamped to the day, so prevailing + standard is still the whole day.
+ *
+ * Mirrored in payroll.html (prevailingWorkHours). The two must agree.
+ */
+function prevailingWorkHours(e, work) {
+  const s = e && e.split_pw_hours != null ? Number(e.split_pw_hours) : NaN;
+  if (Number.isFinite(s)) return Math.min(Math.max(s, 0), work);
+  return e && e.prevailing_wage === true ? work - offSiteHaulWork(e, work) : 0;
+}
+
+/**
+ * The off-site haul hours the prevailing rule took OUT of prevailing on this
+ * day (payrollMetrics' haulHours): on a split day, those on the prevailing-wage
+ * jobs its parts went to (split_pw_haul_hours); otherwise the day's off-site
+ * haul when its own job is prevailing wage, and none when it is not, because a
+ * haul on a standard job was standard either way.
+ */
+function prevailingHaulHours(e, work) {
+  const s = e && e.split_pw_hours != null ? Number(e.split_pw_hours) : NaN;
+  if (Number.isFinite(s)) {
+    const h = Number(e.split_pw_haul_hours);
+    return Number.isFinite(h) ? Math.min(Math.max(h, 0), Math.max(0, work - Math.min(Math.max(s, 0), work))) : 0;
+  }
+  return e && e.prevailing_wage === true ? offSiteHaulWork(e, work) : 0;
+}
+
+/**
  * How many of a day's WORK hours the man spent IN THE TRUCK — either haul, on
  * site or off.
  *
@@ -373,7 +414,7 @@ function weeklyOvertime(entries, range) {
       const total  = work + travel;
       // The same prevailing/standard split the rest of this module makes, so
       // the overtime columns can never disagree with the columns beside them.
-      const pw  = e.prevailing_wage === true ? work - offSiteHaulWork(e, work) : 0;
+      const pw  = prevailingWorkHours(e, work);
       const std = total - pw;
 
       const before = cum;
@@ -480,19 +521,17 @@ function payrollMetrics({ entries, periodStart, periodEnd }) {
         // whatever is left of the work he did on the covered site, and is owed
         // the premium for. Every other case is unchanged: 'on_site' and null
         // both come back 0 here and fall through to the old rule.
-        const haulWork = offSiteHaulWork(e, work);
-        if (e.prevailing_wage === true) {
-          acc.pwHours  += work - haulWork;
-          acc.stdHours += haulWork + travel;
-          // Only hours this rule actually MOVED. A driver's off-site haul on a
-          // job that was never prevailing wage is standard either way, and
-          // counting it here had the executive strip report "40.00 h off-site
-          // haul excluded" beside a prevailing total of 0.00 — describing a
-          // reclassification that never happened.
-          acc.haulHours += haulWork;
-        } else {
-          acc.stdHours += h;
-        }
+        // A day split across jobs reads each part by its own job
+        // (prevailingWorkHours); prevailing + standard is still the day.
+        const pw = prevailingWorkHours(e, work);
+        acc.pwHours  += pw;
+        acc.stdHours += h - pw;
+        // Only hours this rule actually MOVED. A driver's off-site haul on a
+        // job that was never prevailing wage is standard either way, and
+        // counting it here had the executive strip report "40.00 h off-site
+        // haul excluded" beside a prevailing total of 0.00 — describing a
+        // reclassification that never happened.
+        acc.haulHours += prevailingHaulHours(e, work);
         // Separately from the rate, and on every job: how much of the day was
         // spent in the truck rather than working the ground. This moves no
         // hours between buckets — it splits the ones already in workHours, so
@@ -561,7 +600,7 @@ function payrollMetrics({ entries, periodStart, periodEnd }) {
 }
 
 module.exports = {
-  payrollMetrics, COUNTED_STATUSES, offSiteHaulWork, haulWorkHours,
+  payrollMetrics, COUNTED_STATUSES, offSiteHaulWork, haulWorkHours, prevailingWorkHours, prevailingHaulHours,
   weeklyOvertime, weekStartOf, weekEndOf, OT_WEEKLY_THRESHOLD,
   PAID_LEAVE_HOURS, MAX_LEAVE_HOURS, timeOffPayHours, leaveHoursOf,
   stampKey, compareIds,

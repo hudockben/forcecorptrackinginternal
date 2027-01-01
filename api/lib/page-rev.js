@@ -176,6 +176,11 @@ const MIN_READ_REV = 3;
 // list one change at a time on the version they read
 // (api/lib/list-entries.js). Not a floor for job saves (MIN_PAGE_REV).
 const MIN_LIST_REV = 8;
+// The oldest build of the Payroll page the server reads the time list to
+// (payroll.html authHeaders, sent as X-FCT-Payroll-Rev; see
+// refuseOldPayrollRead). Not a floor for the job pages, which name their build
+// in a header of their own.
+const MIN_PAYROLL_REV = 1;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {
@@ -253,14 +258,15 @@ const RELOAD = Object.freeze({
 // A refusal, in the log: `what` is what was refused, in a few words ("a save
 // of fct_project_abc"), `who` the signed-in account as its token names it,
 // and `req` gives the build the page named (0: none) and the browser, which
-// tells a person's office PC from their laptop. Never throws: the log is not
-// what the page waits for.
-function logRefusal(req, who, what) {
+// tells a person's office PC from their laptop. `build` says which build that
+// is where it is not a job page's ("payroll build 0"). Never throws: the log
+// is not what the page waits for.
+function logRefusal(req, who, what, build) {
   try {
     const user = who && (who.username || who.userId);
     console.warn(`[old-page] refused ${logText(what, 160) || 'a save'}`
       + ` — user ${logText(user, 80) || 'unknown'}${who && who.companyCode ? ` (${logText(who.companyCode, 40)})` : ''}`
-      + `, page build ${pageRev(req)}, browser ${logText(header(req, 'user-agent'), 160) || 'not named'}`);
+      + `, ${build ? logText(build, 40) : `page build ${pageRev(req)}`}, browser ${logText(header(req, 'user-agent'), 160) || 'not named'}`);
   } catch { /* said above */ }
 }
 
@@ -344,8 +350,70 @@ function refuseOldEntry(res, req, who, what) {
   return res.status(404).json(RELOAD);
 }
 
+// ── The Payroll page ────────────────────────────────────────────────────────
+//
+// Payroll works its reports and exports out in the page, from the time list
+// it reads (GET /api/timesheet-entries): the hours report, the detail lines,
+// Reports > Projects, both workbooks and the PDFs. A tab left open keeps the
+// page it loaded, so when the rule for a figure changes in the page, an open
+// tab goes on printing and exporting it by the old rule from the list it reads
+// after the change, for as long as it stays open. Build 1 (December 2026): a
+// day payroll split across jobs reads its prevailing hours by the job each
+// part went to; a tab from before reads the whole day by the job it was filed
+// on, and would pay the parts sent to a prevailing-wage job at the standard
+// rate in its exports.
+//
+// So the Payroll page names its build on every request (X-FCT-Payroll-Rev),
+// and the time list is not read to a Payroll tab of an older one: answered
+// 409, with a line such a tab shows where the list would be ("Couldn't load
+// time entries — " and the line). Nothing it saves is refused: its approvals
+// write what the current page writes. Nor is a read of one worker's days
+// (?user_id=N: the refetch of a day before Approve & Inject, which opens the
+// approve window and drives no report or export), so an old tab's approval
+// still sees what was coded since its list loaded. A tab from before build 1
+// names none, and is known by where its request came from (its Referer is
+// payroll.html: vercel.json sends Referrer-Policy same-origin, as
+// api/lib/payroll-machines.js reads it). A request that names no page (a
+// script, a browser that sends no Referer) is answered as before.
+
+/**
+ * The build the Payroll page named, a whole number; 0 where it named none.
+ * Read as pageRev reads X-FCT-Page-Rev: a header sent twice reaches a handler
+ * as one value, "1, 1", and is the oldest build it names, or none where a
+ * part of it is not a build.
+ */
+function payrollRev(req) {
+  const v = ((req && req.headers) || {})['x-fct-payroll-rev'];
+  const named = (Array.isArray(v) ? v.join(',') : String(v == null ? '' : v)).split(',').map(s => s.trim());
+  return named.every(s => /^\d{1,9}$/.test(s)) ? Math.min(...named.map(Number)) : 0;
+}
+
+/** Whether the request came from a Payroll page older than MIN_PAYROLL_REV. */
+function oldPayrollPage(req) {
+  if (payrollRev(req) >= MIN_PAYROLL_REV) return false;
+  const ref = header(req, 'referer') || header(req, 'referrer');
+  if (!ref) return false;
+  let path = '';
+  try { path = new URL(ref, 'http://x').pathname; } catch { return false; }
+  return path.slice(path.lastIndexOf('/') + 1).toLowerCase() === 'payroll.html';
+}
+
+// What such a tab shows, after "Couldn't load time entries — ".
+const PAYROLL_RELOAD = Object.freeze({
+  error: 'this page is out of date, so it cannot show the latest hours. Reload the page (F5)',
+  detail: 'This page is out of date, so it cannot show the latest hours. Reload the page (F5).',
+  reload: true,
+});
+
+/** The answer to a read of the time list from an out-of-date Payroll page: 409. Logged first (logRefusal). */
+function refuseOldPayrollRead(res, req, who) {
+  logRefusal(req, who, 'a read of the time list', `payroll build ${payrollRev(req)}`);
+  return res.status(409).json(PAYROLL_RELOAD);
+}
+
 module.exports = {
-  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, MIN_LIST_REV, JOB_PAGES, RELOAD, SIGNOUT_NOTE_COOKIE,
+  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, MIN_LIST_REV, MIN_PAYROLL_REV, JOB_PAGES, RELOAD, PAYROLL_RELOAD,
+  SIGNOUT_NOTE_COOKIE,
   pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldSchedule, refuseOldEntry,
-  refuseOldSheet,
+  refuseOldSheet, payrollRev, oldPayrollPage, refuseOldPayrollRead,
 };
