@@ -2386,7 +2386,7 @@ async function mirrorOnePO(sql, companyCode, division, po) {
   // written, and created_by stays empty — see the fallback in
   // api/purchase-orders.js, which reports the one only alongside the other.
   const createdAt = safeTimestamp(po.created_at);
-  await sql`
+  const mirrored = await sql`
     INSERT INTO purchase_orders (
       id, company_code, division, po_num, title, supplier, project_id,
       cost_code, sub_code, status, notes, origin,
@@ -2430,7 +2430,16 @@ async function mirrorOnePO(sql, companyCode, division, po) {
       created_by         = EXCLUDED.created_by,
       splits             = EXCLUDED.splits
     WHERE purchase_orders.company_code = ${companyCode}
+    RETURNING id
   `;
+  // Another company's order holds this id (the key is the id alone): its row
+  // is left as it was above, and this company's deliveries do not go under
+  // its id either, where that company's fallback read listed them.
+  if (Array.isArray(mirrored) && !mirrored.length
+      && ((await sql`SELECT 1 FROM purchase_orders WHERE id = ${po.id} AND company_code <> ${companyCode} LIMIT 1`) || []).length) {
+    console.warn(`[po-sync] left order ${po.id} out of ${companyCode}'s mirror: another company's order holds that id`);
+    return;
+  }
 
   // Deliveries are rewritten wholesale for this one order. Unlike the
   // division-wide sync there is no bulk-wipe hazard here: the caller always

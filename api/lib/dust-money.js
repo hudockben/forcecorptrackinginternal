@@ -948,7 +948,12 @@ async function keepOnSave(sql, payload, key, value, body) {
   if (stored != null && !Array.isArray(stored)) return refuse('stored value is not a list');
   try {
     if (ic) {
-      const g = await guardIcBilling(sql, payload, value, stored);
+      // A dust entry naming a row's old id from a page that has not read the
+      // row's new one yet (another company's row holds the old id): pointed
+      // at the id the row is stored under (lib/dust-row-ids.js).
+      const { mapIcSourceIds } = require('./dust-row-ids');
+      const pointed = await mapIcSourceIds(sql, payload.companyCode, value, stored);
+      const g = await guardIcBilling(sql, payload, pointed, stored);
       if (g.status) return refuse('IC billing guard could not read');
       if (g.same) return { same: true, updatedAt };
       return { value: g.value, stamp, kept: !same(g.value, value) };
