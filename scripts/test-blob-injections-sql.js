@@ -47,6 +47,10 @@
  *   T26 un-approve is refused to a payroll coder
  *   T27 the tabs' reads: no write stamps; a busy list does not hold a read
  *   T28 a Sales Tracking delete with the list busy: refused in plain words
+ *   T29 the office corrects a submitted sale: the grid, the submitter's list
+ *       and the mirror all take it, its price and every other row stay; two
+ *       at once both land; a tab's save cannot put the old value back, not
+ *       even one that lands around it; refusals change nothing
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/<a test db> node scripts/test-blob-injections-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -1177,6 +1181,136 @@ async function testSalesBusy() {
     JSON.stringify([fns['api/timesheet-entries.js'], fns['api/quarry-sales-submissions.js']]));
 }
 
+// ── T29: the office corrects a submitted sale ───────────────────────────────
+async function testSaleCorrection() {
+  console.log('\n[T29 the office corrects a submitted sale]');
+  const LISTS = { customer: [{ id: 'cus-test-1', name: 'Test Customer' }, { id: 'cus-test-2', name: 'Second Customer' }],
+    location: [{ id: 'loc-test-1', name: 'Test Pit' }], product: [{ id: 'prd-test-1', name: 'Test Stone' }], employees: [] };
+  const setUp = async () => {
+    await fresh();
+    await seed('fct_quarry_lists', LISTS);
+    await seed(QS, [office('office-1', { tons: 5, pricePerTon: 10 })]);
+    const made = [];
+    for (let i = 0; i < 2; i++) {
+      const [s] = await q(`INSERT INTO quarry_sales_submissions (company_code, user_id, username, status, work_date, location_id, location_name,
+                 employee_id, employee_name, customer_id, customer_name, product_id, product_name, tons, payment, price_per_ton, amount_charged)
+               VALUES ($1, 9701, 'tqbfield', 'submitted', '2026-10-07', 'loc-test-1', 'Test Pit', 'emp-test-1', 'Test Weighmaster',
+                 'cus-test-1', 'Test Customer', 'prd-test-1', 'Test Stone', 20, 'Cash', 10, 200) RETURNING id`, [CO]);
+      await quiet(() => qsales._test.injectSalesRow(sqlTag, CO, sub(s.id)));
+      made.push(s.id);
+    }
+    return made;
+  };
+  const correct = (id, set, auth = OFFICE) => quiet(() => call(qsales, 'POST', { action: 'correct', id: String(id) }, { set }, auth));
+  const rowOf = async id => (await blob(QS)).find(r => r.id === `qss-${id}-row`);
+  const subOf = async id => (await q(`SELECT *, work_date::text AS d FROM quarry_sales_submissions WHERE id = $1`, [id]))[0];
+  const mirrorOf = async id => (await q(`SELECT * FROM quarry_sales_entries WHERE company_code = $1 AND id = $2`, [CO, `qss-${id}-row`]))[0];
+  const savePage = rows => quiet(() => call(dataKey, 'PUT', { key: QS }, { value: rows }, OFFICE));
+
+  // The customer, on a sale the office has re-priced.
+  let [a, b] = await setUp();
+  await savePage(strip(await blob(QS)).map(r => (r.id === `qss-${a}-row` ? Object.assign({}, r, { pricePerTon: 12.5 }) : r)));
+  const before1 = await blob(QS);
+  let r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'an old spelling' });
+  let row = await rowOf(a), s = await subOf(a), m = await mirrorOf(a);
+  assert('T29 the customer changes in Sales Tracking, spelled as the list has it',
+    r.statusCode === 200 && r.body.ok && row.customerId === 'cus-test-2' && row.customerName === 'Second Customer', `${JSON.stringify(r.body)} ${JSON.stringify(row)}`);
+  assert('T29 …the office\'s own price stays on it', row.pricePerTon === 12.5, row.pricePerTon);
+  assert('T29 …and nothing else on the row moves', same(strip([row])[0],
+    Object.assign({}, strip([before1.find(x => x.id === row.id)])[0], { customerId: 'cus-test-2', customerName: 'Second Customer' })), JSON.stringify(row));
+  assert('T29 …the submitter\'s list says the same', s.customer_id === 'cus-test-2' && s.customer_name === 'Second Customer' && s.status === 'submitted'
+    && Number(s.tons) === 20 && Number(s.amount_charged) === 200, JSON.stringify(s));
+  assert('T29 …so does its mirror row', m && m.customer_name === 'Second Customer' && Number(m.price_per_ton) === 12.5 && Number(m.total) === 250, JSON.stringify(m));
+  assert('T29 …every other row, and the order, is untouched',
+    same((await blob(QS)).filter(x => x.id !== row.id).map(x => strip([x])[0]), before1.filter(x => x.id !== row.id).map(x => strip([x])[0]))
+      && same(ids(await blob(QS)), ids(before1)));
+
+  // Tons, date and payment: the amount on the submission follows its price.
+  r = await correct(b, { tons: '22.5', work_date: '2026-10-09', payment: 'Credit' });
+  row = await rowOf(b); s = await subOf(b);
+  assert('T29 tons, date and payment change on both sides, the amount charged with them',
+    r.statusCode === 200 && row.tons === 22.5 && row.date === '2026-10-09' && row.payment === 'Credit'
+      && Number(s.tons) === 22.5 && s.d === '2026-10-09' && s.payment === 'Credit' && Number(s.amount_charged) === 225, `${JSON.stringify(row)} ${JSON.stringify(s)}`);
+
+  // A name with no id: neither side keeps the old name's id.
+  r = await correct(b, { product_name: 'Off the list' });
+  row = await rowOf(b); s = await subOf(b);
+  assert('T29 a name that comes without an id takes the old id off both sides', r.statusCode === 200 && row.productName === 'Off the list' && row.productId === ''
+    && s.product_name === 'Off the list' && s.product_id === '', `${JSON.stringify(row)} ${JSON.stringify(s)}`);
+
+  // Refusals: nothing written on either side.
+  const held = [await blob(QS), await subOf(a), await subOf(b)];
+  const cases = [
+    ['the submitter', () => correct(a, { customer_id: 'cus-test-1' }, Object.assign({}, FIELD, { divisionRoles: { quarry_sales: 'level1' } })), 403, /only the quarry office/],
+    ['a blank customer', () => correct(a, { customer_id: '', customer_name: '' }), 400, /Customer can't be left blank/],
+    ['blank tons', () => correct(a, { tons: '' }), 400, /Tons can't be left blank/],
+    ['a load over the limit', () => correct(a, { tons: 240 }), 400, /200-ton limit/],
+    ['a date that is not one', () => correct(a, { work_date: '2026-02-30' }), 400, /real calendar date/],
+    ['a payment not offered', () => correct(a, { payment: 'Check' }), 400, /Payment must be/],
+    ['no field at all', () => correct(a, {}), 400, /Nothing to change/],
+    ['the price, which the grid saves', () => correct(a, { price_per_ton: 1 }), 400, /Nothing to change/],
+    ['a sale not in the grid', () => correct(99999999, { customer_id: 'cus-test-1' }), 404, /no longer in Sales Tracking/],
+  ];
+  for (const [label, go, status, re] of cases) {
+    r = await go();
+    assert(`T29 refused: ${label}`, r.statusCode === status && re.test(r.body && r.body.error), `${r.statusCode} ${JSON.stringify(r.body)}`);
+  }
+  assert('T29 …and none of them changed anything', same(held, [await blob(QS), await subOf(a), await subOf(b)]));
+
+  // Another company's office.
+  r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' }, Object.assign({}, OFFICE, { companyCode: 'TQBOTHER' }));
+  assert('T29 another company cannot reach it', r.statusCode === 404 && same(held[0], await blob(QS)), `${r.statusCode}`);
+
+  // Two corrections to one sale at once, different fields: both land.
+  [a, b] = await setUp();
+  const [r1, r2] = await Promise.all([correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' }), correct(a, { tons: 21 })]);
+  row = await rowOf(a); s = await subOf(a);
+  assert('T29 two people correcting one sale at once: both changes on both sides',
+    r1.statusCode === 200 && r2.statusCode === 200 && row.customerId === 'cus-test-2' && row.tons === 21
+      && s.customer_id === 'cus-test-2' && Number(s.tons) === 21 && Number(s.amount_charged) === 210, `${JSON.stringify(row)} ${JSON.stringify(s)}`);
+
+  // A tab open since before the correction saves its whole list.
+  [a, b] = await setUp();
+  const stale = strip(await blob(QS));
+  await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' });
+  r = await savePage(stale.map(x => (x.id === 'office-1' ? Object.assign({}, x, { pricePerTon: 11 }) : x)));
+  assert('T29 a tab opened before it saves its list: its own edit lands, the old customer does not come back',
+    r.statusCode === 200 && (await rowOf(a)).customerId === 'cus-test-2' && (await blob(QS)).find(x => x.id === 'office-1').pricePerTon === 11, `${r.statusCode} ${JSON.stringify(await rowOf(a))}`);
+
+  // The same save, with the correction landing after it read the stored list
+  // and just before it writes.
+  [a, b] = await setUp();
+  const stale2 = strip(await blob(QS));
+  let fired = beforeWriteOf(QS, async () => { await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' }); });
+  r = await savePage(stale2.map(x => (x.id === 'office-1' ? Object.assign({}, x, { pricePerTon: 13 }) : x)));
+  before = null;
+  assert('T29 a correction landing inside that save is kept, and so is the save (before: the old customer written back)',
+    fired() && r.statusCode === 200 && (await rowOf(a)).customerId === 'cus-test-2' && (await blob(QS)).find(x => x.id === 'office-1').pricePerTon === 13,
+    `${fired()} ${r.statusCode} ${JSON.stringify(await rowOf(a))}`);
+
+  // And a grid save landing inside the correction.
+  [a, b] = await setUp();
+  fired = beforeWriteOf(QS, () => colleague(QS, [office('office-2')]));
+  r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' });
+  before = null;
+  assert('T29 a row saved inside the correction is kept', fired() && r.statusCode === 200
+    && ids(await blob(QS)).includes('office-2') && (await rowOf(a)).customerId === 'cus-test-2', JSON.stringify(ids(await blob(QS))));
+
+  // The list busy for the whole wait: said plainly, neither side changed.
+  [a, b] = await setUp();
+  await lease(QS, 60000);
+  r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' });
+  assert('T29 the list busy: 503 in plain words, neither side changed', r.statusCode === 503 && /^Nothing was changed: /.test(r.body.error)
+    && (await rowOf(a)).customerId === 'cus-test-1' && (await subOf(a)).customer_id === 'cus-test-1', `${r.statusCode} ${JSON.stringify(r.body)}`);
+  await q(`DELETE FROM blob_write_leases WHERE key LIKE $1`, [`${CO}:%`]);
+
+  // The login that sent it is gone, and its submissions with it.
+  await q(`DELETE FROM quarry_sales_submissions WHERE id = $1`, [a]);
+  r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' });
+  assert('T29 a sale whose submitter was deleted can still be corrected in the grid',
+    r.statusCode === 200 && r.body.entry === null && (await rowOf(a)).customerId === 'cus-test-2', JSON.stringify(r.body));
+}
+
 (async () => {
   await other.connect();
   await q(`INSERT INTO companies (code, name) VALUES ($1, 'Test Company Q') ON CONFLICT (code) DO NOTHING`, [CO]);
@@ -1186,7 +1320,7 @@ async function testSalesBusy() {
   const steps = [testInjectionRaces, testRemoverRaces, testSalesRace, testTwoApprovals, testTombstones, testStampAfterWait,
     testReapprove, testLastRowMirror, testShape, testMirrorInterleaved, testLockedRemover, testBudget, testIcMirrorDelete,
     testResplitDropsLeg, testRemoverLease, testStampAhead, testSharedBudget, testBusyTeardown, testQuarryMirrors,
-    testTruckMirrorUpsert, testStampsOrderStores, testUnapproveRefused, testReads, testSalesBusy];
+    testTruckMirrorUpsert, testStampsOrderStores, testUnapproveRefused, testReads, testSalesBusy, testSaleCorrection];
   // BLOB_STEPS=testReads,testSalesBusy runs only those steps (to try one
   // change to the code against the checks that pin it).
   const only = String(process.env.BLOB_STEPS || '').split(',').map(x => x.trim()).filter(Boolean);
