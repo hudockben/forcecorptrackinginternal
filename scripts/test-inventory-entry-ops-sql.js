@@ -68,6 +68,19 @@
  *       page's _syncINVRowField of the name picked); absent, every field;
  *       not an array of entry fields, or on another op: 400, nothing
  *       written; part of the request's print (a rid's replay)
+ *   T31 an old tab's job move (builds 5 to 10: its own DELETE of the old
+ *       row, a POST of the new one, the whole list) leaves exactly one cost
+ *       row, on the new job, in both arrival orders: with its DELETE landing
+ *       (level 3), and with its DELETE lost, where the whole save takes the
+ *       old row (a copy in its tombstone, its id in rowsDeleted), and with
+ *       the old row's own POST landing after the save (skipped: the save
+ *       marks it removed); a tab signed in below level 3 (demoted since)
+ *       moves nothing: its DELETE is refused (403), the entry and its row
+ *       stay together on the job (its POST of the new row still lands on
+ *       the new job, linked by no entry: a known limit, for the owner). A
+ *       pre-build-5 tab's link kept by the server counts as cut; a row
+ *       taken that is a delivery on an order, and linked by a ticket, takes
+ *       its order line with it and the ticket lets go of it
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-inventory-entry-ops-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -214,7 +227,7 @@ function invKit({ as = 'admin', rev = '8', entries = [], projects = {} } = {}) {
   const edit = (id, field, value) => { const e = find(id); e[field] = value; api._syncINVRowField(e, field); api.saveInventoryEntries(); };
   const jobChange = (id, job) => { const e = find(id); const old = e.project_id; e.project_id = job; api.__invJobChange(e, old); api.saveInventoryEntries(); };
   const lastPut = () => sent.filter(s => s.method === 'PUT' && /\/api\/data\//.test(s.url)).pop() || { status: 0, body: null };
-  return { sandbox, api, flush, sent, edit, jobChange, find, lastPut, get entries() { return sandbox.inventoryEntries; } };
+  return { sandbox, api, flush, queue, sent, edit, jobChange, find, lastPut, get entries() { return sandbox.inventoryEntries; } };
 }
 /** A tab open now, its list as GET gave it. */
 async function oldTab(as = 'admin', { rev = '8', projects = {} } = {}) {
@@ -1353,10 +1366,145 @@ async function t30() {
     && again.body.replayed === true && other.statusCode === 409, [one.body, again.body, other.statusCode, other.body]);
 }
 
+// ── T31 ──────────────────────────────────────────────────────────────────
+async function t31() {
+  console.log('\nT31 an old tab\'s job move leaves exactly one cost row, on the new job');
+  const rowsOn = async job => (await q('SELECT row_id FROM daily_tracking WHERE company_code = $1 AND division = $2 AND project_id = $3 ORDER BY row_id',
+    [CO, 'turf', job])).map(r => String(r.row_id));
+  for (const order of ['fifo', 'lifo']) {
+    for (const lose of [false, true]) {
+      await cleanInv();
+      await seedInvRow('r-j');
+      await put([entry('J', { inv_row_id: 'r-j' })], { as: 'admin' });
+      const tab = await oldTab('t_l3', { rev: '10', projects: { 'job-100': { dailyRows: [await frontRow('r-j')] }, 'job-200': { dailyRows: [] } } });
+      tab.jobChange('J', 'job-200');
+      if (lose) {
+        for (let i = tab.queue.length - 1; i >= 0; i--) {
+          if (tab.queue[i].init.method !== 'DELETE') continue;
+          const [lost] = tab.queue.splice(i, 1);
+          lost.resolve({ ok: false, status: 0, json: async () => null });
+        }
+      }
+      await tab.flush(order);
+      const j = await entryOf('J');
+      const onNew = await rowsOn('job-200');
+      const t = await H.tombOf('daily_row', 'turf', 'r-j');
+      const label = `level 3, build 10, ${lose ? 'its DELETE lost' : 'its DELETE landing'} (${order})`;
+      ok(`${label}: exactly one cost row, on the new job, the entry's own`, j && j.project_id === 'job-200' && (await rowsOn('job-100')).length === 0
+        && onNew.length === 1 && onNew[0] === String(j.inv_row_id), { j, from: await rowsOn('job-100'), to: onNew, sent: tab.sent.map(x => [x.method, x.status]) });
+      ok('  the old row\'s tombstone keeps it whole as the copy', t && t.snapshot && t.snapshot.project_id === 'job-100' && t.snapshot.material === 'Black Rubber Infill', t);
+      if (lose) {
+        ok('  taken by the save as a job change (via inventory-job-change, its entry named), named in its rowsDeleted', t && t.via === 'inventory-job-change'
+          && t.snapshot._of === 'J' && same(tab.lastPut().body && tab.lastPut().body.rowsDeleted, ['r-j']), [t && t.via, tab.lastPut().body]);
+      }
+    }
+  }
+  // A tab signed in below level 3 (its login demoted since it was opened):
+  // its save of the inventory is kept as stored, and its DELETE is refused,
+  // so the entry and its row stay together on the job.
+  await cleanInv();
+  await seedInvRow('r-d');
+  await put([entry('D', { inv_row_id: 'r-d' })], { as: 'admin' });
+  const held = await get({ as: 'admin' });
+  const tab = invKit({ as: 't_l1', rev: '10', entries: JSON.parse(JSON.stringify(held.body.value || [])),
+    projects: { 'job-100': { dailyRows: [await frontRow('r-d')] }, 'job-200': { dailyRows: [] } } });
+  tab.jobChange('D', 'job-200');
+  await tab.flush();
+  const d = await entryOf('D');
+  const del = tab.sent.find(x => x.method === 'DELETE');
+  ok('below level 3: its DELETE refused (403); the entry stays on its job, linked to its row, which stays with no tombstone',
+    del && del.status === 403 && d && d.project_id === 'job-100' && String(d.inv_row_id) === 'r-d' && Boolean(await rowOf('r-d'))
+      && (await rowOf('r-d')).project_id === 'job-100' && !(await H.tombOf('daily_row', 'turf', 'r-d')), { d, sent: tab.sent.map(x => [x.method, x.status, x.body]) });
+  const posted = tab.sent.find(x => x.method === 'POST');
+  const onNew = await rowsOn('job-200');
+  ok('  known limit (the owner\'s call): its POST of the new row lands, alone on job-200 and linked by no entry', posted && posted.status === 200
+    && onNew.length === 1 && !(await entriesOf()).some(e => e && String(e.inv_row_id) === onNew[0]), { onNew, entries: await entriesOf() });
+
+  // The old row's own POST still on its way when the move's save lands, its
+  // DELETE lost: the save marks the row removed, so the POST is skipped.
+  await cleanInv();
+  await put([entry('U', { inv_row_id: 'r-u' })], { as: 'admin' });
+  const unstored = { id: 'r-u', _projectId: 'job-100', timesheet_entry_id: null, date: '2026-12-01', field_type: '', employee: 'Driver A',
+    cost_code: '', sub_code: '', job_class: 'Driver', rate: '30', labor_hours: '4', equipment: 'Loader 3', equip_unit_cost: '80', equip_hours: '2',
+    material: 'Black Rubber Infill', supplier: 'Supplier A', po_num: '', units_purchased: '5', unit_cost: '100', material_cost: '', quantity: '10' };
+  const tabU = await oldTab('t_l3', { rev: '10', projects: { 'job-100': { dailyRows: [Object.assign({}, unstored)] }, 'job-200': { dailyRows: [] } } });
+  tabU.jobChange('U', 'job-200');
+  for (let i = tabU.queue.length - 1; i >= 0; i--) {
+    if (tabU.queue[i].init.method !== 'DELETE') continue;
+    const [lost] = tabU.queue.splice(i, 1);
+    lost.resolve({ ok: false, status: 0, json: async () => null });
+  }
+  await tabU.flush();
+  const late = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-100', row: Object.assign({}, unstored) }, { as: 't_l3', rev: '10' });
+  const u = await entryOf('U');
+  const uNew = await rowsOn('job-200');
+  const ut = await H.tombOf('daily_row', 'turf', 'r-u');
+  ok('level 3, build 10, the old row\'s own POST landing after the move\'s save (its DELETE lost): skipped, one row, on the new job',
+    late.statusCode === 200 && late.body.skipped === 1 && same(late.body.removedIds, ['r-u']) && (await rowsOn('job-100')).length === 0
+    && u && u.project_id === 'job-200' && uNew.length === 1 && uNew[0] === String(u.inv_row_id)
+    && ut && ut.via === 'inventory-job-change' && ut.snapshot._of === 'U' && ut.snapshot._unstored === true,
+  { late: late.body, from: await rowsOn('job-100'), to: uNew, u, ut: ut && [ut.via, ut.snapshot] });
+
+  // A pre-build-5 tab at level 3 moves an entry: its save cuts the link and
+  // the server keeps it for that page (its own DELETE follows). The move
+  // still takes the old row, and the kept link is let go.
+  await cleanInv();
+  await seedInvRow('r-k');
+  await put([entry('K', { inv_row_id: 'r-k' })], { as: 'admin' });
+  {
+    const g = await get({ as: 't_l3', rev: '4' });
+    const s = await put((g.body.value || []).map(e => (e.id === 'K' ? Object.assign({}, e, { project_id: 'job-200', inv_row_id: null }) : e)),
+      { as: 't_l3', rev: '4' });
+    const k = await entryOf('K');
+    const kt = await H.tombOf('daily_row', 'turf', 'r-k');
+    ok('level 3, build 4 (its link kept for it by the server): the move lands, the old row taken, the link let go', s.statusCode === 200
+      && k && k.project_id === 'job-200' && !k.inv_row_id && !(await rowOf('r-k')) && kt && kt.via === 'inventory-job-change' && kt.snapshot._of === 'K',
+    { s: s.body, k, kt: kt && [kt.via, kt.snapshot._of] });
+  }
+
+  // The row the save takes is a delivery on an order, and a ticket links it
+  // too: as the op's job change, its order line goes with it and the ticket
+  // lets go of it.
+  {
+    await cleanInv();
+    const POKEY = `${CO}:fct_purchase_orders:turf`;
+    const TRKEY = `${CO}:fct_trucking:turf`;
+    await q('DELETE FROM app_data WHERE key = ANY($1)', [[POKEY, TRKEY]]);
+    await H.poSync.upsertPO(H.SQL, { companyCode: CO, division: 'turf', username: 'test.admin', userId: H.USER_IDS.admin, via: 'po-save',
+      po: { id: 'po-t31', po_number: 'PO-3101', project_id: 'job-100', cost_code: 'Infill', sub_code: 'Rubber', title: 'Black Rubber Infill',
+        supplier: 'Supplier A', status: 'ordered', date_created: '2026-12-01', lines: [] } });
+    const posted = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-100', row: { id: 'r-o', date: '2026-12-01',
+      job_class: 'Driver', employee: 'Driver A', rate: '30', labor_hours: '4', material: 'Black Rubber Infill', supplier: 'Supplier A',
+      po_num: 'PO-3101', units_purchased: '5', unit_cost: '100', material_cost: '500', quantity: '10' } }, { as: 'admin' });
+    await put([entry('O', { inv_row_id: 'r-o' })], { as: 'admin' });
+    await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [TRKEY, JSON.stringify([{ id: 'T1', tr_number: 'TR-0001', project_id: 'job-100', date: '2026-12-01', tr_row_id: 'r-o' }])]);
+    const lines = async () => (((await H.poSync.readPOBlob(H.SQL, POKEY)).list.find(p => p.id === 'po-t31') || {}).lines || [])
+      .filter(l => String(l.po_row_id) === 'r-o');
+    const before = (await lines()).length;
+    const tabO = await oldTab('t_l3', { rev: '10', projects: { 'job-100': { dailyRows: [await frontRow('r-o')] }, 'job-200': { dailyRows: [] } } });
+    tabO.jobChange('O', 'job-200');
+    for (let i = tabO.queue.length - 1; i >= 0; i--) {
+      if (tabO.queue[i].init.method !== 'DELETE') continue;
+      const [lost] = tabO.queue.splice(i, 1);
+      lost.resolve({ ok: false, status: 0, json: async () => null });
+    }
+    await tabO.flush();
+    const tr = ((await q('SELECT value FROM app_data WHERE key = $1', [TRKEY]))[0] || {}).value || [];
+    const ot = await H.tombOf('daily_row', 'turf', 'r-o');
+    ok('level 3, build 10, its DELETE lost, the old row a delivery on an order and linked by a ticket: taken, its order line gone, the ticket let go of it',
+      posted.statusCode === 200 && before === 1 && !(await rowOf('r-o')) && ot && ot.via === 'inventory-job-change'
+      && (await lines()).length === 0 && tr[0] && !tr[0].tr_row_id && (await rowsOn('job-200')).length === 1,
+    { posted: posted.statusCode, before, after: await lines(), tr, sent: tabO.sent.map(x => [x.method, x.status]) });
+    await q('DELETE FROM app_data WHERE key = ANY($1)', [[POKEY, TRKEY]]);
+  }
+}
+
 (async () => {
   try {
     await H.setUp();
-    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30]) {
+    for (const t of [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31]) {
       try { await t(); } catch (err) { ok(`${t.name} ran to its end`, false, err && err.stack); }
     }
   } catch (err) {

@@ -37,6 +37,20 @@
  *  19  no delete without its tombstone
  *  25  a new row deleted before its POST landed: the page drops it and says
  *      so (build 8's drPost and drPostBulk), not "Saved"
+ *  26  who may delete one row (DELETE ?id): level 2, level 3, admin and a
+ *      platform admin, as the ✕'s own remove; sales and level 1 refused 403
+ *      in its words, the row and its order left, no tombstone (also from
+ *      the page's own drDelete, whose save line says "Delete failed"); a
+ *      payroll row still 409 at level 2; no access still 403; each
+ *      division's own level (Kiewit, Trucking)
+ *  27  a purchase order's job changed on the job page's Purchase Orders tab
+ *      (tracker.html _handlePOEvent) by level 1, sales or central purchasing
+ *      (level 1 in the division): the old row's delete and the order's save
+ *      are refused, and so is the new row on the new job (400, in its
+ *      words, said on the tab), so one cost row is left, on the order's own
+ *      job; level 2's move still lands, one row on the new job; a row on
+ *      the order's own job, on one of its split jobs, or naming no order
+ *      still lands below level 2, and so does a stored row's write
  *
  * (10, the adopt stamp, is in scripts/test-po-splits-sql.js, beside the race
  * that makes an adopted row.)
@@ -87,6 +101,7 @@ const dailyRows = require(path.join(ROOT, 'api/daily-rows.js'));
 const projects  = require(path.join(ROOT, 'api/projects.js'));
 const timesheet = require(path.join(ROOT, 'api/timesheet-entries.js'));
 const sweepCron = require(path.join(ROOT, 'api/cron/mathis-actions-sweep.js'));
+const poApi     = require(path.join(ROOT, 'api/purchase-orders.js'));
 const { requireFn } = require(path.join(ROOT, 'scripts/lib/fn-source.js'));
 // scripts/run-schema.js applied the schema when it was required, before it
 // exported prebuildIndexes: required only where it says it exports it.
@@ -125,6 +140,8 @@ const PEOPLE = {
   tr_l1:     [CO, 'test.trl1',   'level1', { trucking: 'level1' }],
   tr_l2:     [CO, 'test.trl2',   'level2', { trucking: 'level2' }],
   u_admin:   [CO2, 'test.other', 'admin',  { turf: 'admin', payroll: 'level3' }],
+  // Central purchasing who is level 1 in Turf and Paving.
+  po_t_l1:   [CO, 'test.pol1',   'level1', { purchase_orders: 'level3', turf: 'level1', paving: 'level1' }],
 };
 const TOKENS = {};
 
@@ -1130,6 +1147,172 @@ const entryRows = id => q('SELECT row_id, division FROM daily_tracking WHERE com
     await P5.settle();
     ok('drPostBulk with none deleted (control): "Saved", both kept and landed', ids('dt-lt8,dt-lt9')(P5) && P5.label() === 'Saved'
       && Boolean(await rowById('dt-lt8')) && Boolean(await rowById('dt-lt9')), [P5.label(), P5.answers]);
+  });
+
+  await section('[26] who may delete one row: level 2 and up, as the ✕\'s own remove (sales and level 1 refused)', async () => {
+    const LEVEL_WORDS = 'Deleting or bringing back a daily entry takes level 2 or above in that division.';
+    for (const as of ['t_sales', 't_l1']) {
+      const id = `dt-lv-${as}`;
+      await sqlRow(id, { po: 'PO-0100' });
+      const del = await delRow(id, { as });
+      ok(`${as}: 403 in the words of the ✕'s own remove`, del.statusCode === 403 && del.body && del.body.error === LEVEL_WORDS, [del.statusCode, del.body]);
+      ok(`${as}: the row is still on its job, PO # and all, with no tombstone`, Boolean(await rowById(id)) && (await rowById(id)).po_num === 'PO-0100'
+        && !(await tombOf('turf', id)), [await rowById(id), await tombOf('turf', id)]);
+    }
+    // The page's own delete (build 8's drDelete) from a level 1 tab: refused
+    // once, said once in its save line, the row left.
+    await sqlRow('dt-lv-page');
+    const P = page('t_l1', { canSeeJobCost: false, canDeleteProject: false });
+    P.run(`drDelete('dt-lv-page')`);
+    await P.settle();
+    const sent = P.answers.filter(a => a.method === 'DELETE');
+    ok('a level 1 tab\'s own drDelete: one DELETE, refused 403; its save line says "Delete failed"', sent.length === 1 && sent[0].status === 403
+      && P.label() === 'Delete failed' && P.state() === 'save-indicator error', [P.answers, P.label(), P.state()]);
+    ok('  the row stays, no tombstone', Boolean(await rowById('dt-lv-page')) && !(await tombOf('turf', 'dt-lv-page')));
+    // Level 2 and up: deleted with its tombstone, as before.
+    for (const as of ['t_l2', 't_l3', 'admin', 'plat']) {
+      const id = `dt-lv-${as}`;
+      await sqlRow(id);
+      const del = await delRow(id, { as });
+      const t = await tombOf('turf', id);
+      ok(`${as}: 200, the row gone with its tombstone (who: ${as})`, del.statusCode === 200 && !(await rowById(id)) && t && t.via === 'daily-delete',
+        [del.statusCode, del.body, t]);
+    }
+    // A payroll row: still 409 at level 2, and refused on the level first below it.
+    const day = await approvedDay('job-n', '2026-12-11');
+    const [pr] = await entryRows(day);
+    const pr2 = pr ? await delRow(pr.row_id, { as: 't_l2' }) : null;
+    ok('a payroll row at level 2: still 409, the row kept', pr && pr2.statusCode === 409 && /payroll-approved timesheet/.test(pr2.body.error)
+      && Boolean(await rowById(pr.row_id)), [pr, pr2 && pr2.body]);
+    const pr1 = pr ? await delRow(pr.row_id, { as: 't_l1' }) : null;
+    ok('…and at level 1: 403 on the level, the row kept', pr && pr1.statusCode === 403 && pr1.body.error === LEVEL_WORDS && Boolean(await rowById(pr.row_id)),
+      [pr1 && pr1.body]);
+    // No access to the division: refused as before.
+    await sqlRow('dt-lv-none');
+    const none = await delRow('dt-lv-none', { as: 'k_l2' });
+    ok('a login with no access to the division: 403 as before, the row kept', none.statusCode === 403 && Boolean(await rowById('dt-lv-none')), none.body);
+    // Each division's own level: level 3 in Kiewit and level 1 in Turf.
+    await sqlRow('dt-lv-kt', { job: 'job-a' });
+    await sqlRow('dt-lv-kk', { job: 'job-k', division: 'kiewit' });
+    const kt = await delRow('dt-lv-kt', { as: 'k_l3_t_l1' });
+    const kk = await delRow('dt-lv-kk', { division: 'kiewit', as: 'k_l3_t_l1' });
+    ok('level 1 in Turf and level 3 in Kiewit: the Turf row refused (403), the Kiewit row deleted (200)',
+      kt.statusCode === 403 && Boolean(await rowById('dt-lv-kt')) && kk.statusCode === 200 && !(await rowById('dt-lv-kk'))
+        && Boolean(await tombOf('kiewit', 'dt-lv-kk')), [kt.statusCode, kk.statusCode, kk.body]);
+    // Trucking's own daily rows: its level 1 refused, its level 2 deletes.
+    await sqlRow('dt-lv-tr1', { job: 'job-a', division: 'trucking' });
+    await sqlRow('dt-lv-tr2', { job: 'job-a', division: 'trucking' });
+    const tr1 = await delRow('dt-lv-tr1', { division: 'trucking', as: 'tr_l1' });
+    const tr2 = await delRow('dt-lv-tr2', { division: 'trucking', as: 'tr_l2' });
+    ok('Trucking level 1 refused (403, row kept); Trucking level 2 deletes (200)', tr1.statusCode === 403 && Boolean(await rowById('dt-lv-tr1'))
+      && tr2.statusCode === 200 && !(await rowById('dt-lv-tr2')), [tr1.statusCode, tr1.body, tr2.statusCode, tr2.body]);
+  });
+
+  await section('[27] a purchase order moved to another job on the job page below level 2: one cost row, on the order\'s own job', async () => {
+    const WORDS = "Moving a purchase order's delivery to another job takes level 2 or above in that division.";
+    const ORDER = (id, num, job, extra = {}) => ({ id, po_number: num, title: 'Test Stone', supplier: 'Sample Supplier A', status: 'approved',
+      notes: '', date_created: '2026-12-01', project_id: job, cost_code: 'Materials', sub_code: 'Stone',
+      lines: [{ id: id + '-l1', invoice_num: 'INV-1', date: '2026-12-01', qty: '5', unit_cost: '20', tax_pct: '', tax: '', employee: '' }], ...extra });
+    const listOf = async division => {
+      const r = await q('SELECT value FROM app_data WHERE key = $1', [`${CO}:fct_purchase_orders:${division}`]);
+      return r.length && Array.isArray(r[0].value) ? r[0].value : [];
+    };
+    const orderOf = async (id, division) => (await listOf(division)).find(p => p && p.id === id) || null;
+    const rowsNaming = num => q('SELECT row_id, project_id, division FROM daily_tracking WHERE company_code = $1 AND po_num = $2 ORDER BY row_id', [CO, num]);
+    const makeOrder = async (id, num, division, job, extra) => {
+      const made = await call(poApi, 'POST', `/api/purchase-orders?division=${division}`,
+        { purchaseOrder: ORDER(id, num, job, extra), editedFields: [], editedLineFields: {} }, { as: 'admin' });
+      if (made.statusCode !== 200) throw new Error('could not raise the order: ' + JSON.stringify(made.body));
+      const po = await orderOf(id, division);
+      if (!po || !po.lines[0].po_row_id) throw new Error('the order raised no row: ' + JSON.stringify(po));
+      return po;
+    };
+    // The tab's own move (tracker.html _handlePOEvent, project_id): the
+    // delivery's row deleted (_poRowDelete), a new one posted on the new job
+    // (_ensurePOLineRow), then the whole list saved with the order's job.
+    async function moveOnPage(as, id, num, { division = 'turf', from = 'job-a', to = 'job-b' } = {}) {
+      const po = await makeOrder(id, num, division, from);
+      const oldRow = String(po.lines[0].po_row_id);
+      const P = page(as, { canSeeJobCost: false, canDeleteProject: false });
+      P.run(lift('_drSayRefused'));
+      P.run(`var notices = []; function _jobNotice(k, t) { notices.push(t); } function _jobNameOf(id) { return 'Test ' + id; }`);
+      P.run(`DIVISION = ${JSON.stringify(division)}; purchaseOrders = [${JSON.stringify(po)}];
+        projectsList = [{ id: ${JSON.stringify(from)}, dailyRows: [{ id: ${JSON.stringify(oldRow)}, po_num: ${JSON.stringify(num)} }] }, { id: ${JSON.stringify(to)}, dailyRows: [] }];
+        (function () {
+          const po = purchaseOrders[0], line = po.lines[0], oldP = getProj(${JSON.stringify(from)});
+          oldP.dailyRows = oldP.dailyRows.filter(r => String(r.id) !== String(line.po_row_id));
+          _poRowDelete(line.po_row_id);
+          line.po_row_id = null;
+          po.project_id = ${JSON.stringify(to)}; po.cost_code = ''; po.sub_code = '';
+          _ensurePOLineRow(po, line);
+        })();`);
+      await P.settle();
+      const sent = P.run('JSON.stringify(purchaseOrders[0])');
+      const newRow = String(JSON.parse(sent).lines[0].po_row_id);
+      const tab = (await call(poApi, 'GET', `/api/purchase-orders?division=${division}`, null, { as: 'admin' })).body;
+      const list = (await listOf(division)).map(p => (p && p.id === id ? JSON.parse(sent) : p));
+      const save = await call(poApi, 'PUT', `/api/purchase-orders?division=${division}`, { purchaseOrders: list, baseUpdatedAt: tab.updatedAt,
+        editedFields: { [id]: ['project_id', 'cost_code', 'sub_code'] }, editedLineFields: {}, deletedLineIds: {}, deletedOrderIds: [] }, { as });
+      const del = P.answers.find(a => a.method === 'DELETE'), post = P.answers.find(a => a.method === 'POST');
+      return { oldRow, newRow, del, post, save, notices: P.run('notices.slice()'), label: P.label() };
+    }
+    let n = 0;
+    for (const [as, division] of [['t_l1', 'turf'], ['t_sales', 'turf'], ['po_t_l1', 'turf'], ['k_l3_t_l1', 'paving']]) {
+      const id = `po-mv-${++n}`, num = `PO-09${10 + n}`;
+      const m = await moveOnPage(as, id, num, { division });
+      ok(`${as} (${division}): the row's delete refused (403) and the order's save refused (403), as before`,
+        m.del && m.del.status === 403 && m.save.statusCode === 403, [m.del && m.del.status, m.save.statusCode, m.save.body]);
+      ok(`  the new row on the new job refused too (400, in its words), nothing written`, m.post && m.post.status === 400
+        && m.post.body && m.post.body.detail === WORDS && !(await rowById(m.newRow)), [m.post, await rowById(m.newRow)]);
+      const left = await rowsNaming(num);
+      ok(`  one cost row for the delivery, on the order's own job, the order still there and still linked to it`,
+        left.length === 1 && left[0].row_id === m.oldRow && left[0].project_id === 'job-a' && left[0].division === division
+          && (await orderOf(id, division)).project_id === 'job-a' && String((await orderOf(id, division)).lines[0].po_row_id) === m.oldRow
+          && !(await tombOf(division, m.oldRow)), [left, await orderOf(id, division)]);
+      ok(`  the tab says why: "A new daily entry on Test job-b was not saved: …"`,
+        m.notices.some(t => t === `A new daily entry on Test job-b was not saved: ${WORDS}`), [m.notices, m.label]);
+    }
+    // Level 2 moves the order: the old row goes, the new one lands, the
+    // order names the new job and its row.
+    {
+      const m = await moveOnPage('t_l2', 'po-mv-l2', 'PO-0990');
+      const left = await rowsNaming('PO-0990'), po = await orderOf('po-mv-l2', 'turf');
+      ok('level 2: delete, new row and the order\'s save all land (200)', m.del.status === 200 && m.post.status === 200 && m.save.statusCode === 200,
+        [m.del.status, m.post.status, m.post.body, m.save.statusCode, m.save.body]);
+      ok('  one cost row, on the new job, the order moved with it', left.length === 1 && left[0].row_id === m.newRow && left[0].project_id === 'job-b'
+        && po.project_id === 'job-b' && String(po.lines[0].po_row_id) === m.newRow, [left, po]);
+    }
+    // Below level 2 what is not a move still lands: a row on the order's own
+    // job, on one of its split jobs, or naming no order; and a stored row's
+    // write (the rule is for a new row).
+    const num = 'PO-0995';
+    await makeOrder('po-own', num, 'turf', 'job-a', { splits: [{ id: 's-c', project_id: 'job-c', cost_code: 'Materials', sub_code: 'Stone' }] });
+    const mat = over => ROW(over.id, { field_type: 'Material', material: 'Test Stone', supplier: 'Sample Supplier A', units_purchased: '1', unit_cost: '20',
+      material_cost: '20', labor_hours: '', rate: '', job_class: '', employee: '', ...over });
+    const own = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-a', row: mat({ id: 'po-own-a', po_num: num }) }, { as: 't_l1' });
+    const split = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-c', row: mat({ id: 'po-own-c', po_num: ' po-0995 ' }) }, { as: 't_sales' });
+    const none = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-b', row: mat({ id: 'po-none-b', po_num: 'PO-7777' }) }, { as: 't_l1' });
+    ok('level 1 and sales: a row on the order\'s own job, on its split job, and one naming no order all land',
+      own.statusCode === 200 && split.statusCode === 200 && none.statusCode === 200
+        && Boolean(await rowById('po-own-a')) && Boolean(await rowById('po-own-c')) && Boolean(await rowById('po-none-b')),
+      [own.statusCode, own.body, split.statusCode, split.body, none.statusCode, none.body]);
+    const putNew = await putRow('po-own-b', mat({ id: 'po-own-b', po_num: num }), { job: 'job-b', as: 't_l1' });
+    ok('level 1: a write (PUT) of a new row naming the order, on another job: 400 in the same words, nothing written',
+      putNew.statusCode === 400 && putNew.body && putNew.body.detail === WORDS && !(await rowById('po-own-b')), [putNew.statusCode, putNew.body]);
+    const typed = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-b', row: mat({ id: 'po-typed-b', po_num: ' po-0995 ' }) }, { as: 't_sales' });
+    ok('  its PO # as typed (case, spaces round it): 400 as well', typed.statusCode === 400 && typed.body && typed.body.detail === WORDS
+      && !(await rowById('po-typed-b')), [typed.statusCode, typed.body]);
+    const batch = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-b', rows: [mat({ id: 'po-bt-1', po_num: '' }), mat({ id: 'po-bt-2', po_num: num })] }, { as: 't_l1' });
+    ok('  and a batch holding such a row: 400, none of it written', batch.statusCode === 400 && batch.body && batch.body.detail === WORDS
+      && !(await rowById('po-bt-1')) && !(await rowById('po-bt-2')), [batch.statusCode, batch.body]);
+    await sqlRow('po-kept-b', { job: 'job-b', po: num });
+    const putOld = await putRow('po-kept-b', mat({ id: 'po-kept-b', po_num: num, units_purchased: '2' }), { job: 'job-b', as: 't_l1' });
+    ok('  a stored row\'s write still lands (the rule is for a new row)', putOld.statusCode === 200 && Boolean(await rowById('po-kept-b')), [putOld.statusCode, putOld.body]);
+    const again = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-b', row: mat({ id: 'po-kept-b', po_num: num }) }, { as: 't_l1' });
+    ok('  and so does a stored row sent again by POST (a replay: it adds nothing)', again.statusCode === 200 && Boolean(await rowById('po-kept-b')),
+      [again.statusCode, again.body]);
+    const l2 = await rows('POST', '/api/daily-rows?division=turf', { projectId: 'job-b', row: mat({ id: 'po-l2-b', po_num: num }) }, { as: 't_l2' });
+    ok('level 2: such a row lands (its move saves the order after it)', l2.statusCode === 200 && Boolean(await rowById('po-l2-b')), [l2.statusCode, l2.body]);
   });
 
   await wipe();

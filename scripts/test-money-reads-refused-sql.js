@@ -431,7 +431,11 @@ async function testUnlinkOnDelete() {
   assert('a sub code\'s rows (two jobs): the entries linked to them let go', r.statusCode === 200 && J(l) === J({ e1: null, e2: 'd2', e3: null, e4: 'd4', e5: null }), show(r) + ' ' + J(l));
 
   await setLinks();
+  // One row takes level 2 and up in its division (as the row's own remove).
   r = await del(U.K_L1, 'kiewit', { id: 'k1' });
+  assert('Kiewit level 1: one row refused (403), the row and the entry\'s link kept', r.statusCode === 403 && (await rowIds()).has('k1')
+    && (await links('fct_kiewit_inventory')).ke1 === 'k1', show(r));
+  r = await del(U.K_L3, 'kiewit', { id: 'k1' });
   assert('Kiewit: the entry of its own list linked to the row lets go', r.statusCode === 200 && (await links('fct_kiewit_inventory')).ke1 === null, show(r));
   r = await del(U.M_L2, 'mansio', { id: 'm1' });
   assert('Mansio level 2: the same', r.statusCode === 200 && (await links('fct_mansio_inventory')).me1 === null, show(r));
