@@ -368,9 +368,11 @@ module.exports = async (req, res) => {
       }
 
       const poIds = poRows.map(r => r.id);
+      // This company's deliveries only: an order id is one key across
+      // companies, so another company's delivery rows can carry one of these.
       const dlRows = await sql`
         SELECT * FROM po_deliveries
-        WHERE  po_id = ANY(${poIds})
+        WHERE  po_id = ANY(${poIds}) AND company_code = ${companyCode}
         ORDER  BY po_id, created_at ASC
       `;
 
@@ -1825,7 +1827,7 @@ async function _syncPOs(sql, companyCode, division, list, tomb) {
     // As in mirrorOnePO: the order's creation stamp where it has one, and the
     // row's own first-written time where it does not.
     const createdAt = poSync.safeTimestamp(po.created_at);
-    await sql`
+    const mirrored = await sql`
       INSERT INTO purchase_orders (
         id, company_code, division, po_num, title, supplier, project_id,
         cost_code, sub_code, status, notes, origin,
@@ -1868,7 +1870,20 @@ async function _syncPOs(sql, companyCode, division, list, tomb) {
         created_at         = COALESCE(${createdAt}::timestamptz, purchase_orders.created_at),
         created_by         = EXCLUDED.created_by,
         splits             = EXCLUDED.splits
+      -- The key is the order id alone, across companies: another company's
+      -- order with this id is never written over (it took this list's values,
+      -- division included, and kept its company). As in po-sync's mirrorOnePO.
+      WHERE purchase_orders.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    // Another company's order: this company's deliveries do not go under its
+    // id either. The order is in this division's list, which is what the
+    // page reads.
+    if (Array.isArray(mirrored) && !mirrored.length
+        && ((await sql`SELECT 1 FROM purchase_orders WHERE id = ${po.id} AND company_code <> ${companyCode} LIMIT 1`) || []).length) {
+      console.warn(`[purchase-orders] left order ${po.id} out of ${companyCode}'s mirror: another company's order holds that id`);
+      continue;
+    }
 
     // Bulk-wipe protection for delivery records: only wipe-and-reinsert
     // when we actually have lines to write back. If lines is empty against

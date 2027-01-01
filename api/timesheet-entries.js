@@ -4037,10 +4037,26 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
     }
   }
 
+  // dust_control_entries' key is the row id alone, across companies. Another
+  // company's row under this entry's id is not this company's to write over:
+  // the approve fails loudly (its caller rolls the approval back, and payroll
+  // can try again) rather than putting this haul into that company's tab and
+  // reporting it posted. Checked before the statement below, which also lifts
+  // this company's tombstone of the row; the statement's own WHERE covers a
+  // row landing in between.
+  const heldElsewhere = async () => {
+    const held = await sql`
+      SELECT 1 FROM dust_control_entries WHERE id = ${id} AND company_code <> ${companyCode} LIMIT 1
+    `;
+    return Array.isArray(held) && held.length > 0;
+  };
+  const notPosted = () => new Error(`dust row ${id} is held by another company's Dust Control Tracking, so this haul was not posted`);
+  if (await heldElsewhere()) throw notPosted();
+
   // The insert lifts the row's dust_row tombstone (an un-approve or a sweep
   // wrote it), in the same statement, so a re-approval puts the row back for
   // good (lib/injected-stores.js).
-  await sql`
+  const written = await sql`
     WITH lift AS (
       DELETE FROM record_tombstones
        WHERE company_code = ${companyCode} AND kind = ${TOMB_KINDS.dustRow}
@@ -4120,7 +4136,10 @@ async function insertDustTrackingLeg(sql, companyCode, entry, fields = {}, flags
                            AND lower(btrim(coalesce(dust_control_entries.company, ''), ${DUST_NAME_SPACE})) IS DISTINCT FROM lower(btrim(${renamedFrom}::text, ${DUST_NAME_SPACE}))
                           THEN EXCLUDED.inv_location ELSE dust_control_entries.inv_location END,
       updated_at   = NOW()
+    WHERE dust_control_entries.company_code = EXCLUDED.company_code
+    RETURNING id
   `;
+  if (Array.isArray(written) && !written.length && await heldElsewhere()) throw notPosted();
 
   // APPROVING is a deliberate statement that this work counts, so it undoes an
   // earlier Intercompany removal rather than being silently overruled by it —

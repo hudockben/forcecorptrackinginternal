@@ -117,9 +117,12 @@ module.exports = async (req, res) => {
       if (!projRows.length) return res.json({ projects: [] });
 
       const projIds = projRows.map(r => r.id);
+      // This company's lines only: the line key is the id alone, so another
+      // company's line can name one of these jobs (a mirror write of that
+      // company's own record, before it checked whose job it was).
       const bidRows = await sql`
         SELECT * FROM bid_items
-        WHERE  project_id = ANY(${projIds})
+        WHERE  project_id = ANY(${projIds}) AND company_code = ${companyCode}
         ORDER  BY project_id, created_at ASC
       `;
 

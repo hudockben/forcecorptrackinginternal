@@ -25,6 +25,34 @@ function safeDate(v) {
   return s.length === 10 ? s : null;
 }
 
+// The mirror tables below are keyed on the record id alone, across every
+// company, while each company's blob is its own. A record whose id another
+// company's row already holds is left out of the mirror — its upsert ends
+// `WHERE <table>.company_code = EXCLUDED.company_code`, so the other company's
+// row is never written over (before, it took this company's values and kept
+// its own company code, and that company's pages read them). The blob, which
+// is what this company's pages read, keeps the record either way.
+// Whether a guarded upsert left the record out: it handed nothing back (the
+// only way it can on the database) and another company's row holds the id. A
+// stand-in driver that answers every statement with no rows is not read as a
+// refusal. Logged with the company whose save it was.
+const _HELD_ELSEWHERE = {
+  projects:                     (sql, id, co) => sql`SELECT 1 FROM projects WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  bid_items:                    (sql, id, co) => sql`SELECT 1 FROM bid_items WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  purchase_orders:              (sql, id, co) => sql`SELECT 1 FROM purchase_orders WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  trucking_entries:             (sql, id, co) => sql`SELECT 1 FROM trucking_entries WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  scale_manual_entries:         (sql, id, co) => sql`SELECT 1 FROM scale_manual_entries WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  intercompany_companies:       (sql, id, co) => sql`SELECT 1 FROM intercompany_companies WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+  intercompany_billing_entries: (sql, id, co) => sql`SELECT 1 FROM intercompany_billing_entries WHERE id = ${id} AND company_code <> ${co} LIMIT 1`,
+};
+async function leftOut(sql, written, table, id, companyCode) {
+  if (!Array.isArray(written) || written.length) return false;
+  const held = await _HELD_ELSEWHERE[table](sql, String(id), companyCode);
+  if (!(Array.isArray(held) && held.length)) return false;
+  console.warn(`[sync-normalized] left ${table} ${id} out of ${companyCode}'s mirror: another company's row holds that id`);
+  return true;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // PROJECTS + BID ITEMS
 // value: array of project objects OR a single project object
@@ -36,7 +64,7 @@ async function syncProjects(sql, companyCode, value) {
   for (const p of list) {
     if (!p || !p.id) continue;
 
-    await sql`
+    const wroteProject = await sql`
       INSERT INTO projects (id, company_code, name, job_number, start_date, target_completion, pinned, updated_at)
       VALUES (
         ${p.id}, ${companyCode},
@@ -54,13 +82,18 @@ async function syncProjects(sql, companyCode, value) {
         target_completion = EXCLUDED.target_completion,
         pinned            = EXCLUDED.pinned,
         updated_at        = NOW()
+      WHERE projects.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    // Another company's job: none of this record's lines go under it either
+    // (they would be listed with that company's job).
+    if (await leftOut(sql, wroteProject, 'projects', p.id, companyCode)) continue;
     projects++;
 
     const bidItems = Array.isArray(p.bidItems) ? p.bidItems : [];
     for (const item of bidItems) {
       if (!item || !item.id) continue;
-      await sql`
+      const wroteLine = await sql`
         INSERT INTO bid_items (
           id, project_id, company_code, cost_code, sub_code, description,
           quantity, unit, unit_cost, status, start_date, target_date,
@@ -93,7 +126,10 @@ async function syncProjects(sql, companyCode, value) {
           is_complete   = EXCLUDED.is_complete,
           change_orders = EXCLUDED.change_orders,
           updated_at    = NOW()
+        WHERE bid_items.company_code = EXCLUDED.company_code
+        RETURNING id
       `;
+      if (await leftOut(sql, wroteLine, 'bid_items', item.id, companyCode)) continue;
       bid_items++;
     }
   }
@@ -242,7 +278,7 @@ async function syncPurchaseOrders(sql, companyCode, value) {
       else if (totalDelivered > 0) poStatus = 'Partial';
     }
 
-    await sql`
+    const wrotePo = await sql`
       INSERT INTO purchase_orders (
         id, company_code, project_id, po_num, supplier, material,
         cost_code, sub_code, total_units, unit_cost, total_cost, status, notes, updated_at
@@ -272,7 +308,11 @@ async function syncPurchaseOrders(sql, companyCode, value) {
         status      = EXCLUDED.status,
         notes       = EXCLUDED.notes,
         updated_at  = NOW()
+      WHERE purchase_orders.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    // Another company's order: its deliveries are not rewritten either.
+    if (await leftOut(sql, wrotePo, 'purchase_orders', po.id, companyCode)) continue;
     purchase_orders++;
 
     // Delete existing deliveries then reinsert (deliveries have no stable UUID)
@@ -449,7 +489,7 @@ async function syncTrucking(sql, companyCode, value) {
   let trucking_entries = 0;
   for (const t of list) {
     if (!t || !t.id) continue;
-    await sql`
+    const wrote = await sql`
       INSERT INTO trucking_entries (
         id, company_code, tr_number, driver, truck_type, project_id,
         date, material_hauled, loads, rate, hours, status, notes,
@@ -486,7 +526,10 @@ async function syncTrucking(sql, companyCode, value) {
         cost_code       = EXCLUDED.cost_code,
         sub_code        = EXCLUDED.sub_code,
         updated_at      = NOW()
+      WHERE trucking_entries.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (await leftOut(sql, wrote, 'trucking_entries', t.id, companyCode)) continue;
     trucking_entries++;
   }
 
@@ -514,7 +557,7 @@ async function syncScaleManual(sql, companyCode, value) {
   let scale_manual_entries = 0;
   for (const e of list) {
     if (!e || !e.id) continue;
-    await sql`
+    const wrote = await sql`
       INSERT INTO scale_manual_entries (
         id, company_code, label, cost_code, sub_code,
         run_qty, total_cost, labor_hrs, equip_hrs,
@@ -542,7 +585,10 @@ async function syncScaleManual(sql, companyCode, value) {
         equip_hrs     = EXCLUDED.equip_hrs,
         bid_qty       = EXCLUDED.bid_qty,
         bid_unit_cost = EXCLUDED.bid_unit_cost
+      WHERE scale_manual_entries.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (await leftOut(sql, wrote, 'scale_manual_entries', e.id, companyCode)) continue;
     scale_manual_entries++;
   }
 
@@ -571,7 +617,7 @@ async function syncIntercompanyCompanies(sql, companyCode, value) {
   for (const c of list) {
     if (!c || !c.id) continue;
     const divisions = Array.isArray(c.divisions) ? c.divisions : [];
-    await sql`
+    const wrote = await sql`
       INSERT INTO intercompany_companies (id, company_code, name, divisions, notes, updated_at)
       VALUES (${c.id}, ${companyCode}, ${c.name || ''}, ${divisions}, ${c.notes || null}, NOW())
       ON CONFLICT (id) DO UPDATE SET
@@ -579,7 +625,10 @@ async function syncIntercompanyCompanies(sql, companyCode, value) {
         divisions  = EXCLUDED.divisions,
         notes      = EXCLUDED.notes,
         updated_at = NOW()
+      WHERE intercompany_companies.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (await leftOut(sql, wrote, 'intercompany_companies', c.id, companyCode)) continue;
     intercompany_companies++;
   }
 
@@ -639,7 +688,10 @@ async function syncIntercompanyBillingEntries(sql, companyCode, value) {
   let intercompany_billing_entries = 0;
   for (const e of list) {
     if (!e || !e.id) continue;
-    await sql`
+    // The dust tab's recovery reads this mirror (api/dust-rows.js
+    // recoverFromIcBilling), so another company's entry written over here
+    // put this company's chosen row into that company's Dust Control Tracking.
+    const wrote = await sql`
       INSERT INTO intercompany_billing_entries (
         id, company_code, source, source_id, company_id, company_name,
         actual_date, total_hours, total, sent_at, sent_by,
@@ -750,7 +802,10 @@ async function syncIntercompanyBillingEntries(sql, companyCode, value) {
         job_number        = EXCLUDED.job_number,
         billing           = EXCLUDED.billing,
         updated_at        = NOW()
+      WHERE intercompany_billing_entries.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (await leftOut(sql, wrote, 'intercompany_billing_entries', e.id, companyCode)) continue;
     intercompany_billing_entries++;
   }
 
