@@ -74,11 +74,23 @@ const library_  = require('../lib/mathis-library');
 const files_    = require('../lib/mathis-actions/files');
 const PO_GENERAL = require('../lib/auth').PO_GENERAL_DIVISION;
 
-const MODEL             = 'claude-opus-5';
+// The newer model: $4 / $20 per million input / output tokens, cache reads
+// $0.20, 5-minute cache writes $5, against $5 / $25, $0.50 and $6.25 for
+// the model before it (model-migration.md, cached, not verified). Its
+// breaking changes, checked against this loop: thinking cannot be turned off
+// (the loop sends adaptive and nothing else); a forced tool_choice any/tool
+// is a 400 (the loop only ever sends none); its default effort is medium
+// (the loop sets effort on every call, so no default applies); text between
+// tool calls comes back as empty thinking blocks (the prompt asks for none).
+// Its own rate-limit pool, separate from the older model's. Quality not
+// checked; not timed against the live API.
+const MODEL             = 'claude-opus-5-5';
 // A cap, not a charge — only tokens actually produced are billed, so the
 // headroom costs nothing and a truncated financial answer is worse than a
-// slow one. Adaptive thinking spends from the same allowance.
-const MAX_TOKENS        = 8192;
+// slow one. Adaptive thinking spends from the same allowance. Raised from
+// 8192 with the move to the newer model, which thinks more per turn at a
+// given effort, and with answers that carry their figures in words.
+const MAX_TOKENS        = 16000;
 // No daily cap. The owner asked for none (2026-12-16): Mathis became the
 // company's analyst, and a cap that runs out mid-afternoon is a broken tool.
 // Turns are still COUNTED in mathis_usage, one row per user per day, so what
@@ -164,7 +176,7 @@ function sharedUnseenFor(sql, authz) {
 // generically; the divisions a caller holds reach the model only through
 // their own tool enums and the per-request context line.
 //
-// It is also well over Claude Opus 5's 512-token minimum cacheable prefix.
+// It is also well over the model's 512-token minimum cacheable prefix.
 // Trimming it much shorter does not raise an error, it silently stops
 // caching — so shorten this with that in mind.
 // PR 4's changes in CHANGES (a job's own record, its planner days, its
@@ -1404,7 +1416,8 @@ module.exports = async (req, res) => {
       const stream = await openStream(client, {
         model: MODEL,
         max_tokens: MAX_TOKENS,
-        // Thinking stays ON at every effort — with it disabled, Claude Opus 5
+        // Thinking stays ON at every effort (and on this model it cannot be
+        // turned off at all) — with it disabled, the model before it
         // occasionally writes a tool call into its visible text instead of a
         // tool_use block, which in a loop like this means the call silently
         // never runs and nobody sees an error.
