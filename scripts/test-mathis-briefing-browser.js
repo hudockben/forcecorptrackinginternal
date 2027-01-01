@@ -117,7 +117,6 @@ function startStub() {
       '<body style="margin:0;background:#0f1115;color:#e6e6e6;font-family:system-ui"><h1 style="padding:16px">Turf</h1></body></html>',
       'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, S.oldWidget === 'prefold' ? PRE_FOLD_WIDGET : S.oldWidget ? OLD_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     // A real field page (timesheet.html), with what it asks of the server
     // answered empty: its own styles are what the card has to hold up under.
     if (p === '/timesheet.html') return file(res, src('timesheet.html'), 'text/html; charset=utf-8');
@@ -654,21 +653,14 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
     });
   }
 
-  // ── 11. A long card on the Mathis page keeps the greeting's room ─────────
+  // ── 11. A long card on the Mathis page ───────────────────────────────────
   // A level 3 login with several divisions has twenty lines and more. The
-  // card scrolls inside itself, so the greeting stays low enough for the site
-  // plan's office above it (mathis-neurons.js planDesk: the office shrinks
-  // into the room between the bar and the greeting, and with too little it
-  // was drawn over the title). Every line can still be scrolled to.
-  // Since 2026-12-28 the page sets the card's height from the room actually
-  // left under the office (mathis.html greetRoom over mathis-neurons.js n10
-  // officeRoom), down to about three lines, so "a few lines" is counted in
-  // lines (at 1280x720 that is 110 px). This section answers the card at
-  // once with one division in the catalogue, and checked only the
-  // greeting's top: it never saw the card arrive after the plan's layout,
-  // as on the live site, nor the office's box against the heading. That is
-  // scripts/test-mathis-greeting-room-browser.js now. Since m30 the card
-  // comes folded to one line: opened here first, as the person would.
+  // card scrolls inside itself (it once kept the greeting low enough for the
+  // site plan's office above it; the plain page, m38, draws no office, and
+  // the card sits under the prompt box on a desk), and every line can still
+  // be scrolled to. Since m30 the card comes folded to one line: opened here
+  // first, as the person would. scripts/test-mathis-plain-page-browser.js
+  // holds it folding and opening at four sizes.
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }]) {
     await section(`a long card on the Mathis page, ${viewport.width}×${viewport.height}`, async () => {
       const lines = (d, n) => Array.from({ length: n }, (_, i) => ({ key: 'k' + i, text: `${d} line ${i + 1}: ${i + 2}`, ask: `What is ${d} line ${i + 1}?` }));
@@ -692,13 +684,18 @@ catch { console.log('playwright not installed — skipping browser checks'); pro
         if (!body) return null;
         const br = body.getBoundingClientRect();
         const shown = [...body.querySelectorAll('li')].filter(li => { const r = li.getBoundingClientRect(); return r.top >= br.top - 1 && r.bottom <= br.bottom + 1; }).length;
-        return { helloTop: Math.round(hello.getBoundingClientRect().top),
+        // The greeting's heading (the plain page lays the empty chat out
+        // with the greeting box itself as display: contents).
+        const h2 = hello.querySelector('h2'), bar = document.querySelector('.bar');
+        return { helloTop: Math.round(h2.getBoundingClientRect().top), barBottom: Math.round(bar.getBoundingClientRect().bottom),
           client: body.clientHeight, scroll: body.scrollHeight, overflow: getComputedStyle(body).overflowY, shown };
       });
       await shot(p, 'long-module-' + viewport.width);
       ok('the card scrolls inside itself (twenty-two lines)', m && m.scroll > m.client + 20 && /auto|scroll/.test(m.overflow), m);
       ok('  it still shows a few lines at once (three at the least)', m && m.shown >= 3 && m.client >= 100, m);
-      ok('  the greeting keeps room for the site plan\'s office above it (at least 130 px from the top)', m && m.helloTop >= 130, m);
+      // (It kept 130 px above the greeting for the site plan's office; the
+      // plain page draws none.) The greeting stays in view under the bar.
+      ok('  the greeting stays in view, under the bar', m && m.helloTop >= m.barBottom && m.helloTop < 400, m);
       const last = await p.evaluate(() => {
         const body = document.querySelector('#mathis-module .mathis-hello .mathis-brief-body');
         body.scrollTop = body.scrollHeight;

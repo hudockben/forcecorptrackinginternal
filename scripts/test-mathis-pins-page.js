@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Pinned conversations in the Mathis page's History drawer (mathis.html),
- * in a real browser.
+ * Pinned conversations in the Mathis page's chats column (mathis.html; a
+ * drawer behind the menu button under 900 px), in a real browser.
  *
  * Run: node scripts/test-mathis-pins-page.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
@@ -10,19 +10,19 @@
  *      stand-in data on the picture and in its name.
  *
  * The owner's request (2026-12-17): "add the ability to pin a conversation".
- * What it holds the drawer to (PLAN-share §2, §8.3):
- *   - headed "Conversations": a Pinned section on top, then Yours, each in
- *     the server's order (newest first); with nothing pinned, one list and no
- *     headings, as before;
- *   - a pin button on every row: nothing at rest, an outline under the
- *     pointer or the keyboard, filled in the page's green when pinned; at
- *     least 24 px square, and always shown on a touch screen;
+ * What it holds the column to (PLAN-share §2, §8.3; the plain page, m38):
+ *   - a nav named "Chats": a Pinned section on top, then the rest under
+ *     their day headings, each in the server's order (newest first); with
+ *     nothing pinned, no Pinned heading;
+ *   - a pin button on every row: nothing at rest with a mouse (the Pinned
+ *     heading says which are pinned), shown under the pointer or the
+ *     keyboard, an outline, filled in the page's green when pinned; at least
+ *     24 px square, and always shown on a touch screen;
  *   - pressing it pins or unpins (POST { action, id }) and moves the row; the
  *     keyboard reaches and works it, and the focus stays on that pin;
  *   - the 21st pin is refused in the server's sentence, shown above the
  *     lists; one no longer there says "This conversation isn't available."
  *     and the list is read again;
- *   - the neuron map is handed the server's order, never the drawer's;
  *   - titles are text, never markup;
  *   - a phone (390 × 844): the pins shown at rest, big enough to tap,
  *     nothing past the drawer's edge;
@@ -34,7 +34,7 @@
  *     (2968cd7) still lists, opens and deletes against a server with them,
  *     the older pinned ones simply at the end of its list.
  *
- * Harness: a stub server serving the repository's own page, widget and map,
+ * Harness: a stub server serving the repository's own page and widget,
  * answering /api/ai/mathis-module per the pins contract with invented
  * conversations (nothing here is DataWatch data). It runs against whatever
  * files sit beside it: copied into a worktree of an older commit, it runs
@@ -92,14 +92,6 @@ function startStub() {
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const file = (res, body, type) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   const readBody = req => new Promise(r => { let raw = ''; req.on('data', c => { raw += c; }); req.on('end', () => { try { r(JSON.parse(raw)); } catch { r(null); } }); });
-  // The neuron map as it is, with every list it is handed written down.
-  const MAP = () => src('mathis-neurons.js').toString('utf8') + '\n;(function () {\n'
-    + '  var N = window.MathisNeurons; if (!N || typeof N.mount !== "function") return;\n'
-    + '  var mount = N.mount; window.__mapLists = [];\n'
-    + '  N.mount = function () { var m = mount.apply(this, arguments);\n'
-    + '    if (m && typeof m.setThreads === "function") { var st = m.setThreads;\n'
-    + '      m.setThreads = function (l) { window.__mapLists.push((l || []).map(function (t) { return t.id; })); return st.apply(this, arguments); }; }\n'
-    + '    return m; };\n})();\n';
   const listed = () => S.threads.filter(t => !S.vanish.has(t.id)).map(t => {
     const o = { id: t.id, title: t.title, questions: t.questions, updatedAt: t.updatedAt };
     if (!S.oldServer) o.pinned = t.pinned;
@@ -157,7 +149,6 @@ function startStub() {
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/old/mathis.html' && S.oldPageAvailable) return file(res, OLD_PAGE, 'text/html; charset=utf-8');
     if (p === '/mathis.js' || p === '/old/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js' || p === '/old/mathis-neurons.js') return file(res, MAP(), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
   return new Promise(r => server.listen(0, '127.0.0.1', () => r({ server, S, base: 'http://127.0.0.1:' + server.address().port })));
@@ -214,13 +205,24 @@ async function main(chromium) {
     return p;
   }
   const close = p => p.context().close();
+  // From 900 px wide the column is always shown (no menu button); under
+  // that it is a drawer opened from the bar (the page before pins: History).
   async function openDrawer(p) {
-    await p.click('#openHistory');
-    await p.waitForFunction(() => document.body.classList.contains('history') && document.querySelectorAll('#threads > li').length > 0, null, { timeout: 5000 });
-    await p.waitForTimeout(250);   // the slide
+    const button = await p.$('#openHistory');
+    if (button && await button.isVisible()) {
+      await p.click('#openHistory');
+      await p.waitForFunction(() => document.body.classList.contains('history') && document.querySelectorAll('#threads > li').length > 0, null, { timeout: 5000 });
+      await p.waitForTimeout(250);   // the slide
+    } else {
+      await p.waitForFunction(() => document.querySelectorAll('#threads > li').length > 0, null, { timeout: 5000 });
+    }
   }
-  const ids = (p, sel) => p.$$eval(sel + ' > li', lis => lis.map(li => Number(li.dataset.id || 0)));
-  const titles = (p, sel) => p.$$eval(sel + ' > li .t-open', bs => bs.map(b => b.textContent));
+  async function closeDrawer(p) {
+    if (await p.evaluate(() => document.body.classList.contains('history'))) { await p.click('#closeHistory'); await p.waitForTimeout(250); }
+  }
+  const ids = (p, sel) => p.$$eval(sel + ' > li[data-id]', lis => lis.map(li => Number(li.dataset.id || 0)));
+  const titles = (p, sel) => p.$$eval(sel + ' > li[data-id] .t-open', bs => bs.map(b => b.textContent));
+  const TABLET = { width: 820, height: 900 };
   const shown = (p, id) => p.evaluate(i => { const e = document.getElementById(i); return Boolean(e && !e.hidden && e.getClientRects().length); }, id);
   const pin = (p, id) => p.locator(`#threadLists li[data-id="${id}"] .t-pin`);
   const pinState = (p, id) => p.evaluate(i => {
@@ -258,26 +260,29 @@ async function main(chromium) {
   }
 
   // ── 1. The sections ──────────────────────────────────────────────────────
-  await section('the drawer: Pinned on top, then Yours', async () => {
+  await section('the column: Pinned on top, then the rest by day', async () => {
     const p = await open();
-    ok('the drawer is headed "Conversations"', (await p.textContent('#drawer .drawer-head span')).trim() === 'Conversations'
-      && (await p.getAttribute('#drawer', 'aria-label')) === 'Conversations');
+    ok('the column is a nav named "Chats", always shown at 1280 px', (await p.getAttribute('#drawer', 'aria-label')) === 'Chats'
+      && (await p.evaluate(() => document.getElementById('drawer').tagName)) === 'NAV' && await shown(p, 'drawer'));
     ok('a "Pinned" heading, then the pinned ones in the server\'s order',
       await shown(p, 'threadsPinnedHead') && (await p.textContent('#threadsPinnedHead')) === 'Pinned'
         && JSON.stringify(await ids(p, '#threadsPinned')) === '[108,105,90]', JSON.stringify(await ids(p, '#threadsPinned')));
-    ok('…then "Yours", the rest in the server\'s order',
-      await shown(p, 'threadsHead') && (await p.textContent('#threadsHead')) === 'Yours'
-        && JSON.stringify(await ids(p, '#threads')) === '[107,106,104,103]', JSON.stringify(await ids(p, '#threads')));
+    const dayHeads = await p.$$eval('#threads > li.t-day .t-sec', hs => hs.map(h => h.textContent));
+    ok('…then the rest under their day headings, in the server\'s order',
+      dayHeads.length >= 1 && JSON.stringify(await ids(p, '#threads')) === '[107,106,104,103]', JSON.stringify([dayHeads, await ids(p, '#threads')]));
     const order = await p.evaluate(() => {
-      const at = id => document.getElementById(id).getBoundingClientRect().top;
-      return [at('threadsPinnedHead'), at('threadsPinned'), at('threadsHead'), at('threads')];
+      const at = el => el.getBoundingClientRect().top;
+      return [at(document.getElementById('threadsPinnedHead')), at(document.getElementById('threadsPinned')), at(document.querySelector('#threads > li.t-day')), at(document.querySelector('#threads > li[data-id]'))];
     });
     ok('…drawn in that order, top to bottom', order.every((y, i) => i === 0 || y > order[i - 1]), JSON.stringify(order));
     ok('a title is text, never markup, in either section',
       (await titles(p, '#threadsPinned'))[1] === HOSTILE && !(await p.$('#threadLists img')) && !(await p.evaluate(() => window.__pwned)));
     const pinned = await pinState(p, 108), plain = await pinState(p, 107);
-    ok('a pinned one\'s pin: always shown, pressed, filled in the page\'s green',
-      pinned.pressed === 'true' && pinned.on && pinned.opacity === 1 && pinned.color === GREEN && pinned.fill === GREEN, JSON.stringify(pinned));
+    ok('a pinned one\'s pin: pressed, filled in the page\'s green (shown under the pointer; the Pinned heading says it at rest)',
+      pinned.pressed === 'true' && pinned.on && pinned.color === GREEN && pinned.fill === GREEN, JSON.stringify(pinned));
+    await p.hover('#threadLists li[data-id="108"] .t-open');
+    await p.waitForTimeout(60);
+    ok('…shown under the pointer', (await pinState(p, 108)).opacity === 1, JSON.stringify(await pinState(p, 108)));
     ok('…and the green reads on white (at least 3:1 for an icon)', contrast(pinned.color, WHITE) >= 3, contrast(pinned.color, WHITE).toFixed(2));
     ok('an unpinned one\'s pin: not pressed, and nothing at rest', plain.pressed === 'false' && !plain.on && plain.opacity === 0, JSON.stringify(plain));
     ok('…at least 24 px square (28 here)', plain.w >= 24 && plain.h >= 24 && pinned.w >= 24, JSON.stringify([plain.w, plain.h]));
@@ -287,19 +292,17 @@ async function main(chromium) {
     const hovered = await pinState(p, 107);
     ok('under the pointer the row shows its pin as an outline (no fill)', hovered.opacity === 1 && hovered.fill === 'none' && hovered.stroke !== 'none',
       JSON.stringify(hovered));
-    const heads = await p.evaluate(() => { const h = getComputedStyle(document.getElementById('threadsHead')); return { c: h.color, s: parseFloat(h.fontSize) }; });
-    ok('the headings are small and quiet, readable on white', heads.s < 13 && contrast(heads.c, WHITE) >= 4.5, JSON.stringify(heads));
-    await p.waitForFunction(() => window.__mapLists && window.__mapLists.length > 0, null, { timeout: 4000 }).catch(() => {});
-    const mapped = await p.evaluate(() => window.__mapLists && window.__mapLists[window.__mapLists.length - 1]);
-    ok('the neuron map is handed the server\'s order, not the drawer\'s', JSON.stringify(mapped) === '[108,107,106,105,104,103,90]', JSON.stringify(mapped));
+    const heads = await p.evaluate(() => { const h = getComputedStyle(document.querySelector('#threads > li.t-day .t-sec')); const bg = getComputedStyle(document.getElementById('drawer')).backgroundColor; return { c: h.color, s: parseFloat(h.fontSize), bg }; });
+    ok('the headings are small and quiet, readable on the column', heads.s < 13 && contrast(heads.c, heads.bg) >= 4.5, JSON.stringify(heads));
     ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
-    await shot(p, 'pins-drawer-1280');
+    await shot(p, 'pins-column-1280');
     await close(p);
   });
 
   // ── 2. Pressing a pin ────────────────────────────────────────────────────
   await section('pressing a pin pins and unpins', async () => {
-    const p = await open();
+    // Under 900 px: the drawer, read again each time it is opened.
+    const p = await open({ viewport: TABLET });
     await pin(p, 106).click();
     await settle(p, 1);
     const c = S.calls.find(x => x.method === 'POST');
@@ -312,11 +315,9 @@ async function main(chromium) {
     ok('…pressed and filled green', st.pressed === 'true' && st.on && st.fill === GREEN && st.opacity === 1, JSON.stringify(st));
     await pin(p, 106).click();
     await settle(p, 2);
-    ok('pressing it again unpins it ({ action: "unpin" }) and it goes back to Yours',
+    ok('pressing it again unpins it ({ action: "unpin" }) and it goes back among the days',
       JSON.stringify(posts()[1]) === JSON.stringify({ action: 'unpin', id: 106 }) && JSON.stringify(await ids(p, '#threads')) === '[107,106,104,103]'
         && (await pinState(p, 106)).pressed === 'false', JSON.stringify(posts()));
-    const mapped = await p.evaluate(() => window.__mapLists && window.__mapLists[window.__mapLists.length - 1]);
-    ok('the map\'s order never moved', JSON.stringify(mapped) === '[108,107,106,105,104,103,90]', JSON.stringify(mapped));
     // A double click: the second press waits for the first.
     const before = posts().length;
     await pin(p, 104).dblclick();
@@ -346,8 +347,8 @@ async function main(chromium) {
     await openDrawer(p);
     ok('…and the next read is the server\'s word again (still pinned there)', (await ids(p, '#threadsPinned')).includes(103));
     { const n = posts().length; await pin(p, 103).click(); await settle(p, n + 1); }
-    ok('with nothing pinned the headings go and every row is in one list, pins still offered',
-      !(await shown(p, 'threadsPinnedHead')) && !(await shown(p, 'threadsHead')) && !(await shown(p, 'threadsPinned'))
+    ok('with nothing pinned the Pinned heading goes and every row is among the days, pins still offered',
+      !(await shown(p, 'threadsPinnedHead')) && !(await shown(p, 'threadsPinned'))
         && (await ids(p, '#threads')).length === 7 && (await p.$$('#threads .t-pin')).length === 7);
     ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
@@ -355,8 +356,9 @@ async function main(chromium) {
 
   // ── 3. The keyboard ──────────────────────────────────────────────────────
   await section('the keyboard reaches and works the pin', async () => {
-    const p = await open();
-    // From the drawer's close button, Tab walks the rows: open, pin, delete.
+    const p = await open({ viewport: TABLET });
+    // From the drawer's search box, Tab walks the rows: open, pin, delete.
+    await p.focus('#chatQ');
     let seen = [];
     for (let i = 0; i < 12; i++) {
       await p.keyboard.press('Tab');
@@ -378,7 +380,7 @@ async function main(chromium) {
     await p.keyboard.press('Enter');
     await settle(p, 2);
     const back = await p.evaluate(() => { const e = document.activeElement; const li = e && e.closest('#threadLists li'); return li && li.parentNode.id + ':' + li.dataset.id + ':' + e.getAttribute('aria-pressed'); });
-    ok('Enter unpins it, and the focus follows it back to Yours', JSON.stringify(posts()[1]) === JSON.stringify({ action: 'unpin', id: 107 }) && back === 'threads:107:false', back);
+    ok('Enter unpins it, and the focus follows it back among the days', JSON.stringify(posts()[1]) === JSON.stringify({ action: 'unpin', id: 107 }) && back === 'threads:107:false', back);
     await p.keyboard.press('Escape');
     await p.waitForTimeout(250);
     ok('Escape still closes the drawer', !(await p.evaluate(() => document.body.classList.contains('history'))));
@@ -389,7 +391,7 @@ async function main(chromium) {
   // ── 4. Refusals ──────────────────────────────────────────────────────────
   await section('refusals: the 20-pin limit, and one no longer there', async () => {
     // Three pinned here, seventeen more elsewhere (older than any listed).
-    const p = await open({ extraPinned: 17 });
+    const p = await open({ extraPinned: 17, viewport: TABLET });
     await pin(p, 107).click();
     await settle(p, 1);
     const note = await p.evaluate(() => { const n = document.getElementById('threadsNote'); const cs = getComputedStyle(n);
@@ -398,7 +400,7 @@ async function main(chromium) {
     ok('the 21st pin: "You can pin up to 20 conversations. Unpin one first." above the lists',
       note.shown && note.text === FULL && note.role === 'status' && note.above, JSON.stringify(note));
     ok('…readable on white', contrast(note.color, WHITE) >= 4.5, contrast(note.color, WHITE).toFixed(2));
-    ok('…and the row stays in Yours, unpressed', (await ids(p, '#threads')).includes(107) && (await pinState(p, 107)).pressed === 'false');
+    ok('…and the row stays among the days, unpressed', (await ids(p, '#threads')).includes(107) && (await pinState(p, 107)).pressed === 'false');
     await pin(p, 108).click();
     await settle(p, 2);
     ok('unpinning one clears the line', !(await shown(p, 'threadsNote')));
@@ -432,7 +434,8 @@ async function main(chromium) {
       const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
       const rows = [...document.querySelectorAll('#threadLists li')].map(li => {
         const r = li.getBoundingClientRect();
-        const kids = [...li.children].map(k => k.getBoundingClientRect());
+        // (a part not drawn, such as the time the day heading already says, has no box)
+        const kids = [...li.children].filter(k => k.getClientRects().length).map(k => k.getBoundingClientRect());
         return { inside: r.left >= d.left - 0.5 && r.right <= d.right + 0.5 && kids.every(k => k.right <= r.right + 0.5 && k.left >= r.left - 0.5) };
       });
       const lists = document.getElementById('threadLists');
@@ -458,8 +461,7 @@ async function main(chromium) {
     const log = await p.textContent('#mathis-log');
     ok('the question and the withheld words are shown as they came', log.includes('Stand-in question 107') && log.includes(WITHHELD)
       && !log.includes('Stand-in answer 107'), log.slice(0, 300));
-    await p.click('#openHistory');
-    await p.waitForTimeout(250);
+    await openDrawer(p);
     await pin(p, 107).click();
     await settle(p, 1);
     ok('its conversation still pins', JSON.stringify(posts()) === JSON.stringify([{ action: 'pin', id: 107 }])
@@ -471,7 +473,7 @@ async function main(chromium) {
   // ── 7. Old copies ────────────────────────────────────────────────────────
   await section('a server without pins: the drawer as before', async () => {
     const p = await open({ oldServer: true });
-    ok('no pin buttons and no headings', !(await p.$('.t-pin')) && !(await shown(p, 'threadsPinnedHead')) && !(await shown(p, 'threadsHead'))
+    ok('no pin buttons and no Pinned heading', !(await p.$('.t-pin')) && !(await shown(p, 'threadsPinnedHead'))
       && !(await shown(p, 'threadsPinned')));
     ok('one list, in the server\'s order', JSON.stringify(await ids(p, '#threads')) === '[108,107,106,105,104,103,90]', JSON.stringify(await ids(p, '#threads')));
     ok('nothing was sent but reads', !S.calls.some(c => c.method === 'POST'));

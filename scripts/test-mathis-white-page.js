@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * The white Mathis page (mathis.html over mathis.js and mathis-neurons.js),
- * in a real browser.
+ * The white Mathis page (mathis.html over mathis.js), in a real browser.
+ * Since the plain page (m38, the owner 2026-12-31: "the construction street
+ * design is distracting") nothing is drawn behind the conversation: the
+ * site plan's own checks (its work areas, its card, its canvases drawn
+ * sharp) went with it, and what they held that survives is held here on the
+ * "Ask about" menu by the prompt and the chats column.
  *
  * Run: node scripts/test-mathis-white-page.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
@@ -19,20 +23,16 @@
  *     knows when the module was last caught up".
  *
  * What it holds the page to:
- *   - white: the page, the bar, the prompt, the drawers and the division
- *     card are light;
+ *   - white: the page, the bar, the prompt, the Library drawer and the
+ *     "Ask about" menu are white, the chats column a near-white;
  *   - green: the Ask button is a solid green whose words pass AA, every
- *     focus ring (the bar, the prompt's buttons, the map's work areas) is the
- *     green at 3:1 or more against white, the prompt's ring once there is
- *     text is green, the card's "Ask only about…" button and the Library
- *     chip are green, links are green; no interface colour is left in the
- *     old indigo;
- *   - sharp: the map's scene is drawn at the device's pixel ratio up to 2
- *     (its canvas backing store against its CSS box: 1 at 1x, 2 at 2x, 2 at
- *     3x, 2 in a 2560×1300 window at 2x), no canvas is drawn at a fraction of its box and scaled up except
- *     the signal layer the map documents (moving dots, at CSS resolution,
- *     halved under load), and nothing is drawn into a canvas upscaled (the
- *     old blurred depth layer was a canvas a fifth the size, drawn 5x);
+ *     focus ring (the bar, the prompt's buttons, "Ask about") is the green
+ *     at 3:1 or more against white, the prompt's ring once there is text is
+ *     green, the menu's Done is green, links are green; no interface colour
+ *     is left in the old indigo;
+ *   - sharp: nothing is drawn behind the conversation (no canvas at all on
+ *     the page, at 1x, 2x or 3x, on the empty console or in a
+ *     conversation), so nothing can be drawn upscaled;
  *   - the synced indicator, top right: nothing before the figures first
  *     answer (never a made-up time); "Synced just now" after; its words
  *     follow the clock (a mocked one) every half minute with no endless
@@ -49,7 +49,7 @@
  *     from 481 px a few short words, from 601 px the long ones, and in every
  *     state at every width from 390 to 700 px the bar fits the screen;
  *   - small grey words (the first-visit hint, the placeholder, a table's
- *     dash, the card's footer, every visible word) pass AA on white;
+ *     dash, the menu's footer, every visible word) pass AA on white;
  *   - the dark division pages are untouched: plain mathis.js on a dark page
  *     like a job page's is, pixel for pixel, what it was at c826f2d (the
  *     launcher, and the open panel held at its old height: m20 made the
@@ -57,7 +57,7 @@
  *   - a phone's prompt says "Ask anything…".
  *
  * Harness: a stub server (like test-mathis-narrow-widget.js's) serving the
- * repository's own page, widget and map, answering the Mathis endpoints
+ * repository's own page and widget, answering the Mathis endpoints
  * with invented, round figures (nothing here is DataWatch data). The test
  * runs against whatever files sit beside it: copied into a worktree of an
  * older commit, it runs against that commit's page.
@@ -169,7 +169,6 @@ function startStub() {
     }
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     // A dark division page, as the job pages load the widget: plain
     // mathis.js, no module slot. /base/ is the same page over the widget as
     // it was at BASE_SHA.
@@ -257,7 +256,12 @@ async function main(chromium) {
     }, Boolean(o.firstVisit));
     await p.goto(base + (o.path || '/mathis.html'));
     if (o.noWait) return p;
-    if (!o.path) await p.waitForSelector('.mn-layer.mn-ready', { timeout: 6000 }).catch(() => {});
+    // The page drawn: the widget in its slot, and the row by the prompt once
+    // the catalogue answered (a field login has none).
+    if (!o.path) {
+      await p.waitForSelector('#mathis-panel', { timeout: 6000 }).catch(() => {});
+      if (o.profile !== 'field') await p.waitForSelector('#mathis-module .mathis-scope', { timeout: 6000 }).catch(() => {});
+    }
     await p.waitForTimeout(o.settle || 400);
     return p;
   }
@@ -293,26 +297,26 @@ async function main(chromium) {
   }
 
   // ── 1. White ─────────────────────────────────────────────────────────────
-  await section('the page is white: background, bar, prompt, drawers, the division card', async () => {
+  await section('the page is white: background, bar, prompt, the chats column, the Library, the Ask about menu', async () => {
     const p = await open();
     ok('the page\'s background is white', (await css(p, 'body', 'backgroundColor')) === WHITE);
     const bar = await css(p, '.bar', 'backgroundColor');
     ok('  the bar is white or clear over it', bar === WHITE || bar === 'rgba(0, 0, 0, 0)', bar);
     ok('  the prompt is a white card', (await css(p, '#mathis-input', 'backgroundColor')) === WHITE);
     ok('  its words are dark (AA and more)', contrast(await css(p, '#mathis-input', 'color'), WHITE) >= 7);
-    await p.click('#openHistory');
-    await p.waitForTimeout(300);
-    ok('the History drawer is white', (await css(p, '#drawer', 'backgroundColor')) === WHITE);
-    await p.keyboard.press('Escape');
+    const side = await css(p, '#drawer', 'backgroundColor');
+    ok('the chats column, always shown on a desk, is a near-white (slate words on it at 7:1 and more)',
+      lum(side) > 0.9 && contrast(await css(p, '#drawer .side-new', 'color'), side) >= 7, side);
     await p.click('#openLibrary');
     await p.waitForTimeout(300);
     ok('  and the Library drawer', (await css(p, '#libDrawer', 'backgroundColor')) === WHITE);
     await p.keyboard.press('Escape');
     await p.waitForTimeout(250);
-    await p.locator('.mn-node.div:not([hidden]) .mn-hit').first().hover();
-    await p.waitForSelector('.mn-card.on', { timeout: 3000 }).catch(() => {});
-    const card = await p.evaluate(() => { const c = document.querySelector('.mn-card.on'); return c ? getComputedStyle(c).backgroundColor : ''; });
-    ok('a division\'s card is white', card === WHITE, card);
+    await p.click('#mathis-module .mathis-scope');
+    await p.waitForSelector('.scope-pop:not([hidden])', { timeout: 3000 }).catch(() => {});
+    const card = await p.evaluate(() => { const c = document.querySelector('.scope-pop:not([hidden])'); return c ? getComputedStyle(c).backgroundColor : ''; });
+    ok('the "Ask about" menu is white', card === WHITE, card);
+    await p.keyboard.press('Escape');
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
   });
@@ -328,8 +332,9 @@ async function main(chromium) {
     const prompt = await p.$eval('#mathis-input', i => ({ b: getComputedStyle(i).borderTopColor, s: getComputedStyle(i).boxShadow }));
     ok('the prompt, focused with words in it, has a green border and ring', prompt.b === GREEN_SOFT && /rgba\(22, 163, 74/.test(prompt.s)
       && contrast(prompt.b, WHITE) >= 3, JSON.stringify(prompt));
+    // Tab on from the prompt: "Ask about" (the row by the prompt), then Ask.
     await p.focus('#mathis-input');
-    await p.keyboard.press('Tab');
+    for (let i = 0; i < 4 && (await p.evaluate(() => document.activeElement.id)) !== 'mathis-send'; i++) await p.keyboard.press('Tab');
     const ring = await p.evaluate(() => ({ id: document.activeElement.id, s: getComputedStyle(document.activeElement).boxShadow }));
     ok('Tab to Ask: its focus ring is the green', ring.id === 'mathis-send' && ring.s.includes(GREEN), JSON.stringify(ring));
     ok('  at 3:1 or more against white', contrast(GREEN, WHITE) >= 3);
@@ -337,42 +342,28 @@ async function main(chromium) {
     await p.keyboard.press('Shift+Tab');
     const clip = await p.evaluate(() => ({ id: document.activeElement.id, s: getComputedStyle(document.activeElement).boxShadow, o: getComputedStyle(document.activeElement).outlineColor }));
     ok('  the paperclip\'s ring too', clip.id === 'mathis-clip' && (clip.s.includes(GREEN) || clip.o === GREEN), JSON.stringify(clip));
-    await p.focus('#openHistory');
+    // A bar button (on a desk the bar's Divisions; the chats are the column).
+    await p.focus('.bar .bar-divs');
     await p.keyboard.press('Shift+Tab');
     await p.keyboard.press('Tab');
-    const nav = await p.evaluate(() => ({ id: document.activeElement.id, s: getComputedStyle(document.activeElement).boxShadow }));
-    ok('  a bar button\'s ring too', nav.id === 'openHistory' && nav.s.includes(GREEN), JSON.stringify(nav));
-    // A work area, from the keyboard: Tab from the prompt reaches the map's
-    // one stop, the arrows walk it to a division.
+    const nav = await p.evaluate(() => ({ divs: document.activeElement.classList.contains('bar-divs'), s: getComputedStyle(document.activeElement).boxShadow }));
+    ok('  a bar button\'s ring too', nav.divs && nav.s.includes(GREEN), JSON.stringify(nav));
+    // "Ask about", from the keyboard: Tab on from the prompt reaches it.
     await p.fill('#mathis-input', '');
     await p.click('#mathis-input');
     let reached = false;
-    for (let i = 0; i < 40 && !reached; i++) {
+    for (let i = 0; i < 12 && !reached; i++) {
       await p.keyboard.press('Tab');
-      reached = await p.evaluate(() => Boolean(document.activeElement && document.activeElement.classList.contains('mn-node')));
+      reached = await p.evaluate(() => Boolean(document.activeElement && document.activeElement.classList.contains('mathis-scope')));
     }
-    for (let i = 0; i < 12 && reached && !(await p.evaluate(() => document.activeElement.classList.contains('div'))); i++) {
-      await p.keyboard.press('ArrowDown');
-      await p.waitForTimeout(60);
-    }
-    await p.waitForTimeout(250);
-    const nr = await p.evaluate(() => {
-      const a = document.activeElement;
-      const hit = a && a.querySelector && a.querySelector('.mn-hit');
-      return { node: Boolean(a && a.classList.contains('mn-node')), s: hit ? getComputedStyle(hit).boxShadow : '' };
-    });
-    ok('  a work area\'s focus ring too (Tab into the map)', reached && nr.node && nr.s.includes(GREEN), JSON.stringify(nr));
-    await p.keyboard.press('Escape');
-    await p.evaluate(() => document.activeElement && document.activeElement.blur());
-    await p.mouse.move(2, 880);
-    await p.waitForTimeout(250);
-    const sub = await p.evaluate(() => { const s = document.querySelector('.mn-sub'); return s ? { c: getComputedStyle(s).color, bg: getComputedStyle(s).backgroundColor } : null; });
-    ok('the Library chip on the map is green at rest, legible on white (AA)', sub && sub.c === GREEN && contrast(sub.c, WHITE) >= 4.5, JSON.stringify(sub));
-    await p.locator('.mn-node.div:not([hidden]) .mn-hit').first().hover();
-    await p.waitForSelector('.mn-card.on .mn-card-act', { timeout: 3000 }).catch(() => {});
-    const act = await p.evaluate(() => { const b = document.querySelector('.mn-card.on .mn-card-act:not(.quiet)'); return b ? { t: b.textContent, bg: getComputedStyle(b).backgroundColor, fg: getComputedStyle(b).color } : null; });
-    ok('the card\'s "Ask only about…" button is the green, its words AA', act && /^Ask only about /.test(act.t) && act.bg === GREEN
-      && contrast(act.bg, act.fg) >= 4.5, JSON.stringify(act));
+    const nr = await p.evaluate(() => { const a = document.activeElement, st = getComputedStyle(a); return { scope: a.classList.contains('mathis-scope'), o: st.outlineColor, w: st.outlineWidth, s: st.outlineStyle }; });
+    ok('  the "Ask about" button\'s focus ring too (Tab on from the prompt)', reached && nr.o === GREEN && nr.s !== 'none' && parseFloat(nr.w) >= 2, JSON.stringify(nr));
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('.scope-pop:not([hidden]) .sc-done', { timeout: 3000 }).catch(() => {});
+    const act = await p.evaluate(() => { const b = document.querySelector('.scope-pop:not([hidden]) .sc-done'); return b ? { t: b.textContent, bg: getComputedStyle(b).backgroundColor, fg: getComputedStyle(b).color } : null; });
+    ok('the menu\'s Done is the green, its words AA', act && act.t === 'Done' && act.bg === GREEN && contrast(act.bg, act.fg) >= 4.5, JSON.stringify(act));
+    const tick = await p.evaluate(() => { const i = document.querySelector('.scope-pop:not([hidden]) input'); return i ? getComputedStyle(i).accentColor : ''; });
+    ok('  its ticks are the green', tick === GREEN, tick);
     const link = await p.evaluate(() => {
       const b = document.createElement('button');
       b.className = 'mathis-link';
@@ -395,62 +386,38 @@ async function main(chromium) {
         return [st.color, st.backgroundColor, st.borderTopColor, st.outlineColor, st.boxShadow].filter(v => v !== tint).join(';');
       }).join('|'));
     const left = OLD_ACCENTS.filter(c => all.includes(c));
-    ok('no interface colour on the page is the old indigo or blue (card open)', left.length === 0, left.join(' '));
-    ok('the work areas keep their own ink: the map is still drawn (a canvas with pixels)', await p.evaluate(() => {
-      const c = document.querySelector('.mn-stage canvas.mn-base');
-      return Boolean(c && c.width > 0 && c.height > 0);
-    }));
+    ok('no interface colour on the page is the old indigo or blue (the menu open)', left.length === 0, left.join(' '));
+    await p.keyboard.press('Escape');
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
   });
 
   // ── 3. Sharp ─────────────────────────────────────────────────────────────
-  const canvases = p => p.evaluate(() => [...document.querySelectorAll('.mn-stage canvas, .mn-layer canvas')].map(c => {
-    const r = c.getBoundingClientRect();
-    return { cls: c.className, w: c.width, h: c.height, cw: r.width, ch: r.height, kx: r.width ? c.width / r.width : 0, ky: r.height ? c.height / r.height : 0,
-      shown: getComputedStyle(c).display !== 'none' && getComputedStyle(c).visibility !== 'hidden' && r.width > 0 };
-  }));
+  // The site plan was drawn sharp at the device's ratio (the owner: "make
+  // sure the neuron are sharp and not blurry"); the plain page draws nothing
+  // behind the conversation, so nothing can be soft.
+  const canvases = p => p.evaluate(() => document.querySelectorAll('canvas').length);
   for (const t of [
-    { name: 'a desk at 2x (1440×900)', viewport: { width: 1440, height: 900 }, dsf: 2, want: 2 },
-    { name: 'a desk at 1x (1440×900)', viewport: { width: 1440, height: 900 }, dsf: 1, want: 1 },
-    { name: 'a phone at 3x (390×844), capped at 2', viewport: { width: 390, height: 844 }, dsf: 3, want: 2, mobile: true },
-    // REGRESSION (verify-page, 2026-12-17). MAX_PX was 8.4e6, so a window
-    // bigger than about 1920×1080 at 2x stepped down (an iMac 24"'s
-    // 2240×1150 drew at 1.81x, a 5K screen's 2560×1300 at 1.59x) and the
-    // compositor scaled the scene up: soft lines, which the owner asked
-    // never to see.
-    { name: 'an iMac 24" window at 2x (2240×1150)', viewport: { width: 2240, height: 1150 }, dsf: 2, want: 2 },
-    { name: 'a 5K screen\'s window at 2x (2560×1300)', viewport: { width: 2560, height: 1300 }, dsf: 2, want: 2 },
+    { name: 'a desk at 2x (1440×900)', viewport: { width: 1440, height: 900 }, dsf: 2 },
+    { name: 'a desk at 1x (1440×900)', viewport: { width: 1440, height: 900 }, dsf: 1 },
+    { name: 'a phone at 3x (390×844)', viewport: { width: 390, height: 844 }, dsf: 3, mobile: true },
   ]) {
-    await section('a sharp site plan: ' + t.name, async () => {
+    await section('nothing drawn behind the conversation: ' + t.name, async () => {
       const p = await open({ viewport: t.viewport, dsf: t.dsf, mobile: t.mobile, settle: 900 });
-      const cs = await canvases(p);
-      const base = cs.filter(c => /\bmn-base\b/.test(c.cls) && c.shown && c.w > 0);
-      ok('the scene is drawn at the device\'s ratio, up to 2: ' + t.want + ' backing pixels per CSS pixel',
-        base.length > 0 && base.every(c => Math.abs(c.kx - t.want) < 0.02 && Math.abs(c.ky - t.want) < 0.02), JSON.stringify(base));
-      const soft = cs.filter(c => c.shown && c.w > 0 && !/\bmn-fx\b/.test(c.cls) && (c.kx < 0.99 || c.ky < 0.99));
-      ok('  no canvas is drawn at a fraction of its box and scaled up (the signal layer aside)', soft.length === 0, JSON.stringify(soft));
-      const fx = cs.filter(c => /\bmn-fx\b/.test(c.cls) && c.w > 0);
-      ok('  the signal layer (moving dots) at CSS resolution, or half under load, as documented',
-        fx.every(c => c.kx >= 0.49 && c.ky >= 0.49), JSON.stringify(fx));
-      const up = await p.evaluate(() => window.__upscaled.slice(0, 5));
-      ok('  nothing is drawn into a canvas upscaled (no blurred depth layer)', up.length === 0, JSON.stringify(up));
+      ok('no canvas on the page', (await canvases(p)) === 0, String(await canvases(p)));
+      ok('  nothing drawn upscaled', (await p.evaluate(() => window.__upscaled.length)) === 0);
       ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
       await close(p);
     });
   }
-  await section('a sharp site plan: in a conversation, at 2x', async () => {
+  await section('nothing drawn behind the conversation: in a conversation, at 2x', async () => {
     const p = await open({ dsf: 2 });
     await p.fill('#mathis-input', 'hello');
     await p.click('#mathis-send');
     await p.waitForFunction(() => window.Mathis && !window.Mathis.busy(), null, { timeout: 8000 });
-    await p.waitForTimeout(1200);
-    const cs = await canvases(p);
-    const base = cs.filter(c => /\bmn-base\b/.test(c.cls) && c.shown && c.w > 0);
-    ok('the conversation\'s scene is at 2x too', base.length > 0 && base.every(c => Math.abs(c.kx - 2) < 0.02), JSON.stringify(base));
-    const soft = cs.filter(c => c.shown && c.w > 0 && !/\bmn-fx\b/.test(c.cls) && c.kx < 0.99);
-    ok('  no canvas scaled up', soft.length === 0, JSON.stringify(soft));
-    ok('  nothing drawn upscaled', (await p.evaluate(() => window.__upscaled.length)) === 0, JSON.stringify(await p.evaluate(() => window.__upscaled.slice(0, 5))));
+    await p.waitForTimeout(600);
+    ok('no canvas on the page', (await canvases(p)) === 0);
+    ok('  nothing drawn upscaled', (await p.evaluate(() => window.__upscaled.length)) === 0);
     await close(p);
   });
 
@@ -458,7 +425,6 @@ async function main(chromium) {
   await section('synced: nothing before the figures answer, "Synced just now" after, the exact time in its tooltip', async () => {
     const p = await open({ pulseDelay: 1500, noWait: true });
     await p.waitForSelector('#mathis-panel', { timeout: 6000 }).catch(() => {});
-    await p.waitForFunction(() => document.querySelector('.mn-stage'), null, { timeout: 6000 }).catch(() => {});
     await pulsed(p, 1);
     let s = await synced(p);
     ok('while the figures are being read: nothing shown, no time', s && !s.shown && s.long === '' && s.title === '', JSON.stringify(s));
@@ -470,7 +436,8 @@ async function main(chromium) {
     ok('  quiet: small grey words, legible on white (AA)', s && contrast(s.color, WHITE) >= 4.5
       && parseFloat(await css(p, '#synced', 'fontSize')) <= 12.5, s && s.color);
     const pos = await p.evaluate(() => {
-      const b = document.getElementById('synced').getBoundingClientRect(), n = document.getElementById('newThread').getBoundingClientRect();
+      // The bar's buttons on a desk begin with Divisions (New chat is the column's).
+      const b = document.getElementById('synced').getBoundingClientRect(), n = document.querySelector('.bar .bar-divs').getBoundingClientRect();
       const bar = document.querySelector('.bar').getBoundingClientRect();
       return { right: b.left > window.innerWidth / 2, before: b.right <= n.left, inBar: b.top >= bar.top && b.bottom <= bar.bottom };
     });
@@ -606,7 +573,10 @@ async function main(chromium) {
     }
   });
 
-  await section('synced: at 390 px a dot at the bar\'s end, the bar not crowded; at 560 px short words', async () => {
+  // The plain page (m38): under 900 px the bar ends with Share and New chat,
+  // the chats and Divisions behind the menu button; the synced time sits
+  // just before those buttons.
+  await section('synced: at 390 px a dot before the bar\'s buttons, the bar not crowded; at 560 px short words', async () => {
     let p = await open({ viewport: { width: 390, height: 844 }, dsf: 3, mobile: true, settle: 900 });
     await p.waitForFunction(() => !document.getElementById('synced').hidden, null, { timeout: 5000 }).catch(() => {});
     const fit = await p.evaluate(() => {
@@ -619,12 +589,13 @@ async function main(chromium) {
         overflow: bar.scrollWidth > bar.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1,
         oneLine: rs.every(r => Math.abs((r.top + r.bottom) / 2 - (rs[0].top + rs[0].bottom) / 2) < 3),
         inside: rs.every(r => r.left >= -0.5 && r.right <= window.innerWidth + 0.5),
-        last: kids[kids.length - 1] === b || kids.slice().sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left).pop() === b,
+        last: kids.filter(e => e.id !== 'shareThread' && e.id !== 'newThreadBar')
+          .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left).pop() === b,
         shown: !b.hidden && br.width > 0, w: Math.round(br.width), h: Math.round(br.height), words, title: b.title, vw: window.innerWidth,
       };
     });
     ok('the bar fits on one line, nothing past the screen', !fit.overflow && fit.oneLine && fit.inside && fit.vw === 390, JSON.stringify(fit));
-    ok('  the indicator is just its dot, at the bar\'s end, the exact time in its tooltip', fit.shown && fit.words === '' && fit.last
+    ok('  the indicator is just its dot, before the bar\'s buttons, the exact time in its tooltip', fit.shown && fit.words === '' && fit.last
       && /^Synced — figures as of /.test(fit.title), JSON.stringify(fit));
     ok('  a target big enough to tap (24 px or more)', fit.w >= 24 && fit.h >= 24, fit.w + '×' + fit.h);
     ok('a phone\'s prompt says "Ask anything…"', (await p.$eval('#mathis-input', i => i.placeholder)) === 'Ask anything…');
@@ -648,7 +619,8 @@ async function main(chromium) {
     const kids = [...bar.children].filter(el => el.getClientRects().length && getComputedStyle(el).display !== 'none');
     const b = document.getElementById('synced');
     const spans = [...b.querySelectorAll('span')].filter(e => getComputedStyle(e).display !== 'none');
-    const div = [...bar.querySelectorAll('a.btn')].find(a => a.textContent.trim() === 'Divisions');
+    // The bar's last button: Divisions on a desk, New chat under 900 px.
+    const div = [document.getElementById('newThreadBar'), bar.querySelector('.bar-divs')].find(e => e && e.getClientRects().length && getComputedStyle(e).display !== 'none');
     const dr = div.getBoundingClientRect();
     const ordered = kids.slice().sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
     // The screen's edge: a phone widens its layout to what overflows it
@@ -665,7 +637,7 @@ async function main(chromium) {
       docOver: document.documentElement.scrollWidth > edge + 1,
       inside: kids.every(el => { const r = el.getBoundingClientRect(); return r.left >= -0.5 && r.right <= edge + 0.5; }),
       divisions: dr.width > 0 && dr.right <= edge + 0.5 && words.getBoundingClientRect().right <= edge + 0.5,
-      last: ordered[ordered.length - 1] === b,
+      last: ordered.filter(e => e.id !== 'shareThread' && e.id !== 'newThreadBar').pop() === b,
       shown: !b.hidden && b.getBoundingClientRect().width >= 24,
     };
   });
@@ -690,10 +662,10 @@ async function main(chromium) {
         rows.push(Object.assign({ state: st.name, reached: st.short.test((await barFit(p)).short) }, await barFit(p)));
       }
       const bad = rows.filter(r => !r.reached || !r.shown || r.barOver || r.docOver || r.layout !== w || r.vw !== w || !r.inside || !r.divisions);
-      ok('fresh, minutes, out of date and couldn’t sync: the bar fits, "Divisions" whole on the screen, the page not wider than the phone',
+      ok('fresh, minutes, out of date and couldn’t sync: the bar fits, its last button whole on the screen, the page not wider than the phone',
         bad.length === 0, JSON.stringify(bad.length ? bad : rows));
       if (w <= 480) {
-        ok('  ' + w + ' px: just the dot, at the bar\'s end (the words in its tooltip)',
+        ok('  ' + w + ' px: just the dot, before the bar\'s buttons (the words in its tooltip)',
           rows.every(r => r.words === '' && r.last), JSON.stringify(rows.map(r => [r.state, r.words, r.last])));
       } else {
         ok('  ' + w + ' px: the short words, whole', rows.every(r => r.words === r.short && r.whole),
@@ -805,11 +777,11 @@ async function main(chromium) {
     const tm = a.effect && a.effect.getTiming ? a.effect.getTiming() : {};
     return a.playState !== 'running' || tm.iterations === Infinity;
   }), null, { timeout: 3000 }).catch(() => {});
-  await section('small grey words pass AA on white: the hint, the placeholder, a table\'s dash, the card\'s footer, every word', async () => {
+  await section('small grey words pass AA on white: the hint, the placeholder, a table\'s dash, the menu\'s footer, every word', async () => {
     const p = await open({ firstVisit: true, settle: 900 });
     await p.waitForSelector('#mathis-module .mathis-focus .hint', { timeout: 4000 }).catch(() => {});
     const hint = await p.evaluate(() => { const h = document.querySelector('#mathis-module .mathis-focus .hint'); return h ? { t: h.textContent, c: getComputedStyle(h).color } : null; });
-    ok('the first-visit hint by the prompt, 4.5:1 or more', hint && /pick a division/.test(hint.t) && contrast(hint.c, WHITE) >= 4.5,
+    ok('the first-visit hint by the prompt, 4.5:1 or more', hint && /choose divisions/.test(hint.t) && contrast(hint.c, WHITE) >= 4.5,
       hint && hint.c + ' ' + contrast(hint.c, WHITE).toFixed(2));
     const ph = await p.$eval('#mathis-input', i => ({ t: i.placeholder, c: getComputedStyle(i, '::placeholder').color }));
     ok('the prompt\'s placeholder, 4.5:1 or more', ph.t && contrast(ph.c, WHITE) >= 4.5, ph.c + ' ' + contrast(ph.c, WHITE).toFixed(2));
@@ -827,14 +799,14 @@ async function main(chromium) {
     await settled(p);
     let low = lowWords(await allWords(p));
     ok('every word on the page as it opens, AA', low.length === 0, low.join(' | '));
-    await p.locator('.mn-node.div:not([hidden]) .mn-hit').first().hover();
-    await p.waitForSelector('.mn-card.on .mn-card-foot', { timeout: 3000 }).catch(() => {});
-    const foot = await p.evaluate(() => { const f = document.querySelector('.mn-card.on .mn-card-foot'); return f ? { t: f.textContent, c: getComputedStyle(f).color } : null; });
-    ok('the card\'s "Figures as of …", 4.5:1 or more', foot && /^Figures as of /.test(foot.t) && contrast(foot.c, WHITE) >= 4.5,
+    await p.click('#mathis-module .mathis-scope');
+    await p.waitForSelector('.scope-pop:not([hidden]) .sc-foot', { timeout: 3000 }).catch(() => {});
+    const foot = await p.evaluate(() => { const f = document.querySelector('.scope-pop:not([hidden]) .sc-foot span'); return f ? { t: f.textContent, c: getComputedStyle(f).color } : null; });
+    ok('the menu\'s "Up to 3 divisions at a time · Figures as of …", 4.5:1 or more', foot && /Figures as of /.test(foot.t) && contrast(foot.c, WHITE) >= 4.5,
       foot && foot.c + ' ' + contrast(foot.c, WHITE).toFixed(2));
     await settled(p);
     low = lowWords(await allWords(p));
-    ok('every word on the page with a division\'s card open, AA', low.length === 0, low.join(' | '));
+    ok('every word on the page with the "Ask about" menu open, AA', low.length === 0, low.join(' | '));
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
   });

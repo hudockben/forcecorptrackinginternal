@@ -234,7 +234,6 @@ function startStub() {
       '<script>const DIVISION = \'paving\';</script><script src="mathis.js" defer></script></head><body><h1>Paving</h1></body></html>',
       'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     // The reader (m16), fetched by the widget only when a file is previewed;
     // not there in a commit before it.
     if (p === '/mathis-preview.js' && fs.existsSync(path.join(ROOT, 'mathis-preview.js'))) {
@@ -295,7 +294,8 @@ async function main(chromium) {
     });
     await p.goto(base + (where === 'module' ? '/mathis.html' : '/division.html'));
     await p.waitForFunction(() => window.Mathis && typeof window.Mathis.ask === 'function', null, { timeout: 8000 });
-    if (where === 'module') await p.waitForSelector('.mn-layer.mn-ready', { timeout: 6000 }).catch(() => {});
+    // The module page's row by the prompt, once the catalogue has answered.
+    if (where === 'module') await p.waitForSelector('#mathis-module .mathis-scope', { timeout: 6000 }).catch(() => {});
     await p.waitForTimeout(300);
     // The map's hook (or none, on a division page), watched: it is told of
     // drawn figures only.

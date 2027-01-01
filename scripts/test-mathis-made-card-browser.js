@@ -518,7 +518,7 @@ async function claims() {
   const v = tag ? Number(tag[1]) : 0;
   ok('the page loads the newest widget version its comment names (m26 or later)', tag && v >= 26 && named.length > 0
     && Math.max(...named) === v, [tag && tag[1], named.slice(-4)]);
-  const pins = ['scripts/test-mathis-module.js', 'scripts/test-mathis-neurons-page.js', 'scripts/test-mathis-preview-widget-browser.js', 'scripts/test-plan-upload-browser.js'];
+  const pins = ['scripts/test-mathis-module.js', 'scripts/test-mathis-plain-page-browser.js', 'scripts/test-mathis-preview-widget-browser.js', 'scripts/test-plan-upload-browser.js'];
   const pinRe = n => new RegExp('mathis\\\\?\\.js\\\\?\\?v=m' + n + '\\b|mathis\\.js\\?v=m' + n + '\\b');
   const pinOf = f => { const s = fs.readFileSync(path.join(ROOT, f), 'utf8'); return pinRe(v).test(s) && !pinRe(v - 1).test(s); };
   ok('  …and the four tests that pin it agree (the page\'s version, not the one before)', pins.every(pinOf), pins.filter(f => !pinOf(f)));

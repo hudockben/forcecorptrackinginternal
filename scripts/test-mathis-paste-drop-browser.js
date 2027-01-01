@@ -1091,7 +1091,7 @@ async function sectionConsole() {
     && fo2.slice(1).join('|') === 'Sample blank scan|Sample memo' && lr === null, [rr, fo2, lr]);
 
   // The Library drawer's own drop zone still gets its files.
-  await page.click('#openLibrary');
+  await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(page); // the Library: at the chats column's foot, behind the menu button under 900 px
   await page.waitForSelector('#libDirAdd:not([hidden])', { timeout: 10000 });
   await page.click('#libDirAdd');
   await page.waitForSelector('#libDirDrop', { state: 'visible' });

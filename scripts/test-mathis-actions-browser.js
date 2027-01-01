@@ -930,13 +930,19 @@ async function floatingPanel() {
 
 async function phone() {
   const { ctx, page } = await openConsole('alex.r', { viewport: { width: 390, height: 844 }, phone: true });
+  // The plain page (m38): under 900 px Changes and the Library are in the
+  // chats drawer, behind the bar's menu button.
   const bar = await page.evaluate(() => {
     const b = document.getElementById('openLog');
-    const r = b.getBoundingClientRect();
-    return { hidden: b.hidden, right: r.right, w: innerWidth, sw: document.documentElement.scrollWidth,
+    return { hidden: b.hidden, inDrawer: Boolean(b.closest('#drawer')), w: innerWidth, sw: document.documentElement.scrollWidth,
       barOver: document.querySelector('.bar').scrollWidth > document.querySelector('.bar').clientWidth + 1 };
   });
-  ok('390 px: an admin\'s bar fits, Changes on screen', !bar.hidden && bar.right <= bar.w && bar.sw <= bar.w && !bar.barOver, bar);
+  ok('390 px: an admin\'s bar fits, Changes in the chats drawer', !bar.hidden && bar.inDrawer && bar.sw <= bar.w && !bar.barOver, bar);
+  await page.click('#openHistory');
+  await page.waitForTimeout(300);
+  const inSide = await page.evaluate(() => { const r = document.getElementById('openLog').getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth; });
+  ok('  the menu button shows it, on screen', inSide);
+  await page.keyboard.press('Escape');
   for (const w of [375, 360]) {
     const ctx2 = await browser.newContext({ viewport: { width: w, height: 800 }, isMobile: true, hasTouch: true });
     const p2 = await newPage(ctx2, 'alex.r');
@@ -944,8 +950,8 @@ async function phone() {
     await p2.waitForFunction(() => window.Mathis && typeof window.Mathis.ask === 'function', null, { timeout: 10000 });
     await p2.waitForTimeout(300);
     const m2 = await p2.evaluate(() => ({ w: innerWidth, sw: document.documentElement.scrollWidth,
-      log: document.getElementById('openLog').getBoundingClientRect().right, lib: !document.getElementById('openLibrary').hidden }));
-    if (w === 375) ok('375 px: the admin\'s bar fits too, Library and Changes both shown', m2.lib && m2.w === 375 && m2.sw <= 375 && m2.log <= 375, m2);
+      log: !document.getElementById('openLog').hidden, lib: !document.getElementById('openLibrary').hidden }));
+    if (w === 375) ok('375 px: the admin\'s bar fits too, Library and Changes both there (in the chats drawer)', m2.lib && m2.w === 375 && m2.sw <= 375 && m2.log, m2);
     else console.log(`    (360 px: the bar needs ${m2.sw} px; it needed 377 px before for every login)`);
     await ctx2.close();
   }
@@ -1168,12 +1174,11 @@ async function changeLog() {
   await page.keyboard.press('Escape');
   ok('  Escape closes it', await page.evaluate(() => !document.body.classList.contains('changes')
     && document.getElementById('openLog').getAttribute('aria-expanded') === 'false'));
-  // History open, Changes chosen from the keyboard: one drawer at a time.
-  await page.click('#openHistory');
-  await page.waitForFunction(() => document.body.classList.contains('history'));
+  // Changes chosen from the keyboard, at the chats column's foot (on a desk
+  // the column stays; the page before: History open, one drawer at a time).
   await page.focus('#openLog');
   await page.keyboard.press('Enter');
-  ok('  opening it closes History', await until(() => page.evaluate(() => document.body.classList.contains('changes')
+  ok('  Enter at the column\'s foot opens it', await until(() => page.evaluate(() => document.body.classList.contains('changes')
     && !document.body.classList.contains('history')), 3000));
   await page.click('#scrim', { position: { x: 5, y: 300 } });
   ok('  a click beside it closes it', await until(() => page.evaluate(() => !document.body.classList.contains('changes')), 3000));
