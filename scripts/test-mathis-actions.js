@@ -270,8 +270,12 @@ for (const [who, roles] of Object.entries(LOGINS)) {
   ok(`${who}: create/edit/delivery changes follow canUpload (server ${sv.canUpload}, page ${pg.canEdit})`,
     create === sv.canUpload && edit === sv.canUpload && dDel === sv.canUpload && dRes === sv.canUpload && sv.canUpload === pg.canEdit,
     { create, edit, dDel, dRes, sv, pg });
-  ok(`${who}: order delete and restore follow canManage (server ${sv.canManage}, page ${pg.canDelete})`,
-    del === sv.canManage && restore === sv.canManage && sv.canManage === pg.canDelete, { del, restore, sv, pg });
+  // canDeleteOrder: level 3 or admin in the order's own division, never
+  // through Purchasing (the owner's call, 2026-12-30). buyer3 still has
+  // canManage on a Turf order (it approves and edits) but deletes none.
+  ok(`${who}: order delete and restore follow canDeleteOrder (server ${sv.canDeleteOrder}, page ${pg.canDelete})`,
+    del === sv.canDeleteOrder && restore === sv.canDeleteOrder && sv.canDeleteOrder === pg.canDelete
+      && sv.canDeleteOrder === (['admin', 'level3'].includes(roles.turf)), { del, restore, sv, pg });
 }
 const buyer3 = mctx.authzFrom({ userId: 1, username: 'u', companyCode: 'ACME', divisionRoles: { purchase_orders: 'level3' } });
 ok('purchasing alone cannot start an order from a job\'s Daily Tracking rows', !policy.allowed(buyer3, 'po.create.from_daily', 'turf').ok);

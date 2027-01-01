@@ -1,0 +1,631 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Who deletes a whole purchase order, and who brings a deleted one back —
+ * the owner's call of 2026-12-30: central purchasing (a login whose reach to a
+ * division's orders comes only through its Purchasing role) no longer deletes
+ * them. Checked against a real Postgres through the real handlers, each login
+ * with a signed token:
+ *
+ *   api/purchase-orders.js DELETE (the Purchase Orders page's ✕), its restore
+ *   (POST with req.mathis.restore, what Mathis's restore card sends), and
+ *   Mathis's po.delete and po.restore cards end to end (api/lib/mathis-actions
+ *   propose, then the confirm through api/ai/mathis-actions.js), on Turf,
+ *   Paving, Kiewit Pinetree, Kiewit Mansio, Quarry and General orders, for:
+ *   Purchasing level 3, Purchasing admin, Purchasing level 2, Turf level 3 +
+ *   Purchasing level 1, Turf level 2 + Purchasing level 3, Turf admin, a
+ *   company admin (admin in every division), a company admin with no role map
+ *   (users.role admin), a platform admin, Paving level 3 alone, Turf level 2
+ *   alone, and two company admins whose reach to some lists is Purchasing's
+ *   only (admin in Turf, Paving and Purchasing; no role map with the divisions
+ *   list Turf + Purchasing): central purchasing on those lists.
+ *
+ * The rule: level 3 or admin in the order's own division deletes and restores
+ * it, whatever its Purchasing level; Purchasing level 3 and admin keep
+ * General orders (the General list's division is purchasing); a platform
+ * admin deletes everywhere, and a company admin wherever it holds level 3 or
+ * admin in the list (granting that role in Manage Users restores the delete).
+ * Everything else (approving, editing, deliveries, moves) is untouched — so a
+ * division's order moved to General can still be deleted there (section I,
+ * disclosed for the owner, not closed by this change).
+ *
+ * The Undo of a delete or a restore refused for central purchasing says the
+ * reason (the division), not "your level" (section E2).
+ *
+ * Also: the Undo of a Mathis create (it deletes the order) and of the
+ * Procurement sheet's "raise one PO" follow the rule; the job pages' delete
+ * (the whole-list PUT) was already the division's own level and stays so; the
+ * Mathis help no longer tells central purchasing it deletes on the Purchase
+ * Orders page.
+ *
+ * Every check states the NEW rule, worked out from the logins' roles in this
+ * file (never from the code under test): the ones where the rule changed fail
+ * on 70005166 and pass after; the rest, marked (control), pass on both.
+ *
+ * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-po-delete-central-sql.js
+ *      (schema applied: auth-schema.sql then neon-schema.sql)
+ *
+ * No model is called: the Anthropic SDK is swapped for a stand-in that never
+ * reaches the network, and the cards are proposed through the action layer the
+ * model's tool call reaches. Company Z30CO; every order id starts "z30s-"
+ * (purchase_orders.id is one key across companies). Invented names only.
+ */
+
+const path   = require('path');
+const Module = require('module');
+const { Pool } = require('pg');
+
+const ROOT = path.resolve(__dirname, '..');
+const URL_ = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+const dbName = (URL_.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) { console.error(`Refusing to run: "${dbName}" does not look like a test database.`); process.exit(1); }
+
+process.env.JWT_SECRET = 'po-delete-central-secret';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://stub/neondb';
+// The SDK is replaced below; this placeholder only satisfies a "configured?"
+// check should one be made. Nothing here reaches the network.
+process.env.ANTHROPIC_API_KEY = 'sk-ant-test-stub';
+
+const pool = new Pool({ connectionString: URL_, max: 6 });
+const makeSql = c => async (strings, ...values) => {
+  if (typeof strings === 'string') return c.query(strings, values[0] || []).then(r => r.rows);
+  let text = '';
+  strings.forEach((s, i) => { text += s + (i < values.length ? '$' + (i + 1) : ''); });
+  return c.query(text, values).then(r => r.rows);
+};
+const origLoad = Module._load;
+Module._load = function (request) {
+  if (request === '@neondatabase/serverless') return { neon: () => makeSql(pool) };
+  return origLoad.apply(this, arguments);
+};
+{
+  const sdkPath = require.resolve('@anthropic-ai/sdk');
+  function NoModel() {
+    this.messages = { create: () => Promise.reject(new Error('no model in this test')) };
+  }
+  require.cache[sdkPath] = { id: sdkPath, filename: sdkPath, loaded: true, exports: NoModel };
+}
+
+const jwt       = require('jsonwebtoken');
+const auth      = require(path.join(ROOT, 'api/lib/auth.js'));
+const mctx      = require(path.join(ROOT, 'api/lib/mathis-context.js'));
+const actions   = require(path.join(ROOT, 'api/lib/mathis-actions'));
+const help      = require(path.join(ROOT, 'api/lib/mathis-help.js'));
+const procK     = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/procurement.js'));
+const poHandler  = require(path.join(ROOT, 'api/purchase-orders.js'));
+const actHandler = require(path.join(ROOT, 'api/ai/mathis-actions.js'));
+
+let passed = 0, failed = 0;
+const ok = (l, c, d) => {
+  if (c) { passed++; console.log('  ✓ ' + l); }
+  else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + String(typeof d === 'string' ? d : JSON.stringify(d)).slice(0, 700) : '')); }
+};
+const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
+const section = t => console.log('\n' + t);
+const pool_sql = makeSql(pool);
+
+const CO = 'Z30CO';
+const P = 'z30s-';
+const GENERAL = 'purchase_orders';
+const SOURCES = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+const DIVS = SOURCES.concat([GENERAL]);
+const LABEL = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry', purchase_orders: 'General' };
+const ALL_ADMIN = { turf: 'admin', paving: 'admin', kiewit: 'admin', mansio: 'admin', quarry: 'admin', purchase_orders: 'admin' };
+
+// [username, label, division_roles (null: no map), users.role, platform]
+const LOGINS = [
+  ['z30.buy3',  'Purchasing L3',              { purchase_orders: 'level3' },                 'level3', false],
+  ['z30.buyA',  'Purchasing admin',           { purchase_orders: 'admin' },                  'admin',  false],
+  ['z30.buy2',  'Purchasing L2',              { purchase_orders: 'level2' },                 'level2', false],
+  ['z30.t3p1',  'Turf L3 + Purchasing L1',    { turf: 'level3', purchase_orders: 'level1' }, 'level3', false],
+  ['z30.t2p3',  'Turf L2 + Purchasing L3',    { turf: 'level2', purchase_orders: 'level3' }, 'level2', false],
+  ['z30.turfA', 'Turf admin',                 { turf: 'admin' },                             'admin',  false],
+  ['z30.coA',   'company admin',              ALL_ADMIN,                                     'admin',  false],
+  ['z30.coL',   'company admin, no role map', null,                                          'admin',  false],
+  ['z30.plat',  'platform admin',             null,                                          'admin',  true],
+  ['z30.pav3',  'Paving L3 only',             { paving: 'level3' },                          'level3', false],
+  ['z30.t2',    'Turf L2 only',               { turf: 'level2' },                            'level2', false],
+  // A company admin (users.role admin, what Manage Users reads) whose admin
+  // roles are Turf, Paving and Purchasing only: on Kiewit, Mansio and Quarry
+  // orders its reach is Purchasing's, so it is central purchasing there.
+  ['z30.coTP',  'company admin, Turf + Paving + Purchasing admin', { turf: 'admin', paving: 'admin', purchase_orders: 'admin' }, 'admin', false],
+  // A company admin with no role map whose own divisions list is Turf and
+  // Purchasing: the same, on every list but those two.
+  ['z30.coLd',  'company admin, no role map, divisions Turf + Purchasing', null, 'admin', false, ['turf', GENERAL]],
+];
+const BY = Object.fromEntries(LOGINS.map(([u, label, roles, role, platform, divisions]) => [u, { u, label, roles, role, platform, divisions: divisions || null }]));
+
+// ── The rule, from the roles alone ──────────────────────────────────────────
+/** The login's level in one division ('level3', 'admin', ...) or null. */
+function levelIn(L, d) {
+  if (L.platform) return 'admin';
+  if (L.roles) return L.roles[d] && L.roles[d] !== 'no_access' ? L.roles[d] : null;
+  return (L.divisions || DIVS).includes(d) ? L.role : null;   // no map: its own divisions list, else the company's, at users.role
+}
+const high = l => l === 'level3' || l === 'admin';
+/** Reaches the division's orders at all: its own role, or a Purchasing role into a source list or General. */
+const reaches = (L, d) => Boolean(levelIn(L, d)) || Boolean(levelIn(L, GENERAL) && DIVS.includes(d));
+/** May delete (and restore) the division's orders: level 3 or admin in that division itself. */
+const mayDelete = (L, d) => reaches(L, d) && high(levelIn(L, d));
+/** Central purchasing on a division order: Purchasing level 3/admin, not level 3/admin in the division. */
+const isCentral = (L, d) => d !== GENERAL && reaches(L, d) && !mayDelete(L, d) && high(levelIn(L, GENERAL));
+/** May change (upload) the division's orders: level 2 and up there, or through Purchasing. */
+const mayChange = (L, d) => reaches(L, d) && (['level2', 'level3', 'admin'].includes(levelIn(L, d)) || ['level2', 'level3', 'admin'].includes(levelIn(L, GENERAL)));
+
+/** What central purchasing is told when an order delete (or its Undo) is refused, per list. */
+const CENTRAL_REASON = Object.fromEntries(SOURCES.map(d => [d,
+  `Central purchasing does not delete ${LABEL[d]} orders: deleting one takes level 3 or admin in ${LABEL[d]} itself.`]));
+const CENTRAL_UNDO = Object.fromEntries(SOURCES.map(d => [d, `Undo is not offered. ${CENTRAL_REASON[d]}`]));
+
+const TOKENS = {};
+const IDS = {};
+
+async function cleanUp() {
+  await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
+  await q('DELETE FROM po_deliveries WHERE company_code = $1', [CO]);
+  await q('DELETE FROM purchase_orders WHERE company_code = $1', [CO]);
+  await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
+  await q('DELETE FROM record_tombstones WHERE company_code = $1', [CO]);
+  await q('DELETE FROM record_tombstone_rejects WHERE company_code = $1', [CO]);
+  await q('DELETE FROM procurement_items WHERE company_code = $1', [CO]).catch(() => {});
+  await q('DELETE FROM mathis_action_items WHERE action_id IN (SELECT id FROM mathis_actions WHERE company_code = $1)', [CO]);
+  await q('DELETE FROM mathis_action_log WHERE company_code = $1', [CO]);
+  await q('DELETE FROM mathis_actions WHERE company_code = $1', [CO]);
+  await q('DELETE FROM mathis_messages WHERE thread_id IN (SELECT id FROM mathis_threads WHERE company_code = $1)', [CO]);
+  await q('DELETE FROM mathis_threads WHERE company_code = $1', [CO]);
+  await q('DELETE FROM users WHERE company_code = $1', [CO]);
+  await q('DELETE FROM companies WHERE code = $1', [CO]);
+}
+
+async function setUp() {
+  await cleanUp();
+  await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Z30 Test Co', '{turf,paving,kiewit,mansio,quarry,purchase_orders}')", [CO]);
+  for (const L of Object.values(BY)) {
+    const id = (await q(`INSERT INTO users (username, company_code, password_hash, role, division_roles, is_platform_admin, divisions)
+                         VALUES ($1, $2, 'x', $3, $4, $5, $6) RETURNING id`,
+      [L.u, CO, L.role, L.roles ? JSON.stringify(L.roles) : null, L.platform, L.divisions]))[0].id;
+    IDS[L.u] = id;
+    TOKENS[L.u] = jwt.sign({ userId: id, username: L.u, name: L.u, companyCode: CO, role: L.role,
+      divisionRoles: L.roles || undefined, isPlatformAdmin: L.platform }, process.env.JWT_SECRET);
+  }
+  const blob = (k, v) => q('INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)', [`${CO}:${k}`, JSON.stringify(v)]);
+  await blob('fct_projects_index', ['tj1']);
+  await blob('fct_project_tj1', { id: 'tj1', 'project-name': 'Maple Grove Field', 'job-number': '30-101',
+    bidItems: [{ cost_code: '02-200', sub_code: '10', description: 'Stone Base' }] });
+  await blob('fct_lists', { suppliers: [{ name: 'Test Supply Co' }], employees: [] });
+}
+
+function fakeRes() {
+  return { statusCode: 200, body: null, headers: {},
+    setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; },
+    json(o) { this.body = o; return this; }, end() { return this; },
+    writeHead(c) { this.statusCode = c; return this; }, write() { return true; } };
+}
+async function call(h, method, url, body, as, mathis) {
+  const u = new URL(url, 'http://x');
+  const res = fakeRes();
+  const req = { method, query: Object.fromEntries(u.searchParams), body: body == null ? {} : body,
+    headers: { authorization: 'Bearer ' + TOKENS[as], 'x-fct-page-rev': '99' } };
+  // What the action layer sets on the request in-process (api/lib/mathis-actions/invoke.js).
+  if (mathis) req.mathis = mathis;
+  await h(req, res);
+  return res;
+}
+const page = (method, url, body, as, mathis) => call(poHandler, method, url, body, as, mathis);
+const act = (body, as) => call(actHandler, 'POST', '/api/ai/mathis-actions', body, as);
+
+async function list(division) {
+  const r = await q('SELECT value FROM app_data WHERE key = $1', [`${CO}:fct_purchase_orders:${division}`]);
+  return r.length && Array.isArray(r[0].value) ? r[0].value : [];
+}
+const stored = async (division, id) => (await list(division)).some(o => o && o.id === id);
+
+let seq = 0;
+/** A fresh order in `division`, stored through the page's POST as the platform admin. */
+async function seed(division) {
+  const n = ++seq;
+  const po = { id: `${P}${division.slice(0, 3)}-${n}`, po_number: 'PO-' + String(5000 + n), title: 'Crushed stone load ' + n,
+    supplier: 'Test Supply Co', status: 'pending', date_created: '2026-12-01', project_id: '', cost_code: '', sub_code: '', notes: '', lines: [] };
+  const r = await page('POST', `/api/purchase-orders?division=${division}`, { purchaseOrder: po }, 'z30.plat');
+  if (r.statusCode !== 200 || !r.body || !r.body.ok) throw new Error(`seed ${po.id} failed: ${r.statusCode} ${JSON.stringify(r.body)}`);
+  return po;
+}
+/** Seeded, then deleted by the platform admin: a tombstone to restore. */
+async function seedDeleted(division) {
+  const po = await seed(division);
+  const r = await page('DELETE', `/api/purchase-orders?division=${division}&id=${encodeURIComponent(po.id)}`, null, 'z30.plat');
+  if (r.statusCode !== 200) throw new Error(`delete ${po.id} failed: ${r.statusCode}`);
+  const t = await q("SELECT snapshot FROM record_tombstones WHERE company_code = $1 AND kind = 'po' AND scope = $2 AND record_id = $3", [CO, division, po.id]);
+  return { po, snapshot: t.length ? t[0].snapshot : po };
+}
+
+async function authzOf(user) {
+  const payload = await auth.requireAuth({ headers: { authorization: 'Bearer ' + TOKENS[user] } }, fakeRes());
+  return mctx.authzFrom(payload);
+}
+async function newThread(user) {
+  return Number((await q("INSERT INTO mathis_threads (company_code, user_id, division) VALUES ($1, $2, 'all') RETURNING id", [CO, IDS[user]]))[0].id);
+}
+let turnSeq = 0;
+async function propose(user, tool, input, message) {
+  const authz = await authzOf(user);
+  const thread = await newThread(user);
+  const out = await actions.propose({
+    sql: pool_sql, authz, authorization: 'Bearer ' + TOKENS[user], threadId: thread, turnId: `z30-turn-${Date.now().toString(36)}-${++turnSeq}`,
+    message, today: new Date().toISOString().slice(0, 10), attachments: [], openNeeds: [],
+  }, tool, input);
+  return Object.assign(out, { thread });
+}
+const confirm = (user, card, extra) => act(Object.assign({ op: 'confirm', id: card.id, thread: card.thread }, extra || {}), user);
+
+// ── A. The Purchase Orders page's DELETE ────────────────────────────────────
+async function deletes() {
+  section('A. DELETE /api/purchase-orders (the Purchase Orders page\'s ✕), every login on every list');
+  for (const L of Object.values(BY)) {
+    for (const d of DIVS) {
+      const po = await seed(d);
+      const r = await page('DELETE', `/api/purchase-orders?division=${d}&id=${encodeURIComponent(po.id)}`, null, L.u);
+      const still = await stored(d, po.id);
+      const want = mayDelete(L, d);
+      const tag = `${L.label} on a ${LABEL[d]} order`;
+      if (want) {
+        ok(`(control) ${tag}: deletes it (200, gone)`, r.statusCode === 200 && r.body && r.body.ok && !still, { status: r.statusCode, body: r.body, still });
+      } else if (isCentral(L, d)) {
+        ok(`${tag}: central purchasing is refused (403) and the order is kept`, r.statusCode === 403 && still, { status: r.statusCode, body: r.body, still });
+        ok(`  and is told why, in words a toast can show: level 3 or admin in ${LABEL[d]}, and that the order is kept`,
+          r.body && typeof r.body.detail === 'string'
+            && r.body.detail === `Deleting a ${LABEL[d]} order takes level 3 or admin in ${LABEL[d]}. Your Purchasing level can change the order but not delete it, so it is kept.`,
+          r.body);
+      } else {
+        ok(`(control) ${tag}: refused (403), the order kept${reaches(L, d) ? '' : ' (no access to the list)'}`, r.statusCode === 403 && still, { status: r.statusCode, body: r.body, still });
+      }
+    }
+  }
+}
+
+// ── B. The restore the handler itself gates (Mathis's restore card sends it) ─
+async function serverRestores() {
+  section('B. A deleted order brought back (POST with req.mathis.restore), every login on every list');
+  for (const L of Object.values(BY)) {
+    for (const d of DIVS) {
+      const { po, snapshot } = await seedDeleted(d);
+      const r = await page('POST', `/api/purchase-orders?division=${d}`, { purchaseOrder: snapshot }, L.u,
+        { restore: { order: true }, requireUniqueNumber: true, rowSeed: 'z30-restore-' + po.id });
+      const back = await stored(d, po.id);
+      const want = mayDelete(L, d);
+      const tag = `${L.label} restoring a ${LABEL[d]} order`;
+      if (want) {
+        ok(`(control) ${tag}: brought back (200)`, r.statusCode === 200 && r.body && r.body.ok && back, { status: r.statusCode, body: r.body, back });
+      } else if (isCentral(L, d)) {
+        ok(`${tag}: central purchasing is refused (403), the order stays deleted`, r.statusCode === 403 && !back, { status: r.statusCode, body: r.body, back });
+        ok('  with the reason', r.body && r.body.detail === `Restoring a ${LABEL[d]} order takes level 3 or admin in ${LABEL[d]}. Your Purchasing level can change ${LABEL[d]} orders but not restore one.`, r.body);
+      } else {
+        ok(`(control) ${tag}: refused (403), the order stays deleted`, r.statusCode === 403 && !back, { status: r.statusCode, body: r.body, back });
+      }
+    }
+  }
+}
+
+// ── C. Mathis's delete card ─────────────────────────────────────────────────
+async function deleteCards() {
+  section('C. Mathis po.delete card, proposed and confirmed, every login on every list');
+  for (const L of Object.values(BY)) {
+    for (const d of DIVS) {
+      const po = await seed(d);
+      const p = await propose(L.u, 'propose_purchase_order_delete', { division: d, po: po.po_number }, `delete ${po.po_number}`);
+      const want = mayDelete(L, d);
+      const tag = `${L.label}, card to delete a ${LABEL[d]} order`;
+      if (want) {
+        const c = p.card ? await confirm(L.u, p.card, { confirmText: po.po_number }) : null;
+        const still = await stored(d, po.id);
+        ok(`(control) ${tag}: made, and its confirm deletes the order`, p.card && p.card.kind === 'po.delete' && c && c.statusCode === 200
+          && c.body.card && c.body.card.status === 'done' && !still, { error: p.error, status: c && c.statusCode, card: c && c.body && c.body.card && c.body.card.status, still });
+      } else {
+        const still = await stored(d, po.id);
+        if (isCentral(L, d)) {
+          ok(`${tag}: refused for central purchasing, nothing proposed, the order kept`, !p.card && still, p.card ? p.card.kind : p.error);
+          ok('  saying who does delete it', typeof p.error === 'string'
+            && p.error.includes(`Central purchasing does not delete ${LABEL[d]} orders: deleting one takes level 3 or admin in ${LABEL[d]} itself.`), p.error);
+        } else {
+          ok(`(control) ${tag}: refused, nothing proposed, the order kept`, !p.card && still, p.card ? p.card.kind : p.error);
+        }
+      }
+    }
+  }
+}
+
+// ── D. Mathis's restore card ────────────────────────────────────────────────
+async function restoreCards() {
+  section('D. Mathis po.restore card, proposed and confirmed, every login on every list');
+  for (const L of Object.values(BY)) {
+    for (const d of DIVS) {
+      const { po } = await seedDeleted(d);
+      const p = await propose(L.u, 'propose_purchase_order_restore', { division: d, po: po.po_number }, `restore ${po.po_number}`);
+      const want = mayDelete(L, d);
+      const tag = `${L.label}, card to restore a ${LABEL[d]} order`;
+      if (want) {
+        const c = p.card ? await confirm(L.u, p.card) : null;
+        const back = await stored(d, po.id);
+        ok(`(control) ${tag}: made, and its confirm brings the order back`, p.card && p.card.kind === 'po.restore' && c && c.statusCode === 200
+          && c.body.card && c.body.card.status === 'done' && back, { error: p.error, status: c && c.statusCode, card: c && c.body && c.body.card && c.body.card.status, back });
+      } else {
+        const back = await stored(d, po.id);
+        if (isCentral(L, d)) {
+          ok(`${tag}: refused for central purchasing, nothing proposed, the order stays deleted`, !p.card && !back, p.card ? p.card.kind : p.error);
+          ok('  saying who does restore it', typeof p.error === 'string'
+            && p.error.includes(`Central purchasing does not restore ${LABEL[d]} orders: restoring one takes level 3 or admin in ${LABEL[d]} itself.`), p.error);
+        } else {
+          ok(`(control) ${tag}: refused, nothing proposed, the order stays deleted`, !p.card && !back, p.card ? p.card.kind : p.error);
+        }
+      }
+    }
+  }
+}
+
+// ── E. Undo: a Mathis create's Undo deletes the order ───────────────────────
+async function undos() {
+  section('E. Undo of a Mathis card follows the same rule');
+  // Purchasing level 3 raises a Turf order (it may: canUpload through Purchasing).
+  {
+    const msg = 'make a turf PO to Test Supply Co for 12 tons of crushed stone on Maple Grove Field under Stone Base, 12 at $30 on 12/2';
+    const p = await propose('z30.buy3', 'propose_purchase_order', { division: 'turf', job: 'Maple Grove Field', cost_code: 'Stone Base',
+      supplier: 'Test Supply Co', title: 'crushed stone', deliveries: [{ date: '12/2', qty: 12, unit_cost: 30 }] }, msg);
+    ok('(control) Purchasing L3 may raise a Turf order with a card', p.card && p.card.kind === 'po.create', p.error || p.card);
+    const c = p.card ? await confirm('z30.buy3', p.card) : null;
+    ok('(control)   and its confirm lands', c && c.statusCode === 200 && c.body.card && c.body.card.status === 'done', c && c.body);
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    ok('its Undo (a delete) is not offered to central purchasing',
+      undo && undo.offered === false, undo);
+    // Not "at your level … ask a level 3 user": a Purchasing admin is told
+    // the reason, which is the division (finding F1 of the review).
+    ok('  and its note says why: central purchasing does not delete Turf orders, Turf\'s own level 3 or admin does',
+      undo && undo.note === CENTRAL_UNDO.turf, undo);
+    const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.buy3') : null;
+    ok('  and an Undo asked anyway is refused (403), no delete card made', u && u.statusCode === 403 && !(u.body && u.body.card && u.body.card.kind === 'po.delete' && u.body.card.status === 'proposed'),
+      u && [u.statusCode, u.body && u.body.error]);
+    ok('  with the same reason', u && u.body && typeof u.body.error === 'string' && u.body.error.includes(CENTRAL_REASON.turf), u && u.body);
+    // Had a delete card been made, its confirm is what would take the order:
+    // confirmed here if there is one, and the order must still be there.
+    const undoCard = u && u.body && u.body.card && u.body.card.kind === 'po.delete' ? u.body.card : null;
+    const uc = undoCard ? await confirm('z30.buy3', undoCard, { confirmText: undoCard.confirm && undoCard.confirm.typed }) : null;
+    const made = c && c.body.card && c.body.card.record;
+    ok('  and the order is still on the Turf list (any delete card the Undo made, confirmed, takes nothing)',
+      Boolean(made) && (await list('turf')).some(o => o.po_number === made), { made, undoConfirm: uc && [uc.statusCode, uc.body && uc.body.card && uc.body.card.status] });
+  }
+  // The same login on a General order: purchasing's own list, Undo kept.
+  {
+    const msg = 'make a general PO to Test Supply Co for office paper, 4 boxes at $25 on 12/2';
+    const p = await propose('z30.buy3', 'propose_purchase_order', { division: GENERAL, supplier: 'Test Supply Co', title: 'office paper',
+      deliveries: [{ date: '12/2', qty: 4, unit_cost: 25 }] }, msg);
+    const c = p.card ? await confirm('z30.buy3', p.card) : null;
+    ok('(control) Purchasing L3 raises a General order with a card', c && c.statusCode === 200 && c.body.card && c.body.card.status === 'done', p.error || (c && c.body));
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    ok('(control)   its Undo is offered', undo && undo.offered === true, undo);
+    const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.buy3') : null;
+    ok('(control)   Undo opens a delete card', u && u.statusCode === 200 && u.body.card && u.body.card.kind === 'po.delete', u && u.body);
+    const made = c && c.body.card && c.body.card.record;
+    const dc = u && u.body.card ? await confirm('z30.buy3', u.body.card, { confirmText: u.body.card.confirm && u.body.card.confirm.typed }) : null;
+    ok('(control)   and its confirm deletes the General order', dc && dc.statusCode === 200 && !(await list(GENERAL)).some(o => o.po_number === made), dc && dc.body);
+  }
+  // A division level 3 deletes a Turf order by card; its Undo restores it.
+  {
+    const po = await seed('turf');
+    const p = await propose('z30.t3p1', 'propose_purchase_order_delete', { division: 'turf', po: po.po_number }, `delete ${po.po_number}`);
+    const c = p.card ? await confirm('z30.t3p1', p.card, { confirmText: po.po_number }) : null;
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    ok('(control) Turf L3 + Purchasing L1 deletes a Turf order by card, and is offered its Undo', c && c.statusCode === 200 && undo && undo.offered === true, c && c.body);
+    const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.t3p1') : null;
+    const rc = u && u.body.card ? await confirm('z30.t3p1', u.body.card) : null;
+    ok('(control)   Undo opens a restore card whose confirm brings it back', u && u.statusCode === 200 && u.body.card && u.body.card.kind === 'po.restore'
+      && rc && rc.statusCode === 200 && await stored('turf', po.id), [u && u.body && u.body.card && u.body.card.kind, rc && rc.statusCode]);
+  }
+  // The Procurement sheet's "raise one PO": its Undo deletes the order.
+  for (const [u, want] of [['z30.t2p3', false], ['z30.t3p1', true], ['z30.turfA', true], ['z30.coA', true], ['z30.plat', true], ['z30.buy3', false], ['z30.t2', false]]) {
+    const a = await authzOf(u);
+    const got = procK.fromProcurementUndoPolicy(a, 'turf');
+    ok(`${u === 'z30.t2p3' ? '' : '(control) '}Procurement "raise one PO", its Undo (a delete), ${BY[u].label}: ${want ? 'allowed' : 'refused'}`
+      + (u === 'z30.t2p3' ? ' (Turf level 2 changes the sheet; its Purchasing level 3 no longer deletes the order)' : ''),
+    got.ok === want, got);
+  }
+}
+
+// ── E2. The Undo notes that used to blame "your level" (finding F1) ─────────
+async function undoNotes() {
+  section('E2. Central purchasing\'s Undo notes name the reason, everywhere an Undo of a delete is refused');
+  const exec = require(path.join(ROOT, 'api/lib/mathis-actions/execute.js'));
+  const composite = require(path.join(ROOT, 'api/lib/mathis-actions/composite.js'));
+  const registry = require(path.join(ROOT, 'api/lib/mathis-actions/registry.js'));
+  const recNum = 'PO-0123';
+  // A done create's Undo offer (execute.js undoOffer), on each list.
+  for (const [u, d, want] of [['z30.buyA', 'paving', CENTRAL_UNDO.paving], ['z30.buy3', 'quarry', CENTRAL_UNDO.quarry],
+    ['z30.coTP', 'mansio', CENTRAL_UNDO.mansio],
+    ['z30.buy2', 'turf', `Undo is not available at your level. Ask a level 3 user to delete ${recNum}.`]]) {
+    const a = await authzOf(u);
+    const o = exec.undoOffer(a, { kind: 'po.create', division: d, card: { record: recNum } }, {}, true, false);
+    const control = u === 'z30.buy2';
+    ok(`${control ? '(control) ' : ''}${BY[u].label}, a done ${LABEL[d]} create: no Undo, and the note ${control ? 'keeps the level 2 sentence' : 'is central purchasing\'s reason'}`,
+      o.offered === false && o.note === want, o);
+  }
+  // A done delete's Undo (a restore), from a card done before this change.
+  {
+    const a = await authzOf('z30.buy3');
+    const o = exec.undoOffer(a, { kind: 'po.delete', division: 'turf', card: { record: recNum } }, {}, true, false);
+    ok('Purchasing L3, a Turf delete done before this change: its Undo (a restore) is not offered, and says why',
+      o.offered === false && o.note === `Undo is not offered. Central purchasing does not restore Turf Management orders: restoring one takes level 3 or admin in Turf Management itself.`, o);
+  }
+  // The composite card (an order made with its file): its "Undo order", and
+  // the note its done card shows the asker.
+  {
+    const a = await authzOf('z30.buyA');
+    const row = { id: 'z30-composite-fake', kind: 'po.create.files', status: 'done', finished_at: new Date().toISOString(), division: 'turf',
+      user_id: IDS['z30.buyA'], company_code: CO, card: { record: recNum, title: 'Order with its file', files: [], result: { ok: true, orderLanded: true, message: `Created ${recNum} in Turf Management.` } },
+      result: { ok: true, orderLanded: true } };
+    const r = await composite.undo({ sql: pool_sql, authz: a, authorization: 'Bearer ' + TOKENS['z30.buyA'] }, row,
+      { threadId: 1, mode: 'order', caps: [registry.PO_FILE_CAP] });
+    ok('Purchasing admin, "Undo order" on a done Turf order-with-file card: refused (403) with central purchasing\'s reason',
+      r.status === 403 && r.body && r.body.error === CENTRAL_UNDO.turf, r.body && r.body.error);
+    const shown = exec.clientCard(row, a);
+    const un = shown && shown.result && shown.result.undo;
+    ok('  and the card as the asker reads it gives the same reason', un && un.offered === false && un.note === CENTRAL_UNDO.turf, un);
+    const a2 = await authzOf('z30.t2');
+    const r2 = await composite.undo({ sql: pool_sql, authz: a2, authorization: 'Bearer ' + TOKENS['z30.t2'] }, Object.assign({}, row, { user_id: IDS['z30.t2'] }),
+      { threadId: 1, mode: 'order', caps: [registry.PO_FILE_CAP] });
+    ok('(control) Turf L2 alone: the level 2 sentence, as before', r2.status === 403 && r2.body
+      && r2.body.error === `Undo is not available at your level. Ask a level 3 user to delete ${recNum}.`, r2.body && r2.body.error);
+  }
+  // The Procurement sheet's "raise one PO": its Undo deletes the order.
+  {
+    const row = { kind: 'po.create.from-procurement', division: 'turf', card: { record: recNum } };
+    const item = { kind: 'po.create.from-procurement', request: { projectId: 'tj1', rowIds: [] }, after: { order: { id: 'x' } } };
+    const a = await authzOf('z30.t2p3');
+    const o = exec.undoOffer(a, row, item, true, false);
+    ok('Turf L2 + Purchasing L3, a done "raise one PO": no Undo, and the note is central purchasing\'s reason',
+      o.offered === false && o.note === CENTRAL_UNDO.turf, o);
+    const a2 = await authzOf('z30.t2');
+    const o2 = exec.undoOffer(a2, row, item, true, false);
+    ok('(control) Turf L2 alone: the sheet\'s level sentence, as before',
+      o2.offered === false && o2.note === 'Undo is not available at your level. An admin or level 3 can delete the order.', o2);
+    // The Undo pressed on such a card (execute.js undoRow): a stored done card.
+    const store = require(path.join(ROOT, 'api/lib/mathis-actions/store.js'));
+    const thread = await newThread('z30.t2p3');
+    const id = store.newActionId();
+    const saved = await store.saveForTurn(pool_sql, { id, companyCode: CO, userId: IDS['z30.t2p3'], username: 'z30.t2p3', threadId: thread,
+      turnId: `z30-proc-${Date.now().toString(36)}`, sourceText: 'raise one PO', kind: 'po.create.from-procurement', verb: 'create', division: 'turf',
+      status: 'proposed', card: { record: recNum, title: 'Raise one PO' } },
+    [{ kind: 'po.create.from-procurement', division: 'turf', recordId: 'z30s-proc-1', request: item.request, after: item.after, status: 'done' }]);
+    await store.setState(pool_sql, saved.row.id, { status: 'done', result: { ok: true }, finished: true });
+    const u = await act({ op: 'undo', id: saved.row.id, thread }, 'z30.t2p3');
+    ok('  and its Undo pressed anyway: refused (403) with the same reason', u.statusCode === 403 && u.body && u.body.error === CENTRAL_UNDO.turf,
+      [u.statusCode, u.body && u.body.error]);
+  }
+}
+
+// ── E3. A company admin whose reach to a list is only Purchasing (finding B3) ─
+async function companyAdminGrant() {
+  section('E3. A company admin deletes where it holds level 3 or admin in the list; granting that role restores the delete');
+  const L = BY['z30.coTP'];
+  const po = await seed('quarry');
+  const r1 = await page('DELETE', `/api/purchase-orders?division=quarry&id=${encodeURIComponent(po.id)}`, null, L.u);
+  ok('company admin (Turf + Paving + Purchasing admin) on a Quarry order: refused (403), kept', r1.statusCode === 403 && await stored('quarry', po.id), [r1.statusCode, r1.body]);
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify(Object.assign({}, L.roles, { quarry: 'admin' })), IDS[L.u]]);
+  const r2 = await page('DELETE', `/api/purchase-orders?division=quarry&id=${encodeURIComponent(po.id)}`, null, L.u);
+  ok('(control) given Quarry admin in Manage Users, the same login deletes it (no new sign-in: roles are read per request)',
+    r2.statusCode === 200 && !(await stored('quarry', po.id)), [r2.statusCode, r2.body]);
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify(L.roles), IDS[L.u]]);
+}
+
+// ── I. Not closed by this change: a move to General, then a delete there ─────
+// Disclosed for the owner (review finding B1/F2): moves are unchanged (a move
+// takes canUpload in both lists), and a General order is purchasing's own, so
+// central purchasing can still take a division's order away in two steps.
+// Pinned here so the route is visible; if the owner closes it, these flip.
+async function moveThenDelete() {
+  section('I. (disclosed, the owner\'s call) a division order moved to General, then deleted there — unchanged by this change');
+  const po = await seed('turf');
+  const now = (await list('turf')).find(o => o.id === po.id);
+  const mv = await page('POST', `/api/purchase-orders?division=${GENERAL}&from=turf`, { purchaseOrder: Object.assign({}, now) }, 'z30.buy3');
+  ok('(control, disclosed) Purchasing L3 moves a Turf order to General (200): it leaves the Turf list', mv.statusCode === 200 && !(await stored('turf', po.id))
+    && await stored(GENERAL, po.id), [mv.statusCode, mv.body && mv.body.error]);
+  const del = await page('DELETE', `/api/purchase-orders?division=${GENERAL}&id=${encodeURIComponent(po.id)}`, null, 'z30.buy3');
+  ok('(control, disclosed)   then deletes it as a General order (200): gone from both lists', del.statusCode === 200 && !(await stored(GENERAL, po.id))
+    && !(await stored('turf', po.id)), [del.statusCode, del.body]);
+  const po2 = await seed('turf');
+  const now2 = (await list('turf')).find(o => o.id === po2.id);
+  const mv2 = await page('POST', `/api/purchase-orders?division=${GENERAL}&from=turf`, { purchaseOrder: Object.assign({}, now2) }, 'z30.buy2');
+  const del2 = await page('DELETE', `/api/purchase-orders?division=${GENERAL}&id=${encodeURIComponent(po2.id)}`, null, 'z30.buy2');
+  ok('(control) Purchasing L2 can make the move too, but its General delete is refused (403), the order kept in General',
+    mv2.statusCode === 200 && del2.statusCode === 403 && await stored(GENERAL, po2.id), [mv2.statusCode, del2.statusCode]);
+}
+
+// ── F. The job pages' delete (whole-list PUT): already the division's own level ─
+async function jobPagePuts() {
+  section('F. The job pages\' ✕ (the whole-list save) and the General list\'s, unchanged');
+  async function putDeleting(division, as) {
+    const keep = await seed(division);
+    const gone = await seed(division);
+    const g = await page('GET', `/api/purchase-orders?division=${division}`, null, 'z30.plat');
+    const sent = (g.body.purchaseOrders || []).filter(o => o.id !== gone.id).map(o => { const c = Object.assign({}, o); delete c._division; return c; });
+    const r = await page('PUT', `/api/purchase-orders?division=${division}`, { purchaseOrders: sent, editedFields: {}, editedLineFields: {},
+      deletedLineIds: {}, deletedOrderIds: [gone.id], baseUpdatedAt: g.body.updatedAt }, as);
+    return { r, keep, gone, still: await stored(division, gone.id), kept: await stored(division, keep.id) };
+  }
+  {
+    const x = await putDeleting('turf', 'z30.t3p1');
+    ok('(control) Turf L3 + Purchasing L1: the Turf tab\'s save takes the order off', x.r.statusCode === 200 && !x.still && x.kept, [x.r.statusCode, x.r.body && x.r.body.error]);
+  }
+  {
+    const x = await putDeleting('turf', 'z30.t2p3');
+    ok('(control) Turf L2 + Purchasing L3: the Turf tab\'s save keeps the order it named as deleted', x.r.statusCode === 200 && x.still
+      && Array.isArray(x.r.body.keptOrders) && x.r.body.keptOrders.some(k => (k && (k.id || k)) === x.gone.id || JSON.stringify(k).includes(x.gone.id)), x.r.body);
+  }
+  {
+    const x = await putDeleting('paving', 'z30.buy3');
+    ok('(control) Purchasing L3: no whole-list save of Paving at all (403)', x.r.statusCode === 403 && x.still, [x.r.statusCode, x.r.body]);
+  }
+  {
+    const x = await putDeleting(GENERAL, 'z30.buy3');
+    ok('(control) Purchasing L3: the General list\'s save takes a General order off', x.r.statusCode === 200 && !x.still && x.kept, [x.r.statusCode, x.r.body && x.r.body.error]);
+  }
+  {
+    const x = await putDeleting(GENERAL, 'z30.buy2');
+    ok('(control) Purchasing L2: the General list\'s save keeps it', x.r.statusCode === 200 && x.still, [x.r.statusCode, x.r.body && x.r.body.error]);
+  }
+}
+
+// ── G. Approving and editing are untouched ──────────────────────────────────
+async function editsUntouched() {
+  section('G. Central purchasing still approves and edits division orders (unchanged)');
+  for (const d of ['turf', 'paving', 'quarry']) {
+    const po = await seed(d);
+    const r = await page('POST', `/api/purchase-orders?division=${d}`, { purchaseOrder: Object.assign({}, po, { status: 'approved', title: 'Approved by purchasing' }),
+      editedFields: ['status', 'title'] }, 'z30.buy3');
+    const now = (await list(d)).find(o => o.id === po.id);
+    ok(`(control) Purchasing L3 approves and retitles a ${LABEL[d]} order`, r.statusCode === 200 && now && now.status === 'approved' && now.title === 'Approved by purchasing',
+      [r.statusCode, r.body && r.body.error, now && now.status]);
+  }
+  const a = await authzOf('z30.buy3');
+  ok('(control) its card tier on a Turf order is still level 3 (approving, editing)', require(path.join(ROOT, 'api/lib/mathis-actions/policy.js')).tierFor(a, 'turf') === 'level3');
+}
+
+// ── H. Mathis's help ────────────────────────────────────────────────────────
+async function helpText() {
+  section('H. Mathis help on the job page\'s Purchase Orders tab');
+  for (const [u, d] of [['z30.t2p3', 'turf']]) {
+    const a = await authzOf(u);
+    const t = (help.helpFor(a, d, 'purchase_orders') || { text: '' }).text;
+    ok(`${BY[u].label}: told deleting an order takes level 3 or admin in ${LABEL[d]}, and nothing about deleting on the Purchase Orders page`,
+      /Deleting an order takes level 3 or admin in Turf Management\./.test(t) && !/Purchasing level deletes/.test(t) && !/✕/.test(t), t);
+  }
+  {
+    const a = await authzOf('z30.t3p1');
+    const t = (help.helpFor(a, 'turf', 'purchase_orders') || { text: '' }).text;
+    ok('(control) Turf L3 + Purchasing L1: told to delete with "✕"', /To delete an order, use "✕" at the right end of its row/.test(t), t);
+  }
+}
+
+(async () => {
+  let crashed = null;
+  try {
+    await setUp();
+    await deletes();
+    await serverRestores();
+    await deleteCards();
+    await restoreCards();
+    await undos();
+    await undoNotes();
+    await companyAdminGrant();
+    await jobPagePuts();
+    await editsUntouched();
+    await helpText();
+    await moveThenDelete();
+  } catch (e) {
+    crashed = e;
+    failed++;
+    console.log('  ✗ crashed: ' + (e && e.stack || e));
+  } finally {
+    await cleanUp().catch(() => {});
+    await pool.end().catch(() => {});
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed || crashed ? 1 : 0);
+})();
