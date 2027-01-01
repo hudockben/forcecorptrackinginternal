@@ -1351,6 +1351,13 @@ module.exports = async (req, res) => {
     } catch (_) { /* a log line is never worth a lost answer */ }
   };
 
+  // The badge on the Mathis page's History (sharing PR 5): how many
+  // conversations shared with this person by name are New. Asked now, beside
+  // the first model call, so its SHARED_COUNT_MS cap has long run out by the
+  // time the answer is written and the done frame never waits on it (D1).
+  // Nothing this turn does changes it. Page turns only; never rejects.
+  const sharedUnseenAsk = askedAll ? sharedUnseenFor(sql, authz) : null;
+
   try {
     for (let call = 0; call < MAX_MODEL_CALLS; call++) {
       // Tools stay in the request even when no more may be called. Removing
@@ -1628,7 +1635,12 @@ module.exports = async (req, res) => {
     return sink.error('Mathis returned an empty answer — try asking again.', 502);
   }
 
-  if (gaps.length) {
+  // After the answer, three things that do not wait on one another run
+  // together (D1): the gap rows, the conversation's write and the tagged
+  // count. The done frame still waits for all three, so the next question
+  // always finds this answer in its history; nothing runs after it.
+  const gapsWritten = (async () => {
+    if (!gaps.length) return;
     try {
       for (const g of gaps) {
         await sql`
@@ -1640,7 +1652,9 @@ module.exports = async (req, res) => {
       // A log that cannot be written is not a reason to lose an answer.
       console.error('[mathis] gap log failed:', err.message);
     }
-  }
+  })();
+  // Read again only where there were some: this turn may have opened one.
+  const taggedAsk = taggedUnseen > 0 ? taggedOf() : Promise.resolve(0);
 
   // Persisted after the fact so a failed turn does not leave a question in the
   // history with no answer under it. An attachment is kept as its title only —
@@ -1649,47 +1663,50 @@ module.exports = async (req, res) => {
   const storedQuestion = attachments.length
     ? `${message}\n${attachments.map(tools_.attachmentNote).join('\n')}`
     : message;
-  if (threadId && threadOwned) {
-    // The rest of the turn's keys (../lib/mathis-share.js): the question's
-    // attachments (ref a), division names in Mathis's own words in the
-    // answer (scan: the question is the asker's words and is not scanned,
-    // and what the answer quoted from its documents and plan sheets is left
-    // out, share_.ownWords), the change cards' lines in the context (act),
-    // the focus and the page's job (ctx), and the earlier answers it was
-    // given (inh).
-    ledger.attachments(attachments);
-    // docs8 D: a saved made file attached brings what it was made from (keys that cannot be read: owner only).
-    const madeAtt = attachments.filter(a => Array.isArray(a && a.madeKeys))
-      .flatMap(a => (a.madeKeys.length ? a.madeKeys : [share_.onlyKey(authz.userId)]));
-    if (madeAtt.length) ledger.call().took({ used: madeAtt });
-    ledger.scan('a', answer, quotable);
-    const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
-    // docs8 A: the files line names this login's own divisions and levels.
-    ledger.act(Boolean(actionStatus.length || needsSent || filesLines.length),
-      (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));
-    ledger.context({ focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null });
-    ledger.inherit(replayedAnswerIds);
-    // A follow-up: thr:<shared one> and every key of what the model was given of it.
-    if (seeded) ledger.seed(seed.threadId, seed.keys);
-    // D11: which library files the question carried (attachment_ids), so a
-    // later "the one I sent earlier" is read again by id, and through the
-    // read rule. Question, answer and keys go in one statement; if it
-    // fails, the pair alone, untracked; if that fails too, it is logged and
-    // the answer has still been shown.
-    try {
-      const tracked = share_.tracksHere();
-      await share_.writeTurn(sql, {
-        threadId, companyCode: authz.companyCode, userId: authz.userId,
-        question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
-        attachmentIds: attachments.map(a => Number(a.id)),
-        tracked, records: ledger.records({ tracked }), accessMark: share_.accessMark(authz),
-        // Never stored without its keys (no fallback).
-        ...(seeded ? { seeded: true } : {}),
-      });
-    } catch (err) {
-      console.error('[mathis] history write failed:', err.message);
+  const turnWritten = (async () => {
+    if (threadId && threadOwned) {
+      // The rest of the turn's keys (../lib/mathis-share.js): the question's
+      // attachments (ref a), division names in Mathis's own words in the
+      // answer (scan: the question is the asker's words and is not scanned,
+      // and what the answer quoted from its documents and plan sheets is left
+      // out, share_.ownWords), the change cards' lines in the context (act),
+      // the focus and the page's job (ctx), and the earlier answers it was
+      // given (inh).
+      ledger.attachments(attachments);
+      // docs8 D: a saved made file attached brings what it was made from (keys that cannot be read: owner only).
+      const madeAtt = attachments.filter(a => Array.isArray(a && a.madeKeys))
+        .flatMap(a => (a.madeKeys.length ? a.madeKeys : [share_.onlyKey(authz.userId)]));
+      if (madeAtt.length) ledger.call().took({ used: madeAtt });
+      ledger.scan('a', answer, quotable);
+      const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
+      // docs8 A: the files line names this login's own divisions and levels.
+      ledger.act(Boolean(actionStatus.length || needsSent || filesLines.length),
+        (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));
+      ledger.context({ focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null });
+      ledger.inherit(replayedAnswerIds);
+      // A follow-up: thr:<shared one> and every key of what the model was given of it.
+      if (seeded) ledger.seed(seed.threadId, seed.keys);
+      // D11: which library files the question carried (attachment_ids), so a
+      // later "the one I sent earlier" is read again by id, and through the
+      // read rule. Question, answer and keys go in one statement; if it
+      // fails, the pair alone, untracked; if that fails too, it is logged and
+      // the answer has still been shown.
+      try {
+        const tracked = share_.tracksHere();
+        await share_.writeTurn(sql, {
+          threadId, companyCode: authz.companyCode, userId: authz.userId,
+          question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
+          attachmentIds: attachments.map(a => Number(a.id)),
+          tracked, records: ledger.records({ tracked }), accessMark: share_.accessMark(authz),
+          // Never stored without its keys (no fallback).
+          ...(seeded ? { seeded: true } : {}),
+        });
+      } catch (err) {
+        console.error('[mathis] history write failed:', err.message);
+      }
     }
-  }
+  })();
+  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk]);
 
   // The kept focus, beside the stored question (by its thread), for reading
   // feedback on narrowed answers later. Keys only: never the question text.
@@ -1702,12 +1719,11 @@ module.exports = async (req, res) => {
 
   // The badge on the Mathis page's History (sharing PR 5): a page turn's
   // done frame says how many conversations shared with this person by name
-  // are New. Not read at all when time is short; left out when it cannot be
-  // had in time (sharedUnseenFor). The division panels never get it.
-  const sharedUnseen = askedAll && !outOfTime() ? await sharedUnseenFor(sql, authz) : undefined;
+  // are New. Asked beside the first model call (sharedUnseenAsk); left out
+  // when time is short or it could not be had in time (sharedUnseenFor).
+  // The division panels never get it.
+  const sharedUnseen = sharedUnseenAsk && !outOfTime() ? await sharedUnseenAsk : undefined;
 
-  // Read again only where there were some: this turn may have opened one.
-  const taggedNow = taggedUnseen > 0 ? await taggedOf() : 0;
   logAnswer(refused ? 'refused' : 'answered');
   return sink.done({
     threadId,
