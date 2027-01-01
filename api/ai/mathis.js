@@ -324,6 +324,32 @@ async function openStream(client, body, note) {
 }
 
 /**
+ * The second cache breakpoint (K1), on the last read tool: the tool just
+ * before the change tools a change question appends, or the last tool when
+ * there are none. The request renders tools, then system, then messages,
+ * and the system text carries the first breakpoint, so without this a change
+ * question (5 or so change tools after the reads) or a call sent again at
+ * another speed writes tools and system cold. With it, the read tools are
+ * read from the cache on their own. A cache write is billed once, for the
+ * part past the longest prefix already cached, so the extra marker adds no
+ * cost (prompt-caching.md, cached, not verified). Two of the four allowed
+ * breakpoints are used.
+ *
+ * On a COPY of that tool: the tool definitions are module-level and shared
+ * by every request, and a marker left on one would sit in every later
+ * request's tools as well. The marker is never moved inside `messages`.
+ */
+function withToolsBreakpoint(tools, changeNames) {
+  const list = Array.isArray(tools) ? tools : [];
+  let at = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!(changeNames && changeNames.has(list[i] && list[i].name))) { at = i; break; }
+  }
+  if (at < 0) return list;
+  return list.map((t, i) => (i === at ? { ...t, cache_control: { type: 'ephemeral' } } : t));
+}
+
+/**
  * The one log line per question: for each model call the speed and model
  * that served it, its token counts (input, cache read, cache write, output),
  * the ms to its first event and its whole time, and whether openStream
@@ -1034,8 +1060,10 @@ module.exports = async (req, res) => {
   // conversation, on a request with a turn id (one draft per turn).
   const canMake = renders.includes('make') && Boolean(threadOwned && threadId) && !sharedThread && Boolean(turnId);
   const offeredTools = tools_.toolsFor(scope, division, authz, { renders, makeTurn: canMake, helpTab }).concat(actionTools);
-  // A follow-up offers only the reads its allowlist names (PR 6).
-  const tools = seeded ? offeredTools.filter(t => share_.SEEDED_TOOLS.includes(t.name)) : offeredTools;
+  // A follow-up offers only the reads its allowlist names (PR 6). The last
+  // read tool carries the second cache breakpoint (K1, withToolsBreakpoint).
+  const tools = withToolsBreakpoint(seeded ? offeredTools.filter(t => share_.SEEDED_TOOLS.includes(t.name)) : offeredTools,
+    actionToolNames);
   const offeredNames = new Set(tools.map(t => t.name));
   const offersQuery = tools.some(t => t.name === 'query_data');
   const offersLibrary = tools.some(t => t.name === 'search_library');
@@ -1761,4 +1789,5 @@ module.exports.MIN_CALL_ESTIMATE_MS = MIN_CALL_ESTIMATE_MS;
 module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
 module.exports.filesLine         = filesLine;
 module.exports.answerLogLine     = answerLogLine;
+module.exports.withToolsBreakpoint = withToolsBreakpoint;
 module.exports.WORKING_STEP      = WORKING_STEP;
