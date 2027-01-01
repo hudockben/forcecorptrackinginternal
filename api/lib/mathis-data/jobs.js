@@ -95,7 +95,29 @@ const deps = {
 
 const str = v => (v == null ? '' : String(v)).trim();
 
-/** Each allowed division's listed jobs, read once per query. */
+/**
+ * A division's job list as read for this question (R1): where the caller's
+ * context carries a memo (c.memo, a Map made for one request by the Mathis
+ * handler and never kept past it), the list is read from the database once
+ * per question and division, and each read after gets its own copy. Nothing
+ * Mathis does inside one question writes a job (a change tool only makes a
+ * card; a confirm is another request), so the copy is what a fresh read
+ * would return. A read that fails is not kept: the next one tries again.
+ */
+function readJobList(c, d, div) {
+  const memo = c && c.memo instanceof Map ? c.memo : null;
+  if (!memo) return Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+  const key = `jobList|${c.companyCode}|${d}`;
+  let held = memo.get(key);
+  if (!held) {
+    held = Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+    memo.set(key, held);
+    held.catch(() => { if (memo.get(key) === held) memo.delete(key); });
+  }
+  return held.then(list => (list == null ? list : structuredClone(list)));
+}
+
+/** Each allowed division's listed jobs, read once per query (and once per question, R1). */
 async function readJobLists(c, divisions) {
   const out = new Map();
   const unreadable = [];
@@ -103,7 +125,7 @@ async function readJobLists(c, divisions) {
     const div = deps.jobDivision(d);
     if (!div) return;
     try {
-      const list = (await div.read(c.sql, c.companyCode)) || [];
+      const list = (await readJobList(c, d, div)) || [];
       out.set(d, list.filter(p => p && typeof p === 'object' && p.id != null));
     } catch (err) {
       console.error(`[mathis-data] job list ${d} failed:`, err.message);

@@ -1271,7 +1271,10 @@ module.exports = async (req, res) => {
   // browses: this widget lists folders and files ('browse', m21), so its
   // search_library results also carry the documents found by name alone
   // when no passage matched.
-  const c = { sql, companyCode: authz.companyCode, authz, division, previews, browses: renders.includes('browse'), helpTab };
+  // memo (R1): what this one question has already read (the job lists), so
+  // a second read of them is a copy rather than another round trip. Made
+  // here, for this request only: never shared across questions or logins.
+  const c = { sql, companyCode: authz.companyCode, authz, division, previews, browses: renders.includes('browse'), helpTab, memo: new Map() };
   // What the person narrowed this question to on the Mathis page's map
   // (body.focus). A claim like the division: only on the page itself, only
   // divisions this login holds where a dataset it reads can be narrowed, at
