@@ -18,8 +18,8 @@
  * keeps every stored order that a login below level 3 in the division leaves
  * out or names as deleted (api/purchase-orders.js, mayRemoveOrders), and
  * sends it back to the tab, which draws it again. Central purchasing's level
- * does not count on the job page (as for "+ New PO"): it deletes on the
- * Purchase Orders page, one order at a time (DELETE, poCapabilities).
+ * does not count on the job page (as for "+ New PO"), nor, since 2026-12-30,
+ * on the Purchase Orders page (DELETE, poCapabilities canDeleteOrder).
  *
  *   A. In Chromium over a stubbed API, tracker.html, paving.html,
  *      kiewit-pinetree.html and kiewit-mansio.html, each at level 1, level 2,
@@ -42,10 +42,10 @@
  *   C. Requests made by hand, below level 3: a forced save (?force=1),
  *      a save from before the protocol (no editedLineFields) that leaves an
  *      order out, and level 1 / sales sending what the ✕ sends: no order is
- *      deleted. Level 3 still deletes with the same requests. Central
- *      purchasing's level 3 still deletes with DELETE (the Purchase Orders
- *      page and Mathis's delete card), and the DELETE route still refuses
- *      level 2.
+ *      deleted. Level 3 still deletes with the same requests. DELETE (the
+ *      Purchase Orders page and Mathis's delete card) follows the same rule
+ *      since the owner's call of 2026-12-30: central purchasing's level 3
+ *      no longer deletes a division's order, and level 2 is still refused.
  *
  * Invented names only.
  */
@@ -390,11 +390,12 @@ async function partC(S) {
       ok('      an edit made in the same save is kept', r.status === 200 && b && b.title === 'Retitled order'
         && (list.body.purchaseOrders || []).some(p => p.id === `e${n}-a`), { status: r.status, b });
     }
-    // DELETE, one order: canManage, purchasing's included (the Purchase Orders page).
+    // DELETE, one order (the Purchase Orders page): level 3 or admin in the
+    // division itself, never through Purchasing (the owner's call, 2026-12-30).
     s = await S.seed(d, [`d${n}-a`]);
     r = await S.call('DELETE', `/api/purchase-orders?division=${d}&id=d${n}-a`, null, u);
     now = await S.ids(d);
-    const delMay = auth.poCapabilities(signedIn(roles), d).canManage;
+    const delMay = mayRemove(signedIn(roles), d);
     ok(`[C] ${label}: DELETE of one order ${delMay ? 'answers 200 and deletes it' : 'is refused (403) and deletes nothing'}`,
       delMay ? (r.status === 200 && !now.ids.includes(`d${n}-a`)) : (r.status === 403 && now.ids.includes(`d${n}-a`)), { status: r.status, now: now.ids });
   }

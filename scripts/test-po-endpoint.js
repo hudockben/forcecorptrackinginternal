@@ -310,10 +310,26 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
     check('but cannot delete one', res.statusCode === 403, JSON.stringify(res.body));
   }
   {
+    // The owner's call (2026-12-30): central purchasing changes a division's
+    // orders but no longer deletes them — level 3 or admin in the division
+    // itself does (poCapabilities canDeleteOrder).
     const handler = loadEndpoint({ roles: { purchase_orders: 'level3' } });
     const res = makeRes();
     await handler({ method: 'DELETE', query: { division: 'paving', id: 'po1' }, headers: AUTHED }, res);
-    check('a level3 purchasing user can', res.statusCode === 200, JSON.stringify(res.body));
+    check('nor can a level3 purchasing user delete a Paving order (it is told why)', res.statusCode === 403
+      && /Your Purchasing level can change the order but not delete it/.test(res.body && res.body.detail || ''), JSON.stringify(res.body));
+  }
+  {
+    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' } });
+    const res = makeRes();
+    await handler({ method: 'DELETE', query: { division: 'purchase_orders', id: 'po1' }, headers: AUTHED }, res);
+    check('a level3 purchasing user deletes a General order (its own list)', res.statusCode === 200, JSON.stringify(res.body));
+  }
+  {
+    const handler = loadEndpoint({ roles: { paving: 'level3' } });
+    const res = makeRes();
+    await handler({ method: 'DELETE', query: { division: 'paving', id: 'po1' }, headers: AUTHED }, res);
+    check('a Paving level3 deletes a Paving order', res.statusCode === 200, JSON.stringify(res.body));
   }
   {
     // A view-only user in the division is unchanged by any of this.
@@ -373,22 +389,29 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
   console.log('\n[single-order delete]');
   {
     const calls = [];
-    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
+    const handler = loadEndpoint({ roles: { kiewit: 'level3', purchase_orders: 'level3' }, calls });
     const res = makeRes();
     await handler({ method: 'DELETE', query: { division: 'kiewit', id: 'po1' }, headers: AUTHED }, res);
-    check('purchasing may delete one order', res.statusCode === 200 && res.body.ok);
+    check('a Kiewit level3 may delete one order', res.statusCode === 200 && res.body.ok);
     check('scoped to the order and division named',
       calls[0].args.poId === 'po1' && calls[0].args.division === 'kiewit');
   }
   {
-    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' } });
+    const calls = [];
+    const handler = loadEndpoint({ roles: { kiewit: 'level2', purchase_orders: 'level3' }, calls });
+    const res = makeRes();
+    await handler({ method: 'DELETE', query: { division: 'kiewit', id: 'po1' }, headers: AUTHED }, res);
+    check('Kiewit level2 + purchasing level3 may not (403), and nothing is removed', res.statusCode === 403 && calls.length === 0, JSON.stringify(res.body));
+  }
+  {
+    const handler = loadEndpoint({ roles: { kiewit: 'level3' } });
     const res = makeRes();
     await handler({ method: 'DELETE', query: { division: 'kiewit' }, headers: AUTHED }, res);
     check('a delete with no id is refused', res.statusCode === 400);
   }
   {
     const handler = loadEndpoint({
-      roles: { purchase_orders: 'level3' },
+      roles: { turf: 'level3' },
       removeResult: { ok: false, reason: 'conflict' },
     });
     const res = makeRes();
@@ -506,7 +529,15 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
     const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
     const res = makeRes();
     await handler({ method: 'DELETE', query: { division: 'quarry', id: 'po1' }, headers: AUTHED }, res);
-    check('purchasing may delete a quarry order', res.statusCode === 200, JSON.stringify(res.body));
+    check('purchasing may not delete a quarry order (2026-12-30: level 3 or admin in Quarry does)',
+      res.statusCode === 403 && !calls.some(c => c.fn === 'removePO'), JSON.stringify(res.body));
+  }
+  {
+    const calls = [];
+    const handler = loadEndpoint({ roles: { quarry: 'level3' }, calls });
+    const res = makeRes();
+    await handler({ method: 'DELETE', query: { division: 'quarry', id: 'po1' }, headers: AUTHED }, res);
+    check('a Quarry level3 may delete a quarry order', res.statusCode === 200, JSON.stringify(res.body));
     check('  from quarry\'s own list', calls[0] && calls[0].fn === 'removePO' && calls[0].args.division === 'quarry');
   }
   {

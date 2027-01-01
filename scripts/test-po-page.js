@@ -580,8 +580,17 @@ console.log('\n[rights are per division, not per page]');
 
   const buyer = { divisionRoles: { purchase_orders: 'level3' } };
   assert('a purchasing level3 reaches the general list', caps(buyer, 'purchase_orders').canDelete === true);
-  assert('and the job divisions',                        caps(buyer, 'paving').canDelete === true);
-  assert('but not a division outside the carve-out',     caps(buyer, 'dust').canDelete === false);
+  // The owner's call (2026-12-30): it edits the job divisions' orders but no
+  // longer deletes them (poCapabilities canDeleteOrder on the server).
+  assert('and edits the job divisions\' orders',          caps(buyer, 'paving').canEdit === true);
+  assert('but is offered no delete on them',             caps(buyer, 'paving').canDelete === false && caps(buyer, 'quarry').canDelete === false);
+  assert('nor on a division outside the carve-out',      caps(buyer, 'dust').canDelete === false);
+  const buyerTurf2 = { divisionRoles: { turf: 'level2', purchase_orders: 'level3' } };
+  assert('turf level2 + purchasing level3: no delete on a turf order, one on a general order',
+    caps(buyerTurf2, 'turf').canDelete === false && caps(buyerTurf2, 'purchase_orders').canDelete === true);
+  const turf3Buyer1 = { divisionRoles: { turf: 'level3', purchase_orders: 'level1' } };
+  assert('turf level3 + purchasing level1: a delete on a turf order',
+    caps(turf3Buyer1, 'turf').canDelete === true && caps(turf3Buyer1, 'paving').canDelete === false);
 
   const viewer = { divisionRoles: { purchase_orders: 'level1' } };
   assert('a view-only purchasing user edits nothing', caps(viewer, 'paving').canEdit === false);
@@ -618,16 +627,19 @@ console.log('\n[rights are per division, not per page]');
   // this page shows.
   const serverCaps = require('../api/lib/auth').poCapabilities;
   const SHAPES = [turfAdmin, buyer, viewer, inserter, { isPlatformAdmin: true },
-                  legacyAdmin, legacyL3, legacyL2, legacyL1, legacyNoList];
-  const DIVS = ['turf', 'paving', 'kiewit', 'purchase_orders', 'dust'];
+                  legacyAdmin, legacyL3, legacyL2, legacyL1, legacyNoList, buyerTurf2, turf3Buyer1,
+                  { divisionRoles: { purchase_orders: 'admin' } }];
+  const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'purchase_orders', 'dust'];
   let disagreed = 0;
+  // The page's delete is the server's order delete (canDeleteOrder), not
+  // canManage, which travels through Purchasing for every other change.
   SHAPES.forEach(u => DIVS.forEach(d => {
     const c = caps(u, d), sv = serverCaps(u, d);
-    if (c.canEdit !== sv.canUpload || c.canDelete !== sv.canManage) {
+    if (c.canEdit !== sv.canUpload || c.canDelete !== sv.canDeleteOrder) {
       disagreed++;
       console.log('      ' + JSON.stringify(u) + ' on ' + d +
         ' client=' + JSON.stringify(c) +
-        ' server=' + JSON.stringify({ canUpload: sv.canUpload, canManage: sv.canManage }));
+        ' server=' + JSON.stringify({ canUpload: sv.canUpload, canDeleteOrder: sv.canDeleteOrder }));
     }
   }));
   assert(`client and server agree on all ${SHAPES.length * DIVS.length} token/division combinations`,
@@ -1146,8 +1158,11 @@ console.log('\n[an order the server never stored]');
     assert(`${which} clears the debounce timer`, /clearTimeout\(_saveTimers\[poId\]\)/.test(b));
     assert(`${which} clears the save chain`,     /delete _saveChain\[poId\]/.test(b));
   });
+  // Drawn by removeShown: canDelete for a stored order, canDiscard (taking a
+  // never-stored one off the screen) for the rest — both the order's division's.
   assert('the delete button itself is per division',
-    /capsFor\(po\._division\)\.canDelete \? '<button class="del-btn"/.test(PAGE));
+    /removeShown\(po\) \? '<button class="del-btn"/.test(PAGE)
+      && /function removeShown\(po\) \{\s*const c = capsFor\(po\._division\);\s*return c\.canDelete \|\| \(c\.canDiscard && !_savedDivision\[po\.id\]\);/.test(PAGE));
   assert('a new order starts in a list the user can save to',
     /function defaultNewDivision\(\)/.test(PAGE));
   assert('and the page says so when the general list is out of reach',
@@ -2249,7 +2264,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     async function api(method, path) { calls.push(method + ' ' + path); return {}; }
   `, ctx);
   vm.runInContext(EDIT_BOOKKEEPING, ctx);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows', 'setField']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'removeShown', 'dropOrderRows', 'setField']
     .forEach(n => {
       const src = requireFn(PAGE, n, 'purchase-orders.html');
       // requireFn brace-matches from `function <name>`; async declarations lose
@@ -2314,7 +2329,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     async function api(method, path) { calls.push(method + ' ' + path); return {}; }
   `, ctx2);
   vm.runInContext(EDIT_BOOKKEEPING, ctx2);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'removeShown', 'dropOrderRows']
     .forEach(n => vm.runInContext(
       (/^(deletePO|_savePOWrite)$/.test(n) ? 'async ' : '') +
       requireFn(PAGE, n, 'purchase-orders.html'), ctx2));
@@ -2389,7 +2404,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     }
   `, ctx3);
   vm.runInContext(EDIT_BOOKKEEPING, ctx3);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows', 'setField']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'removeShown', 'dropOrderRows', 'setField']
     .forEach(n => vm.runInContext(
       (/^(deletePO|_savePOWrite)$/.test(n) ? 'async ' : '') +
       requireFn(PAGE, n, 'purchase-orders.html'), ctx3));

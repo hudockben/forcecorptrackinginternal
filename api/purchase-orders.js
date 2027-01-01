@@ -66,6 +66,7 @@ const {
   requireDivision,
   normalizeDivision,
   canAccessPODivision,
+  hasDivisionAccess,
   capabilities,
   poCapabilities,
   PO_SOURCE_DIVISIONS,
@@ -203,6 +204,100 @@ function mathisKnobs(req) {
     }
   }
   return out;
+}
+
+// Each list's name as the Purchase Orders page shows it.
+const PO_LIST_LABEL = Object.freeze({
+  turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio',
+  quarry: 'Quarry', purchase_orders: 'General',
+});
+
+/**
+ * What a refused order delete (or restore) tells the caller, in the words a
+ * page shows in its toast after "Could not delete PO-0042: ". Central
+ * purchasing — it may change the order (canManage, through Purchasing) but
+ * not delete it — is told that plainly, and that the order is kept.
+ */
+function _orderRefusal(caps, division, verb) {
+  const list = PO_LIST_LABEL[division] || division;
+  const where = division === PO_GENERAL_DIVISION ? 'Purchasing' : list;
+  const doing = verb === 'restore' ? 'Restoring' : 'Deleting';
+  const takes = `${doing} a ${list} order takes level 3 or admin in ${where}.`;
+  if (caps && caps.canManage) {
+    return verb === 'restore'
+      ? `${takes} Your Purchasing level can change ${list} orders but not restore one.`
+      : `${takes} Your Purchasing level can change the order but not delete it, so it is kept.`;
+  }
+  return takes;
+}
+
+/**
+ * What a refused move of an order from `from` into General tells the caller,
+ * in the words the Purchase Orders page shows after "Could not move PO-0042
+ * to General: ". "Your Purchasing level" where the login reaches that
+ * division's orders only through its Purchasing role, else "Your level".
+ */
+function _moveRefusalText(payload, from) {
+  const list = PO_LIST_LABEL[from] || from;
+  // The login's own role there (capabilities alone reads the flat role for a
+  // division the login holds no role in), as poCapabilities reads it.
+  const own = hasDivisionAccess(payload, from) && capabilities(payload, from).canUpload;
+  const who = own ? 'Your level' : 'Your Purchasing level';
+  // "to General", not "out of": a move to another division is still theirs.
+  return `Moving a ${list} order to General takes level 3 or admin in ${list}. `
+    + `${who} can change the order but not move it to General.`;
+}
+
+/**
+ * Answer a move into General the caller may not make (see the POST). Nothing
+ * is written: the order stays in `from`, with its job cost rows.
+ *
+ * The Purchase Orders page since this rule (it sends `putBackOnRefusal`) and a
+ * Mathis card are answered 403 with the reason (`detail`) and `moveRefused`:
+ * the division the order stays in and the order as stored there, so the page
+ * puts its copy back where it is, says why, and saves anything else it owed.
+ *
+ * Anything else — above all a Purchase Orders page still open on a build from
+ * before the rule, which still offers General — is answered as a save of an
+ * order somebody moved elsewhere meanwhile: { ok: true, moved: true, division:
+ * <from> }, with `refused` and `detail` for a reader that knows them. That is
+ * the one answer such a page puts the order back on: it lets its copy go and
+ * reads the lists again at once, which shows the order where it is stored,
+ * with no reload. A 403 would leave it showing the order in General and
+ * retrying the move, refused again, on every poll — the reason the "deleted
+ * stays deleted" answers below are given as landed too. Such a page drops
+ * what it sent with the order (a title typed just before choosing General),
+ * so that is kept in the reject log, as the order gate keeps a save of an
+ * order moved elsewhere meanwhile.
+ */
+async function _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId, po, mathis }) {
+  const detail = _moveRefusalText(payload, from);
+  let stored = null;
+  try { stored = await poSync.findPOInDivision(sql, companyCode, from, orderId); }
+  catch (err) { console.error('[purchase-orders] could not read the order a refused move leaves in place:', err.message); }
+  console.warn(`[purchase-orders] refused a move of order ${_logText(orderId, 80)} from ${from} to General`
+    + ` by ${_logText(payload.username, 60)} (company ${_logText(companyCode, 20)})`);
+  const body = req.body || {};
+  if (mathis || body.putBackOnRefusal === true) {
+    return res.status(403).json({
+      error: 'You do not have permission to move this order to General',
+      detail,
+      moveRefused: { division: from, poNumber: stored ? (stored.po_number || null) : null, purchaseOrder: stored },
+    });
+  }
+  // Not stored, and let go by the page: kept for whoever puts it back by
+  // hand. Filed, as the order gate files its 'moved' answer, under the list
+  // the save was sent to (scope: General), so the restore card of the
+  // division the order stays in never counts it as an edit made after a
+  // delete there; and under that division for its change log, whose
+  // administrators own the order. logRejects never throws.
+  await poSync.logRejects(sql, companyCode, [{
+    kind: poSync.TOMB_PO, scope: PO_GENERAL_DIVISION, record_id: orderId, division: from, answer: 'moved',
+    userId: payload.userId, username: payload.username, via: 'po-save',
+    payload: po && typeof po === 'object' ? JSON.parse(JSON.stringify(po)) : null,
+  }]);
+  return res.json({ ok: true, moved: true, division: from, poNumber: stored ? (stored.po_number || null) : null,
+    refused: true, detail });
 }
 
 /** Text for a log line: one line, capped. */
@@ -347,8 +442,9 @@ module.exports = async (req, res) => {
       // named in `keptOrders`. That covers a tab still open on a build from
       // before the ✕ was hidden at level 2, whose ✕ deleted through this save,
       // and a hand-made request. As the gate above, it is the division's own
-      // role that counts: central purchasing deletes on the Purchase Orders
-      // page, one order at a time (DELETE, below).
+      // role that counts — the same rule as the DELETE below (canDeleteOrder):
+      // central purchasing deletes no division's orders, and deletes General
+      // orders on the Purchase Orders page, one at a time.
       const mayRemoveOrders = capabilities(payload, division).canManage === true;
       const body = req.body || {};
       const { purchaseOrders } = body;
@@ -1497,12 +1593,31 @@ module.exports = async (req, res) => {
       if (from && from !== division && !poCapabilities(payload, from).canUpload) {
         return res.status(403).json({ error: 'You do not have permission to change the purchase orders of the division this order is moving from' });
       }
+      // A move OUT of a division INTO General takes the order off that
+      // division's list, and its job cost rows with it, into purchasing's own
+      // list, where Purchasing level 3 and admin delete it. So it takes what
+      // deleting the order where it is takes (canDeleteOrder): level 3 or admin
+      // in that division itself — the owner's call (2027-01-01): central
+      // purchasing cannot take a division's order away, whether by a delete or
+      // by a move to General and a delete there. Moves between two divisions
+      // and out of General into a division keep the rule above. Nothing is
+      // written; see _refuseMoveToGeneral for what the caller is answered.
+      if (from && from !== division && division === PO_GENERAL_DIVISION && from !== PO_GENERAL_DIVISION) {
+        const srcCaps = poCapabilities(payload, from);
+        if (!srcCaps.canDeleteOrder) {
+          return _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId: String(po.id), po, mathis: Boolean(knobs) });
+        }
+      }
 
       // Restoring a deleted order takes the right to delete one (the DELETE's
-      // canManage, below), whoever deleted it; a delivery, the right to change
-      // the order, which this POST already checked.
-      if (knobs && knobs.restore && knobs.restore.order && !poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to restore purchase orders' });
+      // canDeleteOrder, below), whoever deleted it; a delivery, the right to
+      // change the order, which this POST already checked.
+      if (knobs && knobs.restore && knobs.restore.order) {
+        const resCaps = poCapabilities(payload, division);
+        if (!resCaps.canDeleteOrder) {
+          return res.status(403).json({ error: 'You do not have permission to restore purchase orders',
+            detail: _orderRefusal(resCaps, division, 'restore') });
+        }
       }
 
       const result = await poSync.upsertPO(sql, {
@@ -1574,10 +1689,17 @@ module.exports = async (req, res) => {
 
     // ── DELETE (one) ──────────────────────────────────────────────────────
     if (req.method === 'DELETE') {
-      // Deleting an order removes the job's cost rows with it, so this is the
-      // destructive end of the same capability the upsert checks.
-      if (!poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to delete purchase orders' });
+      // Deleting an order removes the job's cost rows with it. It takes level 3
+      // or admin in the division the order is in (canDeleteOrder): central
+      // purchasing's level changes a division's orders but no longer deletes
+      // them (the owner's call, 2026-12-30), and Purchasing's own level 3 and
+      // admin still delete General orders. A page still open on a build that
+      // drew the ✕ for central purchasing gets this refusal, says so in its
+      // toast (`detail`) and keeps the order on screen.
+      const delCaps = poCapabilities(payload, division);
+      if (!delCaps.canDeleteOrder) {
+        return res.status(403).json({ error: 'You do not have permission to delete purchase orders',
+          detail: _orderRefusal(delCaps, division, 'delete') });
       }
       const id = String(req.query.id || '').trim();
       if (!id) return res.status(400).json({ error: 'id query param is required' });

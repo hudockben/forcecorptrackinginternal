@@ -146,7 +146,8 @@ const CONTROLS = (() => {
     // deletes through the list's save, which takes an order off the list only
     // at that level (mayRemoveOrders, api/purchase-orders.js); a level 2 save
     // keeps it. Central purchasing's level does not count on the job page,
-    // as for "+ New PO" (po.delete_elsewhere below).
+    // nor anywhere else for a division's order (the owner's call, 2026-12-30:
+    // poCapabilities canDeleteOrder, Mathis's po.delete included).
     'po.delete_order': { kind: 'button', label: '✕', tab: 'po', need: 'manage', claim: 'class="del-btn" data-tab="po" data-po-id=',
       gate: /\$\{perm\.canDeleteProject \? `<td style="padding:0\.25rem 0\.4rem;text-align:center"><button class="del-btn" data-tab="po" data-po-id="\$\{esc\(po\.id\)\}">&#10005;<\/button><\/td>` : '<td><\/td>'\}/ },
     // documents.js draws these from caps.canUpload, which the job pages set
@@ -188,10 +189,6 @@ const CONTROLS = (() => {
     'can.manage': { kind: 'gate', need: 'manage' },
     'can.cost':   { kind: 'gate', need: 'cost' },
     'can.delete': { kind: 'gate', need: 'delete' },
-    // Mathis's own delete card for an order (policy 'po.delete'): the
-    // division's level 3 and admin, and central purchasing's, which deletes
-    // on the Purchase Orders page rather than with the job page's ✕.
-    'po.delete_elsewhere': { kind: 'gate', need: 'po.delete' },
   });
   for (const [k, v] of Object.entries(c)) {
     v.key = k;
@@ -392,7 +389,7 @@ function levelWords(division, need) {
   }
   if (need.startsWith('po.')) {
     const n = policy.NEED[need];
-    return n === 'canUpload' ? RANK_WORDS.level2 : n === 'canManage' ? 'level 3 or above' : null;
+    return n === 'canUpload' ? RANK_WORDS.level2 : (n === 'canManage' || n === 'canDeleteOrder') ? 'level 3 or above' : null;
   }
   return null;
 }
@@ -439,8 +436,9 @@ const JOB_TOPICS = {
       { text: 'Deliveries are recorded on the order itself: open the order from the list, then use {po.delivery} to add a line with quantity, unit cost and tax.' },
       { text: 'Your level can open each order and read its lines, but creating an order or adding a delivery takes {level:po.new}.', uses: ['tab.po'], unless: ['po.new', 'po.delivery'] },
       { text: 'To delete an order, use {po.delete_order} at the right end of its row, then "Yes"; a delivery entered on a Daily Tracking row stays on its job.' },
-      { text: 'Deleting an order takes {level:po.delete_order}.', uses: ['tab.po'], unless: ['po.delete_order', 'po.delete_elsewhere'] },
-      { text: 'On this tab deleting an order takes {level:po.delete_order}; your Purchasing level deletes orders on the Purchase Orders page.', uses: ['tab.po', 'po.delete_elsewhere'], unless: ['po.delete_order'] },
+      // Central purchasing included: its level changes a division's orders
+      // but deletes none (canDeleteOrder), here or on the Purchase Orders page.
+      { text: 'Deleting an order takes {level:po.delete_order}.', uses: ['tab.po'], unless: ['po.delete_order'] },
     ],
   },
 
