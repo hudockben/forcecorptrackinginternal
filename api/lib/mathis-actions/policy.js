@@ -5,8 +5,10 @@
  * Every answer comes from the auth helper the page's own handler calls
  * (poCapabilities, api/lib/auth.js), so the policy can only refuse MORE than
  * the handler, never less: canUpload for a create, an edit, a delivery and a
- * delivery restore; canManage for an order delete and an order restore
- * (owner decision 1: PO delete and order restore at level 3+). The page's own
+ * delivery restore; canDeleteOrder for an order delete and an order restore
+ * (owner decision 1: PO delete and order restore at level 3+; the owner's
+ * call of 2026-12-30: level 3 or admin in the order's own division, never
+ * through central purchasing, whose level 3 and admin keep General orders'). The page's own
  * matrix (purchase-orders.html capsFor) mirrors the same helper; a unit test
  * checks the policy against both.
  *
@@ -47,8 +49,8 @@ const NEED = {
   'po.move':              'canUpload',
   'po.delivery.delete':   'canUpload',
   'po.delivery.restore':  'canUpload',
-  'po.delete':            'canManage',
-  'po.restore':           'canManage',
+  'po.delete':            'canDeleteOrder',
+  'po.restore':           'canDeleteOrder',
 };
 
 function caps(authz, division) {
@@ -232,13 +234,24 @@ function allowed(authz, kind, division, opts) {
   }
   const c = caps(authz, division);
   if (!c[need]) {
+    // Central purchasing changes a division's orders (canManage) but deletes
+    // and restores none of them: said so, with the level that does.
+    const central = need === 'canDeleteOrder' && c.canManage;
+    const label = divisionLabel(division);
     return {
       ok: false,
-      reason: need === 'canManage'
+      // Marked, so an Undo refused for this reason says it rather than
+      // "your level" (centralUndoNote, below).
+      ...(central ? { central: true } : {}),
+      reason: central
         ? (kind === 'po.restore'
-          ? 'Restoring a purchase order takes level 3 or above in that division.'
-          : 'Deleting a purchase order takes level 3 or above in that division.')
-        : 'Your level does not allow changing purchase orders in that division.',
+          ? `Central purchasing does not restore ${label} orders: restoring one takes level 3 or admin in ${label} itself.`
+          : `Central purchasing does not delete ${label} orders: deleting one takes level 3 or admin in ${label} itself.`)
+        : need === 'canDeleteOrder'
+          ? (kind === 'po.restore'
+            ? 'Restoring a purchase order takes level 3 or above in that division.'
+            : 'Deleting a purchase order takes level 3 or above in that division.')
+          : 'Your level does not allow changing purchase orders in that division.',
     };
   }
   if (kind === 'po.move') {
@@ -250,6 +263,19 @@ function allowed(authz, kind, division, opts) {
     }
   }
   return { ok: true };
+}
+
+/**
+ * The note (or refusal) for an Undo whose inverse — an order delete or
+ * restore — was refused because the reader is central purchasing on that
+ * division's order: the policy's own sentence, which names the division and
+ * who does delete there. Null for any other refusal, which keeps its caller's
+ * own words ("Undo is not available at your level…", right for a level 2).
+ */
+function centralUndoNote(refusal) {
+  return refusal && refusal.ok === false && refusal.central && refusal.reason
+    ? `Undo is not offered. ${refusal.reason}`
+    : null;
 }
 
 // Lane G: a card that makes an order (or a delivery) and attaches its file
@@ -331,7 +357,7 @@ function rowTier(authz, division) {
 module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
-  allowed, statusValue, divisionLabel,
+  allowed, centralUndoNote, statusValue, divisionLabel,
   COMPOSITE_PARTS, compositeAllowed,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,

@@ -205,6 +205,31 @@ function mathisKnobs(req) {
   return out;
 }
 
+// Each list's name as the Purchase Orders page shows it.
+const PO_LIST_LABEL = Object.freeze({
+  turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio',
+  quarry: 'Quarry', purchase_orders: 'General',
+});
+
+/**
+ * What a refused order delete (or restore) tells the caller, in the words a
+ * page shows in its toast after "Could not delete PO-0042: ". Central
+ * purchasing — it may change the order (canManage, through Purchasing) but
+ * not delete it — is told that plainly, and that the order is kept.
+ */
+function _orderRefusal(caps, division, verb) {
+  const list = PO_LIST_LABEL[division] || division;
+  const where = division === PO_GENERAL_DIVISION ? 'Purchasing' : list;
+  const doing = verb === 'restore' ? 'Restoring' : 'Deleting';
+  const takes = `${doing} a ${list} order takes level 3 or admin in ${where}.`;
+  if (caps && caps.canManage) {
+    return verb === 'restore'
+      ? `${takes} Your Purchasing level can change ${list} orders but not restore one.`
+      : `${takes} Your Purchasing level can change the order but not delete it, so it is kept.`;
+  }
+  return takes;
+}
+
 /** Text for a log line: one line, capped. */
 function _logText(v, max) {
   return String(v == null ? '' : v).replace(/[\r\n\t]+/g, ' ').slice(0, max);
@@ -347,8 +372,9 @@ module.exports = async (req, res) => {
       // named in `keptOrders`. That covers a tab still open on a build from
       // before the ✕ was hidden at level 2, whose ✕ deleted through this save,
       // and a hand-made request. As the gate above, it is the division's own
-      // role that counts: central purchasing deletes on the Purchase Orders
-      // page, one order at a time (DELETE, below).
+      // role that counts — the same rule as the DELETE below (canDeleteOrder):
+      // central purchasing deletes no division's orders, and deletes General
+      // orders on the Purchase Orders page, one at a time.
       const mayRemoveOrders = capabilities(payload, division).canManage === true;
       const body = req.body || {};
       const { purchaseOrders } = body;
@@ -1499,10 +1525,14 @@ module.exports = async (req, res) => {
       }
 
       // Restoring a deleted order takes the right to delete one (the DELETE's
-      // canManage, below), whoever deleted it; a delivery, the right to change
-      // the order, which this POST already checked.
-      if (knobs && knobs.restore && knobs.restore.order && !poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to restore purchase orders' });
+      // canDeleteOrder, below), whoever deleted it; a delivery, the right to
+      // change the order, which this POST already checked.
+      if (knobs && knobs.restore && knobs.restore.order) {
+        const resCaps = poCapabilities(payload, division);
+        if (!resCaps.canDeleteOrder) {
+          return res.status(403).json({ error: 'You do not have permission to restore purchase orders',
+            detail: _orderRefusal(resCaps, division, 'restore') });
+        }
       }
 
       const result = await poSync.upsertPO(sql, {
@@ -1574,10 +1604,17 @@ module.exports = async (req, res) => {
 
     // ── DELETE (one) ──────────────────────────────────────────────────────
     if (req.method === 'DELETE') {
-      // Deleting an order removes the job's cost rows with it, so this is the
-      // destructive end of the same capability the upsert checks.
-      if (!poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to delete purchase orders' });
+      // Deleting an order removes the job's cost rows with it. It takes level 3
+      // or admin in the division the order is in (canDeleteOrder): central
+      // purchasing's level changes a division's orders but no longer deletes
+      // them (the owner's call, 2026-12-30), and Purchasing's own level 3 and
+      // admin still delete General orders. A page still open on a build that
+      // drew the ✕ for central purchasing gets this refusal, says so in its
+      // toast (`detail`) and keeps the order on screen.
+      const delCaps = poCapabilities(payload, division);
+      if (!delCaps.canDeleteOrder) {
+        return res.status(403).json({ error: 'You do not have permission to delete purchase orders',
+          detail: _orderRefusal(delCaps, division, 'delete') });
       }
       const id = String(req.query.id || '').trim();
       if (!id) return res.status(400).json({ error: 'id query param is required' });

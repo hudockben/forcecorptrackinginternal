@@ -667,8 +667,23 @@ function capsFor(division) {
   const canManage = l => ['admin', 'level3'].includes(l);
   return {
     canEdit:   canUpload(own) || canUpload(viaPurchasing),
-    canDelete: canManage(own) || canManage(viaPurchasing),
+    // The order's ✕ (and the phone card's Delete): level 3 or admin in the
+    // order's own division, never through Purchasing — the owner's call
+    // (2026-12-30), poCapabilities canDeleteOrder on the server. The General
+    // list's division is purchasing itself, so its level 3 and admin keep it.
+    canDelete: canManage(own),
+    // Taking an order the server never stored off this screen (deletePO's
+    // local branch: no request is sent, nothing is deleted anywhere) keeps the
+    // rule it had before, Purchasing's level 3 and admin included — otherwise a
+    // new order whose first save keeps failing could only go with a reload.
+    canDiscard: canManage(own) || canManage(viaPurchasing),
   };
+}
+
+/** Is the order's ✕ (the phone card's "Delete") drawn: a stored order by canDelete; one never stored, by canDiscard. */
+function removeShown(po) {
+  const c = capsFor(po._division);
+  return c.canDelete || (c.canDiscard && !_savedDivision[po.id]);
 }
 
 // Page-level gating: what the toolbar offers. True when the user can act in at
@@ -2050,6 +2065,9 @@ async function _savePOWrite(po) {
     } else {
       _savedDivision[po.id] = po._division;
       _unsaved.delete(po.id);
+      // Its first save landed: a ✕ drawn only because it was never stored
+      // (removeShown, central purchasing on a division's order) goes now.
+      if (!from && !capsFor(po._division).canDelete && capsFor(po._division).canDiscard && !isTyping()) render();
     }
 
     _saveEpoch++;
@@ -2213,7 +2231,7 @@ function deleteLine(poId, lineId) {
 
 async function deletePO(poId) {
   const po = purchaseOrders.find(p => p.id === poId);
-  if (!po || !capsFor(po._division).canDelete) return;
+  if (!po || !removeShown(po)) return;
   const tied = po.project_id ? ' It will also be removed from that job’s costs.' : '';
   if (!confirm('Delete ' + (po.po_number || 'this order') + '?' + tied)) return;
 
@@ -2232,6 +2250,17 @@ async function deletePO(poId) {
     // nobody will ever remove.
     if (_saveChain[poId]) {
       try { await _saveChain[poId]; } catch { /* it failed, so nothing was stored */ }
+    }
+
+    // Stored meanwhile (its first save landed while this ✕ was still drawn),
+    // by a login that may only discard an order never stored: kept, said
+    // plainly, and the ✕ redrawn away. No request is sent.
+    if (_savedDivision[poId] && !capsFor(po._division).canDelete) {
+      showSave('error', 'Not deleted');
+      toast((po.po_number || 'The order') + ' was saved meanwhile, so it is kept: deleting a stored '
+        + divLabel(po._division) + ' order takes level 3 or admin in ' + divLabel(po._division) + '.', 'err');
+      if (!isTyping()) render();
+      return;
     }
 
     // An order the server has never stored is only on this screen, so there is
@@ -3782,7 +3811,7 @@ function orderRowsHTML(po) {
     '<td>' + statusSelectHTML(po) + meta + '</td>' +
     '<td style="text-align:center">' + docBtnHTML(po) + '</td>' +
     '<td style="text-align:center">' +
-      (capsFor(po._division).canDelete ? '<button class="del-btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" title="Delete order">&#10005;</button>' : '') +
+      (removeShown(po) ? '<button class="del-btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" title="Delete order">&#10005;</button>' : '') +
     '</td></tr>';
 
   const lines = open ? '<tr data-po-row="' + esc(po.id) + '">' + linesPanelHTML(po, COLS) + '</tr>' : '';
@@ -3819,7 +3848,7 @@ function orderCardHTML(po) {
     '<div class="card-actions">' +
       '<button class="btn" onclick="toggleLines(\'' + jsAttr(po.id) + '\')">' + (open ? 'Hide' : 'Edit') + ' details</button>' +
       '<button class="icon-btn' + (n ? ' has' : '') + '" data-docs-po="' + esc(po.id) + '" data-docs-card="1" onclick="openDocs(\'' + jsAttr(po.id) + '\')" style="padding:0.38rem 0.6rem">&#128206; ' + (n || 'Attach') + '</button>' +
-      (capsFor(po._division).canDelete ? '<button class="btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" style="color:var(--red)">Delete</button>' : '') +
+      (removeShown(po) ? '<button class="btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" style="color:var(--red)">Delete</button>' : '') +
     '</div>' +
     (open ? '<div style="margin-top:0.75rem;border-top:1px solid var(--border);padding-top:0.6rem">' + cardEditorHTML(po) + '</div>' : '') +
   '</div>';
