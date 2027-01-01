@@ -1160,6 +1160,9 @@ const labor = {
   // The Executive division's own Labor tab; no job page's tab is involved.
   tabs: 'any',
   dateField: 'last_worked',
+  // A row's job and job number are its job's on the Labor tab's list (load),
+  // so a filter on them narrows the read (engine.js jobsWantedFor).
+  jobFields: ['job', 'job_number'],
   fields: {
     division:     { type: 'text', need: 'full', label: 'Division' },
     employee:     { type: 'text', need: 'full', label: 'Employee' },
@@ -1189,11 +1192,26 @@ const labor = {
     const { jobs, failed } = await L.readJobs(c.sql, c.companyCode, scope.divisions);
     const unreadable = failed.map(f => f.key);
     const ok = new Map([...jobs].filter(([d]) => !unreadable.includes(d)));
-    const figures = await L.readFigures(c.sql, c.companyCode, ok, { from: scope.from || null, to: scope.to || null });
-    const rep = L.buildReport(figures, ok, failed);
     // Every job the Labor tab lists, for the engine's job-name check.
     const jobNames = [];
     for (const [d, m] of ok) if (scope.divisions.includes(d)) for (const j of m.values()) jobNames.push(j.name);
+    const per = { from: scope.from || null, to: scope.to || null };
+    // One-job reads (engine.js jobsWantedFor): only the jobs whose own name
+    // and number pass the query's job filters are read, each as a row here
+    // carries them. A job's rows are its own figures whatever else is read,
+    // but buildReport lists a division's people by their hours on EVERY
+    // listed job: so those hours are read too, in the same statement
+    // (readJobFigures, one snapshot), and the rows come in the order the
+    // whole read gives them.
+    const wanted = typeof scope.jobsWanted === 'function' ? scope.jobsWanted(jobNames) : null;
+    let figures;
+    if (!wanted) {
+      figures = await L.readFigures(c.sql, c.companyCode, ok, per);
+    } else {
+      const keep = new Map([...ok].map(([d, m]) => [d, new Map([...m].filter(([, j]) => wanted({ job: j.name, job_number: j.number || null })))]));
+      figures = await L.readJobFigures(c.sql, c.companyCode, keep, ok, per);
+    }
+    const rep = L.buildReport(figures, ok, failed);
     const rows = [];
     for (const div of rep.divisions) {
       if (!scope.divisions.includes(div.key) || unreadable.includes(div.key)) continue;

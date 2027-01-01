@@ -123,6 +123,23 @@ async function firstYear(sql, co) {
 
 // What each grouping set is, by GROUPING(d, emp, job, cc, jc, mo).
 const SETS = { 15: 'person', 7: 'job', 11: 'code', 13: 'class', 14: 'month', 31: 'division', 63: 'company' };
+const SET = name => Number(Object.keys(SETS).find(k => SETS[k] === name));
+
+// The entries every figure counts (an entry, above: labor hours above zero),
+// on the jobs named at `keys` as division|id, in the period at $3 and $4:
+// each read's FROM and WHERE, word for word, so no two reads can count
+// different entries.
+const ENTRIES = keys => `FROM   daily_tracking dt
+      WHERE  dt.company_code = $1
+        AND  dt.labor_hours > 0
+        AND  (dt.division || '|' || dt.project_id) = ANY(${keys}::text[])
+        AND  ($3::date IS NULL OR dt.date >= $3::date)
+        AND  ($4::date IS NULL OR dt.date <= $4::date)`;
+const keysOf = jobs => {
+  const keys = [];
+  for (const [d, m] of jobs) for (const id of m.keys()) keys.push(`${d}|${id}`);
+  return keys;
+};
 
 /**
  * Every figure the tab shows, in one read: each division's, each employee's
@@ -130,8 +147,7 @@ const SETS = { 15: 'person', 7: 'job', 11: 'code', 13: 'class', 14: 'month', 31:
  * month. `per`: { from, to } (either may be null: all time).
  */
 async function readFigures(sql, co, jobs, per) {
-  const keys = [];
-  for (const [d, m] of jobs) for (const id of m.keys()) keys.push(`${d}|${id}`);
+  const keys = keysOf(jobs);
   if (!keys.length) return [];
   return sql(`
     WITH r AS (
@@ -144,12 +160,7 @@ async function readFigures(sql, co, jobs, per) {
              dt.date,
              dt.labor_hours::float8 AS h,
              dt.rate::float8 AS rate
-      FROM   daily_tracking dt
-      WHERE  dt.company_code = $1
-        AND  dt.labor_hours > 0
-        AND  (dt.division || '|' || dt.project_id) = ANY($2::text[])
-        AND  ($3::date IS NULL OR dt.date >= $3::date)
-        AND  ($4::date IS NULL OR dt.date <= $4::date)
+      ${ENTRIES('$2')}
     )
     SELECT GROUPING(d, emp, job, cc, jc, mo) AS g, d, emp, job, cc, jc, mo,
            SUM(h) AS hours,
@@ -168,6 +179,56 @@ async function readFigures(sql, co, jobs, per) {
     WHERE  emp <> ''
     GROUP  BY GROUPING SETS ((d, emp), (d, emp, job), (d, emp, cc), (d, emp, jc), (d, emp, mo), (d), ())`,
   [co, keys, per.from || null, per.to || null]);
+}
+
+/**
+ * Mathis's labor read of only the jobs a question names
+ * (mathis-data/company.js): readFigures' job rows (set 'job') for `jobs`, and
+ * each employee's hours in each division over `every` (set 'person': the
+ * hours buildReport ranks a division's people by, so they are ranked as the
+ * whole read, readFigures over `every`, ranks them). ONE statement, so one
+ * snapshot: an entry saved while it runs is in both parts or in neither, and
+ * nobody has job rows without their hours. The person rows carry the hours
+ * only; no other set is read. `jobs` is a part of `every`.
+ */
+async function readJobFigures(sql, co, jobs, every, per) {
+  const keys = keysOf(jobs);
+  if (!keys.length) return [];
+  return sql(`
+    WITH r AS (
+      SELECT dt.division AS d,
+             ${trimmed('dt.employee')} AS emp,
+             dt.project_id AS job,
+             dt.date,
+             dt.labor_hours::float8 AS h,
+             dt.rate::float8 AS rate
+      ${ENTRIES('$2')}
+    ),
+    e AS (
+      SELECT dt.division AS d,
+             ${trimmed('dt.employee')} AS emp,
+             dt.labor_hours::float8 AS h
+      ${ENTRIES('$5')}
+    )
+    SELECT ${SET('job')} AS g, d, emp, job,
+           SUM(h) AS hours,
+           SUM(h * rate) AS cost,
+           COUNT(*) FILTER (WHERE rate > 0)::int AS rate_n,
+           SUM(rate) FILTER (WHERE rate > 0) AS rate_sum,
+           MIN(rate) FILTER (WHERE rate > 0) AS rate_min,
+           MAX(rate) FILTER (WHERE rate > 0) AS rate_max,
+           COUNT(DISTINCT date)::int AS days,
+           TO_CHAR(MIN(date), 'YYYY-MM-DD') AS first,
+           TO_CHAR(MAX(date), 'YYYY-MM-DD') AS last
+    FROM   r
+    WHERE  emp <> ''
+    GROUP  BY d, emp, job
+    UNION ALL
+    SELECT ${SET('person')}, d, emp, NULL, SUM(h), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    FROM   e
+    WHERE  emp <> ''
+    GROUP  BY d, emp`,
+  [co, keys, per.from || null, per.to || null, keysOf(every)]);
 }
 
 // To a millionth: past the sums' floating-point noise, short of anything shown.
@@ -320,5 +381,5 @@ function periodFrom(q, today) {
 module.exports = {
   TZ, todayIn, LABOR_DIVISIONS, ENTRY_LIMIT, SETS,
   personKey, periodFrom, isDate,
-  readJobList, readJobs, firstYear, readFigures, buildReport, readEntries,
+  readJobList, readJobs, firstYear, readFigures, readJobFigures, buildReport, readEntries,
 };

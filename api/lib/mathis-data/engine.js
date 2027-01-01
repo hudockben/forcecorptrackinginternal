@@ -1108,6 +1108,69 @@ function unlistedJobNameAsked(ds, plan, listed) {
   });
 }
 
+// ── One-job reads ─────────────────────────────────────────────────────────
+//
+// A question about one job (or a few) used to read every listed job's rows
+// and keep that job's only after the load: slow, and on a read with a row
+// ceiling (daily_entries' DAILY_ROW_CAP) a company's newer entries could
+// push the asked-for job's older ones out of the read. A dataset whose rows
+// each belong to one job on the job lists its loader reads may declare
+// `jobFields`: the fields every row takes from its job's record alone (the
+// job's name, its number), so a row's value there is its job's. Its loader
+// is then handed `scope.jobsWanted`, and may leave out of its read the jobs
+// no row of which could be in the answer.
+//
+// THE RULE. A row is in the answer only if every filter passes on it (the
+// filters are ANDed; there is no OR). For a filter on a jobFields field, the
+// row's value is its job's value, shaped by cleanValue exactly as the row
+// will be, so matches() over the job's own values answers for every row of
+// that job. A job that fails such a filter has no row in the answer, and
+// leaving its id out of the read changes nothing in it. So a job is kept iff
+// every such filter passes on its own values — the engine's own matches()
+// and cleanValue(), nothing written twice — and it narrows only where that
+// is decided by the job record alone:
+//   - only filters on jobFields with eq, in, contains or starts_with. A
+//     negation (ne, not_in, not_contains), a blank test, a range, or any
+//     filter on another field (a row's cost code, employee, date, text)
+//     narrows nothing; with no filter of the first kind nothing is narrowed.
+//   - never where a job name asked for (a jobName filter, NAME_OPS) matches
+//     no listed job — a misspelt, archived or unlisted name. The answer is
+//     then worked out from every row read (jobNameCorrection takes its
+//     candidates from the rows in read order before the lists), so that
+//     read stays whole, exactly as it was.
+// Narrowing only ever removes ids from the ones the loader already read off
+// the lists for the divisions this login was cleared for; it never adds one,
+// and the division, level and tab scoping is untouched. Where no job is left
+// the read finds no rows, which is what the filter would have left.
+//
+// jobsWanted(listed) → null (read every listed job, as before) or a test of
+// one job's row values ({ [field]: value } for the jobFields), true to keep.
+// `listed` must be the job names the loader hands back as `jobNames`: the
+// engine checks, and reads again without narrowing where they differ. A
+// jobFields field is one the loader never holds back on a row (heldOn).
+const NARROW_OPS = new Set(['eq', 'in', 'contains', 'starts_with']);
+// Test-only: scripts/test-mathis-one-job-reads-sql.js turns this off to run
+// the read every listed job takes beside the narrowed one. Never at run time.
+const oneJobReads = { on: true };
+
+function jobsWantedFor(ds, plan) {
+  if (!oneJobReads.on || !Array.isArray(ds.jobFields) || !ds.jobFields.length) return null;
+  const by = plan.filters.filter(f => ds.jobFields.includes(f.field) && NARROW_OPS.has(f.op));
+  if (!by.length) return null;
+  return listed => {
+    const names = (Array.isArray(listed) ? listed : []).map(n => cleanValue('text', n)).filter(Boolean);
+    if (unlistedJobNameAsked(ds, plan, names)) return null;
+    return job => {
+      if (!job || typeof job !== 'object') return true;
+      const o = {};
+      for (const f of by) o[f.field] = cleanValue(ds.fields[f.field].type, job[f.field], ds.fields[f.field].cap);
+      return by.every(f => matches(o, f));
+    };
+  };
+}
+
+const sameList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
+
 const ARCHIVED_JOB_LIMIT = '`archivedJobs` names a job asked for that is ARCHIVED: it is off the job list, so none of its figures are in these rows. Say it is archived and that the Jobs tab lists it under Archived jobs — never that it has nothing, and never answer with another job.';
 const UNREAD_FIGURES_LIMIT = '`unreadFigures` names something that could not be read just now on rows that ARE here: every row is in the answer, but the figure it gives is blank (null) on them. Say that figure could not be read — never 0, never "none", and never that the rows are missing. A filter or group on it could not be applied, so an empty answer filtered on it is "could not be read", not none.';
 
@@ -1302,15 +1365,32 @@ async function runQuery(c, registry, input) {
   // division that could not be read comes back in `unreadable`, never as no
   // rows.
   let loaded;
+  // One-job reads (jobsWantedFor): the job names a loader narrowed its read
+  // with, held against the names it hands back.
+  const jobsWanted = jobsWantedFor(ds, plan);
+  let narrowedWith = null;
+  const scopeOf = narrow => ({
+    divisions: ds.divisions ? allowed : null,
+    from: plan.dateFrom, to: plan.dateTo,
+    tiers: new Map(allowed.map(d => [d, reach.get(d)])),
+    // The fields this query touches: a loader may skip a read that only
+    // fields not asked for would use. Never a reason to give one more.
+    fields: [...plan.touched],
+    ...(narrow && jobsWanted ? {
+      jobsWanted: listed => {
+        const test = jobsWanted(listed);
+        if (test) narrowedWith = listed;
+        return test;
+      },
+    } : {}),
+  });
   try {
-    loaded = await ds.load(c, {
-      divisions: ds.divisions ? allowed : null,
-      from: plan.dateFrom, to: plan.dateTo,
-      tiers: new Map(allowed.map(d => [d, reach.get(d)])),
-      // The fields this query touches: a loader may skip a read that only
-      // fields not asked for would use. Never a reason to give one more.
-      fields: [...plan.touched],
-    });
+    loaded = await ds.load(c, scopeOf(true));
+    if (narrowedWith && !sameList(narrowedWith, loaded && loaded.jobNames)) {
+      console.error(`[mathis-data] ${ds.key}: narrowed with job names other than the ones it read; reading every listed job`);
+      narrowedWith = null;
+      loaded = await ds.load(c, scopeOf(false));
+    }
   } catch (err) {
     // A loader that knows its record does not hold what was asked (not a
     // failed read) says so in its own words.
@@ -1790,6 +1870,14 @@ function checkDataset(ds) {
   if (ds.dateField && (!ds.fields[ds.dateField] || ds.fields[ds.dateField].type !== 'date')) {
     throw new Error(`${where}: dateField must be a date field`);
   }
+  // One-job reads (jobsWantedFor): the fields a row takes from its job's
+  // record alone, each a text field of the dataset.
+  if (ds.jobFields != null) {
+    if (!Array.isArray(ds.jobFields) || !ds.jobFields.length
+      || !ds.jobFields.every(f => typeof f === 'string' && ds.fields[f] && ds.fields[f].type === 'text')) {
+      throw new Error(`${where}: jobFields lists the text fields a row takes from its job's record alone`);
+    }
+  }
   // A dataset whose rows turn on who is asking beyond the division and
   // level its query keys record (a crew list named only where it is held,
   // rows a tab shows) says so, and which keys record it: shapedBy(authz,
@@ -1884,6 +1972,8 @@ module.exports = {
   cleanValue,
   normalise,
   jobNameCorrection,
+  jobsWantedFor,
+  _oneJobReads: oneJobReads,
   runQuery,
   describeFor,
   checkDataset,
