@@ -71,7 +71,7 @@ const LIFTED = [
   'function _walRead() {',
   'function _walWrite(wal) {',
   'function _walAdd(id, entry) {',
-  'function _walRemove(id) {',
+  ['function _walRemove(id, onlyTs) {', 'function _walRemove(id) {'],
   'async function _walReplay() {',
   'function drPost(projectId, row) {',
   ['async function drPostBulk(projectId, allRows, opts) {', 'async function drPostBulk(projectId, allRows) {'],
@@ -79,7 +79,11 @@ const LIFTED = [
   'function _drFlushPending() {',
 ];
 // This build's: where it is missing (an older build), each check of it fails.
-const LIFTED_NEW = ['function _drSayRefused(r, rowId, projectId, isNew) {'];
+const LIFTED_NEW = ['function _drSayRefused(r, rowId, projectId, isNew) {',
+  // The log merged with another window's writes (two windows of a job page).
+  'function _walParse(text) {', 'function _walMerge(seenText, mine, nowText) {', 'function _walSync(text) {',
+  'function _walLocks() {', 'function _walHoldTab() {', 'function _walTheirs(entry) {', 'async function _walMaySend(id, entry, now, claims) {',
+  'function _walRecheckLeft(was, wal) {', 'function _walMoneyLeftOut(entry) {'];
 
 /** A fresh page: its functions, a log of what it showed, and fetch answered by `answer(url, opts)`. */
 function pageOf(src, answer) {
@@ -132,6 +136,8 @@ function pageOf(src, answer) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   const prelude = `var _drInflight = 0; var _drSaveHideTimer = null; var _walCache = null; var _walReplaying = false;
+var _walSeen = null; var _walTabHeld = null; var _walGone = new Map(); var _WAL_TAB = 'tab-test'; var _WAL_TAB_BEFORE = null;
+var _WAL_THEIRS_MS = 15 * 1000; var _walTried = new Map(); var _walRefused = new Map(); var _walBeforeOpen = false; var _walLoadDone = false;
 var _aggCacheRowCount = 0; var _projSubAggCacheRowCount = 0;
 var _WAL_KEY = 'fct_dr_wal_turf@TST'; var _WAL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;`;
   const shim = `_drShowSave = function (state, text) { __shown.push(state + ': ' + text); };`;

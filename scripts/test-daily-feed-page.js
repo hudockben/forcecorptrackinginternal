@@ -169,7 +169,8 @@ const feedOf = src => {
   return a >= 0 && b > a ? src.slice(a, src.indexOf('\n', b) + 1) : null;
 };
 const PAGE_FNS = ['uid', '_drShowSave', '_drSaveStart', '_drSaveOk', '_drSaveFail', '_fetchRetry', '_drSayRefused',
-  '_walRead', '_walWrite', '_walAdd', '_walRemove', '_walReplay', '_drIsInjectedRow', '_drDropRowLocally', '_drOut',
+  '_walParse', '_walMerge', '_walRead', '_walWrite', '_walSync', '_walRecheckLeft', '_walAdd', '_walRemove', '_walLocks', '_walHoldTab',
+  '_walTheirs', '_walOwedHere', '_walMoneyLeftOut', '_walMaySend', '_walReplay', '_drIsInjectedRow', '_drDropRowLocally', '_drOut',
   'drGetAll', '_drTrackWrite', '_drWaitForWrites', '_drMarkDeleted', '_drForgetRow', '_drPoJobOf', 'drPost', '_drPutNow',
   'drPutDebounced', 'drPutNow', 'drDelete', 'drDeleteBySubCode', '_poRowDelete', '_poSplits', '_poSplitById', '_poLineJob',
   '_lineAmt', '_lineTaxPct', '_lineTax', '_lineUnitCostWithTax', '_detachLinkedRows', 'deleteDailyRowsBySubCode', 'reloadDailyRows'];
@@ -244,6 +245,9 @@ function page(who, perm = { canSeeJobCost: true, canEdit: true }) {
     var _deletedRowIds = new Set(), _drRowWrites = {}, _drSaveTimers = {}, _drSavePending = {}, _drDeletesOwed = new Set();
     var _DR_WRITE_WAIT_MS = 2000;
     var _WAL_KEY = 'fct_dr_wal_turf@TST', _WAL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000, _walCache = null, _walReplaying = false;
+    // The log as last read or written, this window's lock, what it removed, its name (two windows of a job page).
+    var _walSeen = null, _walTabHeld = null, _walGone = new Map(), _WAL_TAB = 'tab-test', _WAL_TAB_BEFORE = null,
+      _WAL_THEIRS_MS = 15 * 1000, _walTried = new Map(), _walRefused = new Map(), _walBeforeOpen = false, _walLoadDone = false;
     var _drInflight = 0, _drSaveHideTimer = null;
     var projectsList = [], archivedProjects = [], purchaseOrders = [], truckingEntries = [], inventoryEntries = [];
     var dailyViewProjId = 'job-a', activeTab = 'daily', _projectsLoaded = true, _AUTO_REPORT = false;
