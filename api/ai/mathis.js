@@ -108,7 +108,11 @@ const DAILY_TURN_CAP    = null;
 // full each turn — ten exchanges is the point where that is still small beside
 // the digest it travels with.
 const HISTORY_MESSAGES  = 20;
-const MAX_MESSAGE_CHARS = 2000;
+// The longest question (part 1a, from 2,000): a spec paragraph or an email
+// pasted whole. The widget's box holds the same (MAX_CHARS in mathis.js) and
+// offers anything longer as an attached text file; an older page's box holds
+// 2,000 and never sends more.
+const MAX_MESSAGE_CHARS = 12000;
 // A follow-up whose shared conversation this reader cannot open now (sharing
 // PR 6): the same one answer the Mathis page's shared reads give.
 const SEED_NOT_AVAILABLE = 'This conversation isn\'t available.';
@@ -763,7 +767,7 @@ module.exports = async (req, res) => {
   const message = String(body.message == null ? '' : body.message).trim();
   if (!message) return res.status(400).json({ error: 'message is required' });
   if (message.length > MAX_MESSAGE_CHARS) {
-    return res.status(400).json({ error: `Question is too long — keep it under ${MAX_MESSAGE_CHARS} characters.` });
+    return res.status(400).json({ error: `That question is too long: a question can be up to ${MAX_MESSAGE_CHARS.toLocaleString('en-US')} characters. Attach anything longer as a text file.` });
   }
 
   const sql = neon(process.env.DATABASE_URL);
@@ -1064,6 +1068,14 @@ module.exports = async (req, res) => {
   const wantsSSE = body.stream === true
     || String(req.headers.accept || '').includes('text/event-stream');
   const sink = wantsSSE ? stream_.sseSink(res) : stream_.jsonSink(res);
+  // Part 1a: the chat this question is going into, and the last message in
+  // it before this turn, said before any words: a page whose connection
+  // breaks part-way keeps the chat, and finds this turn's answer once it is
+  // stored rather than asking again (a second paid run, the question and
+  // answer stored twice). Older widgets ignore it.
+  if (threadId && threadOwned) {
+    sink.turn({ threadId, after: historyIds.reduce((a, id) => (Number(id) > a ? Number(id) : a), 0) });
+  }
 
   // What the asking widget can draw. A claim from the browser, so it only
   // ever narrows: a tool it unlocks still re-checks every level it reads.
@@ -1981,6 +1993,9 @@ module.exports = async (req, res) => {
   const storedQuestion = attachments.length
     ? `${message}\n${attachments.map(tools_.attachmentNote).join('\n')}`
     : message;
+  // The stored question's and answer's ids (share_.writeTurn), for the done
+  // frame: only when the turn was stored.
+  let stored = null;
   const turnWritten = (async () => {
     if (threadId && threadOwned) {
       // The rest of the turn's keys (../lib/mathis-share.js): the question's
@@ -2011,7 +2026,7 @@ module.exports = async (req, res) => {
       // the answer has still been shown.
       try {
         const tracked = share_.tracksHere();
-        await share_.writeTurn(sql, {
+        stored = await share_.writeTurn(sql, {
           threadId, companyCode: authz.companyCode, userId: authz.userId,
           question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
           attachmentIds: attachments.map(a => Number(a.id)),
@@ -2060,6 +2075,11 @@ module.exports = async (req, res) => {
     ...(sharedUnseen !== undefined ? { sharedUnseen } : {}),
     // docs8 E: files shared with this login it has not opened yet, only when there are some.
     ...(taggedNow > 0 ? { tagged: taggedNow } : {}),
+    // Part 1a: the ids of the question and answer just stored, only when
+    // they were (a thumb, an edit or a recall can then point at them).
+    // Older pages ignore them.
+    ...(stored && stored.stored && Number.isSafeInteger(stored.questionId) && Number.isSafeInteger(stored.answerId)
+      ? { questionId: stored.questionId, answerId: stored.answerId } : {}),
   });
 };
 

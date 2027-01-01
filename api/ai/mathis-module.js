@@ -7,7 +7,8 @@
  *                       pinned one is listed even when older than the newest 60
  *   GET    ?id=N        one of them: the words of each turn (an answer that
  *                       used something the caller can no longer open reads
- *                       share.WITHHELD_TEXT, with withheld: true)
+ *                       share.WITHHELD_TEXT, with withheld: true), each with
+ *                       its message id and turnNo
  *   DELETE ?id=N        forget one of them
  *   POST   { action: 'pin' | 'unpin', id }
  *                       pin or unpin one of them for the caller (idempotent;
@@ -757,6 +758,16 @@ function pulseFor(c, authz, scope) {
   return pending;
 }
 
+/** A stored message's id and turn number, where they are whole numbers. */
+function messageIds(m) {
+  const out = {};
+  const id = Number(m && m.id);
+  const turn = Number(m && m.turn_no);
+  if (Number.isSafeInteger(id) && id > 0) out.id = id;
+  if (Number.isSafeInteger(turn) && turn > 0) out.turnNo = turn;
+  return out;
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
@@ -1043,13 +1054,15 @@ module.exports = async (req, res) => {
       const window = msgs.slice().reverse();
       return res.status(200).json(Object.assign({
         thread: { id: Number(t.id), division: t.division, createdAt: t.created_at, updatedAt: t.updated_at },
-        messages: msgs.map((m, i) => (states[i] === 'withheld'
+        // Each message's id and turn number (part 1a, additive: older pages
+        // ignore them), the person's own conversation only, as above.
+        messages: msgs.map((m, i) => Object.assign(states[i] === 'withheld'
           ? { role: 'assistant', content: share.WITHHELD_TEXT, createdAt: m.created_at, withheld: true }
           : {
             role: m.role === 'user' ? 'user' : 'assistant',
             content: String(m.content == null ? '' : m.content),
             createdAt: m.created_at,
-          })).reverse(),
+          }, messageIds(m))).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,
       }, mine ? { turns: mine.turns } : {}, mine && mine.share ? {
         share: share.ownShareView(mine.share, window, mine.turns, msgs.length >= MESSAGE_LIMIT),

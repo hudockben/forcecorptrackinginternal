@@ -5,6 +5,8 @@
  * "That answer was wrong." Recorded rather than felt.
  *
  * Body: { verdict: 'up' | 'down', threadId?, division?, asked, answered, digests?, note? }
+ * (the widget's "What went wrong?" box sends its reasons and note as `note`;
+ * a `messageId` it sends is not read yet)
  *
  * mathis_gaps already records what Mathis could not answer. This is the harder
  * half: a wrong answer looks exactly like a right one until somebody who knows
@@ -27,7 +29,11 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, normalizeDivision } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 
-const MAX_TEXT    = 4000;   // a question and a reply, generously
+// A question and a reply, whole: the thumbs-down box tells the person that
+// flagged answers keep their words (part 1a), so a question of up to 12,000
+// characters (MAX_MESSAGE_CHARS in ./mathis.js) and a long answer are kept as
+// they were, not cut at 4,000.
+const MAX_TEXT    = 64 * 1024;
 const MAX_NOTE    = 1000;
 const MAX_DIGESTS = 64 * 1024;
 

@@ -1142,6 +1142,19 @@
     #mathis-module .mathis-act.off { color: #b91c1c; }
     #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #d7dde4; text-decoration: none; }
     #mathis-module .mathis-src .mathis-act:hover { border-color: #16a34a; }
+    /* The quiet row under an answer (m41): icons close together, a pressed
+       thumb filled (up in the app green, down in the text's ink); More's
+       items in the text's ink. */
+    #mathis-module .mathis-acts.mathis-quiet { gap: 2px; }
+    #mathis-module .mathis-ico:hover { text-decoration: none; background: #eff2f7; }
+    #mathis-module .mathis-thumb.up[aria-pressed="true"] { color: #15803d; }
+    #mathis-module .mathis-thumb.down[aria-pressed="true"] { color: var(--text); }
+    #mathis-module .mathis-more-menu .mathis-more-item { color: var(--text); font-size: 13px; white-space: normal; }
+    #mathis-module .mathis-more-menu .mathis-more-item:hover { text-decoration: none; background: #f3f5f8; }
+    /* "What went wrong?" and the long-question line take the page's own
+       colours through its variables (--card, --border, --text, --amber). */
+    #mathis-module .mathis-long button { border-color: #d5dbe3; background: #fff; }
+    #mathis-module .mathis-long .mathis-long-go { color: #15803d; }
     /* The row in the prompt box: "Ask about [All divisions ▾]", or the chosen
        divisions and Change (restyled under "The prompt box" above). */
     #mathis-module .mathis-focus { color: var(--muted); }
@@ -1427,10 +1440,17 @@
        button), its first-visit hint says "choose divisions to narrow your
        question" and never mentions a map; m39: a read the question did not
        ask to see waits under the answer in a closed "Show the data", with
-       what changes a figure's meaning in view beside it; m32-m37, m40 and
-       m41 are other work's). The site plan (mathis-neurons.js, n10 and
-       before) is gone: nothing is drawn behind the page. -->
-  <script src="mathis.js?v=m39" defer></script>
+       what changes a figure's meaning in view beside it; m41: controls
+       like Claude's — one quiet row of icons under every answer, reopened
+       ones too (Copy, thumbs up, thumbs down with "What went wrong?", and
+       More (⋯) holding "Show the figures I used" or "Ask again for today's
+       figures"), a question kept in the box with "Try again" when no answer
+       comes, questions of up to 12,000 characters with anything longer
+       offered as an attached text file, and New chat and the earlier words
+       in the small window; m32-m37 and m40 are other work's). The site plan
+       (mathis-neurons.js, n10 and before) is gone: nothing is drawn behind
+       the page. -->
+  <script src="mathis.js?v=m41" defer></script>
 </head>
 <body>
 

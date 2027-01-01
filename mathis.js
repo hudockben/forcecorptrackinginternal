@@ -31,7 +31,7 @@
 
   var Z = 10070;                       // report-email.js sits at 10050
   var NAME = 'Mathis';
-  var MAX_CHARS = 2000;                // mirrors MAX_MESSAGE_CHARS in api/ai/mathis.js
+  var MAX_CHARS = 12000;               // mirrors MAX_MESSAGE_CHARS in api/ai/mathis.js (m41: from 2,000)
 
   function token() { return localStorage.getItem('fct_token') || ''; }
 
@@ -682,16 +682,90 @@
     '.mathis-card.danger .mathis-card-ti{flex:1 1 100%;max-width:none;height:40px}',
     '.mathis-card.danger .mathis-card-go .mathis-cbtn{flex:1 1 0;min-height:40px}}',
     '@media(forced-colors:active){.mathis-cbtn:focus-visible,.mathis-card-res:focus-visible{outline:2px solid CanvasText}}',
+    // ── Under an answer (m41): one quiet row of icons (quietRow) ──
+    // Copy, thumbs up, thumbs down, and More (⋯) when it has anything in
+    // it. Slate at rest, a soft grey square under the pointer; a thumb
+    // pressed is filled (up in the app green, down in the text's own ink,
+    // never red: red is for deletes). Neutral greys, so the same rules read
+    // on the dark job pages and on the white Mathis page.
+    '.mathis-acts.mathis-quiet{gap:2px;margin-left:-5px}',
+    '.mathis-ico{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;padding:0 6px;',
+    'border-radius:7px;background:none;border:none;color:var(--muted,#8b8b9a);cursor:pointer;font:12px system-ui,-apple-system,sans-serif}',
+    '.mathis-ico svg{width:16px;height:16px;flex:0 0 auto}',
+    '.mathis-ico:hover{background:rgba(127,127,127,.14);color:var(--text,#e0e0e0)}',
+    '.mathis-ico:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:1px}',
+    '.mathis-ico[disabled]{cursor:default}',
+    '.mathis-ico[disabled]:hover{background:none}',
+    '.mathis-thumb[aria-pressed=true] svg{fill:currentColor}',
+    '.mathis-thumb.up[aria-pressed=true]{color:var(--green,#22c55e)}',
+    '.mathis-thumb.down[aria-pressed=true]{color:var(--text,#e0e0e0)}',
+    '.mathis-ico .mathis-ico-said{font-size:11.5px}',
+    '.mathis-ico[hidden],.mathis-more-menu[hidden]{display:none}',
+    // More (⋯): a small list under the row, in the page's flow, so it is
+    // never cut off at the edge of the conversation.
+    '.mathis-more-menu{display:flex;flex-direction:column;align-items:stretch;width:max-content;max-width:100%;margin-top:4px;padding:4px;',
+    'border:1px solid var(--border,#2a2a35);border-radius:9px;background:var(--card,#14141c);box-shadow:0 6px 18px rgba(0,0,0,.12)}',
+    '.mathis-more-menu .mathis-more-item{display:block;text-align:left;padding:6px 10px;border-radius:6px;font-size:12.5px;color:var(--text,#e0e0e0);white-space:normal}',
+    '.mathis-more-menu .mathis-more-item:hover,.mathis-more-menu .mathis-more-item:focus-visible{background:rgba(127,127,127,.14);text-decoration:none;outline:none}',
+    '@media (pointer:coarse){.mathis-ico{min-width:40px;height:40px}.mathis-more-menu .mathis-more-item{min-height:40px}}',
+    // "What went wrong?" (a thumbs-down): one-tap reasons, a note line, who
+    // may read it, Send and Cancel. Reset from the job pages' own input and
+    // button rules (full width, 48 px, capitals), as the briefing switch is.
+    '#mathis-panel .mathis-why{margin-top:8px;padding:12px 13px;border:1px solid var(--border,#2a2a35);border-radius:10px;',
+    'background:var(--card,#14141c);white-space:normal;font:12.5px/1.45 system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0);max-width:520px}',
+    '#mathis-panel .mathis-why-t{display:block;font-weight:600;margin:0 0 8px;font-size:13px}',
+    '#mathis-panel .mathis-why-rs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}',
+    '#mathis-panel .mathis-why-r{display:inline-flex;align-items:center;width:auto;min-height:28px;height:auto;margin:0;padding:2px 11px;border-radius:999px;',
+    'border:1px solid var(--border,#2a2a35);background:none;color:var(--text,#e0e0e0);font:12px/1.3 system-ui,-apple-system,sans-serif;',
+    'text-transform:none;letter-spacing:normal;cursor:pointer}',
+    '#mathis-panel .mathis-why-r:hover{border-color:var(--green,#22c55e)}',
+    '#mathis-panel .mathis-why-r[aria-pressed=true]{border-color:var(--green,#22c55e);background:rgba(34,197,94,.12)}',
+    '#mathis-panel .mathis-why-r:focus-visible,#mathis-panel .mathis-why-b:focus-visible,#mathis-panel .mathis-why-note:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:1px}',
+    '#mathis-panel .mathis-why-note{display:block;box-sizing:border-box;width:100%;min-height:32px;height:auto;margin:0;padding:6px 9px;border-radius:7px;',
+    'border:1px solid var(--border,#2a2a35);background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);font:12.5px/1.4 system-ui,-apple-system,sans-serif;',
+    'text-transform:none;letter-spacing:normal;box-shadow:none}',
+    '#mathis-panel .mathis-why-who{margin:8px 0 0;font-size:11.5px;line-height:1.45;color:var(--muted,#8b8b9a)}',
+    '#mathis-panel .mathis-why-go{display:flex;gap:8px;align-items:center;margin-top:10px}',
+    '#mathis-panel .mathis-why-b{width:auto;min-height:30px;height:auto;margin:0;padding:4px 13px;border-radius:8px;font:600 12px system-ui,-apple-system,sans-serif;',
+    'text-transform:none;letter-spacing:normal;cursor:pointer;border:1px solid var(--border,#2a2a35);background:none;color:var(--text,#e0e0e0)}',
+    '#mathis-panel .mathis-why-b.send{background:#16a34a;border-color:#16a34a;color:#fff}',
+    '#mathis-panel .mathis-why-b[disabled]{opacity:.55;cursor:default}',
+    '#mathis-panel .mathis-why-said{font-size:11.5px;color:var(--muted,#8b8b9a)}',
+    '#mathis-panel .mathis-why-said.err{color:var(--amber,#fbbf24)}',
+    '@media (pointer:coarse){#mathis-panel .mathis-why-r,#mathis-panel .mathis-why-b{min-height:40px}#mathis-panel .mathis-why-note{min-height:40px}}',
+    // "Try again" beside a failed request; the long-question line over the box.
+    '.mathis-retry{display:inline-flex;align-items:center;margin-left:8px;padding:2px 10px;min-height:26px;border-radius:7px;cursor:pointer;',
+    'border:1px solid currentColor;background:none;color:inherit;font:600 12px system-ui,-apple-system,sans-serif}',
+    '.mathis-retry:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:1px}',
+    '@media (pointer:coarse){.mathis-retry{min-height:40px}}',
+    '.mathis-long{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;font-size:11.5px;color:var(--amber,#fbbf24)}',
+    '.mathis-long button{background:none;border:1px solid var(--border,#2a2a35);border-radius:7px;padding:2px 9px;min-height:26px;cursor:pointer;',
+    'font:600 11.5px system-ui,-apple-system,sans-serif;color:var(--green,#22c55e)}',
+    '.mathis-long button:hover{border-color:var(--green,#22c55e)}',
+    '.mathis-long .mathis-long-x{color:var(--muted,#8b8b9a);font-weight:400}',
+    '.mathis-long button:focus-visible{outline:2px solid var(--green,#22c55e);outline-offset:1px}',
+    '@media (pointer:coarse){.mathis-long button{min-height:40px}}',
+    // New chat in the small window's head.
+    '.mathis-new{font-size:11px;background:none;color:var(--muted,#8b8b9a);border:1px solid var(--border,#2a2a35);border-radius:5px;padding:1px 6px;cursor:pointer}',
+    '.mathis-new:hover,.mathis-new:focus-visible{color:var(--text,#e0e0e0);border-color:var(--green,#22c55e);outline:none}',
+    '.mathis-new[disabled]{opacity:.5;cursor:default}',
+    '@media (pointer:coarse){.mathis-new{padding:5px 9px}}',
+    // A phone: the window's head keeps each button on one line (the
+    // division's name gives way first), and the close button is a 40 px target.
+    '.mathis-head .mathis-new,.mathis-head .mathis-full,.mathis-head .mathis-brief-btn{white-space:nowrap;flex:0 0 auto}',
+    '.mathis-where{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '@media (max-width:420px){.mathis-head{gap:6px;padding:8px 4px 8px 11px}.mathis-x{min-width:40px;min-height:40px}}',
     // Never on paper. Every page that loads Mathis prints its reports with
     // window.print(), and a fixed-position element prints on each page it
     // overlays — the nudge came out as an empty card over the report's rows.
     // The module page IS the panel, so there it prints.
     '@media print{#mathis-launch,#mathis-nudge,#mathis-panel:not(.mathis-embed){display:none!important}',
     // Nor the controls by the prompt: the scope row ("Ask about … Change").
-    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts,.mathis-embed .mathis-focus{display:none}}'
+    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts,.mathis-embed .mathis-focus,.mathis-embed .mathis-more-menu,.mathis-embed .mathis-why,',
+    '.mathis-embed .mathis-retry{display:none}}'
   ].join('');
 
-  var log, input, sendBtn, panel, whereEl, attachEl, clipBtn, fileIn;
+  var log, input, sendBtn, panel, whereEl, attachEl, clipBtn, fileIn, newBtn;
 
   /* ── The document library, from the panel ─────────────────────────────
    * The paperclip uploads a file to the library through its own endpoint
@@ -712,11 +786,24 @@
   var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
     '5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+  // The quiet row's icons (m41): drawn by this file, never from a server.
+  function rowIcon(paths) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths + '</svg>';
+  }
+  var COPY_SVG = rowIcon('<rect width="13" height="13" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>');
+  var COPIED_SVG = rowIcon('<path d="M20 6 9 17l-5-5"/>');
+  var UP_SVG = rowIcon('<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 ' +
+    '2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>');
+  var DOWN_SVG = rowIcon('<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 ' +
+    '2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>');
+  var MORE_SVG = rowIcon('<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>' +
+    '<circle cx="19" cy="12" r="1.2" fill="currentColor"/>');
   /* lineParts: the line's lines that say why a document went as "file
    * only", each with that document's id (one file's line, or its own line of
    * a batch's), so Read again making it readable takes its line away.
    * pasteMissed: something was pasted while a file uploaded (not taken). */
-  var attachState = { items: [], uploading: false, line: '', lineErr: false, lineParts: null, pasteMissed: false };
+  var attachState = { items: [], uploading: false, line: '', lineErr: false, lineParts: null, pasteMissed: false, long: null };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
   /* docs8 F1: the draft a pressed Save… asks to save (nextSave, until send()
@@ -1429,7 +1516,9 @@
       up.textContent = attachState.line;
       attachEl.appendChild(up);
     }
-    attachEl.hidden = !attachState.items.length && !attachState.line;
+    var long = longLine();
+    if (long) attachEl.appendChild(long);
+    attachEl.hidden = !attachState.items.length && !attachState.line && !long;
   }
   function setUp(text, isErr) {
     attachState.line = text ? String(text) : '';
@@ -1818,6 +1907,98 @@
       return !base || names.indexOf(base.toLowerCase()) >= 0;
     });
   }
+  /* ── A question longer than the box holds (m41) ──────────────────────
+   * Up to MAX_CHARS, as the server takes. Past that nothing is cut off
+   * without a word: a paste or a drop that would go past it is not put in
+   * the box; the line over the box says how long it is and, where the
+   * paperclip is offered, attaches it as a text file (the paperclip's own
+   * upload: to the person's library, private to them). Typing up to the
+   * limit says so too. attachState.long: { n, text } (text: what would
+   * become the file; null when there is none). */
+  var LONG_LIMIT_WORDS = thousands(MAX_CHARS);
+  function sayLong(L) {
+    attachState.long = L;
+    drawAttach();
+  }
+  function longLine() {
+    var L = attachState.long;
+    if (!L) return null;
+    var el = document.createElement('div');
+    el.className = 'mathis-long';
+    el.setAttribute('role', 'status');
+    var t = document.createElement('span');
+    var clip = attachOffered();
+    var can = Boolean(L.text) && clip;
+    t.textContent = L.text
+      ? 'That would make the question ' + thousands(L.n) + ' characters long. A question can be up to ' + LONG_LIMIT_WORDS +
+        ' characters, so it was not put in the box' + (can ? '.' : ' \u2014 shorten it, or split it into two questions.')
+      : 'A question can be up to ' + LONG_LIMIT_WORDS + ' characters.' +
+        (clip ? ' Anything longer can go as a text file with the paperclip.' : '');
+    el.appendChild(t);
+    if (can) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-long-go';
+      b.textContent = 'Attach it as a text file';
+      b.title = 'Added to your library, private to you, and attached to your next question';
+      b.disabled = attachState.uploading;
+      b.onclick = attachLongText;
+      el.appendChild(b);
+    }
+    var x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'mathis-long-x';
+    x.textContent = 'Dismiss';
+    x.onclick = function () { attachState.long = null; drawAttach(); if (input) input.focus(); };
+    el.appendChild(x);
+    return el;
+  }
+  function attachLongText() {
+    var L = attachState.long;
+    if (!L || !L.text || !attachOffered() || attachState.uploading) return;
+    var d = new Date();
+    var name = 'Pasted text ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' +
+      two(d.getHours()) + '.' + two(d.getMinutes()) + '.' + two(d.getSeconds()) + '.txt';
+    var f = null;
+    try { f = new File([L.text], name, { type: 'text/plain', lastModified: d.getTime() }); } catch (e) { f = null; }
+    attachState.long = null;
+    if (!f) { setUp('This browser could not make a text file of it.', true); return; }
+    drawAttach();
+    uploadAndAttach(f);
+  }
+  /* What the box would hold with `text` put in place of its selection. */
+  function lengthWith(text) {
+    var v = input.value || '';
+    var a = typeof input.selectionStart === 'number' ? input.selectionStart : v.length;
+    var b = typeof input.selectionEnd === 'number' ? input.selectionEnd : v.length;
+    return v.length - Math.max(0, b - a) + text.length;
+  }
+  function onLongText(e, text) {
+    if (!text) return;
+    var n = lengthWith(text);
+    if (n <= MAX_CHARS) return;
+    e.preventDefault();
+    sayLong({ n: n, text: text });
+  }
+  function onLongPaste(e) {
+    var cd = e.clipboardData;
+    if (!cd || input.disabled) return;
+    var text = '';
+    try { text = cd.getData('text/plain') || ''; } catch (err) { text = ''; }
+    onLongText(e, text);
+  }
+  function onLongDrop(e) {
+    var dt = e.dataTransfer;
+    if (!dt || carriesFiles(e) || input.disabled) return;
+    var text = '';
+    try { text = dt.getData('text/plain') || ''; } catch (err) { text = ''; }
+    onLongText(e, text);
+  }
+  /* The small window's New chat: not while an answer is arriving. */
+  function drawNewBtn() {
+    if (newBtn) newBtn.disabled = state.busy;
+  }
+
   function onPaste(e) {
     var cd = e.clipboardData;
     if (!cd || !attachOffered()) return;
@@ -2035,6 +2216,9 @@
     panel.innerHTML =
       '<div class="mathis-head"><b>' + NAME + '</b>' +
       '<span class="mathis-where" id="mathis-where"></span>' +
+      // A new conversation, in the small window too (m41). The Mathis page
+      // has its own New chat beside its list of chats.
+      (host ? '' : '<button class="mathis-new" type="button" title="Start a new chat">New chat</button>') +
       // The way to the full page from every division page. Not on a page
       // about the person's own entries, where there is nothing wider to ask:
       // left out there, or on the Safety Center built hidden (drawMode).
@@ -2116,7 +2300,18 @@
     input.addEventListener('input', function () {
       input.style.height = 'auto';
       input.style.height = Math.min(input.scrollHeight, state.embedded ? 160 : 110) + 'px';
+      // At the longest question the box says so; below it, the line goes.
+      var L = attachState.long;
+      if (input.value.length >= MAX_CHARS) { if (!L) sayLong({ n: input.value.length, text: null }); }
+      else if (L && !L.text) { attachState.long = null; drawAttach(); }
     });
+    // A paste or a drop of text that would take the question past the
+    // longest one: not cut off by the box, but said, with the offer to
+    // attach it as a text file (m41).
+    input.addEventListener('paste', onLongPaste);
+    input.addEventListener('drop', onLongDrop);
+    newBtn = panel.querySelector('.mathis-new');
+    if (newBtn) newBtn.onclick = function () { startNewChat(); };
 
     if (!host) watchReader();
     api = buildApi();
@@ -2505,13 +2700,7 @@
       newThread: function () {
         if (state.busy) return false;
         if (!state.open) toggle();
-        setShared(null);
-        forgetThread();
-        dropCards();
-        clearLog();
-        greet();
-        input.focus();
-        return true;
+        return startNewChat();
       },
       /* The module page, told what happens here: a chip's × by the prompt
        * (onFocus), a question going out with what it is about (onAsk), an
@@ -2602,7 +2791,12 @@
        * the rest calls onShareRest(button). Without opts, exactly as before.
        * opts.onOpenSeed (a follow-up whose shared conversation this person
        * can still open): a muted "Follows a shared conversation · Open it"
-       * above the first message; Open it calls onOpenSeed(). */
+       * above the first message; Open it calls onOpenSeed().
+       *
+       * m41: each answer gets its quiet row (Copy, thumbs, More with "Ask
+       * again for today's figures"), a withheld one none; a message's id
+       * and turnNo, where the server sent them (GET ?id), are kept on its
+       * element and its row (replayMessages). */
       openThread: function (id, messages, opts) {
         id = Number(id);
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
@@ -2613,22 +2807,7 @@
         rememberThread(id);
         var o = opts && typeof opts === 'object' ? opts : null;
         if (o && typeof o.onOpenSeed === 'function') seedLine(o.onOpenSeed);
-        var at = o && o.dividerAt != null && isFinite(Number(o.dividerAt)) ? Number(o.dividerAt) : null;
-        if (o && o.beforeWindow) sharedMark('Shared up to an earlier point', o.onShareRest);
-        else if (o && at === -1) sharedMark('Shared up to here', o.onShareRest);
-        var replayed = [];
-        (messages || []).forEach(function (m, i) {
-          if (m && typeof m.content === 'string') {
-            replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
-          }
-          if (o && !o.beforeWindow && at === i) sharedMark('Shared up to here', o.onShareRest);
-        });
-        // The data behind an answer is not stored: yesterday's figures shown
-        // as today's would be wrong ones.
-        var tablesNote = add('it', 'Data from earlier answers isn\u2019t kept \u2014 ask again for current figures.');
-        tablesNote.classList.add('mathis-note');
-        // Change cards are kept, and drawn as they stand now.
-        loadThreadCards(id, replayed, tablesNote);
+        replayMessages(id, messages, o);
         input.focus();
         return true;
       },
@@ -2689,6 +2868,163 @@
         return true;
       }
     };
+  }
+
+  /* A new conversation, in place of the one on screen: the Mathis page's
+   * New chat (newThread) and the small window's (m41). Refused while an
+   * answer is arriving. */
+  function startNewChat() {
+    if (state.busy) return false;
+    setShared(null);
+    forgetThread();
+    dropCards();
+    clearLog();
+    greet();
+    if (input) input.focus();
+    return true;
+  }
+
+  /* An earlier conversation's words, drawn as text at the foot of the log
+   * (or before o.before, an element in it), each answer with its quiet row
+   * (none for one withheld: it only says it is not shown), then the note
+   * that its data is not kept, and its change cards as they stand now. The
+   * Mathis page's openThread and the small window opened again
+   * (windowEarlier) both come here. o: openThread's opts (dividerAt,
+   * beforeWindow, onShareRest), or { before }. */
+  function replayMessages(id, messages, o) {
+    o = o || {};
+    var before = o.before && inLog(o.before) ? o.before : null;
+    function put(el) {
+      if (before) log.insertBefore(el, before);
+      else log.appendChild(el);
+      return el;
+    }
+    function line(kind, text) {
+      var el = document.createElement('div');
+      el.className = 'mathis-msg ' + kind;
+      el.textContent = text;
+      return put(el);
+    }
+    var at = o.dividerAt != null && isFinite(Number(o.dividerAt)) ? Number(o.dividerAt) : null;
+    if (o.beforeWindow) sharedMark('Shared up to an earlier point', o.onShareRest);
+    else if (at === -1) sharedMark('Shared up to here', o.onShareRest);
+    var replayed = [];
+    var asked = null;
+    (messages || []).forEach(function (m, i) {
+      if (m && typeof m.content === 'string') {
+        var mine = m.role === 'user';
+        var el = line(mine ? 'me' : 'it', m.content);
+        var mid = posInt(m.id), tno = posInt(m.turnNo);
+        if (mid) el.setAttribute('data-message-id', String(mid));
+        if (tno) el.setAttribute('data-turn-no', String(tno));
+        replayed.push({ el: el, role: m.role, at: Date.parse(m.createdAt || '') });
+        if (mine) asked = { content: m.content, id: mid };
+        else if (!m.withheld) put(earlierRow(id, asked, m, mid, tno));
+        if (!mine) asked = null;
+      }
+      if (!o.beforeWindow && at === i) sharedMark('Shared up to here', o.onShareRest);
+    });
+    // The data behind an answer is not stored: yesterday's figures shown
+    // as today's would be wrong ones.
+    var tablesNote = line('it', 'Data from earlier answers isn\u2019t kept \u2014 ask again for current figures.');
+    tablesNote.classList.add('mathis-note');
+    log.scrollTop = log.scrollHeight;
+    readerAt.top = log.scrollTop;
+    // Change cards are kept, and drawn as they stand now.
+    loadThreadCards(id, replayed, tablesNote);
+    return { replayed: replayed, tablesNote: tablesNote };
+  }
+  function posInt(v) {
+    var n = Number(v);
+    return isFinite(n) && n > 0 && Math.floor(n) === n ? n : null;
+  }
+  /* The row under an answer from an earlier day: its words to copy and to
+   * judge (no figures: they are not kept), and "Ask again for today's
+   * figures", which asks its question again in this conversation. */
+  function earlierRow(threadId, asked, m, mid, tno) {
+    var q = asked ? questionWords(asked.content) : '';
+    var snap = { asked: asked ? asked.content : '', answer: m.content, digests: [], lookups: [], onRequest: [],
+      threadId: threadId, answerId: mid, questionId: asked ? asked.id : null, turnNo: tno };
+    var items = q ? [{ label: 'Ask again for today\u2019s figures', run: function () { askForToday(q); } }] : [];
+    return quietRow(snap, items);
+  }
+  /* A stored question as the person typed it: the server's own
+   * "[Attached: title]" lines at its foot (attachmentNote) taken off. */
+  function questionWords(content) {
+    var lines = String(content == null ? '' : content).split('\n');
+    while (lines.length > 1 && /^\[Attached: .*\]$/.test(lines[lines.length - 1])) lines.pop();
+    return lines.join('\n').trim();
+  }
+  /* "Ask again for today's figures": the question again, as a new question
+   * in the conversation on screen, with nothing that is waiting in the box
+   * (words or chips) going with it or being lost. */
+  function askForToday(q) {
+    return resend(q, {});
+  }
+  /* Sends `text` as the next question with o.attach's chips and o.save's
+   * draft, whatever is in the box, and puts back what was there (words,
+   * chips, a pressed Save…) once it has gone. False when it could not go. */
+  function resend(text, o) {
+    if (!text || !input || state.busy || (state.shared && !state.shared.followUp) || attachState.uploading) return false;
+    var draft = input.value, chips = attachState.items, save = nextSave;
+    attachState.items = (o.attach || []).slice(0, MAX_ATTACH);
+    nextSave = o.save || null;
+    input.value = String(text).slice(0, MAX_CHARS);
+    send();
+    var went = state.busy;
+    attachState.items = chips;
+    nextSave = save;
+    if (!went || (draft && draft.trim() !== String(text).trim())) input.value = draft;
+    else input.value = '';
+    fitBox();
+    drawAttach();
+    return went;
+  }
+  /* The box's height follows what is in it (as typing does). */
+  function fitBox() {
+    if (!input) return;
+    input.style.height = 'auto';
+    if (input.value) input.style.height = Math.min(input.scrollHeight, state.embedded ? 160 : 110) + 'px';
+  }
+
+  /* The small window opened again on a page of the division whose
+   * conversation this tab was in: its earlier words (m41), read as the
+   * Mathis page reads them (GET ?id, the person's own conversation only),
+   * under the greeting. Something asked meanwhile stays under them. A
+   * conversation deleted elsewhere is let go of (a new one starts); one
+   * that cannot be read just now says it is still in mind, as before. */
+  function windowEarlier(id) {
+    var d = division();
+    var at = document.createElement('div');
+    at.className = 'mathis-msg it mathis-note mathis-earlier-at';
+    at.textContent = 'Opening this chat\u2019s earlier words\u2026';
+    log.appendChild(at);
+    var stillHere = function () { return inLog(at) && state.threadId === id && division() === d; };
+    var fallBack = function () {
+      if (!stillHere()) return;
+      at.className = 'mathis-msg it mathis-note';
+      at.textContent = 'Picking up where we left off \u2014 I still have the earlier questions in mind.';
+    };
+    var p;
+    try {
+      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + token() } });
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, body: j }; });
+    }).then(function (r) {
+      if (!stillHere()) return;
+      if (r.status === 404) {
+        at.parentNode.removeChild(at);
+        if (!state.busy) forgetThread();
+        return;
+      }
+      var j = r.body;
+      var t = j && j.thread;
+      var theirs = t && typeof t.division === 'string' && t.division ? t.division : null;
+      if (r.status !== 200 || !j || !Array.isArray(j.messages) || (theirs && theirs !== d)) { fallBack(); return; }
+      if (j.messages.length) replayMessages(id, j.messages, { before: at });
+      if (at.parentNode) at.parentNode.removeChild(at);
+    }, fallBack);
   }
 
   /* A shared view's elements, in order, not yet on the page: the header,
@@ -2916,14 +3252,10 @@
         state.threadId = loadThread(d);
         clearLog();
         greet();
-        // The transcript is not restored — only the id — so say so rather than
-        // let an empty panel imply Mathis has forgotten what was said.
-        // On the module page the page itself shows the earlier words, so the
-        // note would only repeat it.
-        if (state.threadId && !state.embedded) {
-          add('it', 'Picking up where we left off — I still have the earlier questions in mind.')
-            .classList.add('mathis-note');
-        }
+        // The conversation this tab was in here: its earlier words under
+        // the greeting (m41), read from the server. On the module page the
+        // page itself opens the earlier words.
+        if (state.threadId && !state.embedded) windowEarlier(state.threadId);
       }
       probeLibrary();
       morningInWindow();
@@ -3889,45 +4221,322 @@
   }
   function isAlertNote(n) { return Boolean(n && n.mathisAlert); }
 
-  /* The two things that make a bad answer fixable.
+  /* ── Under each answer: one quiet row (m41) ──────────────────────────
+   * Copy, thumbs up, thumbs down and More (⋯), as icons, and nothing else
+   * on the row: anything further goes in More, which is hidden while it is
+   * empty. Under a live answer (addActions) and under each answer of a
+   * conversation opened again (replayMessages), on the Mathis page and in
+   * the small window alike.
    *
-   * The inspector is not a debug toy. Every figure on screen came from a
-   * digest this server fetched, and until now the only way to check one
-   * against the page behind it was to trust the table. Dumping the digest
-   * turns "is that right?" into a comparison anybody can do.
+   * The wrap (.mathis-msg.it.mathis-row, right under the answer, after its
+   * figures and cards) holds, in this order:
+   *   .mathis-acts.mathis-quiet  the row: .mathis-copy, .mathis-thumb.up,
+   *                              .mathis-thumb.down, .mathis-more
+   *   .mathis-more-menu          More's items (hidden until More is pressed)
+   *   .mathis-why                "What went wrong?", after a thumbs-down
+   *   .mathis-raw                what "Show the figures I used" opens
+   * and carries the answer's ids where they are known: data-answer-id,
+   * data-question-id and data-turn-no (the done frame's answerId and
+   * questionId; GET ?id's id and turnNo). wrap.mathisRow.addItem(label,
+   * run) puts one more thing in More. The one grey line a later part may
+   * draw from server data goes between the row and the menu.
    *
-   * The verdict is the other half. A wrong answer looks exactly like a right
-   * one, so without somewhere to say otherwise, "the answers aren't great"
-   * stays an impression and every prompt change after it is a guess. The
-   * digests go with it, because that is what says whether the FIGURES were
-   * wrong or the words describing them were. */
-  function addActions() {
-    if (!turn.digests.length && !turn.lookups.length && !turn.answer) return;
+   * The inspector ("Show the figures I used") is not a debug toy: every
+   * figure on screen came from a digest this server fetched, and the dump
+   * turns "is that right?" into a comparison anybody can do. The thumbs are
+   * the other half: a wrong answer looks exactly like a right one, so the
+   * digests go with a thumbs-down, because they say whether the FIGURES
+   * were wrong or the words describing them were. */
+  var WHY_REASONS = ['Wrong number', 'Wrong job or record', 'Not what I asked', 'Too much', 'Something missing'];
+  var WHY_WHO = 'Your company\'s Mathis admins, and the people who build Mathis, may read this to improve answers. ' +
+    'Flagged answers keep their words even if you later delete the chat.';
+  var WHY_NOTE_MAX = 800;              // with the reasons, inside MAX_NOTE (1,000) in api/ai/mathis-feedback.js
+  var whySeq = 0;
+  var openMenu = null;                 // { menu, more }: at most one More open at a time
+
+  function rowButton(cls, svg, label) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-act mathis-ico ' + cls;
+    b.innerHTML = svg;
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    return b;
+  }
+  function closeMenu(focusMore) {
+    if (!openMenu) return;
+    var m = openMenu;
+    openMenu = null;
+    m.menu.hidden = true;
+    m.more.setAttribute('aria-expanded', 'false');
+    if (focusMore) { try { m.more.focus(); } catch (e) {} }
+  }
+  var menuWatch = false;
+  function watchMenus() {
+    if (menuWatch) return;
+    menuWatch = true;
+    // A press anywhere else closes an open More, as a menu does.
+    document.addEventListener('click', function (e) {
+      if (!openMenu) return;
+      var t = e.target;
+      if (t && t.nodeType === 1 && (openMenu.menu.contains(t) || openMenu.more.contains(t))) return;
+      closeMenu(false);
+    }, true);
+  }
+
+  function copyButton(text) {
+    var b = rowButton('mathis-copy', COPY_SVG, 'Copy');
+    var t = null;
+    b.onclick = function () {
+      copyText(String(text == null ? '' : text), function (ok) {
+        clearTimeout(t);
+        b.innerHTML = (ok ? COPIED_SVG : COPY_SVG) + '<span class="mathis-ico-said">' + (ok ? 'Copied' : 'Could not copy') + '</span>';
+        b.setAttribute('aria-label', ok ? 'Copied' : 'Could not copy');
+        t = setTimeout(function () {
+          b.innerHTML = COPY_SVG;
+          b.setAttribute('aria-label', 'Copy');
+        }, 1600);
+      });
+    };
+    return b;
+  }
+
+  /* The row under one answer. snap: { asked, answer, digests, lookups,
+   * onRequest, threadId, answerId, questionId, turnNo }, kept with its
+   * buttons: a later question starts a new turn, and these still describe
+   * the one they sit under. items: [{ label, run(button) }] for More. */
+  function quietRow(snap, items) {
+    watchMenus();
     var wrap = document.createElement('div');
-    wrap.className = 'mathis-msg it';
+    wrap.className = 'mathis-msg it mathis-row';
+    if (snap.answerId) wrap.setAttribute('data-answer-id', String(snap.answerId));
+    if (snap.questionId) wrap.setAttribute('data-question-id', String(snap.questionId));
+    if (snap.turnNo) wrap.setAttribute('data-turn-no', String(snap.turnNo));
 
     var acts = document.createElement('div');
-    acts.className = 'mathis-acts';
+    acts.className = 'mathis-acts mathis-quiet';
+    acts.setAttribute('role', 'group');
+    acts.setAttribute('aria-label', 'This answer');
+    // The words only, as plain text: a table keeps its own copy as CSV.
+    if (String(snap.answer || '').trim()) acts.appendChild(copyButton(snap.answer));
 
-    // This answer's, kept with its buttons: a later question starts a new
-    // turn, and these still describe the one they sit under.
+    var up = rowButton('mathis-thumb up', UP_SVG, 'Good answer');
+    var down = rowButton('mathis-thumb down', DOWN_SVG, 'Wrong or unhelpful');
+    up.setAttribute('aria-pressed', 'false');
+    down.setAttribute('aria-pressed', 'false');
+    acts.appendChild(up);
+    acts.appendChild(down);
+
+    var more = rowButton('mathis-more', MORE_SVG, 'More');
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.hidden = true;
+    acts.appendChild(more);
+    var menu = document.createElement('div');
+    menu.className = 'mathis-more-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'More');
+    menu.hidden = true;
+    wrap.appendChild(acts);
+    wrap.appendChild(menu);
+
+    more.onclick = function () {
+      if (openMenu && openMenu.menu === menu) { closeMenu(false); return; }
+      closeMenu(false);
+      menu.hidden = false;
+      more.setAttribute('aria-expanded', 'true');
+      openMenu = { menu: menu, more: more };
+      keepInLog(menu);
+      var first = menu.querySelector('button');
+      if (first) { try { first.focus({ preventScroll: true }); } catch (e) {} }
+    };
+    menu.addEventListener('keydown', function (e) {
+      var list = Array.prototype.slice.call(menu.querySelectorAll('button'));
+      var at = list.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+      else if (e.key === 'ArrowDown' && list.length) { e.preventDefault(); list[(at + 1) % list.length].focus(); }
+      else if (e.key === 'ArrowUp' && list.length) { e.preventDefault(); list[(at - 1 + list.length) % list.length].focus(); }
+    });
+    var row = {
+      wrap: wrap,
+      acts: acts,
+      menu: menu,
+      addItem: function (label, run) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mathis-act mathis-more-item';
+        b.setAttribute('role', 'menuitem');
+        b.textContent = label;
+        b.onclick = function () {
+          closeMenu(false);
+          try { run(b); } catch (e) { setTimeout(function () { throw e; }); }
+        };
+        menu.appendChild(b);
+        more.hidden = false;
+        return b;
+      }
+    };
+    wrap.mathisRow = row;
+    (items || []).forEach(function (it) { if (it && it.label && typeof it.run === 'function') row.addItem(it.label, it.run); });
+
+    // The thumbs. Up is sent at once. Down opens "What went wrong?"; it is
+    // sent with its reasons and note when Send is pressed, and Cancel (or
+    // Escape, or down again) takes it back with nothing sent. Once sent,
+    // both are settled (part 8 makes a thumb changeable).
+    var sent = false, box = null;
+    function settle(which) {
+      sent = true;
+      up.disabled = down.disabled = true;
+      which.setAttribute('aria-pressed', 'true');
+    }
+    function shut(focusDown) {
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+      box = null;
+      if (!sent) down.setAttribute('aria-pressed', 'false');
+      if (focusDown && !sent) { try { down.focus(); } catch (e) {} }
+    }
+    up.onclick = function () {
+      if (sent) return;
+      shut(false);
+      settle(up);
+      sendVerdict('up', snap);
+    };
+    down.onclick = function () {
+      if (sent) return;
+      if (box) { shut(true); return; }
+      down.setAttribute('aria-pressed', 'true');
+      box = whyBox(snap, function (how) {
+        if (how === 'sent') {
+          settle(down);
+          shut(false);
+          var thanks = document.createElement('div');
+          thanks.className = 'mathis-note mathis-why-thanks';
+          thanks.setAttribute('role', 'status');
+          thanks.textContent = 'Thanks \u2014 sent.';
+          wrap.insertBefore(thanks, menu.nextSibling);
+          setTimeout(function () { if (thanks.parentNode) thanks.parentNode.removeChild(thanks); }, 4000);
+        } else shut(true);
+      });
+      wrap.insertBefore(box, menu.nextSibling);
+      keepInLog(box);
+      var r0 = box.querySelector('.mathis-why-r');
+      if (r0) { try { r0.focus({ preventScroll: true }); } catch (e) {} }
+    };
+    return wrap;
+  }
+
+  /* What was just opened under an answer is scrolled into the
+   * conversation's view, the conversation only (never the page under a
+   * floating window). */
+  function keepInLog(el) {
+    try {
+      var lr = log.getBoundingClientRect(), r = el.getBoundingClientRect();
+      if (r.bottom > lr.bottom - 8) log.scrollTop += r.bottom - lr.bottom + 12;
+      readerAt.top = log.scrollTop;
+    } catch (e) {}
+  }
+
+  /* "What went wrong?": one-tap reasons, a line for a note, who may read it,
+   * Send and Cancel. done('sent' | 'cancel'). The reasons and the note go as
+   * the note the feedback endpoint already takes. */
+  function whyBox(snap, done) {
+    var box = document.createElement('div');
+    box.className = 'mathis-why';
+    box.setAttribute('role', 'group');
+    var tid = 'mathis-why-' + (++whySeq);
+    box.setAttribute('aria-labelledby', tid);
+    var t = document.createElement('b');
+    t.className = 'mathis-why-t';
+    t.id = tid;
+    t.textContent = 'What went wrong?';
+    box.appendChild(t);
+    var rs = document.createElement('div');
+    rs.className = 'mathis-why-rs';
+    WHY_REASONS.forEach(function (r) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-why-r';
+      b.textContent = r;
+      b.setAttribute('aria-pressed', 'false');
+      b.onclick = function () { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'); };
+      rs.appendChild(b);
+    });
+    box.appendChild(rs);
+    var note = document.createElement('input');
+    note.type = 'text';
+    note.className = 'mathis-why-note';
+    note.maxLength = WHY_NOTE_MAX;
+    note.placeholder = 'Anything else? (optional)';
+    note.setAttribute('aria-label', 'Anything else (optional)');
+    note.autocomplete = 'off';
+    box.appendChild(note);
+    var who = document.createElement('p');
+    who.className = 'mathis-why-who';
+    who.textContent = WHY_WHO;
+    box.appendChild(who);
+    var go = document.createElement('div');
+    go.className = 'mathis-why-go';
+    var sendB = document.createElement('button');
+    sendB.type = 'button';
+    sendB.className = 'mathis-why-b send';
+    sendB.textContent = 'Send';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mathis-why-b';
+    cancel.textContent = 'Cancel';
+    var said = document.createElement('span');
+    said.className = 'mathis-why-said';
+    said.setAttribute('role', 'status');
+    go.appendChild(sendB);
+    go.appendChild(cancel);
+    go.appendChild(said);
+    box.appendChild(go);
+    sendB.onclick = function () {
+      var reasons = Array.prototype.filter.call(rs.children, function (b) { return b.getAttribute('aria-pressed') === 'true'; })
+        .map(function (b) { return b.textContent; });
+      sendB.disabled = cancel.disabled = true;
+      said.className = 'mathis-why-said';
+      said.textContent = 'Sending\u2026';
+      sendVerdict('down', snap, whyNote(reasons, note.value)).then(function (ok) {
+        if (ok) { done('sent'); return; }
+        sendB.disabled = cancel.disabled = false;
+        said.className = 'mathis-why-said err';
+        said.textContent = 'Could not send that just now. Try again.';
+      });
+    };
+    cancel.onclick = function () { done('cancel'); };
+    box.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); if (!cancel.disabled) done('cancel'); }
+      else if (e.key === 'Enter' && e.target === note) { e.preventDefault(); if (!sendB.disabled) sendB.click(); }
+    });
+    return box;
+  }
+  /* "What went wrong: Wrong number, Too much. Note: …" (or either part
+   * alone; nothing when neither). */
+  function whyNote(reasons, text) {
+    var t = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, WHY_NOTE_MAX);
+    var parts = [];
+    if (reasons && reasons.length) parts.push('What went wrong: ' + reasons.join(', ') + '.');
+    if (t) parts.push('Note: ' + t);
+    return parts.join(' ');
+  }
+
+  /* The row under a live answer, once it has finished (send). */
+  function addActions() {
+    if (!turn.digests.length && !turn.lookups.length && !turn.answer) return;
     var snap = { asked: turn.asked, answer: turn.answer, digests: turn.digests.slice(), lookups: turn.lookups.slice(),
-      onRequest: (turn.onRequest || []).slice() };
-
+      onRequest: (turn.onRequest || []).slice(), threadId: state.threadId,
+      answerId: turn.answerId || null, questionId: turn.questionId || null };
+    var items = [];
     // Everything read lists here, what was only read to check included: the
     // answer may rest on rows it does not show.
     if (turn.digests.length || turn.lookups.length) {
-      var showing = false, raw = null;
-      var inspect = document.createElement('button');
-      inspect.type = 'button';
-      inspect.className = 'mathis-act';
-      inspect.textContent = 'show the figures I used';
-      inspect.onclick = function () {
-        showing = !showing;
-        inspect.textContent = showing ? 'hide the figures' : 'show the figures I used';
+      var raw = null;
+      items.push({ label: 'Show the figures I used', run: function (b) {
         if (!raw) {
           raw = document.createElement('div');
           raw.className = 'mathis-raw';
+          raw.hidden = true;
           // textContent, not innerHTML: this is a dump of data written by
           // colleagues, and it is being shown precisely because nobody has
           // vetted it.
@@ -3941,56 +4550,44 @@
             : snap.digests.length === 1 ? snap.digests[0] : snap.digests, null, 2);
           wrap.appendChild(raw);
         }
-        raw.hidden = !showing;
-        log.scrollTop = log.scrollHeight;
-        readerAt.top = log.scrollTop;
-      };
-      acts.appendChild(inspect);
+        raw.hidden = !raw.hidden;
+        b.textContent = raw.hidden ? 'Show the figures I used' : 'Hide the figures I used';
+        if (!raw.hidden) {
+          log.scrollTop = log.scrollHeight;
+          readerAt.top = log.scrollTop;
+        }
+      } });
     }
-
-    var up = document.createElement('button');
-    var down = document.createElement('button');
-    var done = false;
-    function verdict(v, btn) {
-      return function () {
-        if (done) return;
-        done = true;
-        up.disabled = down.disabled = true;
-        btn.classList.add(v === 'up' ? 'on' : 'off');
-        btn.textContent = v === 'up' ? 'thanks' : 'noted — thanks';
-        sendVerdict(v, snap);
-      };
-    }
-    up.type = down.type = 'button';
-    up.className = down.className = 'mathis-act';
-    up.textContent = 'good answer';
-    down.textContent = 'wrong or unhelpful';
-    up.onclick = verdict('up', up);
-    down.onclick = verdict('down', down);
-    acts.appendChild(up);
-    acts.appendChild(down);
-
-    wrap.appendChild(acts);
+    var wrap = quietRow(snap, items);
     log.appendChild(wrap);
+    turn.rowEl = wrap;
     follow();
   }
 
-  function sendVerdict(v, snap) {
-    // Fire and forget. Feedback that interrupts the person giving it is
-    // feedback nobody gives twice.
+  /* One verdict to the feedback endpoint → Promise<boolean>: whether it was
+   * taken. A thumbs-up is fire and forget (feedback that interrupts the
+   * person giving it is feedback nobody gives twice); the thumbs-down box
+   * waits for it, and says so when it was not taken. */
+  function sendVerdict(v, snap, note) {
+    var body = {
+      verdict: v, threadId: snap.threadId != null ? snap.threadId : state.threadId, division: division() || undefined,
+      asked: snap.asked, answered: snap.answer, digests: snap.digests,
+      // What was only read to check, when there was any. A server that
+      // keeps only digests ignores it.
+      lookups: snap.lookups && snap.lookups.length ? snap.lookups : undefined,
+      // "What went wrong?": its reasons and note, as one note.
+      note: note || undefined,
+      // The answer's own id, where the page has it (m41). Today's server
+      // ignores it; part 8 ties a thumb to the exact answer by it.
+      messageId: snap.answerId || undefined
+    };
     try {
-      fetch('/api/ai/mathis-feedback', {
+      return fetch('/api/ai/mathis-feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
-        body: JSON.stringify({
-          verdict: v, threadId: state.threadId, division: division() || undefined,
-          asked: snap.asked, answered: snap.answer, digests: snap.digests,
-          // What was only read to check, when there was any. A server that
-          // keeps only digests ignores it.
-          lookups: snap.lookups && snap.lookups.length ? snap.lookups : undefined
-        })
-      }).catch(function () {});
-    } catch (e) {}
+        body: JSON.stringify(body)
+      }).then(function (r) { return Boolean(r && r.ok); }, function () { return false; });
+    } catch (e) { return Promise.resolve(false); }
   }
 
   /* A digest read only to work the answer out (show: 'check'). Kept on the
@@ -4334,28 +4931,37 @@
   }
 
   function qCopy(textOut, btn) {
-    function done(ok) {
+    copyText(textOut, function (ok) {
       btn.textContent = ok ? 'copied' : 'could not copy';
       setTimeout(function () { btn.textContent = 'copy as CSV'; }, 1600);
+    });
+  }
+  /* Text to the clipboard: done(true) once it is there, done(false) when
+   * neither way took it. The clipboard API where there is one (and the page
+   * may use it), else a hidden text box copied the older way. A table's copy
+   * as CSV (qCopy) and an answer's Copy (copyButton) both come here. */
+  function copyText(textOut, done) {
+    function older() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = textOut;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(ta);
+        done(Boolean(ok));
+      } catch (e) { done(false); }
     }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(textOut).then(function () { done(true); }, function () { done(false); });
+        navigator.clipboard.writeText(textOut).then(function () { done(true); }, older);
         return;
       }
     } catch (e) {}
-    try {
-      var ta = document.createElement('textarea');
-      ta.value = textOut;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = document.execCommand && document.execCommand('copy');
-      document.body.removeChild(ta);
-      done(Boolean(ok));
-    } catch (e) { done(false); }
+    older();
   }
 
   /* The bar chart beside a grouped result. Only where it cannot mislead:
@@ -8509,6 +9115,162 @@
     if (cardTick) { clearInterval(cardTick); cardTick = null; }
   }
 
+  /* ── When no answer comes (m41) ──────────────────────────────────────
+   * The error is said in the conversation as before (failLine). The
+   * question then goes back in the box, with the chips and the pressed
+   * Save… it went with, where the box is still empty (nothing typed since
+   * is overwritten), and, where asking again can help (the connection, a
+   * busy or failing server), the line carries "Try again", which asks the
+   * same question again. A new question takes every "Try again" away. */
+  var retryOffers = [];
+  function failLine(text, retry) {
+    var el = add('err', text);
+    if (!turn.failed) turn.failed = { el: el, retry: Boolean(retry), restored: false, fetch: null };
+    else if (retry) turn.failed.retry = true;
+    return el;
+  }
+  /* The connection broke after the server had started on the question
+   * (its 'turn' frame, or words on screen). The server carries on and
+   * stores the question and the whole answer, so asking again would run it
+   * twice and store it twice: the chat is kept (the 'turn' frame's id, as
+   * the done frame's would have been), and the offer is to get the stored
+   * answer (getStored). Without that frame (a server from before it), the
+   * offer is Try again, as before. */
+  var ENDED_EARLY = 'The connection ended early \u2014 that answer may be incomplete.';
+  function cutOff(shown) {
+    var c = turn.chat && droppedThreads.indexOf(turn.chat.threadId) < 0 ? turn.chat : null;
+    if (c) takeThread(c.threadId);
+    failLine(shown.any || String(turn.answer || '').trim() ? ENDED_EARLY
+      : 'The connection ended before the answer came.', true);
+    if (c && turn.failed) turn.failed.fetch = c;
+  }
+  /* This turn's question and answer in the stored chat: the first question
+   * after the turn frame's `after`, and the answer under it. */
+  function storedTurn(messages, after) {
+    var list = Array.isArray(messages) ? messages : [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m || m.role !== 'user' || !(posInt(m.id) > after)) continue;
+      for (var k = i + 1; k < list.length; k++) {
+        var a = list[k];
+        if (a && a.role === 'user') return null;
+        if (a && a.role === 'assistant' && typeof a.content === 'string') return { q: m, a: a };
+      }
+      return null;
+    }
+    return null;
+  }
+  function failSays(f, text) {
+    var first = f.el && f.el.firstChild;
+    if (first && first.nodeType === 3) first.nodeValue = text;
+  }
+  /* "Get the answer": the stored chat read (GET ?id, the person's own),
+   * and this turn's answer drawn in place of what arrived of it, with its
+   * ids, so its row works as any other. Not stored yet: said, with "Ask
+   * again" beside it for a server that never got there. */
+  function getStored(t, b) {
+    var f = t.failed, c = f && f.fetch;
+    if (!c || state.busy || turn !== t || !inLog(f.el)) return;
+    b.disabled = true;
+    var p;
+    try {
+      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(c.threadId), { headers: { Authorization: 'Bearer ' + token() } });
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, body: j }; });
+    }).then(function (r) {
+      b.disabled = false;
+      if (turn !== t || state.busy || !inLog(f.el)) return;
+      var got = r.status === 200 && r.body ? storedTurn(r.body.messages, c.after) : null;
+      if (got) { takeStored(t, got); return; }
+      failSays(f, r.status === 200 || r.status === 404
+        ? 'That answer isn\u2019t saved yet \u2014 Mathis may still be writing it. Try again in a moment, or ask again.'
+        : 'Could not reach Mathis. Check your connection.');
+      askAgainButton(t);
+    }, function () {
+      b.disabled = false;
+      if (turn !== t || !inLog(f.el)) return;
+      failSays(f, 'Could not reach Mathis. Check your connection.');
+    });
+  }
+  function takeStored(t, got) {
+    var f = t.failed;
+    if (f && f.el && f.el.parentNode) f.el.parentNode.removeChild(f.el);
+    // The question put back in the box, still as it was: answered now.
+    if (f && f.restored && input && input.value === t.asked) { input.value = ''; fitBox(); }
+    t.failed = null;
+    t.answer = got.a.content;
+    var el = t.answerEl && inLog(t.answerEl) ? t.answerEl : answerSlot();
+    el.textContent = got.a.content;
+    t.questionId = posInt(got.q.id);
+    t.answerId = got.a.withheld ? null : posInt(got.a.id);
+    if (t.rowEl && t.rowEl.parentNode) t.rowEl.parentNode.removeChild(t.rowEl);
+    t.rowEl = null;
+    dropRetries();
+    addActions();
+    if (api && typeof api.onTurn === 'function') {
+      try { api.onTurn(state.threadId, undefined, true); } catch (e) {}
+    }
+  }
+  function askAgainButton(t) {
+    var f = t.failed;
+    if (!f || f.askAgain || !inLog(f.el)) return;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-retry';
+    b.textContent = 'Ask again';
+    b.onclick = function () { f.fetch = null; tryAgain(t); };
+    f.el.appendChild(b);
+    f.askAgain = b;
+    retryOffers.push(b);
+  }
+  function keepQuestion(t) {
+    var f = t.failed;
+    if (!f || !input) return;
+    // Not after a break the server carried on through: its answer is
+    // stored, and the offer is to get it (a question put back would be one
+    // Enter from being asked twice).
+    if (!f.fetch && !input.value.trim() && !(state.shared && !state.shared.followUp)) {
+      input.value = t.asked;
+      fitBox();
+      if (!attachState.items.length && t.atts.length) { attachState.items = t.atts.slice(0, MAX_ATTACH); drawAttach(); }
+      if (!nextSave && t.save) nextSave = t.save;
+      f.restored = true;
+    }
+    if (!f.retry || !inLog(f.el)) return;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-retry';
+    // After a break the server carried on through: its stored answer, not
+    // the question asked a second time.
+    b.textContent = f.fetch ? 'Get the answer' : 'Try again';
+    b.onclick = function () { if (t.failed && t.failed.fetch) getStored(t, b); else tryAgain(t); };
+    f.el.appendChild(b);
+    retryOffers.push(b);
+  }
+  function dropRetries() {
+    retryOffers.forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); });
+    retryOffers = [];
+  }
+  function sameChips(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (Number(a[i].id) !== Number(b[i].id)) return false;
+    return true;
+  }
+  function tryAgain(t) {
+    var f = t.failed;
+    if (!f || state.busy || attachState.uploading || (state.shared && !state.shared.followUp)) return;
+    // Nothing of an answer on screen: the failed question and its error go,
+    // and the question is asked again in their place.
+    var nothing = !String(t.answer || '').trim() && !(t.figsEl && inLog(t.figsEl)) && !t.cards && !t.files;
+    if (f.el && f.el.parentNode) f.el.parentNode.removeChild(f.el);
+    if (nothing && t.askedEl && t.askedEl.parentNode) t.askedEl.parentNode.removeChild(t.askedEl);
+    // The box still holds it as it was put back: asked from there. Else
+    // asked as it was, and whatever is in the box now stays there.
+    if (f.restored && input.value === t.asked && sameChips(attachState.items, t.atts)) send();
+    else resend(t.asked, { attach: t.atts, save: t.save });
+  }
+
   /* One question, over the event stream.
    *
    * The stream exists because a tool loop is two or three model calls, and a
@@ -8531,9 +9293,15 @@
     if (!token()) { add('err', 'You are signed out. Reload the page and sign in again.'); return; }
     // A file still uploading would go missing from the question it was for.
     if (attachState.uploading) { setUp('Still uploading \u2014 ask once the file is attached.', true); return; }
+    // Over the longest question (m41): said, and never cut off silently.
+    if (q.length > MAX_CHARS) { sayLong({ n: q.length, text: null }); return; }
 
+    // Emptied now, so the next question can be typed while this one is
+    // answered; put back, with its chips, if no answer comes (keepQuestion).
     input.value = '';
     input.style.height = 'auto';
+    if (attachState.long) { attachState.long = null; drawAttach(); }
+    dropRetries();
     clearHello();
     var mine = add('me', q);
     // What goes with this question, said under it; the chips are spent. A
@@ -8558,11 +9326,17 @@
     drawAttach();
     state.busy = true;
     sendBtn.disabled = true;
+    drawNewBtn();
 
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], onRequest: [], answerEl: null, figsEl: null, dataEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], onRequest: [], answerEl: null, figsEl: null, dataEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [],
+             // What went with it, for "Try again" (m41); the failure, once there is one (failLine).
+             atts: atts.map(function (it) { return Object.assign({}, it); }), save: turnSave, failed: null,
+             answerId: null, questionId: null,
+             // The chat the server said it is answering in (its 'turn' frame), and this answer's row.
+             chat: null, rowEl: null };
     // What this answer's done frame said, for the page (onTurn): whether
     // one came, and sharedUnseen where the server sent it.
     turnDone = { answered: false, sharedUnseen: undefined };
@@ -8574,18 +9348,26 @@
 
     ask(q, status, shown, true)
       .catch(function (err) {
-        if (shown.any) throw err;         // half an answer is on screen already
+        // Half an answer is on screen already, or the server said it had
+        // started on it (it carries on and stores it): not asked again.
+        if (shown.any || turn.chat) throw err;
         return ask(q, status, shown, false);
       })
       .catch(function () {
         if (status.parentNode) status.remove();
-        add('err', 'Could not reach Mathis. Check your connection and try again.');
+        if (turn.failed) return;          // said already (the server's own error frame)
+        if (shown.any || turn.chat) cutOff(shown);
+        else failLine('Could not reach Mathis. Check your connection.', true);
       })
       .then(function () {
         if (status.parentNode) status.remove();
         addActions();
         state.busy = false;
         sendBtn.disabled = false;
+        drawNewBtn();
+        // No answer came: the question goes back in the box, and "Try
+        // again" asks it again.
+        if (turn.failed) keepQuestion(turn);
         input.focus();
         // A card made now may have replaced an older one on screen.
         if (turn.cards) syncCards();
@@ -8755,7 +9537,9 @@
       }).then(function (j) {
         if (!r.ok || !j || j.error) {
           shown.any = true;             // an error IS a result; do not retry it
-          add('err', (j && j.error) || 'Something went wrong.');
+          // Busy, or the server could not answer just now: worth a "Try
+          // again". A refusal (no access, signed out) is not.
+          failLine((j && j.error) || 'Something went wrong.', r.status === 429 || r.status >= 500 || r.status === 0);
           return;
         }
         finish(j, j.answer, shown);
@@ -8784,6 +9568,10 @@
 
       if (ev === 'step' && data) {
         status.textContent = data.label + '…';
+      } else if (ev === 'turn' && data) {
+        // The chat this answer goes into, before any words (m41).
+        var tid = posInt(data.threadId), after = Number(data.after);
+        if (tid) turn.chat = { threadId: tid, after: isFinite(after) && after > 0 ? Math.floor(after) : 0 };
       } else if (ev === 'text' && data && data.text) {
         shown.any = true;
         // Above this answer's figures, whichever came first.
@@ -8813,7 +9601,7 @@
         keepLookup(data);
       } else if (ev === 'error' && data) {
         shown.any = true;
-        add('err', data.error || 'Something went wrong.');
+        failLine(data.error || 'Something went wrong.', true);
       } else if (ev === 'done') {
         payload = data || {};
       }
@@ -8829,8 +9617,11 @@
           // nothing was painted, throwing hands this to the JSON retry. If
           // half an answer is already on screen, a retry would print it twice,
           // so say what happened instead of leaving it looking finished.
-          if (!shown.any) throw new Error('stream ended before it finished');
-          add('err', 'The connection ended early — that answer may be incomplete.');
+          // Once the server has said which chat it is answering in, it is
+          // not asked again either: its stored answer is offered (cutOff).
+          if (!shown.any && !turn.chat) throw new Error('stream ended before it finished');
+          // Said once: after the server's own error frame, that is the line.
+          if (!turn.failed) cutOff(shown);
           return;
         }
         buf += dec.decode(res.value, { stream: true });
@@ -8843,20 +9634,29 @@
     return pump();
   }
 
+  /* The chat an answer went into (the done frame's threadId, or the turn
+   * frame's after a break). A conversation deleted while this answer was
+   * arriving stays deleted: the frame carries the id it started with, and
+   * remembering it again would send the next question to a thread that is
+   * no longer there. */
+  function takeThread(id) {
+    if (!id || droppedThreads.indexOf(Number(id)) >= 0) return;
+    // A follow-up's first answer: the shared one is let go of, and the
+    // next question goes to the new conversation of the reader's own.
+    if (state.shared && state.shared.followUp) setShared(null);
+    rememberThread(id);
+  }
+
   /* Shared tail for both paths. `answer` is passed only by the JSON path —
    * the stream has already painted its text. */
   function finish(payload, answer, shown) {
-    // A conversation deleted while this answer was arriving stays deleted:
-    // the done frame carries the id it started with, and remembering it again
-    // would send the next question to a thread that is no longer there.
-    if (payload.threadId && droppedThreads.indexOf(Number(payload.threadId)) < 0) {
-      // A follow-up's first answer: the shared one is let go of, and the
-      // next question goes to the new conversation of the reader's own.
-      if (state.shared && state.shared.followUp) setShared(null);
-      rememberThread(payload.threadId);
-    }
+    takeThread(payload.threadId);
     state.turnsRemaining = payload.turnsRemaining;
     turnDone.answered = true;
+    // The stored question's and answer's ids (m41), sent only when the turn
+    // was stored: kept on the answer's row for what later needs them.
+    turn.questionId = posInt(payload.questionId);
+    turn.answerId = posInt(payload.answerId);
     if (typeof payload.sharedUnseen === 'number' && isFinite(payload.sharedUnseen)) turnDone.sharedUnseen = payload.sharedUnseen;
 
     if (answer) {
