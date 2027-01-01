@@ -538,6 +538,14 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     return win;
   };
   const logOf = win => win.document.getElementById('mathis-log');
+  // Part 1a: the row under an answer (Copy, thumbs, More) is drawn afresh
+  // since the base, so the byte-for-byte checks compare everything above it:
+  // the answer and its figures.
+  const aboveRow = win => {
+    const log = logOf(win).cloneNode(true);
+    for (const el of [...log.children]) if (el.querySelector(':scope > .mathis-acts')) el.remove();
+    return log.innerHTML;
+  };
   const cellTitles = tr => [...tr.querySelectorAll('td')].map(td => td.getAttribute('title'));
   const strip = d => { const { heldMarks, ...rest } = d; return rest; };
 
@@ -754,15 +762,18 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     const quarryCase = d => d === D.quarry || d === D.quarryUnread;
     for (const [name, d] of cases) {
       const bare = quarryCase(d) ? (({ payHeld, heldMarks, ...rest }) => rest)(d) : strip(d);
-      const was = logOf(await render(bare, { widget: BASE_WIDGET })).innerHTML;
+      const was = aboveRow(await render(bare, { widget: BASE_WIDGET }));
       let same = true, where = '';
       for (const roles of [{ trucking: 'admin' }, { turf: 'level1', trucking: 'level1' }, { turf: 'sales', dust: 'sales' }]) {
-        const now = logOf(await render(bare, { roles })).innerHTML;
+        const now = aboveRow(await render(bare, { roles }));
         if (now !== was) { same = false; where = J(roles) + ' differs at ' + [...now].findIndex((c, i) => c !== was[i]); break; }
       }
       assert(`${name}, without ${quarryCase(d) ? 'payHeld' : 'heldMarks'}: drawn byte for byte as the widget at ${BASE} draws it, as admin, level 1 or sales`, same, where);
       assert(`  …with no "${HELD}" anywhere`, !logOf(await render(bare, { roles: { turf: 'sales' } })).innerHTML.includes(HELD));
     }
+    const rowsUnder = w => [...logOf(w).children].filter(el => el.querySelector(':scope > .mathis-acts')).length;
+    assert(`(control) what those checks leave out is the one row under the answer, in the widget at ${BASE} and now`,
+      rowsUnder(await render(strip(D.dust), { widget: BASE_WIDGET })) === 1 && rowsUnder(await render(strip(D.dust))) === 1);
     const was = logOf(await render(D.jobsSales, { widget: BASE_WIDGET })).innerHTML;
     assert(`(control) the widget at ${BASE} draws Turf sales' jobs as four columns of "No value on file" dashes, marks or not`,
       (was.match(/No value on file/g) || []).length === 4 && !was.includes(HELD), was.slice(0, 300));

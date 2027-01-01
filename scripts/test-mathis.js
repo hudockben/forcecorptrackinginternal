@@ -411,7 +411,12 @@ function makeSql(opts = {}) {
     }
     if (/INSERT INTO mathis_threads/.test(text)) return Promise.resolve([{ id: 999 }]);
     if (/FROM mathis_messages/.test(text))       return Promise.resolve(opts.history || []);
-    if (/INSERT INTO mathis_messages/.test(text)) return Promise.resolve([]);
+    if (/INSERT INTO mathis_messages/.test(text)) {
+      // The turn's own write (share_.writeTurn): the stored question's and
+      // answer's ids when opts.turnIds gives them, as the database does.
+      if (opts.turnWriteThrows) return Promise.reject(new Error('connection lost'));
+      return Promise.resolve(opts.turnIds ? [opts.turnIds] : []);
+    }
     if (/UPDATE mathis_threads/.test(text))       return Promise.resolve([]);
     if (/FROM timesheet_entries/.test(text)) {
       // The Scheduler board's own time-off read.
@@ -868,6 +873,106 @@ console.log('\n══════════ usage count, no daily cap ══�
 {
   const res = await call({ message: '   ', division: 'paving' });
   assert('an empty question is refused', res.statusCode === 400);
+}
+{
+  // Part 1a: a question can be up to 12,000 characters (a spec paragraph or
+  // an email pasted whole); past that it is refused with the limit and the
+  // way round it, never cut off.
+  assert('the longest question is 12,000 characters (part 1a)', handler.MAX_MESSAGE_CHARS === 12000, String(handler.MAX_MESSAGE_CHARS));
+  const words = 'Sample Field Job A needs its base course rolled twice. ';
+  const longest = words.repeat(Math.ceil(12000 / words.length)).slice(0, 12000);
+  const ok12 = await call({ message: longest, division: 'paving' });
+  const asked = sent.length ? JSON.stringify(sent[0].messages || []) : '';
+  assert('  a 12,000-character question is answered', ok12.statusCode === 200 && ok12.body && ok12.body.ok, String(ok12.statusCode));
+  assert('  and reached the model whole', asked.includes(longest.slice(-200)) && asked.includes(longest.slice(0, 200)), String(asked.length));
+  const over = await call({ message: longest + 'x', division: 'paving' });
+  assert('  a 12,001-character one is refused before anything is spent',
+    over.statusCode === 400 && !queries.some(q => /mathis_usage/.test(q.text)) && sent.length === 0, String(over.statusCode));
+  assert('  saying the limit and that longer text goes as a text file',
+    over.body && /up to 12,000 characters/.test(over.body.error) && /attach anything longer as a text file/i.test(over.body.error),
+    over.body && over.body.error);
+}
+
+// ── 5b. The stored turn's ids (part 1a) ────────────────────────────────────
+console.log('\n══════════ the stored turn\'s ids ══════════');
+{
+  // The done frame carries the ids of the question and answer just stored,
+  // and only when they were: a thumb, an edit or a recall can then point at
+  // them. An older page ignores them.
+  const ids = { question_id: '7001', answer_id: '7002' };
+  const json = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true, turnIds: ids } });
+  assert('a stored turn: the reply carries questionId and answerId as numbers',
+    json.statusCode === 200 && json.body.questionId === 7001 && json.body.answerId === 7002, JSON.stringify({ q: json.body.questionId, a: json.body.answerId }));
+  const sse = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, turnIds: ids } });
+  const done = sse.frames.length ? sse.frames[sse.frames.length - 1] : null;
+  assert('  and so does the stream\'s done frame',
+    done && done.event === 'done' && done.data.questionId === 7001 && done.data.answerId === 7002, JSON.stringify(done && done.data));
+
+  const none = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true } });
+  assert('a turn the database did not store (no ids back): neither id is sent',
+    none.statusCode === 200 && !('questionId' in none.body) && !('answerId' in none.body), JSON.stringify(Object.keys(none.body)));
+  const fails = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, turnWriteThrows: true } });
+  const fDone = fails.frames.length ? fails.frames[fails.frames.length - 1] : null;
+  assert('  nor when the write failed: the answer still arrives, without them',
+    fDone && fDone.event === 'done' && !('questionId' in fDone.data) && !('answerId' in fDone.data), JSON.stringify(fDone && fDone.data));
+  const unverified = await call({ message: 'x', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadCheckThrows: true, turnIds: ids } });
+  assert('  nor for a turn in a conversation that could not be checked (nothing is written)',
+    unverified.statusCode === 200 && !('questionId' in unverified.body) && !('answerId' in unverified.body), JSON.stringify(Object.keys(unverified.body)));
+  const half = await call({ message: 'x', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true, turnIds: { question_id: '7001', answer_id: null } } });
+  assert('  nor when only the question came back (the pair is stored together or not at all)',
+    !('questionId' in half.body) && !('answerId' in half.body), JSON.stringify(Object.keys(half.body)));
+
+  // The chat a streamed answer goes into, said before any words: a page
+  // whose connection breaks part-way keeps the chat and finds the stored
+  // answer (after the last message before this turn) instead of asking again.
+  const history = [{ id: '91', role: 'assistant', content: 'Earlier answer.' }, { id: '90', role: 'user', content: 'Earlier question?' }];
+  const early = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, history, turnIds: ids } });
+  const kinds = early.frames.map(f => f.event);
+  const turnAt = kinds.indexOf('turn');
+  assert('a stream says which chat it is answering in, before any words: its id and the last message before this turn',
+    turnAt >= 0 && (kinds.indexOf('text') < 0 || turnAt < kinds.indexOf('text')) && kinds.filter(k => k === 'turn').length === 1
+      && JSON.stringify(early.frames[turnAt].data) === JSON.stringify({ threadId: 4242, after: 91 }), JSON.stringify(early.frames.slice(0, 4)));
+  const fresh = await call({ message: 'how is Sample Field Job A going?', division: 'paving' }, { sse: true });
+  const freshTurn = fresh.frames.find(f => f.event === 'turn');
+  assert('  a new chat: its new id, with nothing before this turn',
+    freshTurn && freshTurn.data.threadId === 999 && freshTurn.data.after === 0, JSON.stringify(freshTurn));
+  const notOwned = await call({ message: 'x', division: 'paving', threadId: 4242 }, { sse: true, sqlOpts: { threadCheckThrows: true } });
+  assert('  none for a chat that could not be checked (nothing will be stored)', !notOwned.frames.some(f => f.event === 'turn'), JSON.stringify(notOwned.frames.map(f => f.event)));
+  const plainJson = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 }, { sqlOpts: { threadOwned: true, history } });
+  assert('  and nothing new in a reply that comes whole (it carries its thread id already)',
+    plainJson.statusCode === 200 && !('turn' in plainJson.body) && plainJson.body.threadId === 4242, JSON.stringify(Object.keys(plainJson.body)));
+}
+{
+  // VERCEL_ENV=preview: a preview deploy uses the live database, so its turns
+  // are stored untracked (share_.tracksHere() is false) and the ids still
+  // come back; part 1a adds no other write.
+  const envBefore = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  try {
+    const res = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+      { sqlOpts: { threadOwned: true, turnIds: { question_id: '8001', answer_id: '8002' } } });
+    const w = queries.find(q => /INSERT INTO mathis_messages/.test(q.text));
+    assert('preview: the turn is stored untracked, with no keys written',
+      w && w.values.includes(false) && !w.values.includes(true) && w.values.includes('[]'), w && JSON.stringify(w.values.slice(0, 12)));
+    assert('  and the reply carries its ids', res.body.questionId === 8001 && res.body.answerId === 8002,
+      JSON.stringify({ q: res.body.questionId, a: res.body.answerId }));
+    const writes = queries.filter(q => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(q.text) || /\bINSERT INTO\b/.test(q.text))
+      .map(q => (/INSERT INTO (\w+)/.exec(q.text) || /UPDATE (\w+)/.exec(q.text) || [])[1]);
+    assert('  and it writes nowhere new: usage, the thread and its messages, as before',
+      writes.every(t => ['mathis_usage', 'mathis_threads', 'mathis_messages', 'mathis_gaps'].includes(t)), JSON.stringify(writes));
+    const over = await call({ message: 'x'.repeat(12001), division: 'paving' });
+    assert('  and the longest question is the same there', over.statusCode === 400, String(over.statusCode));
+  } finally {
+    if (envBefore === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = envBefore;
+  }
 }
 
 // ── 6. Threads belong to one person ────────────────────────────────────────
@@ -6007,11 +6112,50 @@ console.log('\n══════════ every digest kind renders ══�
       if (dom2.window.document.readyState === 'complete') r();
       else dom2.window.addEventListener('load', r);
     });
+    // m41: reopened, the small window shows the conversation's earlier words
+    // (GET ?id, the person's own conversation), each answer with its row.
+    const earlierAsked = [];
+    dom2.window.fetch = url => {
+      earlierAsked.push(String(url));
+      if (/\/api\/ai\/mathis-module\?id=4242$/.test(String(url))) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({
+          thread: { id: 4242, division: 'paving' },
+          messages: [
+            { role: 'user', content: 'profit on the last 5', createdAt: '2026-12-31T10:00:00Z', id: 11, turnNo: 1 },
+            { role: 'assistant', content: 'Those five jobs are projecting $340,000.', createdAt: '2026-12-31T10:00:05Z', id: 12, turnNo: 1 },
+          ], olderNotShown: false }) });
+      }
+      return Promise.reject(new Error('offline (stand-in)'));
+    };
     dom2.window.eval(widget);
     dom2.window.document.getElementById('mathis-launch').click();
-    const opened = dom2.window.document.getElementById('mathis-log').innerHTML;
-    assert('reopening on the same division says the earlier questions are remembered',
-      /Picking up where we left off/.test(opened),
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    const log2 = dom2.window.document.getElementById('mathis-log');
+    assert('reopening on the same division shows the earlier words (m41)',
+      earlierAsked.some(u => /mathis-module\?id=4242$/.test(u)) && /profit on the last 5/.test(log2.textContent)
+        && /projecting \$340,000/.test(log2.textContent) && !/Picking up where we left off|Opening this chat/.test(log2.textContent),
+      log2.textContent.slice(0, 300));
+    const row2 = log2.querySelector('.mathis-row');
+    assert('  the answer has its quiet row, carrying the answer\'s id and turn',
+      row2 && row2.getAttribute('data-answer-id') === '12' && row2.getAttribute('data-question-id') === '11' && row2.getAttribute('data-turn-no') === '1'
+        && row2.querySelector('button[aria-label="Good answer"]') && row2.querySelector('button[aria-label="Copy"]'), row2 && row2.outerHTML.slice(0, 200));
+    // When the words cannot be read just now: said they are still in mind, as before.
+    const dom3 = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
+      url: 'https://example.test/paving.html', runScripts: 'dangerously',
+    });
+    dom3.window.localStorage.setItem('fct_token', 'test-token');
+    dom3.window.sessionStorage.setItem('fct_mathis_thread_paving', '4242');
+    await new Promise(r => {
+      if (dom3.window.document.readyState === 'complete') r();
+      else dom3.window.addEventListener('load', r);
+    });
+    dom3.window.fetch = () => Promise.reject(new Error('offline (stand-in)'));
+    dom3.window.eval(widget);
+    dom3.window.document.getElementById('mathis-launch').click();
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    const opened = dom3.window.document.getElementById('mathis-log').innerHTML;
+    assert('  and when they cannot be read, it says the earlier questions are remembered',
+      /Picking up where we left off/.test(opened) && dom3.window.sessionStorage.getItem('fct_mathis_thread_paving') === '4242',
       'an empty panel would imply Mathis had forgotten');
 
     // ── Falling back ──────────────────────────────────────────────────────
@@ -6149,12 +6293,17 @@ console.log('\n══════════ every digest kind renders ══�
 
     const win = await boot();
     const doc = win.document;
-    const acts = [...doc.querySelectorAll('.mathis-act')];
-    assert('every answer offers a way to check it and a way to judge it',
-      acts.length === 3, `${acts.length} controls`);
+    // m41: one quiet row of icons (Copy, the two thumbs, More); the figures
+    // behind the answer are under More.
+    const acts = [...doc.querySelectorAll('.mathis-acts.mathis-quiet > .mathis-act')];
+    const named = l => acts.find(b => b.getAttribute('aria-label') === l);
+    assert('every answer offers a way to check it and a way to judge it, in one quiet row',
+      acts.length === 4 && named('Copy') && named('Good answer') && named('Wrong or unhelpful') && named('More') && !named('More').hidden,
+      acts.map(b => b.getAttribute('aria-label')).join(','));
 
-    const inspect = acts.find(b => /show the figures/.test(b.textContent));
-    assert('the inspector is offered', !!inspect);
+    named('More').click();
+    const inspect = [...doc.querySelectorAll('.mathis-more-menu .mathis-more-item')].find(b => /Show the figures I used/.test(b.textContent));
+    assert('the inspector is offered, under More', !!inspect);
     assert('  and nothing is dumped until it is asked for',
       !doc.querySelector('.mathis-raw'), 'a wall of JSON under every answer is noise');
 
@@ -6167,14 +6316,24 @@ console.log('\n══════════ every digest kind renders ══�
     assert('  written as text, not markup — this is unvetted data by definition',
       raw && raw.textContent.includes('<img src=x') && !raw.innerHTML.includes('<img src=x'),
       'the dump exists precisely because nobody has checked what is in it');
+    named('More').click();
     inspect.click();
     assert('  and it closes again', doc.querySelector('.mathis-raw').hidden === true);
 
-    const down = acts.find(b => /wrong or unhelpful/.test(b.textContent));
+    const down = named('Wrong or unhelpful');
     down.click();
     await new Promise(r => setImmediate(r));
+    const box = doc.querySelector('.mathis-why');
+    assert('thumbs down asks what went wrong before anything is sent',
+      box && posted.length === 0 && /What went wrong\?/.test(box.textContent), JSON.stringify(posted));
+    [...box.querySelectorAll('.mathis-why-r')].find(b => b.textContent === 'Wrong number').click();
+    box.querySelector('.mathis-why-note').value = 'Sample Field Job A shows the old total';
+    box.querySelector('.mathis-why-b.send').click();
+    for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
     assert('a verdict is recorded', posted.length === 1 && posted[0].verdict === 'down',
       JSON.stringify(posted));
+    assert('  with its reason and note as the note',
+      posted[0].note === 'What went wrong: Wrong number. Note: Sample Field Job A shows the old total', posted[0].note);
     assert('  carrying the question and the answer it is about',
       posted[0].asked === 'profit on the last 5'
         && /\$340,000/.test(posted[0].answered), JSON.stringify(posted[0]).slice(0, 200));
@@ -6187,8 +6346,7 @@ console.log('\n══════════ every digest kind renders ══�
     down.click();
     await new Promise(r => setImmediate(r));
     assert('  clicking again does not post twice', posted.length === 1, `${posted.length} posts`);
-    assert('  and the other verdict is closed off too',
-      acts.find(b => /good answer/.test(b.textContent)).disabled === true);
+    assert('  and the other verdict is closed off too', named('Good answer').disabled === true);
   }
 }
 
@@ -6554,6 +6712,21 @@ console.log('\n══════════ the feedback endpoint ════
     const stored = JSON.parse(fbRows()[0].find(v => typeof v === 'string' && /truncated/.test(v)) || '{}');
     assert('an oversized digest is recorded as truncated rather than stored whole',
       res.statusCode === 200 && stored.truncated === true, JSON.stringify(stored).slice(0, 80));
+  }
+  {
+    // Part 1a: "What went wrong?" says flagged answers keep their words, so a
+    // question of up to 12,000 characters and a long answer are kept whole,
+    // with the reasons and note as the note.
+    const asked = 'Sample Field Job A question. '.repeat(420).slice(0, 12000);
+    const answered = 'Sample answer line. '.repeat(1000);
+    const note = 'What went wrong: Wrong number, Too much. Note: the old total';
+    const res = await fbCall({ verdict: 'down', threadId: 4242, asked, answered, note, messageId: 7002 },
+      { sqlOpts: { threadOwned: true } });
+    const row = fbRows()[0] || [];
+    assert('a flagged 12,000-character question and a 20,000-character answer are kept whole (part 1a)',
+      res.statusCode === 200 && row.includes(asked) && row.includes(answered), String(res.statusCode));
+    assert('  with the reasons and note from "What went wrong?" as the note', row.includes(note), JSON.stringify(row.filter(v => typeof v === 'string' && v.length < 200)));
+    assert('  and an answer id it does not read yet changes nothing', !row.includes(7002));
   }
   {
     const res = await fbCall({ verdict: 'up', division: '../../etc/passwd', asked: 'x', answered: 'y' });

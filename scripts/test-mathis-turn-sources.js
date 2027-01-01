@@ -1635,7 +1635,14 @@ async function askSeen(L, body, o) {
     const off = await askSeen(TURF, { message: 'How is Turf doing?', division: 'all' }, { script, fail: /WITH t AS/ });
     assert('every model request is byte-identical with the ledger written and with its write failing',
       on.calls.length === 2 && JSON.stringify(on.calls) === JSON.stringify(off.calls));
-    assert('…and so is every frame sent to the browser', on.sse.length > 0 && on.sse === off.sse);
+    // Part 1a: the done frame names the stored question and answer, so a turn
+    // whose write failed (nothing stored) has no ids; everything else the
+    // browser is sent is the same.
+    const noIds = s => s.replace(/,"questionId":\d+,"answerId":\d+/g, '');
+    assert('…and so is every frame sent to the browser, apart from the stored ids',
+      on.sse.length > 0 && noIds(on.sse) === noIds(off.sse));
+    assert('…which the done frame carries only when the turn was stored',
+      /"questionId":9001,"answerId":9002\}/.test(on.sse) && !/questionId|answerId/.test(off.sse), [on.sse.slice(-160), off.sse.slice(-160)]);
     assert('…a failed write is logged, and the answer was still shown', off.logged.some(l => /turn write failed/.test(l)) && /Turf Management has two jobs/.test(off.sse));
     const KEY_RE = /"used":\[(?:\{|\])|source_key|\bonly:\d|\bnn?:(?:turf|paving|kiewit|mansio|quarry|trucking|dust)\b|\bq:[a-z_]+:[a-z_*]+:|\bdsr:|\bfld:|\btab:[a-z_]+:bid|\btier:[a-z_]+:(?:sales|basic|full)|\bicvia:|\bf:[a-z_]+:(?:sales|basic|full)|\bx:[a-z_]+:|\bpod:|\blfold:|\bdoc:\d|\bv:[a-z_]+:\d|\binhref:|\bver:\d/;
     const leakCall = SEEN.calls.find(c => KEY_RE.test(c));

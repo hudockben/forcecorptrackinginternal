@@ -323,6 +323,23 @@ console.log('\n══════════ reading one conversation ═══
       && !/content/.test(st[2].text), st[2] && st[2].text);
   assert('olderNotShown is false for a short conversation', res.body && res.body.olderNotShown === false);
 
+  // Part 1a: each message's id and turn number, as numbers, where the store
+  // has them (the driver hands a bigint back as a string); additive, so an
+  // older page reads the same words.
+  const withIds = await call(handler, { query: { id: '12' }, db: { owned: true, messages: [
+    { id: '402', role: 'assistant', content: 'Sample answer', created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+    { id: '400', role: 'user', content: 'Sample older question', created_at: '2026-12-10T08:00:00Z', turn_no: null },
+  ] } });
+  const wm = (withIds.body && withIds.body.messages) || [];
+  assert('each message carries its id and turnNo as numbers (part 1a)',
+    withIds.statusCode === 200 && wm.length === 3 && wm[1].id === 401 && wm[1].turnNo === 1 && wm[2].id === 402 && wm[2].turnNo === 1,
+    JSON.stringify(wm));
+  assert('  a message stored before turn numbers has its id and no turnNo',
+    wm[0] && wm[0].id === 400 && !('turnNo' in wm[0]), JSON.stringify(wm[0]));
+  assert('  and nothing else is added beside the words',
+    wm[1] && Object.keys(wm[1]).sort().join() === 'content,createdAt,id,role,turnNo', JSON.stringify(wm[1]));
+
   const many = Array.from({ length: handler.MESSAGE_LIMIT }, (_, i) => ({ role: 'user', content: 'q' + i, created_at: null }));
   const longOne = await call(handler, { query: { id: '12' }, db: { owned: true, messages: many } });
   assert('  and true when the limit was reached, so the page can say so', longOne.body && longOne.body.olderNotShown === true);
@@ -1210,9 +1227,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // Safety Center's panel following its Sign-Off Report tab (drawMode). m38:
   // the plain page (no site plan): "Ask about" opens the page's own menu
   // (onOpenScope given its control), and the row reads "All divisions". m39:
-  // the data behind an answer kept closed under it (renderOnDemand).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, "Ask about" opening the page\'s own menu, and the data behind an answer closed under it, by its own URL (v=m39)',
-    /<script src="mathis\.js\?v=m39" defer><\/script>/.test(pageHtml) && /api\.onOpenScope\(ch\)/.test(widget) && /function renderOnDemand\(digest\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // the data behind an answer kept closed under it (renderOnDemand). m41:
+  // controls like Claude's (quietRow, the window's New chat, Try again).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, "Ask about" opening the page\'s own menu, the data behind an answer closed under it, and the quiet row under every answer, by its own URL (v=m41)',
+    /<script src="mathis\.js\?v=m41" defer><\/script>/.test(pageHtml) && /function quietRow\(snap, items\)/.test(widget) && /function startNewChat\(\)/.test(widget) && /api\.onOpenScope\(ch\)/.test(widget) && /function renderOnDemand\(digest\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)

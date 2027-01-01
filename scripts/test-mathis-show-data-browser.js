@@ -25,8 +25,9 @@
  *       on-request read joins the same box, in arrival order.
  *   S3  a failure note (a division not included, a part that could not be
  *       read) is in view while the box is closed, and not inside it twice.
- *   S4  the verdict sends the on-request digest; "show the figures I used"
- *       lists it under onRequest; the page's hook (onFigures) still fires.
+ *   S4  the verdict sends the on-request digest; "Show the figures I used"
+ *       (under More since m41) lists it under onRequest; the page's hook
+ *       (onFigures) still fires.
  *   S5  a stream that breaks with nothing on screen (a kept read with
  *       nothing to draw, no words): the JSON retry shows ONE box; and one
  *       that breaks with a box on screen (a kept read whose renderer failed
@@ -336,16 +337,18 @@ async function main() {
         window.Mathis.onFigures = d => { window.__figs.push(d && d.kind); if (typeof prev === 'function') prev(d); };
       });
       await ask(p, 'which job has the biggest contract', streamed([['ondemand', jobsQ()], ['lookup', { kind: 'query', dataset: 'jobs', rows: [] }], ['text', { text: ANSWER }]]));
-      await p.click('#mathis-log .mathis-acts .mathis-act:has-text("good answer")');
+      await p.click('#mathis-log .mathis-quiet button[aria-label="Good answer"] >> nth=-1');
       await p.waitForTimeout(300);
       const fb = S.feedback[0] || {};
       ok('the verdict POST sends the on-request digest among its digests', Array.isArray(fb.digests) && fb.digests.some(d => d.dataset === 'jobs' && d.rows.length === 3), fb);
-      await p.click('#mathis-log .mathis-acts .mathis-act:has-text("show the figures I used")');
+      // m41: under More (⋯) on the answer's quiet row.
+      await p.click('#mathis-log .mathis-quiet button.mathis-more >> nth=-1');
+      await p.click('#mathis-log .mathis-more-menu:not([hidden]) button:text-is("Show the figures I used")');
       await p.waitForTimeout(100);
       const raw = await p.evaluate(() => { const r = document.querySelectorAll('#mathis-log .mathis-raw'); return r.length ? r[r.length - 1].textContent : ''; });
       let j = null;
       try { j = JSON.parse(raw); } catch { j = null; }
-      ok('"show the figures I used" lists it as {shown, onRequest, checked}',
+      ok('"Show the figures I used" lists it as {shown, onRequest, checked}',
         j && Array.isArray(j.shown) && j.shown.length === 0 && Array.isArray(j.onRequest) && j.onRequest.length === 1 && Array.isArray(j.checked) && j.checked.length === 1, raw.slice(0, 200));
       const figs = await p.evaluate(() => window.__figs.slice());
       ok('the page\'s hook (onFigures) still fired for it', figs.includes('query'), figs);
@@ -363,7 +366,7 @@ async function main() {
       const a = await answerState(p);
       ok('two requests (the stream, then JSON)', S.posts.length === 2 && /event-stream/.test(S.posts[0].accept) && !/event-stream/.test(S.posts[1].accept), S.posts.map(x => x.accept));
       ok('  one box, one table in it, the words once', a.boxes === 1 && a.bodyTables === 1 && a.logText.split(ANSWER).length === 2, a);
-      await p.click('#mathis-log .mathis-acts .mathis-act:has-text("good answer")');
+      await p.click('#mathis-log .mathis-quiet button[aria-label="Good answer"] >> nth=-1');
       await p.waitForTimeout(300);
       const fb = S.feedback[0] || {};
       ok('  and the verdict carries it once', Array.isArray(fb.digests) && fb.digests.length === 1, fb.digests && fb.digests.length);
@@ -535,8 +538,8 @@ async function main() {
           /The connection ended early \u2014 that answer may be incomplete\./.test(a.logText), a.logText.slice(-300));
         ok(tag + ':   and offers the data it read: one closed "Show the data" holding its table',
           a.boxes === 1 && !a.open && a.bodyTables === 1 && a.summary === 'Show the data', { boxes: a.boxes, open: a.open, tables: a.bodyTables, summary: a.summary });
-        ok(tag + ':   "show the figures I used" offered; the status line gone; the chat box free again',
-          /show the figures I used/.test(a.logText) && !notes.some(t => /Working it out|Reading jobs|Thinking/.test(t))
+        ok(tag + ':   "Show the figures I used" offered (under More); the status line gone; the chat box free again',
+          /Show the figures I used/.test(a.logText) && !notes.some(t => /Working it out|Reading jobs|Thinking/.test(t))
             && await p.evaluate(() => !window.Mathis.busy()), notes);
         if (phone) await p.tap('#mathis-log details.mathis-data > summary');
         else await p.click('#mathis-log details.mathis-data > summary');

@@ -135,7 +135,7 @@ function answer(text, values) {
   if (/SELECT (m\.id, )?m\.role, m\.content, m\.created_at/.test(text)) {
     const limit = values[values.length - 1];
     return W.messages.slice().sort((a, b) => b.id - a.id).slice(0, limit)
-      .map(m => ({ id: String(m.id), role: m.role, content: m.content, created_at: m.created_at }));
+      .map(m => ({ id: String(m.id), role: m.role, content: m.content, created_at: m.created_at, turn_no: m.turn_no }));
   }
   // The keys of the whole conversation (mathis-share.js ownerVerdict).
   if (/^\s*SELECT\b/.test(text) && /mathis_turn_sources/.test(text)) {
@@ -441,8 +441,11 @@ const SNAPSHOT = {
     const m = (after.body && after.body.messages) || [];
     assert('after it, GET ?id shows the answer as "This answer used information you can no longer open."',
       after.statusCode === 200 && m[1] && m[1].content === WITHHELD, m[1]);
+    // Part 1a: each message also carries its id and turnNo (a withheld one
+    // too, so a thumb can point at it); nothing else is added.
     assert('  …with withheld: true beside it, and nothing else added', m[1] && m[1].withheld === true
-      && Object.keys(m[1]).sort().join() === 'content,createdAt,role,withheld' && m[1].role === 'assistant', m[1]);
+      && Object.keys(m[1]).sort().join() === 'content,createdAt,id,role,turnNo,withheld' && m[1].role === 'assistant'
+      && Number.isInteger(m[1].id) && m[1].turnNo === 1, m[1]);
     assert('  …and the question stays, word for word, without a withheld flag',
       m[0] && m[0].content === 'What did the Turf crews earn on Sample Job 1?' && m[0].withheld === undefined, m[0]);
     assert('  the stored words never reach the response', !JSON.stringify(after.body).includes('4,000'));

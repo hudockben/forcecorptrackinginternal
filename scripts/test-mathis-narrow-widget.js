@@ -338,11 +338,15 @@ async function main(chromium) {
           && !/Lookup-Only Job|Every job, checked/.test(t), t.slice(0, 300));
       ok('  the map hook is told of the drawn figures only',
         JSON.stringify(await p.evaluate(() => window.__figs)) === JSON.stringify([OVER.label]), JSON.stringify(await p.evaluate(() => window.__figs)));
-      await p.click('#mathis-log button.mathis-act:text-is("show the figures I used")');
+      // m41: under More (⋯) on the answer's quiet row.
+      await p.click('#mathis-log .mathis-quiet button.mathis-more >> nth=-1');
+      await p.click('#mathis-log .mathis-more-menu:not([hidden]) button:text-is("Show the figures I used")');
       const raw = await p.textContent('#mathis-log .mathis-raw');
-      ok('  "show the figures I used" lists what was only checked, beside what is shown',
+      ok('  "Show the figures I used" lists what was only checked, beside what is shown',
         /Lookup-Only Job One/.test(raw) && /"checked"/.test(raw) && /Jobs projected over budget/.test(raw), raw.slice(0, 200));
-      await p.click('#mathis-log button.mathis-act:text-is("wrong or unhelpful")');
+      // m41: thumbs down asks what went wrong; Send sends it.
+      await p.click('#mathis-log .mathis-quiet button[aria-label="Wrong or unhelpful"]');
+      await p.click('#mathis-log .mathis-why button.mathis-why-b.send');
       await p.waitForTimeout(250);
       const fb = S.feedback[S.feedback.length - 1] || {};
       ok('  and the feedback carries it, apart from the digests drawn',
@@ -361,7 +365,8 @@ async function main(chromium) {
         (await p.$$eval('#mathis-log .mathis-tbl', els => els.length)) === 1 && !/Lookup-Only Job/.test(t), t.slice(0, 300));
       ok('  the map hook is told of the drawn figures only',
         JSON.stringify(await p.evaluate(() => window.__figs)) === JSON.stringify([OVER.label]));
-      await p.click('#mathis-log button.mathis-act:text-is("show the figures I used")');
+      await p.click('#mathis-log .mathis-quiet button.mathis-more >> nth=-1');
+      await p.click('#mathis-log .mathis-more-menu:not([hidden]) button:text-is("Show the figures I used")');
       ok('  the inspector lists the lookup', /Lookup-Only Job Two/.test(await p.textContent('#mathis-log .mathis-raw')));
       await close(p);
 
@@ -370,7 +375,7 @@ async function main(chromium) {
       await ask(p2, 'Which jobs are projected to finish over budget?');
       ok('an answer from lookups alone draws no table',
         (await p2.$$eval('#mathis-log .mathis-tbl', els => els.length)) === 0 && !/Lookup-Only/.test(await panelText(p2)));
-      ok('  and still offers what it read', (await p2.$$('#mathis-log button.mathis-act:text-is("show the figures I used")')).length === 1);
+      ok('  and still offers what it read', (await p2.$$('#mathis-log .mathis-more-menu button:text-is("Show the figures I used")')).length === 1);
       ok('  no page errors', p.errors.length === 0 && p2.errors.length === 0, p.errors.concat(p2.errors).join(' | '));
       await close(p2);
     });

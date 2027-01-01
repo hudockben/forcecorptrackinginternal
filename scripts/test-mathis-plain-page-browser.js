@@ -420,8 +420,9 @@ async function main(chromium, exe) {
     ok('the page loads no site plan script, and nothing is drawn behind it', !page.script && page.api === 'undefined' && page.drawn === 0, JSON.stringify(page));
     ok('  no map classes on the body', !/has-map|mn-/.test(page.bodyClass), page.bodyClass);
     ok('  the page is white', page.bg === 'rgb(255, 255, 255)', page.bg);
-    // m38: the plain page; m39: the data behind an answer kept closed under it ("Show the data").
-    ok('  the widget is pinned at m39', page.widget === 'mathis.js?v=m39', page.widget);
+    // m38: the plain page; m39: the data behind an answer kept closed under it ("Show the data");
+    // m41: controls like Claude's (the quiet row, Try again, New chat in the window).
+    ok('  the widget is pinned at m41', page.widget === 'mathis.js?v=m41', page.widget);
     const mark = await p.evaluate(() => {
       const i = document.querySelector('#drawer .mark i');
       if (!i) return null;
