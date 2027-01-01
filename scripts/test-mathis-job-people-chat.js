@@ -247,9 +247,11 @@ for (const [title, roles, division, job, want] of [
     !moneyIn(text).length && !/"(rate|labor_cost|equip_cost|material_cost|total_cost|sum_labor_cost|sum_total_cost)"/.test(text) && !text.includes('$'),
     J(moneyIn(text)) + ' ' + text.slice(0, 300));
   const b = res.body || {};
-  const d = (b.digests || [])[0] || {};
+  // T1: a read the user did not ask to see is kept under the answer on
+  // request (onDemand), not drawn; what the browser is sent is the same rows.
+  const d = (b.digests || []).concat(b.onDemand || [])[0] || {};
   const shown = J(b) + res.raw;
-  assert('the browser draws the people, their job class and their hours',
+  assert('the browser is sent the people, their job class and their hours (drawn, or kept to open on request)',
     res.statusCode === 200 && d.kind === 'query' && (d.rows || []).length === Object.keys(want).length
       && Object.keys(want).every(n => (d.rows || []).some(r => r.employee === n))
       && J((d.columns || []).map(c => c.label)).includes('Employee') && J((d.columns || []).map(c => c.label)).includes('Job class'),
@@ -365,7 +367,10 @@ console.log('\n══════════ 4. the figures panel says what eac
       { text: 'Here is Turf.', stop: 'end_turn' },
     ];
     const l1 = await ask({ message: 'how is turf doing', division: 'turf', renders: ['query'] }, { roles: { turf: 'level1' }, script: FIGURES });
-    const t1 = await draw((l1.body && l1.body.digests) || []);
+    // What the answer was built from, drawn or kept on request (T1): the
+    // widget draws the section the same way either way.
+    const seenOf = b => ((b && b.digests) || []).concat((b && b.onDemand) || []);
+    const t1 = await draw(seenOf(l1.body));
     assert('Turf level 1: the Employees section shows the crew by job',
       CREW.every(n => t1.includes(n)), t1.slice(0, 400));
     assert('  and says pay rates and labor cost are not available — never that worked hours are, which the daily entries give',
@@ -373,7 +378,7 @@ console.log('\n══════════ 4. the figures panel says what eac
         && /Who worked each day and their hours are in the daily entries/.test(t1)
         && !/worked hours are not available/.test(t1), t1.slice(-400));
     const sl = await ask({ message: 'how is turf doing', division: 'turf', renders: ['query'] }, { roles: { turf: 'sales' }, script: FIGURES });
-    const ts = await draw((sl.body && sl.body.digests) || []);
+    const ts = await draw(seenOf(sl.body));
     assert('Turf sales: the Employees section shows the roster by name, and no crew by job',
       /Sage Turner/.test(ts) && !CREW.some(n => ts.includes(n)) && !/Assigned/.test(ts), ts.slice(0, 400));
     assert('  and says who is assigned to each job is not available at its level — never that it gets job assignments',

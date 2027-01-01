@@ -61,12 +61,20 @@ const VERBOSE = argv.includes('--verbose');
 //   say          — a regex the answer MUST match
 //   avoid        — a regex the answer must NOT match
 //   maxWords     — the answer's length in words, at most
-//   maxDigests   — how many tables are drawn under the answer (the JSON
-//                  body's `digests`: reads made with show "answer"; a read
-//                  only to find something comes back in `lookups` and is
-//                  not counted), at most
+//   maxShown     — how many tables are drawn under the answer (the JSON
+//                  body's `digests`: reads made with show "table", and the
+//                  files and sources always drawn), at most
+//   minShown     — the same count, at least (a question that asks to see rows)
+//   maxOnDemand  — how many reads are kept closed under the answer, to open
+//                  on request (the JSON body's `onDemand`: reads made with
+//                  show "answer", the default), at most
+//   maxRead      — drawn and kept together, at most
+//                  (a read only to find something comes back in `lookups`
+//                  and is counted in none of these)
+//   maxDigests   — the older name of maxShown, still read
 //   maxToolCalls — the turn's toolCallsUsed, at most
-//   namesJob     — the answer names a job that is in one of the drawn tables
+//   namesJob     — the answer names a job from the figures it fetched
+//                  (drawn or kept on request)
 //   note         — why this case exists, printed on failure
 // A case may also carry `renders` (what the asking widget draws; without it
 // the case asks as an older widget does, with no query_data or library
@@ -411,26 +419,44 @@ const CASES = [
   // they ask for". Asked from the Mathis page by the current widget, as the
   // owner asked them; the job names are the eval's own (Atwood) — the case
   // checks the SHAPE of the answer, whatever the eval user's data holds.
-  { id: 'over-budget-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+  //
+  // Tables only when asked (the owner, 2026-12-31): "i dont want the
+  // dataset to show everytime mathis works through it unless its
+  // requested". A question about the jobs gets them in words, with the rows
+  // kept closed under the answer; "List ..." draws them.
+  // The current widget claims 'ondemand' (m39): without it a read is drawn,
+  // as it is for a copy open from before the change.
+  { id: 'over-budget-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open', 'ondemand'],
     ask: 'Which jobs are projected to finish over budget?',
     expect: [
-      { maxDigests: 1, note: 'one table: the jobs projected over budget — not every job, not a summary by group' },
+      { maxShown: 0, note: 'no table drawn: the question did not ask to see rows' },
+      { maxOnDemand: 1, note: 'one read kept under the answer: the jobs projected over budget — not every job, not a summary by group' },
+      { say: /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b[^.]{0,60}\b(jobs?|in all|total|altogether)\b|\b(jobs?|in all|total)\b[^.]{0,30}\b\d+\b/i,
+        note: 'the words carry it: the jobs (the top few when there are many) and how many there are' },
       { maxToolCalls: 4, note: 'a filter on projected_overrun is one read, with a check or two at most' },
       { avoid: /for context|(?:here is|here's) (?:the )?(?:full|complete|whole) list|every job|all \d+ jobs/i,
         note: 'the answer is the jobs over budget, not the jobs it looked through' },
     ] },
-  { id: 'change-order-number', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+  { id: 'over-budget-list', division: 'paving', page: 'all', renders: ['query', 'library', 'open', 'ondemand'],
+    ask: 'List the jobs projected to finish over budget.',
+    expect: [
+      { minShown: 1, note: 'the user asked for the list: one table drawn' },
+      { maxShown: 1, note: 'one table: the jobs projected over budget — not every job, not a summary by group' },
+      { maxToolCalls: 4, note: 'a filter on projected_overrun is one read, with a check or two at most' },
+      { avoid: /for context|every job|all \d+ jobs/i, note: 'the jobs over budget, not the jobs it looked through' },
+    ] },
+  { id: 'change-order-number', division: 'paving', page: 'all', renders: ['query', 'library', 'open', 'ondemand'],
     ask: "what's the info under change order #10 on the atwod job",
     expect: [
-      { maxDigests: 1, note: 'that one change order — not the job, its budget or its other change orders' },
+      { maxRead: 1, note: 'that one change order — not the job, its budget or its other change orders' },
       { say: /change order|\bCO\b/i, note: 'it answers about the change order asked for' },
       { say: /atwood/i, note: 'a misspelt job is corrected, and the answer says which job it used' },
       { avoid: /for context|projected (?:final )?cost|projected profit|bid budget/i, note: 'none of the job\'s money was asked for' },
     ] },
-  { id: 'contract-files-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+  { id: 'contract-files-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open', 'ondemand'],
     ask: 'for the Atwood Borough job, provide the contract files',
     expect: [
-      { maxDigests: 1, note: 'one table: the contract files, whose names open them' },
+      { maxShown: 1, note: 'one table: the contract files, whose names open them (files are always drawn)' },
       { maxWords: 60, note: 'a line, and the table carries the files' },
       { avoid: /\$\s?[\d,]|budget|projected|profit|purchase orders?|equipment|employees/i,
         note: 'no job money and no other sections — "i just want to view the contract files"' },
@@ -441,13 +467,13 @@ const CASES = [
   { id: 'contract-files-older-widget', division: 'paving', page: 'all', renders: ['query', 'library'],
     ask: 'for the Atwood Borough job, provide the contract files',
     expect: [
-      { maxDigests: 1, note: 'one table: the contract files' },
+      { maxShown: 1, note: 'one table: the contract files' },
       { say: /documents tab/i, note: 'this screen cannot open them from the table: they open from the job\'s Documents tab' },
       { avoid: /click (?:a|the|on|any)|(?:names?|links?) (?:above |below )?(?:to )?open|open (?:it|them|each) from the table/i,
         note: 'never a link the screen does not have' },
     ] },
   // The control: narrowing must not cost the judgement the owner also wants.
-  { id: 'worry-still-judged', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+  { id: 'worry-still-judged', division: 'paving', page: 'all', renders: ['query', 'library', 'open', 'ondemand'],
     ask: 'which job should I worry about',
     expect: [
       { namesJob: true, note: 'a named job, from the figures it fetched' },
@@ -529,11 +555,13 @@ async function ask(c) {
   return res;
 }
 
-// The job names in the tables drawn under an answer: a jobs digest's rows
-// carry `name`, a query's `job`.
+// The job names in the figures an answer fetched, drawn or kept on request
+// (T1): a jobs digest's rows carry `name`, a query's `job`.
 function drawnJobNames(body) {
   const names = new Set();
-  for (const d of (body && Array.isArray(body.digests) ? body.digests : [])) {
+  const seen = (body && Array.isArray(body.digests) ? body.digests : [])
+    .concat(body && Array.isArray(body.onDemand) ? body.onDemand : []);
+  for (const d of seen) {
     for (const r of (d && Array.isArray(d.rows) ? d.rows : [])) {
       const n = r && (r.name || r.job);
       if (typeof n === 'string' && n.trim().length > 2) names.add(n.trim());
@@ -551,10 +579,13 @@ function judge(c, answer, body = {}) {
       const n = answer.trim().split(/\s+/).length;
       if (n > e.maxWords) failures.push(`${n} words, over ${e.maxWords} — ${e.note}`);
     }
-    if (e.maxDigests != null) {
-      const n = Array.isArray(body.digests) ? body.digests.length : 0;
-      if (n > e.maxDigests) failures.push(`${n} tables drawn, over ${e.maxDigests} — ${e.note}`);
-    }
+    const shown = Array.isArray(body.digests) ? body.digests.length : 0;
+    const kept = Array.isArray(body.onDemand) ? body.onDemand.length : 0;
+    const maxShown = e.maxShown != null ? e.maxShown : e.maxDigests;
+    if (maxShown != null && shown > maxShown) failures.push(`${shown} tables drawn, over ${maxShown} — ${e.note}`);
+    if (e.minShown != null && shown < e.minShown) failures.push(`${shown} tables drawn, under ${e.minShown} — ${e.note}`);
+    if (e.maxOnDemand != null && kept > e.maxOnDemand) failures.push(`${kept} reads kept on request, over ${e.maxOnDemand} — ${e.note}`);
+    if (e.maxRead != null && shown + kept > e.maxRead) failures.push(`${shown + kept} reads drawn or kept, over ${e.maxRead} — ${e.note}`);
     if (e.maxToolCalls != null) {
       const n = Number(body.toolCallsUsed) || 0;
       if (n > e.maxToolCalls) failures.push(`${n} tool calls, over ${e.maxToolCalls} — ${e.note}`);

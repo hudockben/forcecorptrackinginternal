@@ -216,8 +216,10 @@ console.log('\n══════════ 1. Turf level 1: what have we invo
   assert('  and the limits: no invoices is "no invoices yet", never untracked; a PO\'s invoices are suppliers\' bills',
     /no invoices yet/.test(text) && /Never say a job's billing or invoicing is not tracked/.test(text) && /SUPPLIERS billed the company/.test(text));
   const b = res.body || {};
-  const d = (b.digests || [])[0] || {};
-  assert('the browser draws the invoice rows under the pages\' words',
+  // T1: a read the user did not ask to see is kept under the answer on
+  // request (onDemand), not drawn; the rows are the same.
+  const d = (b.digests || []).concat(b.onDemand || [])[0] || {};
+  assert('the browser is sent the invoice rows under the pages\' words (kept to open on request)',
     res.statusCode === 200 && d.kind === 'query' && d.label === 'Job invoices' && (d.rows || []).length === 3
       && J((d.columns || []).map(c => c.label)) === J(['Date', 'Invoice #', 'Amount', 'Note']), J({ status: res.statusCode, cols: d.columns, label: d.label }));
   assert('  with the same total', d.totals && d.totals.amount === 95000, J(d.totals));
@@ -242,9 +244,9 @@ console.log('\n══════════ 2. the prompt ══════�
       && /Never say a job's billing or invoicing is not tracked or not kept: a job with none has no invoices yet\./.test(SYSTEM));
   assert('invoices on purchase orders are what suppliers billed, never what a job billed',
     /Invoices on purchase orders are what suppliers billed the company, never what a job billed\./.test(SYSTEM));
-  assert('the example: invoiced amounts on a job read its invoices, then one line with invoiced to date',
+  assert('the example: invoiced amounts on a job read its invoices, then invoiced to date and how many, in words (T1)',
     /"What are our invoiced amounts on <a job>\?" — query_data on job_invoices, filtered to that job/.test(SYSTEM)
-      && /Then one line with what the job has invoiced to date, the list's total; the table carries the invoices\./.test(SYSTEM));
+      && /Then what the job has invoiced to date \(the list's total\) and how many invoices, in a line or two\./.test(SYSTEM));
   assert('still never a price for reading plan sheets',
     /Never quote what reading plan sheets costs, or any price, estimate or limit for reading them/.test(SYSTEM));
   assert('the prompt names no division', !/\b(turf|paving|kiewit|mansio|trucking)\b/i.test(SYSTEM),

@@ -741,7 +741,14 @@ async function askCall(body, { db = { divisionRoles: L13 }, script = null } = {}
   modelCalls.length = 0;
   modelScript = script;
   runs = []; loads = [];
-  try { return await call(askApi, { method: 'POST', body, db }); }
+  try {
+    const r = await call(askApi, { method: 'POST', body, db });
+    // A read not asked to be shown comes back in onDemand (kept under the
+    // answer, T1): these checks are about what the answer was read from,
+    // drawn or kept, so both are counted here.
+    if (r && r.body && Array.isArray(r.body.onDemand)) r.body.digests = (r.body.digests || []).concat(r.body.onDemand);
+    return r;
+  }
   finally { modelScript = null; }
 }
 const queryTurn = input => [{ tools: [{ name: 'query_data', input }], stop: 'tool_use' }, { text: 'Here it is.', stop: 'end_turn' }];

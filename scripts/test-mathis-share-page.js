@@ -949,7 +949,7 @@ async function main(chromium) {
     ok('the pairs as text — the canary stays text and never runs', v.msgs.length === 4 && v.msgs[1] === HOSTILE && v.imgs === 0 && !v.pwned, JSON.stringify(v.msgs));
     ok('the exact note where a reader\'s view stops', v.cut === CUT_NOTE, v.cut);
     ok('…with "Why?" and the plan\'s paragraph', v.why === 'Why?' && v.para === WHY, JSON.stringify([v.why, v.para]));
-    ok('"Tables from earlier answers aren\'t kept."', v.notes.includes('Tables from earlier answers aren\'t kept.'), JSON.stringify(v.notes));
+    ok('"Data from earlier answers isn\'t kept."', v.notes.includes('Data from earlier answers isn\'t kept.'), JSON.stringify(v.notes));
     ok('nothing to press under it: no feedback, file, action or other buttons', v.acts === 0, String(v.acts));
     ok('the prompt is paused, and says why', v.inputOff && v.sendOff && /Read-only/.test(v.placeholder), v.placeholder);
     ok('the conversation open before is let go of: nothing typed can go to it', v.threadId === null);

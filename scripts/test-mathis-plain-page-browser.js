@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * The plain Mathis page (mathis.html over mathis.js m38), in real Chromium
+ * The plain Mathis page (mathis.html over mathis.js m39), in real Chromium
  * at 1440 x 900 and on a 390 x 844 phone.
  *
  * Run: PW_CHROMIUM=/opt/pw-browsers/chromium node scripts/test-mathis-plain-page-browser.js
@@ -56,6 +56,10 @@
  *     comes folded, opens and folds by a click, Enter, Space or a tap,
  *     opened shows three lines at the least and never reaches over the
  *     prompt box, and folded again leaves the greeting where it came;
+ *   - the answer-speed change (PR 689) in this layout, on a desk and a
+ *     phone: "Working it out" in view between the bar and the prompt box
+ *     while the words are written, and the chat box free again, the cursor
+ *     in it, as soon as the answer ends;
  *   - no page errors.
  *
  * Harness: a stub server serving the repository's own page and widget,
@@ -148,6 +152,9 @@ function startStub() {
     catalogFails: o.catalogFails || 0, pulse: o.pulse || 'ok', pulseAge: o.pulseAge || 0,
     listFails: Boolean(o.listFails), lib: o.lib || 'ok', noMap: Boolean(o.noMap),
     profile: o.profile || 'lead', oldServer: Boolean(o.oldServer), briefLines: o.briefLines || 0, widget: o.widget || 'now', page: o.page || 'now',
+    // A held answer (set by a check): its reads' step and "Working it out",
+    // then nothing until the check lets the words and the done frame go.
+    hold: null, release: null,
   }, {
     // o.threads / o.theirs: other lists (a function of the stub's "now").
     threads: (o.threads || freshThreads)(now),
@@ -240,6 +247,18 @@ function startStub() {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
       const send = (e, d) => { try { res.write(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`); } catch { /* closed */ } };
       const tid = 130 + S.asks.length;
+      if (S.hold) {
+        const held = S.hold;
+        S.hold = null;
+        send('step', { label: 'Reading jobs' });
+        setTimeout(() => send('step', { label: 'Working it out' }), 30);
+        held.then(() => {
+          send('text', { text: 'Stand-in answer, invented for this test.' });
+          send('done', { threadId: tid, turnsRemaining: null });
+          res.end();
+        });
+        return;
+      }
       setTimeout(() => send('text', { text: 'Stand-in answer, invented for this test.' }), 40);
       setTimeout(() => {
         S.threads.unshift({ id: tid, title: String((body && body.question) || (body && body.message) || 'A question'), questions: 1, updatedAt: new Date().toISOString(), pinned: false });
@@ -401,7 +420,8 @@ async function main(chromium, exe) {
     ok('the page loads no site plan script, and nothing is drawn behind it', !page.script && page.api === 'undefined' && page.drawn === 0, JSON.stringify(page));
     ok('  no map classes on the body', !/has-map|mn-/.test(page.bodyClass), page.bodyClass);
     ok('  the page is white', page.bg === 'rgb(255, 255, 255)', page.bg);
-    ok('  the widget is pinned at m38', page.widget === 'mathis.js?v=m38', page.widget);
+    // m38: the plain page; m39: the data behind an answer kept closed under it ("Show the data").
+    ok('  the widget is pinned at m39', page.widget === 'mathis.js?v=m39', page.widget);
     const mark = await p.evaluate(() => {
       const i = document.querySelector('#drawer .mark i');
       if (!i) return null;
@@ -1080,6 +1100,61 @@ async function main(chromium, exe) {
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
   });
+
+  // The answer-speed change (PR 689) on the plain page: once the reads are
+  // done the status line says "Working it out", in view between the bar and
+  // the prompt box, and the chat box is free again the moment the answer
+  // ends (the server no longer holds the end of the answer for the count of
+  // chats shared with this person).
+  for (const phone of [false, true]) {
+    await section(`"Working it out" and the chat box after an answer, ${phone ? '390x844' : '1440x900'}`, async () => {
+      const p = await open(Object.assign({ noMap: true }, phone ? { phone: true } : {}));
+      S.hold = new Promise(r => { S.release = r; });
+      const n = S.asks.length;
+      await p.fill('#mathis-input', 'Which job has the biggest contract?');
+      await p.click('#mathis-send');
+      await p.waitForFunction(() => [...document.querySelectorAll('#mathis-log .mathis-note')].some(x => x.textContent === 'Working it out\u2026'),
+        null, { timeout: 4000 }).catch(() => {});
+      const st = await p.evaluate(() => {
+        const note = [...document.querySelectorAll('#mathis-log .mathis-note')].pop();
+        const r = note && note.getBoundingClientRect(), cs = note && getComputedStyle(note);
+        const vv = window.visualViewport || { offsetTop: 0, height: innerHeight, width: innerWidth };
+        return { text: note ? note.textContent : null, t: r && r.top - vv.offsetTop, b: r && r.bottom - vv.offsetTop, h: r && r.height,
+          l: r && r.left, rr: r && r.right, vis: cs && cs.visibility, op: cs && Number(cs.opacity),
+          box: document.getElementById('mathis-input').getBoundingClientRect().top - vv.offsetTop,
+          bar: document.querySelector('nav.bar').getBoundingClientRect().bottom - vv.offsetTop, vw: vv.width,
+          busy: window.Mathis.busy(), off: document.getElementById('mathis-send').disabled };
+      });
+      ok('the status line reads "Working it out\u2026" once the reads are done', st.text === 'Working it out\u2026', st.text);
+      ok('  in view between the bar and the prompt box, at full strength', st.h > 0 && st.t >= st.bar - 1 && st.b <= st.box + 1
+        && st.l >= 0 && st.rr <= st.vw + 1 && st.vis !== 'hidden' && st.op === 1, st);
+      ok('  while the words are written the chat box waits (Ask is off)', st.busy && st.off, st);
+      await shot(p, 'working-it-out-' + (phone ? 'phone' : 'desk'));
+      const t0 = Date.now();
+      S.release();
+      await p.waitForFunction(() => !window.Mathis.busy() && !document.getElementById('mathis-send').disabled, null, { timeout: 4000 }).catch(() => {});
+      const took = Date.now() - t0;
+      const after = await p.evaluate(() => {
+        const vv = window.visualViewport || { offsetTop: 0, height: innerHeight };
+        const i = document.getElementById('mathis-input').getBoundingClientRect();
+        return { busy: window.Mathis.busy(), active: document.activeElement && document.activeElement.id,
+          notes: [...document.querySelectorAll('#mathis-log .mathis-note')].map(x => x.textContent),
+          text: document.getElementById('mathis-log').textContent,
+          inView: i.top - vv.offsetTop >= 0 && i.bottom - vv.offsetTop <= vv.height + 1 };
+      });
+      ok('the answer ends: the chat box is free again at once, the cursor back in it, in view',
+        !after.busy && after.active === 'mathis-input' && after.inView && took < 2000, JSON.stringify({ took, active: after.active, inView: after.inView }));
+      ok('  the status line is gone and the answer is there', !after.notes.some(t => /Working it out|Reading jobs|Thinking/.test(t))
+        && /Stand-in answer, invented for this test\./.test(after.text), after.notes);
+      await p.fill('#mathis-input', 'And the smallest?');
+      await p.click('#mathis-send');
+      await p.waitForFunction(() => window.Mathis && !window.Mathis.busy(), null, { timeout: 6000 }).catch(() => {});
+      ok('  and the next question goes out and is answered', S.asks.length === n + 2
+        && (await p.$eval('#mathis-log', x => x.textContent)).split('Stand-in answer, invented for this test.').length === 3, S.asks.length - n);
+      ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    });
+  }
 
   // What the greeting-room test held of the morning card, now that no
   // office is drawn over the greeting (test-mathis-greeting-room-browser.js,

@@ -1115,16 +1115,18 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
     { name: 'get_job_history', input: { division: 'kiewit' } },
     { name: 'get_my_records', input: { area: 'driver' } },
   ]), stop: 'tool_use' }, { text: 'Not here.', stop: 'end_turn' }] });
+  // W1: the status step said once the reads are done is not a read's step.
+  const readSteps = steps => (steps || []).filter(x => x !== 'Working it out');
   const shown = (cur.body.steps || []).join(' | ');
   assert('a dataset or division this login does not hold is never named in a step',
-    (cur.body.steps || []).length === 5 && !/quarry|scheduler|booking|kiewit|pinetree|haul/i.test(shown), shown);
+    readSteps(cur.body.steps).length === 5 && !/quarry|scheduler|booking|kiewit|pinetree|haul/i.test(shown), shown);
   const jobsLabel = data.registry.get('jobs').label.toLowerCase();
   const held = await askCall({ message: 'jobs?', division: 'paving', renders: ['query'] }, { script: [{ tools: [
     { name: 'query_data', input: { dataset: 'jobs', group_by: ['status'], metrics: [{ fn: 'count' }] } },
     { name: 'get_division_figures', input: { division: 'paving' } },
   ], stop: 'tool_use' }, { text: 'Here.', stop: 'end_turn' }] });
   assert('  while one it does hold still is',
-    (held.body.steps || []).join(' | ') === `Querying ${jobsLabel} | Reading Paving figures`, (held.body.steps || []).join(' | '));
+    readSteps(held.body.steps).join(' | ') === `Querying ${jobsLabel} | Reading Paving figures`, (held.body.steps || []).join(' | '));
   assert('stepLabelFor names nothing for an input that is not an object',
     tools_.stepLabelFor(['paving'], mctx.authzFrom({ userId: USER_ID, username: 'j', companyCode: COMPANY, role: 'level2', divisionRoles: { paving: 'level2' }, isPlatformAdmin: false }),
       'get_division_figures', 'paving') === 'Reading figures');
@@ -1207,9 +1209,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // open tab sent from the pages with no .tab-panel (activeTabOf), and the
   // Safety Center's panel following its Sign-Off Report tab (drawMode). m38:
   // the plain page (no site plan): "Ask about" opens the page's own menu
-  // (onOpenScope given its control), and the row reads "All divisions".
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, and "Ask about" opening the page\'s own menu, by its own URL (v=m38)',
-    /<script src="mathis\.js\?v=m38" defer><\/script>/.test(pageHtml) && /api\.onOpenScope\(ch\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // (onOpenScope given its control), and the row reads "All divisions". m39:
+  // the data behind an answer kept closed under it (renderOnDemand).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, "Ask about" opening the page\'s own menu, and the data behind an answer closed under it, by its own URL (v=m39)',
+    /<script src="mathis\.js\?v=m39" defer><\/script>/.test(pageHtml) && /api\.onOpenScope\(ch\)/.test(widget) && /function renderOnDemand\(digest\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)
@@ -1360,7 +1363,9 @@ console.log('\n══════════ sharing on the page ════�
   assert('a count that hangs is left out, and the done frame still comes within the bound (' + askApi.SHARED_COUNT_MS + ' ms)',
     hung.statusCode === 200 && hung.body.ok && !('sharedUnseen' in hung.body) && took >= askApi.SHARED_COUNT_MS - 50 && took < askApi.SHARED_COUNT_MS + 1500,
     took + ' ms');
-  // Short of time: not read at all.
+  // Short of time: left out, never waited for. Since D1 the count is asked
+  // beside the first model call (before anyone knows the turn will run
+  // short), so it is read; the done frame still leaves it out.
   const realNow = askApi.clock.now;
   let now = 9000000;
   askApi.clock.now = () => now;
@@ -1370,7 +1375,7 @@ console.log('\n══════════ sharing on the page ════�
     onModelCall = () => { now += askApi.WALL_BUDGET_MS + 1000; };
     late = await call(askApi, { method: 'POST', body: { message: 'hello', division: 'all' }, db: { sharedKeys: keyRows } });
   } finally { askApi.clock.now = realNow; onModelCall = null; }
-  assert('a turn short of time does not read the count at all', late.statusCode === 200 && late.body.ok && !('sharedUnseen' in late.body) && !shareReads().length,
+  assert('a turn short of time leaves the count out of its done frame', late.statusCode === 200 && late.body.ok && !('sharedUnseen' in late.body),
     JSON.stringify([late.statusCode, Object.keys(late.body || {}), shareReads().length]));
   const realEnv = process.env.VERCEL_ENV;
   process.env.VERCEL_ENV = 'preview';
@@ -1664,7 +1669,7 @@ if (!JSDOM) {
   assert('  and replays its words as text',
     mine.length === 1 && mine[0].textContent === HOSTILE && !doc.querySelector('#mathis-log img') && !win.__pwned);
   assert('  saying that its tables were not kept',
-    /Tables from earlier answers aren.t kept/.test(doc.getElementById('mathis-log').textContent));
+    /Data from earlier answers isn.t kept/.test(doc.getElementById('mathis-log').textContent));
   assert('  and carries on that conversation from here',
     M.threadId() === 42 && win.sessionStorage.getItem('fct_mathis_thread_all') === '42');
 

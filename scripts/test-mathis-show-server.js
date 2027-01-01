@@ -17,8 +17,15 @@
  * What is held here:
  *   1. A read the model makes only to find something (show 'check') reaches
  *      the browser as a lookup — SSE event 'lookup', JSON `lookups` — never
- *      as figures, so a widget written before lookups existed draws only the
- *      answer. The model still gets every result.
+ *      as figures. Since the owner's "i dont want the dataset to show
+ *      everytime mathis works through it unless its requested" (2026-12-31,
+ *      T1), the read an answer is built from (show 'answer') is not drawn
+ *      either, for a widget that claims 'ondemand' (m39): SSE 'ondemand',
+ *      JSON `onDemand`, never figures, digests or digest. A widget that does
+ *      not claim it (every copy open from before m39) is sent that read as
+ *      figures, drawn as before, and only the answer (RS1). Show "table"
+ *      (the user asked to see rows) is drawn as figures. The model still
+ *      gets every result.
  *   2. A job search that matched nothing is always a lookup, names the
  *      closest job names this caller can read, and never says the job does
  *      not exist.
@@ -298,6 +305,8 @@ function oldWidgetFrames(raw) {
 const sseEvents = raw => String(raw).split('\n\n').filter(Boolean).map(f => (/^event: (.+)$/m.exec(f) || [])[1]);
 
 const WIDGET = ['query', 'library'];
+// The current widget's claim that it keeps a read on request (m39).
+const KEEPS = WIDGET.concat(['ondemand']);
 // Two reads in one turn: one only to find the job's exact name, one that answers.
 const CHECK_THEN_ANSWER = [
   { tools: [
@@ -312,41 +321,54 @@ const CHECK_THEN_ANSWER = [
 // ── 1. show: what is drawn and what is only looked up ─────────────────────
 console.log('\nshow: answer and check');
 {
-  const res = await ask({ message: 'what is the contract on atwood', division: 'paving', renders: WIDGET }, { script: CHECK_THEN_ANSWER });
+  const res = await ask({ message: 'what is the contract on atwood', division: 'paving', renders: KEEPS }, { script: CHECK_THEN_ANSWER });
   const b = res.body || {};
-  for (const name of ['query_data', 'get_division_figures', 'get_job_history']) {
+  for (const name of ['query_data', 'get_division_figures', 'get_job_history', 'get_my_records']) {
     const def = toolDef(name);
     const show = def && def.input_schema && def.input_schema.properties && def.input_schema.properties.show;
-    assert(`${name} takes show, answer or check, and nothing else`,
-      !!show && JSON.stringify(show.enum) === JSON.stringify(['answer', 'check']) && show.type === 'string',
+    assert(`${name} takes show, answer, table or check, and nothing else`,
+      !!show && JSON.stringify(show.enum) === JSON.stringify(['answer', 'table', 'check']) && show.type === 'string',
       JSON.stringify(show));
   }
-  assert('a JSON answer draws only the read that answers',
-    res.statusCode === 200 && Array.isArray(b.digests) && b.digests.length === 1
-      && b.digests[0].rows.length === 1 && b.digests[0].rows[0].job === 'Atwood Borough',
-    JSON.stringify((b.digests || []).map(d => d.rows)));
+  assert('a JSON answer draws nothing the question did not ask to see: the read that answers is kept on request',
+    res.statusCode === 200 && Array.isArray(b.digests) && b.digests.length === 0
+      && Array.isArray(b.onDemand) && b.onDemand.length === 1
+      && b.onDemand[0].rows.length === 1 && b.onDemand[0].rows[0].job === PROJECTS.p1['project-name'],
+    JSON.stringify({ digests: (b.digests || []).length, onDemand: (b.onDemand || []).map(d => d.rows) }));
   assert('  and the read only to find something comes back as a lookup',
     Array.isArray(b.lookups) && b.lookups.length === 1 && b.lookups[0].kind === 'query' && b.lookups[0].rows.length === 3,
     JSON.stringify(b.lookups && b.lookups.map(d => d.rows && d.rows.length)));
-  assert('  with the single-digest name an old client reads still the answer',
-    b.digest && b.digest.rows && b.digest.rows.length === 1, JSON.stringify(b.digest && b.digest.rows));
+  assert('  and the single-digest name an old client reads is empty, never a read kept on request',
+    b.digest === null, JSON.stringify(b.digest && b.digest.rows));
   const sent = resultsSent();
   assert('  while the model is handed both results, the lookup included',
     sent.length === 2 && sent.every(r => !r.is_error && /"kind":"query"/.test(resultText(r)))
       && /Hilltop Courts/.test(resultText(sent[0])),
     JSON.stringify(sent.map(r => resultText(r).slice(0, 80))));
   assert('  and both still count against the question\'s tool budget',
-    b.toolCallsUsed === 2 && Array.isArray(b.steps) && b.steps.length === 2, JSON.stringify({ used: b.toolCallsUsed, steps: b.steps }));
+    b.toolCallsUsed === 2 && Array.isArray(b.steps) && b.steps.filter(x => x !== 'Working it out').length === 2, JSON.stringify({ used: b.toolCallsUsed, steps: b.steps }));
+  // A widget that does not claim 'ondemand' (RS1): the read that answers is drawn, as before.
+  const o = (await ask({ message: 'what is the contract on that job', division: 'paving', renders: WIDGET }, { script: CHECK_THEN_ANSWER })).body || {};
+  assert('a widget that does not claim ondemand: a JSON answer draws only the read that answers, as before',
+    Array.isArray(o.digests) && o.digests.length === 1 && o.digests[0].rows.length === 1 && o.digests[0].rows[0].job === PROJECTS.p1['project-name']
+      && !('onDemand' in o) && Array.isArray(o.lookups) && o.lookups.length === 1,
+    JSON.stringify({ digests: (o.digests || []).map(d => d.rows), onDemand: o.onDemand, lookups: (o.lookups || []).length }));
+  assert('  with the single-digest name an old client reads still the answer',
+    o.digest && o.digest.rows && o.digest.rows.length === 1, JSON.stringify(o.digest && o.digest.rows));
 }
 {
-  const res = await ask({ message: 'what is the contract on atwood', division: 'paving', renders: WIDGET }, { script: CHECK_THEN_ANSWER, sse: true });
+  const res = await ask({ message: 'what is the contract on atwood', division: 'paving', renders: KEEPS }, { script: CHECK_THEN_ANSWER, sse: true });
   const evs = sseEvents(res.raw);
-  assert('the event stream sends the answer as figures and the lookup as its own event',
-    evs.filter(e => e === 'figures').length === 1 && evs.filter(e => e === 'lookup').length === 1, evs.join(','));
-  const old = oldWidgetFrames(res.raw);
-  assert('  so a widget written before lookups existed draws the answer and only the answer',
-    old.figures.length === 1 && old.figures[0].rows.length === 1 && old.done && old.done.threadId === 501 && !old.error,
-    JSON.stringify({ figures: old.figures.map(f => f.rows && f.rows.length), done: !!old.done }));
+  assert('the event stream sends the answer read as ondemand and the lookup as its own event, and no figures',
+    evs.filter(e => e === 'ondemand').length === 1 && evs.filter(e => e === 'lookup').length === 1 && !evs.includes('figures'), evs.join(','));
+  // A copy open from before m39 claims no 'ondemand' (RS1): it is sent the
+  // read that answers as figures, and draws it and only it, as before.
+  const oldRes = await ask({ message: 'what is the contract on that job', division: 'paving', renders: WIDGET }, { script: CHECK_THEN_ANSWER, sse: true });
+  const old = oldWidgetFrames(oldRes.raw);
+  assert('  so a widget written before lookups existed draws the answer and only the answer, and gets its done',
+    old.figures.length === 1 && old.figures[0].rows.length === 1 && old.done && old.done.threadId === 501 && !old.error && /contract/.test(old.text)
+      && !sseEvents(oldRes.raw).includes('ondemand'),
+    JSON.stringify({ figures: old.figures.map(f => f.rows && f.rows.length), done: !!old.done, evs: sseEvents(oldRes.raw) }));
   const lookupFrame = String(res.raw).split('\n\n').find(f => /^event: lookup$/m.test(f)) || '';
   let lookup = null;
   try { lookup = JSON.parse((/^data: (.+)$/m.exec(lookupFrame) || [])[1]); } catch (e) { lookup = null; }
@@ -355,12 +377,20 @@ console.log('\nshow: answer and check');
     lookupFrame.slice(0, 120));
 }
 {
-  // No show at all: every table it had before, as before.
-  const res = await ask({ message: 'jobs', division: 'paving', renders: WIDGET }, {
+  // No show at all: an answer read, kept on request (T1).
+  const res = await ask({ message: 'jobs', division: 'paving', renders: KEEPS }, {
     script: [{ tools: [{ name: 'query_data', input: { dataset: 'jobs', columns: ['job'] } }], stop: 'tool_use' }, { text: 'Three.', stop: 'end_turn' }],
   });
-  assert('a read that says neither is an answer, drawn as before',
-    (res.body.digests || []).length === 1 && (res.body.lookups || []).length === 0, JSON.stringify({ d: (res.body.digests || []).length, l: res.body.lookups }));
+  assert('a read that says nothing is an answer read: kept on request, not drawn',
+    (res.body.digests || []).length === 0 && (res.body.onDemand || []).length === 1 && (res.body.lookups || []).length === 0,
+    JSON.stringify({ d: (res.body.digests || []).length, o: (res.body.onDemand || []).length, l: res.body.lookups }));
+  // show "table": the user asked to see rows, drawn as before.
+  const t = await ask({ message: 'list the jobs', division: 'paving', renders: KEEPS }, {
+    script: [{ tools: [{ name: 'query_data', input: { dataset: 'jobs', columns: ['job'], show: 'table' } }], stop: 'tool_use' }, { text: 'Three jobs.', stop: 'end_turn' }],
+  });
+  assert('a read with show "table" is drawn as figures, the single-digest name with it, and nothing is kept on request',
+    (t.body.digests || []).length === 1 && t.body.digest && t.body.digest.rows.length === 3 && !('onDemand' in t.body),
+    JSON.stringify({ d: (t.body.digests || []).length, o: t.body.onDemand }));
 }
 {
   // The two other tools that return figures take it too.
@@ -648,10 +678,12 @@ console.log('\nThe prompt');
   const S = askApi.SYSTEM;
   const MUST = [
     /Answer exactly what was asked\. A list question gets only the rows that answer it, with only the columns that answer it\. A question about one record gets that record\./,
-    /no other jobs or records, no "for context", no list of what else you could look up, no summary of the table/,
-    /Every read with show "answer" \(the default\) is drawn under your reply as a table; reads with show "check" are not drawn/,
-    /then make ONE "answer" read filtered to exactly what was asked, naming only the columns needed and a limit that fits/,
-    /Any figure you state must come from an "answer" read/,
+    /no other jobs or records, no "for context", no list of what else you could look up, no summary of what you read/,
+    /Reads are not drawn unless the user asked to see rows\. A read with show "answer" \(the default\) is what your answer is built from: it is not drawn, so your words carry what was asked/,
+    /A read with show "table" is drawn under your reply as a table, and is only for a question that asks to see rows/,
+    /Filter every read to exactly what was asked, naming only the columns needed and a limit that fits/,
+    /Any figure you state must come from an "answer" or "table" read/,
+    /When a read already holds what was asked, answer from it: do not read again only to change what is shown/,
     /Write nothing before or between tool calls/,
     /A caveat only when the answer would be wrong or misread without it/,
     /Never list the records the answer left out \(jobs with no budget, files of other jobs\) unless asked/,
@@ -764,7 +796,7 @@ console.log('\nmathis_gaps and a misspelt job');
   assert('(control) the misspelt job comes back as the engine\'s correction',
     first.is_error === true && /^No job matches "Atwod Borugh"\. The closest job names this user can read: "Atwood Borough"/.test(resultText(first)),
     resultText(first).slice(0, 200));
-  assert('  and the turn answers from the corrected read', (res.body.digests || []).length === 1, JSON.stringify(res.body.digests && res.body.digests.length));
+  assert('  and the turn answers from the corrected read', (res.body.digests || []).concat(res.body.onDemand || []).length === 1, JSON.stringify(res.body.onDemand && res.body.onDemand.length));
   assert('a job-name correction writes no mathis_gaps row', gapRows().length === 0, JSON.stringify(gapRows()));
 
   // Any other tool error is still a gap.
@@ -793,7 +825,7 @@ console.log('\nThe eval set');
     const c = byId(id);
     assert(`  it asks ${id} from the Mathis page, as the current widget, with one table at most`,
       c && c.page === 'all' && Array.isArray(c.renders) && c.renders.includes('query') && c.renders.includes('open')
-        && c.expect.some(e => e.maxDigests != null && e.maxDigests <= 1),
+        && c.expect.some(e => [e.maxDigests, e.maxShown, e.maxRead].some(n => n != null && n <= 1)),
       c && JSON.stringify(c.expect.map(e => Object.keys(e))));
   }
   const worry = byId('worry-still-judged');
