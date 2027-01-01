@@ -193,7 +193,7 @@ function undoOffer(authz, row, item, resultOk, noop) {
   if (rowKinds.isRowKind(row.kind)) return rowUndoOffer(authz, row, item, resultOk, noop);
   const inv = INVERSE[row.kind];
   if (!resultOk || noop) return { offered: false, note: '' };
-  if (!inv) return { offered: false, note: 'No Undo for a move. Moving it back is a new move.' };
+  if (!inv) return { offered: false, note: policy.moveNoUndoNote(authz, row.division, item && item.request && item.request.target) };
   const ok = policy.allowed(authz, inv, row.division);
   const record = row.card && row.card.record ? row.card.record : 'it';
   if (!ok.ok) {
@@ -1534,7 +1534,10 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
     return undoRow({ sql, authz, authorization }, row, { threadId, today, refuse, caps });
   }
   const inv = INVERSE[row.kind];
-  if (!inv) return refuse(409, 'No Undo for a move. Moving it back is a new move.');
+  if (!inv) {
+    const moved = (await store.getItems(sql, row.id))[0];
+    return refuse(409, policy.moveNoUndoNote(authz, row.division, moved && moved.request && moved.request.target));
+  }
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
   const ok = policy.allowed(authz, inv, row.division);
   if (!ok.ok) return refuse(403, ok.reason);

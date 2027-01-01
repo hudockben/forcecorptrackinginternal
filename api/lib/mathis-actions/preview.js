@@ -1691,7 +1691,7 @@ async function buildMove(b, input) {
   const files = await fileCount(b, order.id);
   if (files) also.push(`Its ${files} attached ${files === 1 ? 'file stays' : 'files stay'} in Documents`);
   section(card, 'also', 'Also changes', also);
-  card.notes.push('No Undo for a move. Moving it back is a new move.');
+  card.notes.push(policy.moveNoUndoNote(b.authz, division, target));
   card.confirm = { label: 'Move', typed: null, prompt: null };
   const projection = { fields: HEADER_KEYS, lines: 'raised', dailyCount: true };
   const print = poSync.orderFingerprint(order, projection);

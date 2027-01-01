@@ -20,7 +20,9 @@
  *   - a Daily Tracking delivery is not deleted from the order (its row's PO #
  *     is cleared on the job page instead) and does not change job;
  *   - a move is offered only into a list the page would offer (capsFor
- *     target canEdit, the same poCapabilities canUpload).
+ *     target canEdit, the same poCapabilities canUpload); into General, out
+ *     of a division, only with canDeleteOrder there (the handler checks that
+ *     one too, and the page offers General only then).
  *
  * Tiers, for the card allow-lists: 'platform', 'admin', 'level3', 'level2',
  * 'level1', 'sales', or 'none'. A purchasing user acting in a job division
@@ -261,8 +263,39 @@ function allowed(authz, kind, division, opts) {
     if (!auth.canAccessPODivision(authz, target) || !caps(authz, target).canUpload) {
       return { ok: false, reason: 'Your level does not allow adding purchase orders to that division.' };
     }
+    // Out of a division into General: that takes the order off the division's
+    // list, its job cost rows with it, into purchasing's own, whose level 3
+    // and admin delete there. So it takes what deleting it in the division
+    // takes (canDeleteOrder), as the handler asks (api/purchase-orders.js
+    // POST): the owner's call (2027-01-01), central purchasing cannot take a
+    // division's order away. Moves between divisions, and out of General,
+    // are as above.
+    if (target === auth.PO_GENERAL_DIVISION && division !== auth.PO_GENERAL_DIVISION && !c.canDeleteOrder) {
+      const label = divisionLabel(division);
+      return {
+        ok: false,
+        reason: c.canManage
+          ? `Central purchasing does not move ${label} orders to General: moving one there takes level 3 or admin in ${label} itself.`
+          : `Moving a ${label} order to General takes level 3 or admin in ${label} itself.`,
+      };
+    }
   }
   return { ok: true };
+}
+
+/**
+ * What a move card, its done result and an Undo asked of it say about the
+ * Undo a move does not have. A General order moved into a division the
+ * reader may not delete in cannot be moved back to General by them either
+ * (allowed, above: that takes level 3 or admin in the division it leaves),
+ * so they are told so, not that moving it back is just a new move.
+ */
+function moveNoUndoNote(authz, from, target) {
+  if (from === auth.PO_GENERAL_DIVISION && target && target !== auth.PO_GENERAL_DIVISION
+      && PO_STORABLE.includes(target) && !(authz && caps(authz, target).canDeleteOrder)) {
+    return `No Undo for a move, and moving it back to General takes level 3 or admin in ${divisionLabel(target)}.`;
+  }
+  return 'No Undo for a move. Moving it back is a new move.';
 }
 
 /**
@@ -357,7 +390,7 @@ function rowTier(authz, division) {
 module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
-  allowed, centralUndoNote, statusValue, divisionLabel,
+  allowed, centralUndoNote, moveNoUndoNote, statusValue, divisionLabel,
   COMPOSITE_PARTS, compositeAllowed,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,

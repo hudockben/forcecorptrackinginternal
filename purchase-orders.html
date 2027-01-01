@@ -686,6 +686,20 @@ function removeShown(po) {
   return c.canDelete || (c.canDiscard && !_savedDivision[po.id]);
 }
 
+/**
+ * May this login move the order into General? Out of a division it is stored
+ * in, that takes what deleting it there takes (capsFor().canDelete: level 3 or
+ * admin in that division itself): the move takes it off that division's list,
+ * and its job cost rows with it, into purchasing's own list — the owner's call
+ * (2027-01-01), the server's POST asks the same (canDeleteOrder of `from`). An
+ * order stored in General, or never stored, may go there. Moves between
+ * divisions are not asked this.
+ */
+function mayMoveToGeneral(po) {
+  const at = _savedDivision[po.id];
+  return !at || at === GENERAL || capsFor(at).canDelete;
+}
+
 // Page-level gating: what the toolbar offers. True when the user can act in at
 // least one list they can see — the per-row checks decide the rest.
 const perm = (() => {
@@ -793,7 +807,9 @@ function isTyping() {
 }
 
 let _toastTimer = null;
-/** `aboutSheet`: the message is about the open sheet's own fields — its save
+/** `kind`: 'err' (red, 6 s), 'long' (plain, 6 s: a note too long to read in
+ *  3) or none (plain, 3 s).
+ *  `aboutSheet`: the message is about the open sheet's own fields — its save
  *  refused for one of them — and gives way once one of its lists is opened. */
 function toast(msg, kind, aboutSheet) {
   const el = document.getElementById('toast');
@@ -801,7 +817,7 @@ function toast(msg, kind, aboutSheet) {
   el.className = 'toast show' + (kind === 'err' ? ' err' : '');
   el.dataset.aboutSheet = aboutSheet ? '1' : '';
   clearTimeout(_toastTimer);
-  _toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'err' ? 6000 : 3000);
+  _toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'err' || kind === 'long' ? 6000 : 3000);
 }
 /** Take down a toast about the open sheet's fields. Any other stays its
  *  time: with a sheet over the page, a failed save of another order says so
@@ -874,6 +890,9 @@ async function api(method, path, body, opts) {
     const msg = (data && (data.detail || data.error)) || ('HTTP ' + res.status);
     const err = new Error(msg);
     err.status = res.status;
+    // The answer itself, for a caller that acts on more than its words (a
+    // refused move to General names where the order stays: _putMoveBack).
+    err.data = data;
     throw err;
   }
   return data;
@@ -1892,6 +1911,60 @@ function _letOrderGo(po) {
   if (had.length) dropOrderRows(po.id);
 }
 /**
+ * A move of `po` to General the server refused (out of a division it takes
+ * level 3 or admin there: api/purchase-orders.js POST). Nothing was stored.
+ * What the move changed — the list, the number, the job and codes, the other
+ * jobs and the job each delivery was on — is put back as stored in the list
+ * the order stays in (`moveRefused.purchaseOrder`), and those edits are no
+ * longer owed; anything else this page still owed for the order (a title
+ * typed, a delivery) is saved there. Said in a red toast, with the reason. An
+ * order the answer does not find there is let go and the lists read again,
+ * which shows it wherever it is.
+ */
+function _putMoveBack(po, answer) {
+  const back = (answer && answer.moveRefused) || {};
+  const at = String(back.division || '');
+  const stored = back.purchaseOrder && typeof back.purchaseOrder === 'object' && !Array.isArray(back.purchaseOrder)
+    ? back.purchaseOrder : null;
+  const num = (stored && stored.po_number) || back.poNumber || 'the order';
+  showSave('error', 'Not moved');
+  toast('Could not move ' + num + ' to General: ' + ((answer && (answer.detail || answer.error)) || 'the server refused it.'), 'err');
+  if (!stored || !at || at === GENERAL) {
+    _unsaved.delete(po.id);
+    delete _savedDivision[po.id];
+    _letOrderGo(po);
+    if (typeof _pollNow === 'function') setTimeout(() => { _pollNow(); }, 0);
+    return;
+  }
+  po._division  = at;
+  po.po_number  = stored.po_number  || '';
+  po.project_id = stored.project_id || '';
+  po.cost_code  = stored.cost_code  || '';
+  po.sub_code   = stored.sub_code   || '';
+  if (Array.isArray(stored.splits) && stored.splits.length) po.splits = JSON.parse(JSON.stringify(stored.splits));
+  else if ('splits' in po) delete po.splits;
+  const storedLines = Array.isArray(stored.lines) ? stored.lines.filter(l => l && l.id != null) : [];
+  const onSplit = new Map(storedLines.filter(l => l.split).map(l => [String(l.id), l.split]));
+  (po.lines || []).forEach(l => {
+    if (!l) return;
+    if (onSplit.has(String(l.id))) l.split = onSplit.get(String(l.id));
+    else if ('split' in l) delete l.split;
+  });
+  const moved = k => ['po_number', 'project_id', 'cost_code', 'sub_code'].includes(k) || k.indexOf('split:') === 0;
+  const f = _editedFields[po.id];
+  if (f) { [...f.keys()].forEach(k => { if (moved(k)) f.delete(k); }); if (!f.size) delete _editedFields[po.id]; }
+  const le = _editedLines[po.id];
+  if (le) { [...le.keys()].forEach(k => { if (lineEditSplit(k).key === 'split') le.delete(k); }); if (!le.size) delete _editedLines[po.id]; }
+  _savedDivision[po.id] = at;
+  const had = new Set(storedLines.map(l => String(l.id)));
+  const owed = Boolean(_editedFields[po.id] || _editedLines[po.id] || (_deletedLines[po.id] && _deletedLines[po.id].size)
+    || (po.lines || []).some(l => l && l.id != null && !had.has(String(l.id))));
+  if (owed) { _unsaved.add(po.id); savePO(po); }
+  else _unsaved.delete(po.id);
+  if (!isTyping()) render();
+  else document.addEventListener('focusout', () => setTimeout(() => { if (!isTyping()) render(); }, 0), { once: true });
+}
+/**
  * Deliveries of `po` somebody deleted since this page read them, as a save's
  * answer named them (`dropped.lines`): taken off, with the edits still owed
  * for them, and the user told who deleted which — by date, invoice and, on
@@ -1982,6 +2055,10 @@ async function _savePOWrite(po) {
       editedLineIds:    editedLinesFor(po.id, sentEdits),
       editedLineFields: editedLineFieldsFor(po.id, sentEdits),
       editedFields:     [...sentFields.keys()],
+      // A move to General the server refuses is answered 403 with where the
+      // order stays, and this page puts it back (_putMoveBack). Without this
+      // the server answers as to a page from before the rule.
+      putBackOnRefusal: true,
     });
 
     // The deletions this save carried are now on the server, so stop resending
@@ -2068,6 +2145,13 @@ async function _savePOWrite(po) {
       // Its first save landed: a ✕ drawn only because it was never stored
       // (removeShown, central purchasing on a division's order) goes now.
       if (!from && !capsFor(po._division).canDelete && capsFor(po._division).canDiscard && !isTyping()) render();
+      // A General order moved into a division this login may not delete in:
+      // nor may it move the order back to General (mayMoveToGeneral), so it is
+      // told who can, once the move has landed.
+      if (from && from !== po._division && from === GENERAL && !capsFor(po._division).canDelete) {
+        const where = divLabel(po._division);
+        toast((po.po_number || 'The order') + ' moved to ' + where + '. Moving it back to General, or deleting it, takes level 3 or admin in ' + where + '.', 'long');
+      }
     }
 
     _saveEpoch++;
@@ -2075,6 +2159,15 @@ async function _savePOWrite(po) {
     if (_inflight === 0) showSave('saved', 'Saved');
     return po;
   } catch (err) {
+    // A move to General refused (level 3 or admin in the division it is
+    // leaving): nothing was stored, so the order goes back where it is, with
+    // the reason — never retried, which would be refused on every poll.
+    if (err && err.status === 403 && err.data && err.data.moveRefused) {
+      _saveEpoch++;
+      _inflight = Math.max(0, _inflight - 1);
+      _putMoveBack(po, err.data);
+      throw err;
+    }
     // Remembered, so the poll keeps this copy instead of replacing it with the
     // server's older one, and retries it on the next tick.
     _unsaved.add(po.id);
@@ -2349,6 +2442,14 @@ function setDivision(poId, value) {
   if (!po || !capsFor(po._division).canEdit) return;
   const next = value || GENERAL;
   if (next === po._division) return;
+  // Not offered (divisionSelectHTML), so only a select drawn before the order
+  // was stored in a division: said, and the select put back.
+  if (next === GENERAL && !mayMoveToGeneral(po)) {
+    const at = _savedDivision[po.id];
+    toast('Moving ' + (po.po_number || 'this order') + ' to General takes level 3 or admin in ' + divLabel(at) + '.', 'err');
+    render();
+    return;
+  }
 
   // Renumbered into the sequence of the list it is joining, so it does not
   // collide with an order that division already has. Its own id is excluded —
@@ -3475,7 +3576,11 @@ function divisionSelectHTML(po) {
   // already in it — moving an order somewhere it could never be saved just
   // produces a failure the user cannot undo. A list that did not LOAD is the
   // same: its orders are not here, so nothing could be numbered against them.
-  const offer = d => (capsFor(d).canEdit && loadedLists.has(d)) || po._division === d;
+  // General only where this login may move the order there (mayMoveToGeneral):
+  // out of a division that takes level 3 or admin in it, which central
+  // purchasing does not hold — the desk row and the phone card both draw this.
+  const offer = d => (capsFor(d).canEdit && loadedLists.has(d) && (d !== GENERAL || mayMoveToGeneral(po)))
+    || po._division === d;
   const opts = [];
   if (offer(GENERAL)) {
     opts.push('<option value="' + GENERAL + '"' + (po._division === GENERAL ? ' selected' : '') + '>General — no division</option>');
