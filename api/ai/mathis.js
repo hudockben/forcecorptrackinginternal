@@ -312,23 +312,170 @@ Match the depth to the question rather than to a word count. A greeting gets a s
 
 Plain text. Line breaks and simple "- " bullets are fine and read well in the panel; asterisks, headers and markdown tables are not — they arrive on screen as literal characters.`;
 
+/* ── Fast mode (F1) ──────────────────────────────────────────────────────
+ * The owner said yes to fast mode on 2026-12-31 ("Use fast mode"), told it
+ * costs about 1.6x today's price per answer. On this model it is the
+ * top-level request field speed: 'fast' (no header, no beta flag); the same
+ * model at up to 2.5x the output speed, priced $8 / $40 per million input /
+ * output tokens against $4 / $20 standard, with its own rate limit; the
+ * response's usage.speed says which speed served a call; switching speed
+ * between calls invalidates the system and messages caches (the tools part
+ * is kept, K1). All cached, not verified. It moves the output term only
+ * (thinking, tool-call JSON and the answer's words), not the time to the
+ * first token or the reads.
+ *
+ * MATHIS_SPEED is the one switch: null sends no speed field anywhere, and the
+ * loop is then exactly the standard-speed loop. */
+const MATHIS_SPEED = 'fast';
+// After a fast call is refused, the next questions on this function
+// instance go at standard speed for a while, so each does not pay a failed
+// request first: until the 429's retry-after (else a minute), or ten minutes
+// after a 400 that names speed. Per instance, in memory; a cold start asks
+// for fast again.
+const SPEED_HOLD_429_MS = 60 * 1000;
+const SPEED_HOLD_400_MS = 10 * 60 * 1000;
+const SPEED_HOLD_MAX_MS = 10 * 60 * 1000;
+const speedHold = { until: 0, why: null };
+const FALLBACK_BETA = { 'anthropic-beta': 'server-side-fallback-2026-07-01' };
+
+// The words of an API error, for telling what it is about. The SDK puts the
+// response body in err.error and its text in err.message.
+function errWords(err) {
+  if (!err) return '';
+  let body = '';
+  try { body = err.error ? JSON.stringify(err.error) : ''; } catch (_) { body = ''; }
+  return `${err.message || ''} ${body}`.slice(0, 2000);
+}
+// A 400 whose words name the speed field or fast mode. Only such a 400
+// holds later questions at standard speed (speedOff).
+function namesSpeed(err) {
+  return /\bspeed\b|fast[\s_-]*mode|\bfast\b/i.test(errWords(err));
+}
+// A 400 that may be about fast mode: it names speed or fast, or says
+// something is not available without naming the fallback option (that one
+// is today's "fallback beta unknown" 400, which keeps fast). The ladder
+// sends such a call at standard speed at once; but the same bare words come
+// back for an image type, a tool_choice or a max_tokens the model does not
+// take, so they switch only this question, never later ones (RL2).
+function maySpeakOfSpeed(err) {
+  if (namesSpeed(err)) return true;
+  const w = errWords(err);
+  if (/fallback/i.test(w)) return false;
+  return /not (currently |yet )?(available|supported|enabled)/i.test(w);
+}
+function statusOf(err) {
+  const n = Number(err && err.status);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+// Why a fast attempt did not serve, as a status word only (the log line).
+function refusalWord(err) {
+  const st = statusOf(err);
+  if (st) return String(st);
+  return err && /timeout|timed out/i.test(String(err.name || '') + ' ' + String(err.message || '')) ? 'timeout' : 'error';
+}
+function retryAfterMs(err) {
+  const h = err && err.headers;
+  let v = null;
+  try { v = h ? (typeof h.get === 'function' ? h.get('retry-after') : (h['retry-after'] || h['Retry-After'])) : null; } catch (_) { v = null; }
+  if (v == null || v === '') return null;
+  const secs = Number(v);
+  if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
+  const at = Date.parse(String(v));
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+// The question's speed from now on: standard, once. A 429 or a 400 whose
+// words name speed or fast mode also holds the next questions on this
+// instance at standard speed; any other refusal switches this question only.
+function speedOff(speed, err, why) {
+  speed.now = 'standard';
+  speed.switched = speed.switched || why;
+  const st = statusOf(err);
+  let hold = 0;
+  if (st === 429) hold = Math.min(SPEED_HOLD_MAX_MS, retryAfterMs(err) == null ? SPEED_HOLD_429_MS : retryAfterMs(err));
+  else if (st === 400 && namesSpeed(err)) hold = SPEED_HOLD_400_MS;
+  if (hold > 0) { speedHold.until = Math.max(speedHold.until, clock.now() + hold); speedHold.why = String(st); }
+}
+// The speed a question starts at: MATHIS_SPEED, unless an earlier refusal on
+// this instance holds it at standard.
+function speedForQuestion() {
+  if (!MATHIS_SPEED) return { now: 'standard', asked: 'standard', held: null, switched: null };
+  if (clock.now() < speedHold.until) return { now: 'standard', asked: MATHIS_SPEED, held: speedHold.why, switched: null };
+  return { now: MATHIS_SPEED, asked: MATHIS_SPEED, held: null, switched: null };
+}
+
 /**
- * A resilience feature must not be able to cost us the answer. The server-side
- * fallback beta re-runs a declined request on another model; if this API
- * surface does not know that beta, the request is simply retried without it.
- * A genuine 400 fails again on the retry and is raised normally.
+ * A resilience feature must not be able to cost us the answer, and neither
+ * may fast mode. `speed` is the question's { now } (speedForQuestion);
+ * `note` collects what happened, for the log line: sentSpeed, dropped (the
+ * fallback option, as a status), switched (why fast did not serve).
+ *
+ * At standard speed this is as it always was: the server-side fallback beta
+ * re-runs a declined request on another model; if this API surface does not
+ * know that beta, the request is simply retried without it. A genuine 400
+ * fails again on the retry and is raised normally.
+ *
+ * At fast speed, the ladder (at most 3 attempts, normally 1):
+ *   1. speed 'fast' plus the fallback option, with maxRetries 0, so a
+ *      fast-limit 429 is not retried by the SDK (honouring retry-after for up
+ *      to a minute each time) before it falls back;
+ *   2. a 400 that does not name speed or fast mode is today's "fallback beta
+ *      unknown": fast again without the fallback option. If that fails in any
+ *      way, the same call goes at standard speed without it (3, no option);
+ *   3. anything else — a 429 (the fast-mode limit), a 400 that names speed or
+ *      fast mode or says it is not available, a 5xx or 529, a dropped
+ *      connection or a timeout, or an error raised before the request went
+ *      out (the SDK objecting to the field) — sends the same call at once at
+ *      standard speed, with no speed field, down today's path: the SDK's
+ *      usual retries and its own "400: send again without the fallback
+ *      option". Only a 429 or a 400 whose words name speed or fast mode
+ *      also holds later questions at standard (speedOff).
+ * When both rules could apply: a 400 that names speed drops speed first and
+ * keeps the refusal safety net; a 400 that names only the fallback drops the
+ * fallback first and keeps fast; whatever fails after that goes standard
+ * without the fallback, which is today's last resort. After any switch the
+ * rest of the question stays standard (one switch, so the cache is never
+ * flipped back and forth).
  */
-async function openStream(client, body, note) {
+async function openStream(client, body, note, speed) {
+  const n = note || {};
+  if (speed && speed.now === 'fast') {
+    let keepFallbacks = true;
+    let last = null;
+    try {
+      const s = await client.messages.create(
+        { ...body, stream: true, fallbacks: 'default', speed: 'fast' },
+        { headers: FALLBACK_BETA, maxRetries: 0 }
+      );
+      n.sentSpeed = 'fast';
+      return s;
+    } catch (err) { last = err; }
+    if (statusOf(last) === 400 && !maySpeakOfSpeed(last)) {
+      n.dropped = 'fallbacks:400';
+      keepFallbacks = false;
+      try {
+        const s = await client.messages.create({ ...body, stream: true, speed: 'fast' }, { maxRetries: 0 });
+        n.sentSpeed = 'fast';
+        return s;
+      } catch (err) { last = err; }
+    }
+    n.switched = `fast refused: ${refusalWord(last)}`;
+    speedOff(speed, last, n.switched);
+    if (!keepFallbacks) {
+      n.sentSpeed = 'standard';
+      return await client.messages.create({ ...body, stream: true });
+    }
+  }
+  n.sentSpeed = 'standard';
   try {
     return await client.messages.create(
       { ...body, stream: true, fallbacks: 'default' },
-      { headers: { 'anthropic-beta': 'server-side-fallback-2026-07-01' } }
+      { headers: FALLBACK_BETA }
     );
   } catch (err) {
     if (err && err.status === 400) {
       // Said in the question's log line (a status only): if this happens on
       // every call, every call is being sent twice.
-      if (note) note.dropped = 'fallbacks:400';
+      n.dropped = 'fallbacks:400';
       return await client.messages.create({ ...body, stream: true });
     }
     throw err;
@@ -373,7 +520,7 @@ function answerLogLine(o) {
   const call = c => {
     const u = c.usage || {};
     return {
-      speed: u.speed || c.sentSpeed || 'standard', model: u.model || null,
+      speed: u.speed || (c.sentSpeed === 'fast' ? 'sent fast, speed not reported' : 'standard'), model: u.model || null,
       in: u.input, cr: u.cacheRead, cw: u.cacheWrite, out: u.output,
       first: c.firstMs, ms: c.ms, stop: c.stop || null,
       ...(c.dropped ? { dropped: c.dropped } : {}),
@@ -1381,13 +1528,18 @@ module.exports = async (req, res) => {
   // per tool read, written once whichever way the question ends.
   const callLog = [];
   const toolLog = [];
+  // The question's speed (F1): fast while MATHIS_SPEED is, until one switch
+  // to standard for the rest of the question.
+  const speed = speedForQuestion();
   let logged = false;
   const logAnswer = (outcome, extra) => {
     if (logged) return;
     logged = true;
     try {
       console.log(answerLogLine({ threadId, outcome, ms: elapsed(), toolCalls: toolCallsUsed,
-        calls: callLog, tools: toolLog, extra }));
+        calls: callLog, tools: toolLog,
+        extra: Object.assign({ speedAsked: speed.asked },
+          speed.held ? { speedHeld: speed.held } : {}, speed.switched ? { speedSwitched: speed.switched } : {}, extra || {}) }));
     } catch (_) { /* a log line is never worth a lost answer */ }
   };
 
@@ -1407,13 +1559,13 @@ module.exports = async (req, res) => {
       //
       // Late: past the budget, or this call and the answer call after it
       // would not both fit in the function's limit (see FUNCTION_LIMIT_MS).
-      const late = outOfTime()
+      let late = outOfTime()
         || elapsed() + 2 * longestCallMs >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
       const noMoreTools = (call === MAX_MODEL_CALLS - 1) || toolCallsUsed >= MAX_TOOL_CALLS || late;
       const callStartedAt = clock.now();
-      const callNote = {};
+      let callNote = {};
 
-      const stream = await openStream(client, {
+      const callBody = {
         model: MODEL,
         max_tokens: MAX_TOKENS,
         // Thinking stays ON at every effort (and on this model it cannot be
@@ -1437,13 +1589,64 @@ module.exports = async (req, res) => {
         messages,
         tools,
         ...(noMoreTools ? { tool_choice: { type: 'none' } } : {}),
-      }, callNote);
+      };
+      const stream = await openStream(client, callBody, callNote, speed);
 
-      const turn = await stream_.collectTurn(stream, chunk => { answer += chunk; sink.text(chunk); }, { now: clock.now });
+      // Whether this call has put any text on the user's screen: a fast call
+      // that is refused or breaks before it has is sent once more at standard
+      // speed (F1, step 4 of the ladder); one that already wrote is handled
+      // as it always was, so text is never doubled.
+      let wrote = false;
+      const onText = chunk => { wrote = true; answer += chunk; sink.text(chunk); };
+      let turn = null;
+      let again = null;
+      let broke = null;
+      try {
+        turn = await stream_.collectTurn(stream, onText, { now: clock.now });
+        if (turn.stopReason === 'refusal' && callNote.sentSpeed === 'fast' && !wrote) again = 'refusal';
+      } catch (err) {
+        if (callNote.sentSpeed !== 'fast' || wrote) throw err;
+        again = 'stream';
+        broke = err;
+      }
+      // The time left decides the retry (RL1): the decision above (late,
+      // effort, tool_choice) was made before the failed attempt, which may
+      // have thought for minutes. If not even one more call fits in the
+      // function's limit, there is no retry: a broken stream is today's
+      // error, a refusal today's refused answer.
+      if (again && elapsed() + Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS) {
+        if (broke) throw broke;
+        again = null;
+      }
+      if (broke && again) console.error('[mathis] fast call broke before any text, sent again at standard speed:', broke.status || '', broke.message);
+      if (again) {
+        const u0 = (turn && turn.usage) || stream_.newUsage();
+        callLog.push({ usage: u0, ms: clock.now() - callStartedAt, stop: again === 'refusal' ? 'refusal' : 'error',
+          firstMs: u0.firstEventAt == null ? null : u0.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
+          sentSpeed: 'fast', switched: callNote.switched || null });
+        // A refusal or a broken stream says nothing about the fast limit: no
+        // hold for later questions, only this one stays standard.
+        speed.now = 'standard';
+        speed.switched = speed.switched || `fast refused: ${again}`;
+        callNote = { switched: `fast refused: ${again}` };
+        // Late again, counting the failed attempt as the longest call: the
+        // retry is then the last call, as a late call is (effort low,
+        // tool_choice none), and the loop stops after it. Otherwise it is
+        // the same call, byte for byte apart from speed.
+        const lateNow = outOfTime()
+          || elapsed() + 2 * Math.max(longestCallMs, clock.now() - callStartedAt) >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
+        const retryBody = lateNow && !late
+          ? { ...callBody, output_config: { effort: 'low' }, tool_choice: { type: 'none' } }
+          : callBody;
+        if (lateNow) late = true;
+        const retryStream = await openStream(client, retryBody, callNote, speed);
+        turn = await stream_.collectTurn(retryStream, onText, { now: clock.now });
+      }
       longestCallMs = Math.max(longestCallMs, clock.now() - callStartedAt);
       const usage = turn.usage || stream_.newUsage();
       callLog.push({ usage, ms: clock.now() - callStartedAt, stop: turn.stopReason,
-        firstMs: usage.firstEventAt == null ? null : usage.firstEventAt - callStartedAt, dropped: callNote.dropped || null });
+        firstMs: usage.firstEventAt == null ? null : usage.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
+        sentSpeed: callNote.sentSpeed || 'standard', switched: callNote.switched || null });
 
       if (turn.stopReason === 'refusal') { refused = true; break; }
       if (turn.stopReason === 'max_tokens') answerTruncated = true;
@@ -1803,4 +2006,8 @@ module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
 module.exports.filesLine         = filesLine;
 module.exports.answerLogLine     = answerLogLine;
 module.exports.withToolsBreakpoint = withToolsBreakpoint;
+module.exports.MATHIS_SPEED      = MATHIS_SPEED;
+module.exports.speedHold         = speedHold;
+module.exports.namesSpeed        = namesSpeed;
+module.exports.maySpeakOfSpeed   = maySpeakOfSpeed;
 module.exports.WORKING_STEP      = WORKING_STEP;
