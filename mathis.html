@@ -4,12 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mathis — DataWatch</title>
-  <!-- The Mathis page. Kept deliberately plain: a thin bar, the conversation in
-       one centred column, and earlier conversations in a drawer that is only
-       there when asked for. The panel itself is mathis.js, built into
-       #mathis-module instead of floating. Every answer still goes through
-       /api/ai/mathis, which decides what each question may read from the
-       levels this login holds, division by division. -->
+  <!-- The Mathis page. Plain and white, like a chat page (the owner's call,
+       2026-12-31: no drawing behind it): a thin bar, the conversation in one
+       centred column, and earlier chats in a slim column on the left (a
+       drawer behind the menu button on a phone). The division choice is a
+       small control in the prompt box. The panel itself is mathis.js, built
+       into #mathis-module instead of floating. Every answer still goes
+       through /api/ai/mathis, which decides what each question may read from
+       the levels this login holds, division by division. -->
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -20,10 +22,9 @@
        Every accent is the app's own green (#22c55e family), in the shades
        that read on white: --accent (the Ask button, white text 5.0:1),
        --ring (focus rings, 5.0:1 against white), --link (text buttons and
-       links). The site plan's accents are the same green; the greys are the
-       slate family (no violet, lavender or indigo anywhere, the map's
-       division colours included: accents are green, never purple, the
-       owner, 2026-12-18); Delete stays red. */
+       links). The greys are the slate family (no violet, lavender or indigo
+       anywhere: accents are green, never purple, the owner, 2026-12-18);
+       warnings are amber and Delete stays red. */
     :root {
       color-scheme: light;
       --bg:       #ffffff;
@@ -60,8 +61,7 @@
       align-items: center;
       gap: 0.25rem;
       padding: 0.85rem 1.25rem;
-      /* A hairline under the bar; the map never crosses it. */
-      border-bottom: 1px solid #eceff4;
+      min-height: 56px;
     }
     .mark {
       display: flex;
@@ -80,19 +80,14 @@
       border-radius: 50%;
       background: var(--green);
     }
-    /* The bar's mark is a hard hat in the app's green, side on (dome, centre
-       ridge, brim), the site plan's mark for Mathis (mathis-neurons.js n8),
-       in place of the dot: a CSS mask over the dot's own background, so it
-       takes var(--green) as the dot did. Every straight edge of the 16 x 12
-       mask is on a whole pixel (the dome ends at y 8, the ridge is x 7-9,
-       one clear row, the brim y 9-11), so it is crisp at 1x and doubles
-       cleanly at 2x. Its footprint in the bar is 11 px: the dot's 8 px
-       and 3 px more before the word, so the map's frame round the hat
-       while an answer comes (3 px clear of the hat's box) stays more than
-       4 px clear of "Mathis" (a hat in the dot's 8 px had its frame touch
-       the M; on a page still cached with the dot itself the frame sits
-       round the dot, clear of the word). */
-    .bar .mark i {
+    /* The mark is a still hard hat in the app's green, side on (dome, centre
+       ridge, brim), in place of the dot: a CSS mask over the dot's own
+       background, so it takes var(--green) as the dot did. Every straight
+       edge of the 16 x 12 mask is on a whole pixel (the dome ends at y 8,
+       the ridge is x 7-9, one clear row, the brim y 9-11), so it is crisp
+       at 1x and doubles cleanly at 2x. The same mark heads the chats column
+       and the empty conversation's greeting. */
+    .mark i {
       width: 16px;
       height: 12px;
       margin: 0 -1px 0 -4px;
@@ -103,11 +98,10 @@
       mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath fill-rule='evenodd' d='M3 8C3 4.2 5.2 2 8 2s5 2.2 5 6zM7 2h2v6H7z'/%3E%3Crect x='1' y='9' width='14' height='2' rx='1'/%3E%3C/svg%3E") center / 16px 12px no-repeat;
     }
     /* Windows high contrast (forced colours) paints every background in
-       the system's Canvas colour, so the masked hat vanished (and the map's
-       busy frame was an empty box beside the word): it keeps the system's
-       text colour instead. */
+       the system's Canvas colour, so the masked hat vanished: it keeps the
+       system's text colour instead. */
     @media (forced-colors: active) {
-      .bar .mark i { forced-color-adjust: none; background: CanvasText; }
+      .mark i, #mathis-module .mathis-hello > h2::before { forced-color-adjust: none; background: CanvasText; }
     }
     .btn {
       background: none;
@@ -120,10 +114,18 @@
       text-decoration: none;
     }
     .btn:hover, .btn:focus-visible { color: var(--text); background: #eff2f7; outline: none; }
-    .btn:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    /* Forced colours (Windows high contrast) drop every box-shadow, so each
+       ring drawn with one also carries a transparent outline, which forced
+       colours paint in the system's colour: a keyboard focus never goes
+       unseen there. Under normal colours it paints nothing. (The same goes
+       for the synced time, New chat, the chat search, the menu's Done, Ask
+       and the paperclip, in their own rules.) */
+    .btn:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); outline: 2px solid transparent; outline-offset: 2px; }
 
-    /* When the figures behind the map were last caught up: a dot and a few
-       quiet words beside the nav, from the server's own time of the figures
+    /* When the division figures were last caught up (the five-minute read
+       of GET ?pulse=1, which also feeds the "Ask about" menu's first figure
+       for each division): a dot and a few quiet words in the bar, the owner's
+       ask of 2026-12-16, from the server's own time of the figures
        (the pulse's asOf), the exact time in its tooltip. The words are
        hidden from screen readers (they change every half minute); the
        button's name, its title, says the time and changes only when the
@@ -142,24 +144,17 @@
     .synced span { min-width: 0; padding: 2px 0; overflow: hidden; text-overflow: ellipsis; }
     .synced i { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--green); box-shadow: 0 0 0 3px rgba(22,163,74,0.14); }
     .synced:hover { color: var(--text); background: #f3f5f7; }
-    .synced:focus-visible { outline: none; color: var(--text); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    .synced:focus-visible { outline: 2px solid transparent; outline-offset: 2px; color: var(--text); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     .synced.warn { color: var(--amber); }
     .synced.warn i { background: #d97706; box-shadow: 0 0 0 3px rgba(217,119,6,0.16); }
     .synced.busy i { background: #939ba8; box-shadow: 0 0 0 3px rgba(147,155,168,0.16); }
     .synced .s-short { display: none; }
     /* Under an open drawer it would show only as a stray dot at its edge. */
-    body.history .synced, body.library .synced { visibility: hidden; }
+    body.library .synced { visibility: hidden; }
 
     #mathis-module { flex: 1 1 auto; min-height: 0; }
-    /* Over the site plan (mathis-neurons.js), which is fixed behind
-       everything at z-index 0. Only once a map is mounted: without one the
-       page lays out exactly as it always has. */
-    body.has-map .bar, body.has-map #mathis-module { position: relative; z-index: 1; }
-    /* On a narrow screen with room for a ring of work areas above the greeting,
-       the greeting sits at the foot of the column, under it. */
-    body.mn-has-ring #mathis-module .mathis-hello { margin: auto 0 0; padding-top: 8px; }
 
-    /* ── History drawer ── */
+    /* ── The drawers on the right (Library, Changes) ── */
     .scrim {
       position: fixed;
       inset: 0;
@@ -185,17 +180,13 @@
       flex-direction: column;
       visibility: hidden;
     }
-    body.history .scrim, body.library .scrim { opacity: 1; pointer-events: auto; }
+    body.library .scrim { opacity: 1; pointer-events: auto; }
     /* Opening, it is visible at once (only the slide is animated), so the
        focus can go into it on the same click; closing, it stays visible while
        it slides away (the rule above). */
-    body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; transition-property: transform; }
+    body.library #libDrawer { transform: none; visibility: visible; transition-property: transform; }
     #libDrawer { width: min(400px, 92vw); }
-    /* With a drawer open the map steps back, so no name, dot or branch tip
-       shows half-cut at the drawer's edge. */
-    body.history .mn-stage.mn-ready, body.history .mn-layer.mn-ready,
-    body.library .mn-stage.mn-ready, body.library .mn-layer.mn-ready { opacity: 0.22; transition-duration: 0.2s; }
-    @media (prefers-reduced-motion: reduce) { .scrim, .drawer { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { .scrim, .drawer, .side { transition: none; } }
 
     .drawer-head {
       display: flex;
@@ -279,6 +270,303 @@
       .t-pin svg { width: 16px; height: 16px; }
     }
 
+    /* ── The chats column ──
+       Earlier chats on the left, as on a chat page: New chat and a search
+       of the listed chats' titles at the top, then Pinned, the days
+       (Today, Yesterday, Previous 7 days, Previous 30 days, then by month)
+       and Shared with me, and at its foot the Library, Changes (for the
+       logins that have it) and "What I can read for you". Always shown from
+       900 px wide (it is 260 px, so the conversation keeps 640 px and more);
+       narrower, it is a drawer from the left behind the menu button in the
+       bar (body.history while it is open). A pale slate panel, the app's
+       green for focus and the pin, never purple. */
+    .side {
+      position: fixed; top: 0; left: 0; bottom: 0; width: 260px; z-index: 16;
+      display: flex; flex-direction: column;
+      background: #f7f8fa; border-right: 1px solid #e6e9ee;
+    }
+    .side-head { flex: 0 0 auto; display: flex; align-items: center; min-height: 56px; padding: 0 10px 0 20px; }
+    .side-head .mark { margin-right: auto; font-size: 15px; }
+    .side-head .side-x {
+      display: none; flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border-radius: 8px;
+      align-items: center; justify-content: center; font: 400 24px/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572;
+    }
+    .side-new {
+      flex: 0 0 auto; margin: 2px 12px 10px; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px;
+      border: 1px solid #dfe4ea; background: #fff; border-radius: 10px; color: #14171c; cursor: pointer; text-align: left;
+      font: 500 14px system-ui, -apple-system, 'Segoe UI', sans-serif; box-shadow: 0 1px 2px rgba(16,27,44,0.05);
+    }
+    .side-new:hover { border-color: #cdd5de; }
+    .side-new:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    .side-new svg { width: 18px; height: 18px; flex: 0 0 auto; }
+    .side-find { position: relative; flex: 0 0 auto; margin: 0 12px 6px; }
+    .side-find svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: #6b7480; pointer-events: none; }
+    .side-find input {
+      width: 100%; height: 36px; padding: 0 32px 0 32px; border: 1px solid #e1e6ec; border-radius: 9px; background: #fff;
+      font: 13.5px system-ui, -apple-system, 'Segoe UI', sans-serif; color: #14171c;
+    }
+    .side-find input::placeholder { color: #646c79; }
+    .side-find input::-webkit-search-cancel-button { -webkit-appearance: none; }
+    .side-find input:focus { outline: 2px solid transparent; outline-offset: 1px; border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,0.16); }
+    .side-find .side-clear {
+      position: absolute; right: 2px; top: 2px; width: 32px; height: 32px; padding: 0; border: none; background: none; border-radius: 7px;
+      color: #5b6572; font: 400 18px/1 system-ui, sans-serif; cursor: pointer;
+    }
+    .side-find .side-clear:hover { color: var(--text); background: #eef1f5; }
+    .side-find .side-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .side-find .side-clear[hidden] { display: none; }
+    .side-lists { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .side .t-lists { overflow: visible; flex: none; padding: 0 8px 14px; }
+    /* The headings: Pinned, each day group, Shared with me. */
+    .side .t-sec { display: block; font: 600 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572; padding: 14px 10px 4px; letter-spacing: 0.01em; }
+    /* A heading with nothing under it (no pins, nothing shared, or a search
+       that filtered its section out) is not shown: the rule above would
+       otherwise win over .t-sec[hidden], being as specific and later. */
+    .side .t-sec[hidden] { display: none; }
+    .side .t-lists > .t-sec:first-child, .side .threads:first-child > li.t-day:first-child .t-sec { padding-top: 8px; }
+    .side .threads li.t-day, .side .threads li.t-day:hover { display: block; background: none; }
+    .side .threads li { position: relative; border-radius: 8px; }
+    .side .threads li:hover { background: #eef1f5; }
+    .side .threads li.on { background: #e5eaf0; }
+    .side .t-open { font-size: 13.5px; padding: 7px 10px; color: #1e252e; }
+    .side .threads li.on .t-open { color: #0e131a; font-weight: 500; }
+    /* The day heading says when (Shared with me has no days: each row
+       says who shared it, and New). */
+    .side .t-when { display: none; }
+    .side .t-new { margin-right: 6px; }
+    .side .threads li.t-theirs .t-tag { padding: 0 10px 7px; font-size: 12px; }
+    .side .threads li.t-theirs .t-open { padding-bottom: 1px; }
+    /* With a mouse, a row's pin and × show over the end of its title under
+       the pointer or the keyboard, so a title has the column's width at
+       rest. On a touch screen they are always there, in the row. */
+    @media (hover: hover) and (pointer: fine) {
+      .side .threads li .t-pin, .side .threads li .t-del {
+        position: absolute; top: 50%; transform: translateY(-50%); opacity: 0;
+        background: #eef1f5; border-radius: 6px;
+      }
+      .side .threads li.on .t-pin, .side .threads li.on .t-del { background: #e5eaf0; }
+      .side .threads li .t-del { right: 2px; width: 28px; height: 28px; padding: 0; }
+      .side .threads li .t-pin { right: 30px; }
+      .side .threads li.t-theirs .t-pin, .side .threads li.t-theirs .t-del { top: 17px; }
+      .side .threads li:hover .t-pin, .side .threads li:hover .t-del,
+      .side .threads li:focus-within .t-pin, .side .threads li:focus-within .t-del { opacity: 1; }
+      /* The row makes room for them (a title, and a shared row's New, give way). */
+      .side .threads li[data-id]:hover, .side .threads li[data-id]:focus-within { padding-right: 60px; }
+      .side .threads li:has(> .t-confirm) .t-pin, .side .threads li:has(> .t-confirm) .t-del { top: 17px; }
+    }
+    @media (hover: none), (pointer: coarse) {
+      .side .threads li .t-pin, .side .threads li .t-del { opacity: 1; }
+    }
+    .side .empty { padding: 0.4rem 1.1rem; }
+    .side .t-note { padding: 0.2rem 1.1rem 0.5rem; }
+    .side .h-badge { margin-left: 0.4rem; }
+    .side-foot { flex: 0 0 auto; border-top: 1px solid #e6e9ee; padding: 8px 8px 12px; display: flex; flex-direction: column; }
+    .side-link {
+      display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 8px; background: none; border: none;
+      font: 13.5px system-ui, -apple-system, 'Segoe UI', sans-serif; color: #39424e; cursor: pointer; text-align: left; text-decoration: none;
+    }
+    .side-link[hidden] { display: none; }
+    .side-link svg { width: 16px; height: 16px; flex: 0 0 auto; color: #6b7480; }
+    .side-link:hover { background: #eef1f5; color: #14171c; }
+    .side-link:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .side-link .lib-dot { margin-left: auto; }
+    .side-divs { display: none; }
+    /* "What I can read for you": a quiet line at the foot that opens
+       upward into the column, scrolling in itself when long. */
+    .side .access { border-top: none; padding: 0; color: #5b6572; font-size: 12.5px; }
+    .side .access summary { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; }
+    .side .access summary:hover { background: #eef1f5; color: #14171c; }
+    .side .access summary svg { width: 16px; height: 16px; flex: 0 0 auto; color: #6b7480; }
+    .side .access summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .side .access #accessBody { max-height: min(40vh, 320px); overflow-y: auto; padding: 4px 10px 6px 36px; }
+    .side .access dl { margin-top: 0.2rem; }
+
+    /* The bar: on a desk the open chat's title on the left; the mark is at
+       the column's head. */
+    .bar-title {
+      display: none; flex: 1 1 auto; min-width: 0; margin-right: 12px;
+      font: 500 14px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #2b333d;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .icon-btn {
+      display: none; flex: 0 0 auto; width: 40px; height: 40px; padding: 0; border-radius: 9px; position: relative;
+      align-items: center; justify-content: center; color: #39424e;
+    }
+    .icon-btn svg { width: 20px; height: 20px; }
+    .icon-btn .h-badge { position: absolute; top: 3px; right: 1px; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; font-size: 0.6rem; }
+    .icon-btn .menu-dot { position: absolute; top: 6px; left: 6px; width: 8px; height: 8px; min-width: 0; padding: 0; margin: 0; border-radius: 50%;
+      background: #16a34a; box-shadow: 0 0 0 2px #fff; font-size: 0; }
+    .icon-btn .menu-dot[hidden] { display: none; }
+    @media (min-width: 900px) {
+      body { padding-left: 260px; }
+      .bar { padding: 0 18px 0 28px; }
+      .bar > .mark { display: none; }
+      .bar-title { display: block; }
+    }
+    @media (max-width: 899.98px) {
+      .side {
+        width: min(304px, 86vw); z-index: 21; transform: translateX(-100%); visibility: hidden;
+        transition: transform 0.2s ease, visibility 0.2s; box-shadow: 16px 0 48px rgba(18,24,33,0.16);
+      }
+      body.history .side { transform: none; visibility: visible; transition-property: transform; }
+      body.history .scrim { opacity: 1; pointer-events: auto; background: rgba(18,24,33,0.30); }
+      .side-head .side-x { display: inline-flex; }
+      .side-divs { display: flex; }
+      .side .t-open { padding: 9px 10px; font-size: 14.5px; }
+      .side-link, .side .access summary { padding: 9px 10px; font-size: 14.5px; }
+      .bar { padding: 0 8px 0 4px; min-height: 52px; gap: 0; }
+      .bar .icon-btn { display: inline-flex; }
+      .bar #openHistory { margin-right: 4px; }
+      .bar #newThreadBar { order: 2; margin-left: 2px; }
+      .bar > a.bar-divs { display: none; }
+    }
+
+    /* ── The prompt box ──
+       The paperclip and the division choice ("Ask about: All divisions ▾",
+       the widget's row, moved into the box) along its foot on the left, Ask
+       on the right, the words above them. */
+    #mathis-module #mathis-input { min-height: 106px; max-height: 240px; padding: 16px 18px 54px; border-radius: 18px; font-size: 15px; line-height: 1.5; }
+    #mathis-module #mathis-input.can-clip { padding-right: 18px; }
+    #mathis-module .mathis-clip { right: auto; left: max(28px, calc((100% - 760px) / 2 + 8px)); bottom: 30px; }
+    /* A little room above and below, so a focus ring is never cut off by the
+       row's own sideways scroll. */
+    #mathis-module .mathis-foot > .mathis-focus {
+      position: absolute; z-index: 1; bottom: 27px; min-height: 40px; padding: 4px 3px;
+      left: max(30px, calc((100% - 760px) / 2 + 10px)); right: calc(max(28px, calc((100% - 760px) / 2 + 8px)) + 70px);
+      font-size: 13px; gap: 6px;
+    }
+    #mathis-module #mathis-input.can-clip ~ .mathis-focus { left: calc(max(28px, calc((100% - 760px) / 2 + 8px)) + 40px); }
+    #mathis-module .mathis-focus .lbl { color: #5b6572; }
+    #mathis-module .mathis-focus .mathis-scope {
+      display: inline-flex; align-items: center; gap: 7px; height: 32px; min-height: 32px; padding: 0 11px 0 11px;
+      border: 1px solid #e1e6ec; border-radius: 999px; background: #fff; color: #39424e; text-decoration: none;
+      font: 500 13px system-ui, -apple-system, 'Segoe UI', sans-serif; white-space: nowrap;
+    }
+    #mathis-module .mathis-focus .mathis-scope.all { padding-left: 10px; }
+    #mathis-module .mathis-focus .mathis-scope.all::before {
+      content: ''; width: 15px; height: 15px; flex: 0 0 auto; background: #15803d;
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9'%3E%3Crect x='3.5' y='3.5' width='7' height='7' rx='1.5'/%3E%3Crect x='13.5' y='3.5' width='7' height='7' rx='1.5'/%3E%3Crect x='3.5' y='13.5' width='7' height='7' rx='1.5'/%3E%3Crect x='13.5' y='13.5' width='7' height='7' rx='1.5'/%3E%3C/svg%3E") center / 15px 15px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9'%3E%3Crect x='3.5' y='3.5' width='7' height='7' rx='1.5'/%3E%3Crect x='13.5' y='3.5' width='7' height='7' rx='1.5'/%3E%3Crect x='3.5' y='13.5' width='7' height='7' rx='1.5'/%3E%3Crect x='13.5' y='13.5' width='7' height='7' rx='1.5'/%3E%3C/svg%3E") center / 15px 15px no-repeat;
+    }
+    #mathis-module .mathis-focus .mathis-scope::after {
+      content: ''; width: 6px; height: 6px; margin: -3px 1px 0 1px; border: solid #5b6572; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+    }
+    #mathis-module .mathis-focus .mathis-scope[aria-expanded="true"]::after { margin-top: 3px; transform: rotate(-135deg); }
+    #mathis-module .mathis-focus .mathis-scope:hover { border-color: #cdd5de; color: #14171c; background: #fff; }
+    #mathis-module .mathis-focus .mathis-scope:focus-visible,
+    #mathis-module .mathis-focus .mathis-chip button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+    /* The chips folded into one button where they do not fit ("Turf
+       Management +2"), in the chips' green. */
+    #mathis-module .mathis-focus .mathis-scope.sum { border-color: #bfe3cb; background: #f0faf3; color: #14532d; }
+    #mathis-module .mathis-focus .mathis-scope.sum:hover { border-color: #9fd3b0; background: #e8f7ee; color: #14532d; }
+    #mathis-module .mathis-focus .mathis-chip { min-height: 30px; border-color: #bfe3cb; background: #f0faf3; color: #14532d; font-weight: 500; cursor: pointer; }
+    #mathis-module .mathis-focus .mathis-chip i { display: none; }
+    #mathis-module .mathis-focus .mathis-chip button { color: #3f6b50; }
+    #mathis-module .mathis-focus .hint { color: #646c79; }
+    @media (max-width: 419.98px) {
+      #mathis-module .mathis-focus .lbl { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    }
+    @media (max-width: 600px) {
+      #mathis-module #mathis-input { min-height: 96px; padding: 14px 16px 52px; }
+    }
+
+    /* ── "Ask about": the division menu ──
+       Opened from the row's "All divisions" or Change (and a chip): a
+       popover by the control on a desk, a sheet from the foot on a phone.
+       All divisions, each division this login holds (only those: the
+       catalogue names no other) with its access and first figure in quiet
+       grey, those a question cannot be narrowed to greyed, and "Search my
+       documents first". Up to 3 at a time, said aloud. It only chooses: the
+       server re-reads the login's levels on every question. */
+    .scope-scrim { position: fixed; inset: 0; z-index: 29; background: transparent; }
+    .scope-scrim[hidden] { display: none; }
+    .scope-pop {
+      position: fixed; z-index: 30; width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain;
+      background: #fff; border: 1px solid #e1e6ec; border-radius: 14px; box-shadow: 0 18px 44px -14px rgba(16,27,44,0.28);
+      padding: 8px 8px 0; color: var(--text); font: 13.5px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: left;
+    }
+    .scope-pop[hidden] { display: none; }
+    .scope-pop h2 { font: 600 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572; padding: 6px 10px 6px; letter-spacing: 0.01em; }
+    .sc-warn { margin: 2px 10px 6px; font-size: 12.5px; line-height: 1.45; color: var(--amber); }
+    .sc-warn[hidden] { display: none; }
+    .sc-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; cursor: pointer; }
+    .sc-row:hover { background: #f3f5f8; }
+    .sc-row input { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; accent-color: #15803d; cursor: pointer; }
+    .sc-row input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    .sc-t { min-width: 0; flex: 1 1 auto; }
+    .sc-t b { display: block; font-weight: 500; font-size: 13.5px; color: #14171c; line-height: 1.35; }
+    .sc-t span { display: block; font-size: 12px; color: #5b6572; line-height: 1.4; margin-top: 1px; }
+    .sc-row.sc-off { cursor: default; }
+    .sc-row.sc-off:hover { background: none; }
+    .sc-row.sc-off b { color: #646c79; }
+    .sc-row.sc-off input { cursor: default; }
+    /* A division: one line on a desk, the name on the left and its level
+       and first figure in grey on the right; where the two do not fit side
+       by side, the grey words go under the name. */
+    @media (min-width: 600.02px) {
+      .sc-div { padding-top: 6px; padding-bottom: 6px; }
+      .sc-div .sc-t { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; }
+      .sc-div .sc-t b { flex: 1 0 auto; }
+      .sc-div .sc-t span { margin: 0 0 0 auto; text-align: right; }
+    }
+    .sc-sep { height: 1px; background: #edf0f4; margin: 6px 4px; }
+    /* The polite line and the foot stay in view at the menu's foot, however
+       far its rows scroll. The line is never display:none (a screen reader
+       may not hear a line that is hidden and shown written); empty, it
+       takes no room. */
+    .sc-end { position: sticky; bottom: 0; z-index: 1; background: #fff; padding-bottom: 8px; }
+    .sc-live { margin: 4px 10px 0; font-size: 12.5px; line-height: 1.45; color: #39424e; min-height: 0; }
+    .sc-live:empty { margin-top: 0; }
+    .sc-live.sc-refused { color: var(--amber); }
+    .sc-foot { display: flex; align-items: center; gap: 10px; padding: 8px 10px 4px; font-size: 11.5px; color: #5b6572; }
+    .sc-foot span { flex: 1 1 auto; min-width: 0; }
+    .sc-done { flex: 0 0 auto; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 600 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif;
+      padding: 0.35rem 0.9rem; border-radius: 8px; cursor: pointer; }
+    .sc-done:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .sc-done:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    @media (max-width: 600px) {
+      .scope-scrim { background: rgba(18,24,33,0.30); }
+      .scope-pop {
+        left: 0 !important; right: 0; top: auto !important; bottom: 0; width: auto; max-height: 82dvh;
+        border-radius: 16px 16px 0 0; border-bottom: none; padding: 10px 10px 0;
+        box-shadow: 0 -12px 40px rgba(18,24,33,0.18);
+      }
+      .sc-end { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+      .sc-row { padding: 11px 10px; }
+      .sc-row input { width: 18px; height: 18px; margin-top: 1px; }
+      .sc-t b { font-size: 14.5px; }
+      .sc-done { padding: 0.55rem 1.1rem; font-size: 14px; }
+    }
+
+    /* ── The empty conversation ──
+       The greeting under the hard hat; on a desk with the room for it, the
+       prompt right under the greeting and "This morning" and the starting
+       questions under the prompt, all in the middle of the page
+       (body.start, while the greeting shows). On a phone the prompt stays at
+       the foot, as in a chat app, and the greeting sits in the middle. */
+    #mathis-module .mathis-hello > h2 { font: 500 28px/1.25 system-ui, -apple-system, 'Segoe UI', sans-serif; letter-spacing: -0.02em; padding: 0 20px; }
+    #mathis-module .mathis-hello > h2::before {
+      content: ''; display: inline-block; width: 30px; height: 22px; margin-right: 12px; vertical-align: -1px; background: #16a34a;
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath fill-rule='evenodd' d='M3 8C3 4.2 5.2 2 8 2s5 2.2 5 6zM7 2h2v6H7z'/%3E%3Crect x='1' y='9' width='14' height='2' rx='1'/%3E%3C/svg%3E") center / 30px 22px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath fill-rule='evenodd' d='M3 8C3 4.2 5.2 2 8 2s5 2.2 5 6zM7 2h2v6H7z'/%3E%3Crect x='1' y='9' width='14' height='2' rx='1'/%3E%3C/svg%3E") center / 30px 22px no-repeat;
+    }
+    #mathis-module .mathis-hello > p { margin: 10px 20px 22px; font-size: 14px; color: #5b6572; }
+    #mathis-module .mathis-sug { padding: 11px 6px; font-size: 14px; }
+    @media (min-width: 600.02px) and (min-height: 600px) {
+      body.start #mathis-panel.mathis-embed { justify-content: safe center; padding-bottom: 6vh; overflow-y: auto; }
+      body.start #mathis-log, body.start #mathis-log > .mathis-hello { display: contents; }
+      body.start #mathis-module .mathis-hello > h2 { order: 1; text-align: center; }
+      body.start #mathis-module .mathis-hello > p { order: 2; text-align: center; }
+      body.start #mathis-attach { order: 3; }
+      body.start #mathis-module .mathis-foot { order: 4; flex: 0 0 auto; padding-bottom: 22px; }
+      body.start #mathis-module .mathis-brief-slot { order: 5; width: min(760px, calc(100% - 40px)); margin: 0 auto; }
+      body.start #mathis-module .mathis-sugs { order: 6; width: min(760px, calc(100% - 40px)); max-width: none; margin: 14px auto 0; }
+      body.start #mathis-module .mathis-hello .mathis-brief { max-width: none; margin: 0; }
+    }
+    @media (max-width: 600px) {
+      #mathis-module .mathis-hello > h2 { font-size: 24px; }
+      #mathis-module .mathis-hello > h2::before { width: 26px; height: 19px; margin-right: 9px; -webkit-mask-size: 26px 19px; mask-size: 26px 19px; }
+      #mathis-module .mathis-hello > p { margin-bottom: 14px; }
+    }
+
     /* ── Sharing a conversation ──
        Quiet words beside a title ("Shared" on one of your own, "from" whom
        on one shared with you), a small green "New", and a green count on
@@ -350,33 +638,9 @@
       .share-pop { left: 0.75rem; right: 0.75rem; width: auto; top: 50px; }
     }
     /* With Share in the bar no button breaks onto a second line (the
-       synced words give way first), and on a phone or small tablet the
-       count on History sits on the button's corner, taking no room of its
-       own: inside the button (right: 0), since the bar's gap there is
-       under 2 px (none under 375 px beside Changes), and a count past the
-       edge would reach into the next button, whose tap and hover would
-       take that part of it. "Divisions" gives way where the bar has no
-       room for it (the mark goes there too): up to 520 px beside Changes,
-       up to 480 px for everyone. */
-    body.can-share .bar .btn { white-space: nowrap; }
-    @media (max-width: 600px) {
-      body.can-share #openHistory { position: relative; }
-      body.can-share .bar .h-badge { position: absolute; top: -3px; right: 0; margin: 0; min-width: 15px; height: 15px; padding: 0 3px; line-height: 15px; font-size: 0.6rem; }
-    }
-    @media (max-width: 520px) {
-      body.can-share.can-log .bar > a.btn[href="divisions.html"] { display: none; }
-    }
-    @media (max-width: 480px) {
-      body.can-share .bar > a.btn[href="divisions.html"] { display: none; }
-    }
-    /* Under 375 px with Changes as well (and the synced dot): a little
-       tighter again, so nothing runs past the screen's edge at 320 px. */
-    @media (max-width: 374px) {
-      body.can-share.can-log .bar { gap: 0; padding-left: 0.4rem; padding-right: 0.4rem; }
-      body.can-share.can-log .bar .btn { padding-left: 0.2rem; padding-right: 0.2rem; font-size: 0.74rem; }
-      body.can-share.can-log .mark { gap: 0.3rem; }
-      body.can-share.can-log .synced { min-width: 22px; padding-left: 0.3rem; padding-right: 0.3rem; }
-    }
+       synced words give way first). On a phone the bar is the menu button,
+       the mark, Share, the synced dot and New chat: it fits 320 px. */
+    .bar .btn { white-space: nowrap; }
 
     /* The conversation: where the owner's share ends, and one shared with
        this person (read-only). Drawn by the widget (m24), styled here. */
@@ -834,13 +1098,10 @@
     #mathis-module .mathis-brief-chev { border-color: #15803d; }
     #mathis-module .mathis-brief-line.shut:hover { border-color: #cdd5de; }
     /* A long card (a level 3 login with several divisions has twenty lines
-       and more) scrolls inside itself, so the greeting keeps the room above
-       it that the site plan's office needs. On a desk with the site plan the
-       page sets that height from the room actually left (greetRoom, in
-       --mathis-brief-room); on a phone or with no map, this guess holds, as
-       before. A soft shade at the top or foot shows there is more to scroll
-       to. */
-    #mathis-module .mathis-hello .mathis-brief-body { max-height: var(--mathis-brief-room, max(120px, calc(100vh - 640px))); overflow-y: auto;
+       and more) scrolls inside itself, so the greeting, the prompt and the
+       starting questions keep their room. A soft shade at the top or foot
+       shows there is more to scroll to. */
+    #mathis-module .mathis-hello .mathis-brief-body { max-height: max(120px, calc(100vh - 640px)); overflow-y: auto;
       overscroll-behavior: contain; scrollbar-width: thin;
       background: linear-gradient(#fff 30%, rgba(255,255,255,0)) top / 100% 24px no-repeat local,
                   linear-gradient(rgba(255,255,255,0), #fff 70%) bottom / 100% 24px no-repeat local,
@@ -868,11 +1129,11 @@
       height: 34px; padding: 0 14px; border-radius: 10px;
     }
     #mathis-module #mathis-send:hover:not([disabled]) { background: var(--accent-hover); }
-    #mathis-module #mathis-send:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    #mathis-module #mathis-send:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     #mathis-module #mathis-send[disabled] { opacity: 0.4; }
     #mathis-module .mathis-clip { height: 34px; width: 34px; border-radius: 10px; }
     #mathis-module .mathis-clip:hover { color: var(--text); background: #eff2f7; }
-    #mathis-module .mathis-clip:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    #mathis-module .mathis-clip:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     /* The actions under an answer: legible at rest (5.3:1), not faded. */
     #mathis-module .mathis-acts { opacity: 1; flex-wrap: wrap; gap: 4px 16px; }
     #mathis-module .mathis-act { color: #646c79; font-size: 13px; white-space: nowrap; text-align: left; }
@@ -881,7 +1142,8 @@
     #mathis-module .mathis-act.off { color: #b91c1c; }
     #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #d7dde4; text-decoration: none; }
     #mathis-module .mathis-src .mathis-act:hover { border-color: #16a34a; }
-    /* The row by the prompt: "Asking about Everything · Change". */
+    /* The row in the prompt box: "Ask about [All divisions ▾]", or the chosen
+       divisions and Change (restyled under "The prompt box" above). */
     #mathis-module .mathis-focus { color: var(--muted); }
     #mathis-module .mathis-focus .hint { color: #646c79; }
     #mathis-module .mathis-focus .mathis-chip { background: #eff2f7; border-color: #dee4ec; color: #18202b; }
@@ -937,11 +1199,10 @@
       #mathis-module #mathis-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .t-del { opacity: 1; }
     }
-    /* Just the dot, at the bar's far end: beside the mark it read as a
-       second dot of the mark's own. Up to 480 px: the short words need
-       about 460 px beside the nav (the big phones, 428–440 px, have less). */
+    /* Just the dot, at the bar's end before New chat: beside the mark it
+       read as a second dot of the mark's own. Up to 480 px. */
     @media (max-width: 480px) {
-      .synced { order: 1; gap: 0; margin: 0 -0.2rem 0 0; padding: 0.2rem 0.4rem; min-width: 26px; justify-content: center; }
+      .synced { order: 1; gap: 0; margin: 0 0 0 0.1rem; padding: 0.2rem 0.4rem; min-width: 30px; min-height: 36px; justify-content: center; }
       .synced .s-short { display: none; }
     }
     /* ── The library's trash (m27) ──
@@ -978,7 +1239,6 @@
     body.changes .scrim { opacity: 1; pointer-events: auto; }
     body.changes #logDrawer { transform: none; visibility: visible; transition-property: transform; }
     body.changes .synced { visibility: hidden; }
-    body.changes .mn-stage.mn-ready, body.changes .mn-layer.mn-ready { opacity: 0.22; transition-duration: 0.2s; }
     #logDrawer { width: min(420px, 92vw); }
     #logDrawer :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
     .log-top { padding: 0 1.1rem 0.8rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.45rem; }
@@ -998,30 +1258,11 @@
     .log-w { color: var(--muted); margin-top: 0.15rem; }
     .log-q { color: var(--muted); margin-top: 0.2rem; padding-left: 0.55rem; border-left: 2px solid var(--border); }
     #logState.err { color: var(--red); }
-    @media (max-width: 600px) {
-      /* Room for "Changes" in the bar beside the rest, for the logins that have it. */
-      body.can-log .bar .btn { padding-left: 0.45rem; padding-right: 0.45rem; }
-    }
-    /* A phone: the bar (New, Library, History, Divisions, and Changes for
-       an admin) fits a 375 px screen, a little tighter, for every login (an
-       iPhone SE's bar ran 5 px past its 375 px screen, the page as wide as
-       the bar and the synced dot cut off at the edge). */
+    /* A phone: the bar (the menu button, the mark, Share, the synced dot and
+       New chat) a little tighter, so it fits a 320 px screen. */
     @media (max-width: 480px) {
-      .bar { gap: 0.1rem; padding-left: 0.6rem; padding-right: 0.6rem; }
-      .bar .btn { padding-left: 0.35rem; padding-right: 0.35rem; font-size: 0.8rem; }
-      body.can-log .bar .btn { padding-left: 0.3rem; padding-right: 0.3rem; font-size: 0.78rem; }
+      .bar .btn:not(.icon-btn) { padding-left: 0.45rem; padding-right: 0.45rem; }
       .mark { gap: 0.4rem; }
-    }
-    /* Under 375 px (a 320 or 360 px phone, or a page zoomed far in): no
-       "Divisions" in a bar with "Changes", which has no room for it; the
-       mark ("Back to divisions") goes there as well. A bar without
-       "Changes" needs about 322 px with "Divisions": it keeps it down to
-       345 px, with room to spare for a wider font. */
-    @media (max-width: 374px) {
-      body.can-log .bar > a.btn[href="divisions.html"] { display: none; }
-    }
-    @media (max-width: 344px) {
-      .bar > a.btn[href="divisions.html"] { display: none; }
     }
 
     /* A file Mathis made (mathis.js drawMade, m26): a white card in slate,
@@ -1051,15 +1292,6 @@
     .lib-dot { display: inline-block; min-width: 1.35em; margin-left: 0.4rem; padding: 0 0.35em; border-radius: 999px;
       background: #16a34a; color: #fff; font: 700 0.68rem/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: center; vertical-align: 0.1em; }
     .lib-dot[hidden] { display: none; }
-    /* With Share in the bar, on a phone or small tablet the dot sits on the
-       Library button's corner, inside it, as the count on History does,
-       taking no room of its own and never reaching into History: the bar
-       still fits 320 px. */
-    @media (max-width: 600px) {
-      body.can-share #openLibrary { position: relative; }
-      body.can-share .bar .lib-dot { position: absolute; top: -3px; right: 0; margin: 0; min-width: 15px; height: 15px; padding: 0 3px;
-        line-height: 15px; font-size: 0.6rem; }
-    }
     .lib-shared { margin: 0 1.1rem 0.7rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; min-width: 0; }
     .lib-shared[hidden], #libDrawer.finding #libShared { display: none; }
     .lib-shared-h { margin: 0; font: 600 0.8rem/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif; }
@@ -1087,8 +1319,8 @@
     .lib-tagst .on { color: #15803d; font-weight: 600; }
 
     @media print {
-      .bar, .scrim, .drawer { display: none !important; }
-      body { height: auto; }
+      .bar, .scrim, .drawer, .side, .scope-pop, .scope-scrim { display: none !important; }
+      body { height: auto; padding-left: 0 !important; }
     }
   </style>
   <!-- Versioned, unlike the division pages' copy: every division page caches
@@ -1183,41 +1415,35 @@
        Center sent with each question, and the Safety Center's panel
        following the page's Sign-Off Report tab — a supervisor's panel names
        the division and has the full page link and the paperclip, a crew
-       member's says "your entries"). -->
-  <script src="mathis.js?v=m31" defer></script>
-  <!-- The site plan, async: the console never waits for it (a deferred map
-       ahead of the widget held the prompt back until all of it had arrived).
-       It only defines window.MathisNeurons; the page mounts it once both it
-       and the catalogue are in, whichever comes second. Without it (or with
-       an error in it) the console is exactly as it was. Bump n with every
-       change (n3: the white page's line art; n4: its small grey words at AA,
-       and a full 2x scene up to a 2560x1440 window; n5: a drawn core mark
-       for Everything; n6: green ink, slate greys, and the column's white band, so
-       the map never shows over a conversation; n7: a window resized shows
-       one picture, drawn for its new size, never the old one under it; n8:
-       the construction site plan: the site office for Everything, haul
-       roads, and a plan of each division's work; n9: no dashed line over
-       the bar when an answer finishes in a conversation, the phone's roads
-       kept off a figure line, and "Interco" at the screen's edge). -->
-  <script src="mathis-neurons.js?v=n10" async id="mathis-neurons"></script>
+       member's says "your entries"; m38: the plain page — no site plan:
+       the row in the prompt box reads "Ask about" with "All divisions" as a
+       button that opens the page's own menu (onOpenScope, handed the
+       button), its first-visit hint says "choose divisions to narrow your
+       question" and never mentions a map; m32-m37 are other work's). The
+       site plan (mathis-neurons.js, n10 and before) is gone: nothing is
+       drawn behind the page. -->
+  <script src="mathis.js?v=m38" defer></script>
 </head>
 <body>
 
   <nav class="bar">
+    <!-- Under 900 px wide: the chats column opens from here, as a drawer.
+         The count of chats newly shared with this person by name sits on
+         its corner, and a dot for files shared with them not opened yet. -->
+    <button class="btn icon-btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false" aria-label="Chats" title="Chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="h-badge" id="historyBadge" aria-hidden="true" hidden></span><span class="menu-dot" id="menuDot" aria-hidden="true" hidden></span></button>
     <a class="mark" href="divisions.html" title="Back to divisions"><i aria-hidden="true"></i>Mathis</a>
+    <!-- On a desk: the open chat's title, as the chats column lists it. -->
+    <div class="bar-title" id="barTitle"></div>
     <!-- Shown once the figures have answered; nothing before (never a made-up time). -->
     <button class="synced" id="synced" type="button" hidden><i aria-hidden="true"></i><span class="s-long" aria-hidden="true"></span><span class="s-short" aria-hidden="true"></span></button>
-    <button class="btn" id="newThread" type="button">New</button>
     <!-- Sharing the open conversation: shown only where the server shares
          (its list carries sharedWithMe) and the widget can show a shared
          one (openShared), for a conversation of this person's own with an
          answer in it. -->
     <button class="btn" id="shareThread" type="button" aria-controls="sharePop" aria-expanded="false" hidden>Share</button>
-    <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library<span class="lib-dot" id="libDot" aria-hidden="true" hidden></span></button>
-    <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History<span class="h-badge" id="historyBadge" aria-hidden="true" hidden></span></button>
-    <!-- A division's change log: its administrators and platform admins only (the server decides). -->
-    <button class="btn" id="openLog" type="button" aria-controls="logDrawer" aria-expanded="false" hidden>Changes</button>
-    <a class="btn" href="divisions.html">Divisions</a>
+    <a class="btn bar-divs" href="divisions.html">Divisions</a>
+    <!-- Under 900 px: New chat, where the column's own button is behind the menu. -->
+    <button class="btn icon-btn" id="newThreadBar" type="button" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
   </nav>
 
   <!-- Who can read the open conversation: built by the script when it is opened. -->
@@ -1226,31 +1452,51 @@
   <div id="mathis-module"></div>
 
   <div class="scrim" id="scrim"></div>
-  <aside class="drawer" id="drawer" aria-label="Conversations">
-    <div class="drawer-head">
-      <span>Conversations</span>
-      <button class="btn" id="closeHistory" type="button" aria-label="Close">&times;</button>
+  <!-- Earlier chats: a column on the left from 900 px wide, a drawer from
+       the left behind the bar's menu button under that. -->
+  <nav class="side" id="drawer" aria-label="Chats">
+    <div class="side-head">
+      <a class="mark" href="divisions.html" title="Back to divisions"><i aria-hidden="true"></i>Mathis</a>
+      <button class="btn side-x" id="closeHistory" type="button" aria-label="Close chats">&times;</button>
     </div>
-    <div class="t-note" id="threadsNote" role="status" hidden></div>
-    <!-- Pinned on top, then Yours, then Shared with me (where the server
-         and the widget share). The headings show only once there is more
-         than one kind of row; a server without pins gets the one list, as
-         before. -->
-    <div class="t-lists" id="threadLists">
-      <h3 class="t-sec" id="threadsPinnedHead" hidden>Pinned</h3>
-      <ul class="threads" id="threadsPinned" aria-labelledby="threadsPinnedHead" hidden></ul>
-      <h3 class="t-sec" id="threadsHead" hidden>Yours</h3>
-      <ul class="threads" id="threads"></ul>
-      <h3 class="t-sec" id="threadsSharedHead" hidden>Shared with me</h3>
-      <ul class="threads" id="threadsShared" aria-labelledby="threadsSharedHead" hidden></ul>
+    <button class="side-new" id="newThread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M12 7v10M7 12h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg><span>New chat</span></button>
+    <!-- Filters the chats listed below by their titles, as you type: only
+         those listed (the newest and the pinned ones), never a search of
+         every chat's words. -->
+    <div class="side-find" role="search" aria-label="Search chat titles">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input id="chatQ" type="search" placeholder="Search chat titles" aria-label="Search the titles of the chats listed" autocomplete="off" spellcheck="false" maxlength="200" aria-controls="threadLists">
+      <button class="side-clear" id="chatQClear" type="button" aria-label="Clear the search" hidden>&times;</button>
     </div>
-    <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
-    <div class="empty" id="threadsFailed" role="status" hidden></div>
-    <details class="access" id="access">
-      <summary>What I can read for you</summary>
-      <div id="accessBody"><div>Checking your access…</div></div>
-    </details>
-  </aside>
+    <div class="lib-sr" id="chatFindLive" role="status" aria-live="polite"></div>
+    <div class="side-lists">
+      <div class="t-note" id="threadsNote" role="status" hidden></div>
+      <!-- Pinned on top, then this person's own by day (Today, Yesterday,
+           Previous 7 days, Previous 30 days, then by month), then Shared
+           with me (where the server and the widget share). A server without
+           pins gets no Pinned. -->
+      <div class="t-lists" id="threadLists">
+        <h3 class="t-sec" id="threadsPinnedHead" hidden>Pinned</h3>
+        <ul class="threads" id="threadsPinned" aria-labelledby="threadsPinnedHead" hidden></ul>
+        <ul class="threads" id="threads" aria-label="Your chats"></ul>
+        <h3 class="t-sec" id="threadsSharedHead" hidden>Shared with me<span class="h-badge" id="sharedBadge" aria-hidden="true" hidden></span></h3>
+        <ul class="threads" id="threadsShared" aria-labelledby="threadsSharedHead" hidden></ul>
+      </div>
+      <div class="empty" id="chatNoMatch" hidden></div>
+      <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
+      <div class="empty" id="threadsFailed" role="status" hidden></div>
+    </div>
+    <div class="side-foot">
+      <button class="side-link" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/><path d="M8 7h6"/></svg><span>Library</span><span class="lib-dot" id="libDot" aria-hidden="true" hidden></span></button>
+      <!-- A division's change log: its administrators and platform admins only (the server decides). -->
+      <button class="side-link" id="openLog" type="button" aria-controls="logDrawer" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>Changes</span></button>
+      <details class="access" id="access">
+        <summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>What I can read for you</span></summary>
+        <div id="accessBody"><div>Checking your access…</div></div>
+      </details>
+      <a class="side-link side-divs" href="divisions.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg><span>Divisions</span></a>
+    </div>
+  </nav>
   <aside class="drawer" id="libDrawer" aria-label="Library">
     <div class="drawer-head">
       <span>Library — documents Mathis can read</span>
@@ -1603,22 +1849,68 @@
       return li;
     }
 
-    // The drawer's sections, top to bottom, each a list sorted out of the
-    // server's one list (its order kept within each). `threads` itself is
-    // never re-sorted: the site plan is handed it as the server sent it.
-    // Conversations shared with this person (where sharing is on) are their
-    // own section, and pinned ones join this person's own in Pinned, after
-    // them. Each row is { t, theirs }.
+    // The column's sections, top to bottom, each a list sorted out of the
+    // server's one list (its order kept within each; `threads` itself is
+    // never re-sorted). Conversations shared with this person (where sharing
+    // is on) are their own section, and pinned ones join this person's own
+    // in Pinned, after them. Each row is { t, theirs }. This person's own
+    // unpinned ones are headed by day, from when each was last asked in.
     const own = t => ({ t, theirs: false });
     const shared = t => ({ t, theirs: true });
+    // What the search box holds, trimmed and lower-cased: only the rows
+    // whose title has it are drawn. It searches the list as loaded (the
+    // newest conversations and every pinned one), never their words.
+    let chatQuery = '';
+    const titleHas = t => !chatQuery || String((t && t.title) || '').toLowerCase().indexOf(chatQuery) >= 0;
     const SECTIONS = [
       { ul: 'threadsPinned', head: 'threadsPinnedHead', rows: () => !pinsOn ? []
           : threads.filter(t => t.pinned === true).map(own)
             .concat(shareOn ? sharedRows.filter(t => t.pinned === true).map(shared) : []) },
-      { ul: 'threads',       head: 'threadsHead',       rows: () => (pinsOn ? threads.filter(t => t.pinned !== true) : threads).map(own) },
+      { ul: 'threads',       head: null,                days: true,
+        rows: () => (pinsOn ? threads.filter(t => t.pinned !== true) : threads).map(own) },
       { ul: 'threadsShared', head: 'threadsSharedHead', rows: () => !shareOn ? []
           : sharedRows.filter(t => !(pinsOn && t.pinned === true)).map(shared) },
     ];
+
+    // The day heading a conversation goes under, from its last question
+    // (the browser's own calendar days): Today, Yesterday, Previous 7 days,
+    // Previous 30 days, then its month ("November", with the year for an
+    // earlier year). A time it cannot read goes under "Earlier".
+    function dayGroup(ts, now) {
+      const d = new Date(ts);
+      if (isNaN(d)) return 'Earlier';
+      now = now || new Date();
+      const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+      const back = Math.round((day(now) - day(d)) / 86400000);
+      if (back <= 0) return 'Today';
+      if (back === 1) return 'Yesterday';
+      if (back < 7) return 'Previous 7 days';
+      if (back < 30) return 'Previous 30 days';
+      return d.toLocaleDateString('en-US', d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' });
+    }
+    function dayHead(words) {
+      const li = document.createElement('li');
+      li.className = 't-day';
+      li.setAttribute('role', 'presentation');
+      const h = document.createElement('h3');
+      h.className = 't-sec';
+      h.textContent = words;
+      li.appendChild(h);
+      return li;
+    }
+
+    // The bar's title on a desk: the open conversation's, as the list has
+    // it (a question somebody typed: text, never markup).
+    function drawTitle() {
+      const el = document.getElementById('barTitle');
+      if (!el) return;
+      const M = window.Mathis;
+      const id = sharedView ? sharedView.id : (M && typeof M.threadId === 'function' ? M.threadId() : null);
+      const t = id ? (sharedView ? sharedRows : threads).find(x => x && x.id === id) : null;
+      const words = t && t.title ? String(t.title) : '';
+      if (el.textContent !== words) el.textContent = words;
+      el.title = words;
+    }
 
     function drawThreads() {
       const active = window.Mathis ? window.Mathis.threadId() : null;
@@ -1627,36 +1919,51 @@
       const had = document.activeElement && document.activeElement.closest
         ? document.activeElement.closest('#threadLists li[data-id]') : null;
       const focusAt = had ? { id: had.dataset.id, cls: (String(document.activeElement.getAttribute('class') || '').match(/\bt-(open|pin|del)\b/) || [])[0] } : null;
-      const drawn = SECTIONS.map(s => ({ s, rows: s.rows() }));
-      // Headings once there is more than one kind of row to tell apart.
-      const headed = drawn.some(d => d.s.ul !== 'threads' && d.rows.length);
+      const drawn = SECTIONS.map(s => ({ s, all: s.rows() })).map(d => Object.assign(d, { rows: d.all.filter(r => titleHas(r.t)) }));
       const openShared = sharedView ? sharedView.id : null;
+      const now = new Date();
       drawn.forEach(({ s, rows }) => {
         const ul = document.getElementById(s.ul);
         ul.textContent = '';
-        rows.forEach(r => ul.appendChild(threadRow(r.t, r.theirs ? openShared : active, r.theirs)));
-        if (s.ul !== 'threads') ul.hidden = !rows.length;
-        document.getElementById(s.head).hidden = !(headed && rows.length);
+        let last = null;
+        rows.forEach(r => {
+          if (s.days) {
+            const g = dayGroup(r.t.updatedAt, now);
+            if (g !== last) { ul.appendChild(dayHead(g)); last = g; }
+          }
+          ul.appendChild(threadRow(r.t, r.theirs ? openShared : active, r.theirs));
+        });
+        ul.hidden = !rows.length;
+        if (s.head) document.getElementById(s.head).hidden = !rows.length;
       });
-      const yours = document.getElementById('threads');
-      if (headed) yours.setAttribute('aria-labelledby', 'threadsHead');
-      else yours.removeAttribute('aria-labelledby');
       if (focusAt && focusAt.cls) {
         const back = document.querySelector('#threadLists li[data-id="' + focusAt.id + '"] .' + focusAt.cls);
         if (back) back.focus();
       }
+      // The search: what it found, or that nothing listed matched. Only the
+      // listed chats' titles are searched, and it says so.
+      const listed = drawn.reduce((n, d) => n + d.all.length, 0);
+      const found = drawn.reduce((n, d) => n + d.rows.length, 0);
+      const none = document.getElementById('chatNoMatch');
+      none.hidden = !(chatQuery && listed && !found);
+      none.textContent = none.hidden ? ''
+        : 'No chat listed here has \u201c' + chatQuery + '\u201d in its title. This searches the titles of the '
+          + listed + (listed === 1 ? ' chat' : ' chats') + ' listed (your newest and your pinned ones), not what was said in them.';
+      const live = document.getElementById('chatFindLive');
+      const say = !chatQuery ? '' : found ? found + (found === 1 ? ' chat matches.' : ' chats match.') : 'No chat listed here matches.';
+      if (live.textContent !== say) live.textContent = say;
       const empty = document.getElementById('threadsEmpty');
       empty.textContent = 'Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them'
         + (shareOn ? ' unless you share one.' : '.');
       empty.hidden = !(threadsRead === 'ok' && threads.length === 0 && !(shareOn && sharedRows.length));
       drawShareBtn();
       drawBadge();
+      drawTitle();
       const failed = document.getElementById('threadsFailed');
       failed.hidden = threadsRead !== 'failed';
       failed.textContent = threadsRead !== 'failed' ? ''
         : threads.length ? 'Could not read your conversations just now, so this list may be out of date.'
         : 'Could not read your conversations just now.';
-      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
     }
 
     // Each read of the list is numbered as it is sent. A pin that lands
@@ -1666,8 +1973,10 @@
     let listSent = 0;
     const pinLanded = new Map();   // id → { pinned, sent }: a pin's answer, and the last read sent by then
 
+    let threadsReadAt = 0;
     function loadThreads() {
       const sent = ++listSent;
+      threadsReadAt = Date.now();
       return moduleApi('').then(j => {
         if (!j || !Array.isArray(j.threads)) throw new Error('The list of conversations did not come back.');
         threads = j.threads;
@@ -1726,16 +2035,38 @@
       });
     }
 
+    // The chats column is always shown from 900 px wide; narrower, it is a
+    // drawer from the left (body.history while open), opened by the bar's
+    // menu button. A browser with no matchMedia is taken as narrow.
+    const DESK_SIDE = '(min-width: 900px)';
+    function sideAlwaysShown() {
+      return typeof window.matchMedia === 'function' && window.matchMedia(DESK_SIDE).matches;
+    }
     function setHistory(open) {
       if (open) closeShareForm();
+      if (open) closeScope(false);
       if (open && document.body.classList.contains('library')) setLibrary(false);
       if (open && document.body.classList.contains('changes')) setChangeLog(false);
+      const side = document.getElementById('drawer');
+      // On a desk there is no drawer to open: the list is read again and the
+      // focus goes to its search box.
+      if (open && sideAlwaysShown()) {
+        pinNote('');
+        loadThreads().catch(() => {});
+        document.getElementById('chatQ').focus();
+        return;
+      }
+      const was = document.body.classList.contains('history');
       document.body.classList.toggle('history', open);
       document.getElementById('openHistory').setAttribute('aria-expanded', String(open));
       if (open) {
         pinNote('');
         loadThreads().catch(() => {});
         document.getElementById('closeHistory').focus();
+      } else if (was && !sideAlwaysShown() && side.contains(document.activeElement)) {
+        // Closed with the focus inside it: back to the menu button, not lost
+        // in a drawer that is no longer there.
+        document.getElementById('openHistory').focus();
       }
     }
 
@@ -1891,6 +2222,11 @@
       if (Number.isFinite(n) && n >= 0) sharedUnseen = Math.floor(n);
       drawBadge();
     }
+    // The count of conversations newly shared with this person by name: on
+    // the menu button's corner (a phone, where the column is a drawer) and
+    // beside "Shared with me" in the column. The menu button's name says it,
+    // and says when files shared with this person wait unopened in the
+    // Library (the Library's own dot is in the column, behind the menu).
     function drawBadge() {
       const b = document.getElementById('historyBadge');
       const h = document.getElementById('openHistory');
@@ -1898,9 +2234,22 @@
       const text = shareOn ? badgeText(sharedUnseen) : '';
       b.textContent = text;
       b.hidden = !text;
-      if (text) h.setAttribute('aria-label', 'History, ' + sharedUnseen + ' new shared with you');
-      else h.removeAttribute('aria-label');
+      const sb = document.getElementById('sharedBadge');
+      if (sb) { sb.textContent = text; sb.hidden = !text; }
+      // The number is drawn for the eye only; a screen reader hears the
+      // heading (and the list it names) say it: "Shared with me, 1 new".
+      const sh = document.getElementById('threadsSharedHead');
+      if (sh) { if (text) sh.setAttribute('aria-label', 'Shared with me, ' + sharedUnseen + ' new'); else sh.removeAttribute('aria-label'); }
+      const lib = document.getElementById('libDot');
+      const libN = lib && !lib.hidden ? Number(lib.textContent.replace(/\D/g, '')) || 0 : 0;
+      const dot = document.getElementById('menuDot');
+      if (dot) dot.hidden = !(libN > 0 && !text);
+      let name = 'Chats';
+      if (text) name += ', ' + sharedUnseen + ' new shared with you';
+      if (libN > 0) name += ', ' + libN + (libN === 1 ? ' file' : ' files') + ' shared with you not opened yet';
+      h.setAttribute('aria-label', name);
     }
+    window.menuBadge = drawBadge;
 
     // Share in the bar: for a conversation of this person's own that has an
     // answer (the widget holds its id only once one is saved), never on one
@@ -1941,8 +2290,22 @@
     }
     function refreshCount() {
       return moduleApi('?shared=count').then(j => {
-        if (j && typeof j.conversations === 'number') setUnseen(j.conversations);
+        if (j && typeof j.conversations === 'number') { setUnseen(j.conversations); listBehind(j.conversations); }
       }).catch(() => {});
+    }
+    // On a desk the chats column is always open, so no button opens it (and
+    // reads the list again, as History did): when the count says more chats
+    // are newly shared than the column lists as New, the list is read again
+    // here, at most once in 30 s (a count read sooner waits out the rest of
+    // the 30 s). A phone reads it again as the drawer opens.
+    const LIST_AGAIN_MS = 30 * 1000;
+    let listAgain = null;
+    function listBehind(n) {
+      if (!shareOn || !sideAlwaysShown()) return;
+      if (!(n > sharedRows.filter(r => r && r.isNew).length)) return;
+      const wait = threadsReadAt + LIST_AGAIN_MS - Date.now();
+      if (wait <= 0) { loadThreads().catch(() => {}); return; }
+      if (!listAgain) listAgain = setTimeout(() => { listAgain = null; loadThreads().catch(() => {}); }, wait);
     }
 
     // ── A conversation shared with this person ──
@@ -2523,326 +2886,101 @@
       lastOpen = id;
     }
 
-    // ── The site plan ──
-    // A background behind the console (mathis-neurons.js): Mathis at the
-    // core (the site office), the library, earlier conversations, and one
-    // work area per division in this login's catalogue — never one it does not hold. Clicking a
-    // division narrows the next question to it (the widget sends that as
-    // `focus`); the server re-reads this login's levels on every question,
-    // so a focus is a selector, never a permission. No map module, an error
-    // in it, or an older cached widget leaves the console as it was.
-    let map = null;
-    let mapCanFocus = false;
+    // ── The division choice, the figures and the synced time ──
+    // "Ask about" in the prompt box (the widget's row, moved there): All
+    // divisions, or up to three divisions of this login's catalogue (never
+    // one it does not hold), and "Search my documents first". The widget
+    // sends the choice with each question as `focus`; the server re-reads
+    // this login's levels on every question, so a focus is a selector, never
+    // a permission. The division figures (GET ?pulse=1) are read every five
+    // minutes for the synced time in the bar and each division's first
+    // figure in the menu. None of this waits on anything drawn: it starts as
+    // soon as the catalogue has answered, or failed (startScope).
+    let scopeWidget = null;    // the widget, once the catalogue has answered
+    let catalogRead = null;    // 'ok' or 'failed' once the catalogue has answered
     let catalogRetry = false;
-    let scopeOn = false;       // the row by the prompt offers a choice
-    let promptFill = '';       // the question a figure last put in the prompt
-    let mapWidget = null;      // the widget, once the catalogue has answered
+    let scopeOn = false;       // the row in the prompt box offers a choice
     const PULSE_EVERY = 5 * 60 * 1000;
-
-    // Every call into the map goes through here: an error in the map must
-    // never break the history list, the library or an answer around it. It
-    // is reported (thrown on its own) rather than swallowed.
-    function toMap(fn) {
-      if (!map) return;
-      try { fn(map); } catch (err) { setTimeout(() => { throw err; }); }
-    }
-
-    // ── The greeting's room under the site office ──
-    // On a desk's empty console the site plan puts its office between the
-    // bar and the greeting's top (mathis-neurons.js planDesk). The morning
-    // card arrives after that first layout; it comes folded to one line
-    // (mathis.js m30: "This morning · 9 to look at", the owner's choice,
-    // 2026-12-28), and opened it makes the greeting much taller (a level 3
-    // login with several divisions has twenty lines and more): the greeting
-    // grew up into the office. So the opened card's body is sized here from
-    // the room actually left: above the greeting stays the room the map says
-    // its office needs (officeRoom(): `want`, the office at this layout's
-    // own size, else no less than `min`, its smallest), measured from the
-    // real bar, the column's foot (the row by the prompt, the prompt) and
-    // the greeting's own other parts. Short of room the card's body gives
-    // way first, down to its first three lines; then the office, down to its
-    // smallest; and the greeting is never set over the office: opened in
-    // too little room it stands under the office and the column scrolls (it
-    // is never folded for want of room: the person opened it). Where the
-    // greeting stands: centred while that leaves the office its room, else
-    // just under the office at its own size, else at the column's foot (the
-    // office smaller), else under the office at its smallest (the column
-    // scrolls): each place meets the next, so a prompt growing line by line
-    // or a window made shorter moves it smoothly, never a jump. While the
-    // prompt is typed in the plan waits (officeRoom().held) and the office
-    // stays as drawn, so the greeting stays clear of the office as drawn
-    // (officeRoom().now) until the typing stops; then the map asks first
-    // (beforeMeasure) and the greeting goes where it belongs. Measured
-    // again when the window or any of those changes size, when the card
-    // arrives, opens, folds or is refreshed, when the starting questions
-    // change, and after each of the map's layouts. Not on a phone (the map's
-    // ring or faded backdrop lays itself out round the greeting there) and
-    // not without a map, an older one or in a conversation: the sheet's own
-    // cap holds there, as before.
-    const greetRoom = (() => {
-      let raf = 0, ro = null, mo = null, seen = null, started = false;
-      const watched = new Set();
-      const helloEl = () => document.querySelector('#mathis-module .mathis-hello');
-      function soon() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; fit(false); }); }
-      function clear() {
-        const m = document.getElementById('mathis-module');
-        if (m && m.style.getPropertyValue('--mathis-brief-room')) m.style.removeProperty('--mathis-brief-room');
-        const h = helloEl();
-        if (h && (h.style.marginTop || h.style.marginBottom)) { h.style.marginTop = h.style.marginBottom = ''; }
-      }
-      // What the column shows of the card's body at the least: its first
-      // three lines (all of it when it has fewer).
-      function threeLines(body) {
-        const lis = body.querySelectorAll('li');
-        if (lis.length < 3) return body.scrollHeight;
-        const r = lis[2].getBoundingClientRect();
-        return Math.min(body.scrollHeight, Math.ceil(r.bottom - body.getBoundingClientRect().top + body.scrollTop) + 2);
-      }
-      function watch(el) {
-        if (!ro || !el || watched.has(el)) return;
-        watched.add(el);
-        ro.observe(el);
-      }
-      function watchHello() {
-        const h = helloEl();
-        if (h === seen) return;
-        if (seen && ro) { ro.unobserve(seen); watched.delete(seen); }
-        if (mo) mo.disconnect();
-        seen = h;
-        if (!h) return;
-        watch(h);
-        // The card arriving or redrawn (Refresh) inside it.
-        if (mo) mo.observe(h, { childList: true, subtree: true });
-      }
-      // quiet: the map's own measure is next (beforeMeasure): no remeasure.
-      function fit(quiet) {
-        if (raf) { cancelAnimationFrame(raf); raf = 0; }
-        watchHello();
-        const hello = helloEl();
-        let room = null;
-        try { room = map && typeof map.officeRoom === 'function' ? map.officeRoom() : null; } catch (err) { room = null; }
-        const bar = document.querySelector('.bar'), log = document.getElementById('mathis-log'), mod = document.getElementById('mathis-module');
-        if (!hello || !room || !(room.min > 0) || !(room.want >= room.min) || !bar || !log || !mod) { clear(); return; }
-        const ls = getComputedStyle(log), lr = log.getBoundingClientRect();
-        const top = lr.top + (parseFloat(ls.paddingTop) || 0);
-        const end = lr.bottom - (parseFloat(ls.paddingBottom) || 0);
-        // Never down into the row by the prompt, nor the prompt.
-        let bottom = end;
-        [document.getElementById('mathis-focus'), document.querySelector('#mathis-module .mathis-foot')].forEach(e => {
-          if (!e || e.hidden) return;
-          const r = e.getBoundingClientRect();
-          if (r.height) bottom = Math.min(bottom, r.top);
-        });
-        const barB = bar.getBoundingClientRect().bottom;
-        const tWant = barB + room.want, tMin = barB + room.min;
-        // While the plan waits for the typing to stop, the office stays as
-        // drawn: the greeting keeps clear of that (fl), not of the office
-        // the plan would draw. tTop: where the greeting may stand highest
-        // with the office at its own size (or as drawn, if lower).
-        const fl = room.held && room.now > 0 ? Math.max(tMin, barB + room.now) : tMin;
-        const tTop = Math.max(tWant, fl);
-        const card = hello.querySelector('.mathis-brief'), body = card && card.querySelector('.mathis-brief-body');
-        const shut = Boolean(card && card.classList.contains('shut'));
-        const bodyH = body && !shut ? body.getBoundingClientRect().height : 0;
-        const others = hello.getBoundingClientRect().height - bodyH;
-        let shown = bodyH;
-        if (body) {
-          // Its whole height and its first three lines, read while it is
-          // open (folded, the card is its one line; what it needs opened is
-          // read the moment it opens, before it is drawn).
-          if (!shut) { card.mrFull = body.scrollHeight; card.mrThree = threeLines(body); }
-          const full = card.mrFull || 0, need = Math.min(full, card.mrThree || full);
-          // All the room left under the office at its own size, and never
-          // fewer than the first three lines (short of that the office gives
-          // way, then the column scrolls).
-          const cap = Math.max(need, Math.floor(bottom - tTop - others));
-          const px = Math.max(0, cap) + 'px';
-          if (mod.style.getPropertyValue('--mathis-brief-room') !== px) mod.style.setProperty('--mathis-brief-room', px);
-          shown = shut ? 0 : Math.min(cap, full);
-        } else if (mod.style.getPropertyValue('--mathis-brief-room')) mod.style.removeProperty('--mathis-brief-room');
-        // Where the greeting stands: centred, as the column has it, while
-        // that leaves the office its room; else just under the office at its
-        // own size; else at the column's foot (the office smaller); else
-        // (opened in too little room) under the office, the column
-        // scrolling. Each place meets the next where one gives way to it.
-        const h = others + shown;
-        let mt = '', mb = '';
-        if (top + (end - top - h) / 2 >= tTop - 0.5) { /* centred */ }
-        else if (end - h >= tTop - 0.5) { mt = Math.max(0, Math.ceil(tTop - top)) + 'px'; }
-        else if (end - h >= fl - 0.5) { mt = 'auto'; mb = '0px'; }
-        else { mt = Math.max(0, Math.ceil(fl - top)) + 'px'; mb = '0px'; }
-        if (hello.style.marginTop !== mt || hello.style.marginBottom !== mb) {
-          hello.style.marginTop = mt; hello.style.marginBottom = mb;
-          // Moved, not resized: the map's own watch does not see that. Its
-          // remeasure (n10) waits while the prompt is typed in, as that
-          // watch does; relayout where an older map has none.
-          if (!quiet) toMap(m => { if (typeof m.remeasure === 'function') m.remeasure(); else m.relayout(); });
-        }
-      }
-      function start() {
-        if (started) { soon(); return; }
-        started = true;
-        if (window.ResizeObserver) {
-          ro = new ResizeObserver(soon);
-          [document.querySelector('.bar'), document.getElementById('mathis-log'), document.getElementById('mathis-focus'),
-            document.querySelector('#mathis-module .mathis-foot')].forEach(watch);
-        }
-        if (window.MutationObserver) {
-          mo = new MutationObserver(soon);
-          const log = document.getElementById('mathis-log');
-          if (log) new MutationObserver(soon).observe(log, { childList: true });
-        }
-        window.addEventListener('resize', soon);
-        // The card opened or folded (a tap, Enter or Space on its line):
-        // measured in the frame it is drawn in, so it opens at its size.
-        document.addEventListener('click', e => {
-          const sum = e.target && e.target.closest ? e.target.closest('#mathis-module .mathis-hello .mathis-brief-sum') : null;
-          if (sum) soon();
-        }, true);
-        soon();
-      }
-      // The map is about to measure the page (mathis-neurons.js n10
-      // beforeMeasure): the greeting is put where it belongs first.
-      function now() { if (started) fit(true); }
-      return { start, soon, now };
-    })();
 
     // Whether questions can be narrowed here: a widget that sends the focus
     // (setFocus, m4 and later) and a server that says which divisions a focus
-    // can narrow (`narrows` in the catalogue). An older copy of either gets
-    // the map without choosing, rather than chips the answer would ignore.
+    // can narrow (`narrows` in the catalogue). A catalogue that could not be
+    // read still gets the row, so its menu can say so (and offer the
+    // documents); it is asked for again every five minutes.
     function focusPossible(M) {
-      return typeof M.setFocus === 'function' && Boolean(catalog) && !catalog.fieldOnly
+      if (typeof M.setFocus !== 'function') return false;
+      if (catalogRead === 'failed') return true;
+      return Boolean(catalog) && !catalog.fieldOnly
         && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && typeof d.narrows === 'boolean');
     }
-    // Whether anything on the map narrows a question: a division some dataset
-    // narrows, or the library (the Documents work area) once it has answered. A
-    // login with neither (only divisions no dataset narrows, and no library)
-    // has nothing to pick, so it gets no row offering a choice.
+    // Whether anything in the menu narrows a question: a division some
+    // dataset narrows, or the library once it has answered. A login with
+    // neither (only divisions no dataset narrows, and no library) has nothing
+    // to pick, so it gets no row offering a choice.
     function divisionsNarrow() {
       return Boolean(catalog && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && d.narrows === true));
     }
+    function libraryPickable() { return libRead === 'ok' || libRead === 'failed'; }
     function somethingToPick() {
-      return divisionsNarrow() || libRead === 'ok' || libRead === 'failed';
+      return catalogRead === 'failed' || divisionsNarrow() || libraryPickable();
     }
 
-    // The library's searchable documents, as the drawer last read them; null
-    // when this login has no library (no Documents work area then).
-    function mapDocuments() {
-      if (libRead === 'ok') toMap(m => m.setDocuments(libDocs.filter(d => d && d.status === 'ready')));
-      else if (libRead === 'none') toMap(m => m.setDocuments(null));
-      else if (libRead === 'failed') toMap(m => m.setDocuments(null, { unreadable: true }));
-      // The library's answer can be what makes something pickable (or not).
-      if (map && window.Mathis && scopeOn !== (mapCanFocus && somethingToPick())) showScope(window.Mathis);
+    // The library's answer can be what makes something pickable (or not),
+    // and the menu's documents tick follows it.
+    function scopeLibraryChanged() {
+      const M = scopeWidget;
+      if (!M) return;
+      if (scopeOn !== (focusPossible(M) && somethingToPick())) showScope(M);
+      else if (scopeOpen) drawScopeMenu();
     }
 
-    // Home (the greeting) or a conversation, read from the widget's own log
-    // rather than kept in step by hand.
-    function inConversation() {
-      return !document.querySelector('#mathis-module .mathis-hello')
-        && Boolean(document.querySelector('#mathis-log .mathis-msg'));
-    }
-
-    function mountMap(M) {
-      if (!window.MathisNeurons || typeof window.MathisNeurons.mount !== 'function') return null;
-      const canFocus = focusPossible(M);
-      try {
-        const m = window.MathisNeurons.mount(document.body, {
-          mode: inConversation() ? 'talk' : 'home',
-          canFocus,
-          bar: () => document.querySelector('.bar'),
-          mark: () => document.querySelector('.bar .mark'),
-          hello: () => document.querySelector('#mathis-module .mathis-hello'),
-          foot: () => document.querySelector('#mathis-module .mathis-foot'),
-          scope: () => document.getElementById('mathis-focus'),
-          scroller: () => document.getElementById('mathis-log'),
-          onFocus: f => { if (mapCanFocus && typeof M.setFocus === 'function') M.setFocus(f); },
-          // A figure on a card fills the prompt with its question; the
-          // person still reads it and presses Ask. Only an empty prompt, or
-          // one still holding the last figure's question as it was put there:
-          // a half-written question of the person's own is never replaced
-          // (the click still narrows it to that division).
-          onPrompt: q => {
-            const input = document.getElementById('mathis-input');
-            if (!input || M.busy()) return;
-            if (!input.value.trim() || input.value === promptFill) {
-              input.value = promptFill = q;
-              input.dispatchEvent(new Event('input'));
-            }
-            input.focus();
-          },
-          onOpenThread: id => openThread(id),
-          onOpenHistory: () => setHistory(true),
-          // Documents opens the Library drawer, where the widget has one.
-          onOpenLibrary: M.library && typeof M.library.list === 'function' ? () => setLibrary(true) : null,
-          // A document on its card opens the drawer on the folder that holds it.
-          onOpenDocument: M.library && typeof M.library.list === 'function' ? id => showDocument(id) : null,
-          // After each of its layouts: the greeting's room is measured again.
-          onLayout: () => greetRoom.soon(),
-          // Just before it measures the page again (the typing stopped, say).
-          beforeMeasure: () => greetRoom.now(),
-        });
-        mapCanFocus = canFocus;
-        document.body.classList.add('has-map');
-        return m;
-      } catch (err) {
-        setTimeout(() => { throw err; });
-        return null;
-      }
-    }
-
-    // Everything the map draws, from what the page has read: the catalogue
-    // (or that it could not be read), the conversations, the library.
-    function feedMap(M) {
-      toMap(m => m.setCatalog(catalog, catalog ? undefined : { unreadable: true }));
-      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
-      if (!catalog || catalog.fieldOnly) return;
-      // No library asked for a field-only login. The drawer's own read hands
-      // the map its documents (drawLibrary → mapDocuments).
-      if (M.library && typeof M.library.list === 'function') loadLibrary();
-      else toMap(m => m.setDocuments(null));
-    }
-
-    // The row by the prompt: "Asking about Everything" and the chips, shown
-    // only where a question can be narrowed; hidden for a login with
+    // The row in the prompt box: "Ask about [All divisions ▾]" and the chips,
+    // shown only where a question can be narrowed; hidden for a login with
     // nothing to choose and for an older server.
     function showScope(M) {
       if (typeof M.setFocus !== 'function') return;
-      scopeOn = mapCanFocus && somethingToPick();
-      if (!scopeOn) { M.setFocus(null); return; }
+      scopeOn = focusPossible(M) && somethingToPick();
+      if (!scopeOn) { closeScope(false); M.setFocus(null); return; }
       const f = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [] };
-      // "Pick a division" only where a division can be picked.
+      // A division no longer in the catalogue (or no longer narrowed) is let
+      // go of, and the documents once there is no library to search first.
+      const held = new Map(((catalog && catalog.divisions) || []).filter(d => d && d.narrows === true).map(d => [d.division, d]));
+      if (catalogRead === 'ok') f.divisions = (f.divisions || []).filter(d => d && held.has(d.key));
+      if (!libraryPickable()) f.library = false;
+      // "Choose divisions" only where a division can be chosen.
       M.setFocus(f, divisionsNarrow() ? undefined : { hint: false });
-      toMap(m => m.setFocus(f));
+      if (scopeOpen) drawScopeMenu();
     }
 
-    // The live figures on each division's card, at this login's level, read
-    // through the same data engine as a question. Read again every five
-    // minutes while the page is in view, and as soon as it is shown again. A
-    // failed read is told to the map, which says so ("could not be read",
-    // never a 0) and stops showing figures once they are too old; a server
-    // with no figures to give (an older one answers this with its list of
-    // conversations, or 404) shows none and promises none.
+    // The live figures, at this login's level, read through the same data
+    // engine as a question. Read again every five minutes while the page is
+    // in view, and as soon as it is shown again. A failed read is said as
+    // failed ("could not be read", never a 0); a server with no figures to
+    // give (an older one answers this with its list of conversations, or
+    // 404) shows none and promises none. One read at a time.
     let pulseTimer = 0;
-    let pulseFor = null;      // the map a read is in flight for: one at a time each
+    let pulseBusy = false;
+    let pulse = null;          // the last figures read: { asOf, divisions: [...] }
+    let pulseFailed = false;   // the last read failed (the figures above may still be fresh)
     function readPulse() {
-      if (!map || pulseFor === map || (catalog && catalog.fieldOnly)) return;
-      const asked = pulseFor = map;
+      if (pulseBusy || (catalog && catalog.fieldOnly)) return;
+      pulseBusy = true;
       const meta = {};
       synced.asked();
       moduleApi('?pulse=1', undefined, meta).then(p => {
-        if (asked !== map) return;
-        if (p && Array.isArray(p.divisions)) { toMap(m => m.setFigures(p)); synced.answer(p, meta.date); }
-        else { toMap(m => m.setFigures(null, { unavailable: true })); synced.none(); }
+        if (p && Array.isArray(p.divisions)) { pulse = p; pulseFailed = false; synced.answer(p, meta.date); }
+        else { pulse = null; pulseFailed = false; synced.none(); }
       }, err => {
-        if (asked !== map) return;
-        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) { toMap(m => m.setFigures(null, { unavailable: true })); synced.none(); }
-        else { toMap(m => m.setFigures(null, { unreadable: true })); synced.failed(); }
-      }).then(() => { if (pulseFor === asked) pulseFor = null; });
+        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) { pulse = null; pulseFailed = false; synced.none(); }
+        else { pulseFailed = true; synced.failed(); }
+      }).then(() => {
+        pulseBusy = false;
+        if (scopeOpen) drawScopeMenu();
+      });
     }
 
     // ── "Synced 3 min ago", top right ──
-    // When the figures above were last caught up, from the pulse's asOf: the
+    // When the division figures were last caught up, from the pulse's asOf: the
     // server's time of the figures (it keeps them up to a minute), never the
     // browser's time of asking. The age is the server's own clock (its Date
     // header) less asOf, plus the time since, so a browser clock set wrong
@@ -2948,20 +3086,23 @@
         },
         none() { S.busy = false; S.quiet = true; S.shown = false; S.at = NaN; ticking(false); draw(); },
         draw,
+        // For the "Ask about" menu: whether the figures are young enough to
+        // show (under STALE_MS), and their time ("5:14 PM"), or '' when none.
+        fresh() { return isFinite(S.at) && age() <= STALE_MS; },
+        asOf() { return isFinite(S.at) ? exact() : ''; },
         // A click: read again, unless a read is out or one has just been made.
         click(M) {
-          if (!map || !M || pulseFor === map) return;
+          if (!M || pulseBusy) return;
           if (Date.now() - S.askedAt < (S.failed ? SYNC_GAP_FAILED : SYNC_GAP)) return;
           S.busy = true;
           draw();
           loadPulse(M);
-          if (pulseFor !== map) { S.busy = false; draw(); }
+          if (!pulseBusy) { S.busy = false; draw(); }
         },
       };
     })();
     function loadPulse(M) {
       clearTimeout(pulseTimer);
-      if (!map) return;
       if (!document.hidden) {
         if (catalogRetry) retryCatalog(M);
         readPulse();
@@ -2977,63 +3118,310 @@
       catalogAsking = true;
       moduleApi('?catalog=1').then(c => {
         catalog = c;
+        catalogRead = 'ok';
         catalogRetry = false;
         drawAccess();
         if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
         if (window.libShared) window.libShared.catalog(catalog);   // docs8 F2
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
-        // Choosing became possible (or stopped being): the map is built
-        // again with it, since a work area's buttons are made for one or the other.
-        if (focusPossible(M) !== mapCanFocus) {
-          toMap(m => m.destroy());
-          map = mountMap(M);
-          showScope(M);
-          readPulse();
-        }
-        feedMap(M);
+        // The library is read once there is a catalogue that is not a
+        // field login's; its answer says whether the documents can be picked.
+        if (catalog && !catalog.fieldOnly && libRead === null && M.library && typeof M.library.list === 'function') loadLibrary();
+        showScope(M);
       }).catch(() => {}).then(() => { catalogAsking = false; });
     }
 
-    // Once the catalogue has answered (or failed): the map knows which
-    // divisions are this login's, and whether a question can be narrowed.
-    function startMap(M) {
-      if (map) return;
-      map = mountMap(M);
-      if (!map) return;
-      greetRoom.start();
-      // Read before any hook is set: an older cached widget has no onAsk of
-      // its own, and setting one here would hide that.
-      const oldWidget = !('onAsk' in M);
-      M.onFocus = f => toMap(m => m.setFocus(f));        // a chip's × by the prompt
-      M.onAsk = () => toMap(m => m.ask());
-      M.onFigures = d => toMap(m => m.figures(d));
-      M.onOpenScope = () => toMap(m => m.openScope());   // "Change" by the prompt
-      showScope(M);
-      const log = document.getElementById('mathis-log');
-      if (log && window.MutationObserver) {
-        new MutationObserver(recs => {
-          toMap(m => m.setMode(inConversation() ? 'talk' : 'home'));
-          // An older cached widget has no onAsk: a question is the person's
-          // own message appearing while an answer starts.
-          if (oldWidget && M.busy() && recs.some(r => Array.prototype.some.call(r.addedNodes,
-            n => n.nodeType === 1 && n.classList.contains('mathis-msg') && n.classList.contains('me')))) toMap(m => m.ask());
-        }).observe(log, { childList: true });
-      }
+    // Once the catalogue has answered (or failed): the row in the prompt
+    // box, the library's first read, and the figures every five minutes with
+    // the synced time.
+    function startScope(M) {
+      if (scopeWidget) return;
+      scopeWidget = M;
+      catalogRead = catalog ? 'ok' : 'failed';
       catalogRetry = !catalog;
-      feedMap(M);
+      // "All divisions" and Change in the row open the page's own menu; a
+      // chip's × there is told here, so an open menu follows it.
+      M.onOpenScope = btn => openScope(btn);
+      M.onFocus = () => { if (scopeOpen) drawScopeMenu(); };
+      showScope(M);
+      // No library asked for a field-only login, nor before a catalogue.
+      if (catalog && !catalog.fieldOnly && M.library && typeof M.library.list === 'function') loadLibrary();
       readPulse();
       pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden && map) { synced.draw(); loadPulse(M); } });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) { synced.draw(); loadPulse(M); } });
       document.getElementById('synced').onclick = () => synced.click(M);
     }
-    // The map's file is async: here before the catalogue has answered, that
-    // answer mounts it (startMap above); here after, its load event does.
-    const mapTag = document.getElementById('mathis-neurons');
-    if (mapTag) mapTag.addEventListener('load', () => {
-      if (!mapWidget || map) return;
-      try { startMap(mapWidget); } catch (err) { setTimeout(() => { throw err; }); }
-    });
+
+    // ── The "Ask about" menu ──
+    // Built here, by the page (the widget only holds and sends the choice).
+    // A popover above or below the control on a desk, a sheet from the foot
+    // on a phone (under 600 px). A dialog: the focus goes into it, Tab stays
+    // in it, Escape or Done (or a click outside) closes it and the focus goes
+    // back to the control. Every change is said in its polite line.
+    const SCOPE_MAX = 3;
+    let scopeOpen = false;
+    let scopeOpener = null;
+    // A division's access in a few words: "level 3" where the login's stored
+    // role agrees with the catalogue's tier for it (the server's word), else
+    // the tier in plain words.
+    const ROLE_WORD = { level1: 'level 1', level2: 'level 2', level3: 'level 3', admin: 'admin', sales: 'sales level' };
+    const ROLE_TIER = { level1: 'basic', level2: 'basic', level3: 'full', admin: 'full', sales: 'sales' };
+    const TIER_WORD = { full: 'full access', basic: 'basic access', sales: 'sales level' };
+    function levelWord(d) {
+      const roles = user && user.divisionRoles && typeof user.divisionRoles === 'object' ? user.divisionRoles : null;
+      const r = roles ? roles[d.division] : null;
+      if (typeof r === 'string' && ROLE_WORD[r] && ROLE_TIER[r] === d.level) return ROLE_WORD[r];
+      return TIER_WORD[d.level] || '';
+    }
+    const isNum = v => typeof v === 'number' && isFinite(v);
+    function figText(x) {
+      let v = x.value.toLocaleString('en-US');
+      if (isNum(x.of)) v += '/' + x.of.toLocaleString('en-US');
+      if (x.unit === '%') v += '%';
+      const w = String(x.short || x.label || '');
+      return v + (w ? ' ' + (/^[A-Z]{2}/.test(w) ? w : w.charAt(0).toLowerCase() + w.slice(1)) : '');
+    }
+    // The first figure of a division, or 'unreadable' when it could not be
+    // read (never a 0), or null for nothing to show (none yet, or too old).
+    function firstFigure(key) {
+      if (!pulse || !synced.fresh()) return pulseFailed ? 'unreadable' : null;
+      const row = (pulse.divisions || []).find(x => x && x.division === key);
+      if (!row) return null;
+      const x = Array.isArray(row.figures) ? row.figures[0] : null;
+      if (x && isNum(x.value)) return figText(x);
+      if (Array.isArray(row.unreadable) && row.unreadable.length) return 'unreadable';
+      return null;
+    }
+    function scopeNames(f) {
+      const names = (f.divisions || []).map(d => d.name);
+      if (!names.length) return f.library ? 'all your divisions, with your documents searched first' : 'all your divisions';
+      const list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+      return list + (f.library ? ', with your documents searched first' : '');
+    }
+    function scopeSay(words, refused) {
+      const live = document.getElementById('scopeLive');
+      if (!live) return;
+      live.textContent = words;
+      live.classList.toggle('sc-refused', Boolean(refused));
+    }
+    function scopeEl(tag, cls, text) {
+      const x = document.createElement(tag);
+      if (cls) x.className = cls;
+      if (text != null) x.textContent = String(text);
+      return x;
+    }
+    function scopePop() {
+      let pop = document.getElementById('scopePop');
+      if (pop) return pop;
+      const scrim = scopeEl('div', 'scope-scrim');
+      scrim.id = 'scopeScrim';
+      scrim.hidden = true;
+      scrim.addEventListener('click', () => closeScope(true));
+      document.body.appendChild(scrim);
+      pop = scopeEl('div', 'scope-pop');
+      pop.id = 'scopePop';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-modal', 'true');
+      pop.setAttribute('aria-labelledby', 'scopeHead');
+      pop.hidden = true;
+      // Its frame is built once: the heading, the rows (redrawn at each
+      // change), and under them the polite line and the foot (Done, the
+      // limit and when the figures are from), which stay in view at the
+      // foot of the menu however far its rows scroll. The polite line is one
+      // node for as long as the page is open, so a screen reader hears each
+      // change made to its words (a line put in already written often goes
+      // unheard).
+      const h = scopeEl('h2', '', 'Ask about');
+      h.id = 'scopeHead';
+      pop.appendChild(h);
+      const body = scopeEl('div', 'sc-body');
+      body.id = 'scopeBody';
+      pop.appendChild(body);
+      const end = scopeEl('div', 'sc-end');
+      const live = scopeEl('p', 'sc-live');
+      live.id = 'scopeLive';
+      live.setAttribute('role', 'status');
+      live.setAttribute('aria-live', 'polite');
+      end.appendChild(live);
+      const foot = scopeEl('div', 'sc-foot');
+      const note = scopeEl('span', '');
+      note.id = 'scopeFootNote';
+      foot.appendChild(note);
+      const done = scopeEl('button', 'sc-done', 'Done');
+      done.type = 'button';
+      done.setAttribute('data-k', ':done');
+      done.addEventListener('click', () => closeScope(true));
+      foot.appendChild(done);
+      end.appendChild(foot);
+      pop.appendChild(end);
+      pop.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeScope(true); return; }
+        if (e.key !== 'Tab') return;
+        // Tab and Shift+Tab stay inside, round and round.
+        const all = Array.prototype.filter.call(pop.querySelectorAll('input, button'), x => !x.disabled && x.offsetParent !== null);
+        if (!all.length) return;
+        const first = all[0], last = all[all.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      });
+      document.body.appendChild(pop);
+      return pop;
+    }
+    function drawScopeMenu() {
+      const M = scopeWidget;
+      const pop = document.getElementById('scopePop');
+      if (!M || !pop || !scopeOpen) return;
+      const had = pop.contains(document.activeElement) ? document.activeElement.getAttribute('data-k') : null;
+      const f = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [], library: false };
+      const picked = new Set((f.divisions || []).map(d => d.key));
+      const body = document.getElementById('scopeBody');
+      body.textContent = '';
+      if (catalogRead === 'failed') {
+        const w = scopeEl('p', 'sc-warn', 'Your divisions could not be read just now, so only All divisions is here. Mathis still answers from what your levels allow, and this list is read again every few minutes.');
+        w.id = 'scopeWarn';
+        w.setAttribute('role', 'status');
+        body.appendChild(w);
+      }
+      // A division's row is one line on a desk: its name on the left, its
+      // level and first figure in grey on the right (under the name where
+      // the two do not fit side by side, as on a phone).
+      const row = (key, type, title, sub, on, off, div) => {
+        const lab = scopeEl('label', 'sc-row' + (div ? ' sc-div' : '') + (off ? ' sc-off' : ''));
+        const box = document.createElement('input');
+        box.type = type;
+        if (type === 'radio') box.name = 'scopeAll';
+        box.checked = on;
+        box.disabled = Boolean(off);
+        box.setAttribute('data-k', key);
+        const t = scopeEl('span', 'sc-t');
+        t.appendChild(scopeEl('b', '', title));          // a division's name: text, never markup
+        if (sub) {
+          const sp = scopeEl('span', '', sub);
+          sp.id = 'scopeSub-' + key.replace(/[^a-z_:]/g, '');
+          box.setAttribute('aria-describedby', sp.id);
+          t.appendChild(sp);
+        }
+        lab.appendChild(box);
+        lab.appendChild(t);
+        body.appendChild(lab);
+        return box;
+      };
+      const all = row(':all', 'radio', 'All divisions', 'Every division you hold, at your level in each', !picked.size);
+      all.addEventListener('change', () => {
+        if (!all.checked) return;
+        setScope({ divisions: [], library: f.library });
+      });
+      const divs = catalogRead === 'ok' && catalog && Array.isArray(catalog.divisions) ? catalog.divisions.filter(d => d && d.division) : [];
+      if (divs.length) body.appendChild(scopeEl('div', 'sc-sep'));
+      divs.forEach(d => {
+        const narrows = d.narrows === true;
+        const fig = narrows ? firstFigure(d.division) : null;
+        const sub = [levelWord(d), !narrows ? 'can\u2019t be chosen on its own' : fig === 'unreadable' ? 'could not be read' : fig]
+          .filter(Boolean).join(' \u00b7 ');
+        const box = row(d.division, 'checkbox', d.name || d.division, sub, picked.has(d.division), !narrows, true);
+        if (!narrows) return;
+        box.addEventListener('change', () => {
+          const cur = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [], library: false };
+          let list = (cur.divisions || []).filter(x => x.key !== d.division);
+          if (box.checked) {
+            if (list.length >= SCOPE_MAX) {
+              box.checked = false;
+              scopeSay('Up to ' + SCOPE_MAX + ' divisions at a time. Untick one to choose ' + (d.name || d.division) + '.', true);
+              return;
+            }
+            list = list.concat([{ key: d.division, name: d.name || d.division, short: d.short || d.name || d.division }]);
+          }
+          setScope({ divisions: list, library: cur.library });
+        });
+      });
+      if (libraryPickable()) {
+        body.appendChild(scopeEl('div', 'sc-sep'));
+        const lib = row(':library', 'checkbox', 'Search my documents first', 'Your Library before the records', Boolean(f.library));
+        lib.addEventListener('change', () => {
+          const cur = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [] };
+          setScope({ divisions: cur.divisions || [], library: lib.checked });
+        });
+      }
+      const asOf = synced.asOf();
+      const note = 'Up to ' + SCOPE_MAX + ' divisions at a time' + (divs.length && asOf ? ' \u00b7 Figures as of ' + asOf : '');
+      const noteEl = document.getElementById('scopeFootNote');
+      if (noteEl.textContent !== note) noteEl.textContent = note;
+      if (had && had !== ':done') {
+        const back = pop.querySelector('[data-k="' + had.replace(/[^a-z_:]/g, '') + '"]');
+        if (back && !back.disabled) back.focus();
+      }
+    }
+    // A choice made in the menu: handed to the widget (which draws the row
+    // and sends it with the next question), then said aloud.
+    function setScope(f) {
+      const M = scopeWidget;
+      if (!M || typeof M.setFocus !== 'function') return;
+      M.setFocus(f, divisionsNarrow() ? undefined : { hint: false });
+      const now = typeof M.getFocus === 'function' ? M.getFocus() : f;
+      scopeSay('Your next question is about ' + scopeNames(now) + '.');
+      drawScopeMenu();
+    }
+    function placeScope() {
+      const pop = document.getElementById('scopePop');
+      if (!pop || pop.hidden) return;
+      if (window.innerWidth <= 600) { pop.style.left = ''; pop.style.top = ''; pop.style.maxHeight = ''; return; }
+      const at = scopeOpener && document.contains(scopeOpener) ? scopeOpener : document.getElementById('mathis-input');
+      const r = at.getBoundingClientRect();
+      // Its whole height first (the stylesheet's cap: the window less 24 px).
+      pop.style.maxHeight = '';
+      const w = pop.offsetWidth, hgt = pop.offsetHeight;
+      const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+      const left = Math.max(12, Math.min(Math.round(r.left), vw - w - 12));
+      const below = vh - r.bottom - 8 - 12, above = r.top - 8 - 12;
+      // Under the control where it all fits, else over it where it all fits
+      // there (over the greeting), else as low as the whole menu fits in the
+      // window, over the prompt box if need be: never its foot cut off while
+      // the window has the room for all of it. (A window shorter than the
+      // menu scrolls its rows; the foot, with Done, stays in view.)
+      const top = hgt <= below ? Math.round(r.bottom + 8)
+        : hgt <= above ? Math.round(r.top - 8 - hgt)
+        : Math.max(12, Math.round(vh - 12 - hgt));
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+      pop.style.maxHeight = Math.max(160, vh - top - 12) + 'px';
+    }
+    function openScope(btn) {
+      const M = scopeWidget;
+      if (!M || !scopeOn) return;
+      if (scopeOpen) { closeScope(true); return; }
+      closeShareForm();
+      if (document.body.classList.contains('history') && !sideAlwaysShown()) setHistory(false);
+      scopeOpener = btn && btn.nodeType === 1 ? btn : document.querySelector('#mathis-focus .mathis-scope');
+      const pop = scopePop();
+      scopeOpen = true;
+      scopeSay('');
+      pop.hidden = false;
+      document.getElementById('scopeScrim').hidden = false;
+      document.body.classList.add('scoping');
+      if (scopeOpener) scopeOpener.setAttribute('aria-expanded', 'true');
+      drawScopeMenu();
+      placeScope();
+      // The focus on the choice as it stands: the first ticked, else All divisions.
+      const first = pop.querySelector('input:checked:not(:disabled)') || pop.querySelector('input:not(:disabled)');
+      if (first) first.focus();
+    }
+    function closeScope(back) {
+      if (!scopeOpen) return;
+      scopeOpen = false;
+      const pop = document.getElementById('scopePop');
+      if (pop) pop.hidden = true;
+      const scrim = document.getElementById('scopeScrim');
+      if (scrim) scrim.hidden = true;
+      document.body.classList.remove('scoping');
+      const at = document.querySelector('#mathis-focus .mathis-scope');
+      if (scopeOpener) scopeOpener.setAttribute('aria-expanded', 'false');
+      if (at && at !== scopeOpener) at.setAttribute('aria-expanded', 'false');
+      const to = scopeOpener && document.contains(scopeOpener) && scopeOpener.offsetParent !== null ? scopeOpener : at;
+      scopeOpener = null;
+      if (back && to) { try { to.focus(); } catch (e) {} }
+    }
+    window.addEventListener('resize', () => { if (scopeOpen) placeScope(); });
 
     function deleteThread(id) {
       if (!confirm('Delete this conversation? This cannot be undone.')) return;
@@ -3088,7 +3476,6 @@
     let libFocus = null;        // what to focus after the next draw: a row's key, or 'here'
     let libLimits = { maxDepth: 8, nameMax: 120 };
     let libAsked = 0;           // the latest list read: an older one answering late is not drawn
-    let libShow = null;         // a document picked on the map: the next read opens its folder
     let libCut = false;         // the listing stopped at its cap: older files are not in libDocs
     // The search box (m15): null while the drawer shows a folder; else
     // { q, seq, state: 'loading' | 'ok' | 'failed', res: the answer drawn
@@ -4507,7 +4894,6 @@
       // From a search's results: the search gives way to the folder.
       if (libFind) endFind(false);
       libAt = id == null ? null : Number(id);
-      libShow = null;
       libNote = null;
       libClear = null;
       closeNewFolder();
@@ -7248,7 +7634,7 @@
       drawUpload();
       drawRun();
       drawTrashOpen();
-      mapDocuments();
+      scopeLibraryChanged();
       // Somebody typing in the search box keeps the focus there: nothing
       // held for a row (an earlier action's) takes it away.
       const qBox = document.getElementById('libQ');
@@ -7292,13 +7678,6 @@
         libTree = Array.isArray(j.folders) ? buildTree(j.folders) : null;
         libFoldersOn = Boolean(libTree) && widgetFolders(M);
         libCut = j.truncated === true;
-        // A document picked on the map: its folder as this read has it (it
-        // may have been moved since the list the map was drawn from).
-        if (libShow != null) {
-          const d = libFoldersOn ? libDocs.find(x => x && Number(x.id) === libShow) : null;
-          if (d) libAt = folderOfDoc(d);
-          libShow = null;
-        }
         const lp = j.limits && j.limits.plans;
         libPlans = lp && typeof lp === 'object' ? lp : null;
         libLimitsAll = j.limits && typeof j.limits === 'object' ? j.limits : null;
@@ -7327,26 +7706,9 @@
         // shown as an empty library.
         if (err && err.status === 403) { if (libFind) endFind(false); libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; libHave = false; libPer = null; }
         else libRead = 'failed';
-        libShow = null;
         libError = (err && err.message) || '';
         drawLibrary();
       });
-    }
-
-    // A document picked elsewhere (the map's Documents card): the drawer opens
-    // on the folder that holds it, the focus on its row. Drawn at once from
-    // the list the map was drawn from; the read that opening starts follows
-    // the document if it has moved since (libShow), and puts the focus on it.
-    function showDocument(id) {
-      // The folder that holds it, not a search's results.
-      if (libFind) endFind(false);
-      const n = Number(id);
-      const d = libDocs.find(x => x && Number(x.id) === n);
-      if (libFoldersOn && d) { libAt = folderOfDoc(d); libNote = null; closeNewFolder(); }
-      libShow = Number.isFinite(n) ? n : null;
-      setLibrary(true);
-      drawLibrary();
-      libFocus = 'd:' + n;
     }
 
     function setLibrary(open) {
@@ -7364,6 +7726,7 @@
       if (!open) stopReadingViews();
       // Closed, the trash view (m27) is too: the drawer opens on the folders.
       if (!open && libTrashOn) setTrashView(false);
+      const was = document.body.classList.contains('library');
       document.body.classList.toggle('library', open);
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -7371,6 +7734,13 @@
         // docs8 F2: Shared with me and the rows' Opened / Not yet, read again with it.
         if (window.libShared) window.libShared.opened();
         document.getElementById('closeLibrary').focus();
+      } else if (was && document.getElementById('libDrawer').contains(document.activeElement)) {
+        // Closed with the focus inside: back to Library in the chats column
+        // where it shows, else (a phone, the column a closed drawer) to the
+        // menu button that leads to it.
+        const lib = document.getElementById('openLibrary');
+        (lib.offsetParent !== null && getComputedStyle(document.getElementById('drawer')).visibility !== 'hidden'
+          ? lib : document.getElementById('openHistory')).focus();
       }
     }
 
@@ -7791,7 +8161,9 @@
         loadChangeLog();
         document.getElementById('closeLog').focus();
       } else if (document.getElementById('logDrawer').contains(document.activeElement)) {
-        document.getElementById('openLog').focus();
+        const log = document.getElementById('openLog');
+        (log.offsetParent !== null && getComputedStyle(document.getElementById('drawer')).visibility !== 'hidden'
+          ? log : document.getElementById('openHistory')).focus();
       }
     }
     document.addEventListener('DOMContentLoaded', () => {
@@ -7869,7 +8241,6 @@
       // m24 also passes the done frame's sharedUnseen and whether an answer
       // came (an older widget passes neither, and nothing is counted).
       M.onTurn = (id, unseen, answered) => {
-        toMap(m => m.done());
         // A follow-up asked under a shared conversation is now this
         // person's own (the widget let go of the shared one). The shared
         // one's words stay on screen above it, so they are read again with
@@ -7890,9 +8261,71 @@
         drawThreads();
       };
 
-      document.getElementById('newThread').onclick = () => {
+      const newChat = () => {
         if (M.newThread()) { lastOpen = null; sharedView = null; followed = null; drawThreads(); }
+        if (document.body.classList.contains('history') && !sideAlwaysShown()) setHistory(false);
+        const box = document.getElementById('mathis-input');
+        if (box && !box.disabled) box.focus();
       };
+      document.getElementById('newThread').onclick = newChat;
+      document.getElementById('newThreadBar').onclick = newChat;
+      // The search box: the listed chats filtered by title as each key goes
+      // in; Escape clears it first, then closes the drawer as anywhere else.
+      const chatQ = document.getElementById('chatQ');
+      const chatFind = () => {
+        const q = chatQ.value.trim().toLowerCase();
+        document.getElementById('chatQClear').hidden = !chatQ.value;
+        if (q === chatQuery) return;
+        chatQuery = q;
+        drawThreads();
+      };
+      chatQ.addEventListener('input', chatFind);
+      chatQ.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !chatQ.value) return;
+        e.preventDefault();
+        e.stopPropagation();
+        chatQ.value = '';
+        chatFind();
+      });
+      document.getElementById('chatQClear').onclick = () => { chatQ.value = ''; chatFind(); chatQ.focus(); };
+      // Opening the old History drawer read the list again; the column is
+      // always open on a desk, so the list is read again on coming back to
+      // the tab instead (at most every 30 s), for chats asked in another tab.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || !sideAlwaysShown()) return;
+        if (Date.now() - threadsReadAt >= 30 * 1000) loadThreads().catch(() => {});
+      });
+      // The drawer gives way when the window widens into the column.
+      if (typeof window.matchMedia === 'function') {
+        const mq = window.matchMedia(DESK_SIDE);
+        const widened = () => {
+          if (!mq.matches || !document.body.classList.contains('history')) return;
+          document.body.classList.remove('history');
+          document.getElementById('openHistory').setAttribute('aria-expanded', 'false');
+        };
+        if (mq.addEventListener) mq.addEventListener('change', widened); else if (mq.addListener) mq.addListener(widened);
+      }
+      // The widget's row ("Ask about") goes into the prompt box, beside the
+      // paperclip; a chip's name opens the menu there too (its × still lets
+      // that division go, in the widget).
+      const foot = document.querySelector('#mathis-panel .mathis-foot');
+      const row = document.getElementById('mathis-focus');
+      const input = document.getElementById('mathis-input');
+      if (foot && row && input && input.parentNode === foot) foot.insertBefore(row, input.nextSibling);
+      if (row) row.addEventListener('click', e => {
+        const chip = e.target && e.target.closest ? e.target.closest('.mathis-chip') : null;
+        if (!chip || (e.target.closest && e.target.closest('button'))) return;
+        openScope(row.querySelector('.mathis-scope'));
+      });
+      // The empty conversation (the greeting on screen): the desk puts the
+      // prompt under the greeting, in the middle of the page (body.start).
+      const log = document.getElementById('mathis-log');
+      const startLook = () => {
+        const on = Boolean(log && log.querySelector(':scope > .mathis-hello'));
+        if (document.body.classList.contains('start') !== on) document.body.classList.toggle('start', on);
+      };
+      startLook();
+      if (log && typeof MutationObserver === 'function') new MutationObserver(startLook).observe(log, { childList: true });
       document.getElementById('shareThread').onclick = () => {
         if (!document.getElementById('sharePop').hidden) closeShareForm(true);
         else openShareForm();
@@ -7901,6 +8334,7 @@
       document.getElementById('closeHistory').onclick = () => setHistory(false);
       document.getElementById('scrim').onclick = () => { setHistory(false); setLibrary(false); };
       document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && scopeOpen) { closeScope(true); return; }
         if (e.key === 'Escape' && !document.getElementById('sharePop').hidden) closeShareForm(true);
         if (e.key === 'Escape' && document.body.classList.contains('history')) setHistory(false);
         if (e.key === 'Escape' && document.body.classList.contains('library')) setLibrary(false);
@@ -8109,8 +8543,7 @@
         if (window.libShared) window.libShared.catalog(catalog);
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
-        mapWidget = M;
-        try { startMap(M); } catch (err) { setTimeout(() => { throw err; }); }
+        try { startScope(M); } catch (err) { setTimeout(() => { throw err; }); }
       });
 
       // A reload carries on the conversation the panel remembers, shown as
@@ -8190,6 +8623,8 @@
         dot.textContent = sh.unseen > 99 ? '99+' : String(sh.unseen);
         if (sh.unseen > 0) btn.setAttribute('aria-label', 'Library, ' + sh.unseen + (sh.unseen === 1 ? ' file' : ' files') + ' shared with you not opened yet');
         else btn.removeAttribute('aria-label');
+        // The menu button in the bar says it too (the Library is behind it on a phone).
+        if (typeof window.menuBadge === 'function') window.menuBadge();
       }
 
       function say(text, isErr) { sh.line = text || ''; sh.lineErr = Boolean(isErr); sh.removed = null; draw(); }

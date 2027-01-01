@@ -677,7 +677,7 @@
     // overlays — the nudge came out as an empty card over the report's rows.
     // The module page IS the panel, so there it prints.
     '@media print{#mathis-launch,#mathis-nudge,#mathis-panel:not(.mathis-embed){display:none!important}',
-    // Nor the controls by the prompt: the scope row ("Asking about … Change").
+    // Nor the controls by the prompt: the scope row ("Ask about … Change").
     '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts,.mathis-embed .mathis-focus{display:none}}'
   ].join('');
 
@@ -714,7 +714,7 @@
    * both of its tries). Never a title: only the draft's number. */
   var nextSave = null, turnSave = null;
   /* What that question is about (focusBody(), both of its tries): read once
-   * when it is sent, so a choice made on the map while it is being answered
+   * when it is sent, so a choice made in the menu while it is being answered
    * changes the NEXT question, never the second try of this one. */
   var turnFocus;
   /* The largest file the library takes. Its own figure (limits.maxBytes, from
@@ -2503,20 +2503,23 @@
         input.focus();
         return true;
       },
-      /* The module page's map, told what happens here: a chip's × by the
-       * prompt (onFocus), a question going out with what it is about (onAsk),
-       * an answer's figures arriving (onFigures), and "Change" by the prompt
-       * (onOpenScope). A page without a map leaves them null. */
+      /* The module page, told what happens here: a chip's × by the prompt
+       * (onFocus), a question going out with what it is about (onAsk), an
+       * answer's figures arriving (onFigures), and "All divisions" or
+       * "Change" by the prompt (onOpenScope, handed that button, so the
+       * page's "Ask about" menu opens by it and gives the focus back to it).
+       * A page that offers no choice leaves them null. */
       onFocus: null,
       onAsk: null,
       onFigures: null,
       onOpenScope: null,
       /* What the next questions are about. Divisions are {key, name, short,
        * color} from the page's catalogue; anything else is dropped. The first
-       * call also shows the row (the page has a map); null hides it again
-       * (a login with nothing to choose). o.hint === false: no first-visit
-       * hint ("pick a division"), for a login whose divisions none narrows.
-       * True when applied. Allowed mid-answer: it changes the NEXT request. */
+       * call also shows the row (the page offers a choice); null hides it
+       * again (a login with nothing to choose). o.hint === false: no
+       * first-visit hint ("choose divisions"), for a login whose divisions
+       * none narrows. True when applied. Allowed mid-answer: it changes the
+       * NEXT request. */
       setFocus: function (f, o) {
         if (!state.embedded) return false;
         if (f === null) { focus.divisions = []; focus.library = false; focus.shown = false; drawFocus(); return true; }
@@ -2537,16 +2540,19 @@
           if (!focus.onResize) {
             focus.onResize = function () { clearTimeout(focus.t); focus.t = setTimeout(drawFocus, 150); };
             window.addEventListener('resize', focus.onResize);
-            // The hint's words follow the map's layout (a phone's ring, its
-            // faded backdrop), which the map marks on the body once it has
-            // laid out: after this row was first drawn.
-            if (window.MutationObserver && document.body) {
-              var layoutKey = function () { var b = document.body.classList; return b.contains('mn-has-ring') + ':' + b.contains('mn-backdrop'); };
-              focus.layout = layoutKey();
-              new MutationObserver(function () {
-                var k = layoutKey();
-                if (k !== focus.layout) { focus.layout = k; if (focus.hint) focus.onResize(); }
-              }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+            // The row's own width can change with no resize (the paperclip
+            // coming in beside it): drawn again then, so the chips fold (or
+            // unfold) to fit. Its width only, never what is drawn in it.
+            var fr = panel && panel.querySelector('#mathis-focus');
+            if (fr && typeof window.ResizeObserver === 'function') {
+              var frW = -1;
+              new window.ResizeObserver(function () {
+                var w = fr.clientWidth;
+                if (w === frW) return;
+                var was = frW;
+                frW = w;
+                if (was >= 0) focus.onResize();
+              }).observe(fr);
             }
           }
         }
@@ -3111,8 +3117,9 @@
               ' I answer from this division\'s own figures, at your access level, and say so when something is not tracked or not open to you.');
   }
 
-  /* What the next questions are about, chosen on the page's map: divisions
-   * (keys and names as the catalogue gave them) and the library. A selector
+  /* What the next questions are about, chosen in the page's "Ask about"
+   * menu: divisions (keys and names as the catalogue gave them) and the
+   * library. A selector
    * sent with each question, never a permission — the server re-reads this
    * login's levels and drops a division it does not hold. */
   var FOCUS_MAX = 3;
@@ -3133,8 +3140,9 @@
     if (!row) return;
     // The row is drawn afresh, which would drop the keyboard focus of
     // whoever is on one of its buttons (a resize redraws it; so does a choice
-    // made in the map's sheet, opened from Change). Change is kept as one
-    // element, and the focus is put back on the same button once drawn.
+    // made in the page's menu, opened from it). Its menu button ("All
+    // divisions", or Change beside chips) is kept as one element, and the
+    // focus is put back on the same button once drawn.
     var had = document.activeElement && row.contains(document.activeElement) ? document.activeElement : null;
     var hadKey = had ? (had === focus.change ? 'change' : had.getAttribute('data-k')) : null;
     row.textContent = '';
@@ -3156,16 +3164,19 @@
     if (!focus.shown) { if (hadKey && input) input.focus(); return; }
     // On a phone with chips the row's own label gives way, so Change stays
     // in view; the group keeps its name for a screen reader.
+    var menu = Boolean(api && typeof api.onOpenScope === 'function');
     if (!(narrow && items.length)) {
       var lbl = document.createElement('span');
       lbl.className = 'lbl';
-      lbl.textContent = 'Asking about';
+      lbl.textContent = 'Ask about';
       row.appendChild(lbl);
     }
-    if (!items.length) {
+    // Nothing chosen: "All divisions" — the button that opens the page's
+    // menu where there is one, else a quiet chip.
+    if (!items.length && !menu) {
       var all = document.createElement('span');
       all.className = 'mathis-chip all';
-      all.textContent = 'Everything';
+      all.textContent = 'All divisions';
       row.appendChild(all);
     }
     items.forEach(function (d) {
@@ -3190,29 +3201,45 @@
       chip.appendChild(x);
       row.appendChild(chip);
     });
-    if (api && typeof api.onOpenScope === 'function') {
+    if (menu) {
       var ch = focus.change;
       if (!ch) {
         ch = focus.change = document.createElement('button');
         ch.type = 'button';
+        ch.setAttribute('aria-haspopup', 'dialog');
+        ch.onclick = function () { try { api.onOpenScope(ch); } catch (e) {} };
+      }
+      // Its words say what the next question is about when nothing is
+      // chosen, and "Change" beside the chips that say it otherwise.
+      if (items.length) {
         ch.className = 'mathis-scope';
         ch.textContent = 'Change';
         ch.setAttribute('aria-label', 'Change what your questions are about');
-        ch.onclick = function () { try { api.onOpenScope(); } catch (e) {} };
+      } else {
+        ch.className = 'mathis-scope all';
+        ch.textContent = 'All divisions';
+        ch.setAttribute('aria-label', 'Ask about: all divisions. Change what your questions are about');
       }
       row.appendChild(ch);
     }
-    // The first few visits, until a focus has ever been chosen: say what it is for.
-    if (focus.hint && !items.length) {
+    // Where the chips and Change do not fit on the row (a narrower desk, a
+    // phone with two or three chosen), they fold into the one button that
+    // opens the menu, naming the first choice and how many more ("Turf
+    // Management +2"), so nothing is cut off, Change included; its name
+    // says them all, and the menu unticks them.
+    if (menu && items.length && row.clientWidth > 0 && row.scrollWidth > row.clientWidth + 1) {
+      Array.prototype.slice.call(row.querySelectorAll('.mathis-chip')).forEach(function (c) { row.removeChild(c); });
+      var lead = focus.divisions.length ? focus.divisions[0] : items[0];
+      ch.className = 'mathis-scope sum';
+      ch.textContent = (narrow ? lead.short : lead.name) + (items.length > 1 ? ' +' + (items.length - 1) : '');
+      ch.setAttribute('aria-label', 'Ask about: ' + names + '. Change what your questions are about');
+    }
+    // The first few visits, until a focus has ever been chosen: say what it
+    // is for (not on a phone, where the box has no room for it).
+    if (focus.hint && !items.length && !narrow) {
       var hint = document.createElement('span');
       hint.className = 'hint';
-      // The map's work areas can be tapped on a phone's ring (the map sets
-      // body.mn-has-ring); on its faded backdrop (body.mn-backdrop, a short
-      // phone or one on its side) nothing can, so the hint says what the
-      // Change beside it is for (not "tap Change": it repeated the link).
-      var bc = document.body.classList;
-      hint.textContent = bc.contains('mn-has-ring') ? '· tap a work area'
-        : narrow || bc.contains('mn-backdrop') ? '· to pick a division' : '· pick a division on the map to narrow your question';
+      hint.textContent = '\u00b7 choose divisions to narrow your question';
       row.appendChild(hint);
     }
     if (hadKey) {
@@ -3850,7 +3877,7 @@
   }
 
   /* A digest read only to work the answer out (show: 'check'). Kept on the
-   * turn for what lists what was read; no table, no map figure. */
+   * turn for what lists what was read; no table, no page figure. */
   function keepLookup(digest) {
     if (digest && typeof digest === 'object') turn.lookups.push(digest);
   }
