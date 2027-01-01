@@ -4792,6 +4792,8 @@
    * digests go with a thumbs-down, because they say whether the FIGURES
    * were wrong or the words describing them were. */
   var WHY_REASONS = ['Wrong number', 'Wrong job or record', 'Not what I asked', 'Too much', 'Something missing'];
+  // The same reasons as the codes the feedback endpoint keeps (its REASONS), in order (part 8).
+  var WHY_CODES = ['wrong_figure', 'wrong_record', 'not_asked', 'too_much', 'missing'];
   var WHY_WHO = 'Your company\'s Mathis admins, and the people who build Mathis, may read this to improve answers. ' +
     'Flagged answers keep their words even if you later delete the chat.';
   var WHY_NOTE_MAX = 800;              // with the reasons, inside MAX_NOTE (1,000) in api/ai/mathis-feedback.js
@@ -4930,34 +4932,45 @@
 
     // The thumbs. Up is sent at once. Down opens "What went wrong?"; it is
     // sent with its reasons and note when Send is pressed, and Cancel (or
-    // Escape, or down again) takes it back with nothing sent. Once sent,
-    // both are settled (part 8 makes a thumb changeable).
-    var sent = false, box = null;
+    // Escape, or down again) takes it back with nothing sent. Part 8: on an
+    // answer whose id the page has, a thumb can be changed, as in Claude:
+    // the other thumb replaces it (the server keeps one per person per
+    // answer), and down again opens the box to say more. Without an id the
+    // server could not tell a change from a second thumb, so both settle
+    // once sent, as before.
+    var changeable = Boolean(snap.answerId);
+    var sent = null, box = null;       // sent: the verdict the server has, 'up' or 'down'
+    // While "What went wrong?" is open, down shows pressed (and up, if it
+    // was the thumb given, not: Cancel gives it back).
+    function show() {
+      up.setAttribute('aria-pressed', sent === 'up' && !box ? 'true' : 'false');
+      down.setAttribute('aria-pressed', sent === 'down' || box ? 'true' : 'false');
+    }
     function settle(which) {
-      sent = true;
-      up.disabled = down.disabled = true;
-      which.setAttribute('aria-pressed', 'true');
+      sent = which === up ? 'up' : 'down';
+      if (!changeable) up.disabled = down.disabled = true;
+      show();
     }
     function shut(focusDown) {
       if (box && box.parentNode) box.parentNode.removeChild(box);
       box = null;
-      if (!sent) down.setAttribute('aria-pressed', 'false');
-      if (focusDown && !sent) { try { down.focus(); } catch (e) {} }
+      show();
+      if (focusDown && !down.disabled) { try { down.focus(); } catch (e) {} }
     }
     up.onclick = function () {
-      if (sent) return;
+      if (sent && !changeable) return;
       shut(false);
+      if (sent === 'up') return;
       settle(up);
       sendVerdict('up', snap);
     };
     down.onclick = function () {
-      if (sent) return;
+      if (sent && !changeable) return;
       if (box) { shut(true); return; }
-      down.setAttribute('aria-pressed', 'true');
       box = whyBox(snap, function (how) {
         if (how === 'sent') {
-          settle(down);
           shut(false);
+          settle(down);
           var thanks = document.createElement('div');
           thanks.className = 'mathis-note mathis-why-thanks';
           thanks.setAttribute('role', 'status');
@@ -4966,6 +4979,7 @@
           setTimeout(function () { if (thanks.parentNode) thanks.parentNode.removeChild(thanks); }, 4000);
         } else shut(true);
       });
+      show();
       wrap.insertBefore(box, menu.nextSibling);
       keepInLog(box);
       var r0 = box.querySelector('.mathis-why-r');
@@ -5043,10 +5057,11 @@
     sendB.onclick = function () {
       var reasons = Array.prototype.filter.call(rs.children, function (b) { return b.getAttribute('aria-pressed') === 'true'; })
         .map(function (b) { return b.textContent; });
+      var codes = reasons.map(function (r) { return WHY_CODES[WHY_REASONS.indexOf(r)]; }).filter(Boolean);
       sendB.disabled = cancel.disabled = true;
       said.className = 'mathis-why-said';
       said.textContent = 'Sending\u2026';
-      sendVerdict('down', snap, whyNote(reasons, note.value)).then(function (ok) {
+      sendVerdict('down', snap, whyNote(reasons, note.value), codes).then(function (ok) {
         if (ok) { done('sent'); return; }
         sendB.disabled = cancel.disabled = false;
         said.className = 'mathis-why-said err';
@@ -5117,7 +5132,7 @@
    * taken. A thumbs-up is fire and forget (feedback that interrupts the
    * person giving it is feedback nobody gives twice); the thumbs-down box
    * waits for it, and says so when it was not taken. */
-  function sendVerdict(v, snap, note) {
+  function sendVerdict(v, snap, note, codes) {
     var body = {
       verdict: v, threadId: snap.threadId != null ? snap.threadId : state.threadId, division: division() || undefined,
       asked: snap.asked, answered: snap.answer, digests: snap.digests,
@@ -5126,9 +5141,13 @@
       lookups: snap.lookups && snap.lookups.length ? snap.lookups : undefined,
       // "What went wrong?": its reasons and note, as one note.
       note: note || undefined,
-      // The answer's own id, where the page has it (m41). Today's server
-      // ignores it; part 8 ties a thumb to the exact answer by it.
-      messageId: snap.answerId || undefined
+      // The same reasons as codes, for counting (part 8).
+      reason: codes && codes.length ? codes : undefined,
+      // The answer's own id, where the page has it (m41): the server ties
+      // the thumb to that answer, one per person (part 8).
+      messageId: snap.answerId || undefined,
+      // What this page can draw, kept with the thumb (part 8).
+      renders: rendersNow()
     };
     try {
       return fetch('/api/ai/mathis-feedback', {

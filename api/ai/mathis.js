@@ -73,6 +73,8 @@ const data_     = require('../lib/mathis-data');
 const actions_  = require('../lib/mathis-actions');
 // The turn ledger: what each answer drew on, written with it (sharing, PR 2).
 const share_    = require('../lib/mathis-share');
+// Soft gaps and each answer's numbers, counted (learning plan, part 8).
+const signals_  = require('../lib/mathis-signals');
 // Where this login can put a file, and files attached earlier (docs8 A).
 const library_  = require('../lib/mathis-library');
 const files_    = require('../lib/mathis-actions/files');
@@ -467,6 +469,8 @@ function speedForQuestion() {
  */
 async function openStream(client, body, note, speed) {
   const n = note || {};
+  // The effort this call was sent at, for the answer's numbers (part 8).
+  n.effort = body && body.output_config ? body.output_config.effort || null : null;
   if (speed && speed.now === 'fast') {
     let keepFallbacks = true;
     let last = null;
@@ -1645,6 +1649,11 @@ module.exports = async (req, res) => {
     gaps.push({ kind, division: div || null, detail: String(detail || '').slice(0, 500) });
   };
   if (unsupported) noteGap('division_unsupported', division, mathis.NOT_YET[division]);
+  // Where the soft gaps, the gaps' conversation and answer ids and each
+  // answer's numbers are written (part 8): a production server only. A
+  // preview deploy uses the live database and writes the gap rows it always
+  // did, and nothing new.
+  const learnsHere = share_.tracksHere();
 
   const elapsed   = () => clock.now() - startedAt;
   const outOfTime = () => elapsed() >= WALL_BUDGET_MS;
@@ -1770,7 +1779,12 @@ module.exports = async (req, res) => {
       // does a file make_document refused (its own words, a limit, the
       // time): the model's to say or to fix, and its words may carry a
       // figure the model wrote.
-      if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
+      // get_help with nothing written down is its own kind, 'no_help'
+      // (part 8), where this server's counts are trusted; a preview keeps
+      // today's row.
+      if (t.name === 'get_help' && learnsHere) {
+        noteGap('no_help', division || null, signals_.helpTopic(t.input));
+      } else if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
         noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
           (t.input && t.input.division) || null, why);
       }
@@ -1858,7 +1872,7 @@ module.exports = async (req, res) => {
         const u0 = (turn && turn.usage) || stream_.newUsage();
         callLog.push({ usage: u0, ms: clock.now() - callStartedAt, stop: again === 'refusal' ? 'refusal' : 'error',
           firstMs: u0.firstEventAt == null ? null : u0.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
-          sentSpeed: 'fast', switched: callNote.switched || null });
+          sentSpeed: 'fast', switched: callNote.switched || null, effort: callNote.effort || null });
         // A refusal or a broken stream says nothing about the fast limit: no
         // hold for later questions, only this one stays standard.
         speed.now = 'standard';
@@ -1881,7 +1895,7 @@ module.exports = async (req, res) => {
       const usage = turn.usage || stream_.newUsage();
       callLog.push({ usage, ms: clock.now() - callStartedAt, stop: turn.stopReason,
         firstMs: usage.firstEventAt == null ? null : usage.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
-        sentSpeed: callNote.sentSpeed || 'standard', switched: callNote.switched || null });
+        sentSpeed: callNote.sentSpeed || 'standard', switched: callNote.switched || null, effort: callNote.effort || null });
 
       if (turn.stopReason === 'refusal') { refused = true; break; }
       if (turn.stopReason === 'max_tokens') answerTruncated = true;
@@ -2059,24 +2073,22 @@ module.exports = async (req, res) => {
     return sink.error('Mathis returned an empty answer — try asking again.', 502);
   }
 
-  // After the answer, three things that do not wait on one another run
-  // together (D1): the gap rows, the conversation's write and the tagged
-  // count. The done frame still waits for all three, so the next question
-  // always finds this answer in its history; nothing runs after it.
-  const gapsWritten = (async () => {
-    if (!gaps.length) return;
-    try {
-      for (const g of gaps) {
-        await sql`
-          INSERT INTO mathis_gaps (company_code, user_id, kind, division, detail, asked)
-          VALUES (${authz.companyCode}, ${authz.userId}, ${g.kind}, ${g.division}, ${g.detail}, ${message})
-        `;
-      }
-    } catch (err) {
-      // A log that cannot be written is not a reason to lose an answer.
-      console.error('[mathis] gap log failed:', err.message);
-    }
-  })();
+  // The answer's own soft gap (part 8): declined, or "I don't have that",
+  // by a fixed phrase list (../lib/mathis-signals.js). Counts only, and only
+  // where this server's counts are trusted.
+  if (learnsHere) {
+    const soft = signals_.softGap(answer, { refused });
+    if (soft) noteGap(soft.kind, wholeCompany ? 'all' : division, soft.detail);
+  }
+  // The answer's numbers, as the question's log line has them, taken now
+  // (before the writes) so the time is the answer's own.
+  const answeredMs = elapsed();
+
+  // After the answer, the conversation's write and the tagged count run
+  // together (D1); the gap rows and the answer's numbers follow the write,
+  // which gives them the conversation's and the answer's ids (part 8). The
+  // done frame still waits for all of them, so the next question always
+  // finds this answer in its history; nothing runs after it.
   // Read again only where there were some: this turn may have opened one.
   const taggedAsk = taggedUnseen > 0 ? taggedOf() : Promise.resolve(0);
 
@@ -2133,7 +2145,36 @@ module.exports = async (req, res) => {
       }
     }
   })();
-  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk]);
+  // The ids a gap row and the numbers point at: the conversation, and the
+  // answer once stored; a preview writes neither (learnsHere).
+  const storedAnswerId = () => (stored && stored.stored && Number.isSafeInteger(stored.answerId) ? stored.answerId : null);
+  // Whichever way the write went: a gap row is written as it always was.
+  // A soft gap (a phrase match: no_data, refused, no_help) keeps no words
+  // of the question: it is counts only, and points at its answer.
+  const afterTurn = turnWritten.then(() => {}, () => {});
+  const gapsWritten = afterTurn.then(async () => {
+    if (!gaps.length) return;
+    const gapThread = learnsHere && threadId && threadOwned ? threadId : null;
+    const gapAnswer = learnsHere ? storedAnswerId() : null;
+    try {
+      for (const g of gaps) {
+        await sql`
+          INSERT INTO mathis_gaps (company_code, user_id, kind, division, detail, asked, thread_id, message_id)
+          VALUES (${authz.companyCode}, ${authz.userId}, ${g.kind}, ${g.division}, ${g.detail},
+                  ${signals_.SOFT_GAP_KINDS.includes(g.kind) ? null : message},
+                  ${gapThread}, ${gapAnswer})
+        `;
+      }
+    } catch (err) {
+      // A log that cannot be written is not a reason to lose an answer.
+      console.error('[mathis] gap log failed:', err.message);
+    }
+  });
+  const statsWritten = afterTurn.then(() => (learnsHere && storedAnswerId()
+    ? signals_.writeTurnStats(sql, { messageId: storedAnswerId(), companyCode: authz.companyCode,
+        stats: signals_.turnStats({ calls: callLog, toolCalls: toolCallsUsed, msTotal: answeredMs, startedAt, refused, system: SYSTEM }) })
+    : null));
+  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk, statsWritten]);
 
   // The kept focus, beside the stored question (by its thread), for reading
   // feedback on narrowed answers later. Keys only: never the question text.

@@ -2641,6 +2641,74 @@ CREATE INDEX IF NOT EXISTS idx_mathis_feedback_rollup
     ON mathis_feedback (company_code, verdict, created_at DESC);
 
 -- ─────────────────────────────────────────────────
+-- MATHIS THUMBS TIED TO THE EXACT ANSWER (learning plan, part 8)
+--
+-- A thumb names the answer it is about: message_id is an answer in the
+-- person's own chat, checked by api/ai/mathis-feedback.js in one statement
+-- (an id that does not check out is dropped, never refused). With it, asked
+-- and answered are read again from mathis_messages (from_server TRUE) and
+-- the answer's mathis_turn_sources rows are copied into keys, in the shape
+-- api/lib/mathis-share.js judges ({ ref, key, doc, detail }). keys NULL
+-- means no keys: an answer stored without them, no answer found, or a row
+-- a preview deploy last wrote; a later reader treats such a row as counts
+-- only. One thumb per person per answer: a second press, or the other
+-- thumb, updates the row (updated_at). kind is 'thumb' or 'correction';
+-- reason is a comma list of wrong_figure, wrong_record, not_asked,
+-- too_much, missing, other; renders is what the asking page could draw.
+-- All values are checked in the endpoint, never by a CHECK here.
+-- ─────────────────────────────────────────────────
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS message_id  BIGINT REFERENCES mathis_messages(id) ON DELETE SET NULL;
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS kind        TEXT NOT NULL DEFAULT 'thumb';
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS reason      TEXT;
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS keys        JSONB;
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS renders     JSONB;
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS from_server BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE mathis_feedback ADD COLUMN IF NOT EXISTS updated_at  TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_mathis_feedback_message ON mathis_feedback (message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mathis_feedback_thumb
+    ON mathis_feedback (message_id, user_id) WHERE kind = 'thumb' AND message_id IS NOT NULL;
+
+-- The gap log, pointed at the conversation and answer around each row
+-- (written after the turn is stored, so both ids are known). Three more
+-- kinds, checked in api/ai/mathis.js: 'no_data' (the answer said it does
+-- not have it), 'refused' (the model declined) and 'no_help' (get_help had
+-- nothing written down). They are phrase matches and counts only.
+ALTER TABLE mathis_gaps ADD COLUMN IF NOT EXISTS thread_id  BIGINT REFERENCES mathis_threads(id)  ON DELETE SET NULL;
+ALTER TABLE mathis_gaps ADD COLUMN IF NOT EXISTS message_id BIGINT REFERENCES mathis_messages(id) ON DELETE SET NULL;
+-- A deleted chat or answer clears these (ON DELETE SET NULL): indexed, so
+-- that is not a walk over the whole gap log. A soft gap keeps no words of
+-- the question (asked NULL): it is counts only, and points at its answer.
+CREATE INDEX IF NOT EXISTS idx_mathis_gaps_message ON mathis_gaps (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_mathis_gaps_thread  ON mathis_gaps (thread_id)  WHERE thread_id  IS NOT NULL;
+
+-- MATHIS TURN STATS: one row per stored answer, numbers only, never a word
+-- of the question or the answer. The same counts the one log line per
+-- question already measures (api/ai/mathis.js answerLogLine), kept per
+-- answer with a short hash of the system prompt (prompt_rev), so answers
+-- before and after a change can be counted. Written only by a production
+-- server (share_.tracksHere()). Goes with its answer.
+CREATE TABLE IF NOT EXISTS mathis_turn_stats (
+    message_id         BIGINT       PRIMARY KEY REFERENCES mathis_messages(id) ON DELETE CASCADE,
+    company_code       TEXT         NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    model              TEXT,
+    effort             TEXT,
+    speed              TEXT,
+    prompt_rev         TEXT,
+    model_calls        SMALLINT,
+    tool_calls         SMALLINT,
+    ms_total           INTEGER,
+    ms_first_text      INTEGER,
+    input_tokens       INTEGER,
+    cache_read_tokens  INTEGER,
+    cache_write_tokens INTEGER,
+    output_tokens      INTEGER,
+    ended              TEXT,
+    created_at         TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_mathis_turn_stats_company
+    ON mathis_turn_stats (company_code, created_at DESC);
+
+-- ─────────────────────────────────────────────────
 -- MATHIS JOB FACTS — one row per job per day
 --
 -- Everything else Mathis reads is a snapshot of NOW. Nothing in this system
