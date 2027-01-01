@@ -304,16 +304,49 @@ Plain text. Line breaks and simple "- " bullets are fine and read well in the pa
  * surface does not know that beta, the request is simply retried without it.
  * A genuine 400 fails again on the retry and is raised normally.
  */
-async function openStream(client, body) {
+async function openStream(client, body, note) {
   try {
     return await client.messages.create(
       { ...body, stream: true, fallbacks: 'default' },
       { headers: { 'anthropic-beta': 'server-side-fallback-2026-07-01' } }
     );
   } catch (err) {
-    if (err && err.status === 400) return await client.messages.create({ ...body, stream: true });
+    if (err && err.status === 400) {
+      // Said in the question's log line (a status only): if this happens on
+      // every call, every call is being sent twice.
+      if (note) note.dropped = 'fallbacks:400';
+      return await client.messages.create({ ...body, stream: true });
+    }
     throw err;
   }
+}
+
+/**
+ * The one log line per question: for each model call the speed and model
+ * that served it, its token counts (input, cache read, cache write, output),
+ * the ms to its first event and its whole time, and whether openStream
+ * dropped an option; for each tool read its name and ms. Counts, times,
+ * tool names and status codes only: never a word of the question, the
+ * answer, a name or a figure. `calls` and `tools` are the loop's records.
+ */
+function answerLogLine(o) {
+  const call = c => {
+    const u = c.usage || {};
+    return {
+      speed: u.speed || c.sentSpeed || 'standard', model: u.model || null,
+      in: u.input, cr: u.cacheRead, cw: u.cacheWrite, out: u.output,
+      first: c.firstMs, ms: c.ms, stop: c.stop || null,
+      ...(c.dropped ? { dropped: c.dropped } : {}),
+      ...(u.fallbacks && u.fallbacks.length ? { fallback: u.fallbacks } : {}),
+      ...(c.switched ? { switched: c.switched } : {}),
+    };
+  };
+  return `[mathis] answer ${JSON.stringify({
+    threadId: o.threadId || null, outcome: o.outcome, ms: o.ms, toolCalls: o.toolCalls,
+    calls: (o.calls || []).map(call),
+    tools: (o.tools || []).map(t => ({ name: t.name, ms: t.ms })),
+    ...(o.extra || {}),
+  })}`;
 }
 
 /**
@@ -1302,6 +1335,19 @@ module.exports = async (req, res) => {
   const outOfTime = () => elapsed() >= WALL_BUDGET_MS;
   // The longest model call so far this turn: the estimate for the next one.
   let longestCallMs = 0;
+  // The question's log line (answerLogLine): one record per model call and
+  // per tool read, written once whichever way the question ends.
+  const callLog = [];
+  const toolLog = [];
+  let logged = false;
+  const logAnswer = (outcome, extra) => {
+    if (logged) return;
+    logged = true;
+    try {
+      console.log(answerLogLine({ threadId, outcome, ms: elapsed(), toolCalls: toolCallsUsed,
+        calls: callLog, tools: toolLog, extra }));
+    } catch (_) { /* a log line is never worth a lost answer */ }
+  };
 
   try {
     for (let call = 0; call < MAX_MODEL_CALLS; call++) {
@@ -1316,6 +1362,7 @@ module.exports = async (req, res) => {
         || elapsed() + 2 * longestCallMs >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
       const noMoreTools = (call === MAX_MODEL_CALLS - 1) || toolCallsUsed >= MAX_TOOL_CALLS || late;
       const callStartedAt = clock.now();
+      const callNote = {};
 
       const stream = await openStream(client, {
         model: MODEL,
@@ -1340,10 +1387,13 @@ module.exports = async (req, res) => {
         messages,
         tools,
         ...(noMoreTools ? { tool_choice: { type: 'none' } } : {}),
-      });
+      }, callNote);
 
-      const turn = await stream_.collectTurn(stream, chunk => { answer += chunk; sink.text(chunk); });
+      const turn = await stream_.collectTurn(stream, chunk => { answer += chunk; sink.text(chunk); }, { now: clock.now });
       longestCallMs = Math.max(longestCallMs, clock.now() - callStartedAt);
+      const usage = turn.usage || stream_.newUsage();
+      callLog.push({ usage, ms: clock.now() - callStartedAt, stop: turn.stopReason,
+        firstMs: usage.firstEventAt == null ? null : usage.firstEventAt - callStartedAt, dropped: callNote.dropped || null });
 
       if (turn.stopReason === 'refusal') { refused = true; break; }
       if (turn.stopReason === 'max_tokens') answerTruncated = true;
@@ -1466,6 +1516,7 @@ module.exports = async (req, res) => {
           ? { ...c, deadlineAt: startedAt + FUNCTION_LIMIT_MS - SAVE_RESERVE_MS - 2 * Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) }
           : c;
         let out;
+        const toolStartedAt = clock.now();
         try {
           out = await tools_.runTool(callCtx, t.name, t.input);
           // Its keys: `used` when the tool gave them; none, or an empty
@@ -1477,6 +1528,7 @@ module.exports = async (req, res) => {
           out = { error: 'That data could not be read just now.' };
           keys.ownerOnly();
         }
+        toolLog.push({ name: String(t.name).slice(0, 40), ms: clock.now() - toolStartedAt });
 
         // The library ids a library tool showed on this turn: a filing tool
         // may name one of these by id (PR 1F), and no other. A job file's
@@ -1551,6 +1603,7 @@ module.exports = async (req, res) => {
     }
   } catch (err) {
     console.error('[mathis] model call failed:', err.status || '', err.message);
+    logAnswer('error', { status: Number(err && err.status) || null });
     if (err && err.status === 429) return sink.error('Mathis is busy right now — try again in a moment.', 429);
     return sink.error('Mathis could not answer that just now.', 502);
   }
@@ -1559,6 +1612,7 @@ module.exports = async (req, res) => {
     answer = "I can't answer that one. Try rephrasing it as a question about this division's jobs or figures.";
     sink.text(answer);
   } else if (!answer.trim()) {
+    logAnswer('empty');
     return sink.error('Mathis returned an empty answer — try asking again.', 502);
   }
 
@@ -1642,6 +1696,7 @@ module.exports = async (req, res) => {
 
   // Read again only where there were some: this turn may have opened one.
   const taggedNow = taggedUnseen > 0 ? await taggedOf() : 0;
+  logAnswer(refused ? 'refused' : 'answered');
   return sink.done({
     threadId,
     // Only when true, so a done frame is unchanged for every ordinary turn.
@@ -1677,3 +1732,4 @@ module.exports.modelDigest       = modelDigest;
 module.exports.MIN_CALL_ESTIMATE_MS = MIN_CALL_ESTIMATE_MS;
 module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
 module.exports.filesLine         = filesLine;
+module.exports.answerLogLine     = answerLogLine;
