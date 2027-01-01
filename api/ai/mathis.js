@@ -133,6 +133,8 @@ const JOB_NAME_CORRECTION = /^No job matches "/;
 const LIBRARY_TOOL_NAMES = new Set(['search_library', 'read_library_document']);
 // The longest the done frame waits for sharedUnseen (sharing PR 5).
 const SHARED_COUNT_MS = 1500;
+// The status line once a turn's reads are done (W1).
+const WORKING_STEP = 'Working it out';
 
 /**
  * sharedUnseen for a Mathis page turn's done frame: how many conversations
@@ -1408,6 +1410,9 @@ module.exports = async (req, res) => {
       // several trains the model to stop asking for more than one thing at a
       // time, which is the opposite of what a tool loop is for.
       const results = [];
+      // Whether this round showed a step (a read or a card): only then is
+      // "Working it out" said after it (W1).
+      let steppedThisRound = false;
       for (const t of turn.toolUses) {
         // This call's keys, under ref d1, d2, … in call order, errors and
         // refusals included.
@@ -1437,6 +1442,7 @@ module.exports = async (req, res) => {
           actionCalls++;
           toolCallsUsed++;
           sink.step('Preparing a change card');
+          steppedThisRound = true;
           let made;
           try {
             made = await actions_.propose({
@@ -1506,6 +1512,7 @@ module.exports = async (req, res) => {
         // it wrote: a division or dataset is named there only when this
         // caller can reach it (stepLabelFor), never one it merely guessed.
         sink.step(tools_.stepLabelFor(scope, authz, t.name, t.input));
+        steppedThisRound = true;
 
         // A job file's read can be slow (a large PDF, a scan to transcribe):
         // it must answer while this call and the answer call after it still
@@ -1600,6 +1607,11 @@ module.exports = async (req, res) => {
         }
       }
       messages.push({ role: 'user', content: results });
+      // The reads are done and the next call is writing the answer (or
+      // choosing one more read): said, so the status line does not go on
+      // reading "Reading Jobs…" through the whole of that call. Every
+      // widget already shows a step frame; nothing needs a reload.
+      if (steppedThisRound) sink.step(WORKING_STEP);
     }
   } catch (err) {
     console.error('[mathis] model call failed:', err.status || '', err.message);
@@ -1733,3 +1745,4 @@ module.exports.MIN_CALL_ESTIMATE_MS = MIN_CALL_ESTIMATE_MS;
 module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
 module.exports.filesLine         = filesLine;
 module.exports.answerLogLine     = answerLogLine;
+module.exports.WORKING_STEP      = WORKING_STEP;
