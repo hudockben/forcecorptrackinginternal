@@ -147,6 +147,10 @@ const clock = { now: () => Date.now() };
 const JOB_NAME_CORRECTION = /^No job matches "/;
 // The library's own tools, whose results carry library document ids (PR 1F).
 const LIBRARY_TOOL_NAMES = new Set(['search_library', 'read_library_document']);
+// The plain reads (R3): no write, no model call, no limit spent, no mark
+// left, so a round made only of these may run them at the same time.
+const PARALLEL_READS = new Set(['query_data', 'get_division_figures', 'get_job_history', 'get_my_records',
+  'search_library', 'browse_files', 'find_files', 'get_help']);
 // The longest the done frame waits for sharedUnseen (sharing PR 5).
 const SHARED_COUNT_MS = 1500;
 // The status line once a turn's reads are done (W1).
@@ -1109,25 +1113,28 @@ module.exports = async (req, res) => {
       console.error('[mathis] change cards could not be read:', err.message);
     }
   }
+  // P1: the four reads below (saved report names, earlier files, live
+  // drafts, the tagged count) do not depend on each other: they are made at
+  // the same time, each with its own failure, handled as before.
+  // Each starts on the next tick, so a reader that throws at once fails
+  // only its own read.
+  const readSoon = fn => Promise.resolve().then(fn);
   // The reader's saved reports' names (G3), so a report named "Weekly Owner
   // Update" is not read as a change asked for; only ever narrows.
-  let gateRecords = null;
-  if (claimsAction && threadOwned && threadId && turnId) {
-    try {
-      gateRecords = await actions_.gateRecords(sql, authz);
-    } catch (err) {
+  const gateRead = claimsAction && threadOwned && threadId && turnId
+    ? readSoon(() => actions_.gateRecords(sql, authz)).catch(err => {
       console.error('[mathis] saved report names could not be read:', err.message);
-    }
-  }
+      return null;
+    })
+    : null;
   // docs8 A: whether a file was attached to an earlier question of this
   // thread, so "upload this to documents" with nothing on this turn is still
   // a filing request (each earlier file is tied to the typed words at the
   // card). Only read; a read that fails gives no ids, so fewer tools.
-  let hadFiles = false;
-  if (claimsAction && threadOwned && threadId && history.length) {
-    try { hadFiles = (await files_.earlierIdsFor(sql, threadId)).length > 0; }
-    catch (err) { console.error('[mathis] earlier files could not be read:', err.message); hadFiles = false; }
-  }
+  const filesRead = claimsAction && threadOwned && threadId && history.length
+    ? readSoon(() => files_.earlierIdsFor(sql, threadId)).then(ids => ids.length > 0)
+      .catch(err => { console.error('[mathis] earlier files could not be read:', err.message); return false; })
+    : false;
   // docs8 D: this login's live drafts here (the files Mathis made in this
   // conversation, kept 24 hours), for the save words: only for a console that
   // claims 'make', in its own unshared conversation. A pressed Save… button
@@ -1135,12 +1142,25 @@ module.exports = async (req, res) => {
   // a live draft of this login here is ever saved by it, and any other id
   // (saved already, expired, or never theirs) is told it is no longer
   // waiting, never another file saved in its place (kinds/library-save.js).
-  let liveDrafts = [];
   const makeTurn = Boolean(claimsAction && renders.includes('make') && threadOwned && threadId && turnId && !sharedThread);
-  if (makeTurn) {
-    try { liveDrafts = await require('../lib/doc-make').liveDraftsOf(sql, authz, threadId, { open: true }); }
-    catch (err) { console.error('[mathis] drafts could not be read:', err.message); liveDrafts = []; }
-  }
+  const draftsRead = makeTurn
+    ? readSoon(() => require('../lib/doc-make').liveDraftsOf(sql, authz, threadId, { open: true }))
+      .catch(err => { console.error('[mathis] drafts could not be read:', err.message); return []; })
+    : [];
+  // docs8 E: files someone tagged this login on that it has not opened yet,
+  // read by the library's own rule for this login now (../lib/mathis-tags.js).
+  // A count only; never the files, and nothing at all when there are none.
+  // Only for a console that has a Shared with me list to open (it claims
+  // 'tags'): every widget claims 'library', the floating panel on the job and
+  // division pages too, and it has no Library to send anyone to.
+  // taggedOf is read again after the answer, where there were some.
+  const taggedOf = async () => {
+    if (!renders.includes('tags') || !require('../lib/mathis-library').hasLibrary(authz)) return 0;
+    try { return await require('../lib/mathis-tags').taggedCount(sql, authz); }
+    catch (err) { console.error('[mathis] tags not counted:', err.message); return 0; }
+  };
+  const taggedRead = taggedOf();
+  const [gateRecords, hadFiles, liveDrafts, taggedUnseen] = await Promise.all([gateRead, filesRead, draftsRead, taggedRead]);
   const saveDraft = makeTurn && /^[0-9]{1,15}$/.test(String(body.saveDraft == null ? '' : body.saveDraft)) && Number(body.saveDraft) > 0
     ? Number(body.saveDraft) : null;
   const actionGate = actions_.intent.gate({
@@ -1167,18 +1187,7 @@ module.exports = async (req, res) => {
     ? actions_.registry.toolsFor(authz, Object.assign({}, gateTools, panelTurn ? { listens } : {})) : []).concat(fileTools)
     .concat(placeTools.filter(t => !fileTools.some(f => f.name === t.name))).concat(makeTools).concat(tagTools);
   const actionToolNames = new Set(actionTools.map(t => t.name));
-  // docs8 E: files someone tagged this login on that it has not opened yet,
-  // read by the library's own rule for this login now (../lib/mathis-tags.js).
-  // A count only; never the files, and nothing at all when there are none.
-  // Only for a console that has a Shared with me list to open (it claims
-  // 'tags'): every widget claims 'library', the floating panel on the job and
-  // division pages too, and it has no Library to send anyone to.
-  const taggedOf = async () => {
-    if (!renders.includes('tags') || !require('../lib/mathis-library').hasLibrary(authz)) return 0;
-    try { return await require('../lib/mathis-tags').taggedCount(sql, authz); }
-    catch (err) { console.error('[mathis] tags not counted:', err.message); return 0; }
-  };
-  const taggedUnseen = await taggedOf();
+  // (The tagged count, taggedUnseen, is read above with the other reads.)
   // A panel's turn that asks for a change this login could make, of a kind
   // the page under it does not read again: what it would have been offered
   // in the console, to say where that change is made (in the context below).
@@ -1564,6 +1573,112 @@ module.exports = async (req, res) => {
   // Nothing this turn does changes it. Page turns only; never rejects.
   const sharedUnseenAsk = askedAll ? sharedUnseenFor(sql, authz) : null;
 
+  // One read's result, handled in call order whichever way it ran (R3):
+  // its keys, its time, the library ids it showed, its frame to the
+  // widget and the tool_result block the model is handed.
+  const readResult = (t, keys, r) => {
+    let out = r.out;
+    if (r.err) {
+      console.error(`[mathis] tool ${t.name} threw:`, r.err.message);
+      out = { error: 'That data could not be read just now.' };
+      keys.ownerOnly();
+    } else {
+      // Its keys: `used` when the tool gave them; none, or an empty
+      // list outside share_.USED_EMPTY_OK, is the owner's only.
+      try { keys.took(out); }
+      catch (err) {
+        console.error(`[mathis] tool ${t.name} threw:`, err.message);
+        out = { error: 'That data could not be read just now.' };
+        keys.ownerOnly();
+      }
+    }
+    toolLog.push({ name: String(t.name).slice(0, 40), ms: r.ms });
+
+    // The library ids a library tool showed on this turn: a filing tool
+    // may name one of these by id (PR 1F), and no other. A job file's
+    // read is also a 'library' digest, but its ids are vault ids.
+    if (out && out.digest && out.digest.kind === 'library' && LIBRARY_TOOL_NAMES.has(t.name)) {
+      for (const r of out.digest.results || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
+      // Documents a search found by name (a widget that lists them): read
+      // through the same rule, and shown this turn the same way.
+      for (const r of out.digest.names || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
+      if (out.digest.document && Number.isSafeInteger(Number(out.digest.document.id))) seenLibraryIds.add(Number(out.digest.document.id));
+    }
+    // Library files a folder's listing or a find by name showed (never a
+    // job document's id: those are vault ids).
+    if (out && out.digest && out.digest.kind === 'browse') {
+      for (const id of browse_.libraryIds(out.digest)) seenLibraryIds.add(id);
+    }
+    if (require('../lib/mathis-plan-tools').NAMES.includes(t.name)) plansReadThisTurn = true;
+    if (out && out.help) {
+      // Help is text, not figures: nothing goes to the browser, because
+      // there is no table to draw and the answer itself is the whole of it.
+      return { type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(out.help) };
+    } else if (out && out.digest) {
+      // How the read reaches the screen (tools_.presentFor, T1): rows the
+      // user asked to see (show "table"), and files and sources they
+      // asked to open, are drawn under the reply; a read the answer was
+      // built from is kept closed under it, opened on request
+      // (`ondemand`, only to a widget that claims it: any other copy
+      // draws it as figures, as before, notes and all); a read only to find
+      // something (show 'check', or a job search that matched nothing)
+      // goes as a lookup, which no widget draws. The model is handed
+      // every result either way. A file the user asked to see (show
+      // "file", a widget that claims 'preview'): its figures say so, and
+      // the widget shows the file itself under the reply. A claim about
+      // the screen, never a permission: the file opens only through its
+      // own read rule.
+      const present = tools_.presentFor(t.name, t.input, out.digest, { previews, ondemand: keepsOnRequest });
+      shownCount[present] = (shownCount[present] || 0) + 1;
+      if (present === 'check') sink.lookup(clientDigest(out.digest));
+      else if (present === 'file') sink.figures({ ...clientDigest(out.digest), present: 'file' });
+      else if (present === 'table') sink.figures(clientDigest(out.digest));
+      else sink.onDemand(clientDigest(out.digest));
+      // A library result reaches the model as facts plus one fenced
+      // OUTSIDE MATERIAL block (libraryForModel): no word of a document
+      // travels outside the fence. A job file's read is the same kind.
+      // A folder's listing or a find by name the same way: every folder,
+      // file and job name, every path and uploader inside the fence
+      // (browseForModel), the facts beside it.
+      const content = out.digest.kind === 'library'
+        ? tools_.libraryForModel(out.digest, outsideCode)
+        : out.digest.kind === 'browse'
+          ? tools_.browseForModel(out.digest, outsideCode)
+          // A plan set's titles, sheet text and review: inside the fence (plansForModel).
+          : out.digest.kind === 'plans'
+            ? tools_.plansForModel(out.digest, outsideCode)
+            : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
+      if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
+      return { type: 'tool_result', tool_use_id: t.id, content };
+    } else if (t.name === 'make_document' && out && out.draft) {
+      // A draft made (doc-make.js): its card to a console that claims
+      // 'make' (the only one offered the tool), one line to the model.
+      if (renders.includes('make') && typeof sink.made === 'function') sink.made(out.draft);
+      return { type: 'tool_result', tool_use_id: t.id, content: String(out.modelText || 'Draft made.') };
+    } else {
+      const why = String((out && out.error) || 'No data.');
+      // A job name typed a little wrong (the data engine's correction,
+      // mathis-data/engine.js jobNameCorrection) is the model's to ask
+      // again, not a question the turn could not answer: it stays out of
+      // mathis_gaps, which orders the remaining work by what failed. So
+      // does a file make_document refused (its own words, a limit, the
+      // time): the model's to say or to fix, and its words may carry a
+      // figure the model wrote.
+      if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
+        noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
+          (t.input && t.input.division) || null, why);
+      }
+      return { type: 'tool_result', tool_use_id: t.id, is_error: true, content: why };
+    }
+  };
+  // One read, never throwing: what it returned or what it threw, and how
+  // long it took.
+  const readOnce = async (ctx, t) => {
+    const at = clock.now();
+    try { return { out: await tools_.runTool(ctx, t.name, t.input), ms: clock.now() - at }; }
+    catch (err) { return { err, ms: clock.now() - at }; }
+  };
+
   try {
     for (let call = 0; call < MAX_MODEL_CALLS; call++) {
       // Tools stay in the request even when no more may be called. Removing
@@ -1678,6 +1793,14 @@ module.exports = async (req, res) => {
       // Whether this round showed a step (a read or a card): only then is
       // "Working it out" said after it (W1).
       let steppedThisRound = false;
+      // R3: a round whose every call is a plain read runs its reads at the
+      // same time. Keys, the budget and time checks and the step labels go
+      // first, in call order; the results are handled after, in call order,
+      // and the tool_results keep the tool_use order. A round holding
+      // anything else (a change tool, make_document, a plan tool, a job
+      // file's read, a library document's read) runs one by one, as ever.
+      const together = turn.toolUses.length > 1 && turn.toolUses.every(t => PARALLEL_READS.has(t.name));
+      const pending = [];
       for (const t of turn.toolUses) {
         // This call's keys, under ref d1, d2, … in call order, errors and
         // refusals included.
@@ -1787,97 +1910,23 @@ module.exports = async (req, res) => {
         const callCtx = t.name === 'read_job_document'
           ? { ...c, deadlineAt: startedAt + FUNCTION_LIMIT_MS - SAVE_RESERVE_MS - 2 * Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) }
           : c;
-        let out;
-        const toolStartedAt = clock.now();
-        try {
-          out = await tools_.runTool(callCtx, t.name, t.input);
-          // Its keys: `used` when the tool gave them; none, or an empty
-          // list outside share_.USED_EMPTY_OK, is the owner's only.
-          keys.took(out);
+        if (together) {
+          // Started now, handled after the loop in call order: its place in
+          // the tool_results is kept. Its results for make_document go in a
+          // list of its own, numbered into the turn's in call order after.
+          const own = Array.isArray(c.turnResults) ? [] : null;
+          pending.push({ t, keys, at: results.length, own, run: readOnce(own ? { ...callCtx, turnResults: own } : callCtx, t) });
+          results.push(null);
+          continue;
         }
-        catch (err) {
-          console.error(`[mathis] tool ${t.name} threw:`, err.message);
-          out = { error: 'That data could not be read just now.' };
-          keys.ownerOnly();
-        }
-        toolLog.push({ name: String(t.name).slice(0, 40), ms: clock.now() - toolStartedAt });
-
-        // The library ids a library tool showed on this turn: a filing tool
-        // may name one of these by id (PR 1F), and no other. A job file's
-        // read is also a 'library' digest, but its ids are vault ids.
-        if (out && out.digest && out.digest.kind === 'library' && LIBRARY_TOOL_NAMES.has(t.name)) {
-          for (const r of out.digest.results || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
-          // Documents a search found by name (a widget that lists them): read
-          // through the same rule, and shown this turn the same way.
-          for (const r of out.digest.names || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
-          if (out.digest.document && Number.isSafeInteger(Number(out.digest.document.id))) seenLibraryIds.add(Number(out.digest.document.id));
-        }
-        // Library files a folder's listing or a find by name showed (never a
-        // job document's id: those are vault ids).
-        if (out && out.digest && out.digest.kind === 'browse') {
-          for (const id of browse_.libraryIds(out.digest)) seenLibraryIds.add(id);
-        }
-        if (require('../lib/mathis-plan-tools').NAMES.includes(t.name)) plansReadThisTurn = true;
-        if (out && out.help) {
-          // Help is text, not figures: nothing goes to the browser, because
-          // there is no table to draw and the answer itself is the whole of it.
-          results.push({ type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(out.help) });
-        } else if (out && out.digest) {
-          // How the read reaches the screen (tools_.presentFor, T1): rows the
-          // user asked to see (show "table"), and files and sources they
-          // asked to open, are drawn under the reply; a read the answer was
-          // built from is kept closed under it, opened on request
-          // (`ondemand`, only to a widget that claims it: any other copy
-          // draws it as figures, as before, notes and all); a read only to find
-          // something (show 'check', or a job search that matched nothing)
-          // goes as a lookup, which no widget draws. The model is handed
-          // every result either way. A file the user asked to see (show
-          // "file", a widget that claims 'preview'): its figures say so, and
-          // the widget shows the file itself under the reply. A claim about
-          // the screen, never a permission: the file opens only through its
-          // own read rule.
-          const present = tools_.presentFor(t.name, t.input, out.digest, { previews, ondemand: keepsOnRequest });
-          shownCount[present] = (shownCount[present] || 0) + 1;
-          if (present === 'check') sink.lookup(clientDigest(out.digest));
-          else if (present === 'file') sink.figures({ ...clientDigest(out.digest), present: 'file' });
-          else if (present === 'table') sink.figures(clientDigest(out.digest));
-          else sink.onDemand(clientDigest(out.digest));
-          // A library result reaches the model as facts plus one fenced
-          // OUTSIDE MATERIAL block (libraryForModel): no word of a document
-          // travels outside the fence. A job file's read is the same kind.
-          // A folder's listing or a find by name the same way: every folder,
-          // file and job name, every path and uploader inside the fence
-          // (browseForModel), the facts beside it.
-          const content = out.digest.kind === 'library'
-            ? tools_.libraryForModel(out.digest, outsideCode)
-            : out.digest.kind === 'browse'
-              ? tools_.browseForModel(out.digest, outsideCode)
-              // A plan set's titles, sheet text and review: inside the fence (plansForModel).
-              : out.digest.kind === 'plans'
-                ? tools_.plansForModel(out.digest, outsideCode)
-                : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
-          if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
-          results.push({ type: 'tool_result', tool_use_id: t.id, content });
-        } else if (t.name === 'make_document' && out && out.draft) {
-          // A draft made (doc-make.js): its card to a console that claims
-          // 'make' (the only one offered the tool), one line to the model.
-          if (renders.includes('make') && typeof sink.made === 'function') sink.made(out.draft);
-          results.push({ type: 'tool_result', tool_use_id: t.id, content: String(out.modelText || 'Draft made.') });
-        } else {
-          const why = String((out && out.error) || 'No data.');
-          // A job name typed a little wrong (the data engine's correction,
-          // mathis-data/engine.js jobNameCorrection) is the model's to ask
-          // again, not a question the turn could not answer: it stays out of
-          // mathis_gaps, which orders the remaining work by what failed. So
-          // does a file make_document refused (its own words, a limit, the
-          // time): the model's to say or to fix, and its words may carry a
-          // figure the model wrote.
-          if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
-            noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
-              (t.input && t.input.division) || null, why);
-          }
-          results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true, content: why });
-        }
+        results.push(readResult(t, keys, await readOnce(callCtx, t)));
+      }
+      if (pending.length) {
+        const ran = await Promise.all(pending.map(x => x.run));
+        pending.forEach((x, i) => {
+          if (x.own) for (const e of x.own) c.turnResults.push({ ...e, handle: `q${c.turnResults.length + 1}` });
+          results[x.at] = readResult(x.t, x.keys, ran[i]);
+        });
       }
       messages.push({ role: 'user', content: results });
       // The reads are done and the next call is writing the answer (or
@@ -2016,6 +2065,7 @@ module.exports.DAILY_TURN_CAP    = DAILY_TURN_CAP;
 module.exports.MAX_MESSAGE_CHARS = MAX_MESSAGE_CHARS;
 module.exports.MAX_MODEL_CALLS   = MAX_MODEL_CALLS;
 module.exports.MAX_TOOL_CALLS    = MAX_TOOL_CALLS;
+module.exports.PARALLEL_READS    = PARALLEL_READS;
 module.exports.WALL_BUDGET_MS    = WALL_BUDGET_MS;
 module.exports.FUNCTION_LIMIT_MS = FUNCTION_LIMIT_MS;
 module.exports.SAVE_RESERVE_MS   = SAVE_RESERVE_MS;
