@@ -41,8 +41,9 @@
  *     calls) under this page shows no folder controls and never uploads into
  *     a folder, yet each file's who-can-read and Re-file still follow its
  *     folder; the paperclip's private top-level upload is unchanged;
- *   - a document picked on the neuron map's Documents card opens the drawer
- *     on the folder that holds it (as the endpoint now has it), focused;
+ *   - (a document picked on the neuron map's Documents card opened the
+ *     drawer on its folder; the map is gone with the plain page, m38, and
+ *     that way in with it: section 13 is retired);
  *   - the focus is never dropped to the page: a row deleted or moved away
  *     hands it to the row beside it, a form closed hands it to its button;
  *   - lines name a folder as the endpoint saved it; an upload into a folder
@@ -64,7 +65,7 @@
  *     included) asks for a new check;
  *     the keyboard reaches all of it and the focus is never dropped.
  *
- * Harness: a stub server serving the repository's own page, widget and map,
+ * Harness: a stub server serving the repository's own page and widget,
  * answering /api/ai/mathis-library per the folders contract with invented
  * folders and files (nothing here is DataWatch data). The test runs against
  * whatever files sit beside it: copied into a worktree of an older commit, it
@@ -351,14 +352,12 @@ function startStub() {
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/old/mathis.html' && S.oldPageAvailable) return file(res, OLD_PAGE, 'text/html; charset=utf-8');
     if (p === '/old/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/old/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p === '/mathis.js') {
       // 'm6': today's widget with the clear-out calls taken away, as a copy
       // cached from before them (folders, no folderClear).
       if (S.widget === 'm6') return file(res, src('mathis.js').toString('utf8').replace(/\b(folderClearCheck|folderClear): function/g, (m, k) => '_no_' + k + ': function'), 'text/javascript; charset=utf-8');
       return file(res, S.widget === 'older' ? OLD.src : src('mathis.js'), 'text/javascript; charset=utf-8');
     }
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
   return new Promise(r => server.listen(0, '127.0.0.1', () => r({ server, S, base: 'http://127.0.0.1:' + server.address().port })));
@@ -420,6 +419,8 @@ async function main(chromium) {
   }
   const close = p => p.context().close();
   async function openDrawer(p) {
+    // The Library is at the chats column's foot: behind the menu button under 900 px.
+    if (!(await p.isVisible('#openLibrary')) && await p.isVisible('#openHistory')) { await p.click('#openHistory'); await p.waitForTimeout(250); }
     await p.click('#openLibrary');
     await p.waitForFunction(() => document.body.classList.contains('library')
       && document.querySelectorAll('#libList > li').length > 0, null, { timeout: 5000 });
@@ -884,11 +885,17 @@ async function main(chromium) {
     await p.keyboard.press('Escape');
     await p.keyboard.press('Escape');
     ok('Escape, again, closes the drawer', await p.evaluate(() => !document.body.classList.contains('library')));
-    await p.focus('#openHistory');
-    await p.keyboard.press('Enter');
-    ok('  (the History drawer the same: the focus on its close button, at once)',
-      await p.evaluate(() => document.activeElement === document.getElementById('closeHistory')));
-    await p.keyboard.press('Escape');
+    // The chats: a column always there on a desk (nothing to open); under
+    // 900 px a drawer whose close button takes the focus at once.
+    if (await p.isVisible('#openHistory')) {
+      await p.focus('#openHistory');
+      await p.keyboard.press('Enter');
+      ok('  (the chats drawer the same: the focus on its close button, at once)',
+        await p.evaluate(() => document.activeElement === document.getElementById('closeHistory')));
+      await p.keyboard.press('Escape');
+    } else {
+      ok('  (the chats are a column here, always shown: nothing to open)', await p.isVisible('#drawer'));
+    }
     ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
   });
@@ -1467,44 +1474,9 @@ async function main(chromium) {
     await close(p);
   });
 
-  // ── 13. A document picked on the map ─────────────────────────────────────
-  await section('a document picked on the map opens the drawer on the folder that holds it', async () => {
-    const p = await open({ drawer: false });
-    await p.waitForFunction(() => document.body.classList.contains('has-map'), null, { timeout: 8000 });
-    const focusedRow = () => p.evaluate(() => { const li = document.activeElement && document.activeElement.closest('#libList > li'); return li ? li.dataset.key : null; });
-    // Shows the Documents card (the keyboard shows it), clicks the title on
-    // it, and waits for the drawer to have read the list.
-    async function pick(title) {
-      await p.evaluate(() => document.activeElement && document.activeElement.blur());
-      await p.mouse.move(5, 5);
-      await p.locator('button.mn-node.docs').first().focus();
-      await p.waitForFunction(t => [...document.querySelectorAll('.mn-card-list button')].some(b => b.textContent.includes(t)), title, { timeout: 4000 });
-      await andReload(p, () => p.evaluate(t => [...document.querySelectorAll('.mn-card-list button')].find(b => b.textContent.includes(t)).click(), title));
-    }
-    await pick('Sample quote 14.pdf');
-    ok('a file in "Sample quotes", picked on the map: the drawer opens there, not at the top',
-      await p.evaluate(() => document.body.classList.contains('library')) && JSON.stringify(await crumbs(p)) === JSON.stringify(['Library', 'Sample quotes']),
-      JSON.stringify(await crumbs(p)));
-    ok('  its row is listed, and has the focus', (await rows(p)).some(x => x.key === 'd:202') && (await focusedRow()) === 'd:202', await focusedRow());
-    await p.click('#libCrumbs button.lib-crumb:text-is("Library")');
-    await p.waitForTimeout(60);
-    await openF(p, 104);
-    ok('  (the drawer left in "My drafts")', JSON.stringify(await crumbs(p)) === JSON.stringify(['Library', 'My drafts']));
-    await p.click('#closeLibrary');
-    await pick('Sample price list.pdf');
-    ok('a file at the top, picked while the drawer was left in "My drafts": the drawer opens at the top, on it',
-      (await crumbs(p)) === null && (await rows(p)).some(x => x.key === 'd:201') && (await focusedRow()) === 'd:201',
-      JSON.stringify([await crumbs(p), await focusedRow()]));
-    // Moved since the map was drawn: the drawer follows it as the endpoint has it now.
-    S.lib.docs.find(d => d.id === 202).folderId = 102;
-    await p.click('#closeLibrary');
-    await pick('Sample quote 14.pdf');
-    ok('a file moved since the map was drawn: the drawer opens where it is now ("2026"), on it',
-      JSON.stringify(await crumbs(p)) === JSON.stringify(['Library', 'Sample quotes', '2026']) && (await focusedRow()) === 'd:202',
-      JSON.stringify([await crumbs(p), await focusedRow()]));
-    ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
-    await close(p);
-  });
+  // ── 13. (Retired: a document picked on the map's Documents card opened
+  // the drawer on its folder. The plain page, m38, draws no map, and the
+  // Library opens from the chats column's foot as before.) ───────────────
 
   // ── 14. A listing cut off at its cap ─────────────────────────────────────
   await section('a listing cut off at its cap never calls a folder empty', async () => {

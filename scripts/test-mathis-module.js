@@ -1205,9 +1205,11 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // m29: "This morning" (renderBriefing, from ?briefing=1). m30: that card
   // folded to one line on the Mathis page (renderBriefing's `line`). m31: the
   // open tab sent from the pages with no .tab-panel (activeTabOf), and the
-  // Safety Center's panel following its Sign-Off Report tab (drawMode).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, and the open tab on every page, by its own URL (v=m31)',
-    /<script src="mathis\.js\?v=m31" defer><\/script>/.test(pageHtml) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // Safety Center's panel following its Sign-Off Report tab (drawMode). m38:
+  // the plain page (no site plan): "Ask about" opens the page's own menu
+  // (onOpenScope given its control), and the row reads "All divisions".
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, and "Ask about" opening the page\'s own menu, by its own URL (v=m38)',
+    /<script src="mathis\.js\?v=m38" defer><\/script>/.test(pageHtml) && /api\.onOpenScope\(ch\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)
@@ -1320,7 +1322,8 @@ console.log('\n══════════ sharing on the page ════�
   // AND the widget can show a shared conversation.
   assert('sharing is on only with sharedWithMe in the list and openShared in the widget',
     /shareOn = Array\.isArray\(j\.sharedWithMe\) && Boolean\(window\.Mathis\) && typeof window\.Mathis\.openShared === 'function'/.test(pageScript));
-  assert('  and the map is still handed only one\'s own conversations', /m\.setThreads\(threads, /.test(pageScript) && !/setThreads\([^)]*sharedRows/.test(pageScript));
+  // The plain page (m38) draws no site plan, so no list is handed to one.
+  assert('  and no list of conversations is handed to a site plan (there is none)', !/setThreads\(/.test(pageScript) && !/MathisNeurons/.test(pageScript));
   assert('the widget\'s onTurn passes the done frame\'s sharedUnseen and whether an answer came',
     /api\.onTurn\(state\.threadId, turnDone\.sharedUnseen, turnDone\.answered\)/.test(widget)
       && /if \(typeof payload\.sharedUnseen === 'number' && isFinite\(payload\.sharedUnseen\)\) turnDone\.sharedUnseen = payload\.sharedUnseen;/.test(widget));
@@ -1576,7 +1579,8 @@ if (!JSDOM) {
   assert('"What I can read" names this login\'s divisions', dts.join() === 'Turf Management,Paving', dts.join());
 
   // ── history: titles are text
-  const items = [...doc.querySelectorAll('#threads li')];
+  // (Each chat's row; the day headings between them are rows of their own.)
+  const items = [...doc.querySelectorAll('#threads li[data-id]')];
   assert('earlier conversations are listed', items.length === 2);
   assert('  a title somebody typed is shown as text, never run as markup',
     items[0].querySelector('.t-open').textContent === HOSTILE && !doc.querySelector('#threads img') && !win.__pwned);
@@ -1685,9 +1689,10 @@ if (!JSDOM) {
     assert(`openThread refuses an id of ${String(bad)}`, M.openThread(bad, []) === false);
   }
 
-  // ── the history drawer
+  // ── the chats: a drawer behind the bar's menu button where the column is
+  // not always shown (jsdom has no matchMedia, so as under 900 px)
   doc.getElementById('openHistory').click();
-  assert('History opens the drawer', doc.body.classList.contains('history')
+  assert('the menu button opens the chats', doc.body.classList.contains('history')
     && doc.getElementById('openHistory').getAttribute('aria-expanded') === 'true');
   doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }));
   assert('  and Escape closes it', !doc.body.classList.contains('history'));
@@ -1697,11 +1702,11 @@ if (!JSDOM) {
   p.state.confirm = false;
   p.calls.length = 0;
   await settle();
-  doc.querySelectorAll('#threads li')[1].querySelector('.t-del').click();
+  doc.querySelectorAll('#threads li[data-id]')[1].querySelector('.t-del').click();
   await settle();
   assert('a delete waits for the user to confirm', !p.calls.some(c => c.method === 'DELETE'));
   p.state.confirm = true;
-  doc.querySelectorAll('#threads li')[1].querySelector('.t-del').click();
+  doc.querySelectorAll('#threads li[data-id]')[1].querySelector('.t-del').click();
   await settle();
   const del = p.calls.find(c => c.method === 'DELETE');
   assert('  and then deletes that conversation', del && del.url === '/api/ai/mathis-module?id=42', del && del.url);
@@ -1749,7 +1754,7 @@ if (!JSDOM) {
     assert('(an answer is arriving)', RM.busy() === true);
     r.doc.getElementById('openHistory').click();
     await settle();
-    const li = [...r.doc.querySelectorAll('#threads li')].find(x => x.querySelector('.t-open').textContent === 'Hours by job');
+    const li = [...r.doc.querySelectorAll('#threads li[data-id]')].find(x => x.querySelector('.t-open').textContent === 'Hours by job');
     li.querySelector('.t-del').click();
     await settle();
     assert('deleting the open conversation mid-answer lets go of its id at once',
@@ -2012,7 +2017,7 @@ if (!JSDOM) {
     await settle();
     const s3 = shownIn(some.doc);
     assert('a re-read that fails keeps the list already read, marked as possibly out of date',
-      some.doc.querySelectorAll('#threads li').length === 2 && /may be out of date/.test(s3.failed) && !s3.empty,
+      some.doc.querySelectorAll('#threads li[data-id]').length === 2 && /may be out of date/.test(s3.failed) && !s3.empty,
       JSON.stringify(s3));
     some.state.listFail = false;
     some.doc.getElementById('closeHistory').click();
@@ -2024,13 +2029,13 @@ if (!JSDOM) {
 
   // ── pins in the drawer
   {
-    const ids = (d, sel) => [...d.querySelectorAll(sel + ' > li')].map(li => Number(li.dataset.id));
+    const ids = (d, sel) => [...d.querySelectorAll(sel + ' > li[data-id]')].map(li => Number(li.dataset.id));
     const shown = (d, id) => { const e = d.getElementById(id); return Boolean(e && !e.hidden); };
     // An older server: no `pinned` on any conversation. The drawer is as it was.
     const old = await boot({ threads: THREADS });
     old.doc.getElementById('openHistory').click();
     await settle();
-    assert('against a server without pins: no pin buttons, no headings, one list as before',
+    assert('against a server without pins: no pin buttons, no Pinned heading, one list as before (under its days)',
       !old.doc.querySelector('.t-pin') && !shown(old.doc, 'threadsPinnedHead') && !shown(old.doc, 'threadsHead')
         && !shown(old.doc, 'threadsPinned') && ids(old.doc, '#threads').join() === '41,42', ids(old.doc, '#threads').join());
 
@@ -2051,11 +2056,11 @@ if (!JSDOM) {
     d.getElementById('openHistory').click();
     await settle();
     const text = sel => (d.querySelector(sel) || {}).textContent;
-    assert('the drawer is headed "Conversations"', /^\s*Conversations\s*$/.test(text('#drawer .drawer-head span') || '')
-      && d.getElementById('drawer').getAttribute('aria-label') === 'Conversations');
-    assert('with pins: a Pinned section on top, then Yours, each in the server\'s order',
+    assert('the chats are a nav named "Chats"', d.getElementById('drawer').getAttribute('aria-label') === 'Chats'
+      && d.getElementById('drawer').tagName === 'NAV');
+    assert('with pins: a Pinned section on top, then the rest under their days, each in the server\'s order',
       shown(d, 'threadsPinnedHead') && text('#threadsPinnedHead') === 'Pinned'
-        && shown(d, 'threadsHead') && text('#threadsHead') === 'Yours'
+        && Boolean(d.querySelector('#threads > li.t-day'))
         && ids(d, '#threadsPinned').join() === '51,52' && ids(d, '#threads').join() === '50,53'
         && (d.getElementById('threadsPinnedHead').compareDocumentPosition(d.getElementById('threads')) & 4),
       ids(d, '#threadsPinned').join() + ' / ' + ids(d, '#threads').join());
@@ -2107,7 +2112,7 @@ if (!JSDOM) {
 
     // All unpinned: no headings, one list again (with its pin buttons).
     for (const id of ids(d, '#threadsPinned')) { pinOf(id).click(); await settle(); }
-    assert('with nothing pinned the headings go, and every row is under one list',
+    assert('with nothing pinned the Pinned heading goes, and every row is under one list',
       !shown(d, 'threadsPinnedHead') && !shown(d, 'threadsHead') && !shown(d, 'threadsPinned') && ids(d, '#threads').length === 4 && d.querySelectorAll('.t-pin').length === 4);
     }
   }
@@ -2656,8 +2661,8 @@ if (!JSDOM) {
       });
       const { win, doc } = p;
       const openBtn = doc.getElementById('openLibrary');
-      assert('the page has a Library button beside History, shown once the widget offers the library',
-        openBtn && !openBtn.hidden && openBtn.nextElementSibling && openBtn.nextElementSibling.id === 'openHistory');
+      assert('the page has a Library button at the foot of the chats column, shown once the widget offers the library',
+        openBtn && !openBtn.hidden && Boolean(openBtn.closest('#drawer .side-foot')));
       doc.getElementById('openHistory').click();
       openBtn.click();
       await until(() => doc.querySelectorAll('#libList li').length === 3);

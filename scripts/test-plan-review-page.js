@@ -374,8 +374,8 @@ async function main(chromium) {
   }
   async function openDrawer(p) {
     const before = S.log.length;
-    await p.waitForSelector('#openLibrary:not([hidden])');
-    await p.click('#openLibrary');
+    await p.waitForSelector('#openLibrary:not([hidden])', { state: 'attached' });
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.body.classList.contains('library'));
     await waitFor(() => S.log.slice(before).some(e => e.method === 'GET' && e.url === '/api/ai/mathis-library'));
     await p.waitForTimeout(300);

@@ -764,7 +764,7 @@ async function sectionConsole() {
   // One whose text could be read, dropped with the Library drawer open: the
   // drawer is read again after the upload, and the line saying Mathis reads
   // the text instead stays (it is no "file only" line to take away).
-  await page2.click('#openLibrary');
+  await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(page2); // the Library: at the chats column's foot, behind the menu button under 900 px
   await page2.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false');
   READER.text = true;
   try {
@@ -965,7 +965,7 @@ async function sectionReadAgain() {
   const ctx = await newContext();
   const page = await openConsole(ctx, 'pat.s');
   try {
-    await page.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(page); // the Library: at the chats column's foot, behind the menu button under 900 px
     await page.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false');
     // Dropped while the reader's Chromium does not start: no copies, refused for its size.
     const shot = png(1500, 12000, 'again long');

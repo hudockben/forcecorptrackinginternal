@@ -11,7 +11,7 @@
  *      ONLY=<words> runs the sections whose names hold those words.
  *
  * What it holds the page to (PLAN-share §8.3, the lane's tests table):
- *   - the drawer: Pinned (own, then shared), Yours, Shared with me; a muted
+ *   - the chats column: Pinned (own, then shared), the days, Shared with me; a muted
  *     "Shared" on own shared rows, "from <username>" and a green "New" on
  *     shared ones; the empty line; the map handed only own conversations,
  *     in the server's order;
@@ -189,13 +189,6 @@ function startStub() {
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const file = (res, body, type) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   const readBody = req => new Promise(r => { let raw = ''; req.on('data', c => { raw += c; }); req.on('end', () => { try { r(JSON.parse(raw)); } catch { r(null); } }); });
-  const MAP = () => src('mathis-neurons.js').toString('utf8') + '\n;(function () {\n'
-    + '  var N = window.MathisNeurons; if (!N || typeof N.mount !== "function") return;\n'
-    + '  var mount = N.mount; window.__mapLists = [];\n'
-    + '  N.mount = function () { var m = mount.apply(this, arguments);\n'
-    + '    if (m && typeof m.setThreads === "function") { var st = m.setThreads;\n'
-    + '      m.setThreads = function (l) { window.__mapLists.push((l || []).map(function (t) { return t.id; })); return st.apply(this, arguments); }; }\n'
-    + '    return m; };\n})();\n';
   const inRange = (sh, m) => (m.turnNo != null ? m.turnNo <= sh.throughTurn : m.id <= sh.throughMessageId);
   const shareOf = t => ({ shareId: t.share.shareId, version: t.share.version, visibility: t.share.visibility, division: t.share.division || null,
     minLevel: t.share.minLevel, people: t.share.people.map(p => ({ id: p.id, name: p.name })) });
@@ -389,7 +382,6 @@ function startStub() {
     }
     if (p === '/mathis.html') return file(res, S.page === 'old' ? OLD_PAGE : S.page === 's5' ? S5_PAGE : src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, S.widget === 'old' ? OLD_WIDGET : S.widget === 's5' ? S5_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, MAP(), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
   return new Promise(r => server.listen(0, '127.0.0.1', () => r({ server, S, base: 'http://127.0.0.1:' + server.address().port })));
@@ -460,7 +452,7 @@ async function main(chromium) {
   async function open(o = {}) { reset(o); return tab(o); }
   const close = p => p.context().close();
   const shown = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); return Boolean(e && !e.hidden && e.getClientRects().length); }, sel);
-  const ids = (p, sel) => p.$$eval(sel + ' > li', lis => lis.map(li => Number(li.dataset.id || 0)));
+  const ids = (p, sel) => p.$$eval(sel + ' > li[data-id]', lis => lis.map(li => Number(li.dataset.id || 0)));
   const posts = () => S.calls.filter(c => c.method === 'POST').map(c => c.body);
   const reads = re => S.calls.filter(c => c.method === 'GET' && re.test(c.url));
   const logText = p => p.evaluate(() => (document.getElementById('mathis-log') || {}).textContent || '');
@@ -469,21 +461,26 @@ async function main(chromium) {
     while (Date.now() - t0 < ms) { if (await fn()) return true; await p.waitForTimeout(25); }
     return Boolean(await fn());
   }
+  // The chats: a column always shown from 900 px wide; under that a drawer
+  // behind the bar's menu button (the page from before: History).
+  const menuShown = p => p.evaluate(() => { const b = document.getElementById('openHistory'); return Boolean(b && b.getClientRects().length && getComputedStyle(b).display !== 'none'); });
   async function drawer(p) {
+    if (!(await menuShown(p))) return;
     await p.click('#openHistory');
     await p.waitForFunction(() => document.body.classList.contains('history'), null, { timeout: 3000 });
     await p.waitForTimeout(250);
   }
+  async function closeDrawer(p) {
+    if (await p.evaluate(() => document.body.classList.contains('history'))) { await p.click('#closeHistory'); await p.waitForTimeout(250); }
+  }
   async function openOwn(p, id) {
-    await p.evaluate(() => { if (!document.body.classList.contains('history')) document.getElementById('openHistory').click(); });
-    await p.waitForTimeout(250);
+    if (!(await p.evaluate(() => document.body.classList.contains('history')))) await drawer(p);
     await p.click(`#threadLists li[data-id="${id}"] .t-open`);
     await p.waitForFunction(i => window.Mathis.threadId() === i && !document.body.classList.contains('history'), id, { timeout: 4000 });
     await p.waitForTimeout(100);
   }
   async function openTheirs(p, id) {
-    await p.evaluate(() => { if (!document.body.classList.contains('history')) document.getElementById('openHistory').click(); });
-    await p.waitForTimeout(250);
+    if (!(await p.evaluate(() => document.body.classList.contains('history')))) await drawer(p);
     await p.click(`#threadLists li[data-id="${id}"] .t-open`);
     await p.waitForFunction(i => window.Mathis.sharedId && window.Mathis.sharedId() === i, id, { timeout: 4000 });
     await p.waitForTimeout(150);
@@ -541,15 +538,16 @@ async function main(chromium) {
   });
 
   // ── 1. The drawer ────────────────────────────────────────────────────────
-  await section('the drawer: Pinned, Yours, Shared with me', async () => {
+  await section('the chats column: Pinned, the days, Shared with me', async () => {
     const p = await open();
     await drawer(p);
     ok('Pinned: own pinned first, then shared pinned', JSON.stringify(await ids(p, '#threadsPinned')) === '[208,301]', JSON.stringify(await ids(p, '#threadsPinned')));
-    ok('Yours: the rest of one\'s own, in the server\'s order', JSON.stringify(await ids(p, '#threads')) === '[207,206,205,204,203]', JSON.stringify(await ids(p, '#threads')));
+    ok('then the rest of one\'s own under their days, in the server\'s order', JSON.stringify(await ids(p, '#threads')) === '[207,206,205,204,203]'
+      && (await p.$$('#threads > li.t-day')).length >= 1, JSON.stringify(await ids(p, '#threads')));
     ok('"Shared with me": the rest shared with this person, in the server\'s order',
-      await shown(p, '#threadsSharedHead') && (await p.textContent('#threadsSharedHead')) === 'Shared with me'
+      await shown(p, '#threadsSharedHead') && (await p.evaluate(() => document.getElementById('threadsSharedHead').firstChild.textContent)) === 'Shared with me'
         && JSON.stringify(await ids(p, '#threadsShared')) === '[302,303]', JSON.stringify(await ids(p, '#threadsShared')));
-    const order = await p.evaluate(() => ['threadsPinnedHead', 'threadsHead', 'threadsSharedHead'].map(i => document.getElementById(i).getBoundingClientRect().top));
+    const order = await p.evaluate(() => [document.getElementById('threadsPinnedHead'), document.querySelector('#threads > li.t-day'), document.getElementById('threadsSharedHead')].map(e => e.getBoundingClientRect().top));
     ok('…drawn in that order, top to bottom', order[0] < order[1] && order[1] < order[2], JSON.stringify(order));
     const row = id => p.evaluate(i => {
       const li = document.querySelector(`#threadLists li[data-id="${i}"]`);
@@ -566,9 +564,6 @@ async function main(chromium) {
       r302.isNew === 'New' && r303.isNew === 'New' && r301.isNew === null && r302.newColor === GREEN, JSON.stringify([r302, r303]));
     ok('a shared row\'s × is "Remove from my list"; one\'s own keeps Delete', r302.del === 'Remove from my list' && r207.del === 'Delete this conversation');
     ok('every row has its pin', r302.pin && r207.pin && r301.pin);
-    await p.waitForFunction(() => window.__mapLists && window.__mapLists.length > 0, null, { timeout: 4000 }).catch(() => {});
-    const mapped = await p.evaluate(() => window.__mapLists && window.__mapLists[window.__mapLists.length - 1]);
-    ok('the map is handed only one\'s own conversations, in the server\'s order', JSON.stringify(mapped) === '[208,207,206,205,204,203]', JSON.stringify(mapped));
     // Pinning a shared one moves it into Pinned, after one's own.
     await p.hover('#threadLists li[data-id="303"] .t-open');
     await p.click('#threadLists li[data-id="303"] .t-pin');
@@ -580,10 +575,14 @@ async function main(chromium) {
     await close(p);
 
     // A long title on a shared row: cut with an ellipsis on its own line,
-    // with New, the date and the pin beside it; "from <owner>" under it.
+    // with New (and, under the pointer, the pin) beside it; "from <owner>"
+    // under it. The column shows no time on a row (the day headings say it).
     const LONG = 'Sample question about production by cost code across every invented job this week';
     const w = await open({ setup: s => { s.theirs[1].title = LONG; } });
     await drawer(w);
+    // Under the pointer, where a mouse shows the row's pin and ×.
+    await w.hover('#threadLists li[data-id="302"] .t-open');
+    await w.waitForTimeout(60);
     const geo = await w.evaluate(() => {
       const li = document.querySelector('#threadLists li[data-id="302"]');
       if (!li) return null;
@@ -596,9 +595,9 @@ async function main(chromium) {
     const sameLine = (a, b) => a && b && a.mid > b.top && a.mid < b.bottom;
     ok('a long title on a shared row (' + LONG.length + ' characters) is cut with an ellipsis on the first line',
       geo && geo.text === LONG && geo.cut && geo.ellipsis === 'ellipsis', JSON.stringify(geo));
-    ok('…and New, the date and the pin stay on that line, after it',
-      geo && sameLine(geo.isNew, geo.open) && sameLine(geo.when, geo.open) && sameLine(geo.pin, geo.open)
-        && geo.isNew.left >= geo.open.right - 1 && geo.when.left >= geo.isNew.right - 1 && geo.pin.left >= geo.when.right - 1, JSON.stringify(geo));
+    ok('…and New and the pin stay on that line, after it',
+      geo && sameLine(geo.isNew, geo.open) && sameLine(geo.pin, geo.open)
+        && geo.isNew.left >= geo.open.right - 1 && geo.pin.left >= geo.isNew.right - 1, JSON.stringify(geo));
     ok('…with "from <owner>" on line 2, under the title, inside the row',
       geo && geo.tag && geo.tag.top >= geo.open.bottom - 1 && geo.tag.bottom <= geo.li.bottom + 1 && geo.li.bottom - geo.li.top < 80, JSON.stringify(geo));
     ok('no page errors', w.errors.length === 0, w.errors.join(' | '));
@@ -635,8 +634,8 @@ async function main(chromium) {
     const p = await open();
     ok('no Share on a fresh panel (nothing answered yet)', !(await shown(p, '#shareThread')));
     await openOwn(p, 204);
-    ok('Share beside New for one\'s own conversation with an answer', await shown(p, '#shareThread')
-      && (await p.evaluate(() => document.getElementById('shareThread').previousElementSibling.id)) === 'newThread');
+    ok('Share in the bar for one\'s own conversation with an answer', await shown(p, '#shareThread')
+      && (await p.evaluate(() => Boolean(document.getElementById('shareThread').closest('.bar')))));
     await openTheirs(p, 301);
     ok('…and none on a conversation shared with this person (no re-sharing)', !(await shown(p, '#shareThread')));
     await p.click('#newThread');
@@ -962,7 +961,7 @@ async function main(chromium) {
       JSON.stringify(seen));
     await drawer(p);
     ok('…and its New goes', !(await p.$('#threadLists li[data-id="302"] .t-new')));
-    await p.click('#closeHistory');
+    await closeDrawer(p);
     await shot(p, 'share-view-1280');
     // A drop or paste is not taken, and Enter sends nothing.
     await p.evaluate(() => { const i = document.getElementById('mathis-input'); i.disabled = false; i.value = 'Should not go'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
@@ -1230,12 +1229,18 @@ async function main(chromium) {
   });
 
   // ── 11. The badge ────────────────────────────────────────────────────────
-  await section('the badge on History', async () => {
+  await section('the count of new shared chats', async () => {
     const p = await open();
-    const badge = () => p.evaluate(() => { const b = document.getElementById('historyBadge'); return b && !b.hidden ? { t: b.textContent, bg: getComputedStyle(b).backgroundColor } : null; });
+    // Beside "Shared with me" in the column; the same on the menu button's
+    // corner (shown under 900 px).
+    const badge = () => p.evaluate(() => {
+      const b = document.getElementById('sharedBadge'), h = document.getElementById('historyBadge');
+      if (!b || b.hidden) return h && !h.hidden ? { t: 'menu only: ' + h.textContent } : null;
+      return { t: b.textContent, bg: getComputedStyle(b).backgroundColor, same: !h.hidden && h.textContent === b.textContent, shown: b.getClientRects().length > 0 };
+    });
     const b1 = await badge();
     ok('from the list: 1 — the share that named this person beside a division counts; the division-only New one does not',
-      b1 && b1.t === '1' && b1.bg === GREEN, JSON.stringify(b1));
+      b1 && b1.t === '1' && b1.bg === GREEN && b1.same && b1.shown, JSON.stringify(b1));
     ok('…while both show New in the list', (await p.$$('#threadLists .t-new')).length === 2);
     S.countIs = 12;
     const show = () => p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
@@ -1267,7 +1272,7 @@ async function main(chromium) {
     const p = await open({ oldServer: true });
     await openOwn(p, 207);
     ok('a server whose list has no sharedWithMe: no Share, no shared section, no badge, no divider',
-      !(await shown(p, '#shareThread')) && !(await shown(p, '#threadsSharedHead')) && !(await shown(p, '#historyBadge'))
+      !(await shown(p, '#shareThread')) && !(await shown(p, '#threadsSharedHead')) && !(await shown(p, '#historyBadge')) && !(await shown(p, '#sharedBadge'))
         && !(await p.$('#mathis-log .mathis-shared-mark')));
     await drawer(p);
     ok('…no "Shared" or "from" tags; the empty line as before', !(await p.$('#threadLists .t-tag')) && !(await p.$('#threadLists .t-new')));
@@ -1278,7 +1283,7 @@ async function main(chromium) {
     const q = await open({ widget: 'old' });
     await openOwn(q, 207);
     ok('a widget without openShared: no Share, no shared section, no badge, no divider',
-      !(await shown(q, '#shareThread')) && !(await shown(q, '#threadsSharedHead')) && !(await shown(q, '#historyBadge'))
+      !(await shown(q, '#shareThread')) && !(await shown(q, '#threadsSharedHead')) && !(await shown(q, '#historyBadge')) && !(await shown(q, '#sharedBadge'))
         && !(await q.$('#mathis-log .mathis-shared-mark')));
     ok('no page errors', q.errors.length === 0, q.errors.join(' | '));
     await close(q);
@@ -1348,7 +1353,7 @@ async function main(chromium) {
     ok('the drawer\'s rows, tags and New stay inside it', rows.every(r => r <= dw + 0.5), JSON.stringify([rows, dw]));
     await shot(p, 'share-drawer-390');
     bad = bad.concat((await colours(p)).filter(c => purple(c[2])));
-    await p.click('#closeHistory');
+    await closeDrawer(p);
     await openTheirs(p, 302);
     bad = bad.concat((await colours(p)).filter(c => purple(c[2])));
     await shot(p, 'share-view-390');
@@ -1381,16 +1386,15 @@ async function main(chromium) {
       await close(f);
     }
 
-    // Narrow screens with the bar at its fullest: Share, Changes (a division
-    // admin), the synced dot (drawn as it is once the figures answer) and a
-    // count on History. Nothing past the screen's edge, no sideways scroll,
-    // and no button broken onto a second line (610: the count beside
-    // History again, above a phone's width). Each width again with the
-    // Library's green dot (files shared with this login not opened yet),
-    // which sits on the button's corner as History's count does, and
-    // neither reaches into the button beside it (the bar's gap is 1.6 px
-    // up to 480 px and none under 375 px beside Changes, so a corner 3 px
-    // past the edge sat on History, Changes or the synced dot).
+    // Narrow screens with the bar at its fullest (the plain page, m38): the
+    // menu button with the count of chats newly shared on its corner, the
+    // mark, Share, the synced dot (drawn as it is once the figures answer)
+    // and New chat. Changes (a division admin) and the Library are in the
+    // chats drawer now, the Library's green dot (files shared with this
+    // login not opened yet) beside it there, and the menu button's name
+    // says it. Nothing past the screen's edge, no sideways scroll, no button
+    // broken onto a second line, and the count on the menu button never
+    // reaching into the button beside it.
     const widths = [[320, true], [330, true], [344, true], [350, true], [360, true], [375, true], [481, true], [610, true],
       [320, false], [345, false], [360, false], [375, false], [414, false], [610, false]];
     for (const [w, admin, dot] of widths.map(x => x.concat(null)).concat(widths.map(x => x.concat(12)))) {
@@ -1406,22 +1410,19 @@ async function main(chromium) {
         sy.querySelector('.s-long').textContent = 'Synced 3 min ago';
         const vw = document.documentElement.clientWidth, bar = document.querySelector('.bar');
         const vis = [...bar.children].filter(e => !e.hidden && e.getClientRects().length && getComputedStyle(e).display !== 'none');
+        const menu = document.getElementById('openHistory');
         return { vw, sw: document.documentElement.scrollWidth,
           over: vis.filter(e => e.getBoundingClientRect().right > vw + 0.5).map(e => e.id || e.textContent.trim()),
-          tall: vis.filter(e => e.classList.contains('btn') && e.getBoundingClientRect().height > 34).map(e => e.id || e.textContent.trim()),
-          changes: !document.getElementById('openLog').hidden, share: !document.getElementById('shareThread').hidden,
+          tall: vis.filter(e => e.classList.contains('btn') && e.getBoundingClientRect().height > 44).map(e => e.id || e.textContent.trim()),
+          changes: !document.getElementById('openLog').hidden && Boolean(document.getElementById('openLog').closest('#drawer')),
+          share: !document.getElementById('shareThread').hidden,
+          menu: vis.includes(menu), name: menu.getAttribute('aria-label'),
           badge: document.getElementById('historyBadge').hidden ? '' : document.getElementById('historyBadge').textContent,
-          library: !document.getElementById('openLibrary').hidden,
+          library: !document.getElementById('openLibrary').hidden && Boolean(document.getElementById('openLibrary').closest('#drawer')),
           dot: document.getElementById('libDot').hidden ? '' : document.getElementById('libDot').textContent,
-          dotOn: (() => { const d = document.getElementById('libDot'), r = d.getBoundingClientRect(), l = document.getElementById('openLibrary').getBoundingClientRect();
-            return !d.hidden && r.width > 0 && r.right > l.right - 12 && r.right <= l.right + 6 && r.top < l.top + 6; })(),
-          // The Library's dot and History's count stay on their own button:
-          // none reaches into the next one (History, Changes), where its
-          // edge would take the tap and the next button's hover would
-          // paint over it.
           into: (() => {
             const out = [];
-            for (const id of ['libDot', 'historyBadge']) {
+            for (const id of ['historyBadge', 'menuDot']) {
               const d = document.getElementById(id);
               if (d.hidden || !d.getClientRects().length) continue;
               const r = d.getBoundingClientRect();
@@ -1436,9 +1437,10 @@ async function main(chromium) {
           })() };
       });
       ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the bar fits, Share and the count shown, nothing on two lines`,
-        m.share && m.changes === admin && m.badge === '9+' && m.library && m.dot === (dot != null ? String(dot) : '')
-          && m.sw <= m.vw && !m.over.length && !m.tall.length && (dot == null || w > 600 || m.dotOn), JSON.stringify(m));
-      ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the dot and the count stay on their own buttons, none reaching into the next`,
+        m.share && m.menu && m.changes === admin && m.badge === '9+' && m.library && m.dot === (dot != null ? String(dot) : '')
+          && /^Chats, 12 new shared with you/.test(m.name) && (dot == null || new RegExp(dot + ' files shared with you not opened yet').test(m.name))
+          && m.sw <= m.vw && !m.over.length && !m.tall.length, JSON.stringify(m));
+      ok(`${w} px${admin ? ', with Changes' : ''}${dot != null ? `, the Library dot showing ${dot}` : ''}: the count stays on the menu button, reaching into nothing beside it`,
         !m.into.length, JSON.stringify(m.into));
       if (w === 320 && admin) await shot(b, dot != null ? 'share-bar-320-admin-libdot' : 'share-bar-320-admin');
       await close(b);

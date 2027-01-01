@@ -33,7 +33,7 @@
  *   5. on the code before G7 the panel never claims 'action' (1 fails there);
  *      before the page's focus check left the panel's boxes out, 1's second
  *      card was read again only once the focus left the question box.
- * (6, the widget's pin, m20 now, is held by test-mathis-module.js, test-mathis-neurons-page.js
+ * (6, the widget's pin, m20 now, is held by test-mathis-module.js, test-mathis-plain-page-browser.js
  * and test-plan-upload-browser.js.)
  *   7. the floating panel (m20) is min(900px, the window less 120px) tall
  *      (it was 560px); a change card that lands is brought all into view
