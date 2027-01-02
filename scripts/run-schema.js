@@ -48,6 +48,10 @@ function statementsIn(file) {
 const PREBUILT_INDEXES = [
   { name: 'idx_dt_company_division_updated', table: 'daily_tracking',
     create: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_dt_company_division_updated ON daily_tracking (company_code, division, updated_at)' },
+  // Search over a person's own chats (Mathis, part 2): a GIN index over
+  // every message's words, which would hold the chats' writes while it builds.
+  { name: 'idx_mathis_messages_fts', table: 'mathis_messages',
+    create: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mathis_messages_fts ON mathis_messages USING GIN (to_tsvector('english', content))" },
 ];
 
 /** An index's state: true (valid), false (left invalid), or null (not there). */

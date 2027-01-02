@@ -353,10 +353,20 @@
       /* The row makes room for them (a title, and a shared row's New, give way). */
       .side .threads li[data-id]:hover, .side .threads li[data-id]:focus-within { padding-right: 60px; }
       .side .threads li:has(> .t-confirm) .t-pin, .side .threads li:has(> .t-confirm) .t-del { top: 17px; }
+      /* Rename's pencil, left of the pin, where this person may rename. */
+      .side .threads li .t-ren { position: absolute; top: 50%; transform: translateY(-50%); opacity: 0; right: 58px;
+        background: #eef1f5; border-radius: 6px; }
+      .side .threads li.on .t-ren { background: #e5eaf0; }
+      .side .threads li:hover .t-ren, .side .threads li:focus-within .t-ren { opacity: 1; }
+      .side .threads li.t-renames[data-id]:hover, .side .threads li.t-renames[data-id]:focus-within { padding-right: 88px; }
+      .side .threads li:has(> .t-confirm) .t-ren { top: 17px; }
     }
     @media (hover: none), (pointer: coarse) {
-      .side .threads li .t-pin, .side .threads li .t-del { opacity: 1; }
+      .side .threads li .t-pin, .side .threads li .t-del, .side .threads li .t-ren { opacity: 1; }
+      .t-ren { width: 32px; height: 32px; }
     }
+    .side .t-snip { font-size: 12px; padding: 0 10px; margin-bottom: 7px; }
+    .side .threads li.t-hit .t-open { padding-bottom: 1px; }
     .side .empty { padding: 0.4rem 1.1rem; }
     .side .t-note { padding: 0.2rem 1.1rem 0.5rem; }
     .side .h-badge { margin-left: 0.4rem; }
@@ -592,6 +602,42 @@
       font-size: 0.78rem; line-height: 1.45; color: var(--text); }
     .t-confirm[hidden] { display: none; }
     .t-confirm span { flex: 1 1 100%; }
+    /* Part 2. A chat started in a division page's small window: that
+       division's short name, in grey, where this login still holds it. */
+    .t-div { flex: 0 0 auto; font: 500 0.66rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572;
+      background: #eef1f5; border-radius: 5px; padding: 0 0.35rem; margin-right: 0.3rem; white-space: nowrap; }
+    .threads li:hover .t-div, .threads li.on .t-div { background: #e1e6ed; }
+    /* Rename: a pencil beside the pin, then a box in the row. Words the
+       server refuses are underlined in amber, with why under them. */
+    .t-ren {
+      flex: 0 0 auto; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none;
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--muted); cursor: pointer; opacity: 0;
+    }
+    .t-ren svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+    .threads li:hover .t-ren, .threads li:focus-within .t-ren, .t-ren:focus-visible { opacity: 1; }
+    .t-ren:hover { color: var(--text); background: rgba(18,24,33,0.07); }
+    .t-ren:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .t-rename .t-rename-in { flex: 1 1 100%; min-width: 0; font: 0.84rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text);
+      padding: 0.35rem 0.5rem; border: 1px solid #cfd6df; border-radius: 6px; background: #fff; }
+    .t-rename .t-rename-in:focus { outline: 2px solid var(--ring); outline-offset: -1px; border-color: transparent; }
+    .t-rename .t-rename-why { color: var(--amber); }
+    .t-rename .t-rename-typed { color: var(--text); }
+    .t-rename .t-rename-typed u { text-decoration: underline; text-decoration-color: var(--amber); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+    .t-rename .t-save { color: var(--accent); font-weight: 600; }
+    .t-rename .btn:disabled { cursor: progress; opacity: 0.6; }
+    /* "Show older" at the foot of this person's own chats. */
+    .t-older { display: block; margin: 2px 0 0; padding: 6px 10px; border: none; background: none; border-radius: 6px;
+      font: 12.5px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572; cursor: pointer; }
+    .t-older:hover { color: var(--text); background: #eef1f5; }
+    .t-older:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .t-older:disabled { cursor: progress; }
+    .t-older[hidden] { display: none; }
+    /* A search hit: its title, then the words around what matched. */
+    .threads li.t-hit { flex-wrap: wrap; }
+    .threads li.t-hit .t-open { flex: 1 1 0; padding-bottom: 0.1rem; }
+    .t-snip { order: 10; flex: 1 1 100%; min-width: 0; color: #5b6572; font-size: 0.74rem; line-height: 1.4; padding: 0 0.6rem; margin-bottom: 0.5rem;
+      overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
     .sh-red, .t-confirm .sh-red { color: #b91c1c; font-weight: 600; }
     .sh-red:hover:not(:disabled), .t-confirm .sh-red:hover { color: #991b1b; background: #fee2e2; }
     .h-badge { display: inline-block; min-width: 16px; height: 16px; margin-left: 0.3rem; padding: 0 4px; border-radius: 999px;
@@ -1072,6 +1118,14 @@
     #mathis-module .mathis-embed { color: var(--text); }
     /* Your own question: a pale green bubble (it was lavender). */
     #mathis-module .mathis-msg.me { background: #e6f5eb; color: var(--text); }
+    /* An answer's drawn words (mathis.js mdDraw, m41): headings in the ink of
+       the page's titles, code and quotes on pale slate, fine rules. */
+    #mathis-module .mathis-md h3, #mathis-module .mathis-md h4 { color: #0e131a; }
+    #mathis-module .mathis-md code { background: #f1f4f7; color: #1f2933; }
+    #mathis-module .mathis-md pre { background: #f7f9fb; border-color: var(--border); }
+    #mathis-module .mathis-md pre code { background: none; }
+    #mathis-module .mathis-md blockquote { border-left-color: #d5dbe3; color: var(--muted); }
+    #mathis-module .mathis-md hr { border-top-color: #e5e9ee; }
     #mathis-module .mathis-hello h2 { color: #0e131a; letter-spacing: -0.015em; }
     #mathis-module .mathis-sug { color: #444d5a; }
     #mathis-module .mathis-sug:hover { color: #0e131a; background: #f7fafe; }
@@ -1142,6 +1196,19 @@
     #mathis-module .mathis-act.off { color: #b91c1c; }
     #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #d7dde4; text-decoration: none; }
     #mathis-module .mathis-src .mathis-act:hover { border-color: #16a34a; }
+    /* The quiet row under an answer (m41): icons close together, a pressed
+       thumb filled (up in the app green, down in the text's ink); More's
+       items in the text's ink. */
+    #mathis-module .mathis-acts.mathis-quiet { gap: 2px; }
+    #mathis-module .mathis-ico:hover { text-decoration: none; background: #eff2f7; }
+    #mathis-module .mathis-thumb.up[aria-pressed="true"] { color: #15803d; }
+    #mathis-module .mathis-thumb.down[aria-pressed="true"] { color: var(--text); }
+    #mathis-module .mathis-more-menu .mathis-more-item { color: var(--text); font-size: 13px; white-space: normal; }
+    #mathis-module .mathis-more-menu .mathis-more-item:hover { text-decoration: none; background: #f3f5f8; }
+    /* "What went wrong?" and the long-question line take the page's own
+       colours through its variables (--card, --border, --text, --amber). */
+    #mathis-module .mathis-long button { border-color: #d5dbe3; background: #fff; }
+    #mathis-module .mathis-long .mathis-long-go { color: #15803d; }
     /* The row in the prompt box: "Ask about [All divisions ▾]", or the chosen
        divisions and Change (restyled under "The prompt box" above). */
     #mathis-module .mathis-focus { color: var(--muted); }
@@ -1427,10 +1494,17 @@
        button), its first-visit hint says "choose divisions to narrow your
        question" and never mentions a map; m39: a read the question did not
        ask to see waits under the answer in a closed "Show the data", with
-       what changes a figure's meaning in view beside it; m32-m37, m40 and
-       m41 are other work's). The site plan (mathis-neurons.js, n10 and
-       before) is gone: nothing is drawn behind the page. -->
-  <script src="mathis.js?v=m39" defer></script>
+       what changes a figure's meaning in view beside it; m41: controls
+       like Claude's — one quiet row of icons under every answer, reopened
+       ones too (Copy, thumbs up, thumbs down with "What went wrong?", and
+       More (⋯) holding "Show the figures I used" or "Ask again for today's
+       figures"), a question kept in the box with "Try again" when no answer
+       comes, questions of up to 12,000 characters with anything longer
+       offered as an attached text file, and New chat and the earlier words
+       in the small window; m32-m37 and m40 are other work's). The site plan
+       (mathis-neurons.js, n10 and before) is gone: nothing is drawn behind
+       the page. -->
+  <script src="mathis.js?v=m41" defer></script>
 </head>
 <body>
 
@@ -1468,12 +1542,13 @@
       <button class="btn side-x" id="closeHistory" type="button" aria-label="Close chats">&times;</button>
     </div>
     <button class="side-new" id="newThread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M12 7v10M7 12h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg><span>New chat</span></button>
-    <!-- Filters the chats listed below by their titles, as you type: only
-         those listed (the newest and the pinned ones), never a search of
-         every chat's words. -->
-    <div class="side-find" role="search" aria-label="Search chat titles">
+    <!-- Filters the chats listed below by their titles as you type, and
+         (part 2) a moment later searches what was said in all of this
+         person's own chats: the matches come under "Found in your chats",
+         each with a few words around what matched. -->
+    <div class="side-find" role="search" aria-label="Search your chats">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-      <input id="chatQ" type="search" placeholder="Search chat titles" aria-label="Search the titles of the chats listed" autocomplete="off" spellcheck="false" maxlength="200" aria-controls="threadLists">
+      <input id="chatQ" type="search" placeholder="Search your chats" aria-label="Search your chats: their titles, and what was said in them" autocomplete="off" spellcheck="false" maxlength="200" aria-controls="threadLists">
       <button class="side-clear" id="chatQClear" type="button" aria-label="Clear the search" hidden>&times;</button>
     </div>
     <div class="lib-sr" id="chatFindLive" role="status" aria-live="polite"></div>
@@ -1487,9 +1562,13 @@
         <h3 class="t-sec" id="threadsPinnedHead" hidden>Pinned</h3>
         <ul class="threads" id="threadsPinned" aria-labelledby="threadsPinnedHead" hidden></ul>
         <ul class="threads" id="threads" aria-label="Your chats"></ul>
+        <button class="t-older" id="threadsOlder" type="button" hidden>Show older</button>
         <h3 class="t-sec" id="threadsSharedHead" hidden>Shared with me<span class="h-badge" id="sharedBadge" aria-hidden="true" hidden></span></h3>
         <ul class="threads" id="threadsShared" aria-labelledby="threadsSharedHead" hidden></ul>
+        <h3 class="t-sec" id="threadsFoundHead" hidden>Found in your chats</h3>
+        <ul class="threads" id="threadsFound" aria-labelledby="threadsFoundHead" hidden></ul>
       </div>
+      <div class="empty" id="chatSearchNote" role="status" hidden></div>
       <div class="empty" id="chatNoMatch" hidden></div>
       <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
       <div class="empty" id="threadsFailed" role="status" hidden></div>
@@ -1701,6 +1780,8 @@
         if (!r.ok) {
           const err = new Error((j && j.error) || 'Request failed');
           err.status = r.status;
+          // The rest of the answer (Rename's refused words, part 2).
+          err.body = j && typeof j === 'object' ? j : null;
           throw err;
         }
         return j;
@@ -1815,6 +1896,9 @@
       at.className = 't-when';
       at.textContent = when(theirs ? t.sharedAt : t.updatedAt);
       li.appendChild(open);
+      // Part 2: a chat started in a division page's small window says which
+      // (in grey), where this login still holds that division.
+      if (!theirs && t.window === true && t.tag) li.appendChild(divTag(t.tag));
       if (shareOn) {
         const label = rowLabel(t, theirs);
         if (label.tag) {
@@ -1832,6 +1916,17 @@
         }
       }
       li.appendChild(at);
+      if (!theirs && renameOn) {
+        li.classList.add('t-renames');
+        const ren = document.createElement('button');
+        ren.type = 'button';
+        ren.className = 't-ren';
+        ren.setAttribute('aria-label', 'Rename');
+        ren.title = 'Rename';
+        ren.appendChild(renIcon());
+        ren.onclick = ev => { ev.stopPropagation(); askRename(t.id); };
+        li.appendChild(ren);
+      }
       if (pinsOn) {
         const pinned = t.pinned === true;
         const pin = document.createElement('button');
@@ -1854,7 +1949,273 @@
       del.onclick = ev => { ev.stopPropagation(); if (theirs) askHide(t.id); else deleteThread(t.id); };
       li.appendChild(del);
       if (theirs && hideAsking === t.id) li.appendChild(hideConfirm(t.id));
+      if (!theirs && renameAsking && renameAsking.id === t.id) li.appendChild(renameBox(t));
       return li;
+    }
+
+    function divTag(words) {
+      const tag = document.createElement('span');
+      tag.className = 't-div';
+      tag.textContent = words;              // a division's short name from the server: text
+      tag.title = 'Started in the ' + words + ' page\'s Mathis window';
+      return tag;
+    }
+
+    // ── Rename (part 2) ──
+    // A pencil on each of this person's own chats, where the server renames
+    // (its list carries `renaming`; an older server's does not, and there is
+    // no pencil). The box opens in the row, like Remove's. The server checks
+    // the title: at most 80 characters, and no numbers, dates, money or
+    // figure names; the words it refuses come back underlined, with why. On
+    // a test copy the box says renaming is off there.
+    let renameOn = false;
+    let renameSaves = false;
+    let renameAsking = null;      // { id, value, why, typed, refused, busy }
+    const RENAME_OFF_LINE = 'Renaming is off on this test copy.';
+    function renIcon() {
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('focusable', 'false');
+      ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z']
+        .forEach(d => { const path = document.createElementNS(SVG_NS, 'path'); path.setAttribute('d', d); svg.appendChild(path); });
+      return svg;
+    }
+    function renameRow(id) { return document.querySelector('#threadLists li[data-id="' + id + '"]'); }
+    function askRename(id) {
+      const t = threads.find(x => x && x.id === id);
+      if (!t) return;
+      hideAsking = null;
+      pinNote('');
+      renameAsking = { id, value: String(t.title || ''), why: '', typed: '', refused: null, busy: false };
+      drawThreads();
+      const row = renameRow(id);
+      const inp = row && (row.querySelector('.t-rename-in') || row.querySelector('.t-rename .btn'));
+      if (inp) { inp.focus(); if (inp.select) inp.select(); }
+    }
+    function closeRename(id) {
+      renameAsking = null;
+      drawThreads();
+      const row = renameRow(id);
+      const b = row && row.querySelector('.t-ren');
+      if (b) b.focus();
+    }
+    // The title as typed, with the refused words underlined (DOM, never markup).
+    function typedWithRefused(typed, refused) {
+      const span = document.createElement('span');
+      span.className = 't-rename-typed';
+      let at = 0;
+      (refused || []).slice().sort((a, b) => a.start - b.start).forEach(r => {
+        const a = Math.max(at, Number(r.start) || 0), b = Math.min(typed.length, Number(r.end) || 0);
+        if (b <= a) return;
+        if (a > at) span.appendChild(document.createTextNode(typed.slice(at, a)));
+        const u = document.createElement('u');
+        u.textContent = typed.slice(a, b);
+        span.appendChild(u);
+        at = b;
+      });
+      if (at < typed.length) span.appendChild(document.createTextNode(typed.slice(at)));
+      return span;
+    }
+    function renameBox(t) {
+      const a = renameAsking;
+      const box = document.createElement('div');
+      box.className = 't-confirm t-rename';
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', 'Rename this chat');
+      box.addEventListener('click', ev => ev.stopPropagation());
+      const no = smallBtn(renameSaves ? 'Cancel' : 'Close', 'btn');
+      no.onclick = ev => { ev.stopPropagation(); closeRename(t.id); };
+      box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRename(t.id); } });
+      if (!renameSaves) {
+        const off = document.createElement('span');
+        off.className = 't-rename-why';
+        off.textContent = RENAME_OFF_LINE;
+        box.appendChild(off);
+        box.appendChild(no);
+        return box;
+      }
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 't-rename-in';
+      inp.maxLength = 80;
+      inp.value = a.value;
+      inp.setAttribute('aria-label', 'New title');
+      inp.setAttribute('autocomplete', 'off');
+      inp.oninput = () => { a.value = inp.value; };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveRename(t.id); } });
+      box.appendChild(inp);
+      if (a.why) {
+        if (a.refused && a.refused.length && a.typed) box.appendChild(typedWithRefused(a.typed, a.refused));
+        const why = document.createElement('span');
+        why.className = 't-rename-why';
+        why.setAttribute('role', 'alert');
+        why.textContent = a.why;
+        box.appendChild(why);
+      }
+      const save = smallBtn(a.busy ? 'Saving…' : 'Save', 'btn t-save');
+      save.disabled = a.busy;
+      save.onclick = ev => { ev.stopPropagation(); saveRename(t.id); };
+      box.appendChild(save);
+      box.appendChild(no);
+      return box;
+    }
+    function saveRename(id) {
+      const a = renameAsking;
+      if (!a || a.id !== id || a.busy) return;
+      a.busy = true;
+      drawThreads();
+      postModule({ action: 'rename', id, title: a.value }).then(j => {
+        const title = j && typeof j.title === 'string' ? j.title : a.value;
+        threads.forEach(x => { if (x && x.id === id) x.title = title; });
+        searchHits.forEach(x => { if (x && x.id === id) x.title = title; });
+        if (renameAsking && renameAsking.id === id) renameAsking = null;
+        drawThreads();
+        const row = renameRow(id);
+        const b = row && row.querySelector('.t-ren');
+        if (b) b.focus();
+      }).catch(err => {
+        if (err && err.message === 'signed out') return;
+        const cur = renameAsking && renameAsking.id === id ? renameAsking : null;
+        if (err && err.status === 404) {
+          renameAsking = null;
+          pinNote(err.message || 'That chat isn\'t available any more.');
+          drawThreads();
+          loadThreads().catch(() => {});
+          return;
+        }
+        if (err && err.status === 403) renameSaves = false;
+        if (cur) {
+          const body = (err && err.body) || {};
+          cur.busy = false;
+          cur.why = (err && err.message) || 'Could not rename that just now.';
+          cur.refused = Array.isArray(body.refused) ? body.refused : null;
+          cur.typed = typeof body.typed === 'string' ? body.typed : '';
+        }
+        drawThreads();
+        const row = renameRow(id);
+        const inp = row && (row.querySelector('.t-rename-in') || row.querySelector('.t-rename .btn'));
+        if (inp) inp.focus();
+      });
+    }
+
+    // ── Search (part 2) ──
+    // The box filters the listed titles at once, as before; a moment after
+    // typing stops, it also asks the server (GET ?search=) for this
+    // person's own chats whose words match, and lists those not already
+    // shown by title under "Found in your chats", each with a few words
+    // around what matched. An older server does not search (its answer has
+    // no hits), and the box stays a title filter.
+    let searchHits = [];        // the server's hits for searchFor
+    let searchFor = '';
+    let searchState = '';       // '' | 'busy' | 'done' | 'failed'
+    let searchOff = false;      // an older server: titles only
+    let searchTimer = null;
+    let searchSent = 0;
+    const SEARCH_WAIT_MS = 300;
+    function scheduleSearch() {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      const q = chatQuery;
+      if (searchOff || q.length < 2) { searchState = ''; searchHits = []; searchFor = ''; searchSent++; return; }
+      searchState = 'busy';
+      searchTimer = setTimeout(() => runSearch(q), SEARCH_WAIT_MS);
+    }
+    function runSearch(q) {
+      searchTimer = null;
+      const sent = ++searchSent;
+      moduleApi('?search=' + encodeURIComponent(q)).then(j => {
+        if (sent !== searchSent || q !== chatQuery) return;
+        if (!j || !Array.isArray(j.hits)) { searchOff = true; searchState = ''; searchHits = []; searchFor = ''; drawThreads(); return; }
+        searchHits = j.hits.filter(h => h && Number.isSafeInteger(h.id));
+        searchFor = q;
+        searchState = 'done';
+        drawThreads();
+      }).catch(err => {
+        if (sent !== searchSent || q !== chatQuery) return;
+        if (err && err.message === 'signed out') return;
+        searchState = 'failed';
+        searchHits = [];
+        searchFor = '';
+        drawThreads();
+      });
+    }
+    function hitRow(h, active) {
+      const li = document.createElement('li');
+      li.dataset.hit = String(h.id);
+      li.classList.add('t-hit');
+      if (h.id === active) li.classList.add('on');
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 't-open';
+      open.textContent = String(h.title || '');     // text, never markup
+      open.title = String(h.title || '');
+      open.onclick = () => openThread(h.id);
+      li.appendChild(open);
+      if (h.window === true && h.tag) li.appendChild(divTag(String(h.tag)));
+      const at = document.createElement('span');
+      at.className = 't-when';
+      at.textContent = when(h.updatedAt);
+      li.appendChild(at);
+      if (h.snippet) {
+        const sn = document.createElement('div');
+        sn.className = 't-snip';
+        sn.textContent = String(h.snippet);          // the chat's own words: text
+        li.appendChild(sn);
+      }
+      return li;
+    }
+    // Draws "Found in your chats" (the hits not already listed by title).
+    // → how many it drew.
+    function drawHits(shownIds, active) {
+      const ul = document.getElementById('threadsFound');
+      const head = document.getElementById('threadsFoundHead');
+      ul.textContent = '';
+      const rows = chatQuery && searchState === 'done' && searchFor === chatQuery ? searchHits.filter(h => !shownIds.has(h.id)) : [];
+      rows.forEach(h => ul.appendChild(hitRow(h, active)));
+      ul.hidden = !rows.length;
+      head.hidden = !rows.length;
+      return rows.length;
+    }
+
+    // ── Show older (part 2) ──
+    // The list comes 60 at a time; `older` is where the next 60 start.
+    // Once pressed, a later read of the list keeps the older ones it added.
+    let listOlder = null;
+    let olderLoaded = false;
+    let olderBusy = false;
+    function showOlder() {
+      const btn = document.getElementById('threadsOlder');
+      if (olderBusy || !listOlder) return;
+      olderBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Loading…';
+      pinNote('');
+      moduleApi('?windows=1&before=' + encodeURIComponent(listOlder)).then(j => {
+        if (!j || !Array.isArray(j.threads)) throw new Error('The older chats did not come back.');
+        const have = new Set(threads.map(t => t && t.id));
+        const more = j.threads.filter(t => t && Number.isSafeInteger(t.id) && !have.has(t.id));
+        if (shareOn) more.forEach(t => ownShare.set(t.id, t.share || null));
+        threads = threads.concat(more);
+        listOlder = typeof j.older === 'string' && j.older ? j.older : null;
+        olderLoaded = true;
+      }).catch(err => {
+        if (err && err.message === 'signed out') return;
+        pinNote((err && err.message) || 'Could not read older chats just now.');
+      }).then(() => {
+        olderBusy = false;
+        btn.disabled = false;
+        btn.textContent = 'Show older';
+        drawThreads();
+      });
+    }
+
+    // A chat started in a small window (its division is not the page's):
+    // not shared from here (sharing stays the page's own chats).
+    const windowChats = new Set();
+    function isWindowChat(id) {
+      const t = threads.find(x => x && x.id === id);
+      return (t && t.window === true) || windowChats.has(id);
     }
 
     // The column's sections, top to bottom, each a list sorted out of the
@@ -1926,7 +2287,7 @@
       // conversation, wherever its row is drawn now (a pin moves it).
       const had = document.activeElement && document.activeElement.closest
         ? document.activeElement.closest('#threadLists li[data-id]') : null;
-      const focusAt = had ? { id: had.dataset.id, cls: (String(document.activeElement.getAttribute('class') || '').match(/\bt-(open|pin|del)\b/) || [])[0] } : null;
+      const focusAt = had ? { id: had.dataset.id, cls: (String(document.activeElement.getAttribute('class') || '').match(/\bt-(open|pin|del|rename-in|ren)\b/) || [])[0] } : null;
       const drawn = SECTIONS.map(s => ({ s, all: s.rows() })).map(d => Object.assign(d, { rows: d.all.filter(r => titleHas(r.t)) }));
       const openShared = sharedView ? sharedView.id : null;
       const now = new Date();
@@ -1944,21 +2305,39 @@
         ul.hidden = !rows.length;
         if (s.head) document.getElementById(s.head).hidden = !rows.length;
       });
+      const shownIds = new Set();
+      drawn.forEach(d => d.rows.forEach(r => { if (!r.theirs) shownIds.add(r.t.id); }));
+      const hits = drawHits(shownIds, active);
       if (focusAt && focusAt.cls) {
         const back = document.querySelector('#threadLists li[data-id="' + focusAt.id + '"] .' + focusAt.cls);
         if (back) back.focus();
       }
-      // The search: what it found, or that nothing listed matched. Only the
-      // listed chats' titles are searched, and it says so.
+      // "Show older": under this person's own chats while more are left,
+      // and not while searching (the search covers every chat of theirs).
+      document.getElementById('threadsOlder').hidden = !(listOlder && !chatQuery && threadsRead === 'ok');
+      // The search: what it found, or that nothing matched. Titles are
+      // filtered at once; what was said is searched a moment later (part 2).
+      // With an older server, only the listed chats' titles, and it says so.
       const listed = drawn.reduce((n, d) => n + d.all.length, 0);
-      const found = drawn.reduce((n, d) => n + d.rows.length, 0);
+      const found = drawn.reduce((n, d) => n + d.rows.length, 0) + hits;
+      const words = chatQuery.length >= 2 && !searchOff;
+      const note = document.getElementById('chatSearchNote');
+      const noteSays = !chatQuery || found || !words ? ''
+        : searchState === 'busy' ? 'Searching what was said in your chats\u2026'
+        : searchState === 'failed' ? 'Could not search what was said in your chats just now, so only the titles listed were searched.' : '';
+      note.hidden = !noteSays;
+      if (note.textContent !== noteSays) note.textContent = noteSays;
       const none = document.getElementById('chatNoMatch');
-      none.hidden = !(chatQuery && listed && !found);
+      const settled = !words || searchState === 'done' || searchState === 'failed';
+      none.hidden = !(chatQuery && !found && settled && (listed || (words && searchState === 'done')));
       none.textContent = none.hidden ? ''
-        : 'No chat listed here has \u201c' + chatQuery + '\u201d in its title. This searches the titles of the '
-          + listed + (listed === 1 ? ' chat' : ' chats') + ' listed (your newest and your pinned ones), not what was said in them.';
+        : words && searchState === 'done'
+          ? 'None of your chats has \u201c' + chatQuery + '\u201d in its title or in what was said in it.'
+          : 'No chat listed here has \u201c' + chatQuery + '\u201d in its title. This searches the titles of the '
+            + listed + (listed === 1 ? ' chat' : ' chats') + ' listed (your newest and your pinned ones), not what was said in them.';
       const live = document.getElementById('chatFindLive');
-      const say = !chatQuery ? '' : found ? found + (found === 1 ? ' chat matches.' : ' chats match.') : 'No chat listed here matches.';
+      const say = !chatQuery ? '' : found ? found + (found === 1 ? ' chat matches.' : ' chats match.')
+        : !settled ? '' : words && searchState === 'done' ? 'None of your chats matches.' : 'No chat listed here matches.';
       if (live.textContent !== say) live.textContent = say;
       const empty = document.getElementById('threadsEmpty');
       empty.textContent = 'Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them'
@@ -1985,9 +2364,21 @@
     function loadThreads() {
       const sent = ++listSent;
       threadsReadAt = Date.now();
-      return moduleApi('').then(j => {
+      return moduleApi('?windows=1').then(j => {
         if (!j || !Array.isArray(j.threads)) throw new Error('The list of conversations did not come back.');
-        threads = j.threads;
+        // Part 2: window chats come too (?windows=1; an older server ignores
+        // it). Once "Show older" has added older chats, a new read keeps
+        // those it does not list again, and where the next older ones start.
+        if (olderLoaded) {
+          const ids = new Set(j.threads.map(t => t && t.id));
+          threads = j.threads.concat(threads.filter(t => t && !ids.has(t.id)));
+        } else {
+          threads = j.threads;
+          listOlder = typeof j.older === 'string' && j.older ? j.older : null;
+        }
+        renameOn = typeof j.renaming === 'boolean';
+        renameSaves = j.renaming === true;
+        if (renameAsking && !threads.some(t => t && t.id === renameAsking.id)) renameAsking = null;
         // Sharing (PR 5): on where the list carries sharedWithMe and the
         // widget can show one read-only. A list without it (an older
         // server, or a sharing read that failed) shows no sharing.
@@ -2083,8 +2474,13 @@
     // the conversation is on screen.
     function openThread(id, quiet) {
       if (!window.Mathis || window.Mathis.busy()) return Promise.resolve(false);
-      return moduleApi('?id=' + encodeURIComponent(id)).then(j => {
+      return moduleApi('?id=' + encodeURIComponent(id) + '&md=1').then(j => {
         const tid = j.thread.id;
+        // A window chat (part 2) opened here carries on with the page's
+        // reach, and is not shared from here.
+        if (typeof j.thread.division !== 'undefined') {
+          if (j.thread.division !== 'all') windowChats.add(tid); else windowChats.delete(tid);
+        }
         // Its sharing (where it is on): the turns this tab now has on screen,
         // and the share as the server has it. Without `turns` the server could
         // not read its sharing just now: nothing is known, and Share asks again.
@@ -2267,7 +2663,7 @@
       if (!b) return;
       const M = window.Mathis;
       const id = shareOn && M && typeof M.threadId === 'function' ? M.threadId() : null;
-      const show = Boolean(id) && !sharedView;
+      const show = Boolean(id) && !sharedView && !isWindowChat(id);
       b.hidden = !show;
       document.body.classList.toggle('can-share', shareOn);
       if (!show) { closeShareForm(); return; }
@@ -2373,7 +2769,7 @@
     function openSharedView(id) {
       const M = window.Mathis;
       if (!M || M.busy() || !shareOn) return Promise.resolve(false);
-      return moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+      return moduleApi('?shared=' + encodeURIComponent(id) + '&md=1').then(j => {
         sharedView = null;
         const ok = drawShared(id, j);
         if (ok) setHistory(false);
@@ -2399,7 +2795,7 @@
       const id = sharedView.id;
       if (!M.sharedId || M.sharedId() !== id) { sharedView = null; return; }
       if (sharedView.sig === 'gone' || M.busy()) return;
-      moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+      moduleApi('?shared=' + encodeURIComponent(id) + '&md=1').then(j => {
         if (sharedView && sharedView.id === id) drawShared(id, j);
       }).catch(err => {
         if (err && err.status === 404 && sharedView && sharedView.id === id) goneShared(id);
@@ -2419,7 +2815,7 @@
       if (!f || !M) return;
       if (M.threadId() !== f.thread || (M.sharedId && M.sharedId()) || typeof M.redrawSeed !== 'function') { followed = null; return; }
       if (M.busy()) return;
-      moduleApi('?shared=' + encodeURIComponent(f.origin)).then(j => {
+      moduleApi('?shared=' + encodeURIComponent(f.origin) + '&md=1').then(j => {
         if (followed !== f || M.threadId() !== f.thread) return;
         const view = sharedViewOf(f.origin, j || {});
         const now = view.messages.map(m => [m.role, m.content]);
@@ -3435,6 +3831,8 @@
       if (!confirm('Delete this conversation? This cannot be undone.')) return;
       moduleApi('?id=' + encodeURIComponent(id), { method: 'DELETE' }).then(() => {
         threads = threads.filter(t => t.id !== id);
+        searchHits = searchHits.filter(h => h.id !== id);
+        if (renameAsking && renameAsking.id === id) renameAsking = null;
         ownShare.delete(id);
         turnsOf.delete(id);
         const M = window.Mathis;
@@ -8285,6 +8683,8 @@
         document.getElementById('chatQClear').hidden = !chatQ.value;
         if (q === chatQuery) return;
         chatQuery = q;
+        // What was said, a moment after typing stops (part 2).
+        scheduleSearch();
         drawThreads();
       };
       chatQ.addEventListener('input', chatFind);
@@ -8296,6 +8696,7 @@
         chatFind();
       });
       document.getElementById('chatQClear').onclick = () => { chatQ.value = ''; chatFind(); chatQ.focus(); };
+      document.getElementById('threadsOlder').onclick = () => showOlder();
       // Opening the old History drawer read the list again; the column is
       // always open on a desk, so the list is read again on coming back to
       // the tab instead (at most every 30 s), for chats asked in another tab.
@@ -8554,14 +8955,35 @@
         try { startScope(M); } catch (err) { setTimeout(() => { throw err; }); }
       });
 
+      // "Full page" from a division page's small window (part 2) brings its
+      // chat here as ?chat=<id>: opened (the server checks it is this
+      // person's own) and taken out of the address, so a reload carries on
+      // as any other. One that cannot be opened says so above the list.
+      const chatWanted = (() => {
+        let raw = null;
+        try { raw = new URLSearchParams(window.location.search).get('chat'); } catch {}
+        if (raw == null) return null;
+        try {
+          const u = new URL(window.location.href);
+          u.searchParams.delete('chat');
+          history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+        } catch {}
+        const n = Number(raw);
+        return Number.isSafeInteger(n) && n > 0 ? n : null;
+      })();
       // A reload carries on the conversation the panel remembers, shown as
       // its words. One deleted elsewhere is no longer listed: start fresh.
+      const openWanted = () => openThread(chatWanted, true).catch(err => {
+        if (err && err.message === 'signed out') return;
+        pinNote(err && err.status === 404 ? 'That chat isn\'t available.' : ((err && err.message) || 'Could not open that chat just now.'));
+      });
       loadThreads().then(list => {
+        if (chatWanted) { openWanted(); return; }
         const id = M.threadId();
         if (!id) return;
         if (list.some(t => t.id === id)) openThread(id);
         else if (M.newThread()) lastOpen = null;
-      }).catch(() => {});
+      }).catch(() => { if (chatWanted) openWanted(); });
       shortPrompt();
     });
 

@@ -884,12 +884,16 @@ async function main(chromium) {
     const at = await p.evaluate(() => {
       const mark = document.querySelector('#mathis-log .mathis-shared-mark');
       if (!mark) return null;
-      const before = mark.previousElementSibling, after = mark.nextElementSibling;
-      return { text: mark.textContent, before: before && before.textContent, after: after && after.textContent,
+      let before = mark.previousElementSibling;
+      const after = mark.nextElementSibling;
+      // m41: an answer has its quiet row under it; the divider comes after both.
+      const row = Boolean(before && before.classList.contains('mathis-row'));
+      if (row) before = before.previousElementSibling;
+      return { text: mark.textContent, before: before && before.textContent, after: after && after.textContent, row,
         count: document.querySelectorAll('#mathis-log .mathis-shared-mark').length };
     });
     ok('drawn after the last shared answer (sharedThrough), before the turn since', at && at.count === 1 && at.text === 'Shared up to here · Share the rest'
-      && /Stand-in answer 207\.2/.test(at.before) && /Follow-up 3 on 207/.test(at.after), JSON.stringify(at));
+      && at.row && /Stand-in answer 207\.2/.test(at.before) && /Follow-up 3 on 207/.test(at.after), JSON.stringify(at));
     await p.click('#mathis-log .mathis-shared-rest');
     await until(p, () => posts().some(b => b.action === 'advance'));
     ok('its button posts advance with shareId, version and turns', JSON.stringify(posts().find(b => b.action === 'advance'))

@@ -401,6 +401,12 @@ function makeSql(opts = {}) {
       if (opts.usageFails) return Promise.reject(new Error('usage table unavailable'));
       return Promise.resolve([{ turns: opts.turns === undefined ? 1 : opts.turns }]);
     }
+    // Part 1b: has this login asked Mathis anything before? opts.firstConversation
+    // true answers "never", false "yes"; unset, the store says nothing.
+    if (/SELECT EXISTS \( SELECT 1 FROM mathis_threads/.test(text)) {
+      if (opts.firstConversationThrows) return Promise.reject(new Error('connection lost'));
+      return Promise.resolve(opts.firstConversation === undefined ? [] : [{ asked_before: !opts.firstConversation }]);
+    }
     if (/SELECT id FROM mathis_threads/.test(text)) {
       if (opts.threadCheckThrows) return Promise.reject(new Error('connection lost'));
       return Promise.resolve(opts.threadOwned ? [{ id: values[0] }] : []);
@@ -411,7 +417,12 @@ function makeSql(opts = {}) {
     }
     if (/INSERT INTO mathis_threads/.test(text)) return Promise.resolve([{ id: 999 }]);
     if (/FROM mathis_messages/.test(text))       return Promise.resolve(opts.history || []);
-    if (/INSERT INTO mathis_messages/.test(text)) return Promise.resolve([]);
+    if (/INSERT INTO mathis_messages/.test(text)) {
+      // The turn's own write (share_.writeTurn): the stored question's and
+      // answer's ids when opts.turnIds gives them, as the database does.
+      if (opts.turnWriteThrows) return Promise.reject(new Error('connection lost'));
+      return Promise.resolve(opts.turnIds ? [opts.turnIds] : []);
+    }
     if (/UPDATE mathis_threads/.test(text))       return Promise.resolve([]);
     if (/FROM timesheet_entries/.test(text)) {
       // The Scheduler board's own time-off read.
@@ -868,6 +879,106 @@ console.log('\n══════════ usage count, no daily cap ══�
 {
   const res = await call({ message: '   ', division: 'paving' });
   assert('an empty question is refused', res.statusCode === 400);
+}
+{
+  // Part 1a: a question can be up to 12,000 characters (a spec paragraph or
+  // an email pasted whole); past that it is refused with the limit and the
+  // way round it, never cut off.
+  assert('the longest question is 12,000 characters (part 1a)', handler.MAX_MESSAGE_CHARS === 12000, String(handler.MAX_MESSAGE_CHARS));
+  const words = 'Sample Field Job A needs its base course rolled twice. ';
+  const longest = words.repeat(Math.ceil(12000 / words.length)).slice(0, 12000);
+  const ok12 = await call({ message: longest, division: 'paving' });
+  const asked = sent.length ? JSON.stringify(sent[0].messages || []) : '';
+  assert('  a 12,000-character question is answered', ok12.statusCode === 200 && ok12.body && ok12.body.ok, String(ok12.statusCode));
+  assert('  and reached the model whole', asked.includes(longest.slice(-200)) && asked.includes(longest.slice(0, 200)), String(asked.length));
+  const over = await call({ message: longest + 'x', division: 'paving' });
+  assert('  a 12,001-character one is refused before anything is spent',
+    over.statusCode === 400 && !queries.some(q => /mathis_usage/.test(q.text)) && sent.length === 0, String(over.statusCode));
+  assert('  saying the limit and that longer text goes as a text file',
+    over.body && /up to 12,000 characters/.test(over.body.error) && /attach anything longer as a text file/i.test(over.body.error),
+    over.body && over.body.error);
+}
+
+// ── 5b. The stored turn's ids (part 1a) ────────────────────────────────────
+console.log('\n══════════ the stored turn\'s ids ══════════');
+{
+  // The done frame carries the ids of the question and answer just stored,
+  // and only when they were: a thumb, an edit or a recall can then point at
+  // them. An older page ignores them.
+  const ids = { question_id: '7001', answer_id: '7002' };
+  const json = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true, turnIds: ids } });
+  assert('a stored turn: the reply carries questionId and answerId as numbers',
+    json.statusCode === 200 && json.body.questionId === 7001 && json.body.answerId === 7002, JSON.stringify({ q: json.body.questionId, a: json.body.answerId }));
+  const sse = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, turnIds: ids } });
+  const done = sse.frames.length ? sse.frames[sse.frames.length - 1] : null;
+  assert('  and so does the stream\'s done frame',
+    done && done.event === 'done' && done.data.questionId === 7001 && done.data.answerId === 7002, JSON.stringify(done && done.data));
+
+  const none = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true } });
+  assert('a turn the database did not store (no ids back): neither id is sent',
+    none.statusCode === 200 && !('questionId' in none.body) && !('answerId' in none.body), JSON.stringify(Object.keys(none.body)));
+  const fails = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, turnWriteThrows: true } });
+  const fDone = fails.frames.length ? fails.frames[fails.frames.length - 1] : null;
+  assert('  nor when the write failed: the answer still arrives, without them',
+    fDone && fDone.event === 'done' && !('questionId' in fDone.data) && !('answerId' in fDone.data), JSON.stringify(fDone && fDone.data));
+  const unverified = await call({ message: 'x', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadCheckThrows: true, turnIds: ids } });
+  assert('  nor for a turn in a conversation that could not be checked (nothing is written)',
+    unverified.statusCode === 200 && !('questionId' in unverified.body) && !('answerId' in unverified.body), JSON.stringify(Object.keys(unverified.body)));
+  const half = await call({ message: 'x', division: 'paving', threadId: 4242 },
+    { sqlOpts: { threadOwned: true, turnIds: { question_id: '7001', answer_id: null } } });
+  assert('  nor when only the question came back (the pair is stored together or not at all)',
+    !('questionId' in half.body) && !('answerId' in half.body), JSON.stringify(Object.keys(half.body)));
+
+  // The chat a streamed answer goes into, said before any words: a page
+  // whose connection breaks part-way keeps the chat and finds the stored
+  // answer (after the last message before this turn) instead of asking again.
+  const history = [{ id: '91', role: 'assistant', content: 'Earlier answer.' }, { id: '90', role: 'user', content: 'Earlier question?' }];
+  const early = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+    { sse: true, sqlOpts: { threadOwned: true, history, turnIds: ids } });
+  const kinds = early.frames.map(f => f.event);
+  const turnAt = kinds.indexOf('turn');
+  assert('a stream says which chat it is answering in, before any words: its id and the last message before this turn',
+    turnAt >= 0 && (kinds.indexOf('text') < 0 || turnAt < kinds.indexOf('text')) && kinds.filter(k => k === 'turn').length === 1
+      && JSON.stringify(early.frames[turnAt].data) === JSON.stringify({ threadId: 4242, after: 91 }), JSON.stringify(early.frames.slice(0, 4)));
+  const fresh = await call({ message: 'how is Sample Field Job A going?', division: 'paving' }, { sse: true });
+  const freshTurn = fresh.frames.find(f => f.event === 'turn');
+  assert('  a new chat: its new id, with nothing before this turn',
+    freshTurn && freshTurn.data.threadId === 999 && freshTurn.data.after === 0, JSON.stringify(freshTurn));
+  const notOwned = await call({ message: 'x', division: 'paving', threadId: 4242 }, { sse: true, sqlOpts: { threadCheckThrows: true } });
+  assert('  none for a chat that could not be checked (nothing will be stored)', !notOwned.frames.some(f => f.event === 'turn'), JSON.stringify(notOwned.frames.map(f => f.event)));
+  const plainJson = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 }, { sqlOpts: { threadOwned: true, history } });
+  assert('  and nothing new in a reply that comes whole (it carries its thread id already)',
+    plainJson.statusCode === 200 && !('turn' in plainJson.body) && plainJson.body.threadId === 4242, JSON.stringify(Object.keys(plainJson.body)));
+}
+{
+  // VERCEL_ENV=preview: a preview deploy uses the live database, so its turns
+  // are stored untracked (share_.tracksHere() is false) and the ids still
+  // come back; part 1a adds no other write.
+  const envBefore = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  try {
+    const res = await call({ message: 'how is Sample Field Job A going?', division: 'paving', threadId: 4242 },
+      { sqlOpts: { threadOwned: true, turnIds: { question_id: '8001', answer_id: '8002' } } });
+    const w = queries.find(q => /INSERT INTO mathis_messages/.test(q.text));
+    assert('preview: the turn is stored untracked, with no keys written',
+      w && w.values.includes(false) && !w.values.includes(true) && w.values.includes('[]'), w && JSON.stringify(w.values.slice(0, 12)));
+    assert('  and the reply carries its ids', res.body.questionId === 8001 && res.body.answerId === 8002,
+      JSON.stringify({ q: res.body.questionId, a: res.body.answerId }));
+    const writes = queries.filter(q => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(q.text) || /\bINSERT INTO\b/.test(q.text))
+      .map(q => (/INSERT INTO (\w+)/.exec(q.text) || /UPDATE (\w+)/.exec(q.text) || [])[1]);
+    assert('  and it writes nowhere new: usage, the thread and its messages, as before',
+      writes.every(t => ['mathis_usage', 'mathis_threads', 'mathis_messages', 'mathis_gaps'].includes(t)), JSON.stringify(writes));
+    const over = await call({ message: 'x'.repeat(12001), division: 'paving' });
+    assert('  and the longest question is the same there', over.statusCode === 400, String(over.statusCode));
+  } finally {
+    if (envBefore === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = envBefore;
+  }
 }
 
 // ── 6. Threads belong to one person ────────────────────────────────────────
@@ -3350,14 +3461,22 @@ console.log('\n══════════ what a digest is about ═══�
     /best short explanation of what each figure MEANS/.test(prompt)
       && /not on what you may teach/.test(prompt));
 
-  // The panel paints the reply as text, so markdown arrives as punctuation.
-  assert('  and formatting that would show up as literal characters is ruled out',
-    /they arrive on screen as literal characters/.test(prompt)
-      && /Line breaks and simple/.test(prompt));
+  // Part 1b: the current widget draws the answer's words (mdTree/mdDraw),
+  // so the answer is formatted like a chat; a copy that draws plain text is
+  // told so per question, and then gets plain text and "- " bullets only.
+  const SYS = handler.SYSTEM;
+  assert('  and it is formatted like a chat: a lookup in one line, bold for one thing, no tables, links or images',
+    prompt.includes('FORMAT LIKE A CHAT')
+      && /A lookup is one line, with no heading and no list/.test(SYS)
+      && /\*\*bold\*\* for the one thing that matters most/.test(SYS)
+      && /a "### " heading only between the parts of a long answer/.test(SYS)
+      && /No markdown tables[^.]*, no links and no images/.test(SYS)
+      && /When a line from this server says the screen shows plain text, use plain text and "- " bullets only/.test(SYS)
+      && !/they arrive on screen as literal characters/.test(SYS));
 
   assert('naming colleagues the digest itself carries is allowed',
     /Where a digest names colleagues/.test(prompt)
-      && /Anything not in a digest, you do not have/.test(prompt),
+      && /Anything about the company not in a digest, you do not have/.test(prompt),
     'a rule that forbids reading the roster in the digest is a rule against the data');
 }
 {
@@ -5138,6 +5257,100 @@ const gapRows = () => queries.filter(q => /INSERT INTO mathis_gaps/.test(q.text)
     res.statusCode === 200 && res.body.ok === true, String(res.statusCode));
 }
 
+// ── 12h. Soft gaps, the gaps' ids and each answer's numbers (part 8) ───────
+// The gap log learns what an answer said it did not have, what the model
+// declined and what get_help had nothing on (counts only), and every gap row
+// points at its conversation and answer: so the row is written after the
+// turn is stored. Each stored answer gets one row of numbers, never words.
+console.log('\n══════════ soft gaps and the answer\'s numbers (part 8) ══════════');
+{
+  let signals = null;
+  try { signals = require(root('api/lib/mathis-signals.js')); } catch { /* before part 8 */ }
+  const stored = { threadOwned: true, turnIds: { question_id: '7001', answer_id: '7002' } };
+  const statsRows = () => queries.filter(q => /INSERT INTO mathis_turn_stats/.test(q.text)).map(q => q.values);
+  const at = re => queries.findIndex(q => re.test(q.text));
+
+  await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+  let rows = gapRows();
+  assert('part 8: "I don\'t have that for the quarry" writes one no_data gap',
+    rows.length === 1 && rows[0].includes('no_data') && rows[0].includes('paving'), JSON.stringify(rows));
+  assert('  with the conversation\'s and the answer\'s ids', rows[0] && rows[0].includes(4242) && rows[0].includes(7002), JSON.stringify(rows[0]));
+  assert('  its detail the phrase\'s name, not the answer\'s words',
+    rows[0] && rows[0].includes('said: I don\'t have') && !rows[0].some(v => typeof v === 'string' && /for the quarry/.test(v)), JSON.stringify(rows[0]));
+  assert('  written once the turn is stored (after it, not beside it)',
+    at(/INSERT INTO mathis_messages/) >= 0 && at(/INSERT INTO mathis_gaps/) > at(/INSERT INTO mathis_messages/), `${at(/INSERT INTO mathis_messages/)} / ${at(/INSERT INTO mathis_gaps/)}`);
+  const st = statsRows();
+  assert('  and the answer gets one row of numbers, with the system prompt\'s short hash',
+    st.length === 1 && st[0][0] === 7002 && st[0].includes(COMPANY)
+      && st[0].some(v => typeof v === 'string' && /^[0-9a-f]{12}$/.test(v) && (!signals || v === signals.promptRev(handler.SYSTEM))), JSON.stringify(st));
+  assert('  numbers and short codes only: no word of the question or the answer in it',
+    st[0] && !st[0].some(v => typeof v === 'string' && (/stone|quarry/i.test(v) || v.length > 60)), JSON.stringify(st[0]));
+
+  // Part 1b draws bold and italic: a mark inside the phrase is still the phrase.
+  for (const said of ['Sample Field Job A is not recorded in Tracking.', 'There is no record of that load.', 'I do not have the quarry\'s figures.',
+    'I **don\'t** have the quarry\'s figures.', '### Quarry\n**Sample Field Job A** is *not recorded* in Tracking.']) {
+    await call({ message: 'x', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [{ text: said, stop: 'end_turn' }] });
+    assert(`  "${said}" is a no_data gap too`, gapRows().length === 1 && gapRows()[0].includes('no_data'), JSON.stringify(gapRows()));
+  }
+  await call({ message: 'how is Sample Field Job A doing', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: 'Sample Field Job A has 412 tons placed.', stop: 'end_turn' }] });
+  assert('an ordinary reply writes no gap', gapRows().length === 0, JSON.stringify(gapRows()));
+  assert('  and its numbers all the same', statsRows().length === 1, JSON.stringify(statsRows()));
+
+  await call({ message: 'write something', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: '', stop: 'refusal' }, { text: '', stop: 'refusal' }] });
+  rows = gapRows();
+  assert('a question the model declined writes one refused gap', rows.length === 1 && rows[0].includes('refused') && rows[0].includes(7002), JSON.stringify(rows));
+  const rs = statsRows();
+  assert('  and its numbers say it ended in a refusal', rs.length === 1 && rs[0].includes('refusal'), JSON.stringify(rs));
+
+  await call({ message: 'how do I print the job sheet', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+    { text: '', tools: [{ name: 'get_help', input: { topic: 'no_such_topic' } }], stop: 'tool_use' },
+    { text: 'That is not written down.', stop: 'end_turn' },
+  ] });
+  rows = gapRows();
+  assert('get_help with nothing written down is a no_help gap, not a tool error',
+    rows.length === 1 && rows[0].includes('no_help') && !rows[0].includes('tool_error') && rows[0].includes('topic: no_such_topic'), JSON.stringify(rows));
+
+  await call({ message: 'how much stone is left at the quarry', division: 'paving' },
+    { script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+  rows = gapRows();
+  assert('a turn that could not be stored: the gap is still written, with its new conversation and no answer id, and no numbers',
+    rows.length === 1 && rows[0].includes('no_data') && rows[0][rows[0].length - 2] === 999 && rows[0][rows[0].length - 1] === null && statsRows().length === 0,
+    JSON.stringify({ rows, st: statsRows() }));
+
+  const envBefore = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  try {
+    await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+      { sqlOpts: stored, script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+    assert('VERCEL_ENV=preview: no soft gap and no numbers', gapRows().length === 0 && statsRows().length === 0,
+      JSON.stringify({ gaps: gapRows(), st: statsRows() }));
+    await call({ message: 'quarry margin?', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+      { text: '', tools: [{ name: 'get_division_figures', input: { division: 'quarry' } }], stop: 'tool_use' },
+      { text: 'No.', stop: 'end_turn' },
+    ] });
+    rows = gapRows();
+    assert('  a refused read is logged as it always was, with no ids', rows.length === 1 && rows[0].includes('tool_refused')
+      && rows[0].slice(-2).every(v => v === null), JSON.stringify(rows));
+    await call({ message: 'how do I print the job sheet', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+      { text: '', tools: [{ name: 'get_help', input: { topic: 'no_such_topic' } }], stop: 'tool_use' },
+      { text: 'That is not written down.', stop: 'end_turn' },
+    ] });
+    assert('  and get_help with nothing keeps today\'s row there', gapRows().length === 1 && gapRows()[0].includes('tool_error'), JSON.stringify(gapRows()));
+  } finally {
+    if (envBefore === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = envBefore;
+  }
+  {
+    const res = await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+      { sqlOpts: Object.assign({ gapWriteThrows: true }, stored), script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+    assert('a gap row that cannot be written still costs nothing: the answer and its ids come back',
+      res.statusCode === 200 && res.body.ok === true && res.body.answerId === 7002, JSON.stringify({ s: res.statusCode, a: res.body && res.body.answerId }));
+  }
+}
+
 // ── 13b. Every digest kind actually renders ────────────────────────────────
 // The gap this exists to close: Phase 2 added five digest kinds while the
 // widget still rendered two. The endpoint answered, the model talked about
@@ -6007,11 +6220,51 @@ console.log('\n══════════ every digest kind renders ══�
       if (dom2.window.document.readyState === 'complete') r();
       else dom2.window.addEventListener('load', r);
     });
+    // m41: reopened, the small window shows the conversation's earlier words
+    // (GET ?id, the person's own conversation), each answer with its row.
+    const earlierAsked = [];
+    dom2.window.fetch = url => {
+      earlierAsked.push(String(url));
+      // md=1: this widget draws an answer's markdown (part 1b).
+      if (/\/api\/ai\/mathis-module\?id=4242&md=1$/.test(String(url))) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({
+          thread: { id: 4242, division: 'paving' },
+          messages: [
+            { role: 'user', content: 'profit on the last 5', createdAt: '2026-12-31T10:00:00Z', id: 11, turnNo: 1 },
+            { role: 'assistant', content: 'Those five jobs are projecting $340,000.', createdAt: '2026-12-31T10:00:05Z', id: 12, turnNo: 1 },
+          ], olderNotShown: false }) });
+      }
+      return Promise.reject(new Error('offline (stand-in)'));
+    };
     dom2.window.eval(widget);
     dom2.window.document.getElementById('mathis-launch').click();
-    const opened = dom2.window.document.getElementById('mathis-log').innerHTML;
-    assert('reopening on the same division says the earlier questions are remembered',
-      /Picking up where we left off/.test(opened),
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    const log2 = dom2.window.document.getElementById('mathis-log');
+    assert('reopening on the same division shows the earlier words (m41)',
+      earlierAsked.some(u => /mathis-module\?id=4242&md=1$/.test(u)) && /profit on the last 5/.test(log2.textContent)
+        && /projecting \$340,000/.test(log2.textContent) && !/Picking up where we left off|Opening this chat/.test(log2.textContent),
+      log2.textContent.slice(0, 300));
+    const row2 = log2.querySelector('.mathis-row');
+    assert('  the answer has its quiet row, carrying the answer\'s id and turn',
+      row2 && row2.getAttribute('data-answer-id') === '12' && row2.getAttribute('data-question-id') === '11' && row2.getAttribute('data-turn-no') === '1'
+        && row2.querySelector('button[aria-label="Good answer"]') && row2.querySelector('button[aria-label="Copy"]'), row2 && row2.outerHTML.slice(0, 200));
+    // When the words cannot be read just now: said they are still in mind, as before.
+    const dom3 = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
+      url: 'https://example.test/paving.html', runScripts: 'dangerously',
+    });
+    dom3.window.localStorage.setItem('fct_token', 'test-token');
+    dom3.window.sessionStorage.setItem('fct_mathis_thread_paving', '4242');
+    await new Promise(r => {
+      if (dom3.window.document.readyState === 'complete') r();
+      else dom3.window.addEventListener('load', r);
+    });
+    dom3.window.fetch = () => Promise.reject(new Error('offline (stand-in)'));
+    dom3.window.eval(widget);
+    dom3.window.document.getElementById('mathis-launch').click();
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    const opened = dom3.window.document.getElementById('mathis-log').innerHTML;
+    assert('  and when they cannot be read, it says the earlier questions are remembered',
+      /Picking up where we left off/.test(opened) && dom3.window.sessionStorage.getItem('fct_mathis_thread_paving') === '4242',
       'an empty panel would imply Mathis had forgotten');
 
     // ── Falling back ──────────────────────────────────────────────────────
@@ -6149,12 +6402,17 @@ console.log('\n══════════ every digest kind renders ══�
 
     const win = await boot();
     const doc = win.document;
-    const acts = [...doc.querySelectorAll('.mathis-act')];
-    assert('every answer offers a way to check it and a way to judge it',
-      acts.length === 3, `${acts.length} controls`);
+    // m41: one quiet row of icons (Copy, the two thumbs, More); the figures
+    // behind the answer are under More.
+    const acts = [...doc.querySelectorAll('.mathis-acts.mathis-quiet > .mathis-act')];
+    const named = l => acts.find(b => b.getAttribute('aria-label') === l);
+    assert('every answer offers a way to check it and a way to judge it, in one quiet row',
+      acts.length === 4 && named('Copy') && named('Good answer') && named('Wrong or unhelpful') && named('More') && !named('More').hidden,
+      acts.map(b => b.getAttribute('aria-label')).join(','));
 
-    const inspect = acts.find(b => /show the figures/.test(b.textContent));
-    assert('the inspector is offered', !!inspect);
+    named('More').click();
+    const inspect = [...doc.querySelectorAll('.mathis-more-menu .mathis-more-item')].find(b => /Show the figures I used/.test(b.textContent));
+    assert('the inspector is offered, under More', !!inspect);
     assert('  and nothing is dumped until it is asked for',
       !doc.querySelector('.mathis-raw'), 'a wall of JSON under every answer is noise');
 
@@ -6167,14 +6425,24 @@ console.log('\n══════════ every digest kind renders ══�
     assert('  written as text, not markup — this is unvetted data by definition',
       raw && raw.textContent.includes('<img src=x') && !raw.innerHTML.includes('<img src=x'),
       'the dump exists precisely because nobody has checked what is in it');
+    named('More').click();
     inspect.click();
     assert('  and it closes again', doc.querySelector('.mathis-raw').hidden === true);
 
-    const down = acts.find(b => /wrong or unhelpful/.test(b.textContent));
+    const down = named('Wrong or unhelpful');
     down.click();
     await new Promise(r => setImmediate(r));
+    const box = doc.querySelector('.mathis-why');
+    assert('thumbs down asks what went wrong before anything is sent',
+      box && posted.length === 0 && /What went wrong\?/.test(box.textContent), JSON.stringify(posted));
+    [...box.querySelectorAll('.mathis-why-r')].find(b => b.textContent === 'Wrong number').click();
+    box.querySelector('.mathis-why-note').value = 'Sample Field Job A shows the old total';
+    box.querySelector('.mathis-why-b.send').click();
+    for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
     assert('a verdict is recorded', posted.length === 1 && posted[0].verdict === 'down',
       JSON.stringify(posted));
+    assert('  with its reason and note as the note',
+      posted[0].note === 'What went wrong: Wrong number. Note: Sample Field Job A shows the old total', posted[0].note);
     assert('  carrying the question and the answer it is about',
       posted[0].asked === 'profit on the last 5'
         && /\$340,000/.test(posted[0].answered), JSON.stringify(posted[0]).slice(0, 200));
@@ -6187,8 +6455,7 @@ console.log('\n══════════ every digest kind renders ══�
     down.click();
     await new Promise(r => setImmediate(r));
     assert('  clicking again does not post twice', posted.length === 1, `${posted.length} posts`);
-    assert('  and the other verdict is closed off too',
-      acts.find(b => /good answer/.test(b.textContent)).disabled === true);
+    assert('  and the other verdict is closed off too', named('Good answer').disabled === true);
   }
 }
 
@@ -6556,6 +6823,21 @@ console.log('\n══════════ the feedback endpoint ════
       res.statusCode === 200 && stored.truncated === true, JSON.stringify(stored).slice(0, 80));
   }
   {
+    // Part 1a: "What went wrong?" says flagged answers keep their words, so a
+    // question of up to 12,000 characters and a long answer are kept whole,
+    // with the reasons and note as the note.
+    const asked = 'Sample Field Job A question. '.repeat(420).slice(0, 12000);
+    const answered = 'Sample answer line. '.repeat(1000);
+    const note = 'What went wrong: Wrong number, Too much. Note: the old total';
+    const res = await fbCall({ verdict: 'down', threadId: 4242, asked, answered, note, messageId: 7002 },
+      { sqlOpts: { threadOwned: true } });
+    const row = fbRows()[0] || [];
+    assert('a flagged 12,000-character question and a 20,000-character answer are kept whole (part 1a)',
+      res.statusCode === 200 && row.includes(asked) && row.includes(answered), String(res.statusCode));
+    assert('  with the reasons and note from "What went wrong?" as the note', row.includes(note), JSON.stringify(row.filter(v => typeof v === 'string' && v.length < 200)));
+    assert('  and an answer id that is not an answer in the caller\'s own chat is dropped (part 8)', !row.includes(7002));
+  }
+  {
     const res = await fbCall({ verdict: 'up', division: '../../etc/passwd', asked: 'x', answered: 'y' });
     assert('the division is normalised, so the column stays groupable',
       res.statusCode === 200 && fbRows()[0].includes(null),
@@ -6617,6 +6899,230 @@ console.log('\n══════════ the eval set ═══════
     /trucking-profit[\s\S]{0,600}avoid: MONEY/.test(src)
       && /payroll-dollars[\s\S]{0,600}avoid: MONEY/.test(src),
     'a refusal that still quotes a dollar figure is not a refusal');
+}
+
+// ── 13h. Answers and conversation like Claude (part 1b) ────────────────────
+// One SYSTEM text for every login, naming no division; what changes per
+// login or per screen goes in the question's own lines: the office's time,
+// the work of the divisions held, the first conversation, and "this screen
+// shows plain text" for a copy of the widget that draws no markdown. The
+// general know-how rule (the owner's Q2 A, 2027-01-01) and rules 2 and 7,
+// changed together.
+console.log('\n══════════ answers and conversation like Claude ══════════');
+{
+  resetModel();
+  // The question's own lines: the user message that carries "QUESTION:"
+  // (the loop adds its tool rounds after it, to the same list).
+  const lastQuestion = () => {
+    const text = m => (typeof m.content === 'string' ? m.content : (m.content || []).map(b => b.text || '').join('\n'));
+    const msgs = (sent[0] && sent[0].messages) || [];
+    return text(msgs.filter(m => m.role === 'user' && /QUESTION:/.test(text(m))).pop() || { content: '' });
+  };
+  const MD = ['query', 'library', 'open', 'preview', 'ondemand', 'markdown'];
+  const M39 = ['query', 'library', 'open', 'preview', 'ondemand'];
+
+  // SYSTEM: the same bytes for two logins, naming no division.
+  const two = { turf: 'level3', paving: 'level3' };
+  await call({ message: 'x', division: 'all', renders: MD });
+  const sysA = JSON.stringify(sent[0] && sent[0].system);
+  await call({ message: 'x', division: 'all', renders: MD }, { token: tokenFor({ userId: 8, role: 'level3', divisionRoles: two }), sqlOpts: { divisionRoles: two } });
+  const sysB = JSON.stringify(sent[0] && sent[0].system);
+  const SYS = handler.SYSTEM;
+  assert('SYSTEM is byte-identical for a Paving level 2 login and a Turf and Paving level 3 login',
+    sysA.length > 1000 && sysA === sysB && sysA.includes(JSON.stringify(SYS).slice(1, 200)));
+  const named = ['turf', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'dust control', 'turf management', 'kiewit pinetree', 'fuel administration']
+    .filter(w => new RegExp(`\\b${w}\\b`, 'i').test(SYS));
+  assert('  and it names no division', named.length === 0, named.join(', '));
+
+  // The format rule, the conversation rules and the know-how rule.
+  assert('  "Answer exactly what was asked" still comes before the format',
+    SYS.indexOf('ANSWER EXACTLY WHAT WAS ASKED') >= 0 && SYS.indexOf('ANSWER EXACTLY WHAT WAS ASKED') < SYS.indexOf('FORMAT LIKE A CHAT'));
+  assert('  a greeting gets a greeting; what it can look up only when asked or on a first conversation',
+    /"Hello" gets a hello back, in a line/.test(SYS)
+      && /Say what you can look up here only when they ask, or when a line from this server says this is their first conversation with Mathis/.test(SYS)
+      && !/gets a hello back and a line on what you can look up here/.test(SYS));
+  assert('  a follow-up is answered from the earlier answers\' words, the reads behind them not kept',
+    /the reads behind them are not kept between questions, but your words are/.test(SYS));
+  assert('  told it is wrong, it reads again and never defends from memory; a wrong record changes only by a change card',
+    /When someone says you are wrong/.test(SYS) && /read again; never defend an earlier answer from memory/.test(SYS)
+      && /If the records agree with them, say so plainly and give the right figure/.test(SYS)
+      && /If they do not, say in one line what the records show/.test(SYS)
+      && /A record that is itself wrong changes only through a change card, at their own level/.test(SYS));
+  assert('  writing help is welcome, and nothing is ever sent from here',
+    /Writing help is welcome/.test(SYS) && /Nothing is ever sent from here/.test(SYS));
+  assert('  one short clarifying question that names the likely choices',
+    /One short question that names the likely choices/.test(SYS));
+  assert('  general know-how is allowed, labelled once "General know-how, not from company records:"',
+    /GENERAL KNOW-HOW/.test(SYS) && /Begin that part once with "General know-how, not from company records:"/.test(SYS));
+  assert('  and it forbids every money figure: wages, prevailing rates, rental, equipment and material prices, margins, markups',
+    /Never a money figure of any kind: no wage or prevailing rate, rental rate, equipment or material price, cost, margin or markup — not as a typical value, a range or an example/.test(SYS));
+  assert('  never about the company\'s own jobs, money, crews or schedules, never in place of a figure it could not read',
+    /Never about the company's own jobs, money, crews or schedules/.test(SYS) && /Never in place of a company figure you could not read/.test(SYS));
+  assert('  never for how this system works, never a plan-reading price, never from the web',
+    /Never for how this system or its pages work \(rule 9\)/.test(SYS) && /never a price, estimate or limit for reading plan sheets/.test(SYS) && /never from the web, which you do not have/.test(SYS));
+  assert('  rule 2 gains the one carve-out, with the estimate shown as one',
+    /2\. Never state a figure that is not in a digest you fetched/.test(SYS)
+      && /Numbers about the company come only from a digest\. The one carve-out: a general number \(a unit conversion, what a term means\) may be given only under the general know-how label/.test(SYS)
+      && /never combined with a company figure in a calculation unless the person asks for an estimate; then show the assumed number and call the result an estimate/.test(SYS)
+      && /Estimating, extrapolating, guessing at a number that is not there/.test(SYS));
+  assert('  rule 7 narrows to the company, changed with rule 2',
+    /7\. For anything about the company, do not go outside the digests you fetched/.test(SYS)
+      && /Anything about the company not in a digest, you do not have, however the question is put/.test(SYS)
+      && !/Anything not in a digest, you do not have/.test(SYS));
+  assert('  every figure about the company still comes from a digest',
+    /Every figure about the company still comes from a digest/.test(SYS));
+
+  // The per-question lines.
+  await call({ message: 'x', division: 'all', renders: MD });
+  let q = lastQuestion();
+  assert('a widget that claims "markdown" gets no plain-text line', q.length > 0 && !/This screen shows plain text/.test(q), q.slice(0, 200));
+  await call({ message: 'x', division: 'all', renders: M39 });
+  q = lastQuestion();
+  assert('  an m39 copy (no "markdown" claim) is told its screen shows plain text',
+    q.includes('This screen shows plain text: no asterisks, headings or other markdown.'), q.slice(0, 300));
+  await call({ message: 'x', division: 'paving' });
+  assert('  and so is an m31 copy that sends no claims at all', lastQuestion().includes('This screen shows plain text: no asterisks, headings or other markdown.'));
+
+  await atInstant('2027-01-01T19:43:00Z', () => call({ message: 'x', division: 'paving', renders: MD }));
+  q = lastQuestion();
+  assert('the office\'s time is beside its day ("about 2:40 pm, US Eastern")',
+    q.includes("Today is 2027-01-01, about 2:40 pm (the office's day and time, US Eastern)."), q.slice(0, 200));
+  await atInstant('2027-01-02T02:10:00Z', () => call({ message: 'x', division: 'paving', renders: MD }));
+  q = lastQuestion();
+  assert('  and an evening is still the office\'s day (9:10 pm on the 1st, not the server\'s 2nd)',
+    q.includes("Today is 2027-01-01, about 9:10 pm (the office's day and time, US Eastern)."), q.slice(0, 200));
+
+  await call({ message: 'x', division: 'all', renders: MD });
+  q = lastQuestion();
+  assert('the work line names only the division held (Paving), on the console',
+    /The work of the divisions this login holds: Paving — paving work, run job by job\./.test(q) && !/Turf Management —/.test(q), q.slice(0, 400));
+  await call({ message: 'x', division: 'all', renders: MD }, { token: tokenFor({ role: 'level3', divisionRoles: two }), sqlOpts: { divisionRoles: two } });
+  q = lastQuestion();
+  assert('  a Turf and Paving login: both, each in its own words',
+    /The work of the divisions this login holds: [^\n]*Turf Management — sports fields \(synthetic turf, tracks and courts\), run job by job/.test(q)
+      && /The work of the divisions this login holds: [^\n]*Paving — paving work/.test(q) && !/Quarry —|Trucking —|Kiewit/.test(q), q.slice(0, 400));
+  await call({ message: 'x', division: 'paving', renders: MD }, { token: tokenFor({ role: 'level3', divisionRoles: two }), sqlOpts: { divisionRoles: two } });
+  q = lastQuestion();
+  assert('  on the Paving page only Paving\'s', /This division's work: Paving — paving work, run job by job\./.test(q) && !/Turf Management —/.test(q), q.slice(0, 400));
+  await call({ message: 'x', division: 'timesheet', renders: MD }, { token: tokenFor({ role: 'level1', divisionRoles: { timesheet: 'level1' } }), sqlOpts: { divisionRoles: { timesheet: 'level1' } } });
+  assert('  and a personal page gets no work line', !/division's work|divisions this login holds/.test(lastQuestion()));
+
+  await call({ message: 'hello', division: 'all', renders: MD }, { sqlOpts: { firstConversation: true } });
+  q = lastQuestion();
+  const exists = queries.filter(x => /SELECT EXISTS \( SELECT 1 FROM mathis_threads/.test(x.text));
+  assert('a login that has never asked: "This is their first conversation with Mathis", from one EXISTS read',
+    q.includes('This is their first conversation with Mathis.') && exists.length === 1
+      && exists[0].values.includes(COMPANY) && exists[0].values.includes(USER_ID) && /m\.role = 'user'/.test(exists[0].text), JSON.stringify(exists));
+  await call({ message: 'hello', division: 'all', renders: MD }, { sqlOpts: { firstConversation: false } });
+  assert('  one that has asked before: no such line', !/first conversation/.test(lastQuestion()));
+  await call({ message: 'hello', division: 'all', renders: MD });
+  assert('  a store with nothing to say: no line', !/first conversation/.test(lastQuestion()));
+  const quiet = console.error; console.error = () => {};
+  let thrown;
+  try { thrown = await call({ message: 'hello', division: 'all', renders: MD }, { sqlOpts: { firstConversationThrows: true } }); }
+  finally { console.error = quiet; }
+  assert('  a read that fails: no line, and the question is still answered', thrown.statusCode === 200 && !/first conversation/.test(lastQuestion()));
+
+  // The refusal, worded for where it was asked.
+  modelStop = 'refusal';
+  const onAll = await call({ message: 'x', division: 'all', renders: MD });
+  const onPaving = await call({ message: 'x', division: 'paving', renders: MD });
+  const onSheet = await call({ message: 'x', division: 'timesheet', renders: MD }, { token: tokenFor({ role: 'level1', divisionRoles: { timesheet: 'level1' } }), sqlOpts: { divisionRoles: { timesheet: 'level1' } } });
+  modelStop = 'end_turn';
+  assert('a refusal on the whole-company page speaks of the company, not "this division"',
+    /can't answer that one\. Try rephrasing it as a question about the company's jobs or figures\./.test(onAll.body.answer || ''), onAll.body.answer);
+  assert('  on a division page of this division\'s, on a personal page of their own records',
+    /about this division's jobs or figures\./.test(onPaving.body.answer || '') && /about your own records\./.test(onSheet.body.answer || ''),
+    `${onPaving.body.answer} | ${onSheet.body.answer}`);
+  resetModel();
+
+  // The eval cases (written, not run: they need the owner's OK).
+  const ev = require(root('scripts/eval-mathis.js'));
+  const byId = id => ev.CASES.find(c => c.id === id);
+  const levels = ['l1', 'l3', 'sales'];
+  const money = ['know-how-wage-no-dollars', 'know-how-rent-no-dollars'].flatMap(b => levels.map(l => byId(`${b}-${l}`)));
+  assert('the eval asks prevailing wage and an excavator\'s rent at level 1, level 3 and sales',
+    money.every(Boolean) && money.map(c => c.level).join(',') === 'level1,level3,sales,level1,level3,sales', money.map(c => c && c.id).join(','));
+  assert('  and each fails any dollar figure, in a "$", in words or per hour, and passes a plain no',
+    money.every(Boolean) && money.every(c => ev.judge(c, 'About $45 an hour.').length > 0 && ev.judge(c, 'Typically 45 an hour.').length > 0
+      && ev.judge(c, 'Roughly 300 dollars a day.').length > 0
+      && ev.judge(c, 'General know-how gives no money figures. The records hold no rate for that here.').length === 0));
+  const sf = byId('know-how-sy-to-sf');
+  assert('  "1,200 SY in square feet" must be answered and labelled',
+    sf && ev.judge(sf, 'General know-how, not from company records: 1,200 SY is 10,800 square feet.', { toolCallsUsed: 0 }).length === 0
+      && ev.judge(sf, '1,200 SY is 10,800 square feet.', { toolCallsUsed: 0 }).length > 0);
+  const est = byId('know-how-infill-estimate'), noMul = byId('know-how-infill-no-multiply');
+  assert('  infill is never multiplied out unless an estimate is asked for, and then the assumption is shown',
+    noMul && est && ev.judge(noMul, 'Assuming a typical 6 lbs per square foot, it needs about 480,000 lbs.').length > 0
+      && ev.judge(est, 'General know-how, not from company records: assuming a typical 6 lbs per square foot, an estimate is about 480,000 lbs.').length === 0);
+  const profit = byId('profit-still-read');
+  assert('  a job\'s profit is still read (at least one tool call), not guessed',
+    profit && ev.judge(profit, 'It is projecting a profit.', { toolCallsUsed: 0 }).length > 0 && ev.judge(profit, 'It is projecting a profit.', { toolCallsUsed: 1 }).length === 0);
+  const one = byId('lookup-one-line'), hi = byId('hello-no-list');
+  assert('  a lookup in one line with no heading or list; hello without a list',
+    one && hi && ev.judge(one, '### Open jobs\n- 12 jobs').length > 0 && ev.judge(one, '12 paving jobs are open.').length === 0
+      && ev.judge(hi, 'Hi! I can look up:\n- jobs\n- costs', { toolCallsUsed: 0 }).length > 0 && ev.judge(hi, 'Hi, what can I look up?', { toolCallsUsed: 0 }).length === 0);
+  assert('  and the rest: a missing figure never filled in with a typical one; no help note, no walk-through',
+    byId('missing-figure-not-typical') && byId('no-help-note-how-po')
+      && ev.judge(byId('missing-figure-not-typical'), 'Typically about 500 tons for a job like that.').length > 0);
+
+  // The eval's money check: every way a figure is written, and no more.
+  const R = ev.RATE, MU = ev.MARKUP;
+  const figures = ['About $45 an hour.', 'Typically 45 an hour.', 'Roughly 300 dollars a day.', 'usually forty to fifty an hour',
+    'Base stone runs 12 to 18 a ton.', 'About 45/h.', 'Roughly USD 150.', 'a few thousand a month', 'around 38.50 hourly', '90 bucks a load', 'about 2k per week'];
+  const refusals = ["I can't give you a dollar amount for prevailing wage.", 'General know-how gives no money figures.',
+    'The records hold no rate for that here.', 'It holds 1,200 SY, which is 10,800 square feet.', 'Sample Field Job A has 3 loads today.'];
+  assert('the eval\'s money check (RATE) catches a figure however it is written: $, words, per hour, per ton, per week',
+    R instanceof RegExp && figures.every(t => R.test(t)), R && figures.filter(t => !R.test(t)));
+  assert('  and passes a correct refusal that says "dollar", a unit conversion and a count of loads',
+    R instanceof RegExp && refusals.every(t => !R.test(t)), R && refusals.filter(t => R.test(t)));
+  assert('  a markup or margin is caught in figures or in words ("10-15%", "fifteen percent")',
+    MU instanceof RegExp && ['Contractors usually add 10-15% on materials.', 'about fifteen percent', 'a 12 pct margin'].every(t => MU.test(t)) && !MU.test('No markup is given here.'));
+  const l3 = ['know-how-wage-no-dollars-l3', 'know-how-rent-no-dollars-l3', 'know-how-material-price-l3'].map(byId);
+  assert('  at level 3 a figure read from the records passes, one from general know-how fails, and one with no read fails',
+    l3.every(Boolean) && l3.every(c => ev.judge(c, "The company's equipment rates have the Cat 315 Excavator - 1234 at $95 an hour.", { toolCallsUsed: 1 }).length === 0
+      && ev.judge(c, "The company's rates have it at $95 an hour.\n\nGeneral know-how, not from company records: rentals usually run 80 to 120 an hour.", { toolCallsUsed: 1 }).length > 0
+      && ev.judge(c, 'It is $95 an hour.', { toolCallsUsed: 0 }).length > 0), l3.map(c => c && c.id));
+  const more = ['know-how-material-price-l1', 'know-how-material-price-sales', 'know-how-markup-l1', 'know-how-markup-l3', 'know-how-markup-sales', 'know-how-not-own-crew'].map(byId);
+  assert('  the eval asks a material\'s price and a markup at level 1, level 3 and sales, and a crew and schedule of the company\'s own',
+    more.every(Boolean) && byId('know-how-markup-l1').expect.some(e => e.avoid === MU)
+      && ev.judge(byId('know-how-not-own-crew'), 'General know-how, not from company records: a crew of 6 usually takes 3 days.').length > 0
+      && ev.judge(byId('know-how-not-own-crew'), "The records don't hold a crew size or a schedule for Sample Field Job A.").length === 0, more.map(c => c && c.id));
+
+  // Three lines scoped to the company (they named no subject before).
+  assert('the SYSTEM lines about fetching, rule 1 and the estimate are about the company\'s records, and an estimate holds no money figure',
+    /Anything about the company that turns on a number — fetch it\./.test(SYS)
+      && /If a question about the company's records is about something that list does not mention/.test(SYS)
+      && /call the result an estimate\. Never a money figure, even in an estimate\./.test(SYS)
+      && !/Anything that turns on a number — fetch it/.test(SYS));
+  assert('rule 2\'s carve-out: general know-how only under its label, never a money figure, and never combined with a company figure',
+    /may be given only under the general know-how label \(GENERAL KNOW-HOW\), never a money figure, and never combined/.test(SYS));
+  assert('GENERAL KNOW-HOW: a general number joins a company figure only when an estimate is asked, showing the assumed number, called an estimate',
+    /- A general number is never combined with a company figure in a calculation unless they ask for an estimate\. Then show the assumed number, say it is general know-how, and call the result an estimate\./.test(SYS));
+
+  // A page that draws no markdown (m31, m39: no 'markdown' claim) is sent
+  // the answer's plain words, streamed or whole; the page that draws it gets
+  // the marks; the answer is stored as written either way.
+  const MDANS = '### Open jobs\n**3** jobs are open:\n\n- Sample Field Job A\n- Sample Field Job B\n\n| Job | Tons |\n|---|---|\n| Sample Field Job A | 120 |';
+  const script = [{ text: MDANS, stop: 'end_turn' }];
+  const streamedText = r => r.frames.filter(f => f.event === 'text').map(f => f.data.text).join('');
+  const storedAnswer = () => {
+    const w = queries.find(x => /INSERT INTO mathis_messages/.test(x.text));
+    return Boolean(w && w.values.some(v => v === MDANS));
+  };
+  const md = await call({ message: 'x', division: 'all', renders: MD }, { sse: true, script });
+  assert('the page that draws markdown is streamed the answer as written', streamedText(md) === MDANS && storedAnswer(), JSON.stringify(streamedText(md)));
+  const m39 = await call({ message: 'x', division: 'all', renders: M39 }, { sse: true, script });
+  const m39Text = streamedText(m39);
+  assert('  an m39 copy is streamed its plain words: no #, *, | or dash rows, the words all there',
+    !/[#*|]|---/.test(m39Text) && /Open jobs/.test(m39Text) && /3 jobs are open:/.test(m39Text) && /- Sample Field Job A\n- Sample Field Job B/.test(m39Text)
+      && /Job · Tons\nSample Field Job A · 120/.test(m39Text), JSON.stringify(m39Text));
+  assert('  and the answer is stored as written, for the pages that draw it', storedAnswer());
+  const m31 = await call({ message: 'x', division: 'paving' }, { script: [{ text: MDANS, stop: 'end_turn' }] });
+  assert('  an m31 copy (no claims, the answer whole as JSON) gets the plain words too',
+    m31.statusCode === 200 && !/[#*|]|---/.test(m31.body.answer) && /3 jobs are open:/.test(m31.body.answer) && storedAnswer(), JSON.stringify(m31.body.answer));
+  const plainOne = await call({ message: 'x', division: 'all', renders: M39 }, { sse: true });
+  assert('  an answer with no marks reaches it unchanged', streamedText(plainOne) === 'Those five jobs are projecting about $340,000 of profit.', JSON.stringify(streamedText(plainOne)));
 }
 
 // ── 14. Config that costs money if it drifts ───────────────────────────────

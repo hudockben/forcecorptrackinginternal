@@ -211,6 +211,10 @@ function sseSink(res) {
     // A made document's draft (api/lib/doc-make.js): sent only to a console
     // that claimed 'make', the only one ever offered the tool.
     made:    info   => send('made', info),
+    // Part 1a: the chat the question went into, before any words (older
+    // widgets ignore an event they do not know), so a page whose connection
+    // breaks part-way can find the stored answer instead of asking again.
+    turn:    info   => send('turn', info),
     error:   msg    => { send('error', { error: msg }); open = false; try { res.end(); } catch {} },
     done:    payload => { send('done', payload); open = false; try { res.end(); } catch {} },
   };
@@ -229,6 +233,8 @@ function jsonSink(res) {
     onDemand: digest => { onDemand.push(digest); },
     proposal: card  => { proposals.push(card); },
     made:    info   => { made.push(info); },
+    // One body: the chat's id comes with the answer (done), as always.
+    turn:    () => {},
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
     done:    payload => res.status(200).json({
       ok: true,

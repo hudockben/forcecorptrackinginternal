@@ -595,9 +595,10 @@ function widgetWithoutTags() {
 
 // ── The sections ────────────────────────────────────────────────────────────
 // 'ondemand' (m39): the panel keeps a read it did not ask to see closed under the answer.
+// 'markdown' (m41, part 1b): the panel draws the answer's words like a chat.
 const PANEL_RENDERS = [
-  ['query', 'library', 'open', 'preview', 'ondemand', 'action', 'multi', 'browse', 'plans', 'compare'],
-  ['query', 'library', 'open', 'preview', 'ondemand', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'markdown', 'action', 'multi', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'markdown', 'browse', 'plans', 'compare'],
 ];
 async function claims() {
   const html = fs.readFileSync(path.join(ROOT, 'mathis.html'), 'utf8');

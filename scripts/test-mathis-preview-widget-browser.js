@@ -472,7 +472,7 @@ async function main() {
     await section('W1 [' + where + '] the widget claims previews; the reader is fetched only when a file is previewed', async () => {
       const p = await open(where);
       if (where === 'module') {
-        ok('the Mathis page loads widget m39 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m39$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
+        ok('the Mathis page loads widget m41 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m41$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
         ok('  and the page never loads the reader itself (no script or link for it)',
           !/<(script|link)\b[^>]*mathis-preview/i.test(String(src('mathis.html'))));
       }
@@ -698,8 +698,9 @@ async function main() {
     ok('one row, present "file", its size known: the picture under the answer', await inlinePic(p, 0));
     const d0 = downloads();
     ok('  asked inline, once, with the login\u2019s token', d0.length === 1 && d0[0].query.id === 'v_gate' && d0[0].query.inline === '1' && d0[0].auth === 'Bearer t', d0.map(x => x.url));
-    // F7: what the bucket did is kept with the answer ("show the figures I used", and a thumbs-down).
-    await p.click('#mathis-log button:text-is("show the figures I used") >> nth=-1');
+    // F7: what the bucket did is kept with the answer ("Show the figures I used" under More, and a thumbs-down).
+    await p.click('#mathis-log .mathis-quiet button.mathis-more >> nth=-1');
+    await p.click('#mathis-log .mathis-more-menu:not([hidden]) button:text-is("Show the figures I used")');
     const kept = await p.evaluate(() => { const r = document.querySelectorAll('#mathis-log .mathis-raw'); try { return JSON.parse(r[r.length - 1].textContent); } catch (e) { return null; } });
     ok('F7: the answer\u2019s kept digest says the picture came over CORS (preview.cors "ok")', kept && kept.preview && kept.preview.cors === 'ok', kept && kept.preview);
 
@@ -764,7 +765,8 @@ async function main() {
     await p.waitForSelector('#mathis-log .mathis-pv .mpv-in-cap', { timeout: 8000 }).catch(() => {});
     for (let i = 0; i < 80 && !refused; i++) await p.waitForTimeout(100);
     await p.waitForTimeout(800);
-    await p.click('#mathis-log button:text-is("show the figures I used") >> nth=-1');
+    await p.click('#mathis-log .mathis-quiet button.mathis-more >> nth=-1');
+    await p.click('#mathis-log .mathis-more-menu:not([hidden]) button:text-is("Show the figures I used")');
     const kept = await p.evaluate(() => { const r = document.querySelectorAll('#mathis-log .mathis-raw'); try { return JSON.parse(r[r.length - 1].textContent); } catch (e) { return null; } });
     ok('F7: no picture, and the kept digest says the fetch failed though the bucket was readable (preview.fetch "failed", cors "ok")',
       kept && kept.preview && kept.preview.fetch === 'failed' && kept.preview.cors === 'ok' && downloads().length === 1 && refused === 1

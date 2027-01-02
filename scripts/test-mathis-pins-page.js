@@ -233,7 +233,7 @@ async function main(chromium) {
       fill: svg.fill, stroke: svg.stroke, w: r.width, h: r.height, label: b.getAttribute('aria-label'), title: b.title };
   }, id);
   const posts = () => S.calls.filter(c => c.method === 'POST').map(c => c.body);
-  const listReads = () => S.calls.filter(c => c.method === 'GET' && c.url === '/api/ai/mathis-module').length;
+  const listReads = () => S.calls.filter(c => c.method === 'GET' && /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url)).length;
   async function settle(p, n) {
     const t0 = Date.now();
     while (n != null && posts().length < n && Date.now() - t0 < 3000) await p.waitForTimeout(20);

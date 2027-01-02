@@ -283,7 +283,9 @@ function makeWorld(o = {}) {
 // The endpoint module is loaded only for modelDigest (what the model is
 // handed of a figures result); its database and model are never reached.
 const neonPath = require.resolve('@neondatabase/serverless');
-require.cache[neonPath] = { id: neonPath, filename: neonPath, loaded: true, exports: { neon: () => makeWorld().sql } };
+// A section may answer the endpoints' statements itself (part 2's renamed chat).
+let neonOverride = null;
+require.cache[neonPath] = { id: neonPath, filename: neonPath, loaded: true, exports: { neon: () => (neonOverride ? neonOverride() : makeWorld().sql) } };
 function NoModel() { this.messages = { create: () => { throw new Error('the model is never called here'); } }; }
 const sdkPath = require.resolve('@anthropic-ai/sdk');
 require.cache[sdkPath] = { id: sdkPath, filename: sdkPath, loaded: true, exports: NoModel };
@@ -900,6 +902,110 @@ function pinsMissed(meetsFn) {
     await share.liveChecks(fakeSql, PV, files, { owner: false });
     assert('a Paving reader: Paving\'s files are asked about, never Turf\'s', asked.length === 1 && asked[0].values.includes('paving') && !asked[0].values.includes('turf'),
       asked.map(a => a.values));
+  });
+
+  section('a renamed conversation, shared (part 2): its reader is shown the first question they may see, never the owner\'s title');
+  await part('renamed', async () => {
+    if (typeof share.cutFor !== 'function') { assert('api/lib/mathis-share.js has cutFor', false); return; }
+    const VER = { ref: 'ver', key: `ver:${share.LEDGER_VERSION}`, detail: {} };
+    const SH = { company_code: COMPANY };
+    const OWNER = byName('company admin'), T1 = byName('Turf level 1');
+    const RENAMED = 'Paving behind on two sample jobs';
+    const WORDS = { 1: 'How is turf doing this season?', 2: 'Turf Management is on track.', 3: 'And the paving side?', 4: 'Paving is behind on two sample jobs.' };
+    const conv = [
+      { id: 1, role: 'user', turnNo: 1, sourcesRecorded: true, keys: [VER] },
+      { id: 2, role: 'assistant', turnNo: 1, sourcesRecorded: true, keys: [VER, { ref: 'scan', key: 'n:turf', detail: {} }] },
+      { id: 3, role: 'user', turnNo: 2, sourcesRecorded: true, keys: [VER] },
+      { id: 4, role: 'assistant', turnNo: 2, sourcesRecorded: true, keys: [VER, { ref: 'scan', key: 'n:paving', detail: {} }] },
+    ];
+    const cut = share.cutFor(conv, T1, null, SH);
+    assert('(a Turf level 1 reader clears the first pair only: the second answer names Paving)',
+      cut.pairs === 1 && JSON.stringify(cut.visibleIds) === '[1,2]' && share.cutFor(conv, OWNER, null, SH).pairs === 2, cut);
+    const TID = 8801;
+    // The share layer's answers for this reader, from the real cut; each
+    // carries the owner's stored title as a trap, as a row that held it would.
+    const realView = share.readSharedThread, realList = share.sharedList;
+    share.readSharedThread = async (sql, R, id) => (Number(R.userId) === T1.userId && Number(id) === TID ? {
+      threadId: TID, owner: 'Sample Owner', sharedAt: '2026-12-01T10:00:00Z', pinned: false, title: RENAMED,
+      messages: cut.visibleIds.map(m => ({ id: m, role: m % 2 ? 'user' : 'assistant', content: WORDS[m], createdAt: '2026-12-01T10:00:00Z' })),
+      cut: cut.cut, endId: cut.visibleIds[cut.visibleIds.length - 1], truncated: false,
+    } : null);
+    share.sharedList = async (sql, R) => (Number(R.userId) === T1.userId ? {
+      list: [{ id: TID, firstQuestion: WORDS[cut.visibleIds[0]], title: RENAMED, owner: 'Sample Owner', sharedAt: '2026-12-01T10:00:00Z', pinned: false, isNew: true }],
+      unseen: 1,
+    } : { list: [], unseen: 0 });
+    // The endpoints' own statements: the login read again, and the owner's
+    // list row with the title they gave it.
+    const who = [OWNER, T1];
+    neonOverride = () => {
+      const sql = (strings, ...values) => {
+        const text = typeof strings === 'string' ? strings : strings.join('?');
+        if (/FROM\s+users u\s+JOIN\s+companies c/.test(text)) {
+          const L = who.find(x => values.includes(x.userId));
+          return Promise.resolve(L ? [{ division_roles: L.divisionRoles, divisions: null, role: L.role, is_platform_admin: !!L.isPlatformAdmin,
+            company_code: COMPANY, allowed_divisions: null }] : []);
+        }
+        if (/WITH newest AS/.test(text) && values.includes(OWNER.userId)) {
+          return Promise.resolve([{ id: String(TID), updated_at: '2026-12-01T10:00:00Z', division: 'all', title: RENAMED, updated_us: '1764583200000000',
+            pinned: false, in_page: true, first_question: WORDS[1], questions: 2 }]);
+        }
+        return Promise.resolve([]);
+      };
+      sql.query = (text, values) => sql([String(text)], ...(values || []));
+      sql.transaction = qs => Promise.all(qs);
+      return sql;
+    };
+    const jwt = require('jsonwebtoken');
+    const tokenOf = L => jwt.sign({ userId: L.userId, username: L.username, companyCode: COMPANY }, process.env.JWT_SECRET);
+    const fakeRes = () => ({ statusCode: 200, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; },
+      status(c) { this.statusCode = c; return this; }, json(o) { this.body = o; return this; }, end() { return this; } });
+    const MODULE_PATH = root('api/ai/mathis-module.js');
+    const call = async (handler, L, query) => {
+      const res = fakeRes();
+      const was = console.error;
+      console.error = () => {};
+      try { await handler({ method: 'GET', headers: { authorization: `Bearer ${tokenOf(L)}` }, query }, res); } finally { console.error = was; }
+      return res;
+    };
+    try {
+      const handler = require(MODULE_PATH);
+      const view = await call(handler, T1, { shared: String(TID) });
+      assert('the shared view: titled by the first question, the first pair only, and the owner\'s title nowhere in it',
+        view.statusCode === 200 && view.body.thread.title === WORDS[1] && view.body.messages.length === 2
+          && !JSON.stringify(view.body).includes(RENAMED) && !JSON.stringify(view.body).includes(WORDS[3]), view.body);
+      for (const query of [{ windows: '1' }, {}]) {
+        const l = await call(handler, T1, query);
+        const row = ((l.body && l.body.sharedWithMe) || []).find(x => x.id === TID);
+        assert(`"Shared with me" (${query.windows ? 'the current page' : 'an older page'}): the first question, never the owner's title`,
+          l.statusCode === 200 && row && row.title === WORDS[1] && !JSON.stringify(l.body).includes(RENAMED), l.body);
+      }
+      const mine = await call(handler, OWNER, { windows: '1' });
+      assert('(the trap is live: the owner\'s own list shows the title they gave it)',
+        mine.statusCode === 200 && ((mine.body.threads || [])[0] || {}).title === RENAMED, mine.body);
+      // Copies of the endpoint that name a shared chat by a stored title are caught.
+      const mutantOf = (from, to) => {
+        let src = fs.readFileSync(MODULE_PATH, 'utf8');
+        if (src.split(from).length !== 2) return { error: `not found once: ${from}` };
+        src = src.replace(from, to);
+        const m = new Module(MODULE_PATH, module);
+        m.filename = MODULE_PATH;
+        m.paths = Module._nodeModulePaths(path.dirname(MODULE_PATH));
+        m._compile(src, MODULE_PATH);
+        return { exports: m.exports };
+      };
+      const mv = mutantOf("thread: { id: v.threadId, title: titleOf(", "thread: { id: v.threadId, title: v.title || titleOf(");
+      const mvRes = mv.error ? null : await call(mv.exports, T1, { shared: String(TID) });
+      assert('mutation: a shared view named by the stored title shows the owner\'s title (caught)',
+        !mv.error && mvRes.body.thread.title === RENAMED, mv.error || mvRes.body);
+      const ml = mutantOf("id: x.id, title: titleOf(x.firstQuestion)", "id: x.id, title: x.title || titleOf(x.firstQuestion)");
+      const mlRes = ml.error ? null : await call(ml.exports, T1, { windows: '1' });
+      assert('mutation: "Shared with me" named by the stored title shows it (caught)',
+        !ml.error && ((mlRes.body.sharedWithMe || [])[0] || {}).title === RENAMED, ml.error || mlRes.body);
+    } finally {
+      share.readSharedThread = realView;
+      share.sharedList = realList;
+      neonOverride = null;
+    }
   });
 
   section('written help: met only by a reader who has what it names');

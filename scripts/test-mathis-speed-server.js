@@ -378,16 +378,21 @@ console.log('\nD1. the done frame does not wait on the shared count, and still w
   assert('the done frame still comes after the conversation\'s write lands (a held write holds it)',
     write && r.doneAt && write.landedAt < r.doneAt, JSON.stringify({ write: write && write.landedAt, done: r.doneAt }));
 
-  // The gap row and the conversation's write run together.
+  // The gap row follows the conversation's write (learning plan, part 8): it
+  // carries the conversation's and the answer's ids, which the write makes.
+  // Only a turn with a gap pays that one extra round; the done frame still
+  // waits for both.
   const GAP = /INSERT INTO mathis_gaps/;
-  await ask({ message: 'how is the quarry doing', division: 'paving', renders: WIDGET }, { sse: true,
+  const g2 = await ask({ message: 'how is the quarry doing', division: 'paving', renders: WIDGET }, { sse: true,
     db: { hold: [{ re: GAP, ms: 120 }, { re: WRITE, ms: 120 }] },
     script: [{ tools: [{ name: 'get_division_figures', input: { division: 'quarry' } }], stop: 'tool_use' }, { text: 'I cannot see that.', stop: 'end_turn' }] });
   const gap = statements.find(x => GAP.test(x.text));
   const w2 = statements.find(x => WRITE.test(x.text));
-  assert('the gap row and the conversation\'s write start before either lands',
-    gap && w2 && gap.startedAt < w2.landedAt && w2.startedAt < gap.landedAt,
-    JSON.stringify({ gap: gap && [gap.startedAt, gap.landedAt], write: w2 && [w2.startedAt, w2.landedAt] }));
+  assert('the gap row starts once the conversation\'s write has landed, with the conversation\'s id',
+    gap && w2 && gap.startedAt > w2.landedAt && gap.values.includes(501),
+    JSON.stringify({ gap: gap && [gap.startedAt, gap.landedAt, gap.values], write: w2 && [w2.startedAt, w2.landedAt] }));
+  assert('  and the done frame still waits for the gap row', gap && g2.doneAt && gap.landedAt < g2.doneAt,
+    JSON.stringify({ gap: gap && gap.landedAt, done: g2.doneAt }));
   const p = await ask({ message: 'hello', division: 'paving', renders: WIDGET }, { sse: true, script: [{ text: 'Hello.', stop: 'end_turn' }] });
   const pd = p.frames.find(f => f.ev === 'done');
   assert('a division panel never asks for the count and its done frame has none',
@@ -785,8 +790,10 @@ console.log('\nT1. a read is drawn only when the user asked to see rows');
       && /"List the jobs projected to finish over budget\." — the same read with show "table"\. Then one line; the table carries the jobs\./.test(S));
   assert('  a lookup gets its figure in a line or two (no "its line and its table")',
     /A lookup gets its figure in a line or two\./.test(S) && !/its line and its table/.test(S) && !/no table beside the answer/.test(S));
-  assert('  still plain text, no markdown tables, and still no division named',
-    /markdown tables are not/.test(S) && !/\b(turf|paving|kiewit|mansio|trucking|quarry)\b/i.test(S));
+  // Part 1b: formatted like a chat (the current widget draws it), still no
+  // markdown tables, and plain text where a line says the screen shows it.
+  assert('  still no markdown tables (formatted like a chat since part 1b), and still no division named',
+    /No markdown tables/.test(S) && /use plain text and "- " bullets only/.test(S) && !/\b(turf|paving|kiewit|mansio|trucking|quarry)\b/i.test(S));
 }
 
 // ── R3. A round's plain reads run together ───────────────────────────────
@@ -1313,8 +1320,8 @@ console.log('\nRS1. a widget that does not claim ondemand is sent every read as 
   const rendersLine = (/var RENDERS = (\[[^\]]*\]);/.exec(widgetSrc) || [])[1] || '';
   assert('mathis.js claims ondemand in RENDERS, and RENDER_CAPS knows it',
     /'ondemand'/.test(rendersLine) && tools_.RENDER_CAPS.includes('ondemand'), rendersLine);
-  assert('  the console\'s claims stay within what the server reads (MAX_RENDERS 16)',
-    (() => { try { const n = eval(rendersLine).length + 10; return n <= 16; } catch (e) { return false; } })(), rendersLine);
+  assert('  the console\'s claims stay within what the server reads (MAX_RENDERS 20 since part 1b)',
+    (() => { try { const n = eval(rendersLine).length + 10; return n <= 20 && tools_.rendersFrom(eval(rendersLine)).length === eval(rendersLine).length; } catch (e) { return false; } })(), rendersLine);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────

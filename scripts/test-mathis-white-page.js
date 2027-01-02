@@ -848,20 +848,26 @@ async function main(chromium) {
       // was 560px), then the panel held at the old 560px for the picture: the
       // height is the one thing meant to change on these pages.
       const tall = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? Math.round(el.getBoundingClientRect().height) : 0; });
-      await p.addStyleTag({ content: '#mathis-panel:not(.mathis-embed){height:560px!important}' });
+      // m41 adds New chat to the window's header, the one other change meant
+      // on these pages: seen here, then left out of the picture.
+      const newChat = await p.evaluate(() => { const b = document.querySelector('#mathis-panel .mathis-head .mathis-new');
+        return b ? { t: b.textContent, c: getComputedStyle(b).color, w: Math.round(b.getBoundingClientRect().width) } : null; });
+      await p.addStyleTag({ content: '#mathis-panel:not(.mathis-embed){height:560px!important}#mathis-panel .mathis-head .mathis-new{display:none!important}' });
       await p.waitForTimeout(200);
       const open_ = await p.screenshot({ animations: 'disabled', caret: 'hide' });
       const panelBg = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? getComputedStyle(el).backgroundColor : ''; });
       const errs = p.errors.slice();
       await close(p);
-      return { closed, open: open_, panelBg, errs, tall };
+      return { closed, open: open_, panelBg, errs, tall, newChat };
     };
     const now = await shots('/division.html');
     const was = await shots('/base/division.html');
     const d1 = await pixDiff(now.closed, was.closed);
     ok('the launcher on a dark division page, as it was', d1.n === 0, JSON.stringify(d1));
     const d2 = await pixDiff(now.open, was.open);
-    ok('  the open panel, as it was (held at its old 560px)', d2.n === 0, JSON.stringify(d2));
+    ok('  the open panel, as it was (held at its old 560px, New chat left out of the picture)', d2.n === 0, JSON.stringify(d2));
+    ok('  with New chat in its header (m41), quiet slate, not there before', now.newChat && now.newChat.t === 'New chat' && now.newChat.w > 0
+      && lum(now.newChat.c) > 0.15 && !was.newChat, JSON.stringify([now.newChat, was.newChat]));
     // (with its 1 px border each side: 682 and 562)
     ok('  but taller where the window has the room: 680px at 1280x800 (it was 560px)', now.tall === 682 && was.tall === 562, JSON.stringify([now.tall, was.tall]));
     ok('  (still dark: the panel is not white)', now.panelBg !== '' && lum(now.panelBg) < 0.1, now.panelBg);

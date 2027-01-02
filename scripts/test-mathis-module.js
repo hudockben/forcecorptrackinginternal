@@ -323,6 +323,41 @@ console.log('\n══════════ reading one conversation ═══
       && !/content/.test(st[2].text), st[2] && st[2].text);
   assert('olderNotShown is false for a short conversation', res.body && res.body.olderNotShown === false);
 
+  // Part 1a: each message's id and turn number, as numbers, where the store
+  // has them (the driver hands a bigint back as a string); additive, so an
+  // older page reads the same words.
+  const withIds = await call(handler, { query: { id: '12' }, db: { owned: true, messages: [
+    { id: '402', role: 'assistant', content: 'Sample answer', created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '401', role: 'user', content: 'Sample question', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+    { id: '400', role: 'user', content: 'Sample older question', created_at: '2026-12-10T08:00:00Z', turn_no: null },
+  ] } });
+  const wm = (withIds.body && withIds.body.messages) || [];
+  assert('each message carries its id and turnNo as numbers (part 1a)',
+    withIds.statusCode === 200 && wm.length === 3 && wm[1].id === 401 && wm[1].turnNo === 1 && wm[2].id === 402 && wm[2].turnNo === 1,
+    JSON.stringify(wm));
+  assert('  a message stored before turn numbers has its id and no turnNo',
+    wm[0] && wm[0].id === 400 && !('turnNo' in wm[0]), JSON.stringify(wm[0]));
+  assert('  and nothing else is added beside the words',
+    wm[1] && Object.keys(wm[1]).sort().join() === 'content,createdAt,id,role,turnNo', JSON.stringify(wm[1]));
+
+  // Part 1b: answers are stored as written, marks and all. The page that
+  // draws them asks with md=1 and gets them so; any other (a tab opened
+  // before it, m31 to m39) gets each answer as the plain words Copy gives,
+  // and its questions as typed.
+  const mdRows = [
+    { id: '502', role: 'assistant', content: '### Open jobs\n**3** jobs are open:\n\n- Sample Field Job A\n\n| Job | Tons |\n|---|---|\n| Sample Field Job A | 120 |',
+      created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '501', role: 'user', content: 'How many **open** jobs?', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+  ];
+  const oldTab = await call(handler, { query: { id: '12' }, db: { owned: true, messages: mdRows } });
+  const newTab = await call(handler, { query: { id: '12', md: '1' }, db: { owned: true, messages: mdRows } });
+  const om = (oldTab.body && oldTab.body.messages) || [], nm = (newTab.body && newTab.body.messages) || [];
+  assert('an older tab (no md=1) opening a conversation gets each answer as plain words, no #, * or |',
+    oldTab.statusCode === 200 && om[1] && om[1].content === 'Open jobs\n\n3 jobs are open:\n\n- Sample Field Job A\n\nJob · Tons\nSample Field Job A · 120', JSON.stringify(om[1]));
+  assert('  its questions as typed', om[0] && om[0].content === 'How many **open** jobs?', JSON.stringify(om[0]));
+  assert('  and the page that draws markdown (md=1) gets the answer as written',
+    newTab.statusCode === 200 && nm[1] && nm[1].content === mdRows[0].content && nm[0].content === mdRows[1].content, JSON.stringify(nm));
+
   const many = Array.from({ length: handler.MESSAGE_LIMIT }, (_, i) => ({ role: 'user', content: 'q' + i, created_at: null }));
   const longOne = await call(handler, { query: { id: '12' }, db: { owned: true, messages: many } });
   assert('  and true when the limit was reached, so the page can say so', longOne.body && longOne.body.olderNotShown === true);
@@ -387,8 +422,8 @@ console.log('\n══════════ pinning one ═══════�
   assert('  in one READ COMMITTED transaction, behind a lock on this person\'s pins',
     tx >= 0 && statements[tx].values[0] === 'ReadCommitted' && lock === tx - 2 && statements.indexOf(put) === tx - 1
       && statements[lock].values.some(v => v === `mathis-pins:${COMPANY}:${USER_ID}`), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
-  assert('  the pin itself checks the conversation is the caller\'s own, from this page, in the same statement',
-    put && scopedToCaller(put) && /division = 'all'/.test(put.text) && /FROM mathis_threads\s+WHERE id = \?/.test(put.text) && put.values.includes(12));
+  assert('  the pin itself checks the conversation is the caller\'s own (from this page or a window), in the same statement',
+    put && scopedToCaller(put) && /FROM mathis_threads\s+WHERE id = \? AND \(\(company_code = \? AND user_id = \?\)\s+OR/.test(put.text) && put.values.includes(12));
   assert('  counts only the caller\'s other pins they can open, against the limit',
     put && /k\.thread_id <> \?/.test(put.text) && /o\.user_id = \?/.test(put.text) && /n\.pins < \?/.test(put.text) && put.values.includes(handler.PIN_LIMIT));
   const pinsRead = statements.findIndex(s => /mathis_thread_shares/.test(s.text) && /k\.pinned_at IS NOT NULL/.test(s.text) && /mathis_turn_sources/.test(s.text));
@@ -408,7 +443,7 @@ console.log('\n══════════ pinning one ═══════�
   const off = statements.find(s => /UPDATE mathis_thread_marks/.test(s.text));
   assert('unpinning: 200 { ok, id, pinned: false }', offOk.statusCode === 200 && JSON.stringify(offOk.body) === JSON.stringify({ ok: true, id: 12, pinned: false }));
   assert('  clears the pin in one statement that checks the conversation is the caller\'s own, and deletes nothing',
-    off && scopedToCaller(off) && /division = 'all'/.test(off.text) && /SET pinned_at = NULL/.test(off.text) && !statements.some(s => /DELETE/.test(s.text)));
+    off && scopedToCaller(off) && /WHERE id = \? AND \(\(company_code = \? AND user_id = \?\)\s+OR/.test(off.text) && /SET pinned_at = NULL/.test(off.text) && !statements.some(s => /DELETE/.test(s.text)));
 
   const bodies = new Set();
   for (const action of ['pin', 'unpin']) {
@@ -490,6 +525,14 @@ console.log('\n══════════ sharing ════════�
       messages: [{ role: 'user', content: 'Sample shared question', createdAt: wordRows[0].created_at },
         { role: 'assistant', content: 'Sample shared answer', createdAt: wordRows[1].created_at }],
       cut: false, pinned: false, endId: 402, followUp: true }), JSON.stringify(one.body));
+  // Part 1b: a shared view the same way, plain words unless md=1.
+  const mdWords = wordRows.map((r, i) => (i === 1 ? Object.assign({}, r, { content: '**Sample** shared answer:\n\n- one' }) : r));
+  const sharedOld = await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: mdWords } });
+  const sharedNew = await call(handler, { query: { shared: '40', md: '1' }, db: { sharedKeys: keyRows, sharedWords: mdWords } });
+  assert('  a shared view opened by an older tab: plain words; with md=1: as written',
+    sharedOld.statusCode === 200 && sharedOld.body.messages[1].content === 'Sample shared answer:\n\n- one'
+      && sharedNew.body.messages[1].content === '**Sample** shared answer:\n\n- one', JSON.stringify([sharedOld.body.messages, sharedNew.body && sharedNew.body.messages]));
+  await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: wordRows } });
   const two = shareStatements().concat([none, none]);
   assert('  in two statements: keys, then words with the audience repeated',
     shareStatements().length === 2 && byAudience(two[0]) && byAudience(two[1]) && /m\.content/.test(two[1].text));
@@ -750,8 +793,9 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('  with no note telling the model it is missing',
     !/query_data is not available here/.test(JSON.stringify(modelCalls[0] && modelCalls[0].messages)));
 
-  // Past the cap on claims (16 since plan sets added the console's ninth), a claim is not read.
-  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(16).fill('nope').concat('query'), null]) {
+  // Past the cap on claims (16 since plan sets added the console's ninth,
+  // 20 since part 1b's 'markdown'), a claim is not read.
+  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(20).fill('nope').concat('query'), null]) {
     await askCall({ message: 'hello', division: 'paving', renders: junk });
     assert(`a renders of ${JSON.stringify(junk).slice(0, 40)} unlocks nothing`, !offered().includes('query_data'), offered().join());
   }
@@ -1210,9 +1254,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // Safety Center's panel following its Sign-Off Report tab (drawMode). m38:
   // the plain page (no site plan): "Ask about" opens the page's own menu
   // (onOpenScope given its control), and the row reads "All divisions". m39:
-  // the data behind an answer kept closed under it (renderOnDemand).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, "Ask about" opening the page\'s own menu, and the data behind an answer closed under it, by its own URL (v=m39)',
-    /<script src="mathis\.js\?v=m39" defer><\/script>/.test(pageHtml) && /api\.onOpenScope\(ch\)/.test(widget) && /function renderOnDemand\(digest\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
+  // the data behind an answer kept closed under it (renderOnDemand). m41:
+  // controls like Claude's (quietRow, the window's New chat, Try again).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, folders and files by name, plan reviews, plan and bid, sharing, held marks, the places, an order and its file on one card, a file Mathis made, files shared with you, the trash, the too-large line pointing to Read again, the morning card, folded to one line, the open tab on every page, "Ask about" opening the page\'s own menu, the data behind an answer closed under it, and the quiet row under every answer, by its own URL (v=m41)',
+    /<script src="mathis\.js\?v=m41" defer><\/script>/.test(pageHtml) && /function quietRow\(snap, items\)/.test(widget) && /function startNewChat\(\)/.test(widget) && /api\.onOpenScope\(ch\)/.test(widget) && /function renderOnDemand\(digest\)/.test(widget) && /function activeTabOf\(d\)/.test(widget) && /function drawMode\(\)/.test(widget) && /function renderBriefing\(b, opts\)/.test(widget) && /tooBigLine\(big, 'refused', doc\)/.test(widget) && /tooBigLine\(big, readable\(doc\) \? 'text' : 'file', doc\)/.test(widget) && /openShared: function \(view\)/.test(widget) && /function heldMarksOf\(d\)/.test(widget) && /function fileTab\(label\)/.test(widget) && /function showCard\(el\)/.test(widget)
       && /trash: function \(\) \{\s*return libFetch\('GET', '\?trash=1'\)/.test(widget)
       && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
       && /payload\.caps = inConsole\(\) \? \['files', 'multi', 'places', 'po-file', 'make', 'tags'\] : \['multi'\]/.test(widget)
@@ -1604,7 +1649,7 @@ if (!JSDOM) {
   assert('  and the empty-conversation panel gets out of the way', !doc.querySelector('.mathis-hello'));
   assert('the new conversation is remembered for this tab',
     win.sessionStorage.getItem('fct_mathis_thread_all') === '77' && M.threadId() === 77);
-  const listReads = p.calls.filter(c => c.url === '/api/ai/mathis-module' && c.method === 'GET').length;
+  const listReads = p.calls.filter(c => /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url) && c.method === 'GET').length;
   assert('  and the history list is re-read so it appears there without a reload', listReads >= 2, String(listReads));
 
   // ── the table
@@ -1663,8 +1708,9 @@ if (!JSDOM) {
   // ── reopening an earlier conversation
   items[1].querySelector('.t-open').click();
   await settle();
+  // md=1: the page draws an answer's markdown (part 1b).
   assert('opening an earlier conversation reads it from the endpoint',
-    p.calls.some(c => c.url === '/api/ai/mathis-module?id=42'));
+    p.calls.some(c => c.url === '/api/ai/mathis-module?id=42&md=1'));
   const mine = [...doc.querySelectorAll('.mathis-msg.me')];
   assert('  and replays its words as text',
     mine.length === 1 && mine[0].textContent === HOSTILE && !doc.querySelector('#mathis-log img') && !win.__pwned);
@@ -1731,7 +1777,7 @@ if (!JSDOM) {
   {
     const back = await boot({ storedThread: 42, threads: THREADS, messages: MESSAGES });
     assert('a reload picks up the conversation this tab was in',
-      back.calls.some(c => c.url === '/api/ai/mathis-module?id=42') && back.win.Mathis.threadId() === 42
+      back.calls.some(c => c.url === '/api/ai/mathis-module?id=42&md=1') && back.win.Mathis.threadId() === 42
         && back.doc.querySelector('.mathis-msg.me').textContent === HOSTILE);
     const stale = await boot({ storedThread: 99, threads: THREADS });
     assert('  and one deleted elsewhere is not reopened: the page starts afresh',
@@ -2104,7 +2150,7 @@ if (!JSDOM) {
       !note.hidden && note.textContent === 'You can pin up to 20 conversations. Unpin one first.' && note.getAttribute('role') === 'status'
         && ids(d, '#threads').join() === '50,51' && pinOf(50).getAttribute('aria-pressed') === 'false', note.textContent);
     answer = (body, reply) => reply(404, { error: 'This conversation isn\'t available.' });
-    const reads = () => pp.calls.filter(c => c.method === 'GET' && c.url === '/api/ai/mathis-module').length;
+    const reads = () => pp.calls.filter(c => c.method === 'GET' && /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url)).length;
     const before = reads();
     pinOf(50).click();
     await settle();
